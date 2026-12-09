@@ -6,8 +6,8 @@ use crate::{
 };
 
 use super::{
-    bytes_per_element, clamp_uint8, is_big_int_kind, modulo_integer, signed_integer,
-    typed_array_byte_offset, typed_array_kind, typed_array_length,
+    bytes_per_element, bytes_per_element_shift, clamp_uint8, is_big_int_kind, modulo_integer,
+    signed_integer, typed_array_byte_offset, typed_array_kind, typed_array_length,
     typed_array_length_for_buffer_byte_length,
 };
 
@@ -91,6 +91,7 @@ pub(crate) fn zero_value(native: NativeFunction) -> Value {
 
 // --- byte <-> element encoding ----------------------------------------------
 
+#[inline]
 pub(crate) fn read_element(native: NativeFunction, bytes: &[u8], byte_index: usize) -> Value {
     let element = bytes_per_element(native);
     let slice = bytes.get(byte_index..byte_index + element);
@@ -122,16 +123,21 @@ pub(crate) fn read_element(native: NativeFunction, bytes: &[u8], byte_index: usi
             buf.copy_from_slice(slice);
             Value::number(f64::from_le_bytes(buf))
         }
-        NativeFunction::BigInt64Array => {
-            let mut buf = [0u8; 8];
-            buf.copy_from_slice(slice);
-            Value::bigint(BigInt::from(i64::from_le_bytes(buf)))
+        NativeFunction::BigInt64Array | NativeFunction::BigUint64Array => {
+            read_bigint_element_cold(native, slice)
         }
-        NativeFunction::BigUint64Array => {
-            let mut buf = [0u8; 8];
-            buf.copy_from_slice(slice);
-            Value::bigint(BigInt::from(u64::from_le_bytes(buf)))
-        }
+        _ => zero_value(native),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn read_bigint_element_cold(native: NativeFunction, slice: &[u8]) -> Value {
+    let mut buf = [0u8; 8];
+    buf.copy_from_slice(slice);
+    match native {
+        NativeFunction::BigInt64Array => Value::bigint(BigInt::from(i64::from_le_bytes(buf))),
+        NativeFunction::BigUint64Array => Value::bigint(BigInt::from(u64::from_le_bytes(buf))),
         _ => zero_value(native),
     }
 }
@@ -264,15 +270,90 @@ pub(crate) fn indexed_element_value(object: &ObjectRef, key: &str) -> IndexedRea
     IndexedRead::Present(Box::new(get_view_element(object, index)))
 }
 
-/// IntegerIndexedElementGet by a `usize` index, skipping the string round-trip
-/// of `canonical_numeric_index`. A typed array's integer index is owned by the
-/// exotic `[[Get]]`, so an out-of-range or detached read yields `undefined`
-/// (never a prototype lookup). Used by the VM's integer-index fast path.
-pub(crate) fn integer_indexed_value(object: &ObjectRef, index: usize) -> Value {
-    match valid_integer_index(object, index as f64) {
-        Some(index) => get_view_element(object, index),
-        None => Value::undefined(),
+/// Direct numeric TypedArray storage write without libm `fmod` on in-range
+/// finite values (`|number| < 2^52`) and without intermediate `Value` boxing.
+/// Preserves exact ECMA-262 wrapping/clamping/rounding for all 9 numeric kinds,
+/// including `NaN`, `±Infinity`, negative numbers, and `|number| >= 2^52`.
+#[inline]
+fn write_coerced_number_element(
+    native: NativeFunction,
+    bytes: &mut [u8],
+    byte_index: usize,
+    number: f64,
+) {
+    const EXACT_INT_BOUND: f64 = 4_503_599_627_370_496.0; // 2^52
+    #[cold]
+    #[inline(never)]
+    fn modulo_integer_i64_cold(number: f64, modulo: f64) -> i64 {
+        modulo_integer(number, modulo) as i64
     }
+    #[inline(always)]
+    fn to_int64_mod(number: f64, modulo: f64) -> i64 {
+        if number.abs() < EXACT_INT_BOUND {
+            number as i64
+        } else {
+            modulo_integer_i64_cold(number, modulo)
+        }
+    }
+    match native {
+        NativeFunction::Uint8Array => {
+            if let Some(slot) = bytes.get_mut(byte_index) {
+                *slot = to_int64_mod(number, 256.0) as u8;
+            }
+        }
+        NativeFunction::Int8Array => {
+            if let Some(slot) = bytes.get_mut(byte_index) {
+                *slot = (to_int64_mod(number, 256.0) as i8) as u8;
+            }
+        }
+        NativeFunction::Uint8ClampedArray => {
+            if let Some(slot) = bytes.get_mut(byte_index) {
+                *slot = clamp_uint8(number) as u8;
+            }
+        }
+        NativeFunction::Uint16Array => {
+            if let Some(slice) = bytes.get_mut(byte_index..byte_index + 2) {
+                slice.copy_from_slice(&(to_int64_mod(number, 65_536.0) as u16).to_le_bytes());
+            }
+        }
+        NativeFunction::Int16Array => {
+            if let Some(slice) = bytes.get_mut(byte_index..byte_index + 2) {
+                slice.copy_from_slice(&(to_int64_mod(number, 65_536.0) as i16).to_le_bytes());
+            }
+        }
+        NativeFunction::Uint32Array => {
+            if let Some(slice) = bytes.get_mut(byte_index..byte_index + 4) {
+                slice
+                    .copy_from_slice(&(to_int64_mod(number, 4_294_967_296.0) as u32).to_le_bytes());
+            }
+        }
+        NativeFunction::Int32Array => {
+            if let Some(slice) = bytes.get_mut(byte_index..byte_index + 4) {
+                slice
+                    .copy_from_slice(&(to_int64_mod(number, 4_294_967_296.0) as i32).to_le_bytes());
+            }
+        }
+        NativeFunction::Float32Array => {
+            if let Some(slice) = bytes.get_mut(byte_index..byte_index + 4) {
+                slice.copy_from_slice(&(number as f32).to_le_bytes());
+            }
+        }
+        NativeFunction::Float64Array => {
+            if let Some(slice) = bytes.get_mut(byte_index..byte_index + 8) {
+                slice.copy_from_slice(&number.to_le_bytes());
+            }
+        }
+        _ => {}
+    }
+}
+
+/// IntegerIndexedElementGet by a `usize` index, skipping the string round-trip
+/// of `canonical_numeric_index` and resolving slots + buffer in a single borrow
+/// with zero `Rc` clones. A typed array's integer index is owned by the exotic
+/// `[[Get]]`, so an out-of-range or detached read yields `undefined` (never a
+/// prototype lookup). Used by the VM's integer-index fast path.
+pub(crate) fn integer_indexed_value(object: &ObjectRef, index: usize) -> Value {
+    get_view_element(object, index)
 }
 
 /// Performs the integer-indexed write for `key = value` on a branded typed
@@ -343,38 +424,67 @@ pub(crate) fn set_integer_indexed_element(
 /// environment-backed coercion. `None` means the caller must use the generic
 /// path so objects and cross-kind BigInt/Number errors keep their observable
 /// conversion behavior; `Some(false)` is an immutable-storage rejection.
+///
+/// Resolves `TypedArraySlots` once with zero `Rc<ObjectRef>` buffer clones and
+/// borrows the backing buffer once.
 pub(crate) fn try_set_integer_indexed_primitive_element(
     object: &ObjectRef,
     index: usize,
     value: &Value,
 ) -> Option<bool> {
-    if super::typed_array_buffer(object).is_some_and(|buffer| array_buffer::is_immutable(&buffer)) {
-        return Some(false);
+    let slots = object.typed_array_slots()?;
+    let buffer = slots.buffer_ref();
+    let native = slots.kind;
+    if is_big_int_kind(native) {
+        return try_set_integer_indexed_bigint_primitive(slots, index, value);
     }
-    let native = typed_array_kind(object);
-    let coerced = match (is_big_int_kind(native), value.view()) {
-        (false, crate::ValueView::Number(number)) => coerce_number_element(native, number),
-        (false, crate::ValueView::Boolean(value)) => {
-            coerce_number_element(native, f64::from(value))
+    let number = match value.view() {
+        crate::ValueView::Number(number) => number,
+        crate::ValueView::Boolean(b) => f64::from(b),
+        crate::ValueView::Null => 0.0,
+        crate::ValueView::Undefined => f64::NAN,
+        crate::ValueView::String(text) => parse_string_primitive_number_cold(text)?,
+        _ => {
+            return array_buffer::is_immutable(buffer).then_some(false);
         }
-        (false, crate::ValueView::Null) => coerce_number_element(native, 0.0),
-        (false, crate::ValueView::Undefined) => coerce_number_element(native, f64::NAN),
-        (false, crate::ValueView::String(value)) => {
-            let Ok(number) = crate::js_string_to_number(value) else {
-                return None;
-            };
-            coerce_number_element(native, number)
-        }
-        (true, crate::ValueView::BigInt(big)) => {
-            Value::bigint(wrap_big_int(native, big.as_ref().clone()))
-        }
-        _ => return None,
     };
-    if super::typed_array_buffer_detached(object) || index >= typed_array_length(object) {
-        return Some(true);
-    }
-    set_view_element(object, index, coerced);
-    Some(true)
+    let shift = bytes_per_element_shift(native);
+    let written = buffer.with_attached_mutable_buffer_bytes(|bytes| {
+        if index < slots.effective_length(bytes.len(), shift) {
+            let byte_index = slots.byte_offset + (index << shift);
+            write_coerced_number_element(native, bytes, byte_index, number);
+        }
+    });
+    Some(written)
+}
+
+#[cold]
+#[inline(never)]
+fn parse_string_primitive_number_cold(text: &crate::JsString) -> Option<f64> {
+    crate::js_string_to_number(text).ok()
+}
+
+#[cold]
+#[inline(never)]
+fn try_set_integer_indexed_bigint_primitive(
+    slots: &super::TypedArraySlots,
+    index: usize,
+    value: &Value,
+) -> Option<bool> {
+    let buffer = slots.buffer_ref();
+    let crate::ValueView::BigInt(big) = value.view() else {
+        return array_buffer::is_immutable(buffer).then_some(false);
+    };
+    let native = slots.kind;
+    let coerced = Value::bigint(wrap_big_int(native, big.as_ref().clone()));
+    let shift = bytes_per_element_shift(native);
+    let written = buffer.with_attached_mutable_buffer_bytes(|bytes| {
+        if index < slots.effective_length(bytes.len(), shift) {
+            let byte_index = slots.byte_offset + (index << shift);
+            write_element(native, bytes, byte_index, &coerced);
+        }
+    });
+    Some(written)
 }
 
 /// Defines the value descriptor used by OrdinarySet when a typed array is the
@@ -488,21 +598,21 @@ fn valid_integer_index(object: &ObjectRef, number: f64) -> Option<usize> {
 /// element for a valid index never hit these branches: the indexed-read path
 /// and `at` resolve the bounds first.
 pub(crate) fn get_view_element(object: &ObjectRef, index: usize) -> Value {
-    let native = typed_array_kind(object);
-    let Some(buffer) = super::typed_array_buffer(object) else {
+    let Some(slots) = object.typed_array_slots() else {
         return Value::undefined();
     };
-    if array_buffer::is_detached(&buffer) {
-        return Value::undefined();
-    }
-    let element = bytes_per_element(native);
-    let byte_index = typed_array_byte_offset(object) + index * element;
-    array_buffer::with_buffer_bytes(&buffer, |bytes| {
-        if index >= typed_array_length_for_buffer_byte_length(object, bytes.len()) {
-            return Value::undefined();
-        }
-        read_element(native, bytes, byte_index)
-    })
+    let native = slots.kind;
+    let shift = bytes_per_element_shift(native);
+    slots
+        .buffer_ref()
+        .with_attached_buffer_bytes(|bytes| {
+            if index >= slots.effective_length(bytes.len(), shift) {
+                return Value::undefined();
+            }
+            let byte_index = slots.byte_offset + (index << shift);
+            read_element(native, bytes, byte_index)
+        })
+        .unwrap_or_else(Value::undefined)
 }
 
 /// Reads `count` elements of a branded typed-array view starting at `start`,
@@ -575,19 +685,246 @@ where
 }
 
 fn set_view_element(object: &ObjectRef, index: usize, value: Value) {
-    let native = typed_array_kind(object);
-    let element = bytes_per_element(native);
-    let byte_index = typed_array_byte_offset(object) + index * element;
-    let length = typed_array_length(object);
-    if index >= length {
+    let Some(slots) = object.typed_array_slots() else {
         return;
+    };
+    let native = slots.kind;
+    let shift = bytes_per_element_shift(native);
+    let _ = slots
+        .buffer_ref()
+        .with_attached_mutable_buffer_bytes(|bytes| {
+            if index < slots.effective_length(bytes.len(), shift) {
+                let byte_index = slots.byte_offset + (index << shift);
+                write_element(native, bytes, byte_index, &value);
+            }
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fast_numeric_typed_array_write_matches_reference_coercion_for_all_edge_values() {
+        let kinds = [
+            NativeFunction::Uint8Array,
+            NativeFunction::Int8Array,
+            NativeFunction::Uint8ClampedArray,
+            NativeFunction::Uint16Array,
+            NativeFunction::Int16Array,
+            NativeFunction::Uint32Array,
+            NativeFunction::Int32Array,
+            NativeFunction::Float32Array,
+            NativeFunction::Float64Array,
+        ];
+        let values = [
+            0.0,
+            -0.0,
+            0.4,
+            0.5,
+            1.5,
+            2.5,
+            254.5,
+            255.5,
+            -0.5,
+            -1.0,
+            -1.9,
+            -128.0,
+            -129.0,
+            127.0,
+            128.0,
+            255.0,
+            256.0,
+            -32_768.0,
+            32_767.0,
+            65_535.0,
+            65_536.0,
+            -2_147_483_648.0,
+            2_147_483_647.0,
+            2_147_483_648.0,
+            4_294_967_295.0,
+            4_294_967_296.0,
+            -4_294_967_296.0,
+            4_503_599_627_370_495.0,
+            4_503_599_627_370_496.0,
+            -4_503_599_627_370_496.0,
+            9_007_199_254_740_991.0,
+            1e20,
+            -1e20,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ];
+        for native in kinds {
+            for &num in &values {
+                let mut ref_bytes = [0xAA_u8; 8];
+                let mut fast_bytes = [0xAA_u8; 8];
+                let coerced = coerce_number_element(native, num);
+                write_element(native, &mut ref_bytes, 0, &coerced);
+                write_coerced_number_element(native, &mut fast_bytes, 0, num);
+                if num.is_nan()
+                    && matches!(
+                        native,
+                        NativeFunction::Float32Array | NativeFunction::Float64Array
+                    )
+                {
+                    let r = read_element(native, &ref_bytes, 0).as_number().unwrap();
+                    let f = read_element(native, &fast_bytes, 0).as_number().unwrap();
+                    assert!(r.is_nan() && f.is_nan(), "{native:?} NaN mismatch");
+                } else {
+                    assert_eq!(fast_bytes, ref_bytes, "mismatch for {native:?} value={num}");
+                }
+            }
+        }
     }
 
-    let buffer =
-        super::typed_array_buffer(object).filter(|buffer| !array_buffer::is_detached(buffer));
-    if let Some(buffer) = buffer {
-        let _ = array_buffer::mutate_array_buffer_bytes(&buffer, |bytes| {
-            write_element(native, bytes, byte_index, &value);
-        });
+    #[test]
+    fn single_borrow_typed_array_read_write_preserves_resizable_immutable_oob_and_valueof_semantics()
+     {
+        assert_eq!(
+            crate::eval(
+                r#"
+                // 1. All 11 kinds round-trip through VM computed GetProp / SetProp
+                const u8 = new Uint8Array(4); u8[0] = -1; u8[1] = 257;
+                const i8 = new Int8Array(4); i8[0] = 128; i8[1] = -129;
+                const u8c = new Uint8ClampedArray(4); u8c[0] = 2.5; u8c[1] = 3.5; u8c[2] = -5; u8c[3] = 300;
+                const u16 = new Uint16Array(2); u16[0] = -1;
+                const i16 = new Int16Array(2); i16[0] = 32768;
+                const u32 = new Uint32Array(2); u32[0] = -1; u32[1] = 4294967297;
+                const i32 = new Int32Array(2); i32[0] = 2147483648;
+                const f32 = new Float32Array(2); f32[0] = 1.25;
+                const f64 = new Float64Array(2); f64[0] = 3.5;
+                const bi64 = new BigInt64Array(2); bi64[0] = -5n;
+                const bu64 = new BigUint64Array(2); bu64[0] = -1n;
+
+                // 2. Resizable ArrayBuffer: fixed-length view goes OOB on shrink and recovers on regrow;
+                //    length-tracking view tracks buffer byte length dynamically.
+                const rab = new ArrayBuffer(16, { maxByteLength: 32 });
+                const fixed = new Uint32Array(rab, 4, 2);
+                const track = new Uint32Array(rab, 4);
+                fixed[0] = 11; fixed[1] = 22;
+                rab.resize(8); // fixed (needs bytes 4..12) is now OOB; track has length 1
+                const shrunk = [fixed[0], track[0], track[1]];
+                fixed[0] = 99; // OOB write silently dropped
+                rab.resize(16);
+                const regrown = [fixed[0], fixed[1], track[2]];
+
+                // 3. valueOf side effect shrinking buffer mid-write
+                let sideRan = 0;
+                const rab2 = new ArrayBuffer(16, { maxByteLength: 16 });
+                const v2 = new Uint32Array(rab2);
+                v2[2] = { valueOf() { sideRan++; rab2.resize(4); return 77; } };
+                rab2.resize(16);
+                const afterShrinkWrite = [sideRan, v2[2]];
+
+                // 4. Immutable ArrayBuffer rejects strict write before coercion
+                //    (both object valueOf path and primitive Number fast path)
+                let immSide = 0;
+                const imm = new ArrayBuffer(8).sliceToImmutable();
+                const iv = new Uint8Array(imm);
+                let immObjThrew = false;
+                let immPrimThrew = false;
+                try {
+                    (function() {
+                        'use strict';
+                        iv[0] = { valueOf() { immSide++; return 1; } };
+                    })();
+                } catch (e) {
+                    immObjThrew = e instanceof TypeError;
+                }
+                try {
+                    (function() {
+                        'use strict';
+                        iv[0] = 42;
+                    })();
+                } catch (e) {
+                    immPrimThrew = e instanceof TypeError;
+                }
+
+                // 5. Cross-kind BigInt into numeric TypedArray throws TypeError
+                let biThrew = false;
+                try { u32[0] = 1n; } catch (e) { biThrew = e instanceof TypeError; }
+
+                [
+                    u8[0], u8[1], i8[0], i8[1], u8c[0], u8c[1], u8c[2], u8c[3],
+                    u16[0], i16[0], u32[0], u32[1], i32[0], f32[0], f64[0],
+                    String(bi64[0]), String(bu64[0]),
+                    ...shrunk, ...regrown, ...afterShrinkWrite,
+                    immSide, immObjThrew, immPrimThrew, iv[0], biThrew, u32[99]
+                ].join(",");
+                "#
+            ),
+            Ok(Value::string(
+                "255,1,-128,127,2,4,0,255,65535,-32768,4294967295,1,-2147483648,1.25,3.5,-5,18446744073709551615,,11,,11,0,0,1,0,0,true,true,0,true,"
+                    .into()
+            ))
+        );
+    }
+
+    #[test]
+    fn mid_write_coercion_detach_grow_and_detached_read_semantics() {
+        assert_eq!(
+            crate::eval(
+                r#"
+                // 1. valueOf detaches buffer mid-write via transfer(): coercion runs,
+                //    write is dropped, transferred bytes stay untouched, and detached
+                //    reads yield undefined without consulting prototype getters.
+                let detachSide = 0;
+                let protoGetterRan = 0;
+                const ab = new ArrayBuffer(8);
+                const ta = new Uint32Array(ab);
+                ta[0] = 123;
+                let transferred = null;
+                ta[0] = {
+                    valueOf() {
+                        detachSide++;
+                        transferred = ab.transfer();
+                        return 999;
+                    }
+                };
+                const transferredView = new Uint32Array(transferred);
+                Object.defineProperty(Uint32Array.prototype, "0", {
+                    configurable: true,
+                    get() { protoGetterRan++; return 777; }
+                });
+                const detachedRead = ta[0];
+                const detachedReadDyn = ta[0 | 0];
+                delete Uint32Array.prototype["0"];
+
+                // 2. toString grows a length-tracking buffer mid-write: index 2 starts
+                //    OOB (length 1), toString grows buffer to 16 bytes, post-coercion
+                //    effective_length allows the store to land at index 2.
+                let growSide = 0;
+                const rab = new ArrayBuffer(4, { maxByteLength: 16 });
+                const tracking = new Uint32Array(rab);
+                tracking[2] = {
+                    valueOf: null,
+                    toString() {
+                        growSide++;
+                        rab.resize(16);
+                        return "456";
+                    }
+                };
+
+                // 3. Primitive write into detached view is silently dropped (no throw in strict mode).
+                (function() {
+                    'use strict';
+                    ta[0] = 55;
+                })();
+
+                [
+                    detachSide,
+                    transferredView[0],
+                    detachedRead,
+                    detachedReadDyn,
+                    protoGetterRan,
+                    growSide,
+                    tracking.length,
+                    tracking[2],
+                ].join(",");
+                "#
+            ),
+            Ok(Value::string("1,123,,,0,1,4,456".into()))
+        );
     }
 }

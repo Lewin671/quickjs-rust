@@ -1,0 +1,3527 @@
+{
+  "stage": 17,
+  "base_sha": "b4aaa565914acee4413b20a288436b897eecda84",
+  "jobs": {
+    "part_a1_feature_agents_asm": "20261209T065409Z-t077-s17-attr-r2",
+    "part_a2_imac_attr": "20261209T070040Z-t077-s17-attr-r3"
+  },
+  "part_a1_feature_agents_asm_diff": {
+    "agents_vs_noagents": {
+      "__RINvMs2_NtNtCs<HASH>_3std6thread5localINtB6_8LocalKeyNtNtCs<HASH>_3qjs9allocator4PoolE4withNCNvBW_7release0uEBY_": {
+        "identical": false,
+        "agents": {
+          "sym": "__RINvMs2_NtNtCsfnXDAeJPNdo_3std6thread5localINtB6_8LocalKeyNtNtCs2Pd2tA3ZQQh_3qjs9allocator4PoolE4withNCNvBW_7release0uEBY_",
+          "span_bytes": 490,
+          "insns": 128,
+          "subq_rsp": null,
+          "rbp_refs": 0,
+          "panic_bounds_checks": 3
+        },
+        "noagents": {
+          "sym": "__RINvMs2_NtNtCsfnXDAeJPNdo_3std6thread5localINtB6_8LocalKeyNtNtCs8eJBzhrb1bW_3qjs9allocator4PoolE4withNCNvBW_7release0uEBY_",
+          "span_bytes": 490,
+          "insns": 128,
+          "subq_rsp": null,
+          "rbp_refs": 0,
+          "panic_bounds_checks": 3
+        },
+        "first_diff": {
+          "index": 110,
+          "agents": "jmp\t<SYM:dyld_stub_binder+0x1004ca518>",
+          "noagents": "jmp\t<SYM:dyld_stub_binder+0x1004ba982>"
+        }
+      },
+      "__RINvMs2_NtNtCs<HASH>_3std6thread5localINtB6_8LocalKeyNtNtCs<HASH>_3qjs9allocator4PoolE4withNCNvBW_8allocate0OhEBY_": {
+        "identical": false,
+        "agents": {
+          "sym": "__RINvMs2_NtNtCsfnXDAeJPNdo_3std6thread5localINtB6_8LocalKeyNtNtCs2Pd2tA3ZQQh_3qjs9allocator4PoolE4withNCNvBW_8allocate0OhEBY_",
+          "span_bytes": 1473,
+          "insns": 356,
+          "subq_rsp": null,
+          "rbp_refs": 3,
+          "panic_bounds_checks": 3
+        },
+        "noagents": {
+          "sym": "__RINvMs2_NtNtCsfnXDAeJPNdo_3std6thread5localINtB6_8LocalKeyNtNtCs8eJBzhrb1bW_3qjs9allocator4PoolE4withNCNvBW_8allocate0OhEBY_",
+          "span_bytes": 1473,
+          "insns": 356,
+          "subq_rsp": null,
+          "rbp_refs": 3,
+          "panic_bounds_checks": 3
+        },
+        "first_diff": {
+          "index": 100,
+          "agents": "callq\t<SYM:dyld_stub_binder+0x1004ca518>",
+          "noagents": "callq\t<SYM:dyld_stub_binder+0x1004ba982>"
+        }
+      },
+      "__RINvMs_NtNtCs<HASH>_11qjs_runtime8bytecode2vmNtB5_2Vm8dispatchKb0_EB9_": {
+        "identical": true,
+        "agents": {
+          "sym": "__RINvMs_NtNtCseYYukgWDqIO_11qjs_runtime8bytecode2vmNtB5_2Vm8dispatchKb0_EB9_",
+          "span_bytes": 4048,
+          "insns": 959,
+          "subq_rsp": 376,
+          "rbp_refs": 227,
+          "panic_bounds_checks": 3
+        },
+        "noagents": {
+          "sym": "__RINvMs_NtNtCs5Dy3eOyD8ut_11qjs_runtime8bytecode2vmNtB5_2Vm8dispatchKb0_EB9_",
+          "span_bytes": 4048,
+          "insns": 959,
+          "subq_rsp": 376,
+          "rbp_refs": 227,
+          "panic_bounds_checks": 3
+        },
+        "first_diff": null
+      },
+      "__RINvNtNtNtCs<HASH>_11qjs_runtime8bytecode2vm8dispatch18run_frame_dispatchKb0_EB8_": {
+        "identical": false,
+        "agents": {
+          "sym": "__RINvNtNtNtCseYYukgWDqIO_11qjs_runtime8bytecode2vm8dispatch18run_frame_dispatchKb0_EB8_",
+          "span_bytes": 14858,
+          "insns": 3470,
+          "subq_rsp": 152,
+          "rbp_refs": 253,
+          "panic_bounds_checks": 0
+        },
+        "noagents": {
+          "sym": "__RINvNtNtNtCs5Dy3eOyD8ut_11qjs_runtime8bytecode2vm8dispatch18run_frame_dispatchKb0_EB8_",
+          "span_bytes": 14858,
+          "insns": 3470,
+          "subq_rsp": 152,
+          "rbp_refs": 253,
+          "panic_bounds_checks": 0
+        },
+        "first_diff": {
+          "index": 2458,
+          "agents": "cmpw\t$187, 192(%rax)",
+          "noagents": "cmpw\t$179, 192(%rax)"
+        }
+      },
+      "__RNvXs0_NtCs<HASH>_3qjs9allocatorNtB5_18SizeClassAllocatorNtNtNtCs<HASH>_4core5alloc6global11GlobalAlloc12alloc_zeroed": {
+        "identical": false,
+        "agents": {
+          "sym": "__RNvXs0_NtCs2Pd2tA3ZQQh_3qjs9allocatorNtB5_18SizeClassAllocatorNtNtNtCs3jiI88Gf6x3_4core5alloc6global11GlobalAlloc12alloc_zeroed",
+          "span_bytes": 232,
+          "insns": 66,
+          "subq_rsp": null,
+          "rbp_refs": 0,
+          "panic_bounds_checks": 1
+        },
+        "noagents": {
+          "sym": "__RNvXs0_NtCs8eJBzhrb1bW_3qjs9allocatorNtB5_18SizeClassAllocatorNtNtNtCs3jiI88Gf6x3_4core5alloc6global11GlobalAlloc12alloc_zeroed",
+          "span_bytes": 232,
+          "insns": 66,
+          "subq_rsp": null,
+          "rbp_refs": 0,
+          "panic_bounds_checks": 1
+        },
+        "first_diff": {
+          "index": 11,
+          "agents": "jmp\t<SYM:dyld_stub_binder+0x1004ca4a6>",
+          "noagents": "jmp\t<SYM:dyld_stub_binder+0x1004ba916>"
+        }
+      },
+      "__RNvXs0_NtCs<HASH>_3qjs9allocatorNtB5_18SizeClassAllocatorNtNtNtCs<HASH>_4core5alloc6global11GlobalAlloc5alloc": {
+        "identical": false,
+        "agents": {
+          "sym": "__RNvXs0_NtCs2Pd2tA3ZQQh_3qjs9allocatorNtB5_18SizeClassAllocatorNtNtNtCs3jiI88Gf6x3_4core5alloc6global11GlobalAlloc5alloc",
+          "span_bytes": 200,
+          "insns": 56,
+          "subq_rsp": 16,
+          "rbp_refs": 3,
+          "panic_bounds_checks": 0
+        },
+        "noagents": {
+          "sym": "__RNvXs0_NtCs8eJBzhrb1bW_3qjs9allocatorNtB5_18SizeClassAllocatorNtNtNtCs3jiI88Gf6x3_4core5alloc6global11GlobalAlloc5alloc",
+          "span_bytes": 193,
+          "insns": 53,
+          "subq_rsp": 16,
+          "rbp_refs": 3,
+          "panic_bounds_checks": 0
+        },
+        "first_diff": {
+          "index": 1,
+          "agents": "cmpq\t$16, %rdi",
+          "noagents": "leaq\t-8193(%rsi), %rax"
+        }
+      },
+      "__RNvXs0_NtCs<HASH>_3qjs9allocatorNtB5_18SizeClassAllocatorNtNtNtCs<HASH>_4core5alloc6global11GlobalAlloc7dealloc": {
+        "identical": false,
+        "agents": {
+          "sym": "__RNvXs0_NtCs2Pd2tA3ZQQh_3qjs9allocatorNtB5_18SizeClassAllocatorNtNtNtCs3jiI88Gf6x3_4core5alloc6global11GlobalAlloc7dealloc",
+          "span_bytes": 193,
+          "insns": 51,
+          "subq_rsp": 48,
+          "rbp_refs": 10,
+          "panic_bounds_checks": 0
+        },
+        "noagents": {
+          "sym": "__RNvXs0_NtCs8eJBzhrb1bW_3qjs9allocatorNtB5_18SizeClassAllocatorNtNtNtCs3jiI88Gf6x3_4core5alloc6global11GlobalAlloc7dealloc",
+          "span_bytes": 193,
+          "insns": 51,
+          "subq_rsp": 48,
+          "rbp_refs": 10,
+          "panic_bounds_checks": 0
+        },
+        "first_diff": {
+          "index": 6,
+          "agents": "jne\t<SYM:dyld_stub_binder+0x1004ca518>",
+          "noagents": "jne\t<SYM:dyld_stub_binder+0x1004ba982>"
+        }
+      },
+      "__RNvXs0_NtCs<HASH>_3qjs9allocatorNtB5_18SizeClassAllocatorNtNtNtCs<HASH>_4core5alloc6global11GlobalAlloc7realloc": {
+        "identical": false,
+        "agents": {
+          "sym": "__RNvXs0_NtCs2Pd2tA3ZQQh_3qjs9allocatorNtB5_18SizeClassAllocatorNtNtNtCs3jiI88Gf6x3_4core5alloc6global11GlobalAlloc7realloc",
+          "span_bytes": 667,
+          "insns": 181,
+          "subq_rsp": 56,
+          "rbp_refs": 16,
+          "panic_bounds_checks": 0
+        },
+        "noagents": {
+          "sym": "__RNvXs0_NtCs8eJBzhrb1bW_3qjs9allocatorNtB5_18SizeClassAllocatorNtNtNtCs3jiI88Gf6x3_4core5alloc6global11GlobalAlloc7realloc",
+          "span_bytes": 665,
+          "insns": 178,
+          "subq_rsp": 56,
+          "rbp_refs": 16,
+          "panic_bounds_checks": 0
+        },
+        "first_diff": {
+          "index": 11,
+          "agents": "cmpq\t$16, %rsi",
+          "noagents": "leaq\t-1(%rdx), %r12"
+        }
+      }
+    },
+    "hand_agents_vs_cache_main": {
+      "__RINvMs2_NtNtCs<HASH>_3std6thread5localINtB6_8LocalKeyNtNtCs<HASH>_3qjs9allocator4PoolE4withNCNvBW_7release0uEBY_": {
+        "identical": true,
+        "hand_insns": 128,
+        "cache_insns": 128
+      },
+      "__RINvMs2_NtNtCs<HASH>_3std6thread5localINtB6_8LocalKeyNtNtCs<HASH>_3qjs9allocator4PoolE4withNCNvBW_8allocate0OhEBY_": {
+        "identical": true,
+        "hand_insns": 356,
+        "cache_insns": 356
+      },
+      "__RINvMs_NtNtCs<HASH>_11qjs_runtime8bytecode2vmNtB5_2Vm8dispatchKb0_EB9_": {
+        "identical": true,
+        "hand_insns": 959,
+        "cache_insns": 959
+      },
+      "__RINvNtNtNtCs<HASH>_11qjs_runtime8bytecode2vm8dispatch18run_frame_dispatchKb0_EB8_": {
+        "identical": true,
+        "hand_insns": 3470,
+        "cache_insns": 3470
+      },
+      "__RNvXs0_NtCs<HASH>_3qjs9allocatorNtB5_18SizeClassAllocatorNtNtNtCs<HASH>_4core5alloc6global11GlobalAlloc12alloc_zeroed": {
+        "identical": true,
+        "hand_insns": 66,
+        "cache_insns": 66
+      },
+      "__RNvXs0_NtCs<HASH>_3qjs9allocatorNtB5_18SizeClassAllocatorNtNtNtCs<HASH>_4core5alloc6global11GlobalAlloc5alloc": {
+        "identical": true,
+        "hand_insns": 56,
+        "cache_insns": 56
+      },
+      "__RNvXs0_NtCs<HASH>_3qjs9allocatorNtB5_18SizeClassAllocatorNtNtNtCs<HASH>_4core5alloc6global11GlobalAlloc7dealloc": {
+        "identical": true,
+        "hand_insns": 51,
+        "cache_insns": 51
+      },
+      "__RNvXs0_NtCs<HASH>_3qjs9allocatorNtB5_18SizeClassAllocatorNtNtNtCs<HASH>_4core5alloc6global11GlobalAlloc7realloc": {
+        "identical": true,
+        "hand_insns": 181,
+        "cache_insns": 181
+      }
+    },
+    "all_identical_agents_vs_noagents": false
+  },
+  "lane_geomeans_vs_ng": {
+    "dev": {
+      "cases": 10,
+      "wall_vs_ng_geomean": 1.271,
+      "insns_vs_ng_geomean": 1.1303
+    },
+    "ext": {
+      "cases": 15,
+      "wall_vs_ng_geomean": 1.3714,
+      "insns_vs_ng_geomean": 1.3563
+    },
+    "broad_sentinel": {
+      "cases": 13,
+      "wall_vs_ng_geomean": 1.0063,
+      "insns_vs_ng_geomean": 1.0454
+    }
+  },
+  "dev10_active_cpu_top30": [
+    {
+      "symbol": "_RINvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm8dispatch18run_frame_dispatchKb0_EB8_",
+      "equal_weight_active_cpu_pct": 33.51
+    },
+    {
+      "symbol": "_RINvMs_NtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vmNtB5_2Vm8dispatchKb0_EB9_",
+      "equal_weight_active_cpu_pct": 3.32
+    },
+    {
+      "symbol": "_RNvMs2_NtNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx25try_fast_call_or_resolved",
+      "equal_weight_active_cpu_pct": 2.31
+    },
+    {
+      "symbol": "_RNvMNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode11frame_stackNtNtB4_2vm2Vm25try_fast_return_to_caller",
+      "equal_weight_active_cpu_pct": 2.19
+    },
+    {
+      "symbol": "_RINvMs2_NtNtCsfnXDAeJPNdo_3std6thread5localINtB6_8LocalKeyNtNtCsiMANBCVQHnv_3qjs9allocator4PoolE4withNCNvBW_8allocate0OhEBY_",
+      "equal_weight_active_cpu_pct": 2.11
+    },
+    {
+      "symbol": "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm12inline_props25try_fast_get_method_named",
+      "equal_weight_active_cpu_pct": 1.31
+    },
+    {
+      "symbol": "_RNvMs2_NtNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx19try_fast_call_local",
+      "equal_weight_active_cpu_pct": 1.25
+    },
+    {
+      "symbol": "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data22try_captured_cell_load",
+      "equal_weight_active_cpu_pct": 1.21
+    },
+    {
+      "symbol": "_RINvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm12inline_props18try_fast_set_namedKb0_EB8_",
+      "equal_weight_active_cpu_pct": 1.0
+    },
+    {
+      "symbol": "_RNvMs2_NtNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx15try_fast_return",
+      "equal_weight_active_cpu_pct": 0.97
+    },
+    {
+      "symbol": "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm12inline_props27try_fast_get_named_same_reg",
+      "equal_weight_active_cpu_pct": 0.85
+    },
+    {
+      "symbol": "_RNvMs2_NtNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx30push_owned_borrowed_args_frame",
+      "equal_weight_active_cpu_pct": 0.84
+    },
+    {
+      "symbol": "_RNvMNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode11vm_bindingsNtNtB4_2vm2Vm15load_local_slow",
+      "equal_weight_active_cpu_pct": 0.8
+    },
+    {
+      "symbol": "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data20try_fast_clear_local",
+      "equal_weight_active_cpu_pct": 0.74
+    },
+    {
+      "symbol": "_RNvMs6_NtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode20named_property_cacheNtB5_9CacheData13get_slow_into",
+      "equal_weight_active_cpu_pct": 0.73
+    },
+    {
+      "symbol": "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data18try_fast_global_op",
+      "equal_weight_active_cpu_pct": 0.69
+    },
+    {
+      "symbol": "_RINvMs2_NtNtCsfnXDAeJPNdo_3std6thread5localINtB6_8LocalKeyNtNtCsiMANBCVQHnv_3qjs9allocator4PoolE4withNCNvBW_7release0uEBY_",
+      "equal_weight_active_cpu_pct": 0.68
+    },
+    {
+      "symbol": "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data20try_store_local_slow",
+      "equal_weight_active_cpu_pct": 0.67
+    },
+    {
+      "symbol": "_RNvNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode13vm_frame_init31prepare_full_frame_into_storage",
+      "equal_weight_active_cpu_pct": 0.64
+    },
+    {
+      "symbol": "_RNvMs0_NtNtCs93CNxA9ZQ5c_11qjs_runtime5value6layoutNtB5_10NamedStore3get",
+      "equal_weight_active_cpu_pct": 0.63
+    },
+    {
+      "symbol": "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data27try_captured_cell_load_slow",
+      "equal_weight_active_cpu_pct": 0.62
+    },
+    {
+      "symbol": "_RNvNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode14vm_fast_native25eval_fast_native_in_place",
+      "equal_weight_active_cpu_pct": 0.62
+    },
+    {
+      "symbol": "_platform_memmove$VARIANT$Haswell",
+      "equal_weight_active_cpu_pct": 0.6
+    },
+    {
+      "symbol": "_RINvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm8dispatch18run_frame_dispatchKb1_EB8_",
+      "equal_weight_active_cpu_pct": 0.6
+    },
+    {
+      "symbol": "_RNvNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode29eval_shared_stack_direct_leaf",
+      "equal_weight_active_cpu_pct": 0.57
+    },
+    {
+      "symbol": "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data15try_binary_slow",
+      "equal_weight_active_cpu_pct": 0.56
+    },
+    {
+      "symbol": "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm12inline_props17try_fast_get_prop",
+      "equal_weight_active_cpu_pct": 0.52
+    },
+    {
+      "symbol": "tlv_get_addr",
+      "equal_weight_active_cpu_pct": 0.51
+    },
+    {
+      "symbol": "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime6regexp2vm6latin114exec_at_latin1",
+      "equal_weight_active_cpu_pct": 0.5
+    },
+    {
+      "symbol": "_RNvMs7_NtNtCs93CNxA9ZQ5c_11qjs_runtime8property4atomNtB5_10AtomDomain4find.2938",
+      "equal_weight_active_cpu_pct": 0.5
+    }
+  ],
+  "dev10_allocator_summary": {
+    "total_block_allocs": 33710895,
+    "total_block_frees": 33708537,
+    "mean_active_cpu_pct": 3.79,
+    "mean_tlv_get_addr_pct": 0.51
+  },
+  "cases": {
+    "dev": {
+      "development/lodash/transform": {
+        "main_wall_ms": 1012.51,
+        "ng_wall_ms": 630.37,
+        "wall_vs_ng": 1.6062,
+        "main_insns": 11568427346,
+        "ng_insns": 8120500959,
+        "insns_vs_ng": 1.4246,
+        "main_ipc_proxy": 11.426,
+        "ng_ipc_proxy": 12.882,
+        "alloc_counters": {
+          "system_page_allocs": 669,
+          "system_page_frees": 623,
+          "empty_pool_hits": 132,
+          "page_recycles": 763,
+          "block_allocs": 1727770,
+          "block_frees": 1727763,
+          "scan_visits": 0
+        },
+        "active_sample": {
+          "active_samples": 3602,
+          "idle_samples_excluded": 3603,
+          "allocator_total_pct": 2.97,
+          "pool_allocate_pct": 1.36,
+          "pool_release_pct": 0.53,
+          "tlv_get_addr_pct": 0.5,
+          "global_alloc_wrappers_pct": 0.58,
+          "top20_active": [
+            [
+              "_RINvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm8dispatch18run_frame_dispatchKb0_EB8_",
+              946,
+              26.26
+            ],
+            [
+              "_RINvMs_NtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vmNtB5_2Vm8dispatchKb0_EB9_",
+              214,
+              5.94
+            ],
+            [
+              "_RNvMNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode11frame_stackNtNtB4_2vm2Vm25try_fast_return_to_caller",
+              163,
+              4.53
+            ],
+            [
+              "_RNvMs2_NtNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx19try_fast_call_local",
+              144,
+              4.0
+            ],
+            [
+              "_RNvMs2_NtNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx25try_fast_call_or_resolved",
+              105,
+              2.92
+            ],
+            [
+              "_RNvNtCs93CNxA9ZQ5c_11qjs_runtime10operations23eval_binary_without_env",
+              91,
+              2.53
+            ],
+            [
+              "_RNvMs2_NtNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx30push_owned_borrowed_args_frame",
+              86,
+              2.39
+            ],
+            [
+              "_RNvNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode29eval_shared_stack_direct_leaf",
+              82,
+              2.28
+            ],
+            [
+              "_RNvMNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode11vm_bindingsNtNtB4_2vm2Vm15load_local_slow",
+              72,
+              2.0
+            ],
+            [
+              "_RNvMs2_NtNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx15try_fast_return",
+              68,
+              1.89
+            ],
+            [
+              "_RNvNtNtCs93CNxA9ZQ5c_11qjs_runtime5array4sort19sorted_array_values",
+              58,
+              1.61
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data15try_binary_slow",
+              49,
+              1.36
+            ],
+            [
+              "_RINvMs2_NtNtCsfnXDAeJPNdo_3std6thread5localINtB6_8LocalKeyNtNtCsiMANBCVQHnv_3qjs9allocator4PoolE4withNCNvBW_8allocate0OhEBY_",
+              49,
+              1.36
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data27try_binary_const_non_number",
+              48,
+              1.33
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data22try_captured_cell_load",
+              43,
+              1.19
+            ],
+            [
+              "_RNvMNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11general_opsNtB4_2Vm18eval_load_local_op",
+              43,
+              1.19
+            ],
+            [
+              "_RNvMNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11general_opsNtB4_2Vm20eval_assign_local_op",
+              43,
+              1.19
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data27try_captured_cell_load_slow",
+              42,
+              1.17
+            ],
+            [
+              "_RNvNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode4util12typeof_value",
+              37,
+              1.03
+            ],
+            [
+              "_RINvMs_NtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2irNtB5_8Bytecode14build_from_opsNCNvMNtB7_16binding_metadataBM_13from_compiler0EB9_",
+              35,
+              0.97
+            ]
+          ]
+        },
+        "perf_counters_key": {
+          "executed_ops": 75409447,
+          "dispatched_numeric_ops": 14464493,
+          "dispatched_named_property_ops": 2901541,
+          "dispatched_computed_property_ops": 3275020,
+          "dispatched_global_binding_ops": 81031,
+          "dispatched_call_construct_ops": 4641260,
+          "dispatched_general_ops": 2816271,
+          "binding_boundary_events": 240618,
+          "in_dispatch_fast_calls": 4273473,
+          "in_dispatch_fast_frame_materializations": 726532,
+          "in_dispatch_materialized_frames": 1410869,
+          "native_calls": 328217,
+          "ic_object_hits": 1489111,
+          "property_id_probes": 538961,
+          "property_text_probes": 152027
+        }
+      },
+      "development/meriyah/parse": {
+        "main_wall_ms": 1292.67,
+        "ng_wall_ms": 757.54,
+        "wall_vs_ng": 1.7064,
+        "main_insns": 11192656081,
+        "ng_insns": 7338141101,
+        "insns_vs_ng": 1.5253,
+        "main_ipc_proxy": 8.659,
+        "ng_ipc_proxy": 9.687,
+        "alloc_counters": {
+          "system_page_allocs": 794,
+          "system_page_frees": 748,
+          "empty_pool_hits": 6,
+          "page_recycles": 762,
+          "block_allocs": 2855251,
+          "block_frees": 2855244,
+          "scan_visits": 0
+        },
+        "active_sample": {
+          "active_samples": 4819,
+          "idle_samples_excluded": 4819,
+          "allocator_total_pct": 4.13,
+          "pool_allocate_pct": 2.55,
+          "pool_release_pct": 0.95,
+          "tlv_get_addr_pct": 0.62,
+          "global_alloc_wrappers_pct": 0.0,
+          "top20_active": [
+            [
+              "_RINvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm8dispatch18run_frame_dispatchKb0_EB8_",
+              1083,
+              22.47
+            ],
+            [
+              "_RINvMs_NtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vmNtB5_2Vm8dispatchKb0_EB9_",
+              197,
+              4.09
+            ],
+            [
+              "_RNvMs2_NtNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx25try_fast_call_or_resolved",
+              135,
+              2.8
+            ],
+            [
+              "_RINvMs2_NtNtCsfnXDAeJPNdo_3std6thread5localINtB6_8LocalKeyNtNtCsiMANBCVQHnv_3qjs9allocator4PoolE4withNCNvBW_8allocate0OhEBY_",
+              123,
+              2.55
+            ],
+            [
+              "_RNvNtCs93CNxA9ZQ5c_11qjs_runtime2gc30collect_cycles_and_sweep_inner",
+              115,
+              2.39
+            ],
+            [
+              "_RNvMNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode11frame_stackNtNtB4_2vm2Vm25try_fast_return_to_caller",
+              111,
+              2.3
+            ],
+            [
+              "_RNvMs5_NtCs93CNxA9ZQ5c_11qjs_runtime2gcNtB5_9GcVisitor11visit_array.3040",
+              107,
+              2.22
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm12inline_props25try_fast_get_method_named",
+              95,
+              1.97
+            ],
+            [
+              "_RINvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm12inline_props18try_fast_set_namedKb0_EB8_",
+              67,
+              1.39
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data22try_captured_cell_load",
+              66,
+              1.37
+            ],
+            [
+              "_RNvMNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode11frame_stackNtNtB4_2vm2Vm23settle_return_to_caller",
+              64,
+              1.33
+            ],
+            [
+              "_RNvMs5_NtCs93CNxA9ZQ5c_11qjs_runtime2gcNtB5_9GcVisitor12visit_object.3039",
+              55,
+              1.14
+            ],
+            [
+              "_RNvMNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11general_opsNtB4_2Vm11op_get_prop",
+              52,
+              1.08
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data20try_fast_clear_local",
+              51,
+              1.06
+            ],
+            [
+              "_RNvMs4_NtNtCs93CNxA9ZQ5c_11qjs_runtime5value6objectNtB5_9ObjectRef16from_ready_named",
+              49,
+              1.02
+            ],
+            [
+              "_RNvMNtNtNtCs93CNxA9ZQ5c_11qjs_runtime5value6layout5slotsNtB4_10NamedStore10descriptor",
+              47,
+              0.98
+            ],
+            [
+              "_platform_memmove$VARIANT$Haswell",
+              46,
+              0.95
+            ],
+            [
+              "_RINvMs2_NtNtCsfnXDAeJPNdo_3std6thread5localINtB6_8LocalKeyNtNtCsiMANBCVQHnv_3qjs9allocator4PoolE4withNCNvBW_7release0uEBY_",
+              46,
+              0.95
+            ],
+            [
+              "_RNvMNtNtNtCs93CNxA9ZQ5c_11qjs_runtime5value6layout4hostNtB4_10NamedStore14read_data_slot",
+              44,
+              0.91
+            ],
+            [
+              "_RINvMs6_NtCs490qolzXIkh_9hashbrown3rawINtB6_8RawTableTNtNtNtCs93CNxA9ZQ5c_11qjs_runtime5value9js_string8JsStringuEE14reserve_rehashNCINvNtB8_3map11make_hasherBQ_uINtNtCs3jiI88Gf6x3_4core4hash18BuildHasherDefaultNtNtBU_9name_hash10NameHasherEE0EBW_",
+              44,
+              0.91
+            ]
+          ]
+        },
+        "perf_counters_key": {
+          "executed_ops": 63881720,
+          "dispatched_numeric_ops": 6502495,
+          "dispatched_named_property_ops": 8854090,
+          "dispatched_computed_property_ops": 2368198,
+          "dispatched_global_binding_ops": 620168,
+          "dispatched_call_construct_ops": 2734343,
+          "dispatched_general_ops": 6251351,
+          "binding_boundary_events": 936089,
+          "in_dispatch_fast_calls": 1774604,
+          "in_dispatch_fast_frame_materializations": 477120,
+          "in_dispatch_materialized_frames": 555108,
+          "native_calls": 563966,
+          "ic_object_hits": 5930715,
+          "property_id_probes": 2944440,
+          "property_text_probes": 16834
+        }
+      },
+      "development/immutable/persistent": {
+        "main_wall_ms": 1591.98,
+        "ng_wall_ms": 920.06,
+        "wall_vs_ng": 1.7303,
+        "main_insns": 15688197551,
+        "ng_insns": 10703242582,
+        "insns_vs_ng": 1.4657,
+        "main_ipc_proxy": 9.855,
+        "ng_ipc_proxy": 11.633,
+        "alloc_counters": {
+          "system_page_allocs": 425,
+          "system_page_frees": 380,
+          "empty_pool_hits": 156,
+          "page_recycles": 544,
+          "block_allocs": 3798128,
+          "block_frees": 3798121,
+          "scan_visits": 0
+        },
+        "active_sample": {
+          "active_samples": 5979,
+          "idle_samples_excluded": 5979,
+          "allocator_total_pct": 4.7,
+          "pool_allocate_pct": 2.93,
+          "pool_release_pct": 0.89,
+          "tlv_get_addr_pct": 0.42,
+          "global_alloc_wrappers_pct": 0.47,
+          "top20_active": [
+            [
+              "_RINvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm8dispatch18run_frame_dispatchKb0_EB8_",
+              1314,
+              21.98
+            ],
+            [
+              "_RINvMs_NtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vmNtB5_2Vm8dispatchKb0_EB9_",
+              348,
+              5.82
+            ],
+            [
+              "_RNvMNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode11frame_stackNtNtB4_2vm2Vm25try_fast_return_to_caller",
+              291,
+              4.87
+            ],
+            [
+              "_RNvMs2_NtNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx25try_fast_call_or_resolved",
+              244,
+              4.08
+            ],
+            [
+              "_RINvMs2_NtNtCsfnXDAeJPNdo_3std6thread5localINtB6_8LocalKeyNtNtCsiMANBCVQHnv_3qjs9allocator4PoolE4withNCNvBW_8allocate0OhEBY_",
+              175,
+              2.93
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data22try_captured_cell_load",
+              149,
+              2.49
+            ],
+            [
+              "_RNvNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode13vm_frame_init31prepare_full_frame_into_storage",
+              120,
+              2.01
+            ],
+            [
+              "_RNvMs2_NtNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx19try_fast_call_local",
+              116,
+              1.94
+            ],
+            [
+              "_RNvMs2_NtNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx30push_owned_borrowed_args_frame",
+              92,
+              1.54
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data15try_binary_slow",
+              88,
+              1.47
+            ],
+            [
+              "_RNvMNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode11vm_bindingsNtNtB4_2vm2Vm15load_local_slow",
+              85,
+              1.42
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm12inline_props25try_fast_get_method_named",
+              77,
+              1.29
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data18try_fast_global_op",
+              70,
+              1.17
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm12inline_props17try_fast_set_prop",
+              64,
+              1.07
+            ],
+            [
+              "_RNvMs2_NtNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx15try_fast_return",
+              58,
+              0.97
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data30try_compare_jump_false_general",
+              56,
+              0.94
+            ],
+            [
+              "_RINvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm12inline_props18try_fast_set_namedKb0_EB8_",
+              54,
+              0.9
+            ],
+            [
+              "_RINvMs2_NtNtCsfnXDAeJPNdo_3std6thread5localINtB6_8LocalKeyNtNtCsiMANBCVQHnv_3qjs9allocator4PoolE4withNCNvBW_7release0uEBY_",
+              53,
+              0.89
+            ],
+            [
+              "_RNvNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode29eval_shared_stack_direct_leaf",
+              53,
+              0.89
+            ],
+            [
+              "_RNvMs_NtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vmNtB4_2Vm26handle_call_or_return_miss",
+              50,
+              0.84
+            ]
+          ]
+        },
+        "perf_counters_key": {
+          "executed_ops": 86297468,
+          "dispatched_numeric_ops": 11103600,
+          "dispatched_named_property_ops": 9344685,
+          "dispatched_computed_property_ops": 4244692,
+          "dispatched_global_binding_ops": 2179888,
+          "dispatched_call_construct_ops": 5869806,
+          "dispatched_general_ops": 2161058,
+          "binding_boundary_events": 986345,
+          "in_dispatch_fast_calls": 4140942,
+          "in_dispatch_fast_frame_materializations": 880196,
+          "in_dispatch_materialized_frames": 1921891,
+          "native_calls": 952623,
+          "ic_object_hits": 5983056,
+          "property_id_probes": 1042677,
+          "property_text_probes": 32993
+        }
+      },
+      "development/moment/dates": {
+        "main_wall_ms": 3997.57,
+        "ng_wall_ms": 2716.95,
+        "wall_vs_ng": 1.4713,
+        "main_insns": 29151184583,
+        "ng_insns": 25561174062,
+        "insns_vs_ng": 1.1404,
+        "main_ipc_proxy": 7.292,
+        "ng_ipc_proxy": 9.408,
+        "alloc_counters": {
+          "system_page_allocs": 1028,
+          "system_page_frees": 983,
+          "empty_pool_hits": 2131,
+          "page_recycles": 3122,
+          "block_allocs": 8706647,
+          "block_frees": 8706640,
+          "scan_visits": 0
+        },
+        "active_sample": {
+          "active_samples": 9985,
+          "idle_samples_excluded": 9985,
+          "allocator_total_pct": 4.86,
+          "pool_allocate_pct": 2.68,
+          "pool_release_pct": 1.01,
+          "tlv_get_addr_pct": 0.67,
+          "global_alloc_wrappers_pct": 0.49,
+          "top20_active": [
+            [
+              "_RINvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm8dispatch18run_frame_dispatchKb0_EB8_",
+              1938,
+              19.41
+            ],
+            [
+              "_RINvMs_NtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vmNtB5_2Vm8dispatchKb0_EB9_",
+              419,
+              4.2
+            ],
+            [
+              "_RNvMNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode11frame_stackNtNtB4_2vm2Vm25try_fast_return_to_caller",
+              399,
+              4.0
+            ],
+            [
+              "_RNvMs2_NtNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx25try_fast_call_or_resolved",
+              293,
+              2.93
+            ],
+            [
+              "_RINvMs2_NtNtCsfnXDAeJPNdo_3std6thread5localINtB6_8LocalKeyNtNtCsiMANBCVQHnv_3qjs9allocator4PoolE4withNCNvBW_8allocate0OhEBY_",
+              268,
+              2.68
+            ],
+            [
+              "_RNvMs6_NtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode20named_property_cacheNtB5_9CacheData13get_slow_into",
+              249,
+              2.49
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm12inline_props25try_fast_get_method_named",
+              231,
+              2.31
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data22try_captured_cell_load",
+              201,
+              2.01
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data18try_fast_global_op",
+              197,
+              1.97
+            ],
+            [
+              "_RNvMs2_NtNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx19try_fast_call_local",
+              189,
+              1.89
+            ],
+            [
+              "_RNvMs7_NtNtCs93CNxA9ZQ5c_11qjs_runtime8property4atomNtB5_10AtomDomain16mega_lookup_into",
+              147,
+              1.47
+            ],
+            [
+              "_RNvMs2_NtNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx30push_owned_borrowed_args_frame",
+              142,
+              1.42
+            ],
+            [
+              "_RNvNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode14vm_fast_native25eval_fast_native_in_place",
+              102,
+              1.02
+            ],
+            [
+              "_RINvMs2_NtNtCsfnXDAeJPNdo_3std6thread5localINtB6_8LocalKeyNtNtCsiMANBCVQHnv_3qjs9allocator4PoolE4withNCNvBW_7release0uEBY_",
+              101,
+              1.01
+            ],
+            [
+              "_RNvNtNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm9unchecked10fast_frame23materialize_fast_frames",
+              90,
+              0.9
+            ],
+            [
+              "_RNvMs0_NtNtCs93CNxA9ZQ5c_11qjs_runtime5value6layoutNtB5_10NamedStore3get",
+              88,
+              0.88
+            ],
+            [
+              "_RNvNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode14vm_fast_native34try_fast_native_slice_call_in_regs",
+              84,
+              0.84
+            ],
+            [
+              "_RNvMNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode7vm_callNtNtB4_2vm2Vm33try_zero_copy_general_native_call",
+              79,
+              0.79
+            ],
+            [
+              "_RNvMs6_NtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode20named_property_cacheNtB5_9CacheData17get_function_into",
+              77,
+              0.77
+            ],
+            [
+              "_RINvMs_NtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vmNtB5_2Vm19handle_segment_missKb0_EB9_",
+              77,
+              0.77
+            ]
+          ]
+        },
+        "perf_counters_key": {
+          "executed_ops": 153089756,
+          "dispatched_numeric_ops": 19624761,
+          "dispatched_named_property_ops": 27761662,
+          "dispatched_computed_property_ops": 2925877,
+          "dispatched_global_binding_ops": 6255472,
+          "dispatched_call_construct_ops": 13307996,
+          "dispatched_general_ops": 2838091,
+          "binding_boundary_events": 1068029,
+          "in_dispatch_fast_calls": 7248844,
+          "in_dispatch_fast_frame_materializations": 1768942,
+          "in_dispatch_materialized_frames": 3580794,
+          "native_calls": 6052793,
+          "ic_object_hits": 20846362,
+          "property_id_probes": 6321528,
+          "property_text_probes": 908621
+        }
+      },
+      "development/diff/compare": {
+        "main_wall_ms": 2099.93,
+        "ng_wall_ms": 1750.97,
+        "wall_vs_ng": 1.1993,
+        "main_insns": 22022160440,
+        "ng_insns": 20274722160,
+        "insns_vs_ng": 1.0862,
+        "main_ipc_proxy": 10.487,
+        "ng_ipc_proxy": 11.579,
+        "alloc_counters": {
+          "system_page_allocs": 126,
+          "system_page_frees": 80,
+          "empty_pool_hits": 0,
+          "page_recycles": 88,
+          "block_allocs": 9286555,
+          "block_frees": 9286548,
+          "scan_visits": 0
+        },
+        "active_sample": {
+          "active_samples": 7702,
+          "idle_samples_excluded": 7702,
+          "allocator_total_pct": 7.0,
+          "pool_allocate_pct": 3.8,
+          "pool_release_pct": 1.17,
+          "tlv_get_addr_pct": 0.79,
+          "global_alloc_wrappers_pct": 1.23,
+          "top20_active": [
+            [
+              "_RINvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm8dispatch18run_frame_dispatchKb0_EB8_",
+              1945,
+              25.25
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data20try_fast_clear_local",
+              295,
+              3.83
+            ],
+            [
+              "_RINvMs2_NtNtCsfnXDAeJPNdo_3std6thread5localINtB6_8LocalKeyNtNtCsiMANBCVQHnv_3qjs9allocator4PoolE4withNCNvBW_8allocate0OhEBY_",
+              293,
+              3.8
+            ],
+            [
+              "_RNvMs6_NtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode20named_property_cacheNtB5_9CacheData13get_slow_into",
+              275,
+              3.57
+            ],
+            [
+              "_RINvMs_NtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vmNtB5_2Vm8dispatchKb0_EB9_",
+              237,
+              3.08
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data20try_store_local_slow",
+              174,
+              2.26
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data25read_captured_number_cold",
+              170,
+              2.21
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data27try_captured_cell_load_cold",
+              165,
+              2.14
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data27try_captured_cell_load_slow",
+              162,
+              2.1
+            ],
+            [
+              "_RNvMs2_NtNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx25try_fast_call_or_resolved",
+              161,
+              2.09
+            ],
+            [
+              "_RNvMs9_NtNtCs93CNxA9ZQ5c_11qjs_runtime5value9js_stringNtB5_8JsString23property_key_lease_miss",
+              149,
+              1.93
+            ],
+            [
+              "_RNvMs7_NtNtCs93CNxA9ZQ5c_11qjs_runtime8property4atomNtB5_10AtomDomain4find.2938",
+              123,
+              1.6
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm12inline_props30try_fast_get_this_method_named",
+              98,
+              1.27
+            ],
+            [
+              "_RINvMs2_NtNtCsfnXDAeJPNdo_3std6thread5localINtB6_8LocalKeyNtNtCsiMANBCVQHnv_3qjs9allocator4PoolE4withNCNvBW_7release0uEBY_",
+              90,
+              1.17
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data18try_fast_global_op",
+              89,
+              1.16
+            ],
+            [
+              "_RNvMs4_NtNtCs93CNxA9ZQ5c_11qjs_runtime5value6objectNtB5_9ObjectRef16from_ready_named",
+              87,
+              1.13
+            ],
+            [
+              "_RNvMs0_NtNtCs93CNxA9ZQ5c_11qjs_runtime5value6layoutNtB5_10NamedStore3get",
+              84,
+              1.09
+            ],
+            [
+              "_RNvMs2_NtNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx15try_fast_return",
+              76,
+              0.99
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data24try_compare_numbers_slow",
+              73,
+              0.95
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data30try_compare_jump_false_general",
+              69,
+              0.9
+            ]
+          ]
+        },
+        "perf_counters_key": {
+          "executed_ops": 140049838,
+          "dispatched_numeric_ops": 21688159,
+          "dispatched_named_property_ops": 16823971,
+          "dispatched_computed_property_ops": 4864212,
+          "dispatched_global_binding_ops": 1440825,
+          "dispatched_call_construct_ops": 3565677,
+          "dispatched_general_ops": 21748317,
+          "binding_boundary_events": 2288122,
+          "in_dispatch_fast_calls": 2311889,
+          "in_dispatch_fast_frame_materializations": 56650,
+          "in_dispatch_materialized_frames": 58245,
+          "native_calls": 1348501,
+          "ic_object_hits": 13892181,
+          "property_id_probes": 5431145,
+          "property_text_probes": 4147667
+        }
+      },
+      "development/papaparse/csv": {
+        "main_wall_ms": 982.64,
+        "ng_wall_ms": 979.7,
+        "wall_vs_ng": 1.003,
+        "main_insns": 10444673565,
+        "ng_insns": 11777145800,
+        "insns_vs_ng": 0.8869,
+        "main_ipc_proxy": 10.629,
+        "ng_ipc_proxy": 12.021,
+        "alloc_counters": {
+          "system_page_allocs": 742,
+          "system_page_frees": 696,
+          "empty_pool_hits": 31,
+          "page_recycles": 735,
+          "block_allocs": 2364492,
+          "block_frees": 2364485,
+          "scan_visits": 0
+        },
+        "active_sample": {
+          "active_samples": 3513,
+          "idle_samples_excluded": 3513,
+          "allocator_total_pct": 3.81,
+          "pool_allocate_pct": 2.13,
+          "pool_release_pct": 0.54,
+          "tlv_get_addr_pct": 0.57,
+          "global_alloc_wrappers_pct": 0.57,
+          "top20_active": [
+            [
+              "_RINvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm8dispatch18run_frame_dispatchKb0_EB8_",
+              377,
+              10.73
+            ],
+            [
+              "_RINvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm8dispatch18run_frame_dispatchKb1_EB8_",
+              154,
+              4.38
+            ],
+            [
+              "_RINvMs_NtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vmNtB5_2Vm8dispatchKb1_EB9_",
+              111,
+              3.16
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime6regexp2vm6latin114exec_at_latin1",
+              109,
+              3.1
+            ],
+            [
+              "_RNvMNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode11vm_bindingsNtNtB4_2vm2Vm15load_local_slow",
+              105,
+              2.99
+            ],
+            [
+              "_RINvMs_NtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vmNtB5_2Vm8dispatchKb0_EB9_",
+              101,
+              2.88
+            ],
+            [
+              "_RNvMs7_NtNtCs93CNxA9ZQ5c_11qjs_runtime8property4atomNtB5_10AtomDomain4find.2938",
+              92,
+              2.62
+            ],
+            [
+              "_RINvMs2_NtNtCsfnXDAeJPNdo_3std6thread5localINtB6_8LocalKeyNtNtCsiMANBCVQHnv_3qjs9allocator4PoolE4withNCNvBW_8allocate0OhEBY_",
+              75,
+              2.13
+            ],
+            [
+              "_RNvMs5_NtCs93CNxA9ZQ5c_11qjs_runtime2gcNtB5_9GcVisitor11visit_value",
+              72,
+              2.05
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data22try_captured_cell_load",
+              59,
+              1.68
+            ],
+            [
+              "_RNvMNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode11frame_stackNtNtB4_2vm2Vm25try_fast_return_to_caller",
+              59,
+              1.68
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm12inline_props25try_fast_get_method_named",
+              56,
+              1.59
+            ],
+            [
+              "_RNvMs0_NtNtCs93CNxA9ZQ5c_11qjs_runtime5value6layoutNtB5_10NamedStore3get",
+              56,
+              1.59
+            ],
+            [
+              "_RNvNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode14vm_fast_native34try_fast_native_slice_call_in_regs",
+              50,
+              1.42
+            ],
+            [
+              "_RNvNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode14vm_fast_native25eval_fast_native_in_place",
+              50,
+              1.42
+            ],
+            [
+              "_platform_memmove$VARIANT$Haswell",
+              48,
+              1.37
+            ],
+            [
+              "_RNvMNtNtNtCs93CNxA9ZQ5c_11qjs_runtime5value6object16named_propertiesNtB4_9ObjectRef12own_property",
+              46,
+              1.31
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm12inline_props33try_fast_get_named_captured_local",
+              45,
+              1.28
+            ],
+            [
+              "_RNCNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm12inline_props33try_fast_get_named_captured_local0B9_",
+              39,
+              1.11
+            ],
+            [
+              "_RINvMs_NtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vmNtB5_2Vm19handle_segment_missKb1_EB9_",
+              35,
+              1.0
+            ]
+          ]
+        },
+        "perf_counters_key": {
+          "executed_ops": 39827849,
+          "dispatched_numeric_ops": 4387204,
+          "dispatched_named_property_ops": 4377832,
+          "dispatched_computed_property_ops": 1503538,
+          "dispatched_global_binding_ops": 181747,
+          "dispatched_call_construct_ops": 3133076,
+          "dispatched_general_ops": 1551370,
+          "binding_boundary_events": 1236757,
+          "in_dispatch_fast_calls": 909491,
+          "in_dispatch_fast_frame_materializations": 294899,
+          "in_dispatch_materialized_frames": 516055,
+          "native_calls": 2223928,
+          "ic_object_hits": 1697307,
+          "property_id_probes": 3189036,
+          "property_text_probes": 2588299
+        }
+      },
+      "development/js-yaml/document": {
+        "main_wall_ms": 1177.02,
+        "ng_wall_ms": 972.37,
+        "wall_vs_ng": 1.2105,
+        "main_insns": 10715055421,
+        "ng_insns": 9214461860,
+        "insns_vs_ng": 1.1629,
+        "main_ipc_proxy": 9.104,
+        "ng_ipc_proxy": 9.476,
+        "alloc_counters": {
+          "system_page_allocs": 290,
+          "system_page_frees": 244,
+          "empty_pool_hits": 81,
+          "page_recycles": 333,
+          "block_allocs": 1931223,
+          "block_frees": 1931216,
+          "scan_visits": 0
+        },
+        "active_sample": {
+          "active_samples": 4461,
+          "idle_samples_excluded": 4461,
+          "allocator_total_pct": 3.3,
+          "pool_allocate_pct": 1.95,
+          "pool_release_pct": 0.38,
+          "tlv_get_addr_pct": 0.58,
+          "global_alloc_wrappers_pct": 0.38,
+          "top20_active": [
+            [
+              "_RINvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm8dispatch18run_frame_dispatchKb0_EB8_",
+              1509,
+              33.83
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm12inline_props25try_fast_get_method_named",
+              154,
+              3.45
+            ],
+            [
+              "_RNvMs2_NtNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx19try_fast_call_local",
+              146,
+              3.27
+            ],
+            [
+              "_RINvMs_NtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vmNtB5_2Vm8dispatchKb0_EB9_",
+              134,
+              3.0
+            ],
+            [
+              "_RNvMs2_NtNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx25try_fast_call_or_resolved",
+              121,
+              2.71
+            ],
+            [
+              "_RNvMNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode11frame_stackNtNtB4_2vm2Vm25try_fast_return_to_caller",
+              118,
+              2.65
+            ],
+            [
+              "_RNvMs2_NtNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx30push_owned_borrowed_args_frame",
+              117,
+              2.62
+            ],
+            [
+              "_RNvNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode14vm_fast_native25eval_fast_native_in_place",
+              108,
+              2.42
+            ],
+            [
+              "_RNvMs2_NtNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx15try_fast_return",
+              100,
+              2.24
+            ],
+            [
+              "_RINvMs2_NtNtCsfnXDAeJPNdo_3std6thread5localINtB6_8LocalKeyNtNtCsiMANBCVQHnv_3qjs9allocator4PoolE4withNCNvBW_8allocate0OhEBY_",
+              87,
+              1.95
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime6regexp2vm6latin114exec_at_latin1",
+              86,
+              1.93
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data22try_captured_cell_load",
+              76,
+              1.7
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data15try_binary_slow",
+              59,
+              1.32
+            ],
+            [
+              "_RNvNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode14vm_fast_native34try_fast_native_slice_call_in_regs",
+              56,
+              1.26
+            ],
+            [
+              "_RINvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm12inline_props18try_fast_set_namedKb0_EB8_",
+              51,
+              1.14
+            ],
+            [
+              "_RNvMNtNtCs93CNxA9ZQ5c_11qjs_runtime7binding5tableNtB2_15DynamicBindings4cell",
+              51,
+              1.14
+            ],
+            [
+              "_RNvNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode13vm_frame_init31prepare_full_frame_into_storage",
+              49,
+              1.1
+            ],
+            [
+              "_RNvMNtNtNtCs93CNxA9ZQ5c_11qjs_runtime5value4repr6packedNtB2_8RawValue28strict_eq_distinct_heap_cold",
+              45,
+              1.01
+            ],
+            [
+              "_platform_memcmp$VARIANT$Base",
+              39,
+              0.87
+            ],
+            [
+              "_RNvMs0_NtNtCs93CNxA9ZQ5c_11qjs_runtime5value6layoutNtB5_10NamedStore3get",
+              35,
+              0.78
+            ]
+          ]
+        },
+        "perf_counters_key": {
+          "executed_ops": 92111240,
+          "dispatched_numeric_ops": 12276453,
+          "dispatched_named_property_ops": 14364549,
+          "dispatched_computed_property_ops": 972640,
+          "dispatched_global_binding_ops": 322734,
+          "dispatched_call_construct_ops": 6127673,
+          "dispatched_general_ops": 216013,
+          "binding_boundary_events": 18428,
+          "in_dispatch_fast_calls": 3501683,
+          "in_dispatch_fast_frame_materializations": 339824,
+          "in_dispatch_materialized_frames": 636780,
+          "native_calls": 2796803,
+          "ic_object_hits": 9488601,
+          "property_id_probes": 1033626,
+          "property_text_probes": 342067
+        }
+      },
+      "development/big.js/arith": {
+        "main_wall_ms": 721.78,
+        "ng_wall_ms": 819.38,
+        "wall_vs_ng": 0.8809,
+        "main_insns": 10486573761,
+        "ng_insns": 12922425311,
+        "insns_vs_ng": 0.8115,
+        "main_ipc_proxy": 14.529,
+        "ng_ipc_proxy": 15.771,
+        "alloc_counters": {
+          "system_page_allocs": 64,
+          "system_page_frees": 19,
+          "empty_pool_hits": 30,
+          "page_recycles": 57,
+          "block_allocs": 957782,
+          "block_frees": 956631,
+          "scan_visits": 0
+        },
+        "active_sample": {
+          "active_samples": 2584,
+          "idle_samples_excluded": 2584,
+          "allocator_total_pct": 2.13,
+          "pool_allocate_pct": 0.77,
+          "pool_release_pct": 0.5,
+          "tlv_get_addr_pct": 0.27,
+          "global_alloc_wrappers_pct": 0.58,
+          "top20_active": [
+            [
+              "_RINvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm8dispatch18run_frame_dispatchKb0_EB8_",
+              2096,
+              81.11
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm12inline_props17try_fast_get_prop",
+              31,
+              1.2
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm12inline_props17try_fast_set_prop",
+              30,
+              1.16
+            ],
+            [
+              "_RNvNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode8vm_props30fast_number_binary_rem_pow_f64",
+              22,
+              0.85
+            ],
+            [
+              "_RINvMs_NtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vmNtB5_2Vm8dispatchKb0_EB9_",
+              21,
+              0.81
+            ],
+            [
+              "_RINvMs2_NtNtCsfnXDAeJPNdo_3std6thread5localINtB6_8LocalKeyNtNtCsiMANBCVQHnv_3qjs9allocator4PoolE4withNCNvBW_8allocate0OhEBY_",
+              20,
+              0.77
+            ],
+            [
+              "_RNvMs5_NtNtCs93CNxA9ZQ5c_11qjs_runtime5value5arrayNtB5_8ArrayRef3set",
+              13,
+              0.5
+            ],
+            [
+              "_RINvMs2_NtNtCsfnXDAeJPNdo_3std6thread5localINtB6_8LocalKeyNtNtCsiMANBCVQHnv_3qjs9allocator4PoolE4withNCNvBW_7release0uEBY_",
+              13,
+              0.5
+            ],
+            [
+              "_RNvMs5_NtNtCs93CNxA9ZQ5c_11qjs_runtime5value5arrayNtB5_8ArrayRef24direct_dense_index_value",
+              12,
+              0.46
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data30try_compare_jump_false_general",
+              11,
+              0.43
+            ],
+            [
+              "_RNvMs4_NtNtCs93CNxA9ZQ5c_11qjs_runtime5value5arrayNtB5_9ArrayData8has_hole",
+              10,
+              0.39
+            ],
+            [
+              "_RNvXs0_NtCsiMANBCVQHnv_3qjs9allocatorNtB5_18SizeClassAllocatorNtNtNtCs3jiI88Gf6x3_4core5alloc6global11GlobalAlloc7dealloc",
+              10,
+              0.39
+            ],
+            [
+              "_RNvNtCs93CNxA9ZQ5c_11qjs_runtime8property32property_value_key_with_receiver",
+              9,
+              0.35
+            ],
+            [
+              "_platform_memmove$VARIANT$Haswell",
+              9,
+              0.35
+            ],
+            [
+              "_RNvNtCs93CNxA9ZQ5c_11qjs_runtime6symbol17well_known_symbol",
+              9,
+              0.35
+            ],
+            [
+              "_RNvMNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode7vm_callNtNtB4_2vm2Vm33try_zero_copy_general_native_call",
+              8,
+              0.31
+            ],
+            [
+              "_RNvMNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode11frame_stackNtNtB4_2vm2Vm25try_fast_return_to_caller",
+              8,
+              0.31
+            ],
+            [
+              "tlv_get_addr",
+              7,
+              0.27
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm12inline_props25try_fast_get_method_named",
+              6,
+              0.23
+            ],
+            [
+              "_RINvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm12inline_props18try_fast_set_namedKb0_EB8_",
+              6,
+              0.23
+            ]
+          ]
+        },
+        "perf_counters_key": {
+          "executed_ops": 189083667,
+          "dispatched_numeric_ops": 37664949,
+          "dispatched_named_property_ops": 668238,
+          "dispatched_computed_property_ops": 68706776,
+          "dispatched_global_binding_ops": 29415,
+          "dispatched_call_construct_ops": 162036,
+          "dispatched_general_ops": 13272466,
+          "binding_boundary_events": 11414,
+          "in_dispatch_fast_calls": 18302,
+          "in_dispatch_fast_frame_materializations": 17404,
+          "in_dispatch_materialized_frames": 18302,
+          "native_calls": 136503,
+          "ic_object_hits": 119092,
+          "property_id_probes": 134899,
+          "property_text_probes": 144437
+        }
+      },
+      "development/matter-js/simulate": {
+        "main_wall_ms": 1256.8,
+        "ng_wall_ms": 1266.68,
+        "wall_vs_ng": 0.9922,
+        "main_insns": 17061247383,
+        "ng_insns": 17659474267,
+        "insns_vs_ng": 0.9661,
+        "main_ipc_proxy": 13.575,
+        "ng_ipc_proxy": 13.942,
+        "alloc_counters": {
+          "system_page_allocs": 214,
+          "system_page_frees": 167,
+          "empty_pool_hits": 4,
+          "page_recycles": 179,
+          "block_allocs": 753075,
+          "block_frees": 751924,
+          "scan_visits": 0
+        },
+        "active_sample": {
+          "active_samples": 4582,
+          "idle_samples_excluded": 4582,
+          "allocator_total_pct": 0.79,
+          "pool_allocate_pct": 0.33,
+          "pool_release_pct": 0.2,
+          "tlv_get_addr_pct": 0.2,
+          "global_alloc_wrappers_pct": 0.07,
+          "top20_active": [
+            [
+              "_RINvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm8dispatch18run_frame_dispatchKb0_EB8_",
+              3294,
+              71.89
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm12inline_props27try_fast_get_named_same_reg",
+              328,
+              7.16
+            ],
+            [
+              "_RINvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm12inline_props18try_fast_set_namedKb0_EB8_",
+              226,
+              4.93
+            ],
+            [
+              "_RNvMs2_NtNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx25try_fast_call_or_resolved",
+              58,
+              1.27
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm12inline_props17try_fast_get_prop",
+              54,
+              1.18
+            ],
+            [
+              "_RNvMs5_NtNtCs93CNxA9ZQ5c_11qjs_runtime5value5arrayNtB5_8ArrayRef24direct_dense_index_value",
+              40,
+              0.87
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data30try_compare_jump_false_general",
+              39,
+              0.85
+            ],
+            [
+              "_RINvMs_NtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vmNtB5_2Vm8dispatchKb0_EB9_",
+              35,
+              0.76
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm12inline_props25try_fast_get_method_named",
+              34,
+              0.74
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data18try_fast_global_op",
+              32,
+              0.7
+            ],
+            [
+              "_RNvMs2_NtNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx15try_fast_return",
+              30,
+              0.65
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data22try_captured_cell_load",
+              23,
+              0.5
+            ],
+            [
+              "_RNvNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode29eval_shared_stack_direct_leaf",
+              23,
+              0.5
+            ],
+            [
+              "_RNvMNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode11frame_stackNtNtB4_2vm2Vm25try_fast_return_to_caller",
+              16,
+              0.35
+            ],
+            [
+              "_RINvMs2_NtNtCsfnXDAeJPNdo_3std6thread5localINtB6_8LocalKeyNtNtCsiMANBCVQHnv_3qjs9allocator4PoolE4withNCNvBW_8allocate0OhEBY_",
+              15,
+              0.33
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm12inline_props18try_fast_get_index",
+              12,
+              0.26
+            ],
+            [
+              "_RNCNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm12inline_props33try_fast_get_named_captured_local0B9_",
+              10,
+              0.22
+            ],
+            [
+              "_RINvMs_NtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2irNtB5_8Bytecode14build_from_opsNCNvMNtB7_16binding_metadataBM_13from_compiler0EB9_",
+              10,
+              0.22
+            ],
+            [
+              "tlv_get_addr",
+              9,
+              0.2
+            ],
+            [
+              "_RINvMs2_NtNtCsfnXDAeJPNdo_3std6thread5localINtB6_8LocalKeyNtNtCsiMANBCVQHnv_3qjs9allocator4PoolE4withNCNvBW_7release0uEBY_",
+              9,
+              0.2
+            ]
+          ]
+        },
+        "perf_counters_key": {
+          "executed_ops": 229348352,
+          "dispatched_numeric_ops": 64104772,
+          "dispatched_named_property_ops": 73306408,
+          "dispatched_computed_property_ops": 15186961,
+          "dispatched_global_binding_ops": 703094,
+          "dispatched_call_construct_ops": 1011132,
+          "dispatched_general_ops": 121954,
+          "binding_boundary_events": 962,
+          "in_dispatch_fast_calls": 591021,
+          "in_dispatch_fast_frame_materializations": 39902,
+          "in_dispatch_materialized_frames": 77631,
+          "native_calls": 342980,
+          "ic_object_hits": 64044582,
+          "property_id_probes": 115874,
+          "property_text_probes": 43934
+        }
+      },
+      "development/graphlib/paths": {
+        "main_wall_ms": 555.32,
+        "ng_wall_ms": 448.34,
+        "wall_vs_ng": 1.2386,
+        "main_insns": 5238180050,
+        "ng_insns": 4909225796,
+        "insns_vs_ng": 1.067,
+        "main_ipc_proxy": 9.433,
+        "ng_ipc_proxy": 10.95,
+        "alloc_counters": {
+          "system_page_allocs": 295,
+          "system_page_frees": 248,
+          "empty_pool_hits": 52,
+          "page_recycles": 308,
+          "block_allocs": 1329972,
+          "block_frees": 1329965,
+          "scan_visits": 0
+        },
+        "active_sample": {
+          "active_samples": 1977,
+          "idle_samples_excluded": 1977,
+          "allocator_total_pct": 4.2,
+          "pool_allocate_pct": 2.63,
+          "pool_release_pct": 0.66,
+          "tlv_get_addr_pct": 0.46,
+          "global_alloc_wrappers_pct": 0.46,
+          "top20_active": [
+            [
+              "_RINvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm8dispatch18run_frame_dispatchKb0_EB8_",
+              438,
+              22.15
+            ],
+            [
+              "_RNvMs_NtNtNtCs93CNxA9ZQ5c_11qjs_runtime5value6layout4editNtB6_6Lookup6remove",
+              83,
+              4.2
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data20try_store_local_slow",
+              73,
+              3.69
+            ],
+            [
+              "_RNvMs2_NtNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx25try_fast_call_or_resolved",
+              70,
+              3.54
+            ],
+            [
+              "_RINvMs2_NtNtCsfnXDAeJPNdo_3std6thread5localINtB6_8LocalKeyNtNtCsiMANBCVQHnv_3qjs9allocator4PoolE4withNCNvBW_8allocate0OhEBY_",
+              52,
+              2.63
+            ],
+            [
+              "_RINvMs_NtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vmNtB5_2Vm8dispatchKb0_EB9_",
+              52,
+              2.63
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data20try_fast_clear_local",
+              50,
+              2.53
+            ],
+            [
+              "_RNvMNtNtNtCs93CNxA9ZQ5c_11qjs_runtime5value6object10data_writeNtB4_9ObjectRef29write_or_create_data_key_impl",
+              49,
+              2.48
+            ],
+            [
+              "_RNvMs0_NtNtCs93CNxA9ZQ5c_11qjs_runtime5value6layoutNtB5_10NamedStore6lookup",
+              42,
+              2.12
+            ],
+            [
+              "_RNvNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode13vm_frame_init31prepare_full_frame_into_storage",
+              34,
+              1.72
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm12inline_props30try_fast_get_this_method_named",
+              31,
+              1.57
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm12inline_props24try_fast_set_string_prop",
+              30,
+              1.52
+            ],
+            [
+              "_RINvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm8dispatch18run_frame_dispatchKb1_EB8_",
+              26,
+              1.32
+            ],
+            [
+              "_RNvMNtNtNtCs93CNxA9ZQ5c_11qjs_runtime5value6layout4hostNtB4_10NamedStore14read_data_slot",
+              25,
+              1.26
+            ],
+            [
+              "_RNvMs2_NtNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx15try_fast_return",
+              25,
+              1.26
+            ],
+            [
+              "_RNvMNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode11frame_stackNtNtB4_2vm2Vm25try_fast_return_to_caller",
+              24,
+              1.21
+            ],
+            [
+              "_platform_memmove$VARIANT$Haswell",
+              23,
+              1.16
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm12inline_props27try_fast_get_named_same_reg",
+              19,
+              0.96
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm12inline_props17try_fast_set_prop",
+              16,
+              0.81
+            ],
+            [
+              "_RNvNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode29eval_shared_stack_direct_leaf",
+              15,
+              0.76
+            ]
+          ]
+        },
+        "perf_counters_key": {
+          "executed_ops": 25573904,
+          "dispatched_numeric_ops": 1132942,
+          "dispatched_named_property_ops": 4816967,
+          "dispatched_computed_property_ops": 4086816,
+          "dispatched_global_binding_ops": 110040,
+          "dispatched_call_construct_ops": 1086885,
+          "dispatched_general_ops": 3230130,
+          "binding_boundary_events": 8024,
+          "in_dispatch_fast_calls": 821358,
+          "in_dispatch_fast_frame_materializations": 117728,
+          "in_dispatch_materialized_frames": 138833,
+          "native_calls": 161605,
+          "ic_object_hits": 4380621,
+          "property_id_probes": 1660209,
+          "property_text_probes": 65873
+        }
+      }
+    },
+    "ext": {
+      "external/sunspider-1.0/bitops-bitwise-and": {
+        "main_wall_ms": 62.96,
+        "ng_wall_ms": 21.48,
+        "wall_vs_ng": 2.9319,
+        "main_insns": 947323663,
+        "ng_insns": 319167602,
+        "insns_vs_ng": 2.9681,
+        "main_ipc_proxy": 15.046,
+        "ng_ipc_proxy": 14.862,
+        "alloc_counters": {
+          "system_page_allocs": 41,
+          "system_page_frees": 0,
+          "empty_pool_hits": 0,
+          "page_recycles": 4,
+          "block_allocs": 10787,
+          "block_frees": 10780,
+          "scan_visits": 0
+        },
+        "active_sample": {
+          "active_samples": 103,
+          "idle_samples_excluded": 103,
+          "allocator_total_pct": 0.97,
+          "pool_allocate_pct": 0.0,
+          "pool_release_pct": 0.97,
+          "tlv_get_addr_pct": 0.0,
+          "global_alloc_wrappers_pct": 0.0,
+          "top20_active": [
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data18try_fast_global_op",
+              42,
+              40.78
+            ],
+            [
+              "_RINvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm8dispatch18run_frame_dispatchKb1_EB8_",
+              37,
+              35.92
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data24try_compare_numbers_slow",
+              8,
+              7.77
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data27try_captured_cell_load_slow",
+              6,
+              5.83
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data30try_compare_jump_false_general",
+              4,
+              3.88
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data22try_captured_cell_load",
+              2,
+              1.94
+            ],
+            [
+              "_RNvNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode8vm_props26fast_number_binary_numbers",
+              2,
+              1.94
+            ],
+            [
+              "_platform_memmove$VARIANT$Haswell",
+              1,
+              0.97
+            ],
+            [
+              "_RINvMs2_NtNtCsfnXDAeJPNdo_3std6thread5localINtB6_8LocalKeyNtNtCsiMANBCVQHnv_3qjs9allocator4PoolE4withNCNvBW_7release0uEBY_",
+              1,
+              0.97
+            ]
+          ]
+        },
+        "perf_counters_key": {
+          "executed_ops": 7800043,
+          "dispatched_numeric_ops": 1800000,
+          "dispatched_named_property_ops": 0,
+          "dispatched_computed_property_ops": 0,
+          "dispatched_global_binding_ops": 1200002,
+          "dispatched_call_construct_ops": 1,
+          "dispatched_general_ops": 1800018,
+          "binding_boundary_events": 1800013,
+          "in_dispatch_fast_calls": 0,
+          "in_dispatch_fast_frame_materializations": 0,
+          "in_dispatch_materialized_frames": 0,
+          "native_calls": 1,
+          "ic_object_hits": 0,
+          "property_id_probes": 1014,
+          "property_text_probes": 1254
+        }
+      },
+      "external/sunspider-1.0/math-partial-sums": {
+        "main_wall_ms": 32.2,
+        "ng_wall_ms": 17.87,
+        "wall_vs_ng": 1.8019,
+        "main_insns": 369092733,
+        "ng_insns": 191606684,
+        "insns_vs_ng": 1.9263,
+        "main_ipc_proxy": 11.462,
+        "ng_ipc_proxy": 10.722,
+        "alloc_counters": {
+          "system_page_allocs": 41,
+          "system_page_frees": 0,
+          "empty_pool_hits": 0,
+          "page_recycles": 4,
+          "block_allocs": 12059,
+          "block_frees": 12052,
+          "scan_visits": 0
+        },
+        "active_sample": null,
+        "perf_counters_key": {
+          "executed_ops": 3174792,
+          "dispatched_numeric_ops": 952355,
+          "dispatched_named_property_ops": 126976,
+          "dispatched_computed_property_ops": 0,
+          "dispatched_global_binding_ops": 793665,
+          "dispatched_call_construct_ops": 126982,
+          "dispatched_general_ops": 761993,
+          "binding_boundary_events": 761986,
+          "in_dispatch_fast_calls": 0,
+          "in_dispatch_fast_frame_materializations": 0,
+          "in_dispatch_materialized_frames": 0,
+          "native_calls": 63489,
+          "ic_object_hits": 126972,
+          "property_id_probes": 1106,
+          "property_text_probes": 1434
+        }
+      },
+      "external/sunspider-1.0/crypto-md5": {
+        "main_wall_ms": 20.85,
+        "ng_wall_ms": 12.87,
+        "wall_vs_ng": 1.6198,
+        "main_insns": 212933502,
+        "ng_insns": 132938103,
+        "insns_vs_ng": 1.6017,
+        "main_ipc_proxy": 10.211,
+        "ng_ipc_proxy": 10.326,
+        "alloc_counters": {
+          "system_page_allocs": 45,
+          "system_page_frees": 0,
+          "empty_pool_hits": 0,
+          "page_recycles": 8,
+          "block_allocs": 34278,
+          "block_frees": 34271,
+          "scan_visits": 0
+        },
+        "active_sample": null,
+        "perf_counters_key": {
+          "executed_ops": 1681202,
+          "dispatched_numeric_ops": 978243,
+          "dispatched_named_property_ops": 31948,
+          "dispatched_computed_property_ops": 63380,
+          "dispatched_global_binding_ops": 10,
+          "dispatched_call_construct_ops": 127959,
+          "dispatched_general_ops": 15892,
+          "binding_boundary_events": 18,
+          "in_dispatch_fast_calls": 112092,
+          "in_dispatch_fast_frame_materializations": 41,
+          "in_dispatch_materialized_frames": 122,
+          "native_calls": 15859,
+          "ic_object_hits": 0,
+          "property_id_probes": 1169,
+          "property_text_probes": 9417
+        }
+      },
+      "external/sunspider-1.0/crypto-sha1": {
+        "main_wall_ms": 19.89,
+        "ng_wall_ms": 13.78,
+        "wall_vs_ng": 1.4431,
+        "main_insns": 196712817,
+        "ng_insns": 138016330,
+        "insns_vs_ng": 1.4253,
+        "main_ipc_proxy": 9.89,
+        "ng_ipc_proxy": 10.014,
+        "alloc_counters": {
+          "system_page_allocs": 44,
+          "system_page_frees": 0,
+          "empty_pool_hits": 0,
+          "page_recycles": 7,
+          "block_allocs": 26118,
+          "block_frees": 26111,
+          "scan_visits": 0
+        },
+        "active_sample": null,
+        "perf_counters_key": {
+          "executed_ops": 1838127,
+          "dispatched_numeric_ops": 940937,
+          "dispatched_named_property_ops": 20350,
+          "dispatched_computed_property_ops": 98492,
+          "dispatched_global_binding_ops": 11,
+          "dispatched_call_construct_ops": 122134,
+          "dispatched_general_ops": 10126,
+          "binding_boundary_events": 18,
+          "in_dispatch_fast_calls": 112021,
+          "in_dispatch_fast_frame_materializations": 11,
+          "in_dispatch_materialized_frames": 12,
+          "native_calls": 10108,
+          "ic_object_hits": 0,
+          "property_id_probes": 1157,
+          "property_text_probes": 6456
+        }
+      },
+      "external/sunspider-1.0/date-format-tofte": {
+        "main_wall_ms": 114.31,
+        "ng_wall_ms": 76.05,
+        "wall_vs_ng": 1.5032,
+        "main_insns": 1051838259,
+        "ng_insns": 796764514,
+        "insns_vs_ng": 1.3201,
+        "main_ipc_proxy": 9.201,
+        "ng_ipc_proxy": 10.478,
+        "alloc_counters": {
+          "system_page_allocs": 313,
+          "system_page_frees": 268,
+          "empty_pool_hits": 0,
+          "page_recycles": 276,
+          "block_allocs": 436342,
+          "block_frees": 436335,
+          "scan_visits": 0
+        },
+        "active_sample": {
+          "active_samples": 291,
+          "idle_samples_excluded": 292,
+          "allocator_total_pct": 3.09,
+          "pool_allocate_pct": 1.72,
+          "pool_release_pct": 0.69,
+          "tlv_get_addr_pct": 0.69,
+          "global_alloc_wrappers_pct": 0.0,
+          "top20_active": [
+            [
+              "_RNvMs_NtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode9vm_scopesNtNtB6_2vm2Vm17instantiate_scope",
+              23,
+              7.9
+            ],
+            [
+              "_RNvMs_NtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode9vm_scopesNtNtB6_2vm2Vm23prepare_scope_cursor_at",
+              18,
+              6.19
+            ],
+            [
+              "_RNvMs5_NtCs93CNxA9ZQ5c_11qjs_runtime2gcNtB5_9GcVisitor14visit_function.3041",
+              11,
+              3.78
+            ],
+            [
+              "_RNvMs8_NtNtCs93CNxA9ZQ5c_11qjs_runtime8function5valueNtB5_8Function23new_user_compiled_inner",
+              10,
+              3.44
+            ],
+            [
+              "_RINvMs6_NtCs490qolzXIkh_9hashbrown3rawINtB6_8RawTableTThjEjEE14reserve_rehashNCINvNtB8_3map11make_hasherBQ_jINtNtCs3jiI88Gf6x3_4core4hash18BuildHasherDefaultNtNtCs93CNxA9ZQ5c_11qjs_runtime2gc10GcIdHasherEE0EB2z_",
+              10,
+              3.44
+            ],
+            [
+              "_RINvMs_NtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vmNtB5_2Vm8dispatchKb1_EB9_",
+              8,
+              2.75
+            ],
+            [
+              "_RINvMs5_NtCs93CNxA9ZQ5c_11qjs_runtime2gcNtB6_9GcVisitor9record_idNCNvB2_18visit_binding_cell0EB8_",
+              8,
+              2.75
+            ],
+            [
+              "_RINvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm8dispatch18run_frame_dispatchKb0_EB8_",
+              8,
+              2.75
+            ],
+            [
+              "_RNvMNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode10vm_captureNtNtB4_2vm2Vm30ensure_upvalue_for_parent_slot",
+              8,
+              2.75
+            ],
+            [
+              "_RINvMs5_NtCs93CNxA9ZQ5c_11qjs_runtime2gcNtB6_9GcVisitor9record_idNCNvB2_18visit_binding_cell0EB8_.3143",
+              7,
+              2.41
+            ],
+            [
+              "madvise",
+              7,
+              2.41
+            ],
+            [
+              "_RNvNtCs93CNxA9ZQ5c_11qjs_runtime2gc30collect_cycles_and_sweep_inner",
+              7,
+              2.41
+            ],
+            [
+              "_RNvMs4_NtCs93CNxA9ZQ5c_11qjs_runtime2gcNtB5_6GcNode11visit_edges",
+              6,
+              2.06
+            ],
+            [
+              "_RNvMs0_NtNtCs93CNxA9ZQ5c_11qjs_runtime5value6layoutNtB5_10NamedStore3get",
+              5,
+              1.72
+            ],
+            [
+              "_RINvMs2_NtNtCsfnXDAeJPNdo_3std6thread5localINtB6_8LocalKeyNtNtCsiMANBCVQHnv_3qjs9allocator4PoolE4withNCNvBW_8allocate0OhEBY_",
+              5,
+              1.72
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data30try_compare_jump_false_general",
+              5,
+              1.72
+            ],
+            [
+              "_RNvNtCs93CNxA9ZQ5c_11qjs_runtime10operations23eval_binary_without_env",
+              5,
+              1.72
+            ],
+            [
+              "_RINvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm8dispatch18run_frame_dispatchKb1_EB8_",
+              5,
+              1.72
+            ],
+            [
+              "_platform_memmove$VARIANT$Haswell",
+              5,
+              1.72
+            ],
+            [
+              "_RNvNtNtCs93CNxA9ZQ5c_11qjs_runtime8function4call19prove_lexical_scope",
+              4,
+              1.37
+            ]
+          ]
+        },
+        "perf_counters_key": {
+          "executed_ops": 1965014,
+          "dispatched_numeric_ops": 235604,
+          "dispatched_named_property_ops": 244002,
+          "dispatched_computed_property_ops": 268000,
+          "dispatched_global_binding_ops": 21003,
+          "dispatched_call_construct_ops": 33002,
+          "dispatched_general_ops": 44014,
+          "binding_boundary_events": 2508,
+          "in_dispatch_fast_calls": 0,
+          "in_dispatch_fast_frame_materializations": 0,
+          "in_dispatch_materialized_frames": 0,
+          "native_calls": 13502,
+          "ic_object_hits": 12475,
+          "property_id_probes": 53619,
+          "property_text_probes": 55772
+        }
+      },
+      "external/sunspider-1.0/bitops-3bit-bits-in-byte": {
+        "main_wall_ms": 20.67,
+        "ng_wall_ms": 14.71,
+        "wall_vs_ng": 1.4052,
+        "main_insns": 242056583,
+        "ng_insns": 168739912,
+        "insns_vs_ng": 1.4345,
+        "main_ipc_proxy": 11.71,
+        "ng_ipc_proxy": 11.471,
+        "alloc_counters": {
+          "system_page_allocs": 41,
+          "system_page_frees": 0,
+          "empty_pool_hits": 0,
+          "page_recycles": 4,
+          "block_allocs": 11433,
+          "block_frees": 11426,
+          "scan_visits": 0
+        },
+        "active_sample": null,
+        "perf_counters_key": {
+          "executed_ops": 3075545,
+          "dispatched_numeric_ops": 2048500,
+          "dispatched_named_property_ops": 0,
+          "dispatched_computed_property_ops": 0,
+          "dispatched_global_binding_ops": 2,
+          "dispatched_call_construct_ops": 128002,
+          "dispatched_general_ops": 18,
+          "binding_boundary_events": 10,
+          "in_dispatch_fast_calls": 127999,
+          "in_dispatch_fast_frame_materializations": 0,
+          "in_dispatch_materialized_frames": 0,
+          "native_calls": 1,
+          "ic_object_hits": 0,
+          "property_id_probes": 1006,
+          "property_text_probes": 1248
+        }
+      },
+      "external/sunspider-1.0/bitops-nsieve-bits": {
+        "main_wall_ms": 33.32,
+        "ng_wall_ms": 23.99,
+        "wall_vs_ng": 1.3888,
+        "main_insns": 461360059,
+        "ng_insns": 351044876,
+        "insns_vs_ng": 1.3142,
+        "main_ipc_proxy": 13.845,
+        "ng_ipc_proxy": 14.63,
+        "alloc_counters": {
+          "system_page_allocs": 41,
+          "system_page_frees": 0,
+          "empty_pool_hits": 0,
+          "page_recycles": 4,
+          "block_allocs": 12138,
+          "block_frees": 12131,
+          "scan_visits": 0
+        },
+        "active_sample": null,
+        "perf_counters_key": {
+          "executed_ops": 7365590,
+          "dispatched_numeric_ops": 3358804,
+          "dispatched_named_property_ops": 5001,
+          "dispatched_computed_property_ops": 1424718,
+          "dispatched_global_binding_ops": 10002,
+          "dispatched_call_construct_ops": 4,
+          "dispatched_general_ops": 418264,
+          "binding_boundary_events": 12,
+          "in_dispatch_fast_calls": 2,
+          "in_dispatch_fast_frame_materializations": 1,
+          "in_dispatch_materialized_frames": 1,
+          "native_calls": 2,
+          "ic_object_hits": 0,
+          "property_id_probes": 1024,
+          "property_text_probes": 1268
+        }
+      },
+      "external/sunspider-1.0/controlflow-recursive": {
+        "main_wall_ms": 18.02,
+        "ng_wall_ms": 13.23,
+        "wall_vs_ng": 1.3622,
+        "main_insns": 204155224,
+        "ng_insns": 140347821,
+        "insns_vs_ng": 1.4546,
+        "main_ipc_proxy": 11.33,
+        "ng_ipc_proxy": 10.61,
+        "alloc_counters": {
+          "system_page_allocs": 41,
+          "system_page_frees": 0,
+          "empty_pool_hits": 0,
+          "page_recycles": 4,
+          "block_allocs": 12176,
+          "block_frees": 12169,
+          "scan_visits": 0
+        },
+        "active_sample": null,
+        "perf_counters_key": {
+          "executed_ops": 1651186,
+          "dispatched_numeric_ops": 311281,
+          "dispatched_named_property_ops": 0,
+          "dispatched_computed_property_ops": 0,
+          "dispatched_global_binding_ops": 13,
+          "dispatched_call_construct_ops": 245490,
+          "dispatched_general_ops": 21,
+          "binding_boundary_events": 10,
+          "in_dispatch_fast_calls": 245470,
+          "in_dispatch_fast_frame_materializations": 16,
+          "in_dispatch_materialized_frames": 1603,
+          "native_calls": 1,
+          "ic_object_hits": 0,
+          "property_id_probes": 1017,
+          "property_text_probes": 1258
+        }
+      },
+      "external/jetstream3-js-subset/hash-map": {
+        "main_wall_ms": 512.19,
+        "ng_wall_ms": 379.96,
+        "wall_vs_ng": 1.348,
+        "main_insns": 6777613698,
+        "ng_insns": 4842112120,
+        "insns_vs_ng": 1.3997,
+        "main_ipc_proxy": 13.233,
+        "ng_ipc_proxy": 12.744,
+        "alloc_counters": {
+          "system_page_allocs": 253,
+          "system_page_frees": 207,
+          "empty_pool_hits": 0,
+          "page_recycles": 215,
+          "block_allocs": 914415,
+          "block_frees": 914408,
+          "scan_visits": 0
+        },
+        "active_sample": {
+          "active_samples": 1759,
+          "idle_samples_excluded": 1759,
+          "allocator_total_pct": 2.27,
+          "pool_allocate_pct": 1.02,
+          "pool_release_pct": 0.4,
+          "tlv_get_addr_pct": 0.57,
+          "global_alloc_wrappers_pct": 0.28,
+          "top20_active": [
+            [
+              "_RINvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm8dispatch18run_frame_dispatchKb0_EB8_",
+              675,
+              38.37
+            ],
+            [
+              "_RNvMs2_NtNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx25try_fast_call_or_resolved",
+              148,
+              8.41
+            ],
+            [
+              "_RINvMs_NtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vmNtB5_2Vm8dispatchKb0_EB9_",
+              74,
+              4.21
+            ],
+            [
+              "_RNvMs2_NtNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx15try_fast_return",
+              65,
+              3.7
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm12inline_props30try_fast_get_this_method_named",
+              62,
+              3.52
+            ],
+            [
+              "_RNvMNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode11frame_stackNtNtB4_2vm2Vm25try_fast_return_to_caller",
+              37,
+              2.1
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm12inline_props23try_fast_set_named_this",
+              31,
+              1.76
+            ],
+            [
+              "_RNvNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode29eval_shared_stack_direct_leaf",
+              30,
+              1.71
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data30try_compare_jump_false_general",
+              28,
+              1.59
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm12inline_props25try_fast_get_method_named",
+              28,
+              1.59
+            ],
+            [
+              "_RNvMNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11general_opsNtB4_2Vm11op_get_prop",
+              25,
+              1.42
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm12inline_props27try_fast_get_named_same_reg",
+              23,
+              1.31
+            ],
+            [
+              "_RNvMs2_NtNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx30push_owned_borrowed_args_frame",
+              23,
+              1.31
+            ],
+            [
+              "_RNvNtNtCs93CNxA9ZQ5c_11qjs_runtime6number10formatting19number_to_js_string",
+              23,
+              1.31
+            ],
+            [
+              "_RNvMs2_NtNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx19try_fast_call_local",
+              18,
+              1.02
+            ],
+            [
+              "_RNvMNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11general_opsNtB4_2Vm17op_get_prop_named",
+              18,
+              1.02
+            ],
+            [
+              "_RINvMs2_NtNtCsfnXDAeJPNdo_3std6thread5localINtB6_8LocalKeyNtNtCsiMANBCVQHnv_3qjs9allocator4PoolE4withNCNvBW_8allocate0OhEBY_",
+              18,
+              1.02
+            ],
+            [
+              "_RNvMs_NtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vmNtB4_2Vm26handle_call_or_return_miss",
+              17,
+              0.97
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data21try_inline_general_op",
+              16,
+              0.91
+            ],
+            [
+              "_RNvMNtNtNtCs93CNxA9ZQ5c_11qjs_runtime5value6layout4hostNtB4_10NamedStore14read_data_slot",
+              15,
+              0.85
+            ]
+          ]
+        },
+        "perf_counters_key": {
+          "executed_ops": 53459832,
+          "dispatched_numeric_ops": 5581243,
+          "dispatched_named_property_ops": 10549127,
+          "dispatched_computed_property_ops": 1489852,
+          "dispatched_global_binding_ops": 23,
+          "dispatched_call_construct_ops": 3150083,
+          "dispatched_general_ops": 1890101,
+          "binding_boundary_events": 11,
+          "in_dispatch_fast_calls": 3060043,
+          "in_dispatch_fast_frame_materializations": 180018,
+          "in_dispatch_materialized_frames": 270017,
+          "native_calls": 23,
+          "ic_object_hits": 8797407,
+          "property_id_probes": 361344,
+          "property_text_probes": 705724
+        }
+      },
+      "external/jetstream3-js-subset/gaussian-blur": {
+        "main_wall_ms": 1064.97,
+        "ng_wall_ms": 763.06,
+        "wall_vs_ng": 1.3957,
+        "main_insns": 13114235366,
+        "ng_insns": 10544762888,
+        "insns_vs_ng": 1.2437,
+        "main_ipc_proxy": 12.314,
+        "ng_ipc_proxy": 13.819,
+        "alloc_counters": {
+          "system_page_allocs": 42,
+          "system_page_frees": 0,
+          "empty_pool_hits": 0,
+          "page_recycles": 5,
+          "block_allocs": 737507,
+          "block_frees": 737500,
+          "scan_visits": 0
+        },
+        "active_sample": {
+          "active_samples": 3785,
+          "idle_samples_excluded": 3786,
+          "allocator_total_pct": 0.85,
+          "pool_allocate_pct": 0.29,
+          "pool_release_pct": 0.26,
+          "tlv_get_addr_pct": 0.08,
+          "global_alloc_wrappers_pct": 0.21,
+          "top20_active": [
+            [
+              "_RINvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm8dispatch18run_frame_dispatchKb0_EB8_",
+              1533,
+              40.5
+            ],
+            [
+              "_RNvNtCs93CNxA9ZQ5c_11qjs_runtime11typed_array41typed_array_length_for_buffer_byte_length",
+              279,
+              7.37
+            ],
+            [
+              "_RNvNtNtCs93CNxA9ZQ5c_11qjs_runtime11typed_array7element16set_view_element",
+              207,
+              5.47
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm12inline_props17try_fast_get_prop",
+              165,
+              4.36
+            ],
+            [
+              "_RNvNtNtCs93CNxA9ZQ5c_11qjs_runtime11typed_array7element16get_view_element",
+              159,
+              4.2
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data21try_binary_const_slow",
+              159,
+              4.2
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm12inline_props17try_fast_set_prop",
+              139,
+              3.67
+            ],
+            [
+              "_RNvNtCs93CNxA9ZQ5c_11qjs_runtime11typed_array18typed_array_length",
+              124,
+              3.28
+            ],
+            [
+              "_RNvNtCs93CNxA9ZQ5c_11qjs_runtime12array_buffer18buffer_byte_length",
+              114,
+              3.01
+            ],
+            [
+              "_RNvNtNtCs93CNxA9ZQ5c_11qjs_runtime11typed_array7element12read_element",
+              104,
+              2.75
+            ],
+            [
+              "_RNvNtCs93CNxA9ZQ5c_11qjs_runtime11typed_array27typed_array_buffer_detached",
+              96,
+              2.54
+            ],
+            [
+              "_RNvNtNtCs93CNxA9ZQ5c_11qjs_runtime11typed_array7element41try_set_integer_indexed_primitive_element",
+              86,
+              2.27
+            ],
+            [
+              "_RNvNtNtCs93CNxA9ZQ5c_11qjs_runtime11typed_array7element13write_element",
+              60,
+              1.59
+            ],
+            [
+              "_RNvNtNtCs93CNxA9ZQ5c_11qjs_runtime11typed_array7element21coerce_number_element",
+              56,
+              1.48
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm12inline_props29try_fast_set_typed_array_prop",
+              51,
+              1.35
+            ],
+            [
+              "_platform_memmove$VARIANT$Haswell",
+              49,
+              1.29
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data24try_captured_cell_assign",
+              49,
+              1.29
+            ],
+            [
+              "_RINvMs_NtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vmNtB5_2Vm8dispatchKb0_EB9_",
+              44,
+              1.16
+            ],
+            [
+              "_RNvNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode8vm_props26fast_number_binary_numbers",
+              43,
+              1.14
+            ],
+            [
+              "_RNvNtNtCs93CNxA9ZQ5c_11qjs_runtime11typed_array7element21integer_indexed_value",
+              37,
+              0.98
+            ]
+          ]
+        },
+        "perf_counters_key": {
+          "executed_ops": 114564010,
+          "dispatched_numeric_ops": 77077536,
+          "dispatched_named_property_ops": 360021,
+          "dispatched_computed_property_ops": 8300000,
+          "dispatched_global_binding_ops": 32,
+          "dispatched_call_construct_ops": 360017,
+          "dispatched_general_ops": 5040056,
+          "binding_boundary_events": 4680026,
+          "in_dispatch_fast_calls": 360000,
+          "in_dispatch_fast_frame_materializations": 0,
+          "in_dispatch_materialized_frames": 0,
+          "native_calls": 8,
+          "ic_object_hits": 0,
+          "property_id_probes": 1104,
+          "property_text_probes": 1343
+        }
+      },
+      "external/sunspider-1.0/3d-raytrace": {
+        "main_wall_ms": 38.59,
+        "ng_wall_ms": 29.66,
+        "wall_vs_ng": 1.3009,
+        "main_insns": 391372181,
+        "ng_insns": 328414907,
+        "insns_vs_ng": 1.1917,
+        "main_ipc_proxy": 10.142,
+        "ng_ipc_proxy": 11.071,
+        "alloc_counters": {
+          "system_page_allocs": 55,
+          "system_page_frees": 10,
+          "empty_pool_hits": 0,
+          "page_recycles": 18,
+          "block_allocs": 70853,
+          "block_frees": 70846,
+          "scan_visits": 0
+        },
+        "active_sample": {
+          "active_samples": 15,
+          "idle_samples_excluded": 15,
+          "allocator_total_pct": 0.0,
+          "pool_allocate_pct": 0.0,
+          "pool_release_pct": 0.0,
+          "tlv_get_addr_pct": 0.0,
+          "global_alloc_wrappers_pct": 0.0,
+          "top20_active": [
+            [
+              "_RINvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm8dispatch18run_frame_dispatchKb0_EB8_",
+              5,
+              33.33
+            ],
+            [
+              "_RNvNtCs93CNxA9ZQ5c_11qjs_runtime10operations23eval_binary_without_env",
+              1,
+              6.67
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data27try_binary_const_non_number",
+              1,
+              6.67
+            ],
+            [
+              "_RNvMs5_NtCs93CNxA9ZQ5c_11qjs_runtime2gcNtB5_9GcVisitor14visit_function.3041",
+              1,
+              6.67
+            ],
+            [
+              "_RNvMs0_NtNtCs93CNxA9ZQ5c_11qjs_runtime5value6objectNtB5_9Prototype8to_value",
+              1,
+              6.67
+            ],
+            [
+              "_RNvNtNtCs93CNxA9ZQ5c_11qjs_runtime5array4join21array_join_array_like",
+              1,
+              6.67
+            ],
+            [
+              "_RNvNtCs93CNxA9ZQ5c_11qjs_runtime10operations11eval_binary",
+              1,
+              6.67
+            ],
+            [
+              "_RNvNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode8vm_props30fast_number_binary_rem_pow_f64",
+              1,
+              6.67
+            ],
+            [
+              "_RNvMs2_NtNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx25try_fast_call_or_resolved",
+              1,
+              6.67
+            ],
+            [
+              "_RNvMs9_NtNtCs93CNxA9ZQ5c_11qjs_runtime5value9js_stringNtB5_8JsString13from_utf8_str",
+              1,
+              6.67
+            ],
+            [
+              "_pthread_terminate",
+              1,
+              6.67
+            ]
+          ]
+        },
+        "perf_counters_key": {
+          "executed_ops": 3095721,
+          "dispatched_numeric_ops": 989758,
+          "dispatched_named_property_ops": 602950,
+          "dispatched_computed_property_ops": 478539,
+          "dispatched_global_binding_ops": 71389,
+          "dispatched_call_construct_ops": 61759,
+          "dispatched_general_ops": 76117,
+          "binding_boundary_events": 51438,
+          "in_dispatch_fast_calls": 38997,
+          "in_dispatch_fast_frame_materializations": 15294,
+          "in_dispatch_materialized_frames": 16224,
+          "native_calls": 5534,
+          "ic_object_hits": 561035,
+          "property_id_probes": 6774,
+          "property_text_probes": 8233
+        }
+      },
+      "external/sunspider-1.0/access-nbody": {
+        "main_wall_ms": 25.37,
+        "ng_wall_ms": 19.5,
+        "wall_vs_ng": 1.3007,
+        "main_insns": 294488075,
+        "ng_insns": 240357100,
+        "insns_vs_ng": 1.2252,
+        "main_ipc_proxy": 11.609,
+        "ng_ipc_proxy": 12.324,
+        "alloc_counters": {
+          "system_page_allocs": 43,
+          "system_page_frees": 0,
+          "empty_pool_hits": 0,
+          "page_recycles": 6,
+          "block_allocs": 17017,
+          "block_frees": 17010,
+          "scan_visits": 0
+        },
+        "active_sample": null,
+        "perf_counters_key": {
+          "executed_ops": 3496390,
+          "dispatched_numeric_ops": 1558647,
+          "dispatched_named_property_ops": 1432422,
+          "dispatched_computed_property_ops": 90144,
+          "dispatched_global_binding_ops": 45109,
+          "dispatched_call_construct_ops": 49645,
+          "dispatched_general_ops": 70,
+          "binding_boundary_events": 41,
+          "in_dispatch_fast_calls": 4529,
+          "in_dispatch_fast_frame_materializations": 20,
+          "in_dispatch_materialized_frames": 20,
+          "native_calls": 5,
+          "ic_object_hits": 1090189,
+          "property_id_probes": 1166,
+          "property_text_probes": 1376
+        }
+      },
+      "external/sunspider-1.0/3d-morph": {
+        "main_wall_ms": 34.35,
+        "ng_wall_ms": 28.67,
+        "wall_vs_ng": 1.1981,
+        "main_insns": 410889727,
+        "ng_insns": 351023903,
+        "insns_vs_ng": 1.1705,
+        "main_ipc_proxy": 11.962,
+        "ng_ipc_proxy": 12.244,
+        "alloc_counters": {
+          "system_page_allocs": 41,
+          "system_page_frees": 0,
+          "empty_pool_hits": 0,
+          "page_recycles": 4,
+          "block_allocs": 12031,
+          "block_frees": 12024,
+          "scan_visits": 0
+        },
+        "active_sample": null,
+        "perf_counters_key": {
+          "executed_ops": 3771911,
+          "dispatched_numeric_ops": 2119578,
+          "dispatched_named_property_ops": 45,
+          "dispatched_computed_property_ops": 259321,
+          "dispatched_global_binding_ops": 43623,
+          "dispatched_call_construct_ops": 216032,
+          "dispatched_general_ops": 40,
+          "binding_boundary_events": 28,
+          "in_dispatch_fast_calls": 0,
+          "in_dispatch_fast_frame_materializations": 0,
+          "in_dispatch_materialized_frames": 0,
+          "native_calls": 216017,
+          "ic_object_hits": 42,
+          "property_id_probes": 1043,
+          "property_text_probes": 1292
+        }
+      },
+      "external/kraken-1.1/imaging-desaturate": {
+        "main_wall_ms": 1849.23,
+        "ng_wall_ms": 2890.19,
+        "wall_vs_ng": 0.6398,
+        "main_insns": 29357262804,
+        "ng_insns": 42912579132,
+        "insns_vs_ng": 0.6841,
+        "main_ipc_proxy": 15.875,
+        "ng_ipc_proxy": 14.848,
+        "alloc_counters": {
+          "system_page_allocs": 251,
+          "system_page_frees": 206,
+          "empty_pool_hits": 0,
+          "page_recycles": 214,
+          "block_allocs": 1720613,
+          "block_frees": 1720606,
+          "scan_visits": 0
+        },
+        "active_sample": null,
+        "perf_counters_key": {
+          "executed_ops": 384486260,
+          "dispatched_numeric_ops": 192241400,
+          "dispatched_named_property_ops": 2003,
+          "dispatched_computed_property_ops": 128160000,
+          "dispatched_global_binding_ops": 201,
+          "dispatched_call_construct_ops": 201,
+          "dispatched_general_ops": 32,
+          "binding_boundary_events": 16,
+          "in_dispatch_fast_calls": 199,
+          "in_dispatch_fast_frame_materializations": 0,
+          "in_dispatch_materialized_frames": 0,
+          "native_calls": 1,
+          "ic_object_hits": 1990,
+          "property_id_probes": 1040,
+          "property_text_probes": 1276
+        }
+      },
+      "external/kraken-1.1/stanford-crypto-aes": {
+        "main_wall_ms": 561.55,
+        "ng_wall_ms": 592.32,
+        "wall_vs_ng": 0.948,
+        "main_insns": 7857647899,
+        "ng_insns": 7818536004,
+        "insns_vs_ng": 1.005,
+        "main_ipc_proxy": 13.993,
+        "ng_ipc_proxy": 13.2,
+        "alloc_counters": {
+          "system_page_allocs": 224,
+          "system_page_frees": 179,
+          "empty_pool_hits": 107,
+          "page_recycles": 294,
+          "block_allocs": 673322,
+          "block_frees": 673315,
+          "scan_visits": 0
+        },
+        "active_sample": null,
+        "perf_counters_key": {
+          "executed_ops": 90022932,
+          "dispatched_numeric_ops": 41726359,
+          "dispatched_named_property_ops": 1230527,
+          "dispatched_computed_property_ops": 22971801,
+          "dispatched_global_binding_ops": 66647,
+          "dispatched_call_construct_ops": 399226,
+          "dispatched_general_ops": 74979,
+          "binding_boundary_events": 14,
+          "in_dispatch_fast_calls": 299296,
+          "in_dispatch_fast_frame_materializations": 1,
+          "in_dispatch_materialized_frames": 1,
+          "native_calls": 83208,
+          "ic_object_hits": 814755,
+          "property_id_probes": 40889,
+          "property_text_probes": 24893
+        }
+      }
+    },
+    "broad_sentinel": {
+      "broad/local_read": {
+        "main_wall_ms": 223.27,
+        "ng_wall_ms": 319.19,
+        "wall_vs_ng": 0.6995,
+        "main_insns": 3978727104,
+        "ng_insns": 5696200070,
+        "insns_vs_ng": 0.6985,
+        "main_ipc_proxy": 17.821,
+        "ng_ipc_proxy": 17.846,
+        "alloc_counters": {
+          "system_page_allocs": 49,
+          "system_page_frees": 4,
+          "empty_pool_hits": 0,
+          "page_recycles": 12,
+          "block_allocs": 31145,
+          "block_frees": 31138,
+          "scan_visits": 0
+        },
+        "active_sample": null,
+        "perf_counters_key": {
+          "executed_ops": 500177,
+          "dispatched_numeric_ops": 300005,
+          "dispatched_named_property_ops": 6,
+          "dispatched_computed_property_ops": 2,
+          "dispatched_global_binding_ops": 7,
+          "dispatched_call_construct_ops": 8,
+          "dispatched_general_ops": 87,
+          "binding_boundary_events": 14,
+          "in_dispatch_fast_calls": 1,
+          "in_dispatch_fast_frame_materializations": 1,
+          "in_dispatch_materialized_frames": 1,
+          "native_calls": 3,
+          "ic_object_hits": 0,
+          "property_id_probes": 1165,
+          "property_text_probes": 1505
+        }
+      },
+      "broad/empty_loop": {
+        "main_wall_ms": 313.27,
+        "ng_wall_ms": 506.74,
+        "wall_vs_ng": 0.6182,
+        "main_insns": 6007735711,
+        "ng_insns": 9284510055,
+        "insns_vs_ng": 0.6471,
+        "main_ipc_proxy": 19.177,
+        "ng_ipc_proxy": 18.322,
+        "alloc_counters": {
+          "system_page_allocs": 49,
+          "system_page_frees": 4,
+          "empty_pool_hits": 0,
+          "page_recycles": 12,
+          "block_allocs": 31145,
+          "block_frees": 31138,
+          "scan_visits": 0
+        },
+        "active_sample": null,
+        "perf_counters_key": {
+          "executed_ops": 300183,
+          "dispatched_numeric_ops": 100004,
+          "dispatched_named_property_ops": 6,
+          "dispatched_computed_property_ops": 2,
+          "dispatched_global_binding_ops": 7,
+          "dispatched_call_construct_ops": 8,
+          "dispatched_general_ops": 87,
+          "binding_boundary_events": 14,
+          "in_dispatch_fast_calls": 2,
+          "in_dispatch_fast_frame_materializations": 0,
+          "in_dispatch_materialized_frames": 0,
+          "native_calls": 3,
+          "ic_object_hits": 0,
+          "property_id_probes": 1165,
+          "property_text_probes": 1505
+        }
+      },
+      "broad/property_read": {
+        "main_wall_ms": 252.16,
+        "ng_wall_ms": 268.81,
+        "wall_vs_ng": 0.9381,
+        "main_insns": 4782267910,
+        "ng_insns": 4600856455,
+        "insns_vs_ng": 1.0394,
+        "main_ipc_proxy": 18.965,
+        "ng_ipc_proxy": 17.116,
+        "alloc_counters": {
+          "system_page_allocs": 49,
+          "system_page_frees": 4,
+          "empty_pool_hits": 0,
+          "page_recycles": 12,
+          "block_allocs": 31174,
+          "block_frees": 31167,
+          "scan_visits": 0
+        },
+        "active_sample": null,
+        "perf_counters_key": {
+          "executed_ops": 900170,
+          "dispatched_numeric_ops": 400005,
+          "dispatched_named_property_ops": 300006,
+          "dispatched_computed_property_ops": 2,
+          "dispatched_global_binding_ops": 7,
+          "dispatched_call_construct_ops": 8,
+          "dispatched_general_ops": 88,
+          "binding_boundary_events": 14,
+          "in_dispatch_fast_calls": 1,
+          "in_dispatch_fast_frame_materializations": 1,
+          "in_dispatch_materialized_frames": 1,
+          "native_calls": 3,
+          "ic_object_hits": 299997,
+          "property_id_probes": 1171,
+          "property_text_probes": 1511
+        }
+      },
+      "broad/array_dynamic_read": {
+        "main_wall_ms": 282.29,
+        "ng_wall_ms": 484.07,
+        "wall_vs_ng": 0.5832,
+        "main_insns": 5160085794,
+        "ng_insns": 8545934071,
+        "insns_vs_ng": 0.6038,
+        "main_ipc_proxy": 18.28,
+        "ng_ipc_proxy": 17.654,
+        "alloc_counters": {
+          "system_page_allocs": 49,
+          "system_page_frees": 4,
+          "empty_pool_hits": 0,
+          "page_recycles": 12,
+          "block_allocs": 31147,
+          "block_frees": 31140,
+          "scan_visits": 0
+        },
+        "active_sample": null,
+        "perf_counters_key": {
+          "executed_ops": 1100189,
+          "dispatched_numeric_ops": 500005,
+          "dispatched_named_property_ops": 6,
+          "dispatched_computed_property_ops": 400002,
+          "dispatched_global_binding_ops": 7,
+          "dispatched_call_construct_ops": 8,
+          "dispatched_general_ops": 88,
+          "binding_boundary_events": 14,
+          "in_dispatch_fast_calls": 1,
+          "in_dispatch_fast_frame_materializations": 1,
+          "in_dispatch_materialized_frames": 1,
+          "native_calls": 3,
+          "ic_object_hits": 0,
+          "property_id_probes": 1165,
+          "property_text_probes": 1505
+        }
+      },
+      "broad/branch_arithmetic": {
+        "main_wall_ms": 221.53,
+        "ng_wall_ms": 232.52,
+        "wall_vs_ng": 0.9527,
+        "main_insns": 4014945809,
+        "ng_insns": 4139768754,
+        "insns_vs_ng": 0.9698,
+        "main_ipc_proxy": 18.124,
+        "ng_ipc_proxy": 17.804,
+        "alloc_counters": {
+          "system_page_allocs": 49,
+          "system_page_frees": 4,
+          "empty_pool_hits": 0,
+          "page_recycles": 12,
+          "block_allocs": 31145,
+          "block_frees": 31138,
+          "scan_visits": 0
+        },
+        "active_sample": null,
+        "perf_counters_key": {
+          "executed_ops": 700186,
+          "dispatched_numeric_ops": 300004,
+          "dispatched_named_property_ops": 6,
+          "dispatched_computed_property_ops": 2,
+          "dispatched_global_binding_ops": 7,
+          "dispatched_call_construct_ops": 8,
+          "dispatched_general_ops": 87,
+          "binding_boundary_events": 14,
+          "in_dispatch_fast_calls": 2,
+          "in_dispatch_fast_frame_materializations": 0,
+          "in_dispatch_materialized_frames": 0,
+          "native_calls": 3,
+          "ic_object_hits": 0,
+          "property_id_probes": 1165,
+          "property_text_probes": 1505
+        }
+      },
+      "broad/global_read": {
+        "main_wall_ms": 249.99,
+        "ng_wall_ms": 251.64,
+        "wall_vs_ng": 0.9934,
+        "main_insns": 4832628642,
+        "ng_insns": 3957574933,
+        "insns_vs_ng": 1.2211,
+        "main_ipc_proxy": 19.331,
+        "ng_ipc_proxy": 15.727,
+        "alloc_counters": {
+          "system_page_allocs": 49,
+          "system_page_frees": 4,
+          "empty_pool_hits": 0,
+          "page_recycles": 12,
+          "block_allocs": 31145,
+          "block_frees": 31138,
+          "scan_visits": 0
+        },
+        "active_sample": {
+          "active_samples": 792,
+          "idle_samples_excluded": 792,
+          "allocator_total_pct": 0.0,
+          "pool_allocate_pct": 0.0,
+          "pool_release_pct": 0.0,
+          "tlv_get_addr_pct": 0.0,
+          "global_alloc_wrappers_pct": 0.0,
+          "top20_active": [
+            [
+              "_RINvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm8dispatch18run_frame_dispatchKb0_EB8_",
+              362,
+              45.71
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data15try_binary_slow",
+              324,
+              40.91
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data15try_binary_miss",
+              103,
+              13.01
+            ],
+            [
+              "_RINvMs5_NtCs93CNxA9ZQ5c_11qjs_runtime2gcNtB6_9GcVisitor9record_idNCNvB2_18visit_binding_cell0EB8_",
+              1,
+              0.13
+            ],
+            [
+              "_RNvMs6_NtCs1S0es1fAf8i_5alloc2rcINtB5_2RcNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8property4atom11DomainStateE9drop_slowBJ_",
+              1,
+              0.13
+            ],
+            [
+              "_RNvMs7_NtNtCs93CNxA9ZQ5c_11qjs_runtime8property4atomNtB5_10AtomDomain17try_intern_latin1",
+              1,
+              0.13
+            ]
+          ]
+        },
+        "perf_counters_key": {
+          "executed_ops": 400174,
+          "dispatched_numeric_ops": 200004,
+          "dispatched_named_property_ops": 6,
+          "dispatched_computed_property_ops": 2,
+          "dispatched_global_binding_ops": 7,
+          "dispatched_call_construct_ops": 8,
+          "dispatched_general_ops": 87,
+          "binding_boundary_events": 14,
+          "in_dispatch_fast_calls": 2,
+          "in_dispatch_fast_frame_materializations": 0,
+          "in_dispatch_materialized_frames": 0,
+          "native_calls": 3,
+          "ic_object_hits": 0,
+          "property_id_probes": 1165,
+          "property_text_probes": 1505
+        }
+      },
+      "broad/property_write": {
+        "main_wall_ms": 218.65,
+        "ng_wall_ms": 182.41,
+        "wall_vs_ng": 1.1987,
+        "main_insns": 3430823541,
+        "ng_insns": 2988699696,
+        "insns_vs_ng": 1.1479,
+        "main_ipc_proxy": 15.691,
+        "ng_ipc_proxy": 16.384,
+        "alloc_counters": {
+          "system_page_allocs": 49,
+          "system_page_frees": 4,
+          "empty_pool_hits": 0,
+          "page_recycles": 12,
+          "block_allocs": 31174,
+          "block_frees": 31167,
+          "scan_visits": 0
+        },
+        "active_sample": null,
+        "perf_counters_key": {
+          "executed_ops": 1400186,
+          "dispatched_numeric_ops": 500005,
+          "dispatched_named_property_ops": 700006,
+          "dispatched_computed_property_ops": 2,
+          "dispatched_global_binding_ops": 7,
+          "dispatched_call_construct_ops": 8,
+          "dispatched_general_ops": 88,
+          "binding_boundary_events": 14,
+          "in_dispatch_fast_calls": 1,
+          "in_dispatch_fast_frame_materializations": 1,
+          "in_dispatch_materialized_frames": 1,
+          "native_calls": 3,
+          "ic_object_hits": 399996,
+          "property_id_probes": 1175,
+          "property_text_probes": 1511
+        }
+      },
+      "broad/top_level_function_call": {
+        "main_wall_ms": 329.94,
+        "ng_wall_ms": 134.93,
+        "wall_vs_ng": 2.4452,
+        "main_insns": 4737072828,
+        "ng_insns": 2324694633,
+        "insns_vs_ng": 2.0377,
+        "main_ipc_proxy": 14.357,
+        "ng_ipc_proxy": 17.229,
+        "alloc_counters": {
+          "system_page_allocs": 49,
+          "system_page_frees": 4,
+          "empty_pool_hits": 0,
+          "page_recycles": 12,
+          "block_allocs": 31151,
+          "block_frees": 31144,
+          "scan_visits": 0
+        },
+        "active_sample": {
+          "active_samples": 1136,
+          "idle_samples_excluded": 1136,
+          "allocator_total_pct": 0.18,
+          "pool_allocate_pct": 0.0,
+          "pool_release_pct": 0.09,
+          "tlv_get_addr_pct": 0.09,
+          "global_alloc_wrappers_pct": 0.0,
+          "top20_active": [
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data18try_fast_global_op",
+              253,
+              22.27
+            ],
+            [
+              "_RINvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm8dispatch18run_frame_dispatchKb0_EB8_",
+              197,
+              17.34
+            ],
+            [
+              "_RNvMs2_NtNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx24try_fast_call_local_slow",
+              144,
+              12.68
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data24try_compare_numbers_slow",
+              104,
+              9.15
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data27try_captured_cell_load_slow",
+              87,
+              7.66
+            ],
+            [
+              "_RNvMs2_NtNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx23push_owned_values_frame",
+              62,
+              5.46
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data27try_captured_cell_load_cold",
+              62,
+              5.46
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data25read_captured_number_cold",
+              58,
+              5.11
+            ],
+            [
+              "_RNvMs2_NtNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx19try_fast_call_local",
+              56,
+              4.93
+            ],
+            [
+              "_RNvNtNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm9unchecked10fast_frame25load_local_value_for_call",
+              43,
+              3.79
+            ],
+            [
+              "_RNvMs2_NtNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx15try_fast_return",
+              27,
+              2.38
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data30try_compare_jump_false_general",
+              25,
+              2.2
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data22try_captured_cell_load",
+              15,
+              1.32
+            ],
+            [
+              "tlv_get_addr",
+              1,
+              0.09
+            ],
+            [
+              "_RINvMs2_NtNtCsfnXDAeJPNdo_3std6thread5localINtB6_8LocalKeyNtNtCsiMANBCVQHnv_3qjs9allocator4PoolE4withNCNvBW_7release0uEBY_",
+              1,
+              0.09
+            ],
+            [
+              "_RINvNtCs3jiI88Gf6x3_4core3ptr13drop_in_placeNtNtCs2dc3ycD8G9O_7qjs_ast10expression4ExprECs93CNxA9ZQ5c_11qjs_runtime.5265",
+              1,
+              0.09
+            ]
+          ]
+        },
+        "perf_counters_key": {
+          "executed_ops": 1400155,
+          "dispatched_numeric_ops": 400004,
+          "dispatched_named_property_ops": 6,
+          "dispatched_computed_property_ops": 2,
+          "dispatched_global_binding_ops": 200007,
+          "dispatched_call_construct_ops": 100006,
+          "dispatched_general_ops": 94,
+          "binding_boundary_events": 19,
+          "in_dispatch_fast_calls": 99999,
+          "in_dispatch_fast_frame_materializations": 0,
+          "in_dispatch_materialized_frames": 0,
+          "native_calls": 3,
+          "ic_object_hits": 0,
+          "property_id_probes": 1175,
+          "property_text_probes": 1515
+        }
+      },
+      "broad/captured_write": {
+        "main_wall_ms": 131.01,
+        "ng_wall_ms": 98.29,
+        "wall_vs_ng": 1.3329,
+        "main_insns": 2048435539,
+        "ng_insns": 1544177104,
+        "insns_vs_ng": 1.3266,
+        "main_ipc_proxy": 15.636,
+        "ng_ipc_proxy": 15.71,
+        "alloc_counters": {
+          "system_page_allocs": 49,
+          "system_page_frees": 4,
+          "empty_pool_hits": 0,
+          "page_recycles": 12,
+          "block_allocs": 31151,
+          "block_frees": 31144,
+          "scan_visits": 0
+        },
+        "active_sample": null,
+        "perf_counters_key": {
+          "executed_ops": 1300163,
+          "dispatched_numeric_ops": 300004,
+          "dispatched_named_property_ops": 6,
+          "dispatched_computed_property_ops": 2,
+          "dispatched_global_binding_ops": 7,
+          "dispatched_call_construct_ops": 100009,
+          "dispatched_general_ops": 300088,
+          "binding_boundary_events": 300014,
+          "in_dispatch_fast_calls": 100001,
+          "in_dispatch_fast_frame_materializations": 1,
+          "in_dispatch_materialized_frames": 1,
+          "native_calls": 3,
+          "ic_object_hits": 0,
+          "property_id_probes": 1165,
+          "property_text_probes": 1505
+        }
+      },
+      "sentinel/heterogeneous_property_read": {
+        "main_wall_ms": 220.2,
+        "ng_wall_ms": 254.69,
+        "wall_vs_ng": 0.8646,
+        "main_insns": 4175323955,
+        "ng_insns": 3757733588,
+        "insns_vs_ng": 1.1111,
+        "main_ipc_proxy": 18.962,
+        "ng_ipc_proxy": 14.754,
+        "alloc_counters": {
+          "system_page_allocs": 43,
+          "system_page_frees": 0,
+          "empty_pool_hits": 0,
+          "page_recycles": 6,
+          "block_allocs": 20690,
+          "block_frees": 20683,
+          "scan_visits": 0
+        },
+        "active_sample": null,
+        "perf_counters_key": {
+          "executed_ops": 1201091,
+          "dispatched_numeric_ops": 600133,
+          "dispatched_named_property_ops": 300072,
+          "dispatched_computed_property_ops": 100002,
+          "dispatched_global_binding_ops": 6,
+          "dispatched_call_construct_ops": 73,
+          "dispatched_general_ops": 134,
+          "binding_boundary_events": 19,
+          "in_dispatch_fast_calls": 2,
+          "in_dispatch_fast_frame_materializations": 1,
+          "in_dispatch_materialized_frames": 2,
+          "native_calls": 67,
+          "ic_object_hits": 299991,
+          "property_id_probes": 1156,
+          "property_text_probes": 1447
+        }
+      },
+      "sentinel/recursive_call_tree": {
+        "main_wall_ms": 2912.03,
+        "ng_wall_ms": 2292.59,
+        "wall_vs_ng": 1.2702,
+        "main_insns": 43597077252,
+        "ng_insns": 33722822050,
+        "insns_vs_ng": 1.2928,
+        "main_ipc_proxy": 14.971,
+        "ng_ipc_proxy": 14.709,
+        "alloc_counters": {
+          "system_page_allocs": 43,
+          "system_page_frees": 0,
+          "empty_pool_hits": 0,
+          "page_recycles": 6,
+          "block_allocs": 20452,
+          "block_frees": 20445,
+          "scan_visits": 0
+        },
+        "active_sample": {
+          "active_samples": 6698,
+          "idle_samples_excluded": 6698,
+          "allocator_total_pct": 0.0,
+          "pool_allocate_pct": 0.0,
+          "pool_release_pct": 0.0,
+          "tlv_get_addr_pct": 0.0,
+          "global_alloc_wrappers_pct": 0.0,
+          "top20_active": [
+            [
+              "_RINvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm8dispatch18run_frame_dispatchKb0_EB8_",
+              3184,
+              47.54
+            ],
+            [
+              "_RNvMs2_NtNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx25try_fast_call_or_resolved",
+              1674,
+              24.99
+            ],
+            [
+              "_RNvMs2_NtNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx15try_fast_return",
+              668,
+              9.97
+            ],
+            [
+              "_RNvNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm11inline_data22try_captured_cell_load",
+              607,
+              9.06
+            ],
+            [
+              "_RNvMs2_NtNtNtNtCs93CNxA9ZQ5c_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx27install_owned_callee_active",
+              565,
+              8.44
+            ]
+          ]
+        },
+        "perf_counters_key": {
+          "executed_ops": 120800138,
+          "dispatched_numeric_ops": 38100005,
+          "dispatched_named_property_ops": 8,
+          "dispatched_computed_property_ops": 2,
+          "dispatched_global_binding_ops": 6,
+          "dispatched_call_construct_ops": 12700008,
+          "dispatched_general_ops": 69,
+          "binding_boundary_events": 19,
+          "in_dispatch_fast_calls": 12700000,
+          "in_dispatch_fast_frame_materializations": 1,
+          "in_dispatch_materialized_frames": 1,
+          "native_calls": 3,
+          "ic_object_hits": 0,
+          "property_id_probes": 1131,
+          "property_text_probes": 1430
+        }
+      },
+      "sentinel/capturing_closure_call": {
+        "main_wall_ms": 68.85,
+        "ng_wall_ms": 61.02,
+        "wall_vs_ng": 1.1283,
+        "main_insns": 1067962062,
+        "ng_insns": 958357628,
+        "insns_vs_ng": 1.1144,
+        "main_ipc_proxy": 15.512,
+        "ng_ipc_proxy": 15.707,
+        "alloc_counters": {
+          "system_page_allocs": 43,
+          "system_page_frees": 0,
+          "empty_pool_hits": 0,
+          "page_recycles": 6,
+          "block_allocs": 20476,
+          "block_frees": 20469,
+          "scan_visits": 0
+        },
+        "active_sample": null,
+        "perf_counters_key": {
+          "executed_ops": 1200167,
+          "dispatched_numeric_ops": 500004,
+          "dispatched_named_property_ops": 8,
+          "dispatched_computed_property_ops": 100002,
+          "dispatched_global_binding_ops": 6,
+          "dispatched_call_construct_ops": 100012,
+          "dispatched_general_ops": 78,
+          "binding_boundary_events": 19,
+          "in_dispatch_fast_calls": 99998,
+          "in_dispatch_fast_frame_materializations": 1,
+          "in_dispatch_materialized_frames": 1,
+          "native_calls": 3,
+          "ic_object_hits": 0,
+          "property_id_probes": 1131,
+          "property_text_probes": 1430
+        }
+      },
+      "sentinel/prototype_method_call": {
+        "main_wall_ms": 80.84,
+        "ng_wall_ms": 80.8,
+        "wall_vs_ng": 1.0005,
+        "main_insns": 1250314659,
+        "ng_insns": 1170843905,
+        "insns_vs_ng": 1.0679,
+        "main_ipc_proxy": 15.467,
+        "ng_ipc_proxy": 14.491,
+        "alloc_counters": {
+          "system_page_allocs": 43,
+          "system_page_frees": 0,
+          "empty_pool_hits": 0,
+          "page_recycles": 6,
+          "block_allocs": 20561,
+          "block_frees": 20554,
+          "scan_visits": 0
+        },
+        "active_sample": null,
+        "perf_counters_key": {
+          "executed_ops": 1200849,
+          "dispatched_numeric_ops": 400068,
+          "dispatched_named_property_ops": 200136,
+          "dispatched_computed_property_ops": 100002,
+          "dispatched_global_binding_ops": 6,
+          "dispatched_call_construct_ops": 100137,
+          "dispatched_general_ops": 70,
+          "binding_boundary_events": 19,
+          "in_dispatch_fast_calls": 100002,
+          "in_dispatch_fast_frame_materializations": 1,
+          "in_dispatch_materialized_frames": 2,
+          "native_calls": 67,
+          "ic_object_hits": 199998,
+          "property_id_probes": 1140,
+          "property_text_probes": 1437
+        }
+      }
+    }
+  },
+  "local_perf_counters_86_totals": {
+    "dev10_executed_ops": 1094673241,
+    "dev10_materialization_events": 4719197,
+    "dev10_materialized_frames": 8914508,
+    "dev10_property_id_probes": 22412395,
+    "ext45_executed_ops": 4418824182,
+    "ext45_global_binding_ops": 209590796,
+    "ext45_computed_property_ops": 731282367,
+    "ext45_binding_boundary_events": 7757102
+  }
+}

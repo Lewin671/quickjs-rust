@@ -67,9 +67,14 @@ tool and artifact meanings are in [benchmarking.md](benchmarking.md).
   `mod 64` class, so a subset can weight one class and bias the median. Candidate and base
   differ in size, so one offset places them differently and the list samples only a few
   *relative* alignments: the median reduces placement error, it does not remove it.
-- **A changed instruction count is never placement.** Placement moves wall time at a fixed
-  instruction stream, so a per-case instruction ratio off `1.000` is real work no number of
-  layouts explains away. Separate the two before arguing about either.
+- **A changed instruction count is never placement, but not always real work.** No number of layouts explains
+  a per-case instruction ratio off `1.000`; under `codegen-units=16` it can still be build partitioning, when a
+  size change elsewhere moves rustc's CGU merge so a pre-link inline unswitches a loop in an untouched
+  function ([Stage 17](../tasks/proposals/T077-exec-core-stage17.md)).
+- **Read the binding per-case bands in `benchmarks/policies/` before setting a gate.** The policy artifact records
+  this host, toolchain and recipe's A/A `instruction_band` and `wall_band`, that drift included, and outranks ad-hoc
+  neutral rebuilds: **a gate tighter than the A/A band rejects good work**, and a figure inside it is not a win either.
+- **Local `aarch64` instruction pre-checks are a directional filter, never a gate.** A local `aarch64` pre-check can clear a change that regresses `x86_64` instructions because the two toolchains inline cold helpers differently; confirm hot-helper codegen with `x86_64` `objdump` and adjudicate on the target host.
 
 ## Knowing what a benchmark exercises
 
@@ -126,12 +131,7 @@ tool and artifact meanings are in [benchmarking.md](benchmarking.md).
   repeating op pairs into one branch-history trajectory, aliasing history-indexed
   predictors in dispatch and unchanged callees and hurting IPC even as instructions
   fall ([Stage 16 attribution](../tasks/diagnostics/T077-stage16-attribution/README.md)).
-- **Dispatch loops spill when their inlining graph moves.** Edits to strings,
-  `Value`, or callees can grow the hot loop and add register spills with no logic
-  change ([T058](../tasks/archive/T058-instruction-diagnosis.md),
-  [T063](../tasks/archive/T063-instruction-diagnosis.md)); compare hot-loop symbol
-  size and stack reloads across release builds, and keep an instruction-sensitive
-  control such as `property_dynamic_read` or `recursive_call_tree` in triage.
+- **Dispatch loops spill when their inlining graph moves.** Edits to strings, `Value`, or callees can grow the hot loop and add spills with no logic change ([T058](../tasks/archive/T058-instruction-diagnosis.md), [T063](../tasks/archive/T063-instruction-diagnosis.md)); compare hot-loop size and stack reloads across release builds and keep an instruction-sensitive control (`property_dynamic_read`, `recursive_call_tree`) in triage.
 
 ## Correctness while optimizing
 

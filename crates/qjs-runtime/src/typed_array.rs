@@ -57,6 +57,30 @@ impl TypedArraySlots {
     pub(crate) fn buffer_ref(&self) -> &ObjectRef {
         &self.buffer
     }
+
+    /// Current effective element count of this TypedArray view for a backing
+    /// buffer of `buffer_byte_length` bytes (ECMA-262 TypedArrayLength).
+    #[inline(always)]
+    pub(crate) fn effective_length(&self, buffer_byte_length: usize, shift: u32) -> usize {
+        if self.length_tracking {
+            if self.byte_offset > buffer_byte_length {
+                return 0;
+            }
+            return (buffer_byte_length - self.byte_offset) >> shift;
+        }
+        let Some(byte_length) = self.fixed_length.checked_mul(1usize << shift) else {
+            return 0;
+        };
+        if self
+            .byte_offset
+            .checked_add(byte_length)
+            .is_none_or(|end| end > buffer_byte_length)
+        {
+            0
+        } else {
+            self.fixed_length
+        }
+    }
 }
 
 /// Whether `object` carries the TypedArray brand.
@@ -661,46 +685,23 @@ pub(crate) fn typed_array_kind(object: &ObjectRef) -> NativeFunction {
 }
 
 pub(crate) fn typed_array_length(object: &ObjectRef) -> usize {
-    let Some(buffer) = typed_array_buffer(object) else {
-        return typed_array_fixed_length(object).unwrap_or(0);
-    };
-    if array_buffer::is_detached(&buffer) {
+    let Some(slots) = object.typed_array_slots() else {
         return 0;
-    }
-    typed_array_length_for_buffer_byte_length(object, array_buffer::buffer_byte_length(&buffer))
+    };
+    let shift = bytes_per_element_shift(slots.kind);
+    slots
+        .buffer
+        .with_attached_buffer_bytes(|bytes| slots.effective_length(bytes.len(), shift))
+        .unwrap_or(0)
 }
 
 pub(super) fn typed_array_length_for_buffer_byte_length(
     object: &ObjectRef,
     buffer_byte_length: usize,
 ) -> usize {
-    let Some(slots) = object.typed_array_slots() else {
-        return 0;
-    };
-    let fixed_length = slots.fixed_length;
-    let offset = typed_array_byte_offset(object);
-    let element = bytes_per_element(typed_array_kind(object));
-    if typed_array_is_length_tracking(object) {
-        if offset > buffer_byte_length {
-            return 0;
-        }
-        return (buffer_byte_length - offset) / element;
-    }
-    let Some(byte_length) = fixed_length.checked_mul(element) else {
-        return 0;
-    };
-    if offset
-        .checked_add(byte_length)
-        .is_none_or(|end| end > buffer_byte_length)
-    {
-        0
-    } else {
-        fixed_length
-    }
-}
-
-fn typed_array_fixed_length(object: &ObjectRef) -> Option<usize> {
-    object.typed_array_slots().map(|slots| slots.fixed_length)
+    object.typed_array_slots().map_or(0, |slots| {
+        slots.effective_length(buffer_byte_length, bytes_per_element_shift(slots.kind))
+    })
 }
 
 pub(crate) fn typed_array_is_length_tracking(object: &ObjectRef) -> bool {
@@ -714,33 +715,34 @@ pub(crate) fn typed_array_is_length_tracking(object: &ObjectRef) -> bool {
 /// A growable SharedArrayBuffer cannot shrink, so only its omitted-length
 /// (length-tracking) views remain variable-length.
 pub(crate) fn typed_array_is_fixed_length(object: &ObjectRef) -> bool {
-    let Some(buffer) = typed_array_buffer(object) else {
+    let Some(slots) = object.typed_array_slots() else {
         return true;
     };
-    !(array_buffer::is_resizable(&buffer)
-        || array_buffer::is_resizable_or_growable(&buffer)
-            && typed_array_is_length_tracking(object))
+    let buffer = &slots.buffer;
+    !(array_buffer::is_resizable(buffer)
+        || (array_buffer::is_resizable_or_growable(buffer) && slots.length_tracking))
 }
 
 pub(crate) fn typed_array_is_out_of_bounds(object: &ObjectRef) -> bool {
-    let Some(buffer) = typed_array_buffer(object) else {
+    let Some(slots) = object.typed_array_slots() else {
         return false;
     };
-    if array_buffer::is_detached(&buffer) {
+    let Some(buffer_byte_length) = slots.buffer.with_attached_buffer_bytes(<[u8]>::len) else {
         return false;
-    }
-    let buffer_byte_length = array_buffer::buffer_byte_length(&buffer);
-    if typed_array_is_length_tracking(object) {
-        typed_array_byte_offset(object) > buffer_byte_length
+    };
+    if slots.length_tracking {
+        slots.byte_offset > buffer_byte_length
     } else {
-        let fixed_length = typed_array_fixed_length(object).unwrap_or(0);
-        let element = bytes_per_element(typed_array_kind(object));
-        let byte_length = fixed_length.checked_mul(element);
-        byte_length.is_none_or(|byte_length| {
-            typed_array_byte_offset(object)
-                .checked_add(byte_length)
-                .is_none_or(|end| end > buffer_byte_length)
-        })
+        let shift = bytes_per_element_shift(slots.kind);
+        slots
+            .fixed_length
+            .checked_mul(1usize << shift)
+            .is_none_or(|byte_len| {
+                slots
+                    .byte_offset
+                    .checked_add(byte_len)
+                    .is_none_or(|end| end > buffer_byte_length)
+            })
     }
 }
 
@@ -755,7 +757,9 @@ pub(crate) fn typed_array_buffer(object: &ObjectRef) -> Option<ObjectRef> {
 }
 
 pub(crate) fn typed_array_buffer_detached(object: &ObjectRef) -> bool {
-    typed_array_buffer(object).is_some_and(|buffer| array_buffer::is_detached(&buffer))
+    object
+        .typed_array_slots()
+        .is_some_and(|slots| array_buffer::is_detached(&slots.buffer))
 }
 
 /// Integer-indexed exotic `[[OwnPropertyKeys]]` string-keyed portion. The
@@ -877,20 +881,26 @@ pub(crate) fn is_big_int_kind(native: NativeFunction) -> bool {
     )
 }
 
-pub(crate) fn bytes_per_element(native: NativeFunction) -> usize {
+#[inline(always)]
+pub(crate) const fn bytes_per_element_shift(native: NativeFunction) -> u32 {
     match native {
         NativeFunction::Uint8Array
         | NativeFunction::Int8Array
-        | NativeFunction::Uint8ClampedArray => 1,
-        NativeFunction::Uint16Array | NativeFunction::Int16Array => 2,
+        | NativeFunction::Uint8ClampedArray => 0,
+        NativeFunction::Uint16Array | NativeFunction::Int16Array => 1,
         NativeFunction::Uint32Array | NativeFunction::Int32Array | NativeFunction::Float32Array => {
-            4
+            2
         }
         NativeFunction::Float64Array
         | NativeFunction::BigInt64Array
-        | NativeFunction::BigUint64Array => 8,
-        _ => unreachable!("typed array native expected"),
+        | NativeFunction::BigUint64Array => 3,
+        _ => unreachable!(),
     }
+}
+
+#[inline(always)]
+pub(crate) fn bytes_per_element(native: NativeFunction) -> usize {
+    1_usize << bytes_per_element_shift(native)
 }
 
 pub(crate) fn to_typed_array_length(

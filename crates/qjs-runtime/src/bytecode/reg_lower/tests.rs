@@ -1498,3 +1498,58 @@ fn branch_diversity_preserves_full_stamping_for_negative_cases() {
         3
     );
 }
+
+#[test]
+fn branch_diversity_exhaustive_signature_and_withhold_cost_match_static_stamping() {
+    use super::branch_diversity::{executed_path_signature, withhold_cost};
+    use super::static_locals::static_flag_bit_for_op;
+    use crate::bytecode::vm::unchecked::{
+        ALL_REG_OPS, is_dispatch_terminator, op_has_jump_target_imm,
+    };
+
+    assert_eq!(ALL_REG_OPS.len(), (RegOp::Unreachable as usize) + 1);
+    let mut priced_count = 0_usize;
+    for &op in ALL_REG_OPS {
+        let static_bit = static_flag_bit_for_op(op);
+        let in_pair_eligible =
+            static_bit != 0 && !is_dispatch_terminator(op) && !op_has_jump_target_imm(op);
+        let unstamped = RegInst::full(op, 0, 0, 1, 2, 0);
+        let stamped = RegInst::full(op, static_bit, 0, 1, 2, 0);
+        let cost_unstamped = withhold_cost(unstamped);
+        let cost_stamped = withhold_cost(stamped);
+        if in_pair_eligible {
+            priced_count += 1;
+            assert!(
+                (1..=3).contains(&cost_unstamped) && (1..=3).contains(&cost_stamped),
+                "eligible stampable {op:?} must have finite non-zero withhold_cost (got {cost_unstamped}, {cost_stamped})"
+            );
+        } else {
+            assert_eq!(
+                cost_unstamped,
+                u8::MAX,
+                "non-eligible {op:?} must price as u8::MAX"
+            );
+            assert_eq!(
+                cost_stamped,
+                u8::MAX,
+                "non-eligible {op:?} must price as u8::MAX"
+            );
+        }
+
+        // Bit 15 of `executed_path_signature` tracks static-flag polarity for every RegOp.
+        assert_eq!(
+            executed_path_signature(unstamped) >> 15,
+            0,
+            "{op:?} unstamped must clear bit 15"
+        );
+        assert_eq!(
+            executed_path_signature(stamped) >> 15,
+            u16::from(static_bit != 0),
+            "{op:?} stamped must set bit 15 iff static_flag_bit_for_op != 0"
+        );
+    }
+    assert_eq!(
+        priced_count, 18,
+        "expected exactly 18 non-jump/non-terminator stampable RegOps"
+    );
+}

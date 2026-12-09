@@ -8,6 +8,7 @@ update the resume block in the commit that lands it. When a task closes, move it
 | Task | Status | What it is |
 | --- | --- | --- |
 | [T077](T077-core-rebuild.md) core rebuild | active | Clean single-VM core ([T078](archive/T078-clean-core-architecture.md)) + 5 `RegCode` opt commits landed (`427b8714`, 3-block preview dev 2.65× NG / ext 1.70× NG); formal 30-block standing, contiguous stack/`FrameHeader`, `Int32`/scalar opts, and optional S5 `Value` remain. |
+| [T079](T079-regexp-test-exec-override.md) RegExp.prototype.test exec override | active | Pre-existing conformance gap (ES2025 22.2.6.16 / 22.2.7.1): both `native_regexp_prototype_test` and `fast_regexp_prototype_test_in_realm` bypass `Get(R, "exec")`. |
 | [T073](T073-local-read-bimodal.md) local-read bimodality | active | Diagnosis complete: candidate text-layout CPU tails; T017 adopts case-health containment only. |
 | [T057](T057-string-code-units.md) string code units | active | Stage 1 and UTF-16 correctness extraction integrated; stage 2 abandoned (0 attempts); linear-search follow-up awaits screening. |
 | [T018](T018-broad-performance.md) broad performance | active | The performance campaign contract and its targets against QuickJS-NG. Start performance work here, then follow [the workflow](../docs/performance-workflow.md). |

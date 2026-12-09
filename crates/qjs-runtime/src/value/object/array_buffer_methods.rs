@@ -89,16 +89,93 @@ impl ObjectRef {
             .is_some_and(|cold| cold.array_buffer_immutable.get())
     }
 
-    pub(crate) fn with_internal_bytes_mut<T>(
+    /// Single-lookup read access to an attached ordinary or shared ArrayBuffer's
+    /// byte backing, avoiding redundant `cold_if_present()` / `is_detached()` /
+    /// `is_shared()` probes on hot TypedArray element reads.
+    #[inline]
+    pub(crate) fn with_attached_buffer_bytes<T>(&self, f: impl FnOnce(&[u8]) -> T) -> Option<T> {
+        let cold = self.0.cold_if_present()?;
+        match cold.array_buffer_kind.get() {
+            ArrayBufferKind::Ordinary => {
+                if cold.array_buffer_detached.get() {
+                    return None;
+                }
+                let bytes = cold.internal_bytes.borrow();
+                Some(f(bytes.as_deref().unwrap_or_default()))
+            }
+            ArrayBufferKind::Shared => Some(self.with_shared_buffer_bytes_cold(cold, f)),
+            ArrayBufferKind::None => None,
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn with_shared_buffer_bytes_cold<T>(
         &self,
-        f: impl FnOnce(&mut Vec<u8>) -> T,
-    ) -> Option<T> {
-        self.0
-            .cold_if_present()?
-            .internal_bytes
-            .borrow_mut()
-            .as_mut()
-            .map(f)
+        cold: &super::ObjectColdData,
+        f: impl FnOnce(&[u8]) -> T,
+    ) -> T {
+        #[cfg(feature = "agents")]
+        if let Some(backing) = cold.shared_backing.borrow().clone() {
+            return backing.with_bytes(f);
+        }
+        let bytes = cold.internal_bytes.borrow();
+        match bytes.as_deref() {
+            Some(bytes) => f(bytes),
+            None => {
+                drop(bytes);
+                let bytes = crate::array_buffer::shared_array_buffer_bytes(self);
+                f(&bytes)
+            }
+        }
+    }
+
+    /// Single-lookup mutable access to an attached, mutable ordinary or shared
+    /// ArrayBuffer's byte backing, combining the immutable check, detach check,
+    /// and byte-buffer borrow into one `cold_if_present()` dereference.
+    ///
+    /// Returns `false` if the buffer is immutable (leaving `f` uncalled) and
+    /// `true` otherwise (running `f` when the buffer is attached and has byte
+    /// storage, or silently skipping `f` when detached).
+    #[inline]
+    pub(crate) fn with_attached_mutable_buffer_bytes(&self, f: impl FnOnce(&mut [u8])) -> bool {
+        let Some(cold) = self.0.cold_if_present() else {
+            return true;
+        };
+        if cold.array_buffer_immutable.get() {
+            return false;
+        }
+        match cold.array_buffer_kind.get() {
+            ArrayBufferKind::Ordinary => {
+                if !cold.array_buffer_detached.get() {
+                    let mut bytes = cold.internal_bytes.borrow_mut();
+                    if let Some(bytes) = bytes.as_deref_mut() {
+                        f(bytes);
+                    }
+                }
+            }
+            ArrayBufferKind::Shared => self.with_shared_buffer_bytes_mut_cold(cold, f),
+            ArrayBufferKind::None => {}
+        }
+        true
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn with_shared_buffer_bytes_mut_cold(
+        &self,
+        cold: &super::ObjectColdData,
+        f: impl FnOnce(&mut [u8]),
+    ) {
+        #[cfg(feature = "agents")]
+        if let Some(backing) = cold.shared_backing.borrow().clone() {
+            backing.with_bytes_mut(|vec| f(vec.as_mut_slice()));
+            return;
+        }
+        let mut bytes = cold.internal_bytes.borrow_mut();
+        if let Some(bytes) = bytes.as_deref_mut() {
+            f(bytes);
+        }
     }
 
     /// Tries to lease the internal byte backing without panicking when another
