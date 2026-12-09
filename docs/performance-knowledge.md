@@ -66,7 +66,12 @@ tool and artifact meanings are in [benchmarking.md](benchmarking.md).
   adjudicate non-call gates with the `layout_variants` cross-layout median. Its offsets
   alternate the hot loop's `mod 32` parity, so use an even variant count: an odd one
   samples the two alignment states unequally and biases the median.
-- **Broad+Sentinel 6-layout codegen band (`b4aaa565`, 16-CGU fat-LTO).** `layout_variants` pads base and candidate identically, so it cannot cancel 16-CGU relative symbol-order shifts. Three neutral rebuilds (`20261209T103446Z-t077-s171-neutral-band`, byte-identical hot ASM, `1.0000i`) spanned `[0.9946, 1.0125]` on `Broad+Sent13` (`[1.0022, 1.0356]` `recursive_call_tree`, `[0.9946, 1.0085]` `captured_read`); stage formal still requires `< 1.000`.
+- **Broad+Sentinel 6-layout codegen band (`b4aaa565`, 16-CGU fat-LTO).** `layout_variants` pads base and candidate identically, so it cannot cancel 16-CGU relative symbol-order shifts. Three neutral rebuilds (`20261209T103446Z-t077-s171-neutral-band`, byte-identical hot ASM, `1.0000i`) spanned `[0.9946, 1.0125]` on `Broad+Sent13` (`[1.0022, 1.0356]` `recursive_call_tree`, `[0.9946, 1.0085]` `captured_read`); ad-hoc 3-draw lane bands supplement but never override the binding policy artifact.
+- **Read the binding per-case bands in `benchmarks/policies/` before setting gates.**
+  The policy artifact records A/A `instruction_band` and `wall_band` for the host,
+  toolchain, and recipe (including `codegen-units=16` pre-link CGU-collision
+  instruction drift) and outranks smaller ad-hoc neutral-rebuild samples: **gates
+  tighter than the A/A band reject good work** (and sub-band wins cannot be claimed).
 - **Local `aarch64` instruction pre-checks are a directional filter, never a gate.** A local `aarch64` pre-check can clear a change that regresses `x86_64` instructions because the two toolchains inline cold helpers differently; confirm hot-helper codegen with `x86_64` `objdump` and adjudicate on the target host.
 
 ## Knowing what a benchmark exercises
