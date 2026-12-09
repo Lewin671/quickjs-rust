@@ -42,7 +42,12 @@ BUDGETS = {
     "docs/harness.md": 260,
     "docs/conformance/README.md": 80,
     "docs/performance-workflow.md": 260,
-    "docs/performance-knowledge.md": 130,
+    # Raised from 130 (T077 Stage 16): at the old ceiling every new lesson
+    # evicted an older one's measured specifics. Lessons are cheap to add and
+    # expensive to rediscover; when this fills, move revision-bound numbers to
+    # the owning task and keep the pointer, rather than compressing a lesson
+    # until it no longer says what to measure.
+    "docs/performance-knowledge.md": 145,
     "docs/benchmarking.md": 480,
 }
 DESIGN_BUDGET = 160

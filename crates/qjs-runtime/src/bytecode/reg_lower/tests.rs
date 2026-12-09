@@ -1046,3 +1046,455 @@ fn verify_reg_code_rejects_assign_dst_on_specialized_add_sloppy_local() {
         std::slice::from_ref(&(0..3)),
     );
 }
+
+#[test]
+fn static_local_stamping_breaks_repeating_op_pair_branch_symmetry() {
+    use crate::bytecode::reg_code::{
+        FLAG_GET_NAMED_STATIC, FLAG_GET_PROP_STATIC, FLAG_SET_NAMED_STATIC, FLAG_SPEC_BIN_STATIC,
+        FLAG_SPEC_CMP_STATIC,
+    };
+
+    let src = "
+        function heteroSum(o, i) {
+            return i + o.a + o.b + o.c;
+        }
+        function propAcc(o) {
+            var s = 0;
+            s += o.a;
+            s += o.b;
+            s += o.c;
+            return s;
+        }
+        function dynPropAcc(o, k1, k2, k3) {
+            var s = 0;
+            s += o[k1];
+            s += o[k2];
+            s += o[k3];
+            return s;
+        }
+        function copyNamed(dst, src) {
+            dst.a = src.a;
+            dst.b = src.b;
+            dst.c = src.c;
+            return dst.a + dst.b + dst.c;
+        }
+        function cmpChain(o) {
+            if (o.a === 1) if (o.b === 2) if (o.c === 3) return 30;
+            return 0;
+        }
+        function twoPairShort(o) {
+            var s = 0;
+            s += o.a;
+            s += o.b;
+            return s;
+        }
+        [
+            heteroSum({ a: 1, b: 2, c: 3 }, 4),
+            propAcc({ a: 1, b: 2, c: 3 }),
+            dynPropAcc({ a: 1, b: 2, c: 3 }, 'a', 'b', 'c'),
+            copyNamed({}, { a: 2, b: 3, c: 4 }),
+            cmpChain({ a: 1, b: 2, c: 3 }),
+            twoPairShort({ a: 5, b: 6 }),
+        ].join(',');
+    ";
+    let script = qjs_parser::parse_script(src).expect("script should parse");
+    let top = crate::bytecode::compiler::compile_script(&script).expect("script should compile");
+    let fn_insts = |name: &str| -> &[RegInst] {
+        &top.reg_code
+            .functions
+            .iter()
+            .find(|f| f.name.as_ref().is_some_and(|n| n.eq_str(name)))
+            .unwrap_or_else(|| panic!("missing function {name}"))
+            .bytecode
+            .reg_code
+            .insts
+    };
+
+    // 1. heteroSum: (GetPropNamed, Add) x 3 -> middle Add (0 local checks) unstamped.
+    let hetero_adds: Vec<bool> = fn_insts("heteroSum")
+        .iter()
+        .filter(|i| i.op == RegOp::Add)
+        .map(|i| (i.flags & FLAG_SPEC_BIN_STATIC) != 0)
+        .collect();
+    assert_eq!(hetero_adds, vec![true, false, true]);
+
+    // 2. propAcc: (GetPropNamed, Add) x 3 -> middle GetPropNamed (1 < 2 local checks) unstamped.
+    let prop_gets: Vec<bool> = fn_insts("propAcc")
+        .iter()
+        .filter(|i| i.op == RegOp::GetPropNamed)
+        .map(|i| (i.flags & FLAG_GET_NAMED_STATIC) != 0)
+        .collect();
+    assert_eq!(prop_gets, vec![true, false, true]);
+
+    // 3. dynPropAcc: (GetProp, Add) x 3 -> alternating pair differs in static flag.
+    let dyn_pairs: Vec<(bool, bool)> = fn_insts("dynPropAcc")
+        .windows(2)
+        .filter(|w| w[0].op == RegOp::GetProp && w[1].op == RegOp::Add)
+        .map(|w| {
+            (
+                (w[0].flags & FLAG_GET_PROP_STATIC) != 0,
+                (w[1].flags & FLAG_SPEC_BIN_STATIC) != 0,
+            )
+        })
+        .collect();
+    assert_eq!(dyn_pairs.len(), 3);
+    assert_ne!(dyn_pairs[0], dyn_pairs[1]);
+    assert_eq!(dyn_pairs[0], dyn_pairs[2]);
+
+    // 4. copyNamed: (GetPropNamed, SetPropNamed) x 3 -> middle pair differs.
+    let copy_pairs: Vec<(bool, bool)> = fn_insts("copyNamed")
+        .windows(2)
+        .filter(|w| w[0].op == RegOp::GetPropNamed && w[1].op == RegOp::SetPropNamed)
+        .map(|w| {
+            (
+                (w[0].flags & FLAG_GET_NAMED_STATIC) != 0,
+                (w[1].flags & FLAG_SET_NAMED_STATIC) != 0,
+            )
+        })
+        .collect();
+    assert_eq!(copy_pairs.len(), 3);
+    assert_ne!(copy_pairs[0], copy_pairs[1]);
+    assert_eq!(copy_pairs[0], copy_pairs[2]);
+
+    // 5. cmpChain: (GetPropNamed, CmpConstStrictEqJumpFalse) x 3 contains a
+    // conditional jump in every pair, so occurrences already diverge and MUST
+    // stay fully stamped under the S16.0 repair rule.
+    let cmp_pairs: Vec<(bool, bool)> = fn_insts("cmpChain")
+        .windows(2)
+        .filter(|w| w[0].op == RegOp::GetPropNamed && w[1].op == RegOp::CmpConstStrictEqJumpFalse)
+        .map(|w| {
+            (
+                (w[0].flags & FLAG_GET_NAMED_STATIC) != 0,
+                (w[1].flags & FLAG_SPEC_CMP_STATIC) != 0,
+            )
+        })
+        .collect();
+    assert_eq!(
+        cmp_pairs.len(),
+        3,
+        "cmpChain must lower to 3 (GetPropNamed, CmpConstStrictEqJumpFalse) pairs: {:?}",
+        fn_insts("cmpChain")
+    );
+    assert_eq!(cmp_pairs, vec![(true, true), (true, true), (true, true)]);
+
+    // 6. twoPairShort: only 2 pairs -> stays fully stamped.
+    let short_gets: Vec<bool> = fn_insts("twoPairShort")
+        .iter()
+        .filter(|i| i.op == RegOp::GetPropNamed)
+        .map(|i| (i.flags & FLAG_GET_NAMED_STATIC) != 0)
+        .collect();
+    assert_eq!(short_gets, vec![true, true]);
+
+    // Runtime execution & load-time verification parity.
+    let rt = crate::Runtime::new();
+    assert_eq!(
+        rt.main_realm().eval(src),
+        Ok(Value::string("10,6,6,9,30,11".into()))
+    );
+}
+
+#[test]
+fn op_spec_jump_target_imm_matches_legacy_ten_op_set() {
+    use crate::bytecode::vm::unchecked::{ALL_REG_OPS, op_has_jump_target_imm};
+
+    assert_eq!(ALL_REG_OPS.len(), (RegOp::Unreachable as usize) + 1);
+    let mut matched = 0usize;
+    for &op in ALL_REG_OPS {
+        let legacy = matches!(
+            op,
+            RegOp::Jump
+                | RegOp::AbruptJump
+                | RegOp::JumpIfFalse
+                | RegOp::JumpIfTrue
+                | RegOp::JumpIfNotNullish
+                | RegOp::CompareJumpFalse
+                | RegOp::CmpLtJumpFalse
+                | RegOp::CompareConstJumpFalse
+                | RegOp::CmpConstStrictEqJumpFalse
+                | RegOp::CompareGlobalConstJumpFalse
+        );
+        let derived = op_has_jump_target_imm(op);
+        assert_eq!(
+            derived, legacy,
+            "op_has_jump_target_imm({op:?}) = {derived}, expected legacy {legacy}"
+        );
+        if derived {
+            matched += 1;
+        }
+    }
+    assert_eq!(matched, 10);
+}
+
+#[test]
+fn branch_diversity_preserves_full_stamping_for_negative_cases() {
+    use super::branch_diversity::preserve_repeating_pair_branch_diversity;
+    use crate::bytecode::reg_code::{
+        FLAG_BIN_ASSIGN_DST, FLAG_BIN_LHS_LOCAL, FLAG_GET_NAMED_STATIC, FLAG_SPEC_BIN_STATIC,
+        NO_REG, TryHandlerDef,
+    };
+
+    let make_stamped_three_pairs = || -> Vec<RegInst> {
+        let mut insts = Vec::new();
+        for site in 0..3u32 {
+            insts.push(RegInst::full(
+                RegOp::GetPropNamed,
+                FLAG_GET_NAMED_STATIC,
+                2,
+                NO_REG,
+                0,
+                site,
+            ));
+            insts.push(RegInst::full(
+                RegOp::Add,
+                FLAG_SPEC_BIN_STATIC | FLAG_BIN_LHS_LOCAL | FLAG_BIN_ASSIGN_DST,
+                1,
+                1,
+                2,
+                0,
+            ));
+        }
+        insts
+    };
+
+    // Sanity check: unmodified 3-pair run IS diversified (middle GetPropNamed unstamped).
+    let mut baseline = make_stamped_three_pairs();
+    preserve_repeating_pair_branch_diversity(&mut baseline, &[]);
+    let baseline_gets: Vec<bool> = baseline
+        .iter()
+        .filter(|i| i.op == RegOp::GetPropNamed)
+        .map(|i| (i.flags & FLAG_GET_NAMED_STATIC) != 0)
+        .collect();
+    assert_eq!(baseline_gets, vec![true, false, true]);
+
+    // 1. Interior jump target (pointing at pc 3 inside the 3-pair run, prefixed by a Jump
+    //    at pc 0 so the 3-pair run starts at pc 1 and target 3 lands on pair 1's first op)
+    //    must break the run and keep every instruction fully stamped.
+    let mut with_jump = Vec::with_capacity(7);
+    with_jump.push(RegInst::full(RegOp::JumpIfFalse, 0, 0, 0, 0, 3));
+    with_jump.extend(make_stamped_three_pairs());
+    preserve_repeating_pair_branch_diversity(&mut with_jump, &[]);
+    assert!(
+        with_jump
+            .iter()
+            .filter(|i| i.op == RegOp::GetPropNamed)
+            .all(|i| (i.flags & FLAG_GET_NAMED_STATIC) != 0),
+        "run crossing an interior jump target must stay fully stamped"
+    );
+    assert!(
+        with_jump
+            .iter()
+            .filter(|i| i.op == RegOp::Add)
+            .all(|i| (i.flags & FLAG_SPEC_BIN_STATIC) != 0),
+        "run crossing an interior jump target must keep all Add static flags"
+    );
+
+    // 2a. Interior try-handler catch target inside the run keeps every op fully stamped.
+    let mut with_catch = make_stamped_three_pairs();
+    let catch_handler = [TryHandlerDef {
+        end: 2,
+        catch: Some(2),
+        finally: None,
+        catch_scope: None,
+        cleanup_slots: Box::new([]),
+    }];
+    preserve_repeating_pair_branch_diversity(&mut with_catch, &catch_handler);
+    assert!(
+        with_catch
+            .iter()
+            .filter(|i| i.op == RegOp::GetPropNamed)
+            .all(|i| (i.flags & FLAG_GET_NAMED_STATIC) != 0),
+        "run containing a catch pc must stay fully stamped"
+    );
+    assert!(
+        with_catch
+            .iter()
+            .filter(|i| i.op == RegOp::Add)
+            .all(|i| (i.flags & FLAG_SPEC_BIN_STATIC) != 0),
+    );
+
+    // 2b. Interior try-handler finally target inside the run keeps every op fully stamped.
+    let mut with_finally = make_stamped_three_pairs();
+    let finally_handler = [TryHandlerDef {
+        end: 3,
+        catch: None,
+        finally: Some(3),
+        catch_scope: None,
+        cleanup_slots: Box::new([]),
+    }];
+    preserve_repeating_pair_branch_diversity(&mut with_finally, &finally_handler);
+    assert!(
+        with_finally
+            .iter()
+            .filter(|i| i.op == RegOp::GetPropNamed)
+            .all(|i| (i.flags & FLAG_GET_NAMED_STATIC) != 0),
+        "run containing a finally pc must stay fully stamped"
+    );
+    assert!(
+        with_finally
+            .iter()
+            .filter(|i| i.op == RegOp::Add)
+            .all(|i| (i.flags & FLAG_SPEC_BIN_STATIC) != 0),
+    );
+
+    // 3. `allow_static_locals == false` (e.g. function containing direct `eval`):
+    //    no FLAG_*_STATIC bit is stamped and branch_diversity is a no-op.
+    let eval_src = "
+        function withDirectEval(o) {
+            var s = 0;
+            if (false) eval('');
+            s += o.a;
+            s += o.b;
+            s += o.c;
+            return s;
+        }
+        function periodOneGets(o) {
+            var x = o.a;
+            var y = o.b;
+            var z = o.c;
+            return x + y + z;
+        }
+        [withDirectEval({ a: 1, b: 2, c: 3 }), periodOneGets({ a: 4, b: 5, c: 6 })].join(',');
+    ";
+    let script = qjs_parser::parse_script(eval_src).expect("script should parse");
+    let top = crate::bytecode::compiler::compile_script(&script).expect("script should compile");
+    let fn_bc = |name: &str| {
+        &top.reg_code
+            .functions
+            .iter()
+            .find(|f| f.name.as_ref().is_some_and(|n| n.eq_str(name)))
+            .unwrap_or_else(|| panic!("missing function {name}"))
+            .bytecode
+    };
+
+    let eval_fn = fn_bc("withDirectEval");
+    let eval_insts = &eval_fn.reg_code.insts;
+    let eval_gets: Vec<_> = eval_insts
+        .iter()
+        .filter(|i| i.op == RegOp::GetPropNamed)
+        .collect();
+    assert_eq!(eval_gets.len(), 3);
+    assert!(
+        eval_gets
+            .iter()
+            .all(|i| (i.flags & FLAG_GET_NAMED_STATIC) == 0),
+        "allow_static_locals == false must leave all GetPropNamed unstamped"
+    );
+    assert!(
+        eval_insts
+            .iter()
+            .filter(|i| i.op == RegOp::Add)
+            .all(|i| (i.flags & FLAG_SPEC_BIN_STATIC) == 0),
+        "allow_static_locals == false must leave all Add unstamped"
+    );
+    let mut after_pass = eval_insts.to_vec();
+    preserve_repeating_pair_branch_diversity(&mut after_pass, &eval_fn.reg_code.try_handlers);
+    assert_eq!(
+        after_pass.as_slice(),
+        eval_insts.as_ref(),
+        "branch_diversity must be a no-op when allow_static_locals == false"
+    );
+
+    // 4. Period-1 run (`op_a == op_b`): 3 consecutive GetPropNamed ops currently stay
+    //    fully stamped (pins the current `op_a == op_b` exclusion; deferred to Stage 17).
+    let p1_insts = &fn_bc("periodOneGets").reg_code.insts;
+    let consecutive_gets = p1_insts
+        .windows(3)
+        .find(|w| {
+            w[0].op == RegOp::GetPropNamed
+                && w[1].op == RegOp::GetPropNamed
+                && w[2].op == RegOp::GetPropNamed
+        })
+        .unwrap_or_else(|| {
+            panic!("periodOneGets must lower to 3 consecutive GetPropNamed ops: {p1_insts:?}")
+        });
+    assert_eq!(
+        [
+            (consecutive_gets[0].flags & FLAG_GET_NAMED_STATIC) != 0,
+            (consecutive_gets[1].flags & FLAG_GET_NAMED_STATIC) != 0,
+            (consecutive_gets[2].flags & FLAG_GET_NAMED_STATIC) != 0,
+        ],
+        [true, true, true],
+        "period-1 GetPropNamed run must stay fully stamped under Stage 16's op_a != op_b rule"
+    );
+
+    let rt = crate::Runtime::new();
+    assert_eq!(
+        rt.main_realm().eval(eval_src),
+        Ok(Value::string("6,15".into()))
+    );
+
+    // 5. Mixed executed-path shapes: GetPropNamed differing in receiver kind
+    //    (Local vs Obj) or SetPropNamed differing in value locality already
+    //    follow distinct paths and must stay fully stamped.
+    let mut mixed_recv = make_stamped_three_pairs();
+    mixed_recv[2].b = 3; // pair 1 GetPropNamed uses Obj temp receiver instead of Local (NO_REG)
+    preserve_repeating_pair_branch_diversity(&mut mixed_recv, &[]);
+    assert!(
+        mixed_recv
+            .iter()
+            .filter(|i| i.op == RegOp::GetPropNamed)
+            .all(|i| (i.flags & FLAG_GET_NAMED_STATIC) != 0),
+        "mixed Local/Obj GetPropNamed receiver kinds already diverge and must stay stamped"
+    );
+    assert!(
+        mixed_recv
+            .iter()
+            .filter(|i| i.op == RegOp::Add)
+            .all(|i| (i.flags & FLAG_SPEC_BIN_STATIC) != 0),
+    );
+
+    // 6. Generator suspension terminator (Yield) breaks an uninterrupted
+    //    in-dispatch trajectory and keeps every GetPropNamed fully stamped.
+    let mut yield_pairs = Vec::new();
+    for site in 0..3u32 {
+        yield_pairs.push(RegInst::full(
+            RegOp::GetPropNamed,
+            FLAG_GET_NAMED_STATIC,
+            2,
+            NO_REG,
+            0,
+            site,
+        ));
+        yield_pairs.push(RegInst::full(RegOp::Yield, 0, 2, 2, 0, 0));
+    }
+    preserve_repeating_pair_branch_diversity(&mut yield_pairs, &[]);
+    assert!(
+        yield_pairs
+            .iter()
+            .filter(|i| i.op == RegOp::GetPropNamed)
+            .all(|i| (i.flags & FLAG_GET_NAMED_STATIC) != 0),
+        "(GetPropNamed, Yield) x 3 exits dispatch on Yield and must stay fully stamped"
+    );
+
+    // 7. Honest cost model: withhold_cost never returns 0 for any stampable op
+    //    (cold_if_fast base cost >= 1), and combined fast_read_opt_two_hot
+    //    makes GetProp(obj+key local) cost 2 vs Add(lhs+assign local) cost 3.
+    use super::branch_diversity::withhold_cost;
+    use crate::bytecode::reg_code::{FLAG_GET_KEY_LOCAL, FLAG_GET_OBJ_LOCAL, FLAG_GET_PROP_STATIC};
+    assert_eq!(
+        withhold_cost(RegInst::full(RegOp::Add, FLAG_SPEC_BIN_STATIC, 1, 2, 3, 0)),
+        1
+    );
+    assert_eq!(
+        withhold_cost(RegInst::full(
+            RegOp::GetProp,
+            FLAG_GET_PROP_STATIC | FLAG_GET_OBJ_LOCAL | FLAG_GET_KEY_LOCAL,
+            2,
+            0,
+            1,
+            0
+        )),
+        2
+    );
+    assert_eq!(
+        withhold_cost(RegInst::full(
+            RegOp::Add,
+            FLAG_SPEC_BIN_STATIC | FLAG_BIN_LHS_LOCAL | FLAG_BIN_ASSIGN_DST,
+            1,
+            1,
+            2,
+            0
+        )),
+        3
+    );
+}

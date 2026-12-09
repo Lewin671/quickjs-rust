@@ -47,7 +47,7 @@ pub(in crate::bytecode) use verify_error::VerifyError;
 
 /// Complete ordered table of all [`RegOp`] discriminants, statically checked
 /// below so `ALL_REG_OPS[op as usize] == op` for every variant.
-const ALL_REG_OPS: &[RegOp] = &[
+pub(in crate::bytecode) const ALL_REG_OPS: &[RegOp] = &[
     RegOp::BindingBoundary,
     RegOp::LoadConst,
     RegOp::Dup,
@@ -461,6 +461,10 @@ pub(super) const fn op_spec(op: RegOp) -> OpSpec {
 #[inline(always)]
 pub(in crate::bytecode) const fn is_dispatch_terminator(op: RegOp) -> bool {
     op_spec(op).terminator
+}
+/// True iff `op.imm` holds a jump-target PC (`ImmKind::JumpTarget` or `AbruptJump`).
+pub(in crate::bytecode) const fn op_has_jump_target_imm(op: RegOp) -> bool {
+    matches!(op_spec(op).imm, ImmKind::JumpTarget) || matches!(op, RegOp::AbruptJump)
 }
 
 /// Verified immutable instruction buffer stored inside `RegCode`.
