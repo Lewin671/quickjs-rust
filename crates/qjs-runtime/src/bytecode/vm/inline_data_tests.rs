@@ -1013,3 +1013,84 @@ fn parameter_indexed_cells_admitted_without_dynamic_scope_and_excluded_with_eval
         Ok(Value::string("5:6:6|99:7|42:42".into()))
     );
 }
+
+#[test]
+fn captured_parameters_preserve_mapped_and_unmapped_arguments_and_shared_cells() {
+    assert_eq!(
+        crate::eval(
+            r#"
+            // Sloppy mapped `arguments` + closure-captured parameter intersection.
+            function sloppyArgToParam(a) { arguments[0] = 9; return a; }
+            function sloppyParamToArg(a) { a = 7; return arguments[0]; }
+            function sloppyMulti(a, b) { arguments[1] = 5; return `${a},${b}`; }
+            function sloppyCapRead(a) { arguments[0] = 3; return (() => a)(); }
+            function sloppyCapWrite(a) {
+                const r = () => a;
+                a = 11;
+                return `${r()},${arguments[0]}`;
+            }
+            function sloppyCapArrowMut(a) {
+                const w = () => { a = 15; };
+                w();
+                return `${a},${arguments[0]}`;
+            }
+
+            // Strict unmapped `arguments` + closure-captured parameter intersection.
+            function strictArgNoAlias(a) { "use strict"; arguments[0] = 9; return a; }
+            function strictCapRead(a) { "use strict"; arguments[0] = 3; return `${(() => a)()},${arguments[0]}`; }
+            function strictCapWrite(a) {
+                "use strict";
+                const r = () => a;
+                a = 11;
+                return `${r()},${arguments[0]}`;
+            }
+
+            // Shared-cell invariant on full-frame `DIRECT_MUTABLE_UPVALUES` (lexical-`this` arrows):
+            // sibling closures over one cell, nested arrow mutating a captured parameter, and
+            // fresh per-iteration `let` capture + TDZ.
+            const host = {
+                base: 1,
+                run(p) {
+                    let shared = 0;
+                    const incA = () => { shared += this.base; return shared; };
+                    const incB = () => { shared += this.base; return shared; };
+                    const a1 = incA();
+                    const b1 = incB();
+                    const bumpP = () => { p += this.base * 10; return p; };
+                    const pAfter = bumpP();
+                    const fns = [];
+                    for (let i = 0; i < 3; i++) {
+                        fns.push(() => i + this.base - 1);
+                    }
+                    const iterRes = fns.map((fn) => fn()).join("");
+                    let tdzOk = false;
+                    try {
+                        const readEarly = () => { void this.base; return late; };
+                        readEarly();
+                    } catch (e) {
+                        tdzOk = e instanceof ReferenceError;
+                    }
+                    let late = 42;
+                    return `${a1},${b1}|${pAfter}:${p}|${iterRes}|${tdzOk}:${late}`;
+                },
+            };
+
+            [
+                sloppyArgToParam(1),
+                sloppyParamToArg(1),
+                sloppyMulti(1, 2),
+                sloppyCapRead(1),
+                sloppyCapWrite(1),
+                sloppyCapArrowMut(1),
+                strictArgNoAlias(1),
+                strictCapRead(1),
+                strictCapWrite(1),
+                host.run(8),
+            ].join(";");
+            "#
+        ),
+        Ok(Value::string(
+            "9;7;1,5;3;11,11;15,15;1;1,3;11,1;1,2|18:18|012|true:42".into()
+        ))
+    );
+}
