@@ -1156,9 +1156,9 @@ fn static_local_stamping_breaks_repeating_op_pair_branch_symmetry() {
     assert_ne!(copy_pairs[0], copy_pairs[1]);
     assert_eq!(copy_pairs[0], copy_pairs[2]);
 
-    // 5. cmpChain: (GetPropNamed, CmpConstStrictEqJumpFalse) x 3 is a
-    // non-straight-line run (conditional jumps are permitted inside a run);
-    // assert the lowered pair count and alternating static flags unconditionally.
+    // 5. cmpChain: (GetPropNamed, CmpConstStrictEqJumpFalse) x 3 contains a
+    // conditional jump in every pair, so occurrences already diverge and MUST
+    // stay fully stamped under the S16.0 repair rule.
     let cmp_pairs: Vec<(bool, bool)> = fn_insts("cmpChain")
         .windows(2)
         .filter(|w| w[0].op == RegOp::GetPropNamed && w[1].op == RegOp::CmpConstStrictEqJumpFalse)
@@ -1175,8 +1175,7 @@ fn static_local_stamping_breaks_repeating_op_pair_branch_symmetry() {
         "cmpChain must lower to 3 (GetPropNamed, CmpConstStrictEqJumpFalse) pairs: {:?}",
         fn_insts("cmpChain")
     );
-    assert_ne!(cmp_pairs[0], cmp_pairs[1]);
-    assert_eq!(cmp_pairs[0], cmp_pairs[2]);
+    assert_eq!(cmp_pairs, vec![(true, true), (true, true), (true, true)]);
 
     // 6. twoPairShort: only 2 pairs -> stays fully stamped.
     let short_gets: Vec<bool> = fn_insts("twoPairShort")
@@ -1422,5 +1421,80 @@ fn branch_diversity_preserves_full_stamping_for_negative_cases() {
     assert_eq!(
         rt.main_realm().eval(eval_src),
         Ok(Value::string("6,15".into()))
+    );
+
+    // 5. Mixed executed-path shapes: GetPropNamed differing in receiver kind
+    //    (Local vs Obj) or SetPropNamed differing in value locality already
+    //    follow distinct paths and must stay fully stamped.
+    let mut mixed_recv = make_stamped_three_pairs();
+    mixed_recv[2].b = 3; // pair 1 GetPropNamed uses Obj temp receiver instead of Local (NO_REG)
+    preserve_repeating_pair_branch_diversity(&mut mixed_recv, &[]);
+    assert!(
+        mixed_recv
+            .iter()
+            .filter(|i| i.op == RegOp::GetPropNamed)
+            .all(|i| (i.flags & FLAG_GET_NAMED_STATIC) != 0),
+        "mixed Local/Obj GetPropNamed receiver kinds already diverge and must stay stamped"
+    );
+    assert!(
+        mixed_recv
+            .iter()
+            .filter(|i| i.op == RegOp::Add)
+            .all(|i| (i.flags & FLAG_SPEC_BIN_STATIC) != 0),
+    );
+
+    // 6. Generator suspension terminator (Yield) breaks an uninterrupted
+    //    in-dispatch trajectory and keeps every GetPropNamed fully stamped.
+    let mut yield_pairs = Vec::new();
+    for site in 0..3u32 {
+        yield_pairs.push(RegInst::full(
+            RegOp::GetPropNamed,
+            FLAG_GET_NAMED_STATIC,
+            2,
+            NO_REG,
+            0,
+            site,
+        ));
+        yield_pairs.push(RegInst::full(RegOp::Yield, 0, 2, 2, 0, 0));
+    }
+    preserve_repeating_pair_branch_diversity(&mut yield_pairs, &[]);
+    assert!(
+        yield_pairs
+            .iter()
+            .filter(|i| i.op == RegOp::GetPropNamed)
+            .all(|i| (i.flags & FLAG_GET_NAMED_STATIC) != 0),
+        "(GetPropNamed, Yield) x 3 exits dispatch on Yield and must stay fully stamped"
+    );
+
+    // 7. Honest cost model: withhold_cost never returns 0 for any stampable op
+    //    (cold_if_fast base cost >= 1), and combined fast_read_opt_two_hot
+    //    makes GetProp(obj+key local) cost 2 vs Add(lhs+assign local) cost 3.
+    use super::branch_diversity::withhold_cost;
+    use crate::bytecode::reg_code::{FLAG_GET_KEY_LOCAL, FLAG_GET_OBJ_LOCAL, FLAG_GET_PROP_STATIC};
+    assert_eq!(
+        withhold_cost(RegInst::full(RegOp::Add, FLAG_SPEC_BIN_STATIC, 1, 2, 3, 0)),
+        1
+    );
+    assert_eq!(
+        withhold_cost(RegInst::full(
+            RegOp::GetProp,
+            FLAG_GET_PROP_STATIC | FLAG_GET_OBJ_LOCAL | FLAG_GET_KEY_LOCAL,
+            2,
+            0,
+            1,
+            0
+        )),
+        2
+    );
+    assert_eq!(
+        withhold_cost(RegInst::full(
+            RegOp::Add,
+            FLAG_SPEC_BIN_STATIC | FLAG_BIN_LHS_LOCAL | FLAG_BIN_ASSIGN_DST,
+            1,
+            1,
+            2,
+            0
+        )),
+        3
     );
 }
