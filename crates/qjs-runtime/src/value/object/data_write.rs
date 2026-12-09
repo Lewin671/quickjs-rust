@@ -66,70 +66,73 @@ impl ObjectRef {
                 ..decline()
             };
         }
-        let extensible = self.is_extensible();
-        let mut current = match self.0.properties.with_mut(|m| {
-            m.write_or_define_if_no_proto_walk(
-                key,
-                value,
-                chain_proven,
-                dynamic,
-                create_index,
-                extensible,
-            )
-        }) {
-            Ok((result, cache_slot, created)) => {
-                if created && key.array_index().is_some() {
-                    self.0
-                        .index_property_count
-                        .set(self.0.index_property_count.get() + 1);
-                }
+        let mut store = self.0.properties.borrow_mut();
+        let normalized;
+        let key = if key.belongs_to(store.domain()) {
+            key
+        } else {
+            normalized = store.domain().intern_js_string(key.js_string());
+            &normalized
+        };
+        let append_slot = store.len();
+        let lookup = store.lookup(key).expect("normalized receiver key");
+        let lookup = match lookup.write_existing(value) {
+            Ok((result, slot)) => {
                 return OrdinaryDataWrite {
+                    cache_slot: matches!(result, OwnDataPropertyWrite::Written).then_some(slot),
                     result,
-                    cache_slot,
-                    created,
+                    created: false,
                 };
             }
-            Err(proto) => proto,
+            Err(lookup) => lookup,
         };
-        // Walk the prototype chain strictly outside any FastStoreCell borrow
-        // so no two FastStoreCells are ever borrowed concurrently.
-        loop {
-            match current {
-                None => break,
-                Some(Prototype::Object(parent)) => {
-                    if parent.is_symbol_primitive()
-                        || parent.is_typed_array_exotic()
-                        || parent.is_module_namespace_exotic()
-                        || parent.is_array_prototype_exotic()
-                    {
-                        return decline();
-                    }
-                    if let Some(p) = parent.own_property_js(key.js_string()) {
-                        if p.is_accessor() || !p.writable {
+        if !create_index && key.array_index().is_some() {
+            return decline();
+        }
+        if !chain_proven {
+            let mut current = lookup.prototype();
+            loop {
+                match current {
+                    None => break,
+                    Some(Prototype::Object(parent)) => {
+                        if parent.is_symbol_primitive()
+                            || parent.is_typed_array_exotic()
+                            || parent.is_module_namespace_exotic()
+                            || parent.is_array_prototype_exotic()
+                        {
                             return decline();
                         }
-                        break;
+                        if let Some(p) = parent.own_property_js(key.js_string()) {
+                            if p.is_accessor() || !p.writable {
+                                return decline();
+                            }
+                            break;
+                        }
+                        current = parent.prototype_slot();
                     }
-                    current = parent.prototype_slot();
+                    Some(_) => return decline(),
                 }
-                Some(_) => return decline(),
             }
         }
-        if !extensible {
+        if !self.is_extensible() {
             return OrdinaryDataWrite {
                 result: OwnDataPropertyWrite::ReadOnly,
                 ..decline()
             };
         }
-        let (slot, created) = self
-            .0
-            .properties
-            .with_mut(|m| m.define_enumerable_data(key, value, dynamic));
+        let created = true;
+        let slot = append_slot;
+        if dynamic {
+            lookup.define_dynamic(Property::enumerable(value.clone()));
+        } else {
+            lookup.define(Property::enumerable(value.clone()));
+        }
         if created && key.array_index().is_some() {
             self.0
                 .index_property_count
                 .set(self.0.index_property_count.get() + 1);
         }
+        drop(store);
 
         OrdinaryDataWrite {
             result: OwnDataPropertyWrite::Written,

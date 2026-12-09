@@ -16,7 +16,7 @@ use crate::{
     JsString, Value,
     binding::BindingKind,
     function::{BindingCell, Realm},
-    value::layout::LayoutVersion,
+    value::layout::{LayoutVersion, NamedStore},
 };
 
 use super::{
@@ -371,8 +371,8 @@ impl GlobalBindingCache {
             {
                 return;
             }
-            let resolved = global_this.with_named_mut_store(|store| {
-                store.materialize_layout();
+            let resolved = global_this.with_named_mut(|store| {
+                NamedStore::materialize_layout(store);
                 let version = store.version();
                 let id = version.shared_ordinary_layout_id_in(realm.atoms())?;
                 let key = self.key.property_key_lease(store.domain())?;
@@ -518,7 +518,7 @@ impl GlobalBindingCache {
                     )
                 } else {
                     let prop_copy = clone_local_value(&regs[src_reg as usize]);
-                    global_this.with_named_mut_store(|store| {
+                    global_this.with_named_mut(|store| {
                         store.matches_own_version(version)
                             && store.overwrite_guarded_data(*slot as usize, prop_copy)
                     })
@@ -637,7 +637,7 @@ impl GlobalBindingCache {
                     )
                 } else {
                     let prop_copy = clone_local_value(&value);
-                    global_this.with_named_mut_store(|store| {
+                    global_this.with_named_mut(|store| {
                         store.matches_own_version(version)
                             && store.overwrite_guarded_data(*slot as usize, prop_copy)
                     })
@@ -715,7 +715,7 @@ impl GlobalBindingCache {
                         &Value::number(next),
                     )
                 } else {
-                    global_this.with_named_mut_store(|store| {
+                    global_this.with_named_mut(|store| {
                         store.matches_own_version(version)
                             && store.overwrite_guarded_data(*slot as usize, Value::number(next))
                     })
@@ -838,11 +838,11 @@ impl GlobalBindingCache {
                 if global_this.named_kind() != Some(0) {
                     return;
                 }
-                let Some((version, layout_id, slot)) = global_this.with_named_mut_store(|store| {
+                let Some((version, layout_id, slot)) = global_this.with_named_mut(|store| {
                     if !store.domain().ic_policy().enabled {
                         return None;
                     }
-                    store.materialize_layout();
+                    NamedStore::materialize_layout(store);
                     let key = self.key.property_key_lease(store.domain())?;
                     match store.probe_slot(&key) {
                         crate::value::named::Probe::Data {

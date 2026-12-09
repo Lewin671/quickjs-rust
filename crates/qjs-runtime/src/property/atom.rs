@@ -685,15 +685,6 @@ impl AtomDomain {
         Rc::as_ptr(&self.0) as usize
     }
 
-    /// Strict-provenance raw allocation identity of this domain's `DomainState`.
-    ///
-    /// Safe to compare via `std::ptr::eq` against a cached pointer while the
-    /// owning store retains a live `Rc<Layout>` -> `AtomDomain` reference.
-    #[inline(always)]
-    pub(crate) fn identity_raw_ptr(&self) -> *const () {
-        Rc::as_ptr(&self.0).cast::<()>()
-    }
-
     /// Atoms this domain has created, including reclaimed ones.
     pub(crate) fn created_count(&self) -> u64 {
         self.0.table.borrow().created

@@ -33,7 +33,7 @@ mod teardown;
 mod typed_array_methods;
 
 use super::heap_rc::{HeapRc, HeapWeak};
-use super::layout::{FastStoreCell, MutStore, NamedStore};
+use super::layout::NamedStore;
 pub(crate) use internal_slots::{
     ArrayIteratorKind, ArrayIteratorSlots, DataViewSlots, DisposableResource,
     DisposableResourceKind, FinalizationRegistryCell, IteratorHelperSlots, IteratorHelperState,
@@ -396,9 +396,8 @@ mod flags {
     pub(super) const ORPHAN_SWEEP: u16 = 1 << 15;
 }
 
-#[repr(C)]
 pub(crate) struct ObjectData {
-    properties: FastStoreCell,
+    properties: RefCell<NamedStore>,
     /// Count of own string keys that parse as array indices. Maintained as keys
     /// are added and removed so `has_own_index_property` is an O(1) check; this
     /// keeps the `array[i] = x` fast path from scanning a prototype's keys on
@@ -408,30 +407,10 @@ pub(crate) struct ObjectData {
     cold: OnceCell<ColdPayload>,
 }
 
-#[cfg(all(
-    target_pointer_width = "64",
-    not(feature = "portable-value"),
-    not(debug_assertions)
-))]
+#[cfg(all(target_pointer_width = "64", not(feature = "portable-value")))]
+const _: () = assert!(std::mem::size_of::<ObjectData>() <= 88);
+#[cfg(all(target_pointer_width = "64", feature = "portable-value"))]
 const _: () = assert!(std::mem::size_of::<ObjectData>() == 96);
-#[cfg(all(
-    target_pointer_width = "64",
-    not(feature = "portable-value"),
-    debug_assertions
-))]
-const _: () = assert!(std::mem::size_of::<ObjectData>() == 104);
-#[cfg(all(
-    target_pointer_width = "64",
-    feature = "portable-value",
-    not(debug_assertions)
-))]
-const _: () = assert!(std::mem::size_of::<ObjectData>() == 104);
-#[cfg(all(
-    target_pointer_width = "64",
-    feature = "portable-value",
-    debug_assertions
-))]
-const _: () = assert!(std::mem::size_of::<ObjectData>() == 112);
 
 #[derive(Default)]
 struct ObjectColdData {
@@ -521,7 +500,7 @@ impl fmt::Debug for ObjectRef {
             .and_then(|cold| cold.to_string_tag.borrow().clone());
         formatter
             .debug_struct("ObjectRef")
-            .field("properties", &self.0.properties.with_ref(NamedStore::len))
+            .field("properties", &self.properties().borrow().len())
             .field("symbol_count", &symbol_property_count)
             .field("has_prototype", &self.prototype_slot().is_some())
             .field("to_string_tag", &to_string_tag)
@@ -550,7 +529,7 @@ impl ObjectRef {
     /// The store already owns its final explicit prototype.
     fn from_ready_named(properties: NamedStore, index_property_count: usize) -> Self {
         let object = Self(HeapRc::new(ObjectData {
-            properties: FastStoreCell::new(properties),
+            properties: RefCell::new(properties),
             index_property_count: Cell::new(
                 u32::try_from(index_property_count).expect("index count bounded by key namespace"),
             ),
@@ -560,6 +539,12 @@ impl ObjectRef {
         }));
         object.domain().gc().register_object(&object);
         object
+    }
+
+    /// Materialized named storage. Virtual String indices stay in the exotic hook.
+    #[inline(always)]
+    fn properties(&self) -> &RefCell<NamedStore> {
+        &self.0.properties
     }
 
     #[cold]
@@ -683,7 +668,7 @@ impl ObjectRef {
 
     #[cfg(test)]
     pub(crate) fn test_set_layout_epoch(&self, epoch: u64) {
-        self.0.properties.with_mut(|m| m.test_set_epoch(epoch));
+        self.0.properties.borrow_mut().test_set_epoch(epoch);
     }
 
     pub(crate) fn with_literal_properties(
@@ -773,10 +758,10 @@ impl ObjectRef {
 
     fn refresh_named_flavor(&self) {
         let flavor = self.named_kind().map(u16::from).unwrap_or(9);
-        self.0.properties.with_mut(|m| m.set_flavor(flavor));
+        self.0.properties.borrow_mut().set_flavor(flavor);
     }
     pub(crate) fn domain(&self) -> crate::property::atom::AtomDomain {
-        self.0.properties.with_ref(|s| s.domain().clone())
+        self.0.properties.borrow().domain().clone()
     }
 
     #[inline(always)]
@@ -805,7 +790,7 @@ impl ObjectRef {
     }
 
     pub(crate) fn layout_revision(&self) -> super::layout::LayoutVersion {
-        self.0.properties.with_ref(NamedStore::version)
+        self.0.properties.borrow().version()
     }
 
     pub(crate) fn mark_raw_json(&self) {
@@ -953,7 +938,7 @@ impl ObjectRef {
     /// The raw [[Prototype]] slot, distinguishing object and function
     /// prototypes.
     pub(crate) fn prototype_slot(&self) -> Option<Prototype> {
-        self.0.properties.with_ref(NamedStore::prototype)
+        self.0.properties.borrow().prototype()
     }
 
     /// This object's [[Prototype]] when it is an ordinary object.
@@ -983,7 +968,7 @@ impl ObjectRef {
         {
             return Err(());
         }
-        self.0.properties.with_mut(|m| m.set_prototype(prototype));
+        self.0.properties.borrow_mut().set_prototype(prototype);
         Ok(())
     }
 
@@ -994,7 +979,7 @@ impl ObjectRef {
         if !self.0.flag(flags::MODULE_NAMESPACE) {
             return Ok(None);
         }
-        let mut property = match self.0.properties.with_ref(|s| s.get_js_string(key)) {
+        let mut property = match self.properties().borrow().get_js_string(key) {
             Some(property) => property,
             None => return Ok(None),
         };
@@ -1091,39 +1076,44 @@ impl ObjectRef {
         self.0.set_flag(flags::ORPHAN_SWEEP, true);
     }
 
-    #[inline(always)]
+    #[inline]
     pub(crate) fn is_in_domain(&self, domain: &crate::property::atom::AtomDomain) -> bool {
-        self.0.properties.is_in_domain(domain)
+        self.0
+            .properties
+            .try_borrow()
+            .map_or(true, |properties| properties.domain().ptr_eq(domain))
     }
 
     #[cold]
     pub(crate) fn atom_domain(&self) -> Option<crate::property::atom::AtomDomain> {
         self.0
             .properties
-            .try_with_ref(|properties| properties.domain().clone())
+            .try_borrow()
+            .ok()
+            .map(|properties| properties.domain().clone())
     }
 
     pub(crate) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
-        self.0
-            .properties
-            .try_with_ref(|properties| properties.visit_gc_edges(visitor));
+        if let Ok(properties) = self.0.properties.try_borrow() {
+            properties.visit_gc_edges(visitor);
+        }
         if let Some(cold) = self.0.cold.get() {
             cold.visit_gc_edges(visitor);
         }
     }
 
     pub(crate) fn clear_own_properties_preserving_prototype(&self, pending: &mut Vec<Value>) {
-        self.0
-            .properties
-            .try_with_mut(|m| m.clear_own_properties_preserving_prototype(pending));
+        if let Ok(mut properties) = self.0.properties.try_borrow_mut() {
+            properties.clear_own_properties_preserving_prototype(pending);
+        }
         self.0.index_property_count.set(0);
     }
 
     pub(crate) fn clear_cycle_edges(&self, pending: &mut Vec<Value>) {
         self.0.set_flag(flags::ORPHAN_SWEEP, false);
-        self.0
-            .properties
-            .try_with_mut(|m| m.clear_cycle_edges(pending));
+        if let Ok(mut properties) = self.0.properties.try_borrow_mut() {
+            properties.clear_cycle_edges(pending);
+        }
         self.0.index_property_count.set(0);
         if let Some(cold) = self.0.cold.get() {
             cold.clear_cycle_edges(pending);

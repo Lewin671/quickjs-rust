@@ -252,14 +252,6 @@ impl Value {
         }
     }
 
-    /// Returns `true` when `self` is a heap-allocated `HeapRc` value (`String`,
-    /// `Object`, `Array`, `Function`, `Map`, `Set`, `Proxy`, `BigInt`) and
-    /// `false` for inline primitives (`Number`, `Boolean`, `Null`, `Undefined`).
-    #[inline(always)]
-    pub(crate) fn is_heap_allocated(&self) -> bool {
-        self.0.is_heap()
-    }
-
     /// Zero-cost borrowed classification of this value.
     #[cfg_attr(not(debug_assertions), inline(always))]
     #[must_use]

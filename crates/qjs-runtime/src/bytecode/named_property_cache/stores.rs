@@ -87,7 +87,7 @@ impl CacheData {
     #[cfg(test)]
     pub(in crate::bytecode) fn write_number(&self, object: &ObjectRef, number: f64) -> bool {
         if let Some(entry) = self.hot_mono() {
-            return object.with_named_mut_store(|store| {
+            return object.with_named_mut(|store| {
                 entry.flags & (7 | OWN | WRITABLE | WRITE_FORBIDDEN) == DATA | OWN | WRITABLE
                     && store.matches_own_version(&entry.version)
                     && store.overwrite_guarded_number(entry.slot as usize, number)
@@ -100,7 +100,7 @@ impl CacheData {
     #[inline(never)]
     fn write_number_other(&self, object: &ObjectRef, number: f64) -> bool {
         let state = self.state.borrow();
-        object.with_named_mut_store(|store| {
+        object.with_named_mut(|store| {
             let entry = match &state.entries {
                 Entries::MonoFirst | Entries::Mono(_) => {
                     state.entries.mono(&self.first).expect("mono")
@@ -163,7 +163,7 @@ impl CacheData {
         }
         let mut cell = Some(value);
         let mut appended = None;
-        object.with_named_mut_store(|store| {
+        object.with_named_mut(|store| {
             for add in adds.iter().flatten() {
                 if !add
                     .validity
@@ -173,7 +173,7 @@ impl CacheData {
                     continue;
                 }
                 let val = cell.take().expect("owned add value");
-                match store.apply_append_recipe_owned(&add.recipe, val) {
+                match add.recipe.apply_owned(store, val) {
                     Ok(()) => {
                         appended = Some(add.recipe.is_index());
                         return;
@@ -215,7 +215,7 @@ impl CacheData {
                 return Some(res);
             }
             let mut appended = None;
-            let result = object.with_named_mut_store(|store| {
+            let result = object.with_named_mut(|store| {
                 let entry = match &state.entries {
                     Entries::MonoFirst | Entries::Mono(_) => state.entries.mono(&self.first),
                     Entries::Poly(es) => es.iter().find(|e| store.matches_own_version(&e.version)),
@@ -251,7 +251,7 @@ impl CacheData {
                     {
                         continue;
                     }
-                    if store.apply_append_recipe_ref(&add.recipe, value) {
+                    if add.recipe.apply(store, value.clone()) {
                         appended = Some(add.recipe.is_index());
                         return Some(OwnDataPropertyWrite::Written);
                     }
@@ -300,7 +300,7 @@ impl CacheData {
             && object.is_extensible()
         {
             let mut appended = None;
-            object.with_named_mut_store(|store| {
+            object.with_named_mut(|store| {
                 for add in adds.iter().flatten() {
                     if !add
                         .validity
@@ -309,7 +309,10 @@ impl CacheData {
                     {
                         continue;
                     }
-                    if store.apply_append_recipe_ref(&add.recipe, value) {
+                    if add.recipe.apply(
+                        store,
+                        crate::bytecode::vm_bindings::clone_local_value(value),
+                    ) {
                         appended = Some(add.recipe.is_index());
                         return;
                     }
@@ -344,7 +347,7 @@ impl CacheData {
         object: &ObjectRef,
         value: &Value,
     ) -> Option<OwnDataPropertyWrite> {
-        object.with_named_mut_store(|store| {
+        object.with_named_mut(|store| {
             let entry = match &state.entries {
                 Entries::MonoFirst | Entries::Mono(_) => state.entries.mono(&self.first),
                 Entries::Poly(es) => es.iter().find(|e| store.matches_own_version(&e.version)),
@@ -396,7 +399,7 @@ impl CacheData {
         {
             let mut cell = Some(value);
             let mut appended = None;
-            object.with_named_mut_store(|store| {
+            object.with_named_mut(|store| {
                 for add in adds.iter().flatten() {
                     if !add
                         .validity
@@ -406,7 +409,7 @@ impl CacheData {
                         continue;
                     }
                     let val = cell.take().expect("owned add value");
-                    match store.apply_append_recipe_owned(&add.recipe, val) {
+                    match add.recipe.apply_owned(store, val) {
                         Ok(()) => {
                             appended = Some(add.recipe.is_index());
                             return;
@@ -447,7 +450,7 @@ impl CacheData {
         value: Value,
     ) -> Result<OwnDataPropertyWrite, Value> {
         let mut cell = Some(value);
-        let ok = object.with_named_mut_store(|store| {
+        let ok = object.with_named_mut(|store| {
             let entry = match &state.entries {
                 Entries::MonoFirst | Entries::Mono(_) => state.entries.mono(&self.first),
                 Entries::Poly(es) => es.iter().find(|e| store.matches_own_version(&e.version)),

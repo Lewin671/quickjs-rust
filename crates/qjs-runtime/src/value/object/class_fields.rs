@@ -8,20 +8,22 @@ use crate::{JsString, Property, Value};
 
 use super::ObjectRef;
 
-use crate::value::layout::{FieldPlans, MutStore};
+use crate::value::layout::{FieldPlans, NamedStore};
 use std::cell::RefCell;
 type Plan = RefCell<FieldPlans>;
 
-fn define_field(store: &mut MutStore<'_>, key: &JsString, value: &Value, plan: &Plan) -> bool {
+fn define_field(store: &mut NamedStore, key: &JsString, value: &Value, plan: &Plan) -> bool {
     if let Some(recipe) = plan.borrow().single.as_ref()
-        && store.apply_append_recipe_ref(recipe, value)
+        && recipe.apply(store, value.clone())
     {
         return recipe.is_index();
     }
     let before = store.version();
     let slot = store.len();
     let lease = key.intern_property_key_lease(store.domain());
-    let added = store.define_key(&lease, Property::enumerable(value.clone()), false);
+    let lookup = store.lookup(&lease).expect("own domain");
+    let added = lookup.descriptor().is_none();
+    lookup.define(Property::enumerable(value.clone()));
     if added && store.domain().ic_policy().enabled {
         plan.borrow_mut().single = store.append_recipe(before, slot);
     }
@@ -44,24 +46,19 @@ impl ObjectRef {
         if !ordinary(self) || special(key) {
             return false;
         }
-        let outcome = self.0.properties.with_mut(|store| {
-            // A recipe guard also proves absence; only the cold path probes by key.
-            if let Some(recipe) = plan.borrow().single.as_ref()
-                && store.apply_append_recipe_ref(recipe, value)
-            {
-                return Some(recipe.is_index());
-            }
-            if store.contains_js_string(key) {
-                return None;
-            }
-            Some(define_field(store, key, value, plan))
-        });
-        if let Some(is_index) = outcome {
-            self.note_cached_append(is_index);
-            true
-        } else {
-            false
+        let mut store = self.0.properties.borrow_mut();
+        // A recipe guard also proves absence; only the cold path probes by key.
+        if let Some(recipe) = plan.borrow().single.as_ref()
+            && recipe.apply(&mut store, value.clone())
+        {
+            self.note_cached_append(recipe.is_index());
+            return true;
         }
+        if store.get_js_string(key).is_some() {
+            return false;
+        }
+        self.note_cached_append(define_field(&mut store, key, value, plan));
+        true
     }
     /// Only observer-free primitive segments may share a borrow/reservation.
     /// Values are filled in source order before the final segment is published.
@@ -75,41 +72,35 @@ impl ObjectRef {
         let Some((_, _, first)) = fields.clone().next() else {
             return true;
         };
-        let added_indices = self.0.properties.with_mut(|store| {
-            if let Some(segment) = first.borrow().segment.as_ref()
-                && let Some(indices) = store
-                    .apply_append_batch(segment, fields.clone().map(|(_, value, _)| value.clone()))
-            {
-                return Some(indices);
-            }
-            if fields.clone().any(|(key, _, _)| special(key)) || store.any_non_configurable() {
-                return None;
-            }
-            let width = fields.len();
-            let start = store.len();
-            let before = store.version();
-            store.reserve(width);
-            let mut indices = 0usize;
-            for (key, value, plan) in fields {
-                if define_field(store, key, value, plan) {
-                    indices += 1;
-                }
-            }
-            if store.domain().ic_policy().enabled {
-                first.borrow_mut().segment = store.append_batch_recipe(before, start, width);
-            }
-            Some(indices)
-        });
-        if let Some(indices) = added_indices {
-            if indices > 0 {
-                self.0
-                    .index_property_count
-                    .set(self.0.index_property_count.get() + indices as u32);
-            }
-            true
-        } else {
-            false
+        let mut store = self.0.properties.borrow_mut();
+        if let Some(segment) = first.borrow().segment.as_ref()
+            && let Some(indices) = segment.apply(
+                &mut store,
+                fields.clone().map(|(_, value, _)| value.clone()),
+            )
+        {
+            self.0
+                .index_property_count
+                .set(self.0.index_property_count.get() + indices as u32);
+            return true;
         }
+        if fields.clone().any(|(key, _, _)| special(key))
+            || store.descriptors().any(|p| !p.configurable)
+        {
+            return false;
+        }
+        let width = fields.len();
+        let start = store.len();
+        let before = store.version();
+        store.reserve(width);
+        for (key, value, plan) in fields {
+            self.note_cached_append(define_field(&mut store, key, value, plan));
+        }
+        if store.domain().ic_policy().enabled {
+            first.borrow_mut().segment = store.append_batch_recipe(before, start, width);
+        }
+
+        true
     }
 }
 

@@ -20,12 +20,6 @@ mod append_batch;
 mod cold;
 mod edit;
 use cold::ColdStorage;
-mod fast_cell;
-mod mut_store;
-pub(crate) use fast_cell::FastStoreCell;
-pub(crate) use mut_store::MutStore;
-#[cfg(test)]
-mod fast_cell_tests;
 mod host;
 mod index;
 mod storage;
@@ -219,8 +213,8 @@ impl PropertyOwner {
     }
     pub(crate) fn empty_store(&self) -> NamedStore {
         NamedStore {
-            values: ValueSlots::Empty,
             layout: self.0.root.clone(),
+            values: ValueSlots::Empty,
             cold: ColdStorage::default(),
             prototype: None,
         }
@@ -233,10 +227,9 @@ impl PropertyOwner {
 
 type AccessorSlots = HashMap<u32, Rc<super::property::AccessorState>>;
 
-#[repr(C)]
 pub(crate) struct NamedStore {
-    values: ValueSlots,
     layout: Rc<Layout>,
+    values: ValueSlots,
     cold: ColdStorage,
     prototype: Option<crate::Prototype>,
 }
