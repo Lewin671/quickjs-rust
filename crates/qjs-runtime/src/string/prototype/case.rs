@@ -5,7 +5,7 @@ use super::super::indexing::this_js_string_value;
 
 /// Case-maps an ASCII string receiver without decoding it: an ASCII
 /// string maps to ASCII, and one with nothing to map is returned as it is.
-fn ascii_case(this_value: &Value, upper: bool) -> Option<Value> {
+pub(crate) fn ascii_case(this_value: &Value, upper: bool) -> Option<Value> {
     let crate::ValueView::String(text) = this_value.view() else {
         return None;
     };

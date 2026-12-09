@@ -16,8 +16,8 @@ pub(crate) use accessors::{
     native_date_prototype_get_year, native_date_prototype_value_of,
 };
 pub(crate) use constructor::{
-    fast_construct_date_from_number, native_date, native_date_now, native_date_parse,
-    native_date_utc,
+    fast_construct_date_from_number, fast_date_utc, native_date, native_date_now,
+    native_date_parse, native_date_utc,
 };
 pub(crate) use format::{
     native_date_prototype_to_date_string, native_date_prototype_to_iso_string,
