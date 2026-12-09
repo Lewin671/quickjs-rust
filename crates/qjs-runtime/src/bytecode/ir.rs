@@ -601,7 +601,6 @@ pub(super) struct DirectLeafTemplate {
     pub(super) all_locals_mask: u128,
     pub(super) fast_local_flags: u8,
     pub(super) can_skip_references: bool,
-    pub(super) full_frame_direct_mutable_eligible: bool,
     pub(super) clean_active: super::vm::ActiveFrameCache,
 }
 
@@ -1113,15 +1112,6 @@ impl Bytecode {
             #[cfg(debug_assertions)]
             authority_changed_in_segment: false,
         };
-        let full_frame_direct_mutable_eligible = !has_sloppy_global_fallback
-            && !creates_closures
-            && !self.cached_contains_direct_eval
-            && !self.binding_plan.dynamic_scope_tree
-            && !self.direct_eval_code
-            && self.binding_plan.cell_slots.is_empty()
-            && self.binding_plan.arguments_slot.is_none()
-            && self.binding_plan.sloppy_global_slots.is_empty()
-            && self.has_direct_local_upvalue_routes();
         Some(Box::new(DirectLeafTemplate {
             num_registers: self.reg_code.num_registers,
             uses_this: self.cached_uses_lexical_this,
@@ -1147,7 +1137,6 @@ impl Bytecode {
             all_locals_mask,
             fast_local_flags,
             can_skip_references,
-            full_frame_direct_mutable_eligible,
             clean_active,
         }))
     }

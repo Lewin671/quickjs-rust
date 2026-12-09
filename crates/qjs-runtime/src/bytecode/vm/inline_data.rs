@@ -7,12 +7,7 @@
 //! frame metadata lives in [`FrameMeta`] and is passed by shared reference
 //! only to out-of-line Tier B helpers.
 
-use super::frame_access::{ALL_LOCALS_FAST_ASSIGN, ALL_LOCALS_FAST_READ, all_locals_mask};
 pub(super) use super::frame_meta::FrameMeta;
-use super::inline_compare::{
-    eval_non_number_compare_inline, eval_number_compare, eval_number_compare_code,
-    eval_primitive_compare_fast,
-};
 use super::unchecked::{
     ActiveAccess, ActiveRef, ConstIdx, FrameRef, OpInst, Reg, RegWindow, VerifiedTables,
 };
@@ -20,7 +15,7 @@ use super::*;
 use crate::bytecode::frame_bank::{
     CLEAN_SIMPLE, CLEAN_SIMPLE_INIT_MASK_BITS, DIRECT_EVAL_WITH_STACK, DIRECT_MUTABLE_UPVALUES,
     FAST_CAPTURED_CELLS, FAST_RECEIVED_INDEX_BITS, HAS_GLOBAL_ROOT, READONLY_UPVALUES, clear_slot,
-    copy_reg_slot_fast, store_bool_slot, store_into_undefined_slot, store_number_slot, store_slot,
+    copy_reg_slot_fast, store_bool_slot, store_number_slot, store_slot,
 };
 use crate::bytecode::global_binding_cache::GlobalBindingCache;
 use crate::bytecode::reg_code::{
@@ -30,54 +25,6 @@ use crate::bytecode::reg_code::{
     FLAG_UNARY_SRC_LOCAL, FLAG_UPDATE_OP_MASK, FLAG_UPDATE_POSTFIX, FLAG_UPDATE_STATIC, RegCode,
     decode_unary_op,
 };
-
-#[inline(always)]
-fn init_authoritative_local_under_128(
-    regs: &mut [Value],
-    active_mut: &mut ActiveFrameCache,
-    meta: FrameMeta<'_>,
-    slot: usize,
-    bit: u128,
-    value: Value,
-) {
-    debug_assert!(slot < 128);
-    debug_assert!(
-        slot < CLEAN_SIMPLE_INIT_MASK_BITS || (meta.header_flags() & CLEAN_SIMPLE) == 0,
-        "CLEAN_SIMPLE frame must not dynamically initialize slot >= CLEAN_SIMPLE_INIT_MASK_BITS"
-    );
-    debug_assert!((active_mut.authoritative_slots & bit) != 0);
-    debug_assert!((active_mut.local_init_mask & bit) == 0);
-    debug_assert!(regs[slot].is_undefined());
-    store_into_undefined_slot(&mut regs[slot], value);
-    active_mut.local_init_mask |= bit;
-    if !meta.direct_eval_with_stack() {
-        let fast_read = active_mut.fast_read_locals | bit;
-        let fast_assign = active_mut.fast_assign_locals | (active_mut.fast_store_locals & bit);
-        active_mut.fast_read_locals = fast_read;
-        active_mut.fast_assign_locals = fast_assign;
-        let all_mask = all_locals_mask(meta.bytecode().locals.len());
-        if all_mask != 0 && (fast_read & all_mask) == all_mask {
-            active_mut.fast_local_flags = if (fast_assign & all_mask) == all_mask {
-                ALL_LOCALS_FAST_READ | ALL_LOCALS_FAST_ASSIGN
-            } else {
-                ALL_LOCALS_FAST_READ
-            };
-        }
-    }
-    #[cfg(debug_assertions)]
-    {
-        let mut expected = *active_mut;
-        expected.recompute_fast_local_masks(
-            meta.bytecode().mutable_mask(),
-            meta.bytecode().locals.len(),
-            meta.direct_eval_with_stack(),
-        );
-        debug_assert_eq!(active_mut.fast_store_locals, expected.fast_store_locals);
-        debug_assert_eq!(active_mut.fast_read_locals, expected.fast_read_locals);
-        debug_assert_eq!(active_mut.fast_assign_locals, expected.fast_assign_locals);
-        debug_assert_eq!(active_mut.fast_local_flags, expected.fast_local_flags);
-    }
-}
 
 #[inline(always)]
 fn set_local_under_128(
@@ -93,7 +40,17 @@ fn set_local_under_128(
         let Some(active_mut) = active.get_mut() else {
             return false;
         };
-        init_authoritative_local_under_128(regs, active_mut, meta, slot, bit, value);
+        debug_assert!(
+            slot < CLEAN_SIMPLE_INIT_MASK_BITS || (meta.header_flags() & CLEAN_SIMPLE) == 0,
+            "CLEAN_SIMPLE frame must not dynamically initialize slot >= CLEAN_SIMPLE_INIT_MASK_BITS"
+        );
+        store_slot(&mut regs[slot], value);
+        active_mut.local_init_mask |= bit;
+        active_mut.recompute_fast_local_masks(
+            meta.bytecode().mutable_mask(),
+            meta.bytecode().locals.len(),
+            meta.direct_eval_with_stack(),
+        );
     } else {
         store_slot(&mut regs[slot], value);
     }
@@ -619,31 +576,23 @@ fn try_store_local_slow(
     slot: usize,
     src: u16,
 ) -> bool {
-    let bit = if slot < 64 {
-        u128::from(1_u64 << slot)
-    } else {
-        1_u128 << slot
-    };
+    let bit = 1_u128 << slot;
     let act = active.get();
-    let uninit = (act.local_init_mask & bit) == 0;
     if (act.fast_store_locals & bit) != 0
-        || (uninit
+        || (!meta.has_global_binding_root()
             && (act.authoritative_slots & bit) != 0
-            && !meta.has_global_binding_root()
+            && (act.local_init_mask & bit) == 0
             && (slot < CLEAN_SIMPLE_INIT_MASK_BITS || (meta.header_flags() & CLEAN_SIMPLE) == 0))
     {
-        if uninit {
-            let Some(active_mut) = active.get_mut() else {
-                return false;
-            };
-            let value = std::mem::replace(&mut regs[src as usize], Value::undefined());
-            init_authoritative_local_under_128(regs, active_mut, meta, slot, bit, value);
-        } else {
-            let value = std::mem::replace(&mut regs[src as usize], Value::undefined());
-            store_slot(&mut regs[slot], value);
+        if (act.local_init_mask & bit) == 0 && matches!(active, ActiveAccess::Shared(_)) {
+            return false;
         }
-        crate::diagnostics::count!(authoritative_store_local_hits);
-        return true;
+        let value = std::mem::replace(&mut regs[src as usize], Value::undefined());
+        if set_local_under_128(regs, &mut active, meta, slot, value) {
+            crate::diagnostics::count!(authoritative_store_local_hits);
+            return true;
+        }
+        return false;
     }
     try_store_local_global_cache(regs, act, meta, slot, src)
 }
@@ -1264,6 +1213,63 @@ pub(super) fn try_compare_jump_false<'s>(
     )
 }
 
+#[inline(always)]
+fn eval_non_number_compare_inline(left: &Value, right: &Value, op_code: u8) -> Option<bool> {
+    match op_code {
+        // StrictEq (10) / StrictNe (12)
+        10 | 12 => {
+            let eq = left.strict_eq(right);
+            Some(if op_code == 10 { eq } else { !eq })
+        }
+        // Eq (9) / Ne (11)
+        9 | 11 => {
+            let eq = match (left.view(), right.view()) {
+                // Symbols are Value::Object internally; symbol == Object(sym) must run ToPrimitive.
+                (crate::ValueView::Object(l), crate::ValueView::Object(r))
+                    if crate::symbol::is_symbol_primitive(l)
+                        == crate::symbol::is_symbol_primitive(r) =>
+                {
+                    l.ptr_eq(r)
+                }
+                (crate::ValueView::Array(l), crate::ValueView::Array(r)) => l.ptr_eq(r),
+                (crate::ValueView::Function(l), crate::ValueView::Function(r)) => l.ptr_eq(r),
+                (
+                    crate::ValueView::Null | crate::ValueView::Undefined,
+                    crate::ValueView::Null | crate::ValueView::Undefined,
+                ) => true,
+                (crate::ValueView::Boolean(l), crate::ValueView::Boolean(r)) => l == r,
+                (
+                    crate::ValueView::Null | crate::ValueView::Undefined,
+                    crate::ValueView::Number(_)
+                    | crate::ValueView::Boolean(_)
+                    | crate::ValueView::String(_)
+                    | crate::ValueView::BigInt(_)
+                    | crate::ValueView::Object(_)
+                    | crate::ValueView::Array(_)
+                    | crate::ValueView::Map(_)
+                    | crate::ValueView::Set(_)
+                    | crate::ValueView::Proxy(_),
+                )
+                | (
+                    crate::ValueView::Number(_)
+                    | crate::ValueView::Boolean(_)
+                    | crate::ValueView::String(_)
+                    | crate::ValueView::BigInt(_)
+                    | crate::ValueView::Object(_)
+                    | crate::ValueView::Array(_)
+                    | crate::ValueView::Map(_)
+                    | crate::ValueView::Set(_)
+                    | crate::ValueView::Proxy(_),
+                    crate::ValueView::Null | crate::ValueView::Undefined,
+                ) => false,
+                _ => return eval_non_number_compare_values(left, right, decode_binary_op(op_code)),
+            };
+            Some(if op_code == 9 { eq } else { !eq })
+        }
+        _ => eval_non_number_compare_values(left, right, decode_binary_op(op_code)),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
 pub(super) fn try_compare_jump_false_general(
@@ -1577,36 +1583,6 @@ pub(super) fn try_number_unary<'s>(
     ok
 }
 
-#[cold]
-#[inline(never)]
-fn try_fast_clear_local_high(
-    regs: &mut [Value],
-    active_mut: &mut ActiveFrameCache,
-    header_flags: u32,
-    slot: usize,
-) -> bool {
-    if slot < 128 && (header_flags & CLEAN_SIMPLE) == 0 {
-        let bit = 1_u128 << slot;
-        if (active_mut.authoritative_slots & bit) != 0 {
-            if (active_mut.local_init_mask & bit) != 0 {
-                clear_slot(&mut regs[slot]);
-                let clear = !bit;
-                active_mut.local_init_mask &= clear;
-                active_mut.fast_read_locals &= clear;
-                active_mut.fast_assign_locals &= clear;
-                active_mut.fast_local_flags = 0;
-            } else {
-                debug_assert!(regs[slot].is_undefined());
-                debug_assert_eq!(active_mut.fast_read_locals & bit, 0);
-                debug_assert_eq!(active_mut.fast_assign_locals & bit, 0);
-                debug_assert_eq!(active_mut.fast_local_flags, 0);
-            }
-            return true;
-        }
-    }
-    false
-}
-
 #[inline(never)]
 pub(super) fn try_fast_clear_local(
     regs: &mut [Value],
@@ -1617,26 +1593,16 @@ pub(super) fn try_fast_clear_local(
     let Some(active_mut) = active.get_mut() else {
         return false;
     };
-    if slot >= 64 {
-        return try_fast_clear_local_high(regs, active_mut, header_flags, slot);
-    }
-    let bit = 1_u64 << slot;
-    if ((active_mut.authoritative_slots as u64) & bit) != 0
+    if slot < 128
+        && (active_mut.authoritative_slots & (1_u128 << slot)) != 0
         && (slot < CLEAN_SIMPLE_INIT_MASK_BITS || (header_flags & CLEAN_SIMPLE) == 0)
     {
-        if ((active_mut.local_init_mask as u64) & bit) != 0 {
-            clear_slot(&mut regs[slot]);
-            let clear = !u128::from(bit);
-            active_mut.local_init_mask &= clear;
-            active_mut.fast_read_locals &= clear;
-            active_mut.fast_assign_locals &= clear;
-            active_mut.fast_local_flags = 0;
-        } else {
-            debug_assert!(regs[slot].is_undefined());
-            debug_assert_eq!((active_mut.fast_read_locals as u64) & bit, 0);
-            debug_assert_eq!((active_mut.fast_assign_locals as u64) & bit, 0);
-            debug_assert_eq!(active_mut.fast_local_flags, 0);
-        }
+        clear_slot(&mut regs[slot]);
+        let clear = !(1_u128 << slot);
+        active_mut.local_init_mask &= clear;
+        active_mut.fast_read_locals &= clear;
+        active_mut.fast_assign_locals &= clear;
+        active_mut.fast_local_flags = 0;
         return true;
     }
     false
@@ -1871,6 +1837,98 @@ pub(super) fn verify_dispatch_interval_inner<const SLOW: bool>(
             && active.authoritative_slots == authority_at_entry),
         "the fast dispatch loop outlived a slow-path change"
     );
+}
+
+#[inline(never)]
+pub(super) fn eval_non_number_compare_values(
+    left: &Value,
+    right: &Value,
+    op: qjs_ast::BinaryOp,
+) -> Option<bool> {
+    match (crate::operations::eval_binary_without_env(left, op, right)?).into_owned() {
+        crate::ValueOwned::Boolean(cond) => Some(cond),
+        _ => None,
+    }
+}
+
+/// Compact inline fast path for non-number equality checks that cannot call
+/// user code: `null`/`undefined` loose & strict equality (strictly excluding
+/// `Value::Function` so Annex B `IsHTMLDDA` routes to `abstract_eq`), `Boolean`
+/// equality, and cross-variant `===`/`!==`. Same-variant `String`, `BigInt`,
+/// and object comparisons delegate to `eval_non_number_compare_values`.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(super) fn eval_primitive_compare_fast(
+    left: &Value,
+    right: &Value,
+    op: qjs_ast::BinaryOp,
+) -> Option<bool> {
+    match op {
+        qjs_ast::BinaryOp::StrictEq | qjs_ast::BinaryOp::StrictNe => {
+            let eq = left.strict_eq(right);
+            Some(if op == qjs_ast::BinaryOp::StrictEq {
+                eq
+            } else {
+                !eq
+            })
+        }
+        qjs_ast::BinaryOp::Eq | qjs_ast::BinaryOp::Ne => {
+            let eq = match (left.view(), right.view()) {
+                (
+                    crate::ValueView::Null | crate::ValueView::Undefined,
+                    crate::ValueView::Null | crate::ValueView::Undefined,
+                ) => true,
+                (crate::ValueView::Boolean(l), crate::ValueView::Boolean(r)) => l == r,
+                (
+                    crate::ValueView::Null | crate::ValueView::Undefined,
+                    crate::ValueView::Number(_)
+                    | crate::ValueView::Boolean(_)
+                    | crate::ValueView::String(_)
+                    | crate::ValueView::BigInt(_)
+                    | crate::ValueView::Object(_)
+                    | crate::ValueView::Array(_)
+                    | crate::ValueView::Map(_)
+                    | crate::ValueView::Set(_)
+                    | crate::ValueView::Proxy(_),
+                )
+                | (
+                    crate::ValueView::Number(_)
+                    | crate::ValueView::Boolean(_)
+                    | crate::ValueView::String(_)
+                    | crate::ValueView::BigInt(_)
+                    | crate::ValueView::Object(_)
+                    | crate::ValueView::Array(_)
+                    | crate::ValueView::Map(_)
+                    | crate::ValueView::Set(_)
+                    | crate::ValueView::Proxy(_),
+                    crate::ValueView::Null | crate::ValueView::Undefined,
+                ) => false,
+                _ => return None,
+            };
+            Some(if op == qjs_ast::BinaryOp::Eq { eq } else { !eq })
+        }
+        _ => None,
+    }
+}
+
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(super) fn eval_number_compare_code(l: f64, r: f64, op_code: u8) -> Option<bool> {
+    Some(match op_code {
+        16 => l < r,
+        17 => l <= r,
+        18 => l > r,
+        19 => l >= r,
+        9 | 10 => l == r,
+        11 | 12 => l != r,
+        _ => return None,
+    })
+}
+
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(super) fn eval_number_compare(l: f64, r: f64, op: qjs_ast::BinaryOp) -> Option<bool> {
+    eval_number_compare_code(l, r, crate::bytecode::reg_code::encode_binary_op(op))
 }
 
 /// Evaluates a branch condition (`0` = JumpIfFalse, `1` = JumpIfTrue,

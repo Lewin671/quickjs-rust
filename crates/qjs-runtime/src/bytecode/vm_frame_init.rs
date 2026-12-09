@@ -5,9 +5,9 @@ use std::rc::Rc;
 
 use super::DirectCallSlots;
 use super::frame_bank::{
-    CLEAN_SIMPLE, CONSTRUCT, CONSTRUCT_DERIVED, DIRECT_EVAL_WITH_STACK, DIRECT_MUTABLE_UPVALUES,
-    FAST_CAPTURED_CELLS, HAS_GLOBAL_ROOT, HAS_MODULE_IMPORTS, PREFIX, READONLY_UPVALUES, RECEIVER,
-    REFERENCE_HOOKS, ROOT_FULL_ENV, STRICT, store_slot,
+    CLEAN_SIMPLE, CONSTRUCT, CONSTRUCT_DERIVED, DIRECT_MUTABLE_UPVALUES, FAST_CAPTURED_CELLS,
+    HAS_GLOBAL_ROOT, HAS_MODULE_IMPORTS, PREFIX, READONLY_UPVALUES, RECEIVER, REFERENCE_HOOKS,
+    ROOT_FULL_ENV, STRICT, store_slot,
 };
 use super::frame_program::FrameBytecode;
 use super::ir::Bytecode;
@@ -17,47 +17,6 @@ use super::vm_frame_bindings::{
 };
 use crate::context::CallSlotRef;
 use crate::{RuntimeError, Value, function::BindingCell};
-
-#[allow(clippy::too_many_arguments)]
-#[inline(never)]
-fn can_use_direct_mutable_full_upvalues(
-    bytecode: &Bytecode,
-    tpl: &super::ir::DirectLeafTemplate,
-    owner: &crate::Function,
-    runtime: &crate::context::RuntimeServices,
-    env: &crate::context::ActivationContext,
-    upvalues: &[BindingCell],
-    with_stack: &[Value],
-    derived_this_cell: &Option<BindingCell>,
-    extra_flags: u32,
-) -> bool {
-    if !tpl.full_frame_direct_mutable_eligible
-        || owner.upvalues.is_empty()
-        || owner.has_name_binding
-        || owner.upvalues.len() != bytecode.received_upvalue_slots().len()
-        || upvalues.len() != owner.upvalues.len()
-        || (extra_flags
-            & (CONSTRUCT_DERIVED | HAS_GLOBAL_ROOT | HAS_MODULE_IMPORTS | DIRECT_EVAL_WITH_STACK))
-            != 0
-        || derived_this_cell.is_some()
-        || !with_stack.is_empty()
-        || runtime.binding_debug.forcing()
-        || env.entry_scope().is_some()
-        || env.derived_this_cell().is_some()
-        || env.has_module_live_bindings()
-        || env.scope_cursor().is_some()
-    {
-        return false;
-    }
-    debug_assert!(
-        upvalues
-            .iter()
-            .zip(&owner.upvalues)
-            .all(|(a, b)| a.ptr_eq(b)),
-        "full-frame direct mutable upvalues must match callee.upvalues"
-    );
-    true
-}
 
 #[allow(clippy::too_many_arguments)]
 fn prepare_full_frame_into_storage(
@@ -162,35 +121,8 @@ fn prepare_full_frame_into_storage(
         })
         .map_or((None, 0), |(owner, slots)| (Some(owner), slots));
 
-    if direct_readonly_upvalue_owner.is_none()
-        && let Some(tpl) = bytecode.direct_leaf_template()
-        && tpl.full_frame_direct_mutable_eligible
-        && let Some(owner) = callee_prefix.as_function()
-        && can_use_direct_mutable_full_upvalues(
-            bytecode,
-            tpl,
-            owner,
-            runtime,
-            env,
-            &upvalues,
-            &with_stack,
-            &derived_this_cell,
-            extra_flags,
-        )
-    {
-        extra_flags |= DIRECT_MUTABLE_UPVALUES | FAST_CAPTURED_CELLS;
-    }
-
     let effective_callee_prefix = if let Some(owner) = direct_readonly_upvalue_owner {
         extra_flags |= READONLY_UPVALUES;
-        if !runtime.binding_debug.forcing()
-            && !bytecode.contains_direct_eval()
-            && !bytecode.has_dynamic_scope_tree()
-            && env.scope_cursor().is_none()
-            && (extra_flags & (HAS_GLOBAL_ROOT | DIRECT_EVAL_WITH_STACK)) == 0
-        {
-            extra_flags |= FAST_CAPTURED_CELLS;
-        }
         Value::function(owner)
     } else {
         callee_prefix
@@ -227,17 +159,6 @@ fn prepare_full_frame_into_storage(
                     }
                 }
             }
-        } else if (extra_flags & DIRECT_MUTABLE_UPVALUES) != 0 {
-            let tpl = bytecode
-                .direct_leaf_template()
-                .expect("checked direct leaf template");
-            Vm::initial_slots_direct_mutable(
-                bytecode,
-                env,
-                regs,
-                &mut local_init_mask,
-                tpl.received_upvalue_mask,
-            );
         } else {
             Vm::initial_slots(
                 bytecode,
@@ -282,15 +203,7 @@ fn prepare_full_frame_into_storage(
         }
     }
 
-    let direct_realm_binding_slots = if (extra_flags & DIRECT_MUTABLE_UPVALUES) != 0 {
-        let tpl = bytecode
-            .direct_leaf_template()
-            .expect("checked direct leaf template");
-        let owner = runtime.active_storage.registers[base - PREFIX]
-            .as_function()
-            .expect("checked callee function");
-        Some(owner.realm_upvalue_slots & tpl.received_upvalue_mask)
-    } else if (extra_flags & READONLY_UPVALUES) != 0 {
+    let direct_realm_binding_slots = if (extra_flags & READONLY_UPVALUES) != 0 {
         Some(direct_realm_upvalue_slots & direct_readonly_upvalue_slots)
     } else if is_direct_call {
         Vm::initial_direct_local_upvalues_into(
@@ -356,43 +269,16 @@ fn prepare_full_frame_into_storage(
         }
     }
 
-    let (authoritative_slots, initialized_mutable_slots) = if (extra_flags
-        & DIRECT_MUTABLE_UPVALUES)
-        != 0
-    {
-        let tpl = bytecode
-            .direct_leaf_template()
-            .expect("checked direct leaf template");
-        let owner = runtime.active_storage.registers[base - PREFIX]
-            .as_function()
-            .expect("checked callee function");
-        let init_mutable = if owner.has_initialized_mutable_upvalues() {
-            tpl.initialized_mutable_cells
-        } else if tpl.initialized_mutable_cells != 0 {
-            bytecode
-                .link_direct_upvalue_write_capabilities(&owner.upvalues, tpl.received_upvalue_mask)
-        } else {
-            0
-        };
-        debug_assert_eq!(
-            tpl.base_authoritative_slots,
-            Vm::initial_authoritative_slots(bytecode, &cold.local_upvalues, env)
-                & !tpl.received_upvalue_mask
-        );
-        (tpl.base_authoritative_slots, init_mutable)
-    } else {
-        let auth = Vm::initial_authoritative_slots(bytecode, &cold.local_upvalues, env)
-            & !direct_readonly_upvalue_slots;
-        let init_mutable = if env.has_global_binding_root() {
-            0
-        } else {
-            bytecode.link_frame_write_capabilities(&cold.local_upvalues)
-        };
-        (auth, init_mutable)
-    };
+    let authoritative_slots = Vm::initial_authoritative_slots(bytecode, &cold.local_upvalues, env)
+        & !direct_readonly_upvalue_slots;
     let realm_binding_generation = env.realm().binding_cells().generation();
     let realm_binding_slots = direct_realm_binding_slots
         .unwrap_or_else(|| Vm::initial_realm_binding_slots(bytecode, &cold.local_upvalues, env));
+    let initialized_mutable_slots = if env.has_global_binding_root() {
+        0
+    } else {
+        bytecode.link_frame_write_capabilities(&cold.local_upvalues)
+    };
     #[cfg(feature = "perf-counters")]
     crate::diagnostics::update(|c| {
         c.initialized_mutable_frame_routes += u64::from(initialized_mutable_slots.count_ones())

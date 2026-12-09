@@ -958,63 +958,6 @@ fn lexical_this_arrow_captures_and_loop_clear_local_preserve_binding_semantics()
 }
 
 #[test]
-fn parameter_indexed_cells_admitted_without_dynamic_scope_and_excluded_with_eval_or_with() {
-    let compile_fn = |src: &str| {
-        let program = qjs_parser::parse_script(src).expect("parse");
-        let root = crate::compile_script(&program).expect("compile");
-        root.reg_code.functions[0].bytecode.clone()
-    };
-
-    let clean_bc = compile_fn("function f(p) { let c = () => p + 1; return c() + p; }");
-    let p_clean = clean_bc.locals.iter().position(|l| l.name == "p").unwrap();
-    assert_ne!(
-        clean_bc.binding_plan.indexed_cells & (1_u128 << p_clean),
-        0,
-        "parameter in non-dynamic function must be eligible for indexed_cells"
-    );
-
-    let eval_bc = compile_fn("function f(p) { eval('var p = 9'); return () => p; }");
-    let p_eval = eval_bc.locals.iter().position(|l| l.name == "p").unwrap();
-    assert_eq!(
-        eval_bc.binding_plan.indexed_cells & (1_u128 << p_eval),
-        0,
-        "parameter in direct-eval function must not be placed in indexed_cells"
-    );
-
-    let with_bc = compile_fn("function f(p, o) { with (o) { return p; } }");
-    let p_with = with_bc.locals.iter().position(|l| l.name == "p").unwrap();
-    assert_eq!(
-        with_bc.binding_plan.indexed_cells & (1_u128 << p_with),
-        0,
-        "parameter in with-statement function must not be placed in indexed_cells"
-    );
-
-    assert_eq!(
-        crate::eval(
-            r#"
-            function clean(p) {
-                const inc = () => ++p;
-                return `${p}:${inc()}:${p}`;
-            }
-            function withShadow(p, o) {
-                const read = () => p;
-                with (o) {
-                    return `${p}:${read()}`;
-                }
-            }
-            function evalDefault(p = 1) {
-                eval("var p = 42;");
-                const read = () => p;
-                return `${p}:${read()}`;
-            }
-            `${clean(5)}|${withShadow(7, { p: 99 })}|${evalDefault(3)}`;
-            "#
-        ),
-        Ok(Value::string("5:6:6|99:7|42:42".into()))
-    );
-}
-
-#[test]
 fn captured_parameters_preserve_mapped_and_unmapped_arguments_and_shared_cells() {
     assert_eq!(
         crate::eval(
