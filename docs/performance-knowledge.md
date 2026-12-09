@@ -55,6 +55,12 @@ tool and artifact meanings are in [benchmarking.md](benchmarking.md).
 - **Benchmark builds always enable `--features agents`.** `tools/benchmark/build_cache.py`
   passes `--features agents` for baseline comparability; do not change it, and treat
   optimizations gated off under `feature = "agents"` as inactive in measured builds.
+- **Judge the external lane on a layout-averaged median.** The formal comparison is
+  single-layout, so its lane figure carries a fixed placement offset of roughly `0.5%`
+  (`2%` per case) that 30 blocks of timing cannot average away — measured on cases whose
+  instruction stream is identical. Decide the external gate on the median of all cases
+  across an even number of `layout_variants` layouts, at the same `< 1.000` threshold.
+  Lanes whose instruction counts actually change are still judged on the formal.
 - **Gate small-loop non-call cases on a cross-layout median.** Single-layout tight-loop
   screens swing over `10%` purely from `mod 32`/`mod 64` placement on identical code;
   adjudicate non-call gates with the `layout_variants` cross-layout median. Its offsets
