@@ -48,6 +48,7 @@ impl Bytecode {
                     super::reference_plan::ReferencePlan::compile(bytecode, code, references);
                 if !bytecode.global_scope && !bytecode.is_direct_eval_code() {
                     use crate::binding::BindingKind;
+                    let allow_params = !bytecode.binding_plan.dynamic_scope_tree;
                     bytecode.binding_plan.indexed_cells = bytecode
                         .binding_plan
                         .bindings
@@ -56,13 +57,13 @@ impl Bytecode {
                             meta.slot.0 < 128
                                 && !meta.deletable
                                 && meta.name != "arguments"
-                                && matches!(
+                                && (matches!(
                                     meta.kind,
                                     BindingKind::Var
                                         | BindingKind::Lexical
                                         | BindingKind::Catch
                                         | BindingKind::Function
-                                )
+                                ) || (allow_params && meta.kind == BindingKind::Parameter))
                                 && !bytecode.locals[meta.slot.0].is_received_upvalue()
                                 && !bytecode.locals[meta.slot.0].sloppy_global_fallback
                         })

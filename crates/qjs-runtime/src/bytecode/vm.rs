@@ -36,6 +36,7 @@ mod dispatch;
 pub(super) mod frame_access;
 mod frame_meta;
 mod general_ops;
+mod inline_compare;
 mod inline_data;
 mod inline_props;
 mod inline_specialized;
