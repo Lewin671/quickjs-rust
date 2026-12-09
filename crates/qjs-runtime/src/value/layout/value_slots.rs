@@ -1,73 +1,30 @@
-//! Owning value slots, inline through width four. Descriptor/key/order metadata
-//! remains exclusively in Layout. Moving between Inline and Heap preserves
-//! ownership and slot order; heap stores keep capacity after removals to avoid
-//! churn.
+//! Owning value slots, inline through width two. Descriptor/key/order metadata
+//! remains exclusively in Layout. Moving between variants preserves ownership
+//! and slot order; heap stores keep capacity after removals to avoid churn.
 use crate::Value;
 use std::ops::{Deref, DerefMut};
 
-const INLINE_CAP: usize = 4;
-
 pub(super) enum ValueSlots {
-    Inline { len: u8, slots: [Value; INLINE_CAP] },
+    Empty,
+    One(Value),
+    Two([Value; 2]),
     Heap(Vec<Value>),
 }
-
 impl ValueSlots {
-    #[inline(always)]
-    pub(super) const fn empty() -> Self {
-        Self::Inline {
-            len: 0,
-            slots: [
-                Value::undefined(),
-                Value::undefined(),
-                Value::undefined(),
-                Value::undefined(),
-            ],
-        }
-    }
-
     pub(super) fn from_vec(mut values: Vec<Value>) -> Self {
-        let len = values.len();
-        if len > INLINE_CAP {
-            return Self::Heap(values);
-        }
-        let mut slots = [
-            Value::undefined(),
-            Value::undefined(),
-            Value::undefined(),
-            Value::undefined(),
-        ];
-        for i in (0..len).rev() {
-            slots[i] = values.pop().expect("inline slot");
-        }
-        Self::Inline {
-            len: len as u8,
-            slots,
+        match values.len() {
+            0 => Self::Empty,
+            1 => Self::One(values.pop().expect("one slot")),
+            2 => {
+                let second = values.pop().expect("second slot");
+                Self::Two([values.pop().expect("first slot"), second])
+            }
+            _ => Self::Heap(values),
         }
     }
-
-    #[inline(always)]
-    pub(super) fn one(value: Value) -> Self {
-        Self::Inline {
-            len: 1,
-            slots: [
-                value,
-                Value::undefined(),
-                Value::undefined(),
-                Value::undefined(),
-            ],
-        }
-    }
-
-    #[inline(always)]
     pub(super) fn pair(values: [Value; 2]) -> Self {
-        let [first, second] = values;
-        Self::Inline {
-            len: 2,
-            slots: [first, second, Value::undefined(), Value::undefined()],
-        }
+        Self::Two(values)
     }
-
     pub(super) fn reserve(&mut self, additional: usize) {
         let needed = self
             .len()
@@ -76,161 +33,138 @@ impl ValueSlots {
         if needed <= self.capacity() {
             return;
         }
-        match self {
-            Self::Heap(values) => values.reserve(additional),
-            Self::Inline { len, slots } => {
-                let count = usize::from(*len);
-                let mut values = Vec::with_capacity(needed);
-                for slot in slots.iter_mut().take(count) {
-                    values.push(std::mem::replace(slot, Value::undefined()));
-                }
-                *self = Self::Heap(values);
-            }
+        if let Self::Heap(values) = self {
+            values.reserve(additional);
+            return;
         }
+        let old = std::mem::replace(self, Self::Empty);
+        let mut values = Vec::with_capacity(needed);
+        match old {
+            Self::Empty => {}
+            Self::One(value) => values.push(value),
+            Self::Two(pair) => values.extend(pair),
+            Self::Heap(_) => unreachable!("heap handled before inline growth"),
+        }
+        *self = Self::Heap(values);
     }
-
-    pub(super) fn extend(&mut self, values: impl ExactSizeIterator<Item = Value>) {
+    pub(super) fn extend(&mut self, mut values: impl ExactSizeIterator<Item = Value>) {
         self.reserve(values.len());
-        match self {
-            Self::Heap(slots) => slots.extend(values),
-            Self::Inline { len, slots } => {
-                let mut cursor = usize::from(*len);
-                for value in values {
-                    debug_assert!(cursor < INLINE_CAP);
-                    slots[cursor] = value;
-                    cursor += 1;
-                }
-                *len = cursor as u8;
-            }
+        if let Self::Heap(slots) = self {
+            slots.extend(values);
+            return;
+        }
+        if matches!(self, Self::Empty) && values.len() == 2 {
+            *self = Self::Two([
+                values.next().expect("first slot"),
+                values.next().expect("second slot"),
+            ]);
+            return;
+        }
+        for value in values {
+            self.push(value);
         }
     }
-
-    #[inline]
     pub(super) fn push(&mut self, value: Value) {
-        match self {
-            Self::Inline { len, slots } if usize::from(*len) < INLINE_CAP => {
-                let idx = usize::from(*len);
-                slots[idx] = value;
-                *len = (idx + 1) as u8;
-            }
-            Self::Inline { slots, .. } => {
-                let mut values = Vec::with_capacity(8);
-                for slot in slots.iter_mut() {
-                    values.push(std::mem::replace(slot, Value::undefined()));
-                }
+        if let Self::Heap(values) = self {
+            values.push(value);
+            return;
+        }
+        *self = match std::mem::replace(self, Self::Empty) {
+            Self::Empty => Self::One(value),
+            Self::One(first) => Self::Two([first, value]),
+            Self::Two(pair) => {
+                let mut values = Vec::with_capacity(4);
+                values.extend(pair);
                 values.push(value);
-                *self = Self::Heap(values);
+                Self::Heap(values)
             }
-            Self::Heap(values) => values.push(value),
-        }
+            Self::Heap(_) => unreachable!("heap append handled above"),
+        };
     }
-
     pub(super) fn pop(&mut self) -> Option<Value> {
-        match self {
-            Self::Inline { len, slots } => {
-                if *len == 0 {
-                    return None;
-                }
-                let idx = usize::from(*len) - 1;
-                *len = idx as u8;
-                Some(std::mem::replace(&mut slots[idx], Value::undefined()))
+        let (next, value) = match std::mem::replace(self, Self::Empty) {
+            Self::Empty => (Self::Empty, None),
+            Self::One(value) => (Self::Empty, Some(value)),
+            Self::Two([first, second]) => (Self::One(first), Some(second)),
+            Self::Heap(mut values) => {
+                let value = values.pop();
+                (Self::Heap(values), value)
             }
-            Self::Heap(values) => values.pop(),
-        }
+        };
+        *self = next;
+        value
     }
-
     pub(super) fn swap_remove(&mut self, index: usize) -> Value {
         match self {
             Self::Heap(values) => values.swap_remove(index),
-            Self::Inline { len, slots } => {
-                let count = usize::from(*len);
-                assert!(index < count, "valid slot swap_remove");
-                let last = count - 1;
-                *len = last as u8;
-                if index == last {
-                    std::mem::replace(&mut slots[last], Value::undefined())
-                } else {
-                    let tail = std::mem::replace(&mut slots[last], Value::undefined());
-                    std::mem::replace(&mut slots[index], tail)
-                }
-            }
+            _ => self.remove(index), // removing either of two slots has the same order
         }
     }
-
     pub(super) fn remove(&mut self, index: usize) -> Value {
-        match self {
-            Self::Heap(values) => values.remove(index),
-            Self::Inline { len, slots } => {
-                let count = usize::from(*len);
-                assert!(index < count, "valid slot removal");
-                let removed = std::mem::replace(&mut slots[index], Value::undefined());
-                for i in index..count - 1 {
-                    slots[i] = std::mem::replace(&mut slots[i + 1], Value::undefined());
-                }
-                *len = (count - 1) as u8;
-                removed
+        assert!(index < self.len(), "valid slot removal");
+        let (next, value) = match std::mem::replace(self, Self::Empty) {
+            Self::Empty => unreachable!("checked slot"),
+            Self::One(value) => (Self::Empty, value),
+            Self::Two([first, second]) if index == 0 => (Self::One(second), first),
+            Self::Two([first, second]) => (Self::One(first), second),
+            Self::Heap(mut values) => {
+                let value = values.remove(index);
+                (Self::Heap(values), value)
             }
-        }
+        };
+        *self = next;
+        value
     }
-
-    #[inline(always)]
     pub(super) fn capacity(&self) -> usize {
         match self {
             Self::Heap(values) => values.capacity(),
-            Self::Inline { .. } => INLINE_CAP,
+            _ => 2,
         }
     }
-
     #[inline(always)]
     pub(super) fn get_slot(&self, index: usize) -> Option<&Value> {
+        if let Self::Heap(values) = self {
+            return values.get(index);
+        }
         match self {
-            Self::Inline { len, slots } => {
-                if index < usize::from(*len) {
-                    slots.get(index)
-                } else {
-                    None
-                }
-            }
-            Self::Heap(values) => values.get(index),
+            Self::Two(values) => values.get(index),
+            Self::One(value) if index == 0 => Some(value),
+            _ => None,
         }
     }
-
     #[inline(always)]
     pub(super) fn get_slot_mut(&mut self, index: usize) -> Option<&mut Value> {
+        if let Self::Heap(values) = self {
+            return values.get_mut(index);
+        }
         match self {
-            Self::Inline { len, slots } => {
-                if index < usize::from(*len) {
-                    slots.get_mut(index)
-                } else {
-                    None
-                }
-            }
-            Self::Heap(values) => values.get_mut(index),
+            Self::Two(values) => values.get_mut(index),
+            Self::One(value) if index == 0 => Some(value),
+            _ => None,
         }
     }
 }
-
 impl Deref for ValueSlots {
     type Target = [Value];
-    #[inline(always)]
     fn deref(&self) -> &[Value] {
         match self {
-            Self::Inline { len, slots } => &slots[..usize::from(*len)],
+            Self::Empty => &[],
+            Self::One(value) => std::slice::from_ref(value),
+            Self::Two(values) => values,
             Self::Heap(values) => values,
         }
     }
 }
-
 impl DerefMut for ValueSlots {
-    #[inline(always)]
     fn deref_mut(&mut self) -> &mut [Value] {
         match self {
-            Self::Inline { len, slots } => &mut slots[..usize::from(*len)],
+            Self::Empty => &mut [],
+            Self::One(value) => std::slice::from_mut(value),
+            Self::Two(values) => values,
             Self::Heap(values) => values,
         }
     }
 }
-
 impl<'a> IntoIterator for &'a mut ValueSlots {
     type Item = &'a mut Value;
     type IntoIter = std::slice::IterMut<'a, Value>;
@@ -238,8 +172,8 @@ impl<'a> IntoIterator for &'a mut ValueSlots {
         self.iter_mut()
     }
 }
-
+#[cfg(target_pointer_width = "64")]
 #[cfg(all(target_pointer_width = "64", not(feature = "portable-value")))]
-const _: () = assert!(std::mem::size_of::<ValueSlots>() == 40);
+const _: () = assert!(std::mem::size_of::<ValueSlots>() == 24);
 #[cfg(any(not(target_pointer_width = "64"), feature = "portable-value"))]
-const _: () = assert!(std::mem::size_of::<ValueSlots>() == 72);
+const _: () = assert!(std::mem::size_of::<ValueSlots>() == 32);

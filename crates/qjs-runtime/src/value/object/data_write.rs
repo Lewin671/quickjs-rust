@@ -66,48 +66,56 @@ impl ObjectRef {
                 ..decline()
             };
         }
-        if let Some((result, slot)) = self
-            .0
-            .properties
-            .with_mut(|m| m.write_existing_key(key, value))
-        {
-            return OrdinaryDataWrite {
-                cache_slot: matches!(result, OwnDataPropertyWrite::Written).then_some(slot),
-                result,
-                created: false,
-            };
-        }
-        if !create_index && key.array_index().is_some() {
-            return decline();
-        }
-        if !chain_proven {
-            // Walk the prototype chain strictly outside any FastStoreCell
-            // borrow so no two FastStoreCells are ever borrowed concurrently.
-            let mut current = self.prototype_slot();
-            loop {
-                match current {
-                    None => break,
-                    Some(Prototype::Object(parent)) => {
-                        if parent.is_symbol_primitive()
-                            || parent.is_typed_array_exotic()
-                            || parent.is_module_namespace_exotic()
-                            || parent.is_array_prototype_exotic()
-                        {
+        let extensible = self.is_extensible();
+        let mut current = match self.0.properties.with_mut(|m| {
+            m.write_or_define_if_no_proto_walk(
+                key,
+                value,
+                chain_proven,
+                dynamic,
+                create_index,
+                extensible,
+            )
+        }) {
+            Ok((result, cache_slot, created)) => {
+                if created && key.array_index().is_some() {
+                    self.0
+                        .index_property_count
+                        .set(self.0.index_property_count.get() + 1);
+                }
+                return OrdinaryDataWrite {
+                    result,
+                    cache_slot,
+                    created,
+                };
+            }
+            Err(proto) => proto,
+        };
+        // Walk the prototype chain strictly outside any FastStoreCell borrow
+        // so no two FastStoreCells are ever borrowed concurrently.
+        loop {
+            match current {
+                None => break,
+                Some(Prototype::Object(parent)) => {
+                    if parent.is_symbol_primitive()
+                        || parent.is_typed_array_exotic()
+                        || parent.is_module_namespace_exotic()
+                        || parent.is_array_prototype_exotic()
+                    {
+                        return decline();
+                    }
+                    if let Some(p) = parent.own_property_js(key.js_string()) {
+                        if p.is_accessor() || !p.writable {
                             return decline();
                         }
-                        if let Some(p) = parent.own_property_js(key.js_string()) {
-                            if p.is_accessor() || !p.writable {
-                                return decline();
-                            }
-                            break;
-                        }
-                        current = parent.prototype_slot();
+                        break;
                     }
-                    Some(_) => return decline(),
+                    current = parent.prototype_slot();
                 }
+                Some(_) => return decline(),
             }
         }
-        if !self.is_extensible() {
+        if !extensible {
             return OrdinaryDataWrite {
                 result: OwnDataPropertyWrite::ReadOnly,
                 ..decline()

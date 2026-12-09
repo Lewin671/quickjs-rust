@@ -67,23 +67,23 @@ fn ordinary_object_keeps_cold_state_unallocated() {
         not(feature = "portable-value"),
         not(debug_assertions)
     ))]
-    assert_eq!(mem::size_of::<ObjectData>(), 112);
+    assert_eq!(mem::size_of::<ObjectData>(), 96);
     #[cfg(all(
         target_pointer_width = "64",
         not(feature = "portable-value"),
         debug_assertions
     ))]
-    assert_eq!(mem::size_of::<ObjectData>(), 120);
+    assert_eq!(mem::size_of::<ObjectData>(), 104);
     #[cfg(all(
         any(not(target_pointer_width = "64"), feature = "portable-value"),
         not(debug_assertions)
     ))]
-    assert_eq!(mem::size_of::<ObjectData>(), 144);
+    assert_eq!(mem::size_of::<ObjectData>(), 104);
     #[cfg(all(
         any(not(target_pointer_width = "64"), feature = "portable-value"),
         debug_assertions
     ))]
-    assert_eq!(mem::size_of::<ObjectData>(), 152);
+    assert_eq!(mem::size_of::<ObjectData>(), 112);
 }
 
 #[test]

@@ -222,7 +222,7 @@ impl NamedStore {
         let layout = owner.empty_layout(prototype.as_ref(), flavor);
         Self {
             layout,
-            values: ValueSlots::empty(),
+            values: ValueSlots::Empty,
             cold: ColdStorage::default(),
             prototype,
         }

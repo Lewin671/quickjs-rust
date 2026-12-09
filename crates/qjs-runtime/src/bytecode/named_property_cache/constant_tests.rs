@@ -55,7 +55,16 @@ fn every_slot_mutator_invalidates_an_inherited_constant() {
                 s.write_existing_data("x", &Value::number(2.0), |_| true);
             }
             4 => {
-                s.write_existing_key(&key, &Value::number(2.0)).unwrap();
+                s.write_or_define_if_no_proto_walk(
+                    &key,
+                    &Value::number(2.0),
+                    true,
+                    false,
+                    true,
+                    true,
+                )
+                .ok()
+                .unwrap();
             }
             _ => {
                 s.define_key(

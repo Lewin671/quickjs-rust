@@ -175,13 +175,20 @@ impl<'a> MutStore<'a> {
         true
     }
 
-    /// Attempts to overwrite an existing own data property at `key`. Returns
-    /// `Some((result, slot))` if `key` existed, or `None` if absent.
-    pub(crate) fn write_existing_key(
+    /// Attempts to overwrite an existing own data property at `key`, or
+    /// creates it immediately in the same single lookup when `chain_proven` is
+    /// true or the receiver has a null prototype (so no prototype walk is
+    /// required). Returns `Err(proto)` only when `key` is absent and the
+    /// caller must walk `proto` outside any `FastStoreCell` borrow.
+    pub(crate) fn write_or_define_if_no_proto_walk(
         &mut self,
         key: &KeyLease,
         value: &Value,
-    ) -> Option<(OwnDataPropertyWrite, usize)> {
+        chain_proven: bool,
+        dynamic: bool,
+        create_index: bool,
+        extensible: bool,
+    ) -> Result<(OwnDataPropertyWrite, Option<usize>, bool), Option<Prototype>> {
         let normalized;
         let key = if key.belongs_to(self.store.domain()) {
             key
@@ -189,11 +196,31 @@ impl<'a> MutStore<'a> {
             normalized = self.store.domain().intern_js_string(key.js_string());
             &normalized
         };
+        let append_slot = self.store.len();
         let lookup = self.store.lookup(key).expect("normalized receiver key");
-        match lookup.write_existing_deferred(value, self.deferred) {
-            Ok((result, slot)) => Some((result, slot)),
-            Err(_) => None,
+        let lookup = match lookup.write_existing_deferred(value, self.deferred) {
+            Ok((result, slot)) => {
+                let cache_slot = matches!(result, OwnDataPropertyWrite::Written).then_some(slot);
+                return Ok((result, cache_slot, false));
+            }
+            Err(lookup) => lookup,
+        };
+        if !create_index && key.array_index().is_some() {
+            return Ok((OwnDataPropertyWrite::NeedsSlowPath, None, false));
         }
+        if !chain_proven && let Some(proto) = lookup.store.prototype() {
+            return Err(Some(proto));
+        }
+        if !extensible {
+            return Ok((OwnDataPropertyWrite::ReadOnly, None, false));
+        }
+        let prop = Property::enumerable(value.clone());
+        if dynamic {
+            lookup.define_dynamic_deferred(prop, self.deferred);
+        } else {
+            lookup.define_deferred(prop, self.deferred);
+        }
+        Ok((OwnDataPropertyWrite::Written, Some(append_slot), true))
     }
 
     /// Defines a new enumerable data property at `key` (or overwrites if

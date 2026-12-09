@@ -19,7 +19,7 @@ impl NamedStore {
             layout.domain.ptr_eq(domain) && layout.matches_prototype(prototype.as_ref(), 0)
         }) {
             Self {
-                values: ValueSlots::empty(),
+                values: ValueSlots::Empty,
                 layout: layout.clone(),
                 cold: ColdStorage::default(),
                 prototype,

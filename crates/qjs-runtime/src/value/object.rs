@@ -413,25 +413,25 @@ pub(crate) struct ObjectData {
     not(feature = "portable-value"),
     not(debug_assertions)
 ))]
-const _: () = assert!(std::mem::size_of::<ObjectData>() == 112);
+const _: () = assert!(std::mem::size_of::<ObjectData>() == 96);
 #[cfg(all(
     target_pointer_width = "64",
     not(feature = "portable-value"),
     debug_assertions
 ))]
-const _: () = assert!(std::mem::size_of::<ObjectData>() == 120);
+const _: () = assert!(std::mem::size_of::<ObjectData>() == 104);
 #[cfg(all(
     target_pointer_width = "64",
     feature = "portable-value",
     not(debug_assertions)
 ))]
-const _: () = assert!(std::mem::size_of::<ObjectData>() == 144);
+const _: () = assert!(std::mem::size_of::<ObjectData>() == 104);
 #[cfg(all(
     target_pointer_width = "64",
     feature = "portable-value",
     debug_assertions
 ))]
-const _: () = assert!(std::mem::size_of::<ObjectData>() == 152);
+const _: () = assert!(std::mem::size_of::<ObjectData>() == 112);
 
 #[derive(Default)]
 struct ObjectColdData {

@@ -61,8 +61,8 @@ const _: () = {
     assert!(std::mem::size_of::<KeyId>() == 4);
     assert!(std::mem::size_of::<KeyLease>() == 8);
     assert!(std::mem::size_of::<ShapeEntry>() == 16);
-    assert!(std::mem::size_of::<NamedStore>() == 72);
-    assert!(std::mem::size_of::<RefCell<NamedStore>>() == 80);
+    assert!(std::mem::size_of::<NamedStore>() == 56);
+    assert!(std::mem::size_of::<RefCell<NamedStore>>() == 64);
     assert!(std::mem::size_of::<Value>() == 8);
 };
 
@@ -72,8 +72,8 @@ const _: () = {
     assert!(std::mem::size_of::<KeyId>() == 4);
     assert!(std::mem::size_of::<KeyLease>() == 8);
     assert!(std::mem::size_of::<ShapeEntry>() == 16);
-    assert!(std::mem::size_of::<NamedStore>() == 104);
-    assert!(std::mem::size_of::<RefCell<NamedStore>>() == 112);
+    assert!(std::mem::size_of::<NamedStore>() == 64);
+    assert!(std::mem::size_of::<RefCell<NamedStore>>() == 72);
     assert!(std::mem::size_of::<Value>() == 16);
 };
 
@@ -219,7 +219,7 @@ impl PropertyOwner {
     }
     pub(crate) fn empty_store(&self) -> NamedStore {
         NamedStore {
-            values: ValueSlots::empty(),
+            values: ValueSlots::Empty,
             layout: self.0.root.clone(),
             cold: ColdStorage::default(),
             prototype: None,

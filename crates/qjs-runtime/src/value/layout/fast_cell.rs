@@ -54,81 +54,119 @@ use crate::{Property, Prototype, Value};
 use super::mut_store::MutStore;
 use super::{LayoutVersion, NamedStore, PrototypeState};
 
-/// Values and prototype-mode reparenting work displaced during an exclusive
-/// [`FastStoreCell`] mutation. Drained via [`Self::finish`] strictly after the
-/// exclusive borrow ends.
+/// Cold overflow storage for [`DeferredDrops`] when a mutation displaces a
+/// `Property`, `Prototype`, `AccessorState`, replaced `NamedStore`, deferred
+/// `PrototypeState::reparent`, or multiple `Value`s.
 #[derive(Default)]
-pub(super) struct DeferredDrops {
-    inline_val: Option<Value>,
-    inline_prop: Option<Property>,
-    inline_proto: Option<Prototype>,
-    inline_acc: Option<Rc<AccessorState>>,
-    extra_vals: Vec<Value>,
-    extra_props: Vec<Property>,
-    extra_protos: Vec<Prototype>,
-    extra_accs: Vec<Rc<AccessorState>>,
+pub(super) struct DeferredOverflow {
+    vals: Vec<Value>,
+    props: Vec<Property>,
+    protos: Vec<Prototype>,
+    accs: Vec<Rc<AccessorState>>,
     old_store: Option<NamedStore>,
     reparent: Option<(Rc<PrototypeState>, Option<Prototype>)>,
 }
 
+/// Compact 16-byte deferred drop sink drained strictly after an exclusive
+/// [`FastStoreCell`] borrow ends. Zero heap allocation and single-word stack
+/// init for the common 0-or-1-`Value` mutation case.
+#[derive(Default)]
+pub(super) enum DeferredDrops {
+    #[default]
+    Empty,
+    Value(Value),
+    Many(Box<DeferredOverflow>),
+}
+
+#[cfg(all(target_pointer_width = "64", not(feature = "portable-value")))]
+const _: () = assert!(std::mem::size_of::<DeferredDrops>() == 16);
+
 impl DeferredDrops {
+    #[cold]
+    #[inline(never)]
+    fn overflow_mut(&mut self) -> &mut DeferredOverflow {
+        if !matches!(self, Self::Many(_)) {
+            let prev = std::mem::replace(self, Self::Empty);
+            let mut overflow = Box::new(DeferredOverflow::default());
+            if let Self::Value(v) = prev {
+                overflow.vals.push(v);
+            }
+            *self = Self::Many(overflow);
+        }
+        match self {
+            Self::Many(b) => b,
+            _ => unreachable!(),
+        }
+    }
+
     #[inline(always)]
     pub(super) fn push_value(&mut self, value: Value) {
         if !value.is_heap_allocated() {
             return;
         }
-        if self.inline_val.is_none() {
-            self.inline_val = Some(value);
+        if matches!(self, Self::Empty) {
+            *self = Self::Value(value);
         } else {
-            self.extra_vals.push(value);
+            self.push_value_cold(value);
         }
     }
 
-    #[inline(always)]
+    #[cold]
+    #[inline(never)]
+    fn push_value_cold(&mut self, value: Value) {
+        self.overflow_mut().vals.push(value);
+    }
+
+    #[cold]
+    #[inline(never)]
     pub(super) fn push_property(&mut self, property: Property) {
-        if self.inline_prop.is_none() {
-            self.inline_prop = Some(property);
-        } else {
-            self.extra_props.push(property);
-        }
+        self.overflow_mut().props.push(property);
     }
 
-    #[inline(always)]
+    #[cold]
+    #[inline(never)]
     pub(super) fn push_prototype(&mut self, proto: Prototype) {
-        if self.inline_proto.is_none() {
-            self.inline_proto = Some(proto);
-        } else {
-            self.extra_protos.push(proto);
-        }
+        self.overflow_mut().protos.push(proto);
     }
 
-    #[inline(always)]
+    #[cold]
+    #[inline(never)]
     pub(super) fn push_accessor(&mut self, acc: Rc<AccessorState>) {
-        if self.inline_acc.is_none() {
-            self.inline_acc = Some(acc);
-        } else {
-            self.extra_accs.push(acc);
-        }
+        self.overflow_mut().accs.push(acc);
     }
 
-    #[inline(always)]
+    #[cold]
+    #[inline(never)]
     pub(super) fn set_old_store(&mut self, store: NamedStore) {
-        debug_assert!(self.old_store.is_none());
-        self.old_store = Some(store);
+        let slot = &mut self.overflow_mut().old_store;
+        debug_assert!(slot.is_none());
+        *slot = Some(store);
     }
 
-    #[inline(always)]
+    #[cold]
+    #[inline(never)]
     pub(super) fn set_reparent(&mut self, mode: Rc<PrototypeState>, proto: Option<Prototype>) {
-        debug_assert!(self.reparent.is_none());
-        self.reparent = Some((mode, proto));
+        let slot = &mut self.overflow_mut().reparent;
+        debug_assert!(slot.is_none());
+        *slot = Some((mode, proto));
     }
 
     /// Runs any deferred prototype-mode reparenting, then drops all displaced
     /// values/properties/prototypes/accessors/stores strictly outside any
     /// `FastStoreCell` borrow.
     #[inline(always)]
-    pub(super) fn finish(mut self) {
-        if let Some((mode, prototype)) = self.reparent.take() {
+    pub(super) fn finish(self) {
+        match self {
+            Self::Empty => {}
+            Self::Value(v) => crate::bytecode::frame_bank::discard(v),
+            Self::Many(overflow) => Self::finish_many(overflow),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn finish_many(mut overflow: Box<DeferredOverflow>) {
+        if let Some((mode, prototype)) = overflow.reparent.take() {
             PrototypeState::reparent(
                 &mode,
                 prototype
@@ -140,7 +178,7 @@ impl DeferredDrops {
                 prototype.is_none() || !matches!(prototype, Some(Prototype::Proxy(_))),
             );
         }
-        drop(self);
+        drop(overflow);
     }
 }
 
@@ -162,14 +200,14 @@ pub(crate) struct FastStoreCell {
     not(feature = "portable-value"),
     not(debug_assertions)
 ))]
-const _: () = assert!(std::mem::size_of::<FastStoreCell>() == 88);
+const _: () = assert!(std::mem::size_of::<FastStoreCell>() == 72);
 
 #[cfg(all(
     target_pointer_width = "64",
     not(feature = "portable-value"),
     debug_assertions
 ))]
-const _: () = assert!(std::mem::size_of::<FastStoreCell>() == 96);
+const _: () = assert!(std::mem::size_of::<FastStoreCell>() == 80);
 
 impl FastStoreCell {
     #[inline(always)]

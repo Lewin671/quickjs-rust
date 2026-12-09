@@ -23,7 +23,7 @@ impl NamedStorage {
             Self::Empty { layout, prototype } => NamedStore {
                 layout: layout.clone(),
                 prototype: prototype.as_deref().cloned(),
-                values: ValueSlots::empty(),
+                values: ValueSlots::Empty,
                 cold: ColdStorage::default(),
             },
             _ => panic!("array seed must be an empty authority"),
@@ -40,7 +40,7 @@ impl NamedStorage {
             let store = NamedStore {
                 layout: layout.clone(),
                 prototype: prototype.as_deref().cloned(),
-                values: ValueSlots::empty(),
+                values: ValueSlots::Empty,
                 cold: ColdStorage::default(),
             };
             *self = Self::Full(Box::new(store));
@@ -158,7 +158,7 @@ impl NamedStorage {
                 slots.push(Value::undefined());
                 ValueSlots::Heap(slots)
             } else {
-                ValueSlots::pair([length_value, name_value])
+                ValueSlots::Two([length_value, name_value])
             };
             *self = Self::Full(Box::new(NamedStore {
                 layout: target_layout,
@@ -172,7 +172,7 @@ impl NamedStorage {
         let mut store = NamedStore {
             layout: next_root,
             prototype: proto,
-            values: ValueSlots::empty(),
+            values: ValueSlots::Empty,
             cold: ColdStorage::default(),
         };
         store.insert_text("length", Property::data(length_value, false, false, true));
