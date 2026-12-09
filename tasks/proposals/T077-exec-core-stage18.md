@@ -1,6 +1,6 @@
 # T077 Execution-Core Stage 18 — Frozen Proposal (`35c690bd`)
 
-- **Status**: **FROZEN PROPOSAL — AWAITING LEAD APPROVAL (zero runtime code written; no iMac jobs queued).**
+- **Status**: **APPROVED WITH AMENDMENTS (Lead Decision 1) — IMPLEMENTING `S18.1` (`S18.1 -> S18.2 -> S18.3 -> S18.4` under `imac-x86_64-rust1.95-fat16-layout-v6.json`; `S18.0` and `t077-s18-attr` declined for now).**
 - **Frozen base**: `35c690bd1b8d09419c824f43db3fa23118e7175c` (`main` after Stage 17 merge `105e8f25` and dispatch-span bookkeeping fix `35c690bd`).
 - **Branch**: `agent/t077-exec-core-s18/agy`.
 - **Fresh attribution**: [Stage 18 fresh attribution](../diagnostics/T077-stage18-attribution/README.md) and [summary.json](../diagnostics/T077-stage18-attribution/summary.json).
@@ -27,15 +27,14 @@ Fresh `35c690bd` attribution settles all three carry-forward hypotheses and unco
 
 Every runtime sub-step below introduces **zero `unsafe`**, keeps **`run_frame_dispatch::<false>` at `+0 B` (`ident=True`)**, and has an independent **`1 + 1` attempt budget** (1 initial attempt + at most 1 repair round; revert cleanly in-branch on miss).
 
-### Optional Infrastructure Boundary: `S18.0` — `codegen-units=1` Recipe Migration (Lead-Gated Only)
-- **Scope**: Only if lead elects to pay the recalibration cost before `S18.1`: switch `tools/benchmark/build_cache.py` `codegen-units` from `16` to `1`, run lead-owned fresh A/A calibration (30-block formal A/A + dev A2 + held-out A2 + 6-layout panels), commit `benchmarks/policies/imac-x86_64-rust1.95-fat1-layout-v1.json`, and record a fresh `35c690bd` vs QuickJS-NG bridge baseline.
-- **Default if lead declines `S18.0` now**: Keep `tools/benchmark/build_cache.py` unchanged and run Stage 18 (`S18.1`–`S18.4`) under the already-qualified binding policy `benchmarks/policies/imac-x86_64-rust1.95-fat16-layout-v6.json`.
+### Optional Infrastructure Boundary: `S18.0` — `codegen-units=1` Recipe Migration (Declined for Now — Separate Unit)
+- **Disposition (Lead Decision 1)**: Declined for Stage 18. Policy artifacts in `benchmarks/policies/` are produced by a qualification pipeline (`layout_policy.py`, `layout_qualification.py`, `layout_held_out_policy.py`) that replays frozen estimator inputs and hash-checks against the parent policy, so qualifying `fat1-layout-v1` is a separate infrastructure unit whose first step is reading that pipeline to determine whether a fresh A/A on this host suffices with repository fixtures. `tools/benchmark/build_cache.py` stays untouched; Stage 18 (`S18.1`–`S18.4`) runs under `benchmarks/policies/imac-x86_64-rust1.95-fat16-layout-v6.json`.
 
 ### `S18.1` — In-Dispatch `vm_fast_native` Expansion (`Function.prototype.call` Forwarding + Pure Hot Natives)
 - **Files**: `crates/qjs-runtime/src/bytecode/vm_fast_native.rs` (+ focused unit tests).
 - **Mechanism**:
-  1. Admit `NativeFunction::FunctionPrototypeCall` to `eval_fast_native_in_place` **strictly when** `this` is a non-bound, non-constructor `Function` whose `native` variant is already in `eval_fast_native_in_place`'s pure zero-re-entry whitelist (forwarding `args[0]` as `this_val` and `&mut args[1..]` as arguments — immediately capturing `Object.prototype.hasOwnProperty.call` and `Object.prototype.toString.call`).
-  2. Admit `NativeFunction::ObjectPrototypeToString` strictly for primitives (`undefined`, `null`, `boolean`, `number`, `string`, `symbol`, `bigint`) and ordinary/array/function/date/regexp/map/set objects whose receiver and prototype chain carry **no** `Symbol.toStringTag` property (bailing to `None` if `Symbol.toStringTag` is present anywhere on the chain — zero JS getter re-entry).
+  1. Admit `NativeFunction::FunctionPrototypeCall` to `eval_fast_native_in_place` **strictly when** the resolved `this` is a plain non-bound, non-constructor `Function` whose `native` variant is re-checked against `eval_fast_native_in_place`'s own pure zero-re-entry whitelist (forwarding `args[0]` as `this_val` and `&mut args[1..]` as arguments — immediately capturing `Object.prototype.hasOwnProperty.call` and `Object.prototype.toString.call`). Bail (`return None`) on bound functions, Proxies, revoked proxies, and any callable not directly admitted by `eval_fast_native_in_place`'s whitelist; state this forwarding dependency explicitly in `vm_fast_native.rs`'s module header alongside R2.
+  2. Admit `NativeFunction::ObjectPrototypeToString` strictly for primitives (`undefined`, `null`, `boolean`, `number`, `string`, `symbol`, `bigint`) and ordinary/array/function/date/regexp/map/set objects whose receiver and prototype chain carry **no** `Symbol.toStringTag` property, and **return `None` (bail to slow path) the moment the receiver or any prototype-chain link is a Proxy, module namespace, typed-array exotic, or any object with interceptors** — zero JS getter/trap re-entry.
   3. Admit `NativeFunction::StringPrototypeLocaleCompare` for plain Latin-1/ASCII strings with 0 or 1 string argument and no options/locales (matching the engine's existing `localeCompare` code-unit ordering), plus `NativeFunction::StringPrototypeToUpperCase` (ASCII fast path) and `NativeFunction::DateUtc` (finite numeric arguments).
   4. Preserve Stage 17 R2's module invariant verbatim: **zero JS VM re-entry on any admitted path**.
 - **Evidence & predicted effect**: Targets **`~1.25M` Dev10 `CallResolved` materializations** (`moment 974k`, `js-yaml 119k`, `lodash 81k`, `immutable 75k`) + **`596,718` `cdjs` materializations** (`69%` of all `cdjs` materializations). Predicted: **Dev10 `-1.5% to -3.0%` instructions**, **External `cdjs` `-5% to -10%` instructions**, `Ext45 <= 0.998i`.
@@ -65,7 +64,7 @@ Every runtime sub-step below introduces **zero `unsafe`**, keeps **`run_frame_di
 ### `S18.3` — Non-Number `Binary::Instanceof` + Low-Spill Captured `StrictEq`/`StrictNe` Materialization Elision
 - **Files**: `crates/qjs-runtime/src/bytecode/vm/inline_data.rs`, `crates/qjs-runtime/src/bytecode/vm/inline_compare.rs`, `crates/qjs-runtime/src/operations.rs` (zero `unsafe`).
 - **Mechanism**:
-  1. Handle ordinary `Binary::Instanceof` inside `try_non_number_binary_fast` via a `#[cold] #[inline(never)]` helper (admitting non-proxy `Function` RHS with ordinary own data `.prototype` and no `Symbol.hasInstance` property anywhere on RHS's prototype chain; bailing to `false` otherwise — zero JS re-entry, never touches `try_binary_slow`).
+  1. Handle ordinary `Binary::Instanceof` inside `try_non_number_binary_fast` via a `#[cold] #[inline(never)]` helper (admitting non-proxy `Function` RHS with ordinary own data `.prototype` and no `Symbol.hasInstance` property anywhere on RHS's prototype chain; **returning `None` — meaning "not handled, fall through to the existing path", never the JS value `false`** — if `Symbol.hasInstance` is present or the moment any chain walk hits a Proxy, module namespace, typed-array exotic, or any object with interceptors; zero JS re-entry, never touches `try_binary_slow`).
   2. Handle captured non-number `StrictEq` / `StrictNe` in `try_binary_slow` and `try_compare_jump_false_general` via a **4-argument** `#[cold] #[inline(never)]` helper `(regs, active, meta, packed_inst: u64)` so the caller needs zero outgoing stack-argument slots (explicitly avoiding Stage 17 S17.0's 7–8-arg `subq 72->104 / rbp 80->141` regression).
 - **Evidence & predicted effect**: Targets **`~1.16M` (`24.6%`) of Dev10 materializations** (`lodash 562.5k` `Binary::StrictNe`, `moment 326.4k` `Binary::Instanceof`, `immutable 150.0k` `CompareJumpFalse::StrictNe` + `100.0k` `Binary::StrictEq`, `js-yaml 19.6k` `CompareJumpFalse::StrictEq`). Predicted: **Dev10 `-1.0% to -2.0%` instructions** (`lodash`, `immutable`, `moment`, `js-yaml`).
 - **Pre-committed gates (`1 + 1` budget)**:
@@ -93,7 +92,7 @@ All Stage 18 acceptance measurements are owned and serialized by the lead on the
 
 1. **Full 86-case portfolio per-case instruction gate (mandatory for stage acceptance)**: **`0/86`** cases above their binding `policy['cases'][name]['instruction_band']` (`1.0069` for 84 cases; `1.0121` `audio-beat-detection`; `1.0163` `regexp-dna`). Figures in `(1.001, band]` are unresolved, never auto-fail and never claimed as wins.
 2. **All four lanes `< 1.000` on instructions** (Development, External, Broad, Sentinel; plus 86-case Portfolio `< 1.000` instructions), with wall never exceeding the binding lane ceilings (`broad 1.0168`, `sentinel 1.0187`, `development 1.0093`, `external 1.0058`, `portfolio 1.0068`) or per-case `wall_band` (`1.0501–1.1132`).
-3. **Held-out acceptance** (lead-only, untouched by author): lane `< 1.000` wall and `< 1.000` instructions against `held-out 1.0187` ceiling under `six-layout-persistence-v4`, `9/9` pass, zero failures, zero events.
+3. **Held-out acceptance** (lead-only, untouched by author): adjudicated on **wall** under `six-layout-persistence-v4` against the `1.0187` lane ceiling, `9/9` pass, zero failures, zero events. Held-out instructions are reported for diagnostics only and are **not** a standalone gate (`layout_rule.py:173-175` uses instructions only together with a wall excess above `B_i`; Stage 16 passed at `0.9966w / 1.0004i`).
 4. **Correctness & safety**: `./scripts/check.sh`, debug + release + ASan `./scripts/compare-qjs.sh` (`352/352`), Miri (`bytecode::vm::unchecked`), dual debug binding/poisoning stress, recursion depth probe, complete configured Test262 (`QJS_CLI_PROFILE=release QJS_AGENTS=1 --exact --all`: `42,672/42,672`, `0` gaps), and independent review (different model, not the author).
 
 ---
@@ -110,6 +109,14 @@ All Stage 18 acceptance measurements are owned and serialized by the lead on the
 
 ---
 
-## 5. Optional Pre-Implementation iMac Attribution Job (Not Queued)
+## 5. Lead Decision 1 Amendments & Implementation Log
 
-The non-timed `35c690bd` attribution above is sufficient to freeze and rank Stage 18. If the lead also wants updated post-Stage-17 `x86_64` NG-gap wall/instruction ratios and 4-rep `x86_64` `sample` leaf stacks on `35c690bd` (updating `diff/compare`, `papaparse`, `graphlib`, `gaussian-blur`, and replacing `gaussian-blur` with `cdjs` and `raytrace-public-class-fields` in the External watch list), the recommended job is **`t077-s18-attr`**: 7-pair `35c690bd` vs QuickJS-NG + 4-rep `sample` over Dev10 + top-10 External (~15 min). If `S18.0` (`cgu=1`) runs first, run that baseline under `cgu=1` instead so it is not duplicated.
+### Lead Decision 1 (`35c690bd`, before `S18.1` code)
+- **Approved plan & order**: `S18.1 -> S18.2 -> S18.3 -> S18.4` under `benchmarks/policies/imac-x86_64-rust1.95-fat16-layout-v6.json`, each with its own `1+1` budget and written falsification criteria.
+- **Declined for now**: `S18.0` (`codegen-units=1` requires inspecting the policy qualification pipeline `layout_policy.py` / `layout_qualification.py` / `layout_held_out_policy.py` as a separate unit before any calibration) and `t077-s18-attr` (NG-gap refresh can ride along with a later job).
+- **Deferred (not dropped)**: `S17.3` (`HeapRc<T>` slab) — if `S18.2` lands, re-derive its remaining reach on the new allocation profile before Stage 19 ranks it.
+- **Four required amendments recorded above**:
+  1. Struck held-out instructions as a standalone gate (repo rule `six-layout-persistence-v4` adjudicates held-out on wall; Stage 16 passed at `0.9966w / 1.0004i`).
+  2. Unambiguously specified that `S18.3` `Binary::Instanceof` bails mean `None` ("not handled, fall through to the existing path"), never the JS value `false`.
+  3. Required every `Symbol.toStringTag` (`S18.1`) and `Symbol.hasInstance` (`S18.3`) prototype-chain walk to return `None` immediately on Proxy, module namespace, typed-array exotic, or any object with interceptors.
+  4. Required `Function.prototype.call` forwarding to re-check the resolved target against `eval_fast_native_in_place`'s own whitelist (bailing on bound functions, Proxies, revoked proxies, and non-whitelisted callables) and state that dependency in `vm_fast_native.rs`'s module header alongside R2.
