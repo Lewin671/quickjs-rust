@@ -875,3 +875,141 @@ fn s151_debug_latch_panics_on_in_segment_promotion() {
     };
     let _ = active.debug_fast_read_slot(0);
 }
+
+#[test]
+fn lexical_this_arrow_captures_and_loop_clear_local_preserve_binding_semantics() {
+    assert_eq!(
+        crate::eval(
+            r#"
+            'use strict';
+            const worker = {
+                bias: 10,
+                scale(x) { return x + this.bias; },
+                run(limit, step) {
+                    const base = [1, 2, 3, 4, 5];
+                    let total = 0;
+                    let hits = 0;
+                    const exec = () => {
+                        for (let i = 0; i < limit; i += step) {
+                            let cur;
+                            const val = base[i % base.length];
+                            cur = this.scale(val);
+                            const bonus = cur * 2;
+                            total += bonus;
+                            hits++;
+                        }
+                        return total;
+                    };
+                    const a = exec();
+                    const b = exec();
+                    return `${a}:${b}:${hits}:${total}`;
+                },
+            };
+            const r1 = worker.run(4, 1);
+
+            // TDZ across loop iterations + const reassignment error after incremental init.
+            function loopTdzAndConst() {
+                let tdzCount = 0;
+                for (let i = 0; i < 3; i++) {
+                    if (i > 0) {
+                        try {
+                            void inner;
+                        } catch (e) {
+                            if (e instanceof ReferenceError) tdzCount++;
+                        }
+                    }
+                    const inner = i + 5;
+                    if (i === 2) {
+                        try {
+                            inner = 99;
+                        } catch (e) {
+                            if (e instanceof TypeError) tdzCount += 10;
+                        }
+                    }
+                }
+                return tdzCount;
+            }
+            const r2 = loopTdzAndConst();
+
+            // High-slot (>= 64) ClearLocal + StoreLocal in a loop.
+            function highSlotLoopClear(seed) {
+                let a0=0,a1=0,a2=0,a3=0,a4=0,a5=0,a6=0,a7=0,a8=0,a9=0;
+                let a10=0,a11=0,a12=0,a13=0,a14=0,a15=0,a16=0,a17=0,a18=0,a19=0;
+                let a20=0,a21=0,a22=0,a23=0,a24=0,a25=0,a26=0,a27=0,a28=0,a29=0;
+                let a30=0,a31=0,a32=0,a33=0,a34=0,a35=0,a36=0,a37=0,a38=0,a39=0;
+                let a40=0,a41=0,a42=0,a43=0,a44=0,a45=0,a46=0,a47=0,a48=0,a49=0;
+                let a50=0,a51=0,a52=0,a53=0,a54=0,a55=0,a56=0,a57=0,a58=0,a59=0;
+                let a60=0,a61=0,a62=0,a63=0;
+                let sum = a0 + a63;
+                for (let k = 0; k < 4; k++) {
+                    let hiLet = seed + k;
+                    const hiConst = hiLet * 2;
+                    sum += hiConst;
+                }
+                return sum;
+            }
+            const r3 = highSlotLoopClear(3);
+
+            `${r1}|${r2}|${r3}`;
+            "#
+        ),
+        Ok(Value::string("100:200:8:200|12|36".into()))
+    );
+}
+
+#[test]
+fn parameter_indexed_cells_admitted_without_dynamic_scope_and_excluded_with_eval_or_with() {
+    let compile_fn = |src: &str| {
+        let program = qjs_parser::parse_script(src).expect("parse");
+        let root = crate::compile_script(&program).expect("compile");
+        root.reg_code.functions[0].bytecode.clone()
+    };
+
+    let clean_bc = compile_fn("function f(p) { let c = () => p + 1; return c() + p; }");
+    let p_clean = clean_bc.locals.iter().position(|l| l.name == "p").unwrap();
+    assert_ne!(
+        clean_bc.binding_plan.indexed_cells & (1_u128 << p_clean),
+        0,
+        "parameter in non-dynamic function must be eligible for indexed_cells"
+    );
+
+    let eval_bc = compile_fn("function f(p) { eval('var p = 9'); return () => p; }");
+    let p_eval = eval_bc.locals.iter().position(|l| l.name == "p").unwrap();
+    assert_eq!(
+        eval_bc.binding_plan.indexed_cells & (1_u128 << p_eval),
+        0,
+        "parameter in direct-eval function must not be placed in indexed_cells"
+    );
+
+    let with_bc = compile_fn("function f(p, o) { with (o) { return p; } }");
+    let p_with = with_bc.locals.iter().position(|l| l.name == "p").unwrap();
+    assert_eq!(
+        with_bc.binding_plan.indexed_cells & (1_u128 << p_with),
+        0,
+        "parameter in with-statement function must not be placed in indexed_cells"
+    );
+
+    assert_eq!(
+        crate::eval(
+            r#"
+            function clean(p) {
+                const inc = () => ++p;
+                return `${p}:${inc()}:${p}`;
+            }
+            function withShadow(p, o) {
+                const read = () => p;
+                with (o) {
+                    return `${p}:${read()}`;
+                }
+            }
+            function evalDefault(p = 1) {
+                eval("var p = 42;");
+                const read = () => p;
+                return `${p}:${read()}`;
+            }
+            `${clean(5)}|${withShadow(7, { p: 99 })}|${evalDefault(3)}`;
+            "#
+        ),
+        Ok(Value::string("5:6:6|99:7|42:42".into()))
+    );
+}

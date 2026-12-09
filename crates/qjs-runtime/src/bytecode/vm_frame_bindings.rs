@@ -83,6 +83,47 @@ impl Vm<'_, '_> {
         }
     }
 
+    #[inline(never)]
+    pub(super) fn initial_slots_direct_mutable(
+        bytecode: &Bytecode,
+        env: &crate::context::ActivationContext,
+        regs: &mut [Value],
+        local_init_mask: &mut u128,
+        direct_upvalue_slots: u128,
+    ) {
+        debug_assert!(bytecode.locals.len() <= 128);
+        for (slot, route) in bytecode.binding_plan.initial_slots.iter().enumerate() {
+            let bit = 1_u128 << slot;
+            if (direct_upvalue_slots & bit) != 0 {
+                continue;
+            }
+            match route {
+                InitialSlot::Empty | InitialSlot::Arguments => {}
+                InitialSlot::Undefined | InitialSlot::IncomingOrUndefined => {
+                    *local_init_mask |= bit;
+                }
+                InitialSlot::Receiver => {
+                    if let Some(val) = env.receiver_seed() {
+                        store_slot(&mut regs[slot], val);
+                        *local_init_mask |= bit;
+                    }
+                }
+                InitialSlot::ReceiverOrUndefined => {
+                    if let Some(val) = env.receiver_seed() {
+                        store_slot(&mut regs[slot], val);
+                    }
+                    *local_init_mask |= bit;
+                }
+                InitialSlot::IncomingOrRealm => {
+                    if let Some(val) = env.get_realm(&bytecode.locals[slot].name) {
+                        store_slot(&mut regs[slot], val);
+                        *local_init_mask |= bit;
+                    }
+                }
+            }
+        }
+    }
+
     pub(super) fn initial_local_upvalues(
         bytecode: &Bytecode,
         mut slot_value: impl FnMut(usize) -> Option<Value>,
