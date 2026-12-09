@@ -126,6 +126,15 @@ unsafe fn load_local_value_for_call(
         return true;
     }
     let flags = cur.header_flags;
+    if (flags & HAS_GLOBAL_ROOT) != 0 {
+        let meta = cur.meta();
+        if meta.fast_global_guards(active)
+            && let Some(Some(cache)) = meta.bytecode().reg_code.local_global_caches.get(slot)
+        {
+            return cache.try_load_into(cur.realm(), dst);
+        }
+        return false;
+    }
     if (flags & FAST_CAPTURED_CELLS) != 0 && slot < FAST_RECEIVED_INDEX_BITS {
         let idx = cur.bytecode().fast_received_index[slot];
         if idx != u8::MAX
@@ -141,8 +150,7 @@ unsafe fn load_local_value_for_call(
         if !active.has_binding_scope()
             && !meta.bytecode().contains_direct_eval()
             && meta.scope_cursor_is_none()
-            && (((flags & HAS_GLOBAL_ROOT) == 0
-                && (flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0)
+            && ((flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0
                 || (active.initialized_mutable_slots & bit) != 0
                 || ((active.realm_binding_slots & bit) != 0
                     && cur.realm().binding_cells().generation() == active.realm_binding_generation))
@@ -154,14 +162,6 @@ unsafe fn load_local_value_for_call(
             && let Some(cell) = meta.local_upvalue_cell(slot)
         {
             return cell.copy_value_into(dst);
-        }
-    }
-    if (flags & HAS_GLOBAL_ROOT) != 0 {
-        let meta = cur.meta();
-        if meta.fast_global_guards(active)
-            && let Some(Some(cache)) = meta.bytecode().reg_code.local_global_caches.get(slot)
-        {
-            return cache.try_load_into(cur.realm(), dst);
         }
     }
     false
@@ -917,11 +917,18 @@ impl<'c> FastCtx<'c> {
                 classify_borrowed_callee(&*cur.regs_ptr.add(callee_slot))
             } else if (cur.header_flags & HAS_GLOBAL_ROOT) != 0 {
                 let meta = cur.meta();
-                if callee_slot < 128
-                    && (cur.header_flags & DIRECT_EVAL_WITH_STACK) == 0
-                    && !active_ref.has_binding_scope()
+                if !meta.fast_global_guards(active_ref) {
+                    return None;
+                }
+                if let Some(Some(cache)) = meta
+                    .bytecode()
+                    .reg_code
+                    .local_global_caches
+                    .get(callee_slot)
+                {
+                    cache.load_borrowed_callee(cur.realm())?
+                } else if callee_slot < 128
                     && !meta.bytecode().contains_direct_eval()
-                    && meta.scope_cursor_is_none()
                     && (active_ref.realm_binding_slots & (1_u128 << callee_slot)) != 0
                     && cur.realm().binding_cells().generation()
                         == active_ref.realm_binding_generation
@@ -933,14 +940,6 @@ impl<'c> FastCtx<'c> {
                     } else {
                         return None;
                     }
-                } else if meta.fast_global_guards(active_ref)
-                    && let Some(Some(cache)) = meta
-                        .bytecode()
-                        .reg_code
-                        .local_global_caches
-                        .get(callee_slot)
-                {
-                    cache.load_borrowed_callee(cur.realm())?
                 } else {
                     return None;
                 }
