@@ -66,10 +66,8 @@ tool and artifact meanings are in [benchmarking.md](benchmarking.md).
   adjudicate non-call gates with the `layout_variants` cross-layout median. Its offsets
   alternate the hot loop's `mod 32` parity, so use an even variant count: an odd one
   samples the two alignment states unequally and biases the median.
-- **Broad+Sentinel 6-layout codegen band (`b4aaa565`, 16-CGU fat-LTO).** `layout_variants`
-  pads base and candidate identically, so it cannot cancel 16-CGU relative symbol-order shifts.
-  Three neutral rebuilds (`20261209T103446Z-t077-s171-neutral-band`, byte-identical hot ASM, `1.0000i`)
-  spanned `[0.9946, 1.0125]` on `Broad+Sent13` (`[1.0022, 1.0356]` `recursive_call_tree`, `[0.9946, 1.0085]` `captured_read`); stage formal still requires `< 1.000`.
+- **Broad+Sentinel 6-layout codegen band (`b4aaa565`, 16-CGU fat-LTO).** `layout_variants` pads base and candidate identically, so it cannot cancel 16-CGU relative symbol-order shifts. Three neutral rebuilds (`20261209T103446Z-t077-s171-neutral-band`, byte-identical hot ASM, `1.0000i`) spanned `[0.9946, 1.0125]` on `Broad+Sent13` (`[1.0022, 1.0356]` `recursive_call_tree`, `[0.9946, 1.0085]` `captured_read`); stage formal still requires `< 1.000`.
+- **Local `aarch64` instruction pre-checks are a directional filter, never a gate.** A local `aarch64` pre-check can clear a change that regresses `x86_64` instructions because the two toolchains inline cold helpers differently; confirm hot-helper codegen with `x86_64` `objdump` and adjudicate on the target host.
 
 ## Knowing what a benchmark exercises
 
@@ -126,12 +124,7 @@ tool and artifact meanings are in [benchmarking.md](benchmarking.md).
   repeating op pairs into one branch-history trajectory, aliasing history-indexed
   predictors in dispatch and unchanged callees and hurting IPC even as instructions
   fall ([Stage 16 attribution](../tasks/diagnostics/T077-stage16-attribution/README.md)).
-- **Dispatch loops spill when their inlining graph moves.** Edits to strings,
-  `Value`, or callees can grow the hot loop and add register spills with no logic
-  change ([T058](../tasks/archive/T058-instruction-diagnosis.md),
-  [T063](../tasks/archive/T063-instruction-diagnosis.md)); compare hot-loop symbol
-  size and stack reloads across release builds, and keep an instruction-sensitive
-  control such as `property_dynamic_read` or `recursive_call_tree` in triage.
+- **Dispatch loops spill when their inlining graph moves.** Edits to strings, `Value`, or callees can grow the hot loop and add spills with no logic change ([T058](../tasks/archive/T058-instruction-diagnosis.md), [T063](../tasks/archive/T063-instruction-diagnosis.md)); compare hot-loop size and stack reloads across release builds and keep an instruction-sensitive control (`property_dynamic_read`, `recursive_call_tree`) in triage.
 
 ## Correctness while optimizing
 
