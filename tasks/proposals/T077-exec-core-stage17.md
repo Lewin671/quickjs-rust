@@ -317,3 +317,45 @@ Every item from the Stage 17 brief's candidate pool was audited against fresh `b
   - Target original S17.4 scope (`try_fast_clear_local`, `warm_captured_cell_core` for non-received locally-promoted cells in `diff/compare` & `graphlib/paths`, `try_captured_cell_load_slow`, and `fast_frame.rs`).
   - `Dev10` insns **`<= 0.995`**, `Broad+Sent13` insns **`<= 1.000`**, `Ext14` insns **`<= 1.000`**, **`0/43` cases `> 1.001i`**, `run_frame_dispatch::<false>` **`+0 B`** on iMac, `try_binary_slow` **byte-identical or instruction count non-increasing** (both ASM gates proved locally with the exact harness recipe before asking to queue). All wall figures info-only until the Dev10 band lands; Broad+Sentinel wall permanently info-only vs `[0.9946, 1.0125]`.
 - **S17.5 (approved in parallel, own commit, no iMac run needed)**: `branch_diversity.rs` exhaustive `RegOp` matches + `ALL_REG_OPS` tests; accepted upon local `x86_64` `objdump` byte-identity proof on `run_frame_dispatch::<false>`.
+
+### 8.6 S17.5 (`branch_diversity.rs` Exhaustive `RegOp` Coverage — DONE & ACCEPTED at `98e8e0d1`)
+
+- **Scope (`98e8e0d1`)**:
+  - Replaced wildcard arms in `executed_path_signature` and `withhold_cost` (`crates/qjs-runtime/src/bytecode/reg_lower/branch_diversity.rs`) with exhaustive matches over all 138 `RegOp` variants so adding a new `RegOp` without explicit classification and withholding cost is a compile error.
+  - Added exhaustive `ALL_REG_OPS` unit test `branch_diversity_exhaustive_signature_and_withhold_cost_match_static_stamping` (`crates/qjs-runtime/src/bytecode/reg_lower/tests.rs`) verifying all 18 eligible stampable `RegOp`s price in `1..=3`, all other 120 `RegOp`s return `u8::MAX`, and bit 15 polarity matches `OpSpec` across all 138 variants.
+- **Verification**:
+  - `./scripts/check-touched.sh --staged --explain`: **PASS** (`2,466/2,466` `qjs-runtime` tests, `65/65` Test262 subset cases, `check-file-size` PASS).
+  - `cargo clippy --workspace --features agents --all-targets -- -D warnings`: **PASS**.
+  - Local isolated `x86_64-apple-darwin` `objdump` diff (`98e8e0d1` vs `83dbd382`, exact harness recipe): **`ident=True`** on `run_frame_dispatch::<false>` (`3,466/3,466`, `14,858 B`, `subq 152/152`, `rbp 253/253`, `pbc 0/0`), `Vm::dispatch::<false>` (`959/959`), `preserve_repeating_pair_branch_diversity` (`981/981`), and `try_binary_slow` (`1,137/1,137`).
+- **Verdict**: **ACCEPTED** per Lead Decision 3 (zero runtime diff, byte-identical `objdump` proved locally, no iMac run needed).
+
+### 8.7 S17.4-r1 (Local Clear/Init Slow Paths & Full-Frame Direct Upvalues — Implemented at `d2210609`, Ready for Screen Approval)
+
+- **Scope (`d2210609`, zero new `unsafe`, `read_captured_number_inline` and `warm_captured_cell_core` untouched)**:
+  1. **Full-frame `DIRECT_MUTABLE_UPVALUES | FAST_CAPTURED_CELLS` for leaf-shaped closures (`vm_frame_init.rs`, `vm_frame_bindings.rs`, `ir.rs`)**:
+     - Added compile-time `DirectLeafTemplate::full_frame_direct_mutable_eligible` (0-byte layout impact on `Bytecode` — fits in `DirectLeafTemplate` padding behind `Option<Box<DirectLeafTemplate>>`).
+     - In `prepare_full_frame_into_storage`, non-direct-leaf closures with received upvalues and no own cell slots / closures / `eval` / `with` / `arguments` / `has_name_binding` / module imports / `global_scope` / eval-exposure forcing (notably arrow functions using lexical `this`, such as `diff/compare`'s `execEditLength` and `papaparse/csv` callbacks) now receive `DIRECT_MUTABLE_UPVALUES | FAST_CAPTURED_CELLS`, skip `Vm::initial_local_upvalues` allocation/cloning, seed non-received slots via outlined `Vm::initial_slots_direct_mutable`, and reuse `tpl.base_authoritative_slots` + `link_direct_upvalue_write_capabilities`. Also enables `FAST_CAPTURED_CELLS` on eligible `READONLY_UPVALUES` full frames.
+     - This routes both `LoadLocal` (`try_captured_cell_load`) and numeric reads (`read_captured_number_inline` -> `warm_captured_cell`) straight to `owner.upvalues[fast_received_index[slot]]` — eliminating `try_captured_cell_load_slow`, `try_captured_cell_load_cold`, and `read_captured_number_cold` without modifying `read_captured_number_inline` or `try_binary_slow`.
+  2. **Incremental local clear/init slow paths (`inline_data.rs`, split pure value comparisons into `inline_compare.rs` for the 2,000-line file-size limit)**:
+     - `try_fast_clear_local`: fast 64-bit bitmask path for `slot < 64` (outlining `slot >= 64` to `#[cold] try_fast_clear_local_high`), with early return when `(local_init_mask & bit) == 0` (asserted `regs[slot].is_undefined()` and zero masks/flags in debug builds).
+     - `init_authoritative_local_under_128` + `try_store_local_slow` / `set_local_under_128`: eliminates redundant double-checks of `local_init_mask`/`ActiveAccess::Shared`, uses `store_into_undefined_slot` on first init (`debug_assert!(regs[slot].is_undefined())`), and updates `local_init_mask`, `fast_read_locals`, `fast_assign_locals` (via `fast_store_locals & bit`), and `fast_local_flags` incrementally instead of re-running `recompute_fast_local_masks` (debug-asserted equal to full recomputation on every init).
+  3. **Parameter `indexed_cells` without dynamic scope (`binding_metadata.rs`)**:
+     - Admits `BindingKind::Parameter` to `binding_plan.indexed_cells` when `!bytecode.binding_plan.dynamic_scope_tree` (`parameter_binding_crosses_body_with` can only fire when `contains_direct_eval()` is true).
+- **Local pre-screen verification (`d2210609`)**:
+  - `./scripts/check-touched.sh --staged --explain`: **PASS** (`check-context`, `rustfmt`, `clippy --workspace --all-targets -D warnings`, `check-file-size`, **`2,468/2,468`** `qjs-runtime` tests including 2 new behavioral tests `lexical_this_arrow_captures_and_loop_clear_local_preserve_binding_semantics` and `parameter_indexed_cells_admitted_without_dynamic_scope_and_excluded_with_eval_or_with`, **`65/65`** Test262 subset cases).
+  - `cargo clippy --workspace --features agents --all-targets -- -D warnings`: **PASS**.
+  - Dual debug stress (`QJS_VERIFY_BINDINGS=1 QJS_POISON_RELEASED_SCOPES=1` and `+ QJS_FORCE_EVAL_EXPOSURE=1` on `bytecode::`): **PASS** (`280/280` × 2).
+  - `./scripts/compare-qjs.sh`: **PASS (`352/352`)**.
+  - **Local `x86_64-apple-darwin` `objdump` diff (`d2210609` vs `83dbd382`, exact harness recipe)**:
+    - `run_frame_dispatch::<false>`: **`ident=True`** (`3,466 -> 3,466 (+0)`, `subq 152/152`, `rbp 253/253`, `pbc 0/0`) — **PASS**.
+    - `Vm::dispatch::<false>`: **`ident=True`** (`959 -> 959 (+0)`, `subq 376/376`, `rbp 227/227`, `pbc 3/3`).
+    - `try_binary_slow`: **`ident=True`** (`1,137 -> 1,137 (+0)`, `subq 72/72`, `rbp 80/80`, `pbc 3/3`) — **PASS**.
+    - `try_fast_clear_local`: `78 -> 77 (-1)`, `rbp 2 -> 0`.
+    - `try_store_local_slow`: `200 -> 180 (-20)`, `subq 24 -> None`.
+    - `try_store_const_local_slow`: `247 -> 217 (-30)`, `subq 24 -> None`, `rbp 8 -> 4`.
+    - `try_private_store_local_src`: `292 -> 258 (-34)`, `subq 24 -> None`, `rbp 6 -> 2`.
+    - `prepare_full_frame_into_storage`: `3,537 -> 3,731 (+194)`, `subq 616/616` (no stack-frame growth).
+  - **Local directional native `aarch64` 43-case check (`d2210609` vs `98e8e0d1`, 1 pair, directional filter only)**:
+    - `Dev10`: **`0.9839i`** (`diff/compare 0.9195i`, `papaparse/csv 0.9576i`, `graphlib/paths 0.9800i`, `meriyah/parse 0.9925i`, `js-yaml/document 0.9978i`, `immutable/persistent 0.9981i`, `lodash/transform 0.9985i`, `moment/dates 0.9987i`, `big.js/arith 1.0000i`, `matter-js/simulate 1.0001i`).
+    - `Ext14`: **`1.0000i`**; `Broad+Sent13`: **`1.0000i`**; **`0/43` cases `> 1.001i`** (max `1.0003i` on `bitops-3bit-bits-in-byte`).
+- **Pending**: Waiting for `20261209T150453Z-t077-dev10-neutral-band` to finish, then request lead approval to queue `t077-s174-r1-xlayout-screen` (`d2210609` vs `83dbd382`, 6-offset `layout_variants` × 3 pairs × 43 cases + `ASM_SUMMARY`).
