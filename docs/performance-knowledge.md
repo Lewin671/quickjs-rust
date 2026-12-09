@@ -71,9 +71,9 @@ tool and artifact meanings are in [benchmarking.md](benchmarking.md).
   a per-case instruction ratio off `1.000`; under `codegen-units=16` it can still be build partitioning, when a
   size change elsewhere moves rustc's CGU merge so a pre-link inline unswitches a loop in an untouched
   function ([Stage 17](../tasks/proposals/T077-exec-core-stage17.md)).
-- **Read the binding per-case bands in `benchmarks/policies/` before setting a gate.** The policy artifact records
-  this host, toolchain and recipe's A/A `instruction_band` and `wall_band`, that drift included, and outranks ad-hoc
-  neutral rebuilds: **a gate tighter than the A/A band rejects good work**, and a figure inside it is not a win either.
+- **Read the binding per-case bands in `benchmarks/policies/` before setting a gate.** The artifact records A/A bands *per
+  case* for this host/toolchain/recipe (not one number for all), that CGU drift included, the verdict code floors them at
+  `1.01`, and it outranks ad-hoc rebuilds: **a tighter gate rejects good work**, and a figure inside a band is not a win.
 - **Local `aarch64` instruction pre-checks are a directional filter, never a gate.** A local `aarch64` pre-check can clear a change that regresses `x86_64` instructions because the two toolchains inline cold helpers differently; confirm hot-helper codegen with `x86_64` `objdump` and adjudicate on the target host.
 
 ## Knowing what a benchmark exercises
