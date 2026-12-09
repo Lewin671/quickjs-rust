@@ -591,20 +591,3 @@ fn set_view_element(object: &ObjectRef, index: usize, value: Value) {
         });
     }
 }
-
-#[cold]
-#[inline(never)]
-fn _neutral_n1_probe(seed: usize) -> usize {
-    let mut acc = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    for step in 0..32usize {
-        acc = acc.rotate_left(((step * 7) & 31) as u32) ^ (step.wrapping_mul(0xBF58_476D_1CE4_E5B9));
-        acc = acc.wrapping_add(seed.wrapping_shr((step & 15) as u32));
-    }
-    acc
-}
-
-#[used]
-static _NEUTRAL_N1_ANCHOR: fn(usize) -> usize = _neutral_n1_probe;
-
-#[used]
-static _NEUTRAL_N1_PAD: [u8; 1600] = [0xA5; 1600];
