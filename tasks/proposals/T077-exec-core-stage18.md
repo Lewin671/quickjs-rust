@@ -1,6 +1,6 @@
 # T077 Execution-Core Stage 18 — Frozen Proposal (`35c690bd`)
 
-- **Status**: **ACTIVE — `S18.1` (`874708b1`), `S18.3` (`28b22aa9`), and `S18.4` (`474a4bee`) ALL ACCEPTED; `S18.2` FALSIFIED LOCALLY AND REVERTED; MECHANISM ACCOUNTING & CONTROLS ADJUDICATED; DIRECT STAGE JOB `20261210T045000Z-t077-s18-stage-xlayout` (`35c690bd -> 474a4bee`) IN FLIGHT UNDER LEAD CONTROL.**
+- **Status**: **ACTIVE — `S18.1` (`874708b1`), `S18.3` (`28b22aa9`), and `S18.4` (`474a4bee`) ACCEPTED; `S18.2` FALSIFIED LOCALLY AND REVERTED; LEAD DECISION 5 CROSS-REALM FAST-NATIVE FIX, PROTECTED-BOUNDARY PROOF, AND LOCAL SUITE COMPLETE; AWAITING LEAD'S DEFINITIVE `35c690bd -> <fixed head>` STAGE MEASUREMENT.**
 - **Frozen base**: `35c690bd1b8d09419c824f43db3fa23118e7175c` (`main` after Stage 17 merge `105e8f25` and dispatch-span bookkeeping fix `35c690bd`).
 - **Branch**: `agent/t077-exec-core-s18/agy`.
 - **Fresh attribution**: [Stage 18 fresh attribution](../diagnostics/T077-stage18-attribution/README.md) and [summary.json](../diagnostics/T077-stage18-attribution/summary.json).
@@ -365,3 +365,70 @@ All per-execution `objdump` deltas below come from the native iMac `out/layouts/
 
 ### Stage 19 Tools Follow-up (Lead Decision 4 Item 8)
 - **`tools/benchmark/symbols.py` CGU-hash deduplication**: `size_diff` currently treats CGU-hash renames (trailing `.NNNN` suffix, e.g., `.5229` vs `.3347`) as separate `0 -> N` and `N -> 0` symbols, making `--symbols 25` unreadable on `cgu=16` builds (`560` reported changes on `S18.3`/`S18.4`, collapsing to `295` real symbol changes once `.NNNN` is stripped). Filed as a Stage 19 tools item — **intentionally not modified during Stage 18** while `20261210T045000Z-t077-s18-stage-xlayout` is in flight.
+
+---
+
+## 9. Lead Decision 5 — Independent Review, Cross-Realm Fast-Native Fix, & Clean Sloppy-Frame Proof
+
+### Independent Review Record (`35c690bd..474a4bee -- crates/`)
+- **Method & coverage**: Conducted by an independent model (not the author) with differential probes against both a `35c690bd` base build and QuickJS-NG: `~56` natives × `33` `this` values × `37` argument values byte-identical to base; `2,026` fresh-realm objects through `Object.prototype.toString`; `9,988` own-key pairs through `hasOwnProperty`; a `200`-deep `Symbol.hasInstance` prototype chain; and the sloppy-global / prologue-elision matrix re-run under `QJS_FORCE_EVAL_EXPOSURE=1`, `QJS_DISABLE_IC=1`, and `QJS_VERIFY_BINDINGS=1 QJS_POISON_RELEASED_SCOPES=1`. Areas 2 (`eval_instanceof_without_env`), 3 (widened `FAST_CALL_SLOPPY_DIRECT` admission & `FunctionPrologueEnd` elision), and 4 (zero new `unsafe`) came back clean.
+- **Regression found & reproduced by lead**: Cross-realm `Object.prototype.toString` on a primitive receiver via a **direct** (non-`.call`) call read `realm.primitive_prototype(..)` from the caller's frame realm instead of the callee's creation realm (`(1).ts()` returned `"[object Number]"` instead of `"[object OTHERNUM]"`).
+- **Pre-existing bug found in `35c690bd`**: The same missing precondition on direct fast-native routes already caused cross-realm `o.Array.isArray(o.Array.prototype)` to return `false` instead of `true` on `35c690bd` (while `Reflect.apply` returned `true`). **Stage 18 fixes this pre-existing `Array.isArray` cross-realm bug incidentally** via the general same-realm admission guard.
+- **Four pre-existing conformance divergences catalogued (NOT fixed in Stage 18)**:
+  1. `Object.create(argumentsObj)` tagged `"[object Arguments]"` — filed in [T080](../T080-object-tostring-hasown-conformance.md).
+  2. Proxy prototype under a primitive receiver getting no `get` trap in `Object.prototype.toString` — filed in [T080](../T080-object-tostring-hasown-conformance.md).
+  3. `Object.hasOwn(revokedProxy, k)` returning `false` instead of throwing `TypeError` — filed in [T080](../T080-object-tostring-hasown-conformance.md).
+  4. `RegExp.prototype.test` ignoring a user-defined `exec` in both paths — already filed in [T079](../T079-regexp-test-exec-override.md).
+
+### Items 1–3: Fail-Closed Same-Realm Admission & Regression Tests (`crates/qjs-runtime/src/bytecode/vm_fast_native.rs`)
+- **Single-site enforcement**: Introduced a private sealed proof token `struct AdmittedNative(NativeFunction)` constructed exclusively by `admit_fast_native_callee(func: &crate::Function, realm: &Realm) -> Option<AdmittedNative>`, which checks `func.bound.is_none() && !func.is_class_constructor && func.native_entry.is_some()`, extracts `let callee_realm = func.realm()?;` (**fail-closed** on `None`), requires `std::rc::Rc::ptr_eq(callee_realm, realm)`, and wraps `func.native`. Changing `eval_fast_native_in_place` to take `AdmittedNative` enforces the precondition at compile time across all three direct routes (`try_fast_native_slice_call_in_regs`, `try_fast_native_borrowed_args_values`, `Vm::try_fast_native_borrowed_args`) as well as `Function.prototype.call` forwarding, paid once per fast-native call and impossible for a future native or entry point to forget.
+- **Module invariant**: Recorded as **Invariant 3 (Same-realm admission, fail-closed)** in `vm_fast_native.rs`'s module header (`vm_fast_native.rs:24-33`).
+- **Tests**: Added `cross_realm_object_prototype_to_string_matches_direct_call_and_reflect` (verifying direct admission bails with `None` and `(1).ts()`, `.call(1)`, and `Reflect.apply` all return `"[object OTHERNUM]"`) and `cross_realm_array_is_array_matches_direct_call_and_reflect` (verifying `try_fast_native_borrowed_args_values` bails with `None` and direct method call, direct local call, `.call`, and `Reflect.apply` all return `"true"`), alongside the existing `Function.prototype.call` cross-realm test.
+
+### Item 4: Written Soundness Proof — Clean `FAST_CALL_SLOPPY_DIRECT` Frames on the Protected Binding Boundary
+The reviewer noted that a clean sloppy frame built by widened `FAST_CALL_SLOPPY_DIRECT` admission populates neither `cold.local_upvalues[s]` nor `active.realm_binding_slots` bit `s` for a `sloppy_global_fallback` slot `s`, whereas the old non-clean path (`vm_frame_init.rs:943-948`, `vm_frame_bindings.rs:222-225`) populates both by calling `realm.cell(&local.name)`. Both representations are observationally identical, and omitting them preserves the protected slot-indexed-locals + shared-upvalue-cells boundary:
+
+1. **Creation & opcode reachability of `sloppy_global_fallback` slots**:
+   - The sole site setting `sloppy_global_fallback = true` is `Compiler::assignment_slot` (`compiler_lexical.rs:123-144`), called solely by `emit_store_unresolved_identifier` (`compiler_assign.rs:486-504`) for an identifier that is neither a local nor a hoisted global `var`.
+   - Reads never target `s`: `resolve_local_slot` (`compiler_lexical.rs:107`) filters out `!sloppy_global_fallback`, so reads emit `Op::LoadGlobal(name)` rather than `LoadLocal(s)` / `LoadLocalOrUndefined(s)`.
+   - Only `StoreLocalOrGlobalSloppy { slot: s, name }` (and `UpdateGlobal` via `cache.sloppy_fallback_slot`) references `s`.
+   - Every local/captured fast mask and static proof excludes `s`: `authoritative_slots` (`ir.rs:1055`, `vm_frame_bindings.rs:313, 346`), `fast_read_locals`/`fast_store_locals`/`fast_assign_locals` (`ir.rs:1066-1067, 1182, 1198`), `binding_plan.indexed_cells` (`binding_metadata.rs:68`), `fast_received_index` (`reg_lower/single_op.rs:721`), static-local stamping (`static_locals.rs:194`, `operand_resolve.rs:155-172, 446`, `verify.rs:181`), and `tpl.local_init_mask` (bit `s == 0` at entry). Admitted `FAST_CALL_SLOPPY_DIRECT` frames also enforce `s < 32` (`ir.rs:1089`), `!has_dynamic_scope_tree`, `!contains_direct_eval`, `HAS_GLOBAL_ROOT == 0`, and `REFERENCE_HOOKS == 0`.
+2. **Frame-lifetime invariant (`local_init_mask` bit `s` remains `0`)**:
+   - **Fast path** (`vm/inline_data.rs:153-171`): `RegOp::StoreLocalOrGlobalSloppy` checks `!is_local_initialized(s)` and calls `GlobalBindingCache::try_store(..., NO_REG)` directly against the canonical realm/`globalThis` binding without setting bit `s`.
+   - **Slow path** (`vm_bindings.rs:849-899`): Because `is_local_initialized(s)` is `false`, `store_local_or_global_sloppy` skips lines 876–896 and calls `store_bound_global(Some(s), name, value, false)` (`vm_props.rs:645-663`). `try_store_realm_var_cell` (`vm_props.rs:105-135`) returns `None` (`!slot_is_realm_binding(s)`), so `store_global_binding(name, value, false)` writes the canonical realm/`globalThis` binding; `refresh_global_slot_copy` (`vm_bindings.rs:385-405`) observes `local_upvalue_cell(s).is_none()` and `!is_local_initialized(s)` and leaves bit `s == 0`.
+   - **Materialization** (`fast_frame.rs:1692-1771`): `materialize_fast_frames` copies `active` verbatim (`local_init_mask` bit `s == 0`, `realm_binding_slots` bit `s == 0`, `cold.local_upvalues[s] == None`). `refresh_active_binding_masks` (`vm_bindings.rs:237-245`) recomputes `initial_authoritative_slots` (still excluding `s`) and `initial_realm_binding_slots` (still `0` for `s`).
+3. **Exhaustive audit of every `local_upvalues[s]` and `realm_binding_slots` bit `s` consumer**:
+   - The old `vm_frame_init.rs:943-948` lookup existed **solely** as an optional shortcut for `try_store_realm_var_cell` (`vm_props.rs:105-135`) when `GlobalBindingCache` misses.
+   - `vm_props.rs:112` (`try_store_realm_var_cell`): returns `None` when `!slot_is_realm_binding(s)`, falling through directly to `store_global_binding` (the canonical global authority).
+   - `vm/inline_data.rs:327, 469, 916` and `fast_frame.rs:156, 943`: bit `s == 0` disables the optional realm-cell read shortcut (unreachable for `s` because `s` is never read as a local; even if `load_local_slow` at `vm_bindings.rs:491` were reached, it checks `if local.sloppy_global_fallback { return self.load_global(&name); }` before `slot_is_realm_binding` at line 513).
+   - `vm_bindings.rs:365-374` (`is_global_mirror_slot`) and `global_binding_cache.rs:456-460` (`clear_mirror_slot_cold`): both explicitly OR `slot_is_realm_binding(s)` with `local.sloppy_global_fallback` (and bit `s` in `local_init_mask` is `0` regardless).
+   - `vm_with.rs:125-126` (`with_name_needs_live_lookup`): explicitly ORs `locals[s].sloppy_global_fallback || slot_is_realm_binding(s)`.
+   - `vm_binding_debug.rs:24`: explicitly excludes `sloppy_global_fallback` from authoritative local slots.
+4. **Protected boundary preserved**: A `sloppy_global_fallback` slot is neither a local variable nor a captured upvalue — it routes directly to the canonical global binding via `GlobalBindingCache` / `store_global_binding` with no per-call name-keyed snapshot (in fact removing a per-call `realm.cell(&local.name)` lookup from `finalize_direct_leaf_push_cold`), while genuine received upvalues still carry their exact shared `BindingCell`s and `func.realm_upvalue_slots & tpl.received_upvalue_mask` bits.
+
+### Item 5: Cost Control — Local `aarch64 -> x86_64` `cgu=16` Harness-Recipe ASM Check vs `474a4bee`
+Built with the exact `tools/benchmark/build_cache.py` recipe (`--locked --release -p qjs-cli --features agents`, `lto="fat"`, `codegen-units=16`, `-Csymbol-mangling-version=v0 -Cllvm-args=-align-all-functions=4`) on `local aarch64 -> x86_64 cross-build, rustc 1.95.0 / LLVM 22.1.2`, clean `git archive 474a4bee` vs fixed working tree:
+
+| Symbol | `474a4bee` | Fixed head | Delta / identity |
+| --- | --- | --- | --- |
+| `run_frame_dispatch::<false>` | `3,466i / 14,864 B / subq 152 / rbp 253` | `3,466i / 14,864 B / subq 152 / rbp 253` | **`0i / +0 B / ident=True`** |
+| `run_frame_dispatch::<true>` | `3,586i / 15,232 B / subq 120 / rbp 236` | `3,586i / 15,232 B / subq 120 / rbp 236` | **`0i / +0 B / ident=True`** |
+| `Vm::dispatch::<false>` | `959i / 4,048 B / subq 376 / rbp 227` | `959i / 4,048 B / subq 376 / rbp 227` | **`0i / +0 B / ident=True`** |
+| `Vm::dispatch::<true>` | `802i / 3,552 B / subq 328 / rbp 191` | `802i / 3,552 B / subq 328 / rbp 191` | **`0i / +0 B / ident=True`** |
+| `try_binary_slow` | `1,137i / 4,816 B / subq 72 / rbp 80` | `1,137i / 4,816 B / subq 72 / rbp 80` | **`0i / +0 B / ident=True`** |
+| `try_fast_call_or_resolved` | `428i / 1,888 B / subq 184 / rbp 115` | `428i / 1,888 B / subq 184 / rbp 115` | **`0i / +0 B / ident=True`** |
+| `eval_fast_native_in_place` | `5,174i / 17,056 B / subq 184 / rbp 279` | `5,174i / 17,056 B / subq 184 / rbp 279` | **`0i / +0 B / +0 rbp / norm_ident=True`** |
+| `try_fast_native_slice_call_in_regs` | `174i / 624 B / subq 40 / rbp 23` | `179i / 640 B / subq 40 / rbp 23` | **`+5i / +16 B / +0 rbp`** (the exact fail-closed `func.realm()?` + `Rc::ptr_eq` check) |
+| `FastCtx::try_fast_native_values_in_frame` | `69i / 208 B / rbp 0` | `76i / 256 B / rbp 0` | `+7i / +48 B / +0 rbp` (inlined `admit_fast_native_callee`) |
+
+### Item 6: Full Local Correctness Suite at Fixed Head
+- `cargo fmt --check`: pass (`0` diffs).
+- `cargo clippy --workspace --all-targets -- -D warnings`: pass (`0` warnings).
+- `./scripts/check-file-size.sh`: pass.
+- `./scripts/check-context.py`: pass (`check-context: ok`).
+- `cargo test -p qjs-runtime`: **`2,478/2,478` pass** (`+2` cross-realm tests vs `474a4bee`, `0` failed, `0` ignored).
+- `QJS_VERIFY_BINDINGS=1 QJS_POISON_RELEASED_SCOPES=1 cargo test -p qjs-runtime`: **`2,478/2,478` pass**.
+- `QJS_VERIFY_BINDINGS=1 QJS_POISON_RELEASED_SCOPES=1 QJS_FORCE_EVAL_EXPOSURE=1 cargo test -p qjs-runtime -- vm_binding_debug vm_call_fast fast_frame vm_fast_native`: **`26/26` pass**.
+- `./scripts/compare-qjs.sh`: **`352/352` pass**.
+- `./scripts/test262-subset.sh`: **`5,176/5,176` pass**.
+- `./scripts/check-touched.sh --staged --explain` and `--base 474a4bee --explain`: pass (`check-context: ok`, `fmt`, `clippy`, `check-file-size`, `2,478/2,478` `qjs-runtime`, `65/65` focused Test262 slices across `eval-code`, `block`, `function`).

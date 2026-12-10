@@ -21,12 +21,41 @@
 //!    [`eval_fast_native_in_place`] therefore widens `Function.prototype.call`
 //!    in-dispatch forwarding automatically; every variant in that whitelist must
 //!    preserve Invariant 1 under arbitrary `this_val` and `args`.
+//! 3. **Same-realm admission (fail-closed)**: every admitted native may read
+//!    realm-derived state (`primitive_prototype`, `function_prototype`,
+//!    well-known symbols, intrinsic prototypes). Admission into
+//!    [`eval_fast_native_in_place`] therefore requires the callee function's
+//!    creation realm to be `Some(callee_realm)` with
+//!    `Rc::ptr_eq(callee_realm, frame_realm)` (enforced via [`AdmittedNative`],
+//!    constructed only by [`admit_fast_native_callee`]). Any cross-realm or
+//!    realm-less callee bails (`None`) to the ordinary call path, so a new
+//!    whitelisted native needs no further realm reasoning because of this
+//!    admission check.
 
 use crate::function::Realm;
 use crate::{JsString, NativeFunction, Value};
 
 use super::frame_bank::store_slot;
 use super::vm::Vm;
+
+/// Proof token that a native callee passed [`admit_fast_native_callee`] (plain,
+/// non-bound, non-constructor, `native_entry.is_some()`, and creation realm
+/// matches the frame's [`Realm`] by `Rc::ptr_eq`).
+#[derive(Clone, Copy)]
+struct AdmittedNative(NativeFunction);
+
+/// Fail-closed admission check for [`eval_fast_native_in_place`].
+#[inline(always)]
+fn admit_fast_native_callee(func: &crate::Function, realm: &Realm) -> Option<AdmittedNative> {
+    if func.bound.is_some() || func.is_class_constructor || func.native_entry.is_none() {
+        return None;
+    }
+    let callee_realm = func.realm()?;
+    if !std::rc::Rc::ptr_eq(callee_realm, realm) {
+        return None;
+    }
+    func.native.map(AdmittedNative)
+}
 
 #[inline]
 pub(super) fn try_fast_native_slice_call_in_regs(
@@ -47,17 +76,14 @@ pub(super) fn try_fast_native_slice_call_in_regs(
         let Some(func) = (head[callee_reg as usize]).as_function() else {
             return false;
         };
-        if func.bound.is_some() || func.is_class_constructor || func.native_entry.is_none() {
-            return false;
-        }
-        let Some(native) = func.native else {
+        let Some(admitted) = admit_fast_native_callee(func, realm) else {
             return false;
         };
         let this_val: &Value = match this_reg {
             Some(r) => &head[r as usize],
             None => const { &Value::undefined() },
         };
-        let Some(result) = eval_fast_native_in_place(native, realm, this_val, args) else {
+        let Some(result) = eval_fast_native_in_place(admitted, realm, this_val, args) else {
             return false;
         };
         if let Some(r) = this_reg {
@@ -82,11 +108,8 @@ pub(super) fn try_fast_native_borrowed_args_values(
     func: &crate::Function,
     args: &mut [Value],
 ) -> Option<Value> {
-    if func.bound.is_some() || func.is_class_constructor || func.native_entry.is_none() {
-        return None;
-    }
-    let native = func.native?;
-    let result = eval_fast_native_in_place(native, realm, const { &Value::undefined() }, args)?;
+    let admitted = admit_fast_native_callee(func, realm)?;
+    let result = eval_fast_native_in_place(admitted, realm, const { &Value::undefined() }, args)?;
     crate::diagnostics::count!(native_calls);
     Some(result)
 }
@@ -134,10 +157,7 @@ impl Vm<'_, '_> {
         arg1_slot: u16,
         argc: usize,
     ) -> bool {
-        if func.bound.is_some() || func.is_class_constructor || func.native_entry.is_none() {
-            return false;
-        }
-        let Some(native) = func.native else {
+        let Some(admitted) = admit_fast_native_callee(func, self.realm()) else {
             return false;
         };
         let mut buf = [Value::undefined(), Value::undefined()];
@@ -151,7 +171,7 @@ impl Vm<'_, '_> {
             }
         }
         let Some(result) = eval_fast_native_in_place(
-            native,
+            admitted,
             self.realm(),
             const { &Value::undefined() },
             &mut buf[..argc],
@@ -176,11 +196,12 @@ fn num_or_undef(value: Option<&Value>) -> Option<f64> {
 }
 
 fn eval_fast_native_in_place<'a>(
-    mut native: NativeFunction,
+    admitted: AdmittedNative,
     realm: &Realm,
     mut this_val: &'a Value,
     mut args: &'a mut [Value],
 ) -> Option<Value> {
+    let mut native = admitted.0;
     let mut forwarded = false;
     loop {
         return match native {
@@ -189,17 +210,7 @@ fn eval_fast_native_in_place<'a>(
                     return None;
                 }
                 let target = this_val.as_function()?;
-                if target.bound.is_some()
-                    || target.is_class_constructor
-                    || target.native_entry.is_none()
-                {
-                    return None;
-                }
-                let target_realm = target.realm()?;
-                if !std::rc::Rc::ptr_eq(target_realm, realm) {
-                    return None;
-                }
-                native = target.native?;
+                native = admit_fast_native_callee(target, realm)?.0;
                 match args.split_first_mut() {
                     Some((first, rest)) => {
                         this_val = first;
@@ -1784,22 +1795,107 @@ mod tests {
             crate::ObjectRef::with_prototype(std::collections::HashMap::new(), Some(ta_obj), atoms);
         assert!(super::fast_object_prototype_to_string(&Value::object(sub_ta), realm).is_none());
 
-        // Cross-realm Function.prototype.call forwarding must bail (None).
+        // Cross-realm direct admission and Function.prototype.call forwarding must bail (None).
         let other_realm = runtime.create_realm();
         let other_has_own = other_realm
             .eval("Object.prototype.hasOwnProperty")
             .expect("other realm hasOwnProperty");
+        let other_has_own_fn = other_has_own.as_function().expect("native function");
+        assert!(super::admit_fast_native_callee(other_has_own_fn, realm).is_none());
+
+        let call_val = realm_handle
+            .eval("Function.prototype.call")
+            .expect("same-realm Function.prototype.call");
+        let call_fn = call_val.as_function().expect("native function");
+        let admitted_call = super::admit_fast_native_callee(call_fn, realm)
+            .expect("same-realm Function.prototype.call should be admitted");
         let obj = realm_handle.eval("({ k: 1 })").expect("object literal");
         let mut args = [obj, Value::string("k".into())];
         assert!(
-            super::eval_fast_native_in_place(
-                crate::NativeFunction::FunctionPrototypeCall,
-                realm,
-                &other_has_own,
-                &mut args,
+            super::eval_fast_native_in_place(admitted_call, realm, &other_has_own, &mut args)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn cross_realm_object_prototype_to_string_matches_direct_call_and_reflect() {
+        let runtime = crate::Runtime::new();
+        let realm_handle = runtime.create_realm();
+        let other_realm = runtime.create_realm();
+        realm_handle.define_global("other", other_realm.global_this());
+
+        // Direct admission of another realm's Object.prototype.toString must bail (None).
+        let other_to_string = other_realm
+            .eval("Object.prototype.toString")
+            .expect("other realm Object.prototype.toString");
+        assert!(
+            super::admit_fast_native_callee(
+                other_to_string.as_function().expect("native function"),
+                realm_handle.raw_realm_for_test(),
             )
             .is_none()
         );
+
+        let result = realm_handle
+            .eval(
+                r#"
+                Object.defineProperty(other.Number.prototype, Symbol.toStringTag, {
+                    value: "OTHERNUM",
+                    configurable: true,
+                });
+                Number.prototype.ts = other.Object.prototype.toString;
+                function directCall() { return (1).ts(); }
+                function dotCall() { return other.Object.prototype.toString.call(1); }
+                function reflectCall() { return Reflect.apply(other.Object.prototype.toString, 1, []); }
+                [directCall(), dotCall(), reflectCall()].join("|");
+                "#,
+            )
+            .expect("cross-realm toString evaluation should succeed");
+        assert_eq!(
+            result,
+            Value::string("[object OTHERNUM]|[object OTHERNUM]|[object OTHERNUM]".into())
+        );
+    }
+
+    #[test]
+    fn cross_realm_array_is_array_matches_direct_call_and_reflect() {
+        let runtime = crate::Runtime::new();
+        let realm_handle = runtime.create_realm();
+        let other_realm = runtime.create_realm();
+        realm_handle.define_global("other", other_realm.global_this());
+
+        // Borrowed-args direct route must also bail (None) on cross-realm Array.isArray.
+        let other_is_array = other_realm
+            .eval("Array.isArray")
+            .expect("other realm Array.isArray");
+        let other_arr_proto = other_realm
+            .eval("Array.prototype")
+            .expect("other realm Array.prototype");
+        let mut borrowed_args = [other_arr_proto];
+        assert!(
+            super::try_fast_native_borrowed_args_values(
+                realm_handle.raw_realm_for_test(),
+                other_is_array.as_function().expect("native function"),
+                &mut borrowed_args,
+            )
+            .is_none()
+        );
+
+        let result = realm_handle
+            .eval(
+                r#"
+                function directMethod() { return other.Array.isArray(other.Array.prototype); }
+                function directLocal() {
+                    const isArr = other.Array.isArray;
+                    return isArr(other.Array.prototype);
+                }
+                function dotCall() { return other.Array.isArray.call(undefined, other.Array.prototype); }
+                function reflectCall() { return Reflect.apply(other.Array.isArray, undefined, [other.Array.prototype]); }
+                [directMethod(), directLocal(), dotCall(), reflectCall()].join("|");
+                "#,
+            )
+            .expect("cross-realm Array.isArray evaluation should succeed");
+        assert_eq!(result, Value::string("true|true|true|true".into()));
     }
 
     #[test]
