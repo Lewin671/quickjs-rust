@@ -1,6 +1,6 @@
 # T077 Execution-Core Stage 18 — Frozen Proposal (`35c690bd`)
 
-- **Status**: **ACTIVE — `S18.1` ACCEPTED (`874708b1`); `S18.2` FALSIFIED LOCALLY AND REVERTED; `S18.3` WRITTEN FALLBACK (`28b22aa9`) STRUCTURALLY ACCEPTED WITH INSTRUMENT-FREE DERIVATION; `S18.4` IMPLEMENTED & PRE-GATE VERIFIED, READY FOR LEAD'S THREE-REVISION iMAC JOB (`202152d2 -> 28b22aa9 -> S18.4 head`).**
+- **Status**: **ACTIVE — `S18.1` (`874708b1`), `S18.3` (`28b22aa9`), and `S18.4` (`474a4bee`) ALL ACCEPTED; `S18.2` FALSIFIED LOCALLY AND REVERTED; MECHANISM ACCOUNTING & CONTROLS ADJUDICATED; DIRECT STAGE JOB `20261210T045000Z-t077-s18-stage-xlayout` (`35c690bd -> 474a4bee`) IN FLIGHT UNDER LEAD CONTROL.**
 - **Frozen base**: `35c690bd1b8d09419c824f43db3fa23118e7175c` (`main` after Stage 17 merge `105e8f25` and dispatch-span bookkeeping fix `35c690bd`).
 - **Branch**: `agent/t077-exec-core-s18/agy`.
 - **Fresh attribution**: [Stage 18 fresh attribution](../diagnostics/T077-stage18-attribution/README.md) and [summary.json](../diagnostics/T077-stage18-attribution/summary.json).
@@ -272,3 +272,96 @@ All Stage 18 acceptance measurements are owned and serialized by the lead on the
   - Dual binding-model stress: `QJS_VERIFY_BINDINGS=1 QJS_POISON_RELEASED_SCOPES=1 cargo test -p qjs-runtime -- vm_binding_debug vm_call_fast fast_frame` (`14/14` pass) AND `QJS_VERIFY_BINDINGS=1 QJS_POISON_RELEASED_SCOPES=1 QJS_FORCE_EVAL_EXPOSURE=1 cargo test -p qjs-runtime -- vm_binding_debug vm_call_fast fast_frame` (`14/14` pass).
   - New/updated focused tests: `vm_call_fast::tests::direct_leaf_template_fast_call_metadata_and_flags` (unbound sloppy stays `0x85` off `IN_DISPATCH`, bound sloppy gets `0x75`, high-slot `>= 32` bound sloppy stays off `CLEAN_SIMPLE`/`IN_DISPATCH`), `reg_lower::tests::prologue_end_elision_respects_parameter_expressions` (`capParam`/`capRest` elided at `prologue_pc == 0`; `capDestruct`/`capDefault` retain `FunctionPrologueEnd`), `vm_binding_debug::tests::sloppy_direct_in_dispatch_and_prologue_elision_preserve_bindings_under_dual_policy` (sloppy-global fallback inside in-dispatch calls + parameter-expression `FunctionPrologueEnd` under both `force=false` and `force=true`).
   - `./scripts/compare-qjs.sh` (`352/352`), `./scripts/test262-subset.sh` (`5,176/5,176`).
+
+### Lead Decision 4 — `S18.3` & `S18.4` Acceptance Receipts (`20261210T030231Z-t077-s1834-xlayout-screen`)
+- **Adjudication method (lead-run iMac native 3-revision job `A=202152d2 -> B=28b22aa9 -> C=474a4bee`, 86 cases × 6 `layout_variants` offsets × 3 pairs)**: Per case, median over 3 pairs within each layout, then geomean across the 6 layouts; every case checked against its own `instruction_band` (floored at `1.01` by `layout_rule.py:56`) and its own `wall_band`. **Both `S18.3` and `S18.4` ACCEPTED.**
+
+| Pre-committed gate (set before data) | Measured (iMac) | Verdict |
+| --- | ---: | --- |
+| `S18.3` `Dev10 <= 0.998i` (predicted `0.99739`) | **`0.99597`** | **PASS** |
+| `S18.3` `moment/dates <= 0.995i` (predicted `0.99023`) | **`0.97982`** | **PASS** (2× better than predicted; accounted below) |
+| `S18.3` `Ext <= 1.000i` | `0.99953` | **PASS** |
+| `S18.3` `Broad+Sent <= 1.000i` (`±0.2%` unresolved allowance) | `1.00029` | **PASS** (within unresolved allowance) |
+| `S18.3` `0/86` above own `instruction_band` | `0/86` | **PASS** |
+| `S18.3` `0/86` above own `wall_band` | **`1/86`** (`broad/array_index_of` `1.0711w` vs `1.0501`) | **FAIL standalone**, resolved cumulatively (`1.0279`; adjudicated below) |
+| `S18.4` `Dev10 <= 0.995i` (predicted `0.9937`) | **`0.99258`** | **PASS** |
+| `S18.4` `meriyah/parse <= 0.985i` (predicted `0.988`) | **`0.96155`** | **PASS** (3× better than predicted; accounted below) |
+| `S18.4` `Ext <= 1.000i` | `0.99439` | **PASS** |
+| `S18.4` `Broad+Sent <= 1.000i` | `0.99849` | **PASS** |
+| `S18.4` `0/86` above own `instruction_band` / `wall_band` | `0/86` / `0/86` | **PASS** |
+
+- **Adjudicated iMac lane geomeans** (cumulative product of adjacent pairs is **diagnostic only**; the keepable stage figure comes from direct `35c690bd -> 474a4bee` job `20261210T045000Z-t077-s18-stage-xlayout`; cumulatively `0/86` cases exceed their own band on either metric):
+
+| Lane | `S18.3` (`i / w`) | `S18.4` (`i / w`) | Cumulative product (`i / w`, diagnostic) |
+| --- | ---: | ---: | ---: |
+| Broad (25) | `1.00036` / `0.99906` | `0.99875` / `1.00068` | `0.99910` / `0.99974` |
+| Sentinel (6) | `1.00000` / `0.99387` | `0.99741` / `0.98723` | `0.99741` / `0.98117` |
+| Development (10) | **`0.99597`** / `0.99013` | **`0.99258`** / `0.99290` | `0.98857` / `0.98309` |
+| External (45) | `0.99953` / `0.99606` | **`0.99439`** / `0.99622` | `0.99392` / `0.99229` |
+| Portfolio (86) | `0.99939` / `0.99609` | `0.99565` / `0.99650` | `0.99505` / `0.99260` |
+
+- **Adjudicated iMac Dev10 per-case instructions (`S18.3` / `S18.4`)**: `moment/dates 0.97982 / 0.98932`, `lodash/transform 0.99226 / 0.99506`, `big.js/arith 0.99696 / 0.99958`, `diff/compare 0.99704 / 1.00154`, `js-yaml/document 0.99744 / 0.99332`, `graphlib/paths 0.99819 / 0.99736`, `immutable/persistent 0.99868 / 0.98846`, `papaparse/csv 0.99975 / 1.00031`, `matter-js/simulate 0.99979 / 0.99992`, `meriyah/parse 0.99993 / 0.96155`.
+- **Exact iMac native ASM gate (`out/layouts/{A,B,C}/variant0.{asm,nm}`, addresses normalized) — PASSED**:
+  - `run_frame_dispatch::<false>`: `3,495i / 14,864 B / 261 rbp / subq 9` — **A = B = C identical**.
+  - `Vm::dispatch::<false>`: `963i / 4,048 B / 227 rbp` — **A = B = C identical**.
+  - `Vm::dispatch::<true>`: `2,313i / 8,128 B / 322 rbp` — **A = B = C identical**.
+  - `try_binary_slow`: `1,145i / 4,816 B / 84 rbp / subq 1` — **A = B = C identical** (strictly stronger than the `subq <= 72 / rbp <= 80` bound).
+  - `eval_fast_native_in_place`: `6,967i / 23,712 B / 601 rbp` — **A = B = C identical**.
+  - `run_frame_dispatch::<true>`: `3,947i / 16,208 B` (`A=C`), `3,943i / 16,192 B` (`B`, `-4i`).
+  - `eval_binary_without_env`: `708i / 2,528 B / 37 rbp` (`A`) → `586i / 2,160 B / 19 rbp` (`B`) → `608i / 2,208 B / 21 rbp` (`C`).
+  - `eval_instanceof_without_env`: absent (`A`) → `888i / 3,504 B` (`B = C` identical).
+  - `try_fast_call_or_resolved`: `434i / 1,936 B / 121 rbp` (`A = B`) → `428i / 1,888 B / 115 rbp` (`C`, `-6i / -6` spills confirmed).
+- **Calibration note for future pre-gates**: On the exact same `rustc 1.95.0` and `build_cache.py` recipe, the local `aarch64 -> x86_64` cross-build produced `eval_fast_native_in_place = 5,173i / 17,046 B` while the native iMac build produced `6,967i / 23,712 B` (`+35%`). Local cross-builds are directional filters for **sizes and spill counts too**, never standalone gates; always quote a span with its host.
+
+### Mechanism Accounting & Control Adjudications (Lead Decision 4 Items 1–5)
+All per-execution `objdump` deltas below come from the native iMac `out/layouts/{A,B,C}/variant0.{asm,nm}` binaries, multiplied by deterministic instrumented execution counts:
+
+1. **`external/sunspider-1.0/string-fasta` `0.82814i` (`-17.186%`) on `S18.4` (`B -> C`)**:
+   - **Deterministic counts (`QJS_PERF_COUNTERS` + S18.4 probe, `B -> C`)**: `56,000` `FAST_CALL_SLOPPY_DIRECT` calls to `rand(1)` (`in_dispatch_fast_calls 2 -> 56,002`, `in_dispatch_fast_call_fallbacks 56,003 -> 3`, `in_dispatch_fast_returns 0 -> 55,999`, **`cold_frame_pool_requests 56,004 -> 1`**, `0` `FunctionPrologueEnd` elisions). Each `rand(1)` call has `5` locals (`280,032 / 56,003`): `1` `sloppy_global_fallback` (`last` → `56,003` `DynamicBindings::cell` lookups) + `3` received upvalues (`A, C, M` → `168,004` `Rc<BindingCell>` clones/drops), plus `4–5` captured reads inside `rand(1)`.
+   - **iMac `objdump` per-call delta (`B -> C`)**: Old `B` path paid: (a) out-of-dispatch call miss & dispatch (`FastCtx::try_fast_call_local` miss `45i` + `break 'dispatch` `25i` + `Vm::dispatch` `110i` + `handle_call_or_return_miss` `140i` + `Vm::try_fast_call_local` `160i` + `flush_active_to_cold` `35i` = `~515i`), (b) `finalize_direct_leaf_push_cold` (`569i` symbol: `GeneralPool::take_cold` `~95i` + `5`-local loop `~70i` + `1 × DynamicBindings::cell` `~130i` + `3 × upvalue Rc::clone` `~45i` + `link_frame_write_capabilities` `~105i` + `ColdFrame`/`ActiveFrameCache` copy `~95i` = `~540i`), (c) out-of-dispatch return (`break 'dispatch` `30i` + `Vm::dispatch` `110i` + `try_fast_return_to_caller` `~230i` + `GeneralPool::put_cold` dropping `4` `Rc<BindingCell>`s `~340i` + `load_active_from_cold` `~115i` + re-enter dispatch `70i` = `~895i`), and (d) in-body `FAST_CAPTURED_CELLS == 0` bypass forcing `4–5` reads in `rand(1)` from `try_captured_cell_load` (`~35i`) into `try_captured_cell_load_slow` (`~120i`) = `~380i`; minus new `C` in-dispatch call+return (`FastCtx::try_fast_call_local` `~135i` + `FastCtx::try_fast_return` `~75i` = `~210i`) = **`~2,120i` saved / call**.
+   - **Multiplication**: `56,000 × 2,120i = -118.7M` out of `~700M–744M` `x86_64` insns = **`-16.0%` to `-17.0%` (`0.830–0.840i`)** vs measured **`0.82814i` (`-17.186%`, `1.01×–1.07×`)**.
+2. **`development/moment/dates` `0.97982i` (`-2.018%`, `-578M`) on `S18.3` (`A -> B`)**:
+   - **Plain correction to Lead Decision 3 arithmetic (`0.99023i`)**: The earlier static derivation undercounted the old `eval_instanceof` path by ~2.5× because it did not expand leaf callees — specifically `with_context` (`~140i`), `symbol::well_known_symbol` (`314i` symbol, `~110i` taken), BOTH `AtomDomain::find_symbol` (`74i`) + `NamedStore::get` (`109i`) probes inside `symbol_property_value_with_receiver` (`394i`) + `ordinary_object_symbol_value` (`122i`) + `property_descriptor_value` (`118i`), and (for object-LHS) `JsString::from_utf8_str("prototype")` + `SizeClassAllocator` alloc/dealloc (`~310i`), `property_value_key_with_receiver` → `function_own_js_property_descriptor` → `Function::own_property_js` → `AtomDomain::find("prototype")` (`582i` symbol) + `NamedStore::get` (`~545i`), and `value_prototype_slot` (`260i` symbol) + `Prototype::to_value` + drop (`~230i`). Nothing outside `eval_instanceof` + `eval_binary_without_env` moved materially in `moment/dates`'s top-60 profile.
+   - **Callee-expanded iMac `objdump` per-execution deltas (`A -> B`)**:
+     - Primitive-LHS `instanceof` (`333,609` calls): old `~1,255i` vs new `~275i` → **`-980i` / call** → `-326.9M` (`-1.142%`).
+     - 1-hop Object-LHS `instanceof` (`105,685` calls): old `~2,340i` vs new `~450i` → **`-1,890i` / call** → `-199.7M` (`-0.697%`).
+     - Share A (`in_dispatch`) materialization/bounce bonus (`50,403 × -550i + 124,890 × -120i`): `-42.7M` (`-0.149%`).
+     - Mechanism 2 (`eval_binary_without_env` cleanup on `2,258,379` non-`instanceof` calls): `-41.0M` (`-0.143%`).
+   - **Multiplication**: **`-610.3M / 28,638M = -2.13%` (`0.9787i`)** vs measured **`0.97982i` (`-2.018%`, `1.06×`)**.
+3. **`development/meriyah/parse` `0.96155i` (`-3.845%`, `-429M`) on `S18.4` (`B -> C`)**:
+   - **Hypothesis correction**: Deterministic counters **refute** the suspicion that `167.7k` `FunctionPrologueEnd` elisions drove `meriyah/parse`: `s184_prologue_end_hits` dropped only **`201,517 -> 198,915` (`-2,602` elided)** because the remaining `198,915` executions are in functions with parameter defaults/destructuring (`prologue_pc > 0`). **`99.4%`** of the win came from **`245,718` `FAST_CALL_SLOPPY_DIRECT` calls** (`in_dispatch_fast_calls 1,774,604 -> 2,020,322`, `in_dispatch_fast_returns 1,219,496 -> 1,465,214`, **`cold_frame_pool_requests 399,130 -> 153,411`**; `2` locals/call = `1` `sloppy_global_fallback` `DynamicBindings::cell` + `0` received upvalues). The lead's `1.2%` estimate was `3.2×` low because `403k × (7.4% / 4.72M)` priced each call as a single fast-frame materialization rather than a full `ColdFrame` checkout + `DynamicBindings::cell` + `link_frame_write_capabilities` + out-of-dispatch return + `GeneralPool::put_cold` lifecycle.
+   - **iMac `objdump` per-execution deltas (`B -> C`)**:
+     - `245,718` sloppy-direct calls × **`~1,730i`** (`515i` miss/bounce + `460i` `finalize_direct_leaf_push_cold` + `845i` return/`put_cold`/`load_active_from_cold` + `120i` in-body `FAST_CAPTURED_CELLS` bypass − `210i` in-dispatch) = **`-425.1M` (`-3.808%`)**.
+     - `2,602` `FunctionPrologueEnd` elisions × **`~950i`** (`break 'dispatch` + `Vm::dispatch` + `enter_function_body` `493i` + `link_frame_write_capabilities` `153i` + re-enter; independently cross-checked by `immutable/persistent`, where `187,616` elisions + `13` sloppy calls produced `-181M` = `965i`/elision) = **`-2.5M` (`-0.022%`)**.
+   - **Multiplication**: **`-427.6M / 11,164M = -3.83%` (`0.9617i`)** vs measured **`0.96155i` (`-3.845%`, `1.004×`)**.
+4. **`broad/array_allocation` `1.00860i` on `S18.3` (`1.00001i` on `S18.4`, cumulative `1.00861i`)**:
+   - **`GcVisitor::visit_array` hypothesis REFUTED**: In iMac `variant0.asm`, `GcVisitor::visit_array`'s body is **`375` lines / `1,504 B` identical** across `A`, `B`, and `C` (`7` `callq`s, zero outlining). The apparent `3,008 -> 1,504 -> 3,008 B` swing in collapsed `nm` was pure CGU duplication (`A` had 2 identical copies `visit_array` + `.5229`, `B` had 1 copy, `C` had 2 copies `visit_array` + `.3347`). Moreover, `broad/array_allocation` creates `[1, 2, 3]` (numbers only, immediately dropped, zero Cycle-GC invocations) and **did not revert** in `S18.4`: `C / B = 1.00001i` (`C / A = 1.00861i`).
+   - **True counted mechanism (also `cgu=16` pre-link drift, proven from iMac `variant0.asm`)**: Every iteration (`2,883,584` iters) calls `ArrayRef::with_storage(seed, elements, 3, BTreeSet::new())` (`array.rs:366-386`), which drops the empty `holes: BTreeSet<usize>` on return via `BTreeMap<usize, SetValZST>::drop` (`1` call/iter = `2,883,584` calls). In `A`, `BTreeMap<usize, SetValZST>::drop` (`768 B`, `211i`) early-returns on `movq (%rdi), %rbx; testq %rbx, %rbx; je epilogue` in **`19` insns**. In **both `B` and `C`**, `cgu=16` drift compiled it (`800 B`, `231i`, identical in `B` and `C`) without the early return (`setne %al; je; movq 0x8(%rdi), %r13; xorl %ebx, %ebx; movl $0x68, %r15d; jmp; testq %rsi, %rsi; je; testb $1, %al; je epilogue`), retiring **`29` insns** (**`+10i` / call**).
+   - **Multiplication**: `2,883,584 × (+10i) = +28.84M` out of `~3.374B` (`~1,170i/iter`) = **`+0.855%` (`1.00855i`)** vs measured **`1.00860i`** in `S18.3`, and `0i` delta `B -> C` vs measured **`1.00001i`** in `S18.4` (`0.994×` exact match).
+5. **`broad/array_index_of` wall `1.0711` on `S18.3` at `1.00007i` (`0.9596` on `S18.4`, cumulative `1.0279`)**:
+   - Hot loop (`sample` `78.5%` CPU) lives in the dispatch CGU cluster (`run_frame_dispatch::<false>`, `try_fast_get_method_named`, `try_fast_native_slice_call_in_regs`) plus `named_property_cache::Entry::matches`, calling `eval_fast_native_in_place` → `ArrayRef::with_dense_readable_elements` (`indexOf` closure `sk_0`/`sm_0`/`so_0`/`sp_0`).
+   - **Exact iMac addresses & `(mod 32, mod 64)` across `A / B / C` × `v0..v5`**:
+
+| Variant | `S18.3` / `S18.4` wall | `run_frame_dispatch::<false>` (`A / B / C`) | `try_fast_get_method_named` (`A / B / C`) | `try_fast_native_slice_call_in_regs` (`A / B / C`) | `Entry::matches` (`A / B / C`) | `eval_fast_native_in_place` (`A / B / C`) |
+| --- | :---: | --- | --- | --- | --- | --- |
+| `v0` | `1.0324` / `0.9774` | `0x10030c0a0(0,32)` / `0x1002df150(16,16)` / `0x10021c660(0,32)` | `0x100314e70(16,48)` / `0x1002e7f20(0,32)` / `0x100225430(16,48)` | `0x1003191f0(16,48)` / `0x1002ec2a0(0,32)` / `0x1002297b0(16,48)` | `0x10002be40(0,0)` / `0x100028ef0(16,48)` / `0x100028f40(0,0)` | `0x1001ff130(16,48)` / `0x100265bf0(16,48)` / `0x1002112a0(0,32)` |
+| `v1` | `1.1175` / `0.9265` | `0x10030c0b0(16,48)` / `0x1002df160(0,32)` / `0x10021c670(16,48)` | `0x100314e80(0,0)` / `0x1002e7f30(16,48)` / `0x100225440(0,0)` | `0x100319200(0,0)` / `0x1002ec2b0(16,48)` / `0x1002297c0(0,0)` | `0x10002be50(16,16)` / `0x100028f00(0,0)` / `0x100028f50(16,16)` | `0x1001ff140(0,0)` / `0x100265c00(0,0)` / `0x1002112b0(16,48)` |
+| `v2` | `1.0315` / `0.9828` | `0x10030c0e0(0,32)` / `0x1002df190(16,16)` / `0x10021c6a0(0,32)` | `0x100314eb0(16,48)` / `0x1002e7f60(0,32)` / `0x100225470(16,48)` | `0x100319230(16,48)` / `0x1002ec2e0(0,32)` / `0x1002297f0(16,48)` | `0x10002be80(0,0)` / `0x100028f30(16,48)` / `0x100028f80(0,0)` | `0x1001ff170(16,48)` / `0x100265c30(16,48)` / `0x1002112e0(0,32)` |
+| `v3` | `1.1150` / `0.9463` | `0x10030c190(16,16)` / `0x1002df240(0,0)` / `0x10021c750(16,16)` | `0x100314f60(0,32)` / `0x1002e8010(16,16)` / `0x100225520(0,32)` | `0x1003192e0(0,32)` / `0x1002ec390(16,16)` / `0x1002298a0(0,32)` | `0x10002bf30(16,48)` / `0x100028fe0(0,32)` / `0x100029030(16,48)` | `0x1001ff220(0,32)` / `0x100265ce0(0,32)` / `0x100211390(16,16)` |
+| `v4` | `1.0190` / `0.9854` | `0x10030c2a0(0,32)` / `0x1002df350(16,16)` / `0x10021c860(0,32)` | `0x100315070(16,48)` / `0x1002e8120(0,32)` / `0x100225630(16,48)` | `0x1003193f0(16,48)` / `0x1002ec4a0(0,32)` / `0x1002299b0(16,48)` | `0x10002c040(0,0)` / `0x1000290f0(16,48)` / `0x100029140(0,0)` | `0x1001ff330(16,48)` / `0x100265df0(16,48)` / `0x1002114a0(0,32)` |
+| `v5` | `1.1170` / `0.9409` | `0x10030c490(16,16)` / `0x1002df540(0,0)` / `0x10021ca50(16,16)` | `0x100315260(0,32)` / `0x1002e8310(16,16)` / `0x100225820(0,32)` | `0x1003195e0(0,32)` / `0x1002ec690(16,16)` / `0x100229ba0(0,32)` | `0x10002c230(16,48)` / `0x1000292e0(0,32)` / `0x100029330(16,48)` | `0x1001ff520(0,32)` / `0x100265fe0(0,32)` / `0x100211690(16,16)` |
+
+   - **Verdict**: Every function in `ArrayRef::with_dense_readable_elements` (`indexOf`) stayed at identical `(mod 32, mod 64)` between `A` and `B`, whereas the entire dispatch CGU cluster (`run_frame_dispatch::<false>`, `try_fast_get_method_named`, `try_fast_native_slice_call_in_regs`) and `Entry::matches` flipped `mod 32` parity by `+16 B` in `S18.3` (`v0/v2/v4`: `~1.03`; `v1/v3/v5`: `~1.116`) and **`S18.4` (`C`) restored `A`'s exact `mod 32` and `mod 64` alignment on all four across 6/6 variants** (`v0/v2/v4`: `0.9774–0.9854`; `v1/v3/v5`: `0.9265–0.9463`), leaving a `1.0279` cumulative residual where `eval_fast_native_in_place` shifted `+16 mod 32` in `C`. Pure placement; no fix needed since `C` ships cleanly below band (`1.0501`).
+
+### Local Correctness Suite at `474a4bee` (Lead Decision 4 Item 6)
+- `cargo fmt --check`: pass (`0` diffs).
+- `cargo clippy --workspace --all-targets -- -D warnings`: pass (`0` warnings).
+- `./scripts/check-file-size.sh`: pass.
+- `cargo test -p qjs-runtime`: **`2,476/2,476` pass** (`0` failed, `0` ignored).
+- `QJS_VERIFY_BINDINGS=1 QJS_POISON_RELEASED_SCOPES=1 cargo test -p qjs-runtime`: **`2,476/2,476` pass** (and dual policy with `QJS_FORCE_EVAL_EXPOSURE=1` on `vm_binding_debug`/`vm_call_fast`/`fast_frame`: **`14/14` pass**).
+- `./scripts/compare-qjs.sh`: **`352/352` pass**.
+- `./scripts/test262-subset.sh`: **`5,176/5,176` pass**.
+- `./scripts/check-touched.sh --base 202152d2 --explain`: pass (`check-context: ok`, `fmt`, `clippy`, `check-file-size`, `2,476/2,476` `qjs-runtime`, `65/65` focused Test262 slices across `eval-code`, `block`, `function`).
+
+### Stage 19 Tools Follow-up (Lead Decision 4 Item 8)
+- **`tools/benchmark/symbols.py` CGU-hash deduplication**: `size_diff` currently treats CGU-hash renames (trailing `.NNNN` suffix, e.g., `.5229` vs `.3347`) as separate `0 -> N` and `N -> 0` symbols, making `--symbols 25` unreadable on `cgu=16` builds (`560` reported changes on `S18.3`/`S18.4`, collapsing to `295` real symbol changes once `.NNNN` is stripped). Filed as a Stage 19 tools item — **intentionally not modified during Stage 18** while `20261210T045000Z-t077-s18-stage-xlayout` is in flight.
