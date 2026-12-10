@@ -292,3 +292,175 @@ Stage 18 `S18.3` failed the hard `try_binary_slow` `subq <= 72 / rbp <= 80` gate
 | `S17.3` `unsafe` library-level `HeapRc<T>` slab | **Remains Deferred** | Reaches only `29.72%` of Dev10 allocs (`~106i`/pair -> `~1.1%` gross / `~0.5–0.8%` net Dev10 ceiling) against `unsafe`/Miri/ASan/Cycle-GC/RSS cost. |
 | `S17.2` segment-level reference elision | **Remains Closed** | Standing T077 rule; nothing in Stage 18 changed its precondition. |
 | Post-read fallback inside `try_binary_slow` (Stage 18 `S18.3` V1/V2/V3) | **Rejected / Superseded** | All three variants failed `try_binary_slow` `subq <= 72 / rbp <= 80` (§4.1); replaced by pre-prologue sibling tail-call split in `S19.2`/`S19.3`. |
+
+---
+
+## 5. Lead Decision 1 — `S19.2` Part B Pre-Gate Failure (`try_binary_slow`'s Second Structural Wall)
+
+`S19.2` Parts A + B + C were built and Part B's router failed its hard
+`x86_64` ASM pre-gate on the first trial. **Fallback A was taken as written,
+with zero repair rounds spent on Part B**, per §2 `S19.2` and the
+implementation brief.
+
+| Symbol (Part B trial, `x86_64-apple-darwin`, `cgu=1`) | copies | insns | padded B | `subq` | `(%rbp)` | `callq` | Gate |
+| --- | ---: | ---: | ---: | :---: | ---: | ---: | --- |
+| `inline_data::try_binary_slow` (router) | 1 | 24 | 80 | `None` | 2 | **2** | `<= 15` insns, `rbp == 0`, **0 `callq`** — **FAIL** |
+| `inline_data::try_binary_slow_numeric` | 1 | 1,135 | 4,816 | 72 | 80 | 16 | `subq <= 72`, `rbp <= 80`, `insns <= 1,136` — PASS |
+
+**The mechanism, and why it is a second wall and not the first one again.**
+§4.1 argued the pre-prologue sibling tail-call split escapes S18.3
+V1/V2/V3's register pressure, and on that count it was **right**:
+`try_binary_slow_numeric` landed at exactly the baseline `72 / 80`, which
+is what S18.3 could never reach. The design did not fail on spills. It
+failed on the calling convention: `try_binary_slow` takes **8 scalar
+arguments**, so on the `x86_64` SysV ABI `right_reg` arrives at
+`0x10(%rbp)` and `flags` at `0x18(%rbp)`. After zero-extending `flags`
+(`movzbl 0x18(%rbp), %r10d`) to test `op_code`, LLVM 22.1.2 re-pushed both
+stack arguments (`pushq %r10; pushq %rax`) and emitted **real `callq`
+instructions instead of sibling `jmp` tail calls** — a router that was
+supposed to be a pure dispatch jump became two real calls.
+
+This is a genuinely new finding and it is **the gate working as designed**:
+the pre-gate required `0 callq` precisely because "a different helper
+signature" was not accepted as an answer, and the signature is what broke.
+
+**Consequences, recorded as lead decisions:**
+
+1. **`S19.3`'s precondition is unmet.** §2 makes `S19.3` conditional on
+   `S19.2` Part B landing; Part B did not land, so **`S19.3` is skipped**
+   and no host time is spent on it. `RegOp::Binary` `StrictEq`/`StrictNe`
+   and `Binary::Instanceof` remain on baseline `try_binary_slow`.
+2. **`try_binary_slow` now carries two documented structural walls**: five
+   saturated callee-saved GPRs on `x86_64` (Stage 18 `S18.3`), and 8 scalar
+   arguments of which 2 are stack-passed, defeating sibling tail calls
+   (Stage 19 `S19.2` Part B). Both walls are consequences of the same root
+   cause — **the function's argument count** — so any future attempt on this
+   path must *reduce* `try_binary_slow`'s arity before it adds anything to
+   it. Carried to Stage 20; it is not a Stage 19 item.
+3. §4.1 stands as written but is now **incomplete, not wrong**: it compared
+   the designs at the register-allocation level and omitted the ABI level.
+   A future pre-gate on a router must bound arity, not only `subq`/`rbp`.
+
+## 6. Lead Decision 2 — `S19.1` / `S19.2` Cross-Layout Screen & Adjudication
+
+Job `20261210T210507Z-t077-s19ab-screen-r2`, exit `0` after `5,812 s`,
+guard `S19_GUARD ok`, all 12 per-offset screens `SCREEN_EXIT 0=complete`.
+`A = 94b170ba` (branch base, tree `9c17f986`, identical to main's merge
+commit `d21bdd6f`), `B = d6616133` (`S19.1`), `C = ecef608f` (`S19.2`
+Fallback A). 6 v7 offsets `(0, 16, 32, 240, 512, 1008)` x 3 pairs x 86
+cases, `--timing`. A 3-pair screen is below `layout_rule.evaluate`'s
+5-pair minimum and is **directional**; the rule's shape is applied here,
+and stage acceptance is a separate certified run.
+
+**A queueing error of the lead's, recorded for the workflow.** The first
+attempt died in 1 s: it named `d21bdd6f`, which is main's merge commit and
+exists only on main, never on the ref pushed to the runner.
+`layout_variants` fails at `git rev-parse --verify`, which is the correct
+place to fail. The requeue uses full 40-char shas with
+`BASE=94b170baa94ce159248eb9e898dca129c1774f99`. **An iMac job may only
+name revisions reachable from the ref pushed to the runner**; a
+tree-identical substitute must be stated with its equivalence evidence.
+
+### 6.1 Both sub-steps met every declared target
+
+| `S19.1` (A->B) | instructions | wall |
+| --- | ---: | ---: |
+| `broad/closure_allocation_call` | **0.6457** | 0.6185 |
+| `broad/array_allocation` | **0.9722** | 0.9666 |
+| `development/lodash/transform` | 0.9975 | 0.9953 |
+| `external/sunspider-1.0/3d-cube` | 0.9976 | 0.9856 |
+| `external/sunspider-1.0/crypto-aes` | 0.9981 | 0.9953 |
+| `external/jetstream3-js-subset/cdjs` | 0.9991 | — |
+| Broad lane instruction geomean | **0.98183** | 0.9846 |
+| Portfolio instruction geomean | **0.99466** | 0.9953 |
+
+| `S19.2` (B->C) | instructions | wall |
+| --- | ---: | ---: |
+| `external/sunspider-1.0/3d-raytrace` | **0.9075** | 0.9127 |
+| `development/immutable/persistent` | **0.9660** | 0.9702 |
+| `development/graphlib/paths` | 0.9892 | 0.9765 |
+| `development/lodash/transform` | 0.9936 | 0.9934 |
+| Dev10 lane instruction geomean | **0.99508** | 0.9929 |
+| Portfolio instruction geomean | 0.99865 | 0.9975 |
+
+Composed A->C: portfolio instructions **0.99333**, wall **0.99281**; Broad
+`0.98218 / 0.98335`, Dev10 `0.99469 / 0.99344`, External
+`0.99822 / 0.99735`, Sentinel `1.00124 / 0.99738`. Every lane wall geomean
+is inside its v7 ceiling. **No case rejects**: nothing reaches the
+three-tier hard cap (`median > 1.03`), and no case shows persistent
+six-layout wall cost.
+
+### 6.2 Both sub-steps breach their pre-declared controls — repair round spent
+
+| `S19.1` control | measured | v7 `instruction_band` | |
+| --- | ---: | ---: | --- |
+| `broad/plain_function_call` | 1.0000 | 1.0008 | OK |
+| `sentinel/recursive_call_tree` | **1.0024** | 1.0008 | **BREACH** |
+
+Seven more cases sit above band, and all seven are calls that are **not**
+plain: `function_call_two_args 1.0027`, `method_call 1.0025`,
+`controlflow-recursive 1.0024`, `polymorphic_call_site 1.0024`,
+`capturing_closure_call 1.0019`, `dynamic_method_call 1.0019`,
+`crypto-sha1 1.0009`. Sentinel is the only lane whose instruction geomean
+exceeds `1.0` (`1.00125`). `plain_function_call` at exactly `1.0000` is the
+diagnostic: the cost is on the two edges the `FAST_CALL_UNKNOWN` test was
+added to, not in the plain-call fast path. `FAST_CALL_UNKNOWN = 0` and
+`FAST_CALL_IN_DISPATCH = 0x20`, so for *admission* the new test is
+redundant with a check that already excluded it; it is load-bearing only
+for *resolution*. At `fast_frame.rs:1426` it sits ahead of the `resolved`
+split, so every `Call`/`CallResolved` through the trampoline runs it (agy
+measured it as a single `testb; je`); at `:809` it sits on the
+`!plain_call_admits_in_dispatch` edge, which is cold for a plain strict
+call but taken on **every** call for a non-strict method call.
+
+| `S19.2` control | measured | v7 `instruction_band` | |
+| --- | ---: | ---: | --- |
+| `broad/global_read` | 1.0000 | 1.0008 | OK |
+| `broad/captured_read` | 1.0000 | 1.0008 | OK |
+| `broad/captured_write` | 1.0000 | 1.0008 | OK |
+| `broad/top_level_function_call` | **1.0089** | 1.0008 | **BREACH** |
+| `external/sunspider-1.0/3d-morph` | **1.0107** | 1.0008 | **BREACH** |
+
+Plus `bitops-bitwise-and 1.0127i / 1.0354w` (4 of 6 offsets above its
+`wall_band 1.0351`), `imaging-gaussian-blur 1.0028`,
+`papaparse/csv 1.0026`, `diff/compare 1.0021`,
+`string-validate-input 1.0015`. `bitops-bitwise-and` and `3d-morph` are
+**control events** under `layout_rule.py` — `min > max(1.01, band)` at all
+six offsets, so consistent and not placement.
+
+**The mechanism was predicted by the implementer and priced by the
+measurement.** agy's handoff flagged that Fallback A's
+`try_compare_slow_dispatch` "adds a small 31-insn non-tail-call wrapper on
+the `!fast_read_opt_two_hot` `CompareJumpFalse` path" and left it to the
+screen. The screen priced that hop at `+0.9%` to `+1.3%`: the three
+captured/global read controls at exactly `1.0000` rule out the new captured
+helper and `with_operand_value_ref`, and every breaching case is a
+top-level loop whose counter is a global-root slot, so `!fast_read` holds
+and *every* loop comparison pays the added call layer and its 8-argument
+marshalling. `bitops-bitwise-and` is `i < 600000` over 600k iterations.
+
+**The lead's own pre-screen risk call was wrong, and the record should say
+so.** I flagged Part C growing `eval_binary_without_env` from `583` to
+`691` insns as the danger, because Stage 18 recorded that function growing
+and regressing `lodash/transform` to `1.0022i`. It did not: the relational
+block grew one arm of the outer `match op`, which adds no instructions to
+the `BitAnd` arm, and `lodash/transform` **improved** to `0.9936`. The
+`+108` instructions cost nothing measurable; the dispatch hop cost
+everything.
+
+### 6.3 Decision
+
+Each sub-step's written fallback for a control regression is to drop the
+regressing half. **I am not invoking it yet**, and the reason is on the
+record: the `1 + 1` budget is one implementation *and one repair round*,
+then the fallback — not the fallback instead of the repair. Both breaches
+have a diagnosed, local, behaviour-preserving mechanism, and the fallbacks
+would discard `-35.4%` on `closure_allocation_call` and `-9.25%` on
+`3d-raytrace` to avoid costs of `+0.24%` and `+1.27%`. The single repair
+round is spent on both sub-steps, with the requirement that a resolved
+callee pay **zero** extra hot-path instructions and that the non-`StrictEq`
+compare path reach `try_compare_numbers_slow` with no added call layer.
+`try_compare_jump_false_general`'s `subq <= 56 / rbp <= 23` pre-gate still
+binds; if the repair clears the controls but breaches it, that is a result
+to report, not a trade to make unilaterally. If the repair fails, the
+written fallbacks apply as frozen.
