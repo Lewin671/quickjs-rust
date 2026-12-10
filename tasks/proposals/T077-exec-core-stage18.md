@@ -1,6 +1,6 @@
 # T077 Execution-Core Stage 18 — Frozen Proposal (`35c690bd`)
 
-- **Status**: **ACTIVE — `S18.1` ACCEPTED (`874708b1`); IMPLEMENTING `S18.2` (`S18.1 [ACCEPTED] -> S18.2 -> S18.3 -> S18.4` under `imac-x86_64-rust1.95-fat16-layout-v6.json`).**
+- **Status**: **ACTIVE — `S18.1` ACCEPTED (`874708b1`); `S18.2` FALSIFIED LOCALLY AND REVERTED BEFORE IMAC SCREENING; AWAITING LEAD GO-AHEAD FOR `S18.3`.**
 - **Frozen base**: `35c690bd1b8d09419c824f43db3fa23118e7175c` (`main` after Stage 17 merge `105e8f25` and dispatch-span bookkeeping fix `35c690bd`).
 - **Branch**: `agent/t077-exec-core-s18/agy`.
 - **Fresh attribution**: [Stage 18 fresh attribution](../diagnostics/T077-stage18-attribution/README.md) and [summary.json](../diagnostics/T077-stage18-attribution/summary.json).
@@ -162,3 +162,19 @@ All Stage 18 acceptance measurements are owned and serialized by the lead on the
 - **Gate-vs-outcome comparison & over-delivery note**:
   - `cdjs` delivered `-13.1%` instructions (`0.8688i`) against a `-5%` to `-10%` prediction (`<= 0.960i` gate).
   - `Dev10` delivered `0.9925i` (`-0.75%`) against the Lead Decision 2 `<= 0.995i` gate derived from `7.74% × 7.4% = 0.573%`. The derivation under-modelled the mechanism because it counted only fast-frame materializations and omitted the direct `u32`-key `hasOwnProperty` fast-path savings (`lodash`) and direct `localeCompare` savings (`cdjs`); future gate derivations should explicitly state what they leave out.
+
+### `S18.2` Local Falsification Receipt (No iMac Job Queued; Reverted Cleanly to `f462ea82`)
+- **Implementation tested locally**: `UnitStorage::InlineLatin1 { len: u8, buf: [u8; 30] }` inside the existing `32 B` `UnitStorage` (`StringData` `56 B` with `len: Cell<u32>` cached in existing 7 B padding; `HeapBox<StringData> == 72 B` unchanged; zero `unsafe`), inline `JsStringBuilder`, `JsString::from_latin1_slice` / `from_ascii_slice`, `number_to_js_string_value` in `conversion.rs:18`, `property/key.rs:73`, and `vm_fast_native.rs:832`. Passed `2,474/2,474` `qjs-runtime` tests, `352/352` `compare-qjs`, `5,176/5,176` Test262 subset.
+- **Allocation precondition (`QJS_ALLOC_COUNTERS`, `f462ea82` vs `S18.2`) — PASSED**:
+  - **Dev10 `block_allocs`**: `33,282,473 -> 28,359,293` = **`-4,923,180` (`-14.79%`)**, beating the `>= 4.0M` pre-gate (`diff/compare -2,242,522 [-24.30%]`, `papaparse -669,868 [-28.33%]`, `moment -650,922 [-7.59%]`, `js-yaml -545,339 [-30.83%]`, `big.js -324,984 [-33.93%]`, `lodash -141,280`, `graphlib -114,994`, `immutable -88,648`, `meriyah -87,028`, `matter-js -57,595`).
+- **Local `x86_64` ASM pre-gate** (exact `build_cache.py:43-58` `cgu=16` recipe on local `aarch64-apple-darwin` cross-compiling `x86_64-apple-darwin`, `rustc 1.95.0 / LLVM 22.1.2`):
+  - Without cached `StringData::len`: `run_frame_dispatch::<false>` grew `+34` insns / `+192 B` (`14,856 -> 15,048 B`) because `inline_props.rs` inlines 4 `len_units()`/`is_empty()` calls that became 3-way branches.
+  - With cached `StringData::len: Cell<u32>`: `run_frame_dispatch::<false>` returned to **`14,856 B` exact / `14,864 B` padded (`+0 B`)**, `subq 152 / rbp 251 (-2)`, `Vm::dispatch::<false>` `ident=True`, `try_binary_slow` `ident=True` — **but `run_frame_dispatch::<false>` is `ident=False`** because the 4 inlined `len_units`/`is_empty` loads changed from `movq 0x28` to `movl 0x40`.
+- **Written falsification criterion triggered cleanly (verified under both `fat16` and `cgu=1` on local `aarch64`)**:
+  - Under **`cgu=1`** (zero CGU-split drift, pure semantic instruction ratio vs `f462ea82`): **`Dev10 geomean = 0.9995i`** (`fat16` `0.9995i`), failing `Dev10 <= 0.992i` despite eliminating `4.92M` allocations.
+  - Per-case `cgu=1` ratios: `diff/compare 0.9864` (`-237M` insns / `2.24M` allocs ≈ **`106` insns per alloc+free pair**), `papaparse 0.9951`, `big.js 0.9957`, `js-yaml 0.9959`, `matter-js 0.9997`, `immutable 0.9998`, **`lodash 1.0017`**, **`graphlib 1.0044`**, **`moment 1.0045` (`+111M`)**, **`meriyah/parse 1.0124` (`+117M`, exceeds the `1.0069` binding band!)**.
+  - **Root cause & strategic lesson**:
+    1. Our `SizeClassAllocator` already costs only **`~106` instructions per alloc+free pair**, so eliminating `4.92M` pairs out of `~126B` Dev10 instructions has a **gross ceiling of only `~0.42%` (`0.9958i` geomean)** even with zero read overhead.
+    2. In zero-`unsafe` Rust, a 3-variant `UnitStorage` (`InlineLatin1 | Latin1 | Wide`) adds a discriminant branch on every `units()` / `as_latin1()` / `unit_at()` / `Hash` / `PartialEq` read (`sample` on `meriyah/parse` showed `BuildHasher::hash_one<&JsString>` pushed out-of-line from `0.00% -> 0.86%`, and `strict_eq_distinct_heap_cold` grew `+46%`). On read-heavy workloads (`meriyah/parse`, `moment/dates`, `graphlib/paths`), that read-branching tax (`+260M` insns) cancels out nearly the entire allocation win (`0.9995i` net).
+    3. This `~106` insns/alloc+free measurement also confirms why `S17.3` (which targets `10.00M` `HeapRc` allocs, saving at most a fraction of `106` insns each) remains deferred.
+- **Disposition**: Reverted all `crates/` edits cleanly back to `f462ea82` (`git diff f462ea82 -- crates/` empty), zero iMac time spent. `S18.2` closed as locally falsified; ready to proceed to `S18.3` on lead confirmation.
