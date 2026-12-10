@@ -123,7 +123,7 @@ covered. The two lists are interchangeable for band derivation.
 So the swap is harmless and pointless. **v7's tightened bands come from the
 recipe, not from the offsets** — which is exactly the attribution this bridge
 existed to recover, and it lands against the argument that motivated the
-swap. The claim in [T081](../../T081-cgu1-layout-policy-v7.md) that the new
+swap. The claim in [T081](../../archive/T081-cgu1-layout-policy-v7.md) that the new
 list is an improvement is corrected there. Nothing needs re-measuring: an
 equivalent list is still a valid list, and reverting it would cost another
 full A/A to gain nothing.

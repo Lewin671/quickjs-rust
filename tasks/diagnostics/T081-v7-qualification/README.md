@@ -1,7 +1,7 @@
 # T081: layout policy v7 qualification record
 
 Produced by `20261210T131723Z-t081-qualify` on the iMac, 2026-12-10, from the
-twelve jobs named in [T081](../../T081-cgu1-layout-policy-v7.md). The frozen
+twelve jobs named in [T081](../../archive/T081-cgu1-layout-policy-v7.md). The frozen
 inputs are [calibration-plans/T081.json](../../calibration-plans/T081.json) and
 the [job plan](../T081-jobplan/README.md).
 

@@ -7,10 +7,9 @@ update the resume block in the commit that lands it. When a task closes, move it
 ## Active
 | Task | Status | What it is |
 | --- | --- | --- |
-| [T077](T077-core-rebuild.md) core rebuild | active | Execution-core Stages 0–17 merged on `main` (`35c690bd`; Stage 17 held-out `0.9945w / 0.9911i`, `9/9` pass); Stage 18 fresh attribution and [frozen proposal](proposals/T077-exec-core-stage18.md) await lead approval. |
+| [T077](T077-core-rebuild.md) core rebuild | active | Execution-core Stages 0–18 merged on `main` (`94efda72`; Stage 18 portfolio `0.99294i / 0.99259w`, held-out `9/9` pass); Stage 19 starts from a fresh attribution under the v7 recipe. |
 | [T079](T079-regexp-test-exec-override.md) RegExp.prototype.test exec override | active | Pre-existing conformance gap (ES2025 22.2.6.16 / 22.2.7.1): both `native_regexp_prototype_test` and `fast_regexp_prototype_test_in_realm` bypass `Get(R, "exec")`. |
 | [T080](T080-object-tostring-hasown-conformance.md) Object toString / hasOwn / isArray gaps | active | Four pre-existing conformance gaps from T077 Stage 18 review: `Object.create(argumentsObj)` `toString` tag, Proxy prototype `get` trap under primitives, `Object.hasOwn(revokedProxy, k)` throwing, and `Array.isArray(otherRealm.Array.prototype)` returning `false`. |
-| [T081](T081-cgu1-layout-policy-v7.md) cgu=1 recipe & layout policy v7 | active | Replace the measurement recipe's `codegen-units=16` with `codegen-units=1` and publish `fat1-layout-v7`, closing the pre-link CGU drift that makes the binding instruction band `1.0069` instead of `1.000`; one recalibration also fixes the offset list's `mod 64` gap (`64 -> 32`). |
 | [T073](T073-local-read-bimodal.md) local-read bimodality | active | Diagnosis complete: candidate text-layout CPU tails; T017 adopts case-health containment only. |
 | [T057](T057-string-code-units.md) string code units | active | Stage 1 and UTF-16 correctness extraction integrated; stage 2 abandoned (0 attempts); linear-search follow-up awaits screening. |
 | [T018](T018-broad-performance.md) broad performance | active | The performance campaign contract and its targets against QuickJS-NG. Start performance work here, then follow [the workflow](../docs/performance-workflow.md). |
@@ -36,6 +35,7 @@ Each file is under `archive/` with a resume block; outcomes record what happened
 
 | Task | Outcome |
 | --- | --- |
+| [T081 cgu=1 recipe & layout policy v7](archive/T081-cgu1-layout-policy-v7.md) | Completed on `main` (`ae81b4fb`): the measurement recipe is `codegen-units=1` and `fat1-layout-v7` binds. Per-case instruction bands tightened `8.6x` on median to the `1.01` floor, so a ratio off `1.000` now means changed work. No figure converts across the recipe boundary; the offset `64 -> 32` swap was measured to buy nothing. |
 | [T078 clean core](archive/T078-clean-core-architecture.md) | Completed on `main` (`22e8f8a6`): `Runtime`/`Realm` API, typed internal slots, real multi-Realm, recursion guards + single `RegCode` VM (-8 accelerators), safe-Rust cycle GC + weak tables, and `Latin1 \| Wide` `JsString`. |
 | [T074 direct eval scope](archive/T074-direct-eval-scope-model.md) | Implemented and verified on main via T077 S3b; T043/T074 direct-eval repros pass at `9d1a4bb5`. |
 | [T076 executor bundle](archive/T076-executor-bundle.md) | Lead review: all three units missed frozen gates; closed, candidates preserved on their branches, no retry. |

@@ -381,4 +381,4 @@ a ratio always shared one recipe, so a recipe change voids a comparison instead
 of rescaling it; at one frozen revision `cgu=1` retires `+0.37%` more
 instructions than `cgu=16` portfolio-wide, wall-neutral, with `13` of `86`
 cases moving over `1%` on no source change
-([T081](../tasks/T081-cgu1-layout-policy-v7.md)).
+([T081](../tasks/archive/T081-cgu1-layout-policy-v7.md)).

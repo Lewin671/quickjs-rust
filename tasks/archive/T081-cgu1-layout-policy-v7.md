@@ -1,8 +1,9 @@
 # T081: `codegen-units=1` measurement recipe and layout policy v7
 
-- Status: active — v7 is qualified and committed and the bridge is measured;
-  the merge to `main` is all that remains.
-- Implementation: present on `agent/t081-cgu1-policy-v7/agy`. `RUST_RECIPE` and
+- Status: closed, complete. Merged to `main` as `ae81b4fb` with `check.sh` and
+  CI green; branch `agent/t081-cgu1-policy-v7/agy` deleted after proving it an
+  ancestor of `main`.
+- Implementation: on `main`. `RUST_RECIPE` and
   `Cargo.toml` are `codegen-units=1`, `layout_identity.OFFSETS` is
   `(0, 16, 32, 240, 512, 1008)`, the revision-build cache is keyed on a recipe
   digest, and `benchmarks/policies/imac-x86_64-rust1.95-fat1-layout-v7.json` is
@@ -20,10 +21,12 @@
   [calibration plan](calibration-plans/T081.json), and §Results. The artifact's
   own `evidence` block names its nine queue jobs, which `imac-bench.sh prune`
   protects because it reads `benchmarks/policies/*.json`.
-- Unresolved: the merge to `main`, and the two consequences in §Results that are
-  deliberate rather than oversights.
-- Next action: merge `agent/t081-cgu1-policy-v7/agy` to `main`
-  (`validate-agent-branch.sh` -> `merge --no-ff` -> `check.sh` -> push -> CI).
+- Unresolved: nothing in this task. The two consequences in §Results are
+  deliberate rather than oversights, and the frozen v6 plans failing loudly
+  under the new recipe is the intended behaviour.
+- Next action: none. Performance work resumes at T077 Stage 19, which must
+  start from a fresh 86-case attribution under this recipe rather than the
+  queue carried under v6.
 
 ## Goal
 
@@ -209,8 +212,8 @@ The full record, including every case's band, is in
 - [x] Qualification reports `qualified: true`, `failures: []`.
 - [x] Bridge measured and the v6/v7 relationship recorded on `94efda72`:
       `+0.37%` instructions, wall-neutral, no conversion factor exists.
-- [ ] Recipe, `OFFSETS` and the artifact merged to `main` in one state;
-      `check.sh` green; CI green.
+- [x] Recipe, `OFFSETS` and the artifact merged to `main` in one state
+      (`ae81b4fb`); `check.sh` green locally; CI run `48612345151` success.
 
 ## Verification
 
