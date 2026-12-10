@@ -1,0 +1,2216 @@
+{
+  "stage": 19,
+  "base_sha": "a5ff989174ffec22fda089fc079779404dcd8699",
+  "recipe": "codegen-units=1, lto=fat, opt-level=3, panic=abort, features=agents (tools/benchmark/build_cache.py RUST_RECIPE)",
+  "binding_policy": "benchmarks/policies/imac-x86_64-rust1.95-fat1-layout-v7.json",
+  "measurement_scope": "local_non_timed_only_no_imac_job_no_held_out",
+  "asm_host": "local aarch64-apple-darwin cross-compiling x86_64-apple-darwin (rustc 1.95.0 / LLVM 22.1.2, exact tools/benchmark/build_cache.py RUST_RECIPE, cgu=1 only)",
+  "asm_baseline": {
+    "cgu1": {
+      "run_frame_dispatch::<false>": {
+        "insns_total": 3468,
+        "exact_code_bytes": 14872,
+        "padded_span_bytes": 14880,
+        "subq": 152,
+        "rbp_refs": 230,
+        "pbc_calls": 0,
+        "symbol": "qjs_runtime::bytecode::vm::dispatch::run_frame_dispatch::<false>",
+        "copies": 1
+      },
+      "run_frame_dispatch::<true>": {
+        "insns_total": 3564,
+        "exact_code_bytes": 15220,
+        "padded_span_bytes": 15232,
+        "subq": 120,
+        "rbp_refs": 198,
+        "pbc_calls": 1,
+        "symbol": "qjs_runtime::bytecode::vm::dispatch::run_frame_dispatch::<true>",
+        "copies": 1
+      },
+      "Vm>::dispatch::<false>": {
+        "insns_total": 974,
+        "exact_code_bytes": 4380,
+        "padded_span_bytes": 4384,
+        "subq": 376,
+        "rbp_refs": 169,
+        "pbc_calls": 3,
+        "symbol": "<qjs_runtime::bytecode::vm::Vm>::dispatch::<false>",
+        "copies": 1
+      },
+      "inline_data::try_binary_slow": {
+        "insns_total": 1136,
+        "exact_code_bytes": 4808,
+        "padded_span_bytes": 4816,
+        "subq": 72,
+        "rbp_refs": 80,
+        "pbc_calls": 3,
+        "symbol": "qjs_runtime::bytecode::vm::inline_data::try_binary_slow",
+        "copies": 1
+      },
+      "vm_frame_init::prepare_full_frame_into_storage": {
+        "insns_total": 3850,
+        "exact_code_bytes": 17904,
+        "padded_span_bytes": 17904,
+        "subq": 648,
+        "rbp_refs": 745,
+        "pbc_calls": 41,
+        "symbol": "qjs_runtime::bytecode::vm_frame_init::prepare_full_frame_into_storage",
+        "copies": 1
+      },
+      "can_use_direct_mutable_full_upvalues": {
+        "insns_total": 64,
+        "exact_code_bytes": 209,
+        "padded_span_bytes": 224,
+        "subq": null,
+        "rbp_refs": 1,
+        "pbc_calls": 0,
+        "symbol": "qjs_runtime::bytecode::vm_frame_init::can_use_direct_mutable_full_upvalues",
+        "copies": 1
+      },
+      "SizeClassAllocator as core::alloc::global::GlobalAlloc>::alloc": {
+        "insns_total": 55,
+        "exact_code_bytes": 198,
+        "padded_span_bytes": 208,
+        "subq": 16,
+        "rbp_refs": 3,
+        "pbc_calls": 0,
+        "symbol": "<qjs::allocator::SizeClassAllocator as core::alloc::global::GlobalAlloc>::alloc",
+        "copies": 1
+      },
+      "SizeClassAllocator as core::alloc::global::GlobalAlloc>::alloc_zeroed": {
+        "insns_total": 86,
+        "exact_code_bytes": 316,
+        "padded_span_bytes": 320,
+        "subq": 16,
+        "rbp_refs": 3,
+        "pbc_calls": 1,
+        "symbol": "<qjs::allocator::SizeClassAllocator as core::alloc::global::GlobalAlloc>::alloc_zeroed",
+        "copies": 1
+      },
+      "SizeClassAllocator as core::alloc::global::GlobalAlloc>::dealloc": {
+        "insns_total": 50,
+        "exact_code_bytes": 191,
+        "padded_span_bytes": 192,
+        "subq": 48,
+        "rbp_refs": 10,
+        "pbc_calls": 0,
+        "symbol": "<qjs::allocator::SizeClassAllocator as core::alloc::global::GlobalAlloc>::dealloc",
+        "copies": 1
+      },
+      "SizeClassAllocator as core::alloc::global::GlobalAlloc>::realloc": {
+        "insns_total": 180,
+        "exact_code_bytes": 665,
+        "padded_span_bytes": 672,
+        "subq": 56,
+        "rbp_refs": 16,
+        "pbc_calls": 0,
+        "symbol": "<qjs::allocator::SizeClassAllocator as core::alloc::global::GlobalAlloc>::realloc",
+        "copies": 1
+      },
+      "FastCtx>::try_fast_call_or_resolved": {
+        "insns_total": 427,
+        "exact_code_bytes": 1883,
+        "padded_span_bytes": 1888,
+        "subq": 184,
+        "rbp_refs": 115,
+        "pbc_calls": 0,
+        "symbol": "<qjs_runtime::bytecode::vm::unchecked::fast_frame::FastCtx>::try_fast_call_or_resolved",
+        "copies": 1
+      },
+      "FastCtx>::try_fast_call_local": {
+        "insns_total": 403,
+        "exact_code_bytes": 1657,
+        "padded_span_bytes": 1664,
+        "subq": 120,
+        "rbp_refs": 61,
+        "pbc_calls": 0,
+        "symbol": "<qjs_runtime::bytecode::vm::unchecked::fast_frame::FastCtx>::try_fast_call_local",
+        "copies": 1
+      },
+      "FastCtx>::try_fast_return": {
+        "insns_total": 189,
+        "exact_code_bytes": 646,
+        "padded_span_bytes": 656,
+        "subq": 40,
+        "rbp_refs": 14,
+        "pbc_calls": 0,
+        "symbol": "<qjs_runtime::bytecode::vm::unchecked::fast_frame::FastCtx>::try_fast_return",
+        "copies": 1
+      },
+      "try_fast_return_to_caller": {
+        "insns_total": 640,
+        "exact_code_bytes": 2914,
+        "padded_span_bytes": 2928,
+        "subq": 184,
+        "rbp_refs": 92,
+        "pbc_calls": 10,
+        "symbol": "<qjs_runtime::bytecode::vm::Vm>::try_fast_return_to_caller",
+        "copies": 1
+      },
+      "try_fast_get_method_named": {
+        "insns_total": 441,
+        "exact_code_bytes": 1764,
+        "padded_span_bytes": 1776,
+        "subq": 72,
+        "rbp_refs": 28,
+        "pbc_calls": 5,
+        "symbol": "qjs_runtime::bytecode::vm::inline_props::try_fast_get_method_named",
+        "copies": 1
+      },
+      "try_fast_get_named_same_reg": {
+        "insns_total": 168,
+        "exact_code_bytes": 651,
+        "padded_span_bytes": 656,
+        "subq": 24,
+        "rbp_refs": 8,
+        "pbc_calls": 1,
+        "symbol": "qjs_runtime::bytecode::vm::inline_props::try_fast_get_named_same_reg",
+        "copies": 1
+      },
+      "CacheData>::get_slow_into": {
+        "insns_total": 407,
+        "exact_code_bytes": 1560,
+        "padded_span_bytes": 1568,
+        "subq": null,
+        "rbp_refs": 0,
+        "pbc_calls": 0,
+        "symbol": "<qjs_runtime::bytecode::named_property_cache::CacheData>::get_slow_into",
+        "copies": 1
+      },
+      "ObjectLiteralShape>::linked_layout": {
+        "insns_total": 377,
+        "exact_code_bytes": 1524,
+        "padded_span_bytes": 1536,
+        "subq": 120,
+        "rbp_refs": 43,
+        "pbc_calls": 0,
+        "symbol": "<qjs_runtime::value::object::literal::ObjectLiteralShape>::linked_layout",
+        "copies": 1
+      },
+      "try_fast_global_op": {
+        "insns_total": 2776,
+        "exact_code_bytes": 12224,
+        "padded_span_bytes": 12224,
+        "subq": 120,
+        "rbp_refs": 253,
+        "pbc_calls": 19,
+        "symbol": "qjs_runtime::bytecode::vm::inline_data::try_fast_global_op",
+        "copies": 1
+      },
+      "inline_data::try_fast_clear_local": {
+        "insns_total": 76,
+        "exact_code_bytes": 221,
+        "padded_span_bytes": 224,
+        "subq": null,
+        "rbp_refs": 0,
+        "pbc_calls": 1,
+        "symbol": "qjs_runtime::bytecode::vm::inline_data::try_fast_clear_local",
+        "copies": 1
+      },
+      "typed_array::typed_array_is_out_of_bounds": {
+        "insns_total": 140,
+        "exact_code_bytes": 453,
+        "padded_span_bytes": 464,
+        "subq": null,
+        "rbp_refs": 0,
+        "pbc_calls": 0,
+        "symbol": "qjs_runtime::typed_array::typed_array_is_out_of_bounds",
+        "copies": 1
+      }
+    },
+    "stage19_candidates_extra": {
+      "eval_fast_native_in_place": {
+        "insns_total": 4604,
+        "exact_code_bytes": 16816,
+        "padded_span_bytes": 16816,
+        "subq": 184,
+        "rbp_refs": 279,
+        "pbc_calls": 0,
+        "symbol": "qjs_runtime::bytecode::vm_fast_native::eval_fast_native_in_place",
+        "copies": 1
+      },
+      "realm_has_instance_symbol": {
+        "insns_total": 18,
+        "exact_code_bytes": 56,
+        "padded_span_bytes": 64,
+        "subq": null,
+        "rbp_refs": 0,
+        "pbc_calls": 0,
+        "symbol": "qjs_runtime::symbol::realm_has_instance_symbol",
+        "copies": 1
+      },
+      "ArrayRef::with_storage": {
+        "insns_total": 224,
+        "exact_code_bytes": 1015,
+        "padded_span_bytes": 1024,
+        "subq": 152,
+        "rbp_refs": 37,
+        "pbc_calls": 0,
+        "symbol": "<qjs_runtime::value::array::ArrayRef>::with_storage",
+        "copies": 1
+      },
+      "try_new_dense_array_in_regs": {
+        "insns_total": 108,
+        "exact_code_bytes": 410,
+        "padded_span_bytes": 416,
+        "subq": 88,
+        "rbp_refs": 25,
+        "pbc_calls": 2,
+        "symbol": "qjs_runtime::bytecode::vm_literals::try_new_dense_array_in_regs",
+        "copies": 1
+      },
+      "eval_binary_without_env": {
+        "symbol": "qjs_runtime::operations::eval_binary_without_env",
+        "copies": 1,
+        "insns_total": 583,
+        "padded_span_bytes": 2208
+      },
+      "eval_instanceof_without_env": {
+        "symbol": "qjs_runtime::operations::eval_instanceof_without_env",
+        "copies": 1,
+        "insns_total": 925,
+        "padded_span_bytes": 3712
+      },
+      "try_compare_jump_false_general": {
+        "symbol": "qjs_runtime::bytecode::vm::inline_data::try_compare_jump_false_general",
+        "copies": 1,
+        "insns_total": 449,
+        "padded_span_bytes": 1632
+      },
+      "materialize_fast_frames": {
+        "symbol": "qjs_runtime::bytecode::vm::unchecked::fast_frame::materialize_fast_frames",
+        "copies": 1,
+        "insns_total": 198,
+        "padded_span_bytes": 800
+      },
+      "well_known_symbol": {
+        "symbol": "qjs_runtime::symbol::well_known_symbol",
+        "copies": 1,
+        "insns_total": 304,
+        "padded_span_bytes": 1264
+      },
+      "CacheData::data_value_slow": {
+        "symbol": "<qjs_runtime::bytecode::named_property_cache::CacheData>::data_value_slow",
+        "copies": 1,
+        "insns_total": 193,
+        "padded_span_bytes": 704
+      },
+      "CacheData::resolve_read": {
+        "symbol": "<qjs_runtime::bytecode::named_property_cache::CacheData>::resolve_read",
+        "copies": 1,
+        "insns_total": 493,
+        "padded_span_bytes": 1888
+      },
+      "CacheData::record_resolution": {
+        "symbol": "<qjs_runtime::bytecode::named_property_cache::CacheData>::record_resolution",
+        "copies": 1,
+        "insns_total": 1334,
+        "padded_span_bytes": 5552
+      }
+    },
+    "release_build_x86_64_seconds_local": 67.83,
+    "release_binary_x86_64_bytes": 5973080
+  },
+  "binding_policy_audit": {
+    "path": "benchmarks/policies/imac-x86_64-rust1.95-fat1-layout-v7.json",
+    "offsets": [
+      0,
+      16,
+      32,
+      240,
+      512,
+      1008
+    ],
+    "lane_wall_ceilings": {
+      "broad": 1.0275831924322554,
+      "development": 1.006196280697862,
+      "external": 1.0097301785516686,
+      "held-out": 1.0128335588199728,
+      "portfolio": 1.014857456624035,
+      "sentinel": 1.0167184935023235
+    },
+    "instruction_band_distribution": {
+      "1.0008": {
+        "count": 73,
+        "cases": "73_cases"
+      },
+      "1.0009": {
+        "count": 1,
+        "cases": [
+          "external/sunspider-1.0/date-format-xparb"
+        ]
+      },
+      "1.001": {
+        "count": 4,
+        "cases": [
+          "external/kraken-1.1/imaging-desaturate",
+          "external/kraken-1.1/json-parse-financial",
+          "external/sunspider-1.0/access-nsieve",
+          "external/sunspider-1.0/crypto-aes"
+        ]
+      },
+      "1.0013": {
+        "count": 3,
+        "cases": [
+          "development/meriyah/parse",
+          "external/kraken-1.1/imaging-darkroom",
+          "external/sunspider-1.0/date-format-tofte"
+        ]
+      },
+      "1.0019": {
+        "count": 1,
+        "cases": [
+          "external/kraken-1.1/audio-beat-detection"
+        ]
+      },
+      "1.0023": {
+        "count": 1,
+        "cases": [
+          "external/sunspider-1.0/string-tagcloud"
+        ]
+      },
+      "1.0026": {
+        "count": 1,
+        "cases": [
+          "external/jetstream3-js-subset/cdjs"
+        ]
+      },
+      "1.0043": {
+        "count": 1,
+        "cases": [
+          "external/sunspider-1.0/string-unpack-code"
+        ]
+      },
+      "1.0127": {
+        "count": 1,
+        "cases": [
+          "external/kraken-1.1/json-stringify-tinderbox"
+        ]
+      }
+    },
+    "instruction_band_cases_le_floor_1_01": 85,
+    "wall_band_min": {
+      "case": "broad/array_read",
+      "value": 1.0267733730024988
+    },
+    "wall_band_median": {
+      "case": "external/sunspider-1.0/math-spectral-norm",
+      "value": 1.0341829976265444
+    },
+    "wall_band_max": {
+      "case": "broad/array_allocation",
+      "value": 1.2760192230251879
+    },
+    "layout_rule_instruction_floor": 1.01
+  },
+  "local_perf_counters_86_totals": {
+    "cases_ok": 86,
+    "cases_total": 86,
+    "counters_per_case": 147,
+    "internal_iterations": {
+      "default": 100000,
+      "sentinel/recursive_call_tree": 10000
+    },
+    "dev10": {
+      "executed_ops": 1094379922,
+      "dispatched_branch_return_ops": 251903830,
+      "dispatched_numeric_ops": 192949828,
+      "dispatched_named_property_ops": 163219943,
+      "dispatched_local_binding_ops": 138838883,
+      "dispatched_computed_property_ops": 108134730,
+      "dispatched_call_construct_ops": 41639884,
+      "dispatched_global_binding_ops": 11924414,
+      "in_dispatch_fast_calls": 25995026,
+      "in_dispatch_fast_returns": 17588160,
+      "in_dispatch_fast_frame_materializations": 4301911,
+      "in_dispatch_materialized_frames": 8406866,
+      "in_dispatch_fast_call_fallbacks": 1079800,
+      "generic_call_frames": 512696,
+      "native_calls": 14246812,
+      "ic_object_hits": 127871628,
+      "ic_object_misses": 1529140,
+      "ic_misses_mono_site": 1368510,
+      "ic_mega_lookups": 4421066,
+      "ic_mega_hits": 4381325,
+      "property_id_probes": 21574547,
+      "property_text_probes": 8317354,
+      "property_symbol_probes": 2070886,
+      "property_array_seed_headers": 889243,
+      "binding_boundary_events": 6794788,
+      "indexed_context_materializations": 314890,
+      "binding_cell_allocations": 457292,
+      "arguments_materializations": 126974
+    },
+    "ext45": {
+      "executed_ops": 4401671633,
+      "dispatched_numeric_ops": 1701033653,
+      "dispatched_named_property_ops": 434159075,
+      "dispatched_computed_property_ops": 727468455,
+      "dispatched_call_construct_ops": 177953330,
+      "dispatched_global_binding_ops": 209222587,
+      "in_dispatch_fast_calls": 17101687,
+      "in_dispatch_fast_returns": 15350938,
+      "in_dispatch_fast_frame_materializations": 1370461,
+      "in_dispatch_materialized_frames": 1750749,
+      "in_dispatch_fast_call_fallbacks": 65667,
+      "generic_call_frames": 19797,
+      "native_calls": 13521248,
+      "property_array_seed_headers": 726726,
+      "property_text_probes": 2565704,
+      "property_symbol_probes": 741066,
+      "binding_boundary_events": 7757102
+    },
+    "broad25": {
+      "executed_ops": 26504427,
+      "in_dispatch_fast_calls": 900034,
+      "in_dispatch_fast_returns": 900017,
+      "in_dispatch_fast_frame_materializations": 17,
+      "in_dispatch_fast_call_fallbacks": 100091,
+      "property_array_seed_headers": 100029,
+      "binding_boundary_events": 300355
+    },
+    "sentinel6": {
+      "executed_ops": 17957129,
+      "in_dispatch_fast_calls": 1570003,
+      "in_dispatch_fast_returns": 1569994,
+      "in_dispatch_fast_frame_materializations": 6,
+      "in_dispatch_fast_call_fallbacks": 34,
+      "property_array_seed_headers": 12,
+      "binding_boundary_events": 114
+    }
+  },
+  "local_alloc_counters_86_totals": {
+    "cases_ok": 86,
+    "cases_total": 86,
+    "counters_per_case": 7,
+    "by_lane": {
+      "development": {
+        "system_page_allocs": 4648,
+        "system_page_frees": 4189,
+        "empty_pool_hits": 2632,
+        "page_recycles": 6901,
+        "block_allocs": 33023741,
+        "block_frees": 33021383,
+        "scan_visits": 0
+      },
+      "external": {
+        "system_page_allocs": 5103,
+        "system_page_frees": 3127,
+        "empty_pool_hits": 1686,
+        "page_recycles": 5115,
+        "block_allocs": 17311600,
+        "block_frees": 17310141,
+        "scan_visits": 0
+      },
+      "broad": {
+        "system_page_allocs": 1347,
+        "system_page_frees": 221,
+        "empty_pool_hits": 451,
+        "page_recycles": 872,
+        "block_allocs": 1379061,
+        "block_frees": 1378886,
+        "scan_visits": 0
+      },
+      "sentinel": {
+        "system_page_allocs": 261,
+        "system_page_frees": 4,
+        "empty_pool_hits": 0,
+        "page_recycles": 39,
+        "block_allocs": 129719,
+        "block_frees": 129677,
+        "scan_visits": 0
+      }
+    },
+    "dev10_per_case": {
+      "development/big.js/arith": {
+        "system_page_allocs": 65,
+        "system_page_frees": 20,
+        "empty_pool_hits": 31,
+        "page_recycles": 59,
+        "block_allocs": 921719,
+        "block_frees": 920568,
+        "scan_visits": 0
+      },
+      "development/diff/compare": {
+        "system_page_allocs": 126,
+        "system_page_frees": 80,
+        "empty_pool_hits": 0,
+        "page_recycles": 88,
+        "block_allocs": 9226711,
+        "block_frees": 9226704,
+        "scan_visits": 0
+      },
+      "development/graphlib/paths": {
+        "system_page_allocs": 294,
+        "system_page_frees": 247,
+        "empty_pool_hits": 49,
+        "page_recycles": 304,
+        "block_allocs": 1329976,
+        "block_frees": 1329969,
+        "scan_visits": 0
+      },
+      "development/immutable/persistent": {
+        "system_page_allocs": 425,
+        "system_page_frees": 380,
+        "empty_pool_hits": 156,
+        "page_recycles": 544,
+        "block_allocs": 3798181,
+        "block_frees": 3798174,
+        "scan_visits": 0
+      },
+      "development/js-yaml/document": {
+        "system_page_allocs": 290,
+        "system_page_frees": 244,
+        "empty_pool_hits": 81,
+        "page_recycles": 333,
+        "block_allocs": 1757662,
+        "block_frees": 1757655,
+        "scan_visits": 0
+      },
+      "development/lodash/transform": {
+        "system_page_allocs": 669,
+        "system_page_frees": 623,
+        "empty_pool_hits": 132,
+        "page_recycles": 763,
+        "block_allocs": 1651077,
+        "block_frees": 1651070,
+        "scan_visits": 0
+      },
+      "development/matter-js/simulate": {
+        "system_page_allocs": 213,
+        "system_page_frees": 166,
+        "empty_pool_hits": 4,
+        "page_recycles": 178,
+        "block_allocs": 753085,
+        "block_frees": 751934,
+        "scan_visits": 0
+      },
+      "development/meriyah/parse": {
+        "system_page_allocs": 794,
+        "system_page_frees": 748,
+        "empty_pool_hits": 6,
+        "page_recycles": 762,
+        "block_allocs": 2855256,
+        "block_frees": 2855249,
+        "scan_visits": 0
+      },
+      "development/moment/dates": {
+        "system_page_allocs": 1030,
+        "system_page_frees": 985,
+        "empty_pool_hits": 2142,
+        "page_recycles": 3135,
+        "block_allocs": 8365577,
+        "block_frees": 8365570,
+        "scan_visits": 0
+      },
+      "development/papaparse/csv": {
+        "system_page_allocs": 742,
+        "system_page_frees": 696,
+        "empty_pool_hits": 31,
+        "page_recycles": 735,
+        "block_allocs": 2364497,
+        "block_frees": 2364490,
+        "scan_visits": 0
+      }
+    }
+  },
+  "probe_provenance": {
+    "base_archive_sha": "a5ff989174ffec22fda089fc079779404dcd8699",
+    "throwaway_dir": "/tmp/t077-s19-attr/probe-src",
+    "probe1_cases_ok": 86,
+    "probe2_cases_ok": 15
+  },
+  "fast_frame_materialization_causes": {
+    "dev10_mat_by_op": {
+      "CallResolved": 1014815,
+      "Binary": 927689,
+      "GetProp": 445477,
+      "Call": 330468,
+      "EnumerateKeys": 228571,
+      "New": 219891,
+      "CompareJumpFalse": 173947,
+      "FunctionPrologueEnd": 168818,
+      "GetPropNamed": 158108,
+      "Add": 155614,
+      "Unary": 122753,
+      "TypeofGlobal": 114614,
+      "CallGlobal": 80114,
+      "SetPropNamed": 79360,
+      "GetMethodNamed": 40228,
+      "StoreLocal": 19804,
+      "NewRegExp": 12442,
+      "CallLocal": 5452,
+      "FreshIterationScope": 2239,
+      "EnterTry": 1306,
+      "CompareConstJumpFalse": 160,
+      "LoadGlobal": 20,
+      "GetThisPropNamed": 12,
+      "DeleteProp": 4,
+      "GetThisMethodNamed": 3,
+      "DefineObjectProperty": 1,
+      "SetProp": 1
+    },
+    "ext45_mat_by_op": {
+      "New": 1095854,
+      "GetProp": 92231,
+      "CallResolved": 77900,
+      "StoreLocal": 67648,
+      "Binary": 13349,
+      "GetMethodNamed": 10768,
+      "NewRegExp": 5184,
+      "GetPropIndex": 2994,
+      "Call": 2226,
+      "SetPropNamed": 1849,
+      "BinaryConst": 57,
+      "GetPropNamed": 21,
+      "LoadGlobal": 20,
+      "Unary": 11,
+      "GetThisPropNamed": 10,
+      "CallLocal": 3,
+      "Add": 2,
+      "CallGlobal": 2,
+      "EnumerateKeys": 2
+    },
+    "dev10_seg0_top15": {
+      "Return": 11710611,
+      "GetProp": 1950188,
+      "LoadLocal": 1327057,
+      "GetPropNamed": 952833,
+      "FreshIterationScope": 933557,
+      "Add": 905777,
+      "Binary": 795963,
+      "CallResolved": 775601,
+      "CompareJumpFalse": 735049,
+      "SetProp": 678476,
+      "BindingBoundary": 592365,
+      "GetMethodNamed": 450818,
+      "CallLocal": 433414,
+      "Call": 349736,
+      "AssignLocal": 281793
+    },
+    "ext45_seg0_top15": {
+      "Return": 3688965,
+      "GetProp": 954309,
+      "FreshIterationScope": 545298,
+      "GetPropNamed": 541313,
+      "Add": 286594,
+      "New": 253431,
+      "CallResolved": 130933,
+      "BinaryConst": 128299,
+      "ToPropertyKeyForAccess": 118723,
+      "Call": 114067,
+      "AddConst": 108359,
+      "NewFunction": 83714,
+      "StoreLocal": 78915,
+      "EnumerateKeys": 61160,
+      "SetProp": 47751
+    },
+    "dev10_call_resolved_native": {
+      "FunctionPrototypeCall": 819025,
+      "RegExpPrototypeExec": 51827,
+      "StringPrototypeReplace": 42619,
+      "ObjectKeys": 14739,
+      "ArrayPrototypeJoin": 12434,
+      "ArrayPrototypeMap": 1280,
+      "ArrayPrototypeSort": 899,
+      "ArrayFrom": 319,
+      "ArrayPrototypeConcat": 41
+    },
+    "dev10_fpcall_targets": {
+      "target_native.ArrayPrototypeSome.same_true": 743933,
+      "target_js.k0x72": 49998,
+      "target_js.k0x74": 24999,
+      "target_native.ArrayPrototypeSplice.same_true": 64,
+      "target_native.ObjectPrototypeHasOwnProperty.same_true": 27,
+      "target_js.k0x73": 4
+    },
+    "all86_new_breakdown": {
+      "class_base_fields.argc3": 561336,
+      "js_fn.leaftrue.k0x00.argc2": 217349,
+      "class_base_fields.argc0": 155757,
+      "js_fn.leaftrue.k0x00.argc3": 140181,
+      "js_fn.leaftrue.k0x00.argc1": 108783,
+      "native.Array": 62311,
+      "js_fn.leaftrue.k0x00.argc0": 26010,
+      "native.Date": 23999,
+      "native.String": 19999,
+      "js_fn.leaftrue.k0x00.argc5": 20
+    },
+    "dev10_binary_fok_breakdown": {
+      "op12.fokfalse.Number_Undefined": 562517,
+      "op21.fokfalse.Number_Undefined": 228001,
+      "op10.fokfalse.Object_Undefined": 50003,
+      "op10.fokfalse.Number_Undefined": 49985,
+      "op21.fokfalse.Object_Undefined": 36196,
+      "op20.fokfalse.String_Undefined": 923,
+      "op13.fokfalse.Undefined_Undefined": 63,
+      "op10.fokfalse.Undefined_Undefined": 1
+    },
+    "dev10_cmpjf_fok_breakdown": {
+      "op12.fokfalse.Object_Undefined": 125809,
+      "op12.fokfalse.Number_Undefined": 25117,
+      "op10.fokfalse.Null_Undefined": 19611,
+      "op10.fokfalse.Number_Undefined": 2208,
+      "op10.fokfalse.Undefined_Undefined": 1200,
+      "op10.fokfalse.Object_Undefined": 2
+    },
+    "dev10_seg0_binary_fok_breakdown": {
+      "op12.fokfalse.Number_Undefined": 607294,
+      "op20.foktrue.String_Object": 62225,
+      "op10.fokfalse.Number_Undefined": 49935,
+      "op12.fokfalse.String_Undefined": 39903,
+      "op21.fokfalse.Object_Undefined": 18049,
+      "op10.fokfalse.String_Undefined": 8677,
+      "op20.fokfalse.String_Undefined": 4092,
+      "op21.fokfalse.Number_Undefined": 1501,
+      "op21.fokfalse.String_Undefined": 1501,
+      "op9.fokfalse.String_Undefined": 799,
+      "op20.foktrue.Symbol_Object": 654,
+      "op14.foktrue.Boolean_Boolean": 600
+    },
+    "dev10_seg0_cmpjf_fok_breakdown": {
+      "op10.fokfalse.String_Undefined": 275144,
+      "op12.fokfalse.Object_Undefined": 228267,
+      "op12.fokfalse.Number_Undefined": 90798,
+      "op10.fokfalse.Object_Undefined": 50032,
+      "op10.fokfalse.Number_Undefined": 40132,
+      "op12.fokfalse.String_Undefined": 20807,
+      "op9.fokfalse.String_Undefined": 17732,
+      "op10.fokfalse.Undefined_Undefined": 8890,
+      "op12.fokfalse.Undefined_Undefined": 3245,
+      "op10.fokfalse.Null_Undefined": 1,
+      "op18.foktrue.String_Number": 1
+    },
+    "all86_fast_call_fallback_k0x01_reasons": {
+      "capturing_closures": 305216,
+      "needs_arguments": 58754,
+      "super": 37439,
+      "no_tpl": 999
+    },
+    "all86_fast_call_fallback_no_indisp_reasons": {
+      "k0x03.dyn_high_locals": 140590,
+      "k0x85.needs_ref_hooks": 1348
+    },
+    "all86_fast_call_fallback_plain": {
+      "k0x01.stricttrue.lexfalse": 222965,
+      "k0x00.strictfalse.lexfalse": 158327,
+      "k0x03.stricttrue.lexfalse": 140590,
+      "k0x01.strictfalse.lexfalse": 59442,
+      "k0x73.strictfalse.lextrue": 7500,
+      "k0x62.strictfalse.lexfalse": 5399,
+      "k0x00.stricttrue.lexfalse": 1322
+    },
+    "all86_fast_call_fallback_resolved": {
+      "k0x01.lexfalse": 120001,
+      "k0x62.lextrue": 7998,
+      "k0x85.lexfalse": 1348,
+      "k0x00.lexfalse": 522,
+      "k0x00.lextrue": 3
+    },
+    "probe2_getprop_breakdown": {
+      "Boolean.NumInt.olfalse.kltrue": 147438,
+      "Obj.String.oltrue.klfalse": 92082,
+      "Arr(lentrue).NumInB.olfalse.kltrue": 89999,
+      "Obj.NumInt.oltrue.kltrue": 79999,
+      "Boolean.String.olfalse.kltrue": 73715,
+      "Arr(lentrue).String.oltrue.klfalse": 50005,
+      "Arr(lentrue).NumOOB.olfalse.kltrue": 1552,
+      "Arr(lentrue).NumInB.oltrue.kltrue": 383,
+      "Object.String.olfalse.kltrue": 176,
+      "Obj.NumInt.olfalse.kltrue": 119,
+      "Arr(lenfalse).NumOOB.olfalse.kltrue": 6,
+      "Object.String.oltrue.kltrue": 2,
+      "Arr(lentrue).NumInB.olfalse.klfalse": 1
+    },
+    "probe2_getpropnamed_breakdown": {
+      "local_c_Some(Number).f0x01": 82058,
+      "local_c_Some(String).f0x01": 70695,
+      "local_c_Some(Object).f0x01": 4040,
+      "local_c_Some(Object).f0x81": 1314,
+      "local_c_Some(Undefined).f0x00": 12,
+      "reg_b_Some(Object).f0x00": 1
+    },
+    "probe2_unary_breakdown": {
+      "op0.String": 71999,
+      "op1.Undefined": 41648,
+      "op1.Boolean": 9099,
+      "op2.Undefined": 15
+    },
+    "probe2_callglobal_breakdown": {
+      "String": 78812,
+      "structuredClone": 1299,
+      "Array": 2,
+      "parseFloat": 1
+    },
+    "probe2_prologue_end_breakdown": {
+      "imm0.f0x00": 168818
+    }
+  },
+  "moment_mono_ic_thrash": {
+    "ic_misses_mono_site_dev10": 1368510,
+    "moment_dates_mono_misses": 1368057,
+    "mono_miss_shared_false": 1295977,
+    "mono_overwrite_stale_ver": 719980,
+    "mono_nonshared_layout": {
+      "obj_dicttrue_props1_prototrue": 719980,
+      "obj_dicttrue_props153_prototrue": 2
+    },
+    "mono_record_top_names": {
+      "day.shared_false": 71998,
+      "hour.shared_false": 71998,
+      "isoWeek.shared_false": 71998,
+      "millisecond.shared_false": 71998,
+      "minute.shared_false": 71998,
+      "month.shared_false": 71998,
+      "quarter.shared_false": 71998,
+      "second.shared_false": 71998,
+      "week.shared_false": 71998,
+      "year.shared_false": 71998,
+      "constructor.shared_false": 1,
+      "length.shared_false": 1
+    }
+  },
+  "array_with_storage_audit": {
+    "all86_empty_holes": 1718660,
+    "all86_nonempty_holes": 1,
+    "exact_x86_64_insns_per_empty_drop": 31,
+    "breakdown_x86_64_insns": {
+      "caller": 3,
+      "with_storage": 9,
+      "btree_map_drop_empty": 19
+    }
+  },
+  "symbol_lookup_audit": {
+    "eval_instanceof_without_env_all86": 466150,
+    "realm_has_instance_symbol_all86": 466150,
+    "realm_has_instance_symbol_x86_64_already_folded": true,
+    "realm_has_instance_symbol_x86_64_hot_insns": 11,
+    "well_known_symbol_all86_total": 852575,
+    "well_known_symbol_by_name": {
+      "species": 248894,
+      "isConcatSpreadable": 144758,
+      "iterator": 133870,
+      "match": 110889,
+      "replace": 109851,
+      "toPrimitive": 96591,
+      "search": 3088,
+      "toStringTag": 2580,
+      "split": 1366,
+      "asyncDispose": 172,
+      "asyncIterator": 172,
+      "dispose": 172,
+      "matchAll": 86,
+      "unscopables": 86
+    }
+  },
+  "ranked_shortlist_priced_reach": [
+    {
+      "rank": 1,
+      "id": "in_dispatch_regop_new",
+      "carried": "candidate_3",
+      "touches_dispatch_rs": true,
+      "reach": {
+        "development": {
+          "geomean_ratio": 0.999187,
+          "pct_saved": 0.0813,
+          "cases_gt_0_08pct": 2
+        },
+        "external": {
+          "geomean_ratio": 0.995122,
+          "pct_saved": 0.4878,
+          "cases_gt_0_08pct": 6
+        },
+        "broad": {
+          "geomean_ratio": 1.0,
+          "pct_saved": 0.0,
+          "cases_gt_0_08pct": 0
+        },
+        "sentinel": {
+          "geomean_ratio": 0.99998,
+          "pct_saved": 0.002,
+          "cases_gt_0_08pct": 0
+        },
+        "portfolio": {
+          "geomean_ratio": 0.997349,
+          "pct_saved": 0.2651,
+          "cases_gt_0_08pct": 8
+        },
+        "top_cases": [
+          {
+            "case": "external/jetstream3-js-subset/raytrace-public-class-fields",
+            "pct_saved": 8.852,
+            "est_insns_saved": 481486950
+          },
+          {
+            "case": "external/sunspider-1.0/access-binary-trees",
+            "pct_saved": 7.214,
+            "est_insns_saved": 17804500
+          },
+          {
+            "case": "external/jetstream3-js-subset/cdjs",
+            "pct_saved": 2.843,
+            "est_insns_saved": 155041700
+          },
+          {
+            "case": "external/sunspider-1.0/crypto-aes",
+            "pct_saved": 1.033,
+            "est_insns_saved": 2974000
+          },
+          {
+            "case": "external/jetstream3-js-subset/hash-map",
+            "pct_saved": 0.995,
+            "est_insns_saved": 58501000
+          },
+          {
+            "case": "development/immutable/persistent",
+            "pct_saved": 0.372,
+            "est_insns_saved": 49334700
+          },
+          {
+            "case": "development/moment/dates",
+            "pct_saved": 0.364,
+            "est_insns_saved": 88350600
+          },
+          {
+            "case": "external/kraken-1.1/stanford-crypto-pbkdf2",
+            "pct_saved": 0.115,
+            "est_insns_saved": 13726200
+          }
+        ]
+      }
+    },
+    {
+      "rank": 2,
+      "id": "fast_call_k0x00_unknown_resolution",
+      "carried": "new_from_candidate_5_audit",
+      "touches_dispatch_rs": false,
+      "reach": {
+        "development": {
+          "geomean_ratio": 0.999763,
+          "pct_saved": 0.0237,
+          "cases_gt_0_08pct": 1
+        },
+        "external": {
+          "geomean_ratio": 0.999956,
+          "pct_saved": 0.0044,
+          "cases_gt_0_08pct": 1
+        },
+        "broad": {
+          "geomean_ratio": 0.993293,
+          "pct_saved": 0.6707,
+          "cases_gt_0_08pct": 1
+        },
+        "sentinel": {
+          "geomean_ratio": 0.999983,
+          "pct_saved": 0.0017,
+          "cases_gt_0_08pct": 0
+        },
+        "portfolio": {
+          "geomean_ratio": 0.997994,
+          "pct_saved": 0.2006,
+          "cases_gt_0_08pct": 3
+        },
+        "top_cases": [
+          {
+            "case": "broad/closure_allocation_call",
+            "pct_saved": 15.45,
+            "est_insns_saved": 35000350
+          },
+          {
+            "case": "development/lodash/transform",
+            "pct_saved": 0.23,
+            "est_insns_saved": 22086900
+          },
+          {
+            "case": "external/jetstream3-js-subset/cdjs",
+            "pct_saved": 0.182,
+            "est_insns_saved": 9935200
+          }
+        ]
+      }
+    },
+    {
+      "rank": 3,
+      "id": "captured_non_number_binary_and_cmpjf_plus_rel",
+      "carried": "new_sweep_discovery",
+      "touches_dispatch_rs": false,
+      "reach": {
+        "development": {
+          "geomean_ratio": 0.991325,
+          "pct_saved": 0.8675,
+          "cases_gt_0_08pct": 7
+        },
+        "external": {
+          "geomean_ratio": 0.999336,
+          "pct_saved": 0.0664,
+          "cases_gt_0_08pct": 1
+        },
+        "broad": {
+          "geomean_ratio": 1.0,
+          "pct_saved": 0.0,
+          "cases_gt_0_08pct": 0
+        },
+        "sentinel": {
+          "geomean_ratio": 1.0,
+          "pct_saved": 0.0,
+          "cases_gt_0_08pct": 0
+        },
+        "portfolio": {
+          "geomean_ratio": 0.99864,
+          "pct_saved": 0.136,
+          "cases_gt_0_08pct": 8
+        },
+        "top_cases": [
+          {
+            "case": "development/lodash/transform",
+            "pct_saved": 4.951,
+            "est_insns_saved": 474558400
+          },
+          {
+            "case": "external/sunspider-1.0/3d-raytrace",
+            "pct_saved": 2.943,
+            "est_insns_saved": 10218000
+          },
+          {
+            "case": "development/immutable/persistent",
+            "pct_saved": 1.705,
+            "est_insns_saved": 225893000
+          },
+          {
+            "case": "development/moment/dates",
+            "pct_saved": 0.653,
+            "est_insns_saved": 158400600
+          },
+          {
+            "case": "development/papaparse/csv",
+            "pct_saved": 0.57,
+            "est_insns_saved": 49468800
+          },
+          {
+            "case": "development/graphlib/paths",
+            "pct_saved": 0.353,
+            "est_insns_saved": 15134200
+          },
+          {
+            "case": "development/big.js/arith",
+            "pct_saved": 0.182,
+            "est_insns_saved": 15742800
+          },
+          {
+            "case": "development/js-yaml/document",
+            "pct_saved": 0.133,
+            "est_insns_saved": 11770000
+          }
+        ]
+      },
+      "reach_strict_fokfalse_only": {
+        "development": {
+          "geomean_ratio": 0.991325,
+          "pct_saved": 0.8675,
+          "cases_gt_0_08pct": 7
+        },
+        "external": {
+          "geomean_ratio": 1.0,
+          "pct_saved": 0.0,
+          "cases_gt_0_08pct": 0
+        },
+        "broad": {
+          "geomean_ratio": 1.0,
+          "pct_saved": 0.0,
+          "cases_gt_0_08pct": 0
+        },
+        "sentinel": {
+          "geomean_ratio": 1.0,
+          "pct_saved": 0.0,
+          "cases_gt_0_08pct": 0
+        },
+        "portfolio": {
+          "geomean_ratio": 0.998987,
+          "pct_saved": 0.1013,
+          "cases_gt_0_08pct": 7
+        },
+        "top_cases": [
+          {
+            "case": "development/lodash/transform",
+            "pct_saved": 4.951,
+            "est_insns_saved": 474558400
+          },
+          {
+            "case": "development/immutable/persistent",
+            "pct_saved": 1.705,
+            "est_insns_saved": 225893000
+          },
+          {
+            "case": "development/moment/dates",
+            "pct_saved": 0.653,
+            "est_insns_saved": 158400600
+          },
+          {
+            "case": "development/papaparse/csv",
+            "pct_saved": 0.57,
+            "est_insns_saved": 49468800
+          },
+          {
+            "case": "development/graphlib/paths",
+            "pct_saved": 0.353,
+            "est_insns_saved": 15134200
+          },
+          {
+            "case": "development/big.js/arith",
+            "pct_saved": 0.182,
+            "est_insns_saved": 15742800
+          },
+          {
+            "case": "development/js-yaml/document",
+            "pct_saved": 0.133,
+            "est_insns_saved": 11770000
+          }
+        ]
+      }
+    },
+    {
+      "rank": 4,
+      "id": "out_of_line_getprop_and_getpropnamed_fast_paths",
+      "carried": "new_sweep_discovery",
+      "touches_dispatch_rs": false,
+      "reach": {
+        "development": {
+          "geomean_ratio": 0.996462,
+          "pct_saved": 0.3538,
+          "cases_gt_0_08pct": 4
+        },
+        "external": {
+          "geomean_ratio": 0.99979,
+          "pct_saved": 0.021,
+          "cases_gt_0_08pct": 1
+        },
+        "broad": {
+          "geomean_ratio": 0.999999,
+          "pct_saved": 0.0001,
+          "cases_gt_0_08pct": 0
+        },
+        "sentinel": {
+          "geomean_ratio": 1.0,
+          "pct_saved": 0.0,
+          "cases_gt_0_08pct": 0
+        },
+        "portfolio": {
+          "geomean_ratio": 0.999478,
+          "pct_saved": 0.0522,
+          "cases_gt_0_08pct": 5
+        },
+        "top_cases": [
+          {
+            "case": "development/papaparse/csv",
+            "pct_saved": 1.75,
+            "est_insns_saved": 151899000
+          },
+          {
+            "case": "development/immutable/persistent",
+            "pct_saved": 1.12,
+            "est_insns_saved": 148425600
+          },
+          {
+            "case": "external/jetstream3-js-subset/hash-map",
+            "pct_saved": 0.919,
+            "est_insns_saved": 54000600
+          },
+          {
+            "case": "development/lodash/transform",
+            "pct_saved": 0.503,
+            "est_insns_saved": 48236400
+          },
+          {
+            "case": "development/meriyah/parse",
+            "pct_saved": 0.146,
+            "est_insns_saved": 13279200
+          }
+        ]
+      }
+    },
+    {
+      "rank": 5,
+      "id": "array_with_storage_remove_empty_btreeset",
+      "carried": "candidate_1",
+      "touches_dispatch_rs": false,
+      "reach": {
+        "development": {
+          "geomean_ratio": 0.999755,
+          "pct_saved": 0.0245,
+          "cases_gt_0_08pct": 0
+        },
+        "external": {
+          "geomean_ratio": 0.99974,
+          "pct_saved": 0.026,
+          "cases_gt_0_08pct": 6
+        },
+        "broad": {
+          "geomean_ratio": 0.998846,
+          "pct_saved": 0.1154,
+          "cases_gt_0_08pct": 1
+        },
+        "sentinel": {
+          "geomean_ratio": 1.0,
+          "pct_saved": 0.0,
+          "cases_gt_0_08pct": 0
+        },
+        "portfolio": {
+          "geomean_ratio": 0.9995,
+          "pct_saved": 0.05,
+          "cases_gt_0_08pct": 7
+        },
+        "top_cases": [
+          {
+            "case": "broad/array_allocation",
+            "pct_saved": 2.845,
+            "est_insns_saved": 3100000
+          },
+          {
+            "case": "external/sunspider-1.0/3d-cube",
+            "pct_saved": 0.26,
+            "est_insns_saved": 633299
+          },
+          {
+            "case": "external/sunspider-1.0/crypto-aes",
+            "pct_saved": 0.23,
+            "est_insns_saved": 661943
+          },
+          {
+            "case": "external/kraken-1.1/json-parse-financial",
+            "pct_saved": 0.161,
+            "est_insns_saved": 651031
+          },
+          {
+            "case": "external/kraken-1.1/stanford-crypto-ccm",
+            "pct_saved": 0.116,
+            "est_insns_saved": 4791267
+          },
+          {
+            "case": "external/sunspider-1.0/3d-raytrace",
+            "pct_saved": 0.095,
+            "est_insns_saved": 330646
+          },
+          {
+            "case": "external/sunspider-1.0/string-tagcloud",
+            "pct_saved": 0.086,
+            "est_insns_saved": 310155
+          }
+        ]
+      }
+    },
+    {
+      "rank": 6,
+      "id": "residual_dev10_mat_bundle",
+      "carried": "new_sweep_discovery",
+      "touches_dispatch_rs": false,
+      "reach": {
+        "development": {
+          "geomean_ratio": 0.996212,
+          "pct_saved": 0.3788,
+          "cases_gt_0_08pct": 5
+        },
+        "external": {
+          "geomean_ratio": 1.0,
+          "pct_saved": 0.0,
+          "cases_gt_0_08pct": 0
+        },
+        "broad": {
+          "geomean_ratio": 1.0,
+          "pct_saved": 0.0,
+          "cases_gt_0_08pct": 0
+        },
+        "sentinel": {
+          "geomean_ratio": 1.0,
+          "pct_saved": 0.0,
+          "cases_gt_0_08pct": 0
+        },
+        "portfolio": {
+          "geomean_ratio": 0.999559,
+          "pct_saved": 0.0441,
+          "cases_gt_0_08pct": 5
+        },
+        "top_cases": [
+          {
+            "case": "development/meriyah/parse",
+            "pct_saved": 1.172,
+            "est_insns_saved": 106858800
+          },
+          {
+            "case": "development/graphlib/paths",
+            "pct_saved": 1.065,
+            "est_insns_saved": 45633000
+          },
+          {
+            "case": "development/js-yaml/document",
+            "pct_saved": 0.776,
+            "est_insns_saved": 68904000
+          },
+          {
+            "case": "development/moment/dates",
+            "pct_saved": 0.564,
+            "est_insns_saved": 136807800
+          },
+          {
+            "case": "development/immutable/persistent",
+            "pct_saved": 0.189,
+            "est_insns_saved": 24988200
+          }
+        ]
+      }
+    },
+    {
+      "rank": 7,
+      "id": "moment_dynamic_append_shared_transition_mono_ic",
+      "carried": "candidate_4",
+      "touches_dispatch_rs": false,
+      "reach": {
+        "development": {
+          "geomean_ratio": 0.996808,
+          "pct_saved": 0.3192,
+          "cases_gt_0_08pct": 1
+        },
+        "external": {
+          "geomean_ratio": 1.0,
+          "pct_saved": 0.0,
+          "cases_gt_0_08pct": 0
+        },
+        "broad": {
+          "geomean_ratio": 1.0,
+          "pct_saved": 0.0,
+          "cases_gt_0_08pct": 0
+        },
+        "sentinel": {
+          "geomean_ratio": 1.0,
+          "pct_saved": 0.0,
+          "cases_gt_0_08pct": 0
+        },
+        "portfolio": {
+          "geomean_ratio": 0.999628,
+          "pct_saved": 0.0372,
+          "cases_gt_0_08pct": 1
+        },
+        "top_cases": [
+          {
+            "case": "development/moment/dates",
+            "pct_saved": 3.146,
+            "est_insns_saved": 763182850
+          }
+        ]
+      }
+    },
+    {
+      "rank": 8,
+      "id": "fast_call_k0x01_capturing_closures",
+      "carried": "candidate_5_demoted",
+      "touches_dispatch_rs": false,
+      "reach": {
+        "development": {
+          "geomean_ratio": 0.998574,
+          "pct_saved": 0.1426,
+          "cases_gt_0_08pct": 4
+        },
+        "external": {
+          "geomean_ratio": 0.99996,
+          "pct_saved": 0.004,
+          "cases_gt_0_08pct": 1
+        },
+        "broad": {
+          "geomean_ratio": 1.0,
+          "pct_saved": 0.0,
+          "cases_gt_0_08pct": 0
+        },
+        "sentinel": {
+          "geomean_ratio": 0.999997,
+          "pct_saved": 0.0003,
+          "cases_gt_0_08pct": 0
+        },
+        "portfolio": {
+          "geomean_ratio": 0.999813,
+          "pct_saved": 0.0187,
+          "cases_gt_0_08pct": 5
+        },
+        "top_cases": [
+          {
+            "case": "development/immutable/persistent",
+            "pct_saved": 0.762,
+            "est_insns_saved": 100999800
+          },
+          {
+            "case": "development/lodash/transform",
+            "pct_saved": 0.234,
+            "est_insns_saved": 22389400
+          },
+          {
+            "case": "development/graphlib/paths",
+            "pct_saved": 0.23,
+            "est_insns_saved": 9842800
+          },
+          {
+            "case": "external/jetstream3-js-subset/cdjs",
+            "pct_saved": 0.182,
+            "est_insns_saved": 9908800
+          },
+          {
+            "case": "development/js-yaml/document",
+            "pct_saved": 0.121,
+            "est_insns_saved": 10788800
+          }
+        ]
+      }
+    },
+    {
+      "rank": 9,
+      "id": "fast_call_k0x03_dynamic_high_locals",
+      "carried": "candidate_5_demoted",
+      "touches_dispatch_rs": false,
+      "reach": {
+        "development": {
+          "geomean_ratio": 0.999153,
+          "pct_saved": 0.0847,
+          "cases_gt_0_08pct": 1
+        },
+        "external": {
+          "geomean_ratio": 1.0,
+          "pct_saved": 0.0,
+          "cases_gt_0_08pct": 0
+        },
+        "broad": {
+          "geomean_ratio": 1.0,
+          "pct_saved": 0.0,
+          "cases_gt_0_08pct": 0
+        },
+        "sentinel": {
+          "geomean_ratio": 1.0,
+          "pct_saved": 0.0,
+          "cases_gt_0_08pct": 0
+        },
+        "portfolio": {
+          "geomean_ratio": 0.999901,
+          "pct_saved": 0.0099,
+          "cases_gt_0_08pct": 1
+        },
+        "top_cases": [
+          {
+            "case": "development/meriyah/parse",
+            "pct_saved": 0.839,
+            "est_insns_saved": 76506100
+          }
+        ]
+      }
+    },
+    {
+      "rank": 10,
+      "id": "well_known_symbol_constant_index",
+      "carried": "new_from_candidate_2_audit",
+      "touches_dispatch_rs": false,
+      "reach": {
+        "development": {
+          "geomean_ratio": 0.999803,
+          "pct_saved": 0.0197,
+          "cases_gt_0_08pct": 1
+        },
+        "external": {
+          "geomean_ratio": 0.999902,
+          "pct_saved": 0.0098,
+          "cases_gt_0_08pct": 1
+        },
+        "broad": {
+          "geomean_ratio": 0.99995,
+          "pct_saved": 0.005,
+          "cases_gt_0_08pct": 0
+        },
+        "sentinel": {
+          "geomean_ratio": 0.999978,
+          "pct_saved": 0.0022,
+          "cases_gt_0_08pct": 0
+        },
+        "portfolio": {
+          "geomean_ratio": 0.99991,
+          "pct_saved": 0.009,
+          "cases_gt_0_08pct": 2
+        },
+        "top_cases": [
+          {
+            "case": "external/sunspider-1.0/date-format-xparb",
+            "pct_saved": 0.245,
+            "est_insns_saved": 803720
+          },
+          {
+            "case": "development/papaparse/csv",
+            "pct_saved": 0.106,
+            "est_insns_saved": 9199360
+          }
+        ]
+      }
+    },
+    {
+      "rank": 11,
+      "id": "fpcall_js_target_forwarding",
+      "carried": "new_sweep_discovery",
+      "touches_dispatch_rs": false,
+      "reach": {
+        "development": {
+          "geomean_ratio": 0.99966,
+          "pct_saved": 0.034,
+          "cases_gt_0_08pct": 1
+        },
+        "external": {
+          "geomean_ratio": 1.0,
+          "pct_saved": 0.0,
+          "cases_gt_0_08pct": 0
+        },
+        "broad": {
+          "geomean_ratio": 1.0,
+          "pct_saved": 0.0,
+          "cases_gt_0_08pct": 0
+        },
+        "sentinel": {
+          "geomean_ratio": 1.0,
+          "pct_saved": 0.0,
+          "cases_gt_0_08pct": 0
+        },
+        "portfolio": {
+          "geomean_ratio": 0.99996,
+          "pct_saved": 0.004,
+          "cases_gt_0_08pct": 1
+        },
+        "top_cases": [
+          {
+            "case": "development/immutable/persistent",
+            "pct_saved": 0.34,
+            "est_insns_saved": 45000600
+          }
+        ]
+      }
+    },
+    {
+      "rank": 12,
+      "id": "realm_has_instance_symbol_linear_search",
+      "carried": "candidate_2_falsified",
+      "touches_dispatch_rs": false,
+      "linear_search_savings_insns": 0,
+      "reach_if_inlined_no_clone_upper_bound": {
+        "development": {
+          "geomean_ratio": 0.999968,
+          "pct_saved": 0.0032,
+          "cases_gt_0_08pct": 0
+        },
+        "external": {
+          "geomean_ratio": 1.0,
+          "pct_saved": 0.0,
+          "cases_gt_0_08pct": 0
+        },
+        "broad": {
+          "geomean_ratio": 1.0,
+          "pct_saved": 0.0,
+          "cases_gt_0_08pct": 0
+        },
+        "sentinel": {
+          "geomean_ratio": 1.0,
+          "pct_saved": 0.0,
+          "cases_gt_0_08pct": 0
+        },
+        "portfolio": {
+          "geomean_ratio": 0.999996,
+          "pct_saved": 0.0004,
+          "cases_gt_0_08pct": 0
+        },
+        "top_cases": []
+      }
+    }
+  ],
+  "local_aarch64_directional_sample_dev10": {
+    "note": "Directional local aarch64 sample on Dev10 at a5ff9891 (cgu=1 canonical build); NOT x86_64 timed evidence.",
+    "total_active_samples": 4467,
+    "aggregate_top25": [
+      [
+        "_RINvNtNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vm8dispatch18run_frame_dispatchKb0_EB8_",
+        2472,
+        55.34
+      ],
+      [
+        "_RINvMs_NtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vmNtB5_2Vm8dispatchKb0_EB9_",
+        162,
+        3.63
+      ],
+      [
+        "_RNvMNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode11frame_stackNtNtB4_2vm2Vm25try_fast_return_to_caller",
+        135,
+        3.02
+      ],
+      [
+        "_RNvMs2_NtNtNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx25try_fast_call_or_resolved",
+        109,
+        2.44
+      ],
+      [
+        "_RNvMs2_NtNtNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx15try_fast_return",
+        93,
+        2.08
+      ],
+      [
+        "_RINvNtNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vm12inline_props18try_fast_set_namedKb0_EB8_",
+        78,
+        1.75
+      ],
+      [
+        "_tlv_get_addr",
+        67,
+        1.5
+      ],
+      [
+        "_RINvMs2_NtNtCsg55jX0GwzBC_3std6thread5localINtB6_8LocalKeyNtNtCs3fHPRmpvjqa_3qjs9allocator4PoolE4withNCNvBW_8allocate0OhEBY_",
+        57,
+        1.28
+      ],
+      [
+        "_RNvMs6_NtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode20named_property_cacheNtB5_9CacheData13get_slow_into",
+        49,
+        1.1
+      ],
+      [
+        "_RNvMs2_NtNtNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx19try_fast_call_local",
+        48,
+        1.07
+      ],
+      [
+        "_RNvNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode14vm_fast_native34try_fast_native_slice_call_in_regs",
+        47,
+        1.05
+      ],
+      [
+        "_RNvNtNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vm12inline_props27try_fast_get_named_same_reg",
+        42,
+        0.94
+      ],
+      [
+        "_RNvNtNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vm12inline_props25try_fast_get_method_named",
+        40,
+        0.9
+      ],
+      [
+        "_RNvXs0_NtCs3fHPRmpvjqa_3qjs9allocatorNtB5_18SizeClassAllocatorNtNtNtCsl8K0bEFm1U0_4core5alloc6global11GlobalAlloc7dealloc",
+        37,
+        0.83
+      ],
+      [
+        "_RNvNtNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vm11inline_data22try_captured_cell_load",
+        36,
+        0.81
+      ],
+      [
+        "_RNvNtNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vm11inline_data15try_binary_slow",
+        32,
+        0.72
+      ],
+      [
+        "_RNvMs2_NtNtNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx30push_owned_borrowed_args_frame",
+        31,
+        0.69
+      ],
+      [
+        "_RNvNtNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vm11inline_data30try_compare_jump_false_general",
+        31,
+        0.69
+      ],
+      [
+        "_RNvNtNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vm11inline_data20try_fast_clear_local",
+        30,
+        0.67
+      ],
+      [
+        "_RNvNtNtNtCsbkukzSd1Wwj_11qjs_runtime6regexp2vm6latin114exec_at_latin1",
+        28,
+        0.63
+      ],
+      [
+        "_RNvMNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode11vm_bindingsNtNtB4_2vm2Vm15load_local_slow",
+        27,
+        0.6
+      ],
+      [
+        "_RNvNtCsbkukzSd1Wwj_11qjs_runtime10operations23eval_binary_without_env",
+        24,
+        0.54
+      ],
+      [
+        "_RNvNtNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vm11inline_data18try_fast_global_op",
+        24,
+        0.54
+      ],
+      [
+        "_RINvMs6_NtCsfNEzM6rR6Th_9hashbrown3rawINtB6_8RawTableTNtNtNtCsbkukzSd1Wwj_11qjs_runtime5value9js_string8JsStringuEE14reserve_rehashNCINvNtB8_3map11make_hasherBQ_uINtNtCsl8K0bEFm1U0_4core4hash18BuildHasherDefaultNtNtBU_9name_hash10NameHasherEE0EBW_",
+        23,
+        0.51
+      ],
+      [
+        "_RNvNtNtCsl8K0bEFm1U0_4core3str8converts9from_utf8",
+        22,
+        0.49
+      ]
+    ],
+    "cases": {
+      "development/lodash/transform": {
+        "active_samples": 315,
+        "top10": [
+          [
+            "_RINvNtNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vm8dispatch18run_frame_dispatchKb0_EB8_",
+            143,
+            45.4
+          ],
+          [
+            "_RINvMs_NtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vmNtB5_2Vm8dispatchKb0_EB9_",
+            30,
+            9.52
+          ],
+          [
+            "_RNvMNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode11frame_stackNtNtB4_2vm2Vm25try_fast_return_to_caller",
+            22,
+            6.98
+          ],
+          [
+            "_RNvMs2_NtNtNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx19try_fast_call_local",
+            19,
+            6.03
+          ],
+          [
+            "_RNvMs2_NtNtNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx25try_fast_call_or_resolved",
+            19,
+            6.03
+          ],
+          [
+            "_RNvNtCsbkukzSd1Wwj_11qjs_runtime10operations23eval_binary_without_env",
+            11,
+            3.49
+          ],
+          [
+            "_RNvMs2_NtNtNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx15try_fast_return",
+            9,
+            2.86
+          ],
+          [
+            "_RNvMNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode11vm_bindingsNtNtB4_2vm2Vm15load_local_slow",
+            8,
+            2.54
+          ],
+          [
+            "_RNvMs2_NtNtNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx30push_owned_borrowed_args_frame",
+            7,
+            2.22
+          ],
+          [
+            "_RNvNtNtCsbkukzSd1Wwj_11qjs_runtime5array4sort19sorted_array_values",
+            7,
+            2.22
+          ]
+        ]
+      },
+      "development/meriyah/parse": {
+        "active_samples": 379,
+        "top10": [
+          [
+            "_RINvNtNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vm8dispatch18run_frame_dispatchKb0_EB8_",
+            165,
+            43.54
+          ],
+          [
+            "_RNvMs2_NtNtNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx15try_fast_return",
+            17,
+            4.49
+          ],
+          [
+            "_RNvMs2_NtNtNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx25try_fast_call_or_resolved",
+            15,
+            3.96
+          ],
+          [
+            "_RINvMs_NtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vmNtB5_2Vm8dispatchKb0_EB9_",
+            14,
+            3.69
+          ],
+          [
+            "_RINvNtNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vm12inline_props18try_fast_set_namedKb0_EB8_",
+            13,
+            3.43
+          ],
+          [
+            "_RNvMNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode11frame_stackNtNtB4_2vm2Vm25try_fast_return_to_caller",
+            12,
+            3.17
+          ],
+          [
+            "_RINvMs6_NtCsfNEzM6rR6Th_9hashbrown3rawINtB6_8RawTableTNtNtNtCsbkukzSd1Wwj_11qjs_runtime5value9js_string8JsStringuEE14reserve_rehashNCINvNtB8_3map11make_hasherBQ_uINtNtCsl8K0bEFm1U0_4core4hash18BuildHasherDefaultNtNtBU_9name_hash10NameHasherEE0EBW_",
+            11,
+            2.9
+          ],
+          [
+            "_RNvMs5_NtCsbkukzSd1Wwj_11qjs_runtime2gcNtB5_9GcVisitor11visit_value",
+            10,
+            2.64
+          ],
+          [
+            "_RNvNtCsbkukzSd1Wwj_11qjs_runtime2gc30collect_cycles_and_sweep_inner",
+            10,
+            2.64
+          ],
+          [
+            "_RINvMs2_NtNtCsg55jX0GwzBC_3std6thread5localINtB6_8LocalKeyNtNtCs3fHPRmpvjqa_3qjs9allocator4PoolE4withNCNvBW_8allocate0OhEBY_",
+            8,
+            2.11
+          ]
+        ]
+      },
+      "development/immutable/persistent": {
+        "active_samples": 412,
+        "top10": [
+          [
+            "_RINvNtNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vm8dispatch18run_frame_dispatchKb0_EB8_",
+            191,
+            46.36
+          ],
+          [
+            "_RNvMNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode11frame_stackNtNtB4_2vm2Vm25try_fast_return_to_caller",
+            35,
+            8.5
+          ],
+          [
+            "_RINvMs_NtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vmNtB5_2Vm8dispatchKb0_EB9_",
+            31,
+            7.52
+          ],
+          [
+            "_RNvMs2_NtNtNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx25try_fast_call_or_resolved",
+            21,
+            5.1
+          ],
+          [
+            "_RNvNtNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vm12inline_props17try_fast_set_prop",
+            15,
+            3.64
+          ],
+          [
+            "_RNvMNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode11vm_bindingsNtNtB4_2vm2Vm15load_local_slow",
+            13,
+            3.16
+          ],
+          [
+            "_RNvMs2_NtNtNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx30push_owned_borrowed_args_frame",
+            10,
+            2.43
+          ],
+          [
+            "_RNvNtNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vm11inline_data15try_binary_slow",
+            10,
+            2.43
+          ],
+          [
+            "_tlv_get_addr",
+            10,
+            2.43
+          ],
+          [
+            "_RINvMs1_NtCsfNEzM6rR6Th_9hashbrown3mapINtB6_7HashMapNtNtCs1OjIl8oxbrv_5alloc6string6StringNtNtNtCsbkukzSd1Wwj_11qjs_runtime7binding4cell11BindingCellINtNtCsl8K0bEFm1U0_4core4hash18BuildHasherDefaultNtNtNtB1w_5value9name_hash10NameHasherEE3geteEB1w_",
+            9,
+            2.18
+          ]
+        ]
+      },
+      "development/moment/dates": {
+        "active_samples": 995,
+        "top10": [
+          [
+            "_RINvNtNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vm8dispatch18run_frame_dispatchKb0_EB8_",
+            345,
+            34.67
+          ],
+          [
+            "_RNvMNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode11frame_stackNtNtB4_2vm2Vm25try_fast_return_to_caller",
+            51,
+            5.13
+          ],
+          [
+            "_RINvMs_NtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vmNtB5_2Vm8dispatchKb0_EB9_",
+            43,
+            4.32
+          ],
+          [
+            "_RNvMs2_NtNtNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx25try_fast_call_or_resolved",
+            30,
+            3.02
+          ],
+          [
+            "_RINvMs2_NtNtCsg55jX0GwzBC_3std6thread5localINtB6_8LocalKeyNtNtCs3fHPRmpvjqa_3qjs9allocator4PoolE4withNCNvBW_8allocate0OhEBY_",
+            28,
+            2.81
+          ],
+          [
+            "_RNvMs6_NtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode20named_property_cacheNtB5_9CacheData13get_slow_into",
+            25,
+            2.51
+          ],
+          [
+            "_RNvMs8_NtNtCsbkukzSd1Wwj_11qjs_runtime8function5valueNtB5_8Function23new_user_compiled_inner",
+            22,
+            2.21
+          ],
+          [
+            "_RNvNtNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vm11inline_data18try_fast_global_op",
+            19,
+            1.91
+          ],
+          [
+            "_tlv_get_addr",
+            19,
+            1.91
+          ],
+          [
+            "_RNvMs2_NtNtNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx15try_fast_return",
+            18,
+            1.81
+          ]
+        ]
+      },
+      "development/diff/compare": {
+        "active_samples": 644,
+        "top10": [
+          [
+            "_RINvNtNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vm8dispatch18run_frame_dispatchKb0_EB8_",
+            279,
+            43.32
+          ],
+          [
+            "_RINvMs_NtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vmNtB5_2Vm8dispatchKb0_EB9_",
+            30,
+            4.66
+          ],
+          [
+            "_RNvMs6_NtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode20named_property_cacheNtB5_9CacheData13get_slow_into",
+            24,
+            3.73
+          ],
+          [
+            "_RNvNtNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vm11inline_data20try_fast_clear_local",
+            22,
+            3.42
+          ],
+          [
+            "_tlv_get_addr",
+            20,
+            3.11
+          ],
+          [
+            "_RNvMs2_NtNtNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx25try_fast_call_or_resolved",
+            19,
+            2.95
+          ],
+          [
+            "_RNvNtNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vm11inline_data20try_store_local_slow",
+            17,
+            2.64
+          ],
+          [
+            "_RINvMs2_NtNtCsg55jX0GwzBC_3std6thread5localINtB6_8LocalKeyNtNtCs3fHPRmpvjqa_3qjs9allocator4PoolE4withNCNvBW_8allocate0OhEBY_",
+            16,
+            2.48
+          ],
+          [
+            "_RNvMs1_NtNtNtCsbkukzSd1Wwj_11qjs_runtime5value6layout7storageNtB7_6Layout5probe",
+            16,
+            2.48
+          ],
+          [
+            "_RNvXs0_NtCs3fHPRmpvjqa_3qjs9allocatorNtB5_18SizeClassAllocatorNtNtNtCsl8K0bEFm1U0_4core5alloc6global11GlobalAlloc7dealloc",
+            15,
+            2.33
+          ]
+        ]
+      },
+      "development/papaparse/csv": {
+        "active_samples": 186,
+        "top10": [
+          [
+            "_RINvNtNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vm8dispatch18run_frame_dispatchKb0_EB8_",
+            61,
+            32.8
+          ],
+          [
+            "_RNvNtNtNtCsbkukzSd1Wwj_11qjs_runtime6regexp2vm6latin114exec_at_latin1",
+            19,
+            10.22
+          ],
+          [
+            "_RINvNtNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vm8dispatch18run_frame_dispatchKb1_EB8_",
+            13,
+            6.99
+          ],
+          [
+            "_RNvNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode14vm_fast_native34try_fast_native_slice_call_in_regs",
+            13,
+            6.99
+          ],
+          [
+            "_RNvNtNtNtNtCsbkukzSd1Wwj_11qjs_runtime6string9prototype6search5units4find",
+            11,
+            5.91
+          ],
+          [
+            "_RINvMs_NtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vmNtB5_2Vm8dispatchKb0_EB9_",
+            9,
+            4.84
+          ],
+          [
+            "_RINvMs_NtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vmNtB5_2Vm8dispatchKb1_EB9_",
+            8,
+            4.3
+          ],
+          [
+            "_RNvMNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode11frame_stackNtNtB4_2vm2Vm25try_fast_return_to_caller",
+            8,
+            4.3
+          ],
+          [
+            "_RNvNtNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vm12inline_props25try_fast_get_method_named",
+            8,
+            4.3
+          ],
+          [
+            "_platform_memmove",
+            7,
+            3.76
+          ]
+        ]
+      },
+      "development/js-yaml/document": {
+        "active_samples": 325,
+        "top10": [
+          [
+            "_RINvNtNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vm8dispatch18run_frame_dispatchKb0_EB8_",
+            208,
+            64.0
+          ],
+          [
+            "_RNvMs2_NtNtNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx15try_fast_return",
+            27,
+            8.31
+          ],
+          [
+            "_RNvMs2_NtNtNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx19try_fast_call_local",
+            13,
+            4.0
+          ],
+          [
+            "_RNvNtNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vm12inline_props25try_fast_get_method_named",
+            13,
+            4.0
+          ],
+          [
+            "_RNvNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode14vm_fast_native34try_fast_native_slice_call_in_regs",
+            10,
+            3.08
+          ],
+          [
+            "_RNvNtNtNtCsbkukzSd1Wwj_11qjs_runtime6regexp2vm6latin114exec_at_latin1",
+            9,
+            2.77
+          ],
+          [
+            "_RNvNtNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vm11inline_data15try_binary_slow",
+            8,
+            2.46
+          ],
+          [
+            "_RNvMNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode11frame_stackNtNtB4_2vm2Vm25try_fast_return_to_caller",
+            7,
+            2.15
+          ],
+          [
+            "_tlv_get_addr",
+            7,
+            2.15
+          ],
+          [
+            "_RINvMs1_NtCsfNEzM6rR6Th_9hashbrown3mapINtB6_7HashMapNtNtCs1OjIl8oxbrv_5alloc6string6StringNtNtNtCsbkukzSd1Wwj_11qjs_runtime7binding4cell11BindingCellINtNtCsl8K0bEFm1U0_4core4hash18BuildHasherDefaultNtNtNtB1w_5value9name_hash10NameHasherEE3geteEB1w_",
+            6,
+            1.85
+          ]
+        ]
+      },
+      "development/big.js/arith": {
+        "active_samples": 441,
+        "top10": [
+          [
+            "_RINvNtNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vm8dispatch18run_frame_dispatchKb0_EB8_",
+            441,
+            100.0
+          ]
+        ]
+      },
+      "development/matter-js/simulate": {
+        "active_samples": 717,
+        "top10": [
+          [
+            "_RINvNtNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vm8dispatch18run_frame_dispatchKb0_EB8_",
+            595,
+            82.98
+          ],
+          [
+            "_RNvNtNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vm12inline_props27try_fast_get_named_same_reg",
+            42,
+            5.86
+          ],
+          [
+            "_RINvNtNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vm12inline_props18try_fast_set_namedKb0_EB8_",
+            39,
+            5.44
+          ],
+          [
+            "_RNvMs4_NtCs1OjIl8oxbrv_5alloc7raw_vecNtB5_11RawVecInner11finish_growCsbkukzSd1Wwj_11qjs_runtime",
+            12,
+            1.67
+          ],
+          [
+            "_RNvNtNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vm11inline_data30try_compare_jump_false_general",
+            9,
+            1.26
+          ],
+          [
+            "_RINvMs_NtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vmNtB5_2Vm8dispatchKb0_EB9_",
+            5,
+            0.7
+          ],
+          [
+            "_RNvMs2_NtNtNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx25try_fast_call_or_resolved",
+            5,
+            0.7
+          ],
+          [
+            "_RNvMs5_NtNtCsbkukzSd1Wwj_11qjs_runtime5value5arrayNtB5_8ArrayRef24direct_dense_index_value",
+            5,
+            0.7
+          ],
+          [
+            "_RNvNtNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vm12inline_props17try_fast_get_prop",
+            5,
+            0.7
+          ]
+        ]
+      },
+      "development/graphlib/paths": {
+        "active_samples": 53,
+        "top10": [
+          [
+            "_RINvNtNtNtCsbkukzSd1Wwj_11qjs_runtime8bytecode2vm8dispatch18run_frame_dispatchKb0_EB8_",
+            44,
+            83.02
+          ],
+          [
+            "_RNvMs_NtNtNtCsbkukzSd1Wwj_11qjs_runtime5value6layout4editNtB6_6Lookup6remove",
+            9,
+            16.98
+          ]
+        ]
+      }
+    }
+  },
+  "directional_aarch64_denominators_note": "Deterministic proc_pid_rusage ri_instructions from canonical aarch64 cgu=1 build (non-timed); used solely as directional per-case denominator for reach pricing, never substituted for x86_64 timing or iMac instruction counts."
+}
