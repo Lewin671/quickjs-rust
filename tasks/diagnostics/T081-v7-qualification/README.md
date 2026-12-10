@@ -17,10 +17,17 @@ all three pilots exited `0` and the formal power manifest is
 
 **Instruction bands — the point of the exercise.** Per-case `instruction_band`
 median `1.00690 -> 1.00080`, an `8.6x` tightening, and **`85` of `86` cases now
-sit at or below the `1.01` floor that `layout_rule.py:56` already applied**. The
-floor is therefore the binding number instead of a drift allowance underneath
-it, which was success criterion 1. Held-out is `1.00690 -> 1.00080` with `9/9`
-under the floor. In practice: a per-case instruction ratio off `1.000` by more
+sit at or below the `1.01` floor that `layout_rule.py:56` already applied**.
+Held-out is `1.00690 -> 1.00080` with `9/9` under the floor.
+
+That last fact is about resolution, **not about the gate**, and an earlier
+wording here claimed otherwise. `layout_rule.py:56` takes
+`max(1.01, instruction_band)`; the band exceeded `1.01` for `2` of `86` cases
+under v6 and for `1` under v7, so the effective per-case instruction gate was
+`1.01` before and is `1.01` now. The `1.0069` median was never the gate for the
+other `84` cases. What changed is what a sub-`1%` figure *means*.
+
+In practice: a per-case instruction ratio off `1.000` by more
 than `0.08%` now means changed work. Under v6 anything under `0.69%` was
 unattributable, and establishing that twice cost a day each
 ([Stage 17](../../proposals/T077-exec-core-stage17.md)'s `hash-map 1.0013i`,

@@ -2,14 +2,14 @@
 
 - Status: active; standing controller, serial and workers-4 schema-3 host policies qualified.
 - Implementation: present; qualified iMac [v2](../benchmarks/policies/imac-x86_64-rust1.95-fat16-layout-v2.json)/[v3 +development](../benchmarks/policies/imac-x86_64-rust1.95-fat16-layout-v3.json)
-  bind serial layout gates; [v4](archive/T059-held-out-layout-policy-v4.md) supplies serial held-out/lane gates. [v5](../benchmarks/policies/imac-x86_64-rust1.95-fat16-layout-v5.json) binds workers-4 collection; qualification is in [T060](archive/T060-parallel-layout-policy-v5.md). [V6](archive/T062-formal-precision-rule.md) changes prospective formal analysis only. Other hosts recalibrate.
+  bind serial layout gates; [v4](archive/T059-held-out-layout-policy-v4.md) supplies serial held-out/lane gates. [v5](../benchmarks/policies/imac-x86_64-rust1.95-fat16-layout-v5.json) binds workers-4 collection; qualification is in [T060](archive/T060-parallel-layout-policy-v5.md). [V6](archive/T062-formal-precision-rule.md) changes prospective formal analysis only. [V7](archive/T081-cgu1-layout-policy-v7.md) is the first artifact of a different measurement recipe (`codegen-units=1`, named `fat1`): the recipe is part of `host_identity()`, so v1-v6 plans fail to load under it by design rather than succeeding it. Other hosts recalibrate.
 - Verified at: 3be0ba66, final full/branch gates; 552 tests, 5170 Test262,
   91 plans independently checked. Qualification/live load recorded in T055.
   V5 qualification at f83cfe11 and its full gate at 76e456e8 are recorded in T060.
   Legacy retained decisions remain verified only at their recorded revisions.
 - Evidence: [T055](archive/T055-layout-noise-control.md) owns B calibration and hashes;
   [T037](T037-integration-batch-1.md) owns historical unstable-base decisions.
-- Unresolved: ruleset check unconfigured; tooling does not yet encode the [overall-first rule](#overall-first-acceptance-user-rule-2026-10-22) (plans state it in prose); [T065 amendment](proposals/T065-core-migration-acceptance.md) is superseded; T077 uses its authorized milestone contract.
+- Unresolved: ruleset check unconfigured; tooling does not yet encode the [overall-first rule](#overall-first-acceptance-user-rule-2026-10-22) (plans state it in prose); [T065 amendment](proposals/T065-core-migration-acceptance.md) is superseded; T077 uses its authorized milestone contract. **Whether to lower the `1.01` per-case instruction floor** in `layout_rule.py:56`: v7's bands are `1.0008` on median, so `max(1.01, band)` now sits `12x` above the measured noise and a real per-case regression just under `1%` passes silently. v7 bought attribution resolution, not gate precision — the effective gate was `1.01` under v6 and is `1.01` under v7. Spending the new precision needs a measurement of how much past *accepted* work a lower floor would have rejected, because a tighter gate rejects good work and [T077](T077-core-rebuild.md) Stage 17 records the lead doing exactly that once ([T081](archive/T081-cgu1-layout-policy-v7.md) §Results).
 - Next action: freeze fresh schema-3 queue/unit plans against the qualified policy for their collection schedule (new workers-4 plans bind v6; v5 screens and panels are 2.55x faster than serial, T060); preserve the independent promotion gates below.
 
 Commands and their interpretation are in

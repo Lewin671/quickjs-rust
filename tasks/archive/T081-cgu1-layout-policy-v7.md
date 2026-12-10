@@ -45,8 +45,8 @@ attribution to explain away rather than measure: Stage 17's
 `-23/-58` `(%rbp)` spills from `run_frame_dispatch::<false>` /
 `Vm::dispatch::<false>`.
 
-Success criteria, all met: (1) a qualified v7 whose `instruction_band` sits at
-the `1.01` floor `layout_rule.py:56` already applies; (2) a documented statement
+Success criteria, all met: (1) a qualified v7 whose `instruction_band` is at the
+resolution of real work rather than of build drift; (2) a documented statement
 of how Stage `<= 18` figures relate to v7 ones — the answer is that they do not
 convert; (3) the `mod 64` offset gap closed — met mechanically, though the
 bridge then showed the gap never mattered (§Decisions).
@@ -170,11 +170,30 @@ The full record, including every case's band, is in
 [diagnostics](diagnostics/T081-v7-qualification/README.md).
 
 - **Instruction bands, the point of the exercise**: per-case median
-  `1.00690 -> 1.00080`, an `8.6x` tightening, with **`85` of `86` cases at or
-  below the `1.01` floor** `layout_rule.py:56` already applied, so the floor now
-  binds instead of a drift allowance under it. A per-case ratio off `1.000` by
+  `1.00690 -> 1.00080`, an `8.6x` tightening. A per-case ratio off `1.000` by
   more than `0.08%` now means changed work; under v6 anything under `0.69%` was
   unattributable, and establishing that twice cost a day each.
+- **What this did *not* buy, correcting the lead's own earlier framing**: it did
+  not tighten any gate. `layout_rule.py:56` takes
+  `max(1.01, instruction_band)`, and the band exceeded `1.01` for `2` of `86`
+  cases under v6 and for `1` under v7, so the effective per-case instruction
+  gate was `1.01` before and is `1.01` now — marginally *looser*, by one case.
+  The `1.0069` median band was never the gate for the other `84`; the floor was
+  already binding. **v7 bought attribution resolution, not gate precision**, and
+  Stage 19 therefore faces exactly the bar Stage 18 did. An earlier wording here
+  and in [the qualification record](../diagnostics/T081-v7-qualification/README.md)
+  said the floor "now binds instead of a drift allowance under it", conflating
+  the A/A noise floor with the verdict threshold; the merge commit `ae81b4fb`
+  carries the same conflation and cannot be rewritten.
+- **Open question this creates, deliberately not answered here**: with bands at
+  `1.0008`, the `1.01` floor is now `12x` the measured noise, so a real per-case
+  instruction regression just under `1%` passes silently. Lowering the floor
+  would spend the new precision — but a tighter gate rejects good work, and
+  Stage 17 already has a recorded instance of the lead setting a gate `7x`
+  tighter than the band and wrongly reverting a sub-step for it. Deciding this
+  needs a measurement of how much past accepted work a lower floor would have
+  rejected, and it belongs to
+  [T022](../T022-performance-priority-controller.md), not to a stage.
 - **Wall bands tightened, against first appearances**: the maximum rose
   (`1.11317 -> 1.27602`) while the **median fell** (`1.05013 -> 1.03412`), with
   only `5` of `86` widening by over `2%`. The maximum is one case,
