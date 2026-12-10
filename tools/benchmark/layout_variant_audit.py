@@ -3,6 +3,20 @@
 Resolve PC-relative references to symbols/sections so relocation bytes may
 change while instructions, targets and symbol-relative offsets remain exact.
 Only the last function's trailing section filler may differ.
+
+An instruction's absolute operand is symbolized only when the mnemonic takes a
+relative *code* target, because such a target moves with the code and a symbolic
+form is what makes it shift-invariant. `BRANCHES` is the closed set of x86-64
+mnemonics `otool` renders that way: every `j*` (including `jrcxz`/`jecxz`),
+`call*`, `loop*`, and `xbegin`. Do not widen this to "any in-range immediate":
+a true constant does not move with the code, so symbolizing it would resolve to
+different symbols on either side of a shift and manufacture the drift this audit
+exists to detect. Every other operand form is already shift-invariant -- a
+register, an `%rip` displacement, or an immediate.
+
+`otool` also mis-decodes data and jump tables as instructions, so a body can
+contain a nonsense mnemonic with a real-looking operand; that is why the set is
+defined by what the decoder can emit rather than by what the compiler can.
 """
 from __future__ import annotations
 
@@ -12,6 +26,9 @@ import re
 import struct
 
 from .layout_identity import command, digest
+
+# Closed set of mnemonics whose absolute operand otool prints is a code target.
+BRANCHES = ('j', 'call', 'loop', 'xbegin')
 
 def sections(binary):
     """Read section address ranges from a thin x86_64 Mach-O executable."""
@@ -87,9 +104,9 @@ def inspect(binary, out, tag):
         following = instructions[i+1][0] if i+1 < len(instructions) else text[0] + text[1]
         operands = re.sub(r'(-?0x[0-9a-f]+)\(%rip\)',
             lambda m: 'RIP[' + (target(following + int(m[1], 16)) or 'RAW:' + m[1]) + ']', operands)
-        branch = operation.startswith(('j', 'call', 'loop'))
+        branch = operation.startswith(BRANCHES)
         if operation in ('rep', 'repne', 'repe', 'bnd'):
-            branch = bool(re.match(r'(?:j\w*|call\w*|loop\w*)\s+', operands))
+            branch = bool(re.match(r'(?:j\w*|call\w*|loop\w*|xbegin)\s+', operands))
         if branch:
             operands = re.sub(r'(?<![\w$])0x[0-9a-f]+$',
                 lambda m: target(int(m[0], 16)) or 'RAW_REL:' + hex(int(m[0], 16) - following), operands)
@@ -136,7 +153,11 @@ def audit(natural, variant, pad):
         if name == last:
             body, other = strip_tail(body), strip_tail(other)
         if body != other:
-            raise ValueError(f'layout audit: body drift in {name}')
+            where = next((i for i, (x, y) in enumerate(zip(body, other)) if x != y), min(len(body), len(other)))
+            got = other[where] if where < len(other) else '<end>'
+            want = body[where] if where < len(body) else '<end>'
+            raise ValueError(f'layout audit: body drift in {name} at instruction {where} '
+                             f'of {len(body)}: natural {want!r} vs variant {got!r}')
     return {'functions': len(original), 'pad_bytes': pad,
             'actual_uniform_shift': shift, 'text_section_shift': text_shift,
             'section_relative_shift': relative_shift, 'declared_nops_verified': True,

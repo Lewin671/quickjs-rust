@@ -113,13 +113,36 @@ qjs_build_cli_bin() {
   printf '%s\n' "$bin"
 }
 
+# Echoes a short, self-describing cache directory name derived from the exact
+# `tools.benchmark.build_cache.RUST_RECIPE` (`cargo_args` + `environment`) that
+# `qjs_build_revision` will invoke, so a recipe change can never collide with a
+# stale cached executable.
+qjs_recipe_cache_key() {
+  local root="$1"
+  (
+    cd "$root" && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$root" python3 -c '
+import hashlib, json
+from tools.benchmark.build_cache import RUST_RECIPE
+payload = json.dumps(
+    {"cargo_args": RUST_RECIPE["cargo_args"], "environment": RUST_RECIPE["environment"]},
+    sort_keys=True,
+    separators=(",", ":"),
+).encode("utf-8")
+print("recipe-" + hashlib.sha256(payload).hexdigest()[:12])
+'
+  )
+}
+
 # Builds qjs-cli (release) for one exact commit in a clean detached worktree
-# and caches the executable as target/perf-loop/rev-<sha>/qjs; echoes its path.
-# A clean worktree is what lets a build receipt state `dirty: false`. Usage:
+# and caches the executable under target/perf-loop/<recipe-key>/rev-<sha>/qjs;
+# echoes its path. A clean worktree is what lets a build receipt state
+# `dirty: false`. Usage:
 #   bin="$(qjs_build_revision "$ROOT_DIR" "$cargo_bin" <sha>)"
 qjs_build_revision() {
   local root="$1" cargo_bin="$2" sha="$3"
-  local cache="$root/target/perf-loop/compiler-fat16-abort-v1"
+  local recipe_key
+  recipe_key="$(qjs_recipe_cache_key "$root")" || return 1
+  local cache="$root/target/perf-loop/$recipe_key"
   local bin="$cache/rev-$sha/qjs"
   if [ ! -x "$bin" ]; then
     local worktree
@@ -128,7 +151,7 @@ qjs_build_revision() {
     echo "building qjs at $sha" >&2
     git -C "$root" worktree add --detach --quiet "$worktree" "$sha" || return 1
     local built
-    if ! built="$(cd "$root" && PYTHONPATH="$root" python3 -m tools.benchmark.build_cache \
+    if ! built="$(cd "$root" && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$root" python3 -m tools.benchmark.build_cache \
         build-rust --cargo "$cargo_bin" --source "$worktree" --target-dir "$cache/build-rev")"; then
       git -C "$root" worktree remove --force "$worktree"
       return 1

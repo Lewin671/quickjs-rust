@@ -15,7 +15,7 @@ from .build_cache import RUST_RECIPE
 from .build_cache_identity import effective_build_environment, cargo_configuration_identity
 
 ROOT = Path(__file__).resolve().parents[2]
-OFFSETS = (0, 16, 64, 240, 512, 1008)
+OFFSETS = (0, 16, 32, 240, 512, 1008)
 
 
 def node_identity(node: str) -> str:

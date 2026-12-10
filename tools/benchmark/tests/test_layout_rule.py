@@ -235,6 +235,16 @@ class QualificationTests(unittest.TestCase):
             data = policy()
             path.write_text(json.dumps(data))
             self.assertEqual(load_policy(path, digest(path), live=False)['cases'], data['cases'])
+            other_offsets = [0, 16, 64, 240, 512, 1008] if list(OFFSETS)[2] != 64 else [0, 16, 32, 240, 512, 1008]
+            historical = {**data, 'offsets': other_offsets}
+            historical_path = Path(tmp) / 'historical.json'
+            historical_path.write_text(json.dumps(historical))
+            self.assertEqual(load_policy(historical_path, digest(historical_path), live=False)['offsets'],
+                             historical['offsets'])
+            with patch('tools.benchmark.layout_policy.host_identity', return_value=data['host']), \
+                 patch('tools.benchmark.layout_policy.platform.node', return_value='iMac.local'):
+                with self.assertRaisesRegex(ValueError, 'offsets mismatch'):
+                    load_policy(historical_path, digest(historical_path), live=True)
             with self.assertRaises(ValueError):
                 load_policy(path, '0'*64, live=False)
             with patch('tools.benchmark.layout_policy.host_identity', return_value={}):
@@ -298,6 +308,19 @@ class StaticAuditTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 audit(base, value, 16)
 
+
+    def test_relative_code_target_mnemonics_are_the_closed_otool_set(self):
+        """A shift-variant absolute operand is only symbolized for code targets.
+
+        `otool` mis-decodes data and jump tables as instructions, so a body can
+        hold a nonsense mnemonic with a real-looking absolute operand. Under
+        `codegen-units=1` that produced an `xbegin` in `atomics_notify` whose
+        operand moved with the pad and failed the audit as body drift. Widening
+        this to any in-range immediate would be wrong: a true constant does not
+        move with the code, so symbolizing it would manufacture drift.
+        """
+        from tools.benchmark.layout_variant_audit import BRANCHES
+        self.assertEqual(BRANCHES, ('j', 'call', 'loop', 'xbegin'))
 
     def test_section_page_relocation_preserves_declared_padding_and_function_bodies(self):
         base = {'addresses': {'first': 0x2000, 'last': 0x2100},

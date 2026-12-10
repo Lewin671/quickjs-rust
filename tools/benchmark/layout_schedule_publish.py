@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import platform
+import re
 import subprocess
 from pathlib import Path
 
@@ -28,9 +29,22 @@ def formal_stage(plan, target):
     return target/'bundle/summary.json'
 
 
+def policy_version_labels(plan):
+    """Derive comparison labels and output suffix from the parent policy or plan."""
+    match = re.search(r'-(v\d+)$', Path(plan['parent_policy']).stem)
+    parent_label = match.group(1) if match else 'parent'
+    policy_label = plan.get('policy_version')
+    if not policy_label:
+        policy_label = f'v{int(parent_label[1:]) + 1}' if match else 'candidate'
+    return parent_label, policy_label
+
+
 def qualify_stage(args, plan, out):
     from .layout_schedule_bands import inputs
-    from .layout_schedule_qualification import qualify, replay_formal, compare_bands
+    from .layout_schedule_qualification import (
+        FORMAL_PRECISION_RULE, FORMAL_PRECISION_VALIDATION,
+        qualify, replay_formal, compare_bands,
+    )
     from .layout_policy import load_policy
     from .layout_qualification import replay_calibration
     from .layout_continuation import replay as replay_screen
@@ -44,7 +58,7 @@ def qualify_stage(args, plan, out):
     rebuilt['calibration_plan'] = {'path': str(args.plan), 'sha256': digest(args.plan)}
     if seed != rebuilt:
         raise ValueError('seed differs from frozen replayed estimators/plan')
-    parent = load_policy(Path(plan['parent_policy']), plan['parent_sha256'])
+    parent = load_policy(Path(plan['parent_policy']), plan['parent_sha256'], live=False)
     pilots, extensions, evidence = {}, {}, {}
     for root in args.pilot:
         path = receipt(root)
@@ -87,17 +101,23 @@ def qualify_stage(args, plan, out):
             raise ValueError('formal continuation identity mismatch')
         formal_extended[name] = ratios
         evidence['formal-power/' + name] = record
-    policy = qualify(seed, pilots, formal, extensions, formal_extended)
+    policy = qualify(
+        seed, pilots, formal, extensions, formal_extended,
+        formal_precision_rule=parent.get('formal_precision_rule') or FORMAL_PRECISION_RULE,
+        formal_precision_validation=parent.get('formal_precision_validation') or FORMAL_PRECISION_VALIDATION,
+    )
     for label, path in (('seed', args.seed), ('plan',args.plan), ('formal-summary',formal_summary),
                         ('formal-load',snap), ('host-attestation',attestation)):
         evidence[label] = {'path':str(path), 'sha256':digest(path)}
     policy['evidence'] = {**seed['evidence'], **evidence}
     policy['parent_policy_sha256'] = plan['parent_sha256']
+    parent_label, policy_label = policy_version_labels(plan)
     write_json(out/'qualification.json', policy)
-    write_json(out/'band-comparison.json', compare_bands(parent, policy))
+    write_json(out/'band-comparison.json', compare_bands(parent, policy, parent_label, policy_label))
     if policy['qualified']:
-        write_json(out/'policy-v5.json', policy)
-        (out/'policy-v5.sha256').write_text(digest(out/'policy-v5.json') + '\n')
+        policy_path = out / f'policy-{policy_label}.json'
+        write_json(policy_path, policy)
+        (out / f'policy-{policy_label}.sha256').write_text(digest(policy_path) + '\n')
     print(json.dumps({'qualified':policy['qualified'], 'failures':policy['failures'],
                       'sha256':digest(out/'qualification.json')}, indent=2))
     return 0 if policy['qualified'] else 3

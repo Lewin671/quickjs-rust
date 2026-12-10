@@ -67,10 +67,10 @@ tool and artifact meanings are in [benchmarking.md](benchmarking.md).
   shift and the panel reports exactly **half** the alignment penalty, never zero and never all of it. That is structural —
   no offset list fixes it. It split `34` of `86` cases' wall by over `3%` along that parity in Stage 18 and pushed a case
   past its band at identical instructions, so report the two classes first ([Stage 18](../tasks/proposals/T077-exec-core-stage18.md)).
-- **A changed instruction count is never placement, but not always real work.** No number of layouts explains
-  a per-case instruction ratio off `1.000`; under `codegen-units=16` it can still be build partitioning, when a
-  size change elsewhere moves rustc's CGU merge so a pre-link inline unswitches a loop in an untouched
-  function ([Stage 17](../tasks/proposals/T077-exec-core-stage17.md)).
+- **A changed instruction count is never placement, but not always real work.** No number of layouts explains a
+  per-case ratio off `1.000`; with more than one codegen unit it can still be build partitioning, a size change
+  elsewhere moving rustc's CGU merge ([Stage 17](../tasks/proposals/T077-exec-core-stage17.md)). The recipe pins one
+  unit to remove that — so **a ratio is valid only against its own recipe**: a recipe change voids it, never rescales it.
 - **Read the binding per-case bands in `benchmarks/policies/` before setting a gate.** The artifact records A/A bands *per
   case* for this host/toolchain/recipe (not one number for all), that CGU drift included, the verdict code floors them at
   `1.01`, and it outranks ad-hoc rebuilds: **a tighter gate rejects good work**, and a figure inside a band is not a win.

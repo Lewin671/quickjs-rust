@@ -99,7 +99,7 @@ def load_policy(path: Path, sha256: str, *, live=True):
         raise ValueError('unsupported layout policy schema')
     if policy.get('qualified') is not True:
         raise ValueError('layout policy is not qualified')
-    if policy.get('offsets') != list(OFFSETS):
+    if live and policy.get('offsets') != list(OFFSETS):
         raise ValueError('layout policy offsets mismatch')
     if live and (policy['host'] != host_identity() or not same_node(policy.get('host_node'), platform.node())):
         raise ValueError('layout policy host/recipe mismatch: recalibration required')

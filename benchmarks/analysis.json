@@ -29,7 +29,7 @@
       "tools/benchmark/schema.py",
       "tools/benchmark/statistics.py"
     ],
-    "aggregate_sha256": "8c0a06d2df7348d13129d8eb941976adda15cba4ed87f35f1a0ec209b62e1e54"
+    "aggregate_sha256": "2244998fa1e8802fe3381cbb214aa9efa11c90daadc22280e6116af84d1380ab"
   },
   "bootstrap": {
     "samples": 20000,

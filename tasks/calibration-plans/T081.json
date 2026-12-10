@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "measurement_schedule": {"kind": "case-shards-v1", "workers": 4},
+  "policy_version": "v7",
+  "parent_policy": "benchmarks/policies/imac-x86_64-rust1.95-fat16-layout-v6.json",
+  "parent_sha256": "be123f7c5cfd46aa863467256eb8bf6947ff64f72541efc371f05a36c5535a31",
+  "portfolio_source_revision": "94efda729e128cefdeda204dd12e67490ee49fbf",
+  "portfolio_image": "a8d4526fa7b1b8e564d457ed98d6e47681f3d885d56cdf59c856127d5a782e1e",
+  "npm_source_revision": "94efda729e128cefdeda204dd12e67490ee49fbf",
+  "npm_image": "a8d4526fa7b1b8e564d457ed98d6e47681f3d885d56cdf59c856127d5a782e1e",
+  "npm_matrix": "20261210T102952Z-t081-build-matrix-r2/out/matrix/identity.json",
+  "formal_revision": "94efda729e128cefdeda204dd12e67490ee49fbf",
+  "formal_lane_schedule": "workers-4",
+  "max_load_replacements": 3
+}
