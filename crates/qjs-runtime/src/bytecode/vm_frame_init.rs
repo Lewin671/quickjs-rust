@@ -776,20 +776,28 @@ impl<'a, 's> Vm<'a, 's> {
     ) -> Option<(u32, u32)> {
         use super::vm_call_fast::{
             FAST_CALL_CLEAN_SIMPLE, FAST_CALL_DIRECT_MUTABLE_UPVALUES, FAST_CALL_KIND_MASK,
-            FAST_CALL_NO_UPVALUES, FAST_CALL_READONLY_UPVALUES,
+            FAST_CALL_NO_UPVALUES, FAST_CALL_READONLY_UPVALUES, FAST_CALL_SLOPPY_DIRECT,
         };
         if forcing || (raw_kind & FAST_CALL_CLEAN_SIMPLE) == 0 {
             return None;
         }
         let kind = raw_kind & FAST_CALL_KIND_MASK;
-        let (kind_flag, init_mutable, realm_binding_slots) = match kind {
-            FAST_CALL_NO_UPVALUES => (0_u32, 0_u128, 0_u128),
-            FAST_CALL_READONLY_UPVALUES => (
+        debug_assert!(matches!(
+            kind,
+            FAST_CALL_NO_UPVALUES
+                | FAST_CALL_READONLY_UPVALUES
+                | FAST_CALL_DIRECT_MUTABLE_UPVALUES
+                | FAST_CALL_SLOPPY_DIRECT
+        ));
+        let (kind_flag, init_mutable, realm_binding_slots) = if kind == FAST_CALL_READONLY_UPVALUES
+        {
+            (
                 READONLY_UPVALUES | FAST_CAPTURED_CELLS,
                 0_u128,
                 func.realm_upvalue_slots & tpl.received_upvalue_mask,
-            ),
-            FAST_CALL_DIRECT_MUTABLE_UPVALUES => (
+            )
+        } else if kind >= FAST_CALL_DIRECT_MUTABLE_UPVALUES {
+            (
                 DIRECT_MUTABLE_UPVALUES | FAST_CAPTURED_CELLS,
                 if func.has_initialized_mutable_upvalues() {
                     tpl.initialized_mutable_cells
@@ -797,8 +805,9 @@ impl<'a, 's> Vm<'a, 's> {
                     0_u128
                 },
                 func.realm_upvalue_slots & tpl.received_upvalue_mask,
-            ),
-            _ => unreachable!("FAST_CALL_CLEAN_SIMPLE set only on admitted kinds"),
+            )
+        } else {
+            (0_u32, 0_u128, 0_u128)
         };
         let strict_flag = if func.is_strict { STRICT } else { 0 };
         active.slow_flags = 0;

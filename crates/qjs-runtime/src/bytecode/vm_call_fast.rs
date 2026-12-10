@@ -67,7 +67,7 @@ fn classify_direct_leaf_kind(
     } else if !tpl.has_dynamic_high_locals
         && match base_kind {
             FAST_CALL_NO_UPVALUES | FAST_CALL_READONLY_UPVALUES => true,
-            FAST_CALL_DIRECT_MUTABLE_UPVALUES => {
+            FAST_CALL_DIRECT_MUTABLE_UPVALUES | FAST_CALL_SLOPPY_DIRECT => {
                 func.has_initialized_mutable_upvalues() || tpl.initialized_mutable_cells == 0
             }
             _ => false,
@@ -79,7 +79,10 @@ fn classify_direct_leaf_kind(
         }
         if matches!(
             base_kind,
-            FAST_CALL_NO_UPVALUES | FAST_CALL_READONLY_UPVALUES | FAST_CALL_DIRECT_MUTABLE_UPVALUES
+            FAST_CALL_NO_UPVALUES
+                | FAST_CALL_READONLY_UPVALUES
+                | FAST_CALL_DIRECT_MUTABLE_UPVALUES
+                | FAST_CALL_SLOPPY_DIRECT
         ) && tpl.contiguous_param_base != NO_REG
             && !bytecode.reg_code.insts.is_empty()
             && (!func.lexical_this || !tpl.uses_this)
@@ -939,6 +942,63 @@ mod tests {
         assert_eq!(
             realm_upval_kind & FAST_CALL_IN_DISPATCH,
             FAST_CALL_IN_DISPATCH
+        );
+
+        // Unbound sloppy global assignment requires reference hooks (`0x85`) and must stay off
+        // CLEAN_SIMPLE / FAST_CALL_IN_DISPATCH so reference selection runs before RHS evaluation.
+        let unbound_sloppy = eval_fn(
+            &mut root,
+            "(function() { let c = 0; return function f(x) { if (x < 0) { sloppyLeak = x; } c += x; return c; }; })()",
+        );
+        let unbound_sloppy_kind =
+            fast_call_kind_if_admitted(&unbound_sloppy).expect("unbound sloppy admitted");
+        assert_eq!(
+            unbound_sloppy_kind & super::FAST_CALL_KIND_MASK,
+            super::FAST_CALL_SLOPPY_DIRECT
+        );
+        assert_ne!(unbound_sloppy_kind & super::FAST_CALL_NEEDS_REF_HOOKS, 0);
+        assert_eq!(
+            unbound_sloppy_kind & (FAST_CALL_CLEAN_SIMPLE | FAST_CALL_IN_DISPATCH),
+            0
+        );
+
+        // Bound global sloppy assignment skips reference hooks and is admitted to FAST_CALL_IN_DISPATCH.
+        let sloppy_direct = eval_fn(
+            &mut root,
+            "var boundSloppy = 0; (function() { let c = 0; return function f(x) { if (x < 0) { boundSloppy = x; } c += x; return c; }; })()",
+        );
+        let sloppy_kind =
+            fast_call_kind_if_admitted(&sloppy_direct).expect("sloppy direct admitted");
+        assert_eq!(
+            sloppy_kind & super::FAST_CALL_KIND_MASK,
+            super::FAST_CALL_SLOPPY_DIRECT
+        );
+        assert_eq!(
+            sloppy_kind & (FAST_CALL_CLEAN_SIMPLE | FAST_CALL_IN_DISPATCH),
+            FAST_CALL_CLEAN_SIMPLE | FAST_CALL_IN_DISPATCH
+        );
+
+        // A sloppy_global_fallback slot >= 32 must set has_dynamic_high_locals and
+        // stay off CLEAN_SIMPLE / FAST_CALL_IN_DISPATCH so header.written (u32) cannot truncate it.
+        let mut high_sloppy_vars = String::new();
+        for i in 0..35 {
+            high_sloppy_vars.push_str(&format!("var v{i} = {i}; "));
+        }
+        let high_sloppy = eval_fn(
+            &mut root,
+            &format!(
+                "var highBoundSloppy = 0; (function() {{ let c = 0; return function hf(x) {{ {high_sloppy_vars} if (x < 0) {{ highBoundSloppy = x; }} c += x + v34; return c; }}; }})()"
+            ),
+        );
+        let high_sloppy_kind =
+            fast_call_kind_if_admitted(&high_sloppy).expect("high sloppy direct admitted");
+        assert_eq!(
+            high_sloppy_kind & super::FAST_CALL_KIND_MASK,
+            super::FAST_CALL_SLOPPY_DIRECT
+        );
+        assert_eq!(
+            high_sloppy_kind & (FAST_CALL_CLEAN_SIMPLE | FAST_CALL_IN_DISPATCH),
+            0
         );
     }
 
