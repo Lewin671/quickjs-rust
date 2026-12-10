@@ -905,718 +905,1663 @@
   },
   "ranked_shortlist_priced_reach": [
     {
-      "rank": 1,
-      "id": "in_dispatch_regop_new",
-      "carried": "candidate_3",
-      "touches_dispatch_rs": true,
-      "reach": {
-        "development": {
-          "geomean_ratio": 0.999187,
-          "pct_saved": 0.0813,
-          "cases_gt_0_08pct": 2
-        },
-        "external": {
-          "geomean_ratio": 0.995122,
-          "pct_saved": 0.4878,
-          "cases_gt_0_08pct": 6
-        },
-        "broad": {
-          "geomean_ratio": 1.0,
-          "pct_saved": 0.0,
-          "cases_gt_0_08pct": 0
-        },
-        "sentinel": {
-          "geomean_ratio": 0.99998,
-          "pct_saved": 0.002,
-          "cases_gt_0_08pct": 0
-        },
-        "portfolio": {
-          "geomean_ratio": 0.997349,
-          "pct_saved": 0.2651,
-          "cases_gt_0_08pct": 8
-        },
-        "top_cases": [
-          {
-            "case": "external/jetstream3-js-subset/raytrace-public-class-fields",
-            "pct_saved": 8.852,
-            "est_insns_saved": 481486950
-          },
-          {
-            "case": "external/sunspider-1.0/access-binary-trees",
-            "pct_saved": 7.214,
-            "est_insns_saved": 17804500
-          },
-          {
-            "case": "external/jetstream3-js-subset/cdjs",
-            "pct_saved": 2.843,
-            "est_insns_saved": 155041700
-          },
-          {
-            "case": "external/sunspider-1.0/crypto-aes",
-            "pct_saved": 1.033,
-            "est_insns_saved": 2974000
-          },
-          {
-            "case": "external/jetstream3-js-subset/hash-map",
-            "pct_saved": 0.995,
-            "est_insns_saved": 58501000
-          },
-          {
-            "case": "development/immutable/persistent",
-            "pct_saved": 0.372,
-            "est_insns_saved": 49334700
-          },
-          {
-            "case": "development/moment/dates",
-            "pct_saved": 0.364,
-            "est_insns_saved": 88350600
-          },
-          {
-            "case": "external/kraken-1.1/stanford-crypto-pbkdf2",
-            "pct_saved": 0.115,
-            "est_insns_saved": 13726200
-          }
-        ]
-      }
-    },
-    {
-      "rank": 2,
       "id": "fast_call_k0x00_unknown_resolution",
       "carried": "new_from_candidate_5_audit",
       "touches_dispatch_rs": false,
-      "reach": {
-        "development": {
-          "geomean_ratio": 0.999763,
-          "pct_saved": 0.0237,
-          "cases_gt_0_08pct": 1
-        },
-        "external": {
-          "geomean_ratio": 0.999956,
-          "pct_saved": 0.0044,
-          "cases_gt_0_08pct": 1
-        },
-        "broad": {
-          "geomean_ratio": 0.993293,
-          "pct_saved": 0.6707,
-          "cases_gt_0_08pct": 1
-        },
-        "sentinel": {
-          "geomean_ratio": 0.999983,
-          "pct_saved": 0.0017,
-          "cases_gt_0_08pct": 0
-        },
-        "portfolio": {
-          "geomean_ratio": 0.997994,
-          "pct_saved": 0.2006,
-          "cases_gt_0_08pct": 3
-        },
-        "top_cases": [
-          {
-            "case": "broad/closure_allocation_call",
-            "pct_saved": 15.45,
-            "est_insns_saved": 35000350
+      "price_basis": "derived_asm_and_sample",
+      "upper_bound_caveat": "Assumes eager/in-dispatch resolution covers all 160,174 k0x00 calls (100k broad/closure_allocation_call, 40k lodash, 18k cdjs).",
+      "reach_range": {
+        "low": {
+          "development": {
+            "geomean_ratio": 0.999782,
+            "pct_saved": 0.0218,
+            "cases_gt_0_08pct": 1
           },
-          {
-            "case": "development/lodash/transform",
-            "pct_saved": 0.23,
-            "est_insns_saved": 22086900
+          "external": {
+            "geomean_ratio": 0.99996,
+            "pct_saved": 0.004,
+            "cases_gt_0_08pct": 1
           },
-          {
-            "case": "external/jetstream3-js-subset/cdjs",
-            "pct_saved": 0.182,
-            "est_insns_saved": 9935200
+          "broad": {
+            "geomean_ratio": 0.992249,
+            "pct_saved": 0.7751,
+            "cases_gt_0_08pct": 1
+          },
+          "sentinel": {
+            "geomean_ratio": 0.999988,
+            "pct_saved": 0.0012,
+            "cases_gt_0_08pct": 0
+          },
+          "portfolio": {
+            "geomean_ratio": 0.997694,
+            "pct_saved": 0.2306,
+            "cases_gt_0_08pct": 3
           }
-        ]
-      }
+        },
+        "central": {
+          "development": {
+            "geomean_ratio": 0.999647,
+            "pct_saved": 0.0353,
+            "cases_gt_0_08pct": 1
+          },
+          "external": {
+            "geomean_ratio": 0.999936,
+            "pct_saved": 0.0064,
+            "cases_gt_0_08pct": 1
+          },
+          "broad": {
+            "geomean_ratio": 0.988691,
+            "pct_saved": 1.1309,
+            "cases_gt_0_08pct": 1
+          },
+          "sentinel": {
+            "geomean_ratio": 0.999981,
+            "pct_saved": 0.0019,
+            "cases_gt_0_08pct": 0
+          },
+          "portfolio": {
+            "geomean_ratio": 0.996624,
+            "pct_saved": 0.3376,
+            "cases_gt_0_08pct": 3
+          },
+          "top_cases": [
+            {
+              "case": "broad/closure_allocation_call",
+              "pct_saved": 24.72,
+              "est_insns_saved": 56000560
+            },
+            {
+              "case": "development/lodash/transform",
+              "pct_saved": 0.345,
+              "est_insns_saved": 33115655
+            },
+            {
+              "case": "external/jetstream3-js-subset/cdjs",
+              "pct_saved": 0.214,
+              "est_insns_saved": 11684530
+            }
+          ]
+        },
+        "high": {
+          "development": {
+            "geomean_ratio": 0.999533,
+            "pct_saved": 0.0467,
+            "cases_gt_0_08pct": 1
+          },
+          "external": {
+            "geomean_ratio": 0.999916,
+            "pct_saved": 0.0084,
+            "cases_gt_0_08pct": 1
+          },
+          "broad": {
+            "geomean_ratio": 0.984798,
+            "pct_saved": 1.5202,
+            "cases_gt_0_08pct": 1
+          },
+          "sentinel": {
+            "geomean_ratio": 0.999975,
+            "pct_saved": 0.0025,
+            "cases_gt_0_08pct": 0
+          },
+          "portfolio": {
+            "geomean_ratio": 0.995457,
+            "pct_saved": 0.4543,
+            "cases_gt_0_08pct": 3
+          }
+        }
+      },
+      "rank": 1
     },
     {
-      "rank": 3,
+      "id": "in_dispatch_regop_new",
+      "carried": "candidate_3",
+      "touches_dispatch_rs": true,
+      "price_basis": "derived_asm_and_sample",
+      "upper_bound_caveat": "Upper bound assumes both ordinary direct-leaf JS constructors (492k) AND base class constructors with public fields (717k raytrace).",
+      "reach_range": {
+        "low": {
+          "development": {
+            "geomean_ratio": 0.9994,
+            "pct_saved": 0.06,
+            "cases_gt_0_08pct": 2
+          },
+          "external": {
+            "geomean_ratio": 0.996987,
+            "pct_saved": 0.3013,
+            "cases_gt_0_08pct": 6
+          },
+          "broad": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "sentinel": {
+            "geomean_ratio": 0.999988,
+            "pct_saved": 0.0012,
+            "cases_gt_0_08pct": 0
+          },
+          "portfolio": {
+            "geomean_ratio": 0.998352,
+            "pct_saved": 0.1648,
+            "cases_gt_0_08pct": 8
+          }
+        },
+        "central": {
+          "development": {
+            "geomean_ratio": 0.999077,
+            "pct_saved": 0.0923,
+            "cases_gt_0_08pct": 2
+          },
+          "external": {
+            "geomean_ratio": 0.995301,
+            "pct_saved": 0.4699,
+            "cases_gt_0_08pct": 6
+          },
+          "broad": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "sentinel": {
+            "geomean_ratio": 0.999985,
+            "pct_saved": 0.0015,
+            "cases_gt_0_08pct": 0
+          },
+          "portfolio": {
+            "geomean_ratio": 0.99743,
+            "pct_saved": 0.257,
+            "cases_gt_0_08pct": 8
+          },
+          "top_cases": [
+            {
+              "case": "external/sunspider-1.0/access-binary-trees",
+              "pct_saved": 8.286,
+              "est_insns_saved": 20451866
+            },
+            {
+              "case": "external/jetstream3-js-subset/raytrace-public-class-fields",
+              "pct_saved": 7.323,
+              "est_insns_saved": 398333777
+            },
+            {
+              "case": "external/jetstream3-js-subset/cdjs",
+              "pct_saved": 2.774,
+              "est_insns_saved": 151288165
+            },
+            {
+              "case": "external/jetstream3-js-subset/hash-map",
+              "pct_saved": 1.022,
+              "est_insns_saved": 60074205
+            },
+            {
+              "case": "external/sunspider-1.0/crypto-aes",
+              "pct_saved": 0.806,
+              "est_insns_saved": 2319720
+            },
+            {
+              "case": "development/immutable/persistent",
+              "pct_saved": 0.444,
+              "est_insns_saved": 58786474
+            },
+            {
+              "case": "development/moment/dates",
+              "pct_saved": 0.417,
+              "est_insns_saved": 101169849
+            },
+            {
+              "case": "external/kraken-1.1/stanford-crypto-pbkdf2",
+              "pct_saved": 0.124,
+              "est_insns_saved": 14882451
+            }
+          ]
+        },
+        "high": {
+          "development": {
+            "geomean_ratio": 0.998777,
+            "pct_saved": 0.1223,
+            "cases_gt_0_08pct": 2
+          },
+          "external": {
+            "geomean_ratio": 0.993733,
+            "pct_saved": 0.6267,
+            "cases_gt_0_08pct": 6
+          },
+          "broad": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "sentinel": {
+            "geomean_ratio": 0.999979,
+            "pct_saved": 0.0021,
+            "cases_gt_0_08pct": 0
+          },
+          "portfolio": {
+            "geomean_ratio": 0.996573,
+            "pct_saved": 0.3427,
+            "cases_gt_0_08pct": 8
+          }
+        }
+      },
+      "sensitivity_ordinary_js_only": {
+        "low": {
+          "development": {
+            "geomean_ratio": 0.9994,
+            "pct_saved": 0.06,
+            "cases_gt_0_08pct": 2
+          },
+          "external": {
+            "geomean_ratio": 0.998063,
+            "pct_saved": 0.1937,
+            "cases_gt_0_08pct": 5
+          },
+          "broad": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "sentinel": {
+            "geomean_ratio": 0.999988,
+            "pct_saved": 0.0012,
+            "cases_gt_0_08pct": 0
+          },
+          "portfolio": {
+            "geomean_ratio": 0.998915,
+            "pct_saved": 0.1085,
+            "cases_gt_0_08pct": 7
+          }
+        },
+        "central": {
+          "development": {
+            "geomean_ratio": 0.999077,
+            "pct_saved": 0.0923,
+            "cases_gt_0_08pct": 2
+          },
+          "external": {
+            "geomean_ratio": 0.996984,
+            "pct_saved": 0.3016,
+            "cases_gt_0_08pct": 5
+          },
+          "broad": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "sentinel": {
+            "geomean_ratio": 0.999985,
+            "pct_saved": 0.0015,
+            "cases_gt_0_08pct": 0
+          },
+          "portfolio": {
+            "geomean_ratio": 0.998313,
+            "pct_saved": 0.1687,
+            "cases_gt_0_08pct": 7
+          },
+          "top_cases": [
+            {
+              "case": "external/sunspider-1.0/access-binary-trees",
+              "pct_saved": 8.286,
+              "est_insns_saved": 20451866
+            },
+            {
+              "case": "external/jetstream3-js-subset/cdjs",
+              "pct_saved": 2.774,
+              "est_insns_saved": 151288165
+            },
+            {
+              "case": "external/jetstream3-js-subset/hash-map",
+              "pct_saved": 1.022,
+              "est_insns_saved": 60074205
+            },
+            {
+              "case": "external/sunspider-1.0/crypto-aes",
+              "pct_saved": 0.806,
+              "est_insns_saved": 2319720
+            },
+            {
+              "case": "development/immutable/persistent",
+              "pct_saved": 0.444,
+              "est_insns_saved": 58786474
+            },
+            {
+              "case": "development/moment/dates",
+              "pct_saved": 0.417,
+              "est_insns_saved": 101169849
+            },
+            {
+              "case": "external/kraken-1.1/stanford-crypto-pbkdf2",
+              "pct_saved": 0.124,
+              "est_insns_saved": 14882451
+            }
+          ]
+        },
+        "high": {
+          "development": {
+            "geomean_ratio": 0.998777,
+            "pct_saved": 0.1223,
+            "cases_gt_0_08pct": 2
+          },
+          "external": {
+            "geomean_ratio": 0.995972,
+            "pct_saved": 0.4028,
+            "cases_gt_0_08pct": 5
+          },
+          "broad": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "sentinel": {
+            "geomean_ratio": 0.999979,
+            "pct_saved": 0.0021,
+            "cases_gt_0_08pct": 0
+          },
+          "portfolio": {
+            "geomean_ratio": 0.997747,
+            "pct_saved": 0.2253,
+            "cases_gt_0_08pct": 7
+          }
+        }
+      },
+      "rank": 2
+    },
+    {
       "id": "captured_non_number_binary_and_cmpjf_plus_rel",
       "carried": "new_sweep_discovery",
       "touches_dispatch_rs": false,
-      "reach": {
-        "development": {
-          "geomean_ratio": 0.991325,
-          "pct_saved": 0.8675,
-          "cases_gt_0_08pct": 7
-        },
-        "external": {
-          "geomean_ratio": 0.999336,
-          "pct_saved": 0.0664,
-          "cases_gt_0_08pct": 1
-        },
-        "broad": {
-          "geomean_ratio": 1.0,
-          "pct_saved": 0.0,
-          "cases_gt_0_08pct": 0
-        },
-        "sentinel": {
-          "geomean_ratio": 1.0,
-          "pct_saved": 0.0,
-          "cases_gt_0_08pct": 0
-        },
-        "portfolio": {
-          "geomean_ratio": 0.99864,
-          "pct_saved": 0.136,
-          "cases_gt_0_08pct": 8
-        },
-        "top_cases": [
-          {
-            "case": "development/lodash/transform",
-            "pct_saved": 4.951,
-            "est_insns_saved": 474558400
+      "price_basis": "derived_asm_and_sample",
+      "upper_bound_caveat": "Upper bound assumes captured non-number StrictNe (713k), StrictEq (123k), Instanceof (264k, heavier than strict_eq), In (1k), plus 3d-raytrace Number<Undefined (13k).",
+      "reach_range": {
+        "low": {
+          "development": {
+            "geomean_ratio": 0.992867,
+            "pct_saved": 0.7133,
+            "cases_gt_0_08pct": 7
           },
-          {
-            "case": "external/sunspider-1.0/3d-raytrace",
-            "pct_saved": 2.943,
-            "est_insns_saved": 10218000
+          "external": {
+            "geomean_ratio": 0.999594,
+            "pct_saved": 0.0406,
+            "cases_gt_0_08pct": 1
           },
-          {
-            "case": "development/immutable/persistent",
-            "pct_saved": 1.705,
-            "est_insns_saved": 225893000
+          "broad": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
           },
-          {
-            "case": "development/moment/dates",
-            "pct_saved": 0.653,
-            "est_insns_saved": 158400600
+          "sentinel": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
           },
-          {
-            "case": "development/papaparse/csv",
-            "pct_saved": 0.57,
-            "est_insns_saved": 49468800
-          },
-          {
-            "case": "development/graphlib/paths",
-            "pct_saved": 0.353,
-            "est_insns_saved": 15134200
-          },
-          {
-            "case": "development/big.js/arith",
-            "pct_saved": 0.182,
-            "est_insns_saved": 15742800
-          },
-          {
-            "case": "development/js-yaml/document",
-            "pct_saved": 0.133,
-            "est_insns_saved": 11770000
+          "portfolio": {
+            "geomean_ratio": 0.998956,
+            "pct_saved": 0.1044,
+            "cases_gt_0_08pct": 8
           }
-        ]
+        },
+        "central": {
+          "development": {
+            "geomean_ratio": 0.989127,
+            "pct_saved": 1.0873,
+            "cases_gt_0_08pct": 7
+          },
+          "external": {
+            "geomean_ratio": 0.9994,
+            "pct_saved": 0.06,
+            "cases_gt_0_08pct": 1
+          },
+          "broad": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "sentinel": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "portfolio": {
+            "geomean_ratio": 0.998416,
+            "pct_saved": 0.1584,
+            "cases_gt_0_08pct": 8
+          },
+          "top_cases": [
+            {
+              "case": "development/lodash/transform",
+              "pct_saved": 6.234,
+              "est_insns_saved": 597555706
+            },
+            {
+              "case": "external/sunspider-1.0/3d-raytrace",
+              "pct_saved": 2.667,
+              "est_insns_saved": 9259009
+            },
+            {
+              "case": "development/immutable/persistent",
+              "pct_saved": 2.224,
+              "est_insns_saved": 294728135
+            },
+            {
+              "case": "development/moment/dates",
+              "pct_saved": 0.97,
+              "est_insns_saved": 235227298
+            },
+            {
+              "case": "development/papaparse/csv",
+              "pct_saved": 0.556,
+              "est_insns_saved": 48232080
+            },
+            {
+              "case": "development/graphlib/paths",
+              "pct_saved": 0.344,
+              "est_insns_saved": 14738741
+            },
+            {
+              "case": "development/js-yaml/document",
+              "pct_saved": 0.175,
+              "est_insns_saved": 15519898
+            },
+            {
+              "case": "development/big.js/arith",
+              "pct_saved": 0.175,
+              "est_insns_saved": 15101964
+            }
+          ]
+        },
+        "high": {
+          "development": {
+            "geomean_ratio": 0.985517,
+            "pct_saved": 1.4483,
+            "cases_gt_0_08pct": 7
+          },
+          "external": {
+            "geomean_ratio": 0.999204,
+            "pct_saved": 0.0796,
+            "cases_gt_0_08pct": 1
+          },
+          "broad": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "sentinel": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "portfolio": {
+            "geomean_ratio": 0.997889,
+            "pct_saved": 0.2111,
+            "cases_gt_0_08pct": 8
+          }
+        }
       },
-      "reach_strict_fokfalse_only": {
-        "development": {
-          "geomean_ratio": 0.991325,
-          "pct_saved": 0.8675,
-          "cases_gt_0_08pct": 7
-        },
-        "external": {
-          "geomean_ratio": 1.0,
-          "pct_saved": 0.0,
-          "cases_gt_0_08pct": 0
-        },
-        "broad": {
-          "geomean_ratio": 1.0,
-          "pct_saved": 0.0,
-          "cases_gt_0_08pct": 0
-        },
-        "sentinel": {
-          "geomean_ratio": 1.0,
-          "pct_saved": 0.0,
-          "cases_gt_0_08pct": 0
-        },
-        "portfolio": {
-          "geomean_ratio": 0.998987,
-          "pct_saved": 0.1013,
-          "cases_gt_0_08pct": 7
-        },
-        "top_cases": [
-          {
-            "case": "development/lodash/transform",
-            "pct_saved": 4.951,
-            "est_insns_saved": 474558400
+      "sensitivity_strict_eq_ne_only": {
+        "low": {
+          "development": {
+            "geomean_ratio": 0.993538,
+            "pct_saved": 0.6462,
+            "cases_gt_0_08pct": 6
           },
-          {
-            "case": "development/immutable/persistent",
-            "pct_saved": 1.705,
-            "est_insns_saved": 225893000
+          "external": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
           },
-          {
-            "case": "development/moment/dates",
-            "pct_saved": 0.653,
-            "est_insns_saved": 158400600
+          "broad": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
           },
-          {
-            "case": "development/papaparse/csv",
-            "pct_saved": 0.57,
-            "est_insns_saved": 49468800
+          "sentinel": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
           },
-          {
-            "case": "development/graphlib/paths",
-            "pct_saved": 0.353,
-            "est_insns_saved": 15134200
-          },
-          {
-            "case": "development/big.js/arith",
-            "pct_saved": 0.182,
-            "est_insns_saved": 15742800
-          },
-          {
-            "case": "development/js-yaml/document",
-            "pct_saved": 0.133,
-            "est_insns_saved": 11770000
+          "portfolio": {
+            "geomean_ratio": 0.999246,
+            "pct_saved": 0.0754,
+            "cases_gt_0_08pct": 6
           }
-        ]
-      }
+        },
+        "central": {
+          "development": {
+            "geomean_ratio": 0.990194,
+            "pct_saved": 0.9806,
+            "cases_gt_0_08pct": 6
+          },
+          "external": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "broad": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "sentinel": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "portfolio": {
+            "geomean_ratio": 0.998855,
+            "pct_saved": 0.1145,
+            "cases_gt_0_08pct": 6
+          },
+          "top_cases": [
+            {
+              "case": "development/lodash/transform",
+              "pct_saved": 6.23,
+              "est_insns_saved": 597145371
+            },
+            {
+              "case": "development/immutable/persistent",
+              "pct_saved": 2.224,
+              "est_insns_saved": 294728135
+            },
+            {
+              "case": "development/papaparse/csv",
+              "pct_saved": 0.555,
+              "est_insns_saved": 48196980
+            },
+            {
+              "case": "development/graphlib/paths",
+              "pct_saved": 0.313,
+              "est_insns_saved": 13417950
+            },
+            {
+              "case": "development/js-yaml/document",
+              "pct_saved": 0.175,
+              "est_insns_saved": 15516778
+            },
+            {
+              "case": "development/big.js/arith",
+              "pct_saved": 0.127,
+              "est_insns_saved": 11000334
+            }
+          ]
+        },
+        "high": {
+          "development": {
+            "geomean_ratio": 0.986925,
+            "pct_saved": 1.3075,
+            "cases_gt_0_08pct": 6
+          },
+          "external": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "broad": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "sentinel": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "portfolio": {
+            "geomean_ratio": 0.998471,
+            "pct_saved": 0.1529,
+            "cases_gt_0_08pct": 6
+          }
+        }
+      },
+      "rank": 3
     },
     {
-      "rank": 4,
       "id": "out_of_line_getprop_and_getpropnamed_fast_paths",
       "carried": "new_sweep_discovery",
       "touches_dispatch_rs": false,
-      "reach": {
-        "development": {
-          "geomean_ratio": 0.996462,
-          "pct_saved": 0.3538,
-          "cases_gt_0_08pct": 4
-        },
-        "external": {
-          "geomean_ratio": 0.99979,
-          "pct_saved": 0.021,
-          "cases_gt_0_08pct": 1
-        },
-        "broad": {
-          "geomean_ratio": 0.999999,
-          "pct_saved": 0.0001,
-          "cases_gt_0_08pct": 0
-        },
-        "sentinel": {
-          "geomean_ratio": 1.0,
-          "pct_saved": 0.0,
-          "cases_gt_0_08pct": 0
-        },
-        "portfolio": {
-          "geomean_ratio": 0.999478,
-          "pct_saved": 0.0522,
-          "cases_gt_0_08pct": 5
-        },
-        "top_cases": [
-          {
-            "case": "development/papaparse/csv",
-            "pct_saved": 1.75,
-            "est_insns_saved": 151899000
+      "price_basis": "derived_asm_and_sample",
+      "upper_bound_caveat": "Upper bound assumes all 5 sub-cases handled inline: Boolean[num/str] (221k), Obj/Arr[str] (142k), Arr[hole] (90k), Obj[int] (80k), Number/String GetPropNamed (153k).",
+      "reach_range": {
+        "low": {
+          "development": {
+            "geomean_ratio": 0.997103,
+            "pct_saved": 0.2897,
+            "cases_gt_0_08pct": 4
           },
-          {
-            "case": "development/immutable/persistent",
-            "pct_saved": 1.12,
-            "est_insns_saved": 148425600
+          "external": {
+            "geomean_ratio": 0.999854,
+            "pct_saved": 0.0146,
+            "cases_gt_0_08pct": 1
           },
-          {
-            "case": "external/jetstream3-js-subset/hash-map",
-            "pct_saved": 0.919,
-            "est_insns_saved": 54000600
+          "broad": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
           },
-          {
-            "case": "development/lodash/transform",
-            "pct_saved": 0.503,
-            "est_insns_saved": 48236400
+          "sentinel": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
           },
-          {
-            "case": "development/meriyah/parse",
-            "pct_saved": 0.146,
-            "est_insns_saved": 13279200
+          "portfolio": {
+            "geomean_ratio": 0.999586,
+            "pct_saved": 0.0414,
+            "cases_gt_0_08pct": 5
           }
-        ]
-      }
+        },
+        "central": {
+          "development": {
+            "geomean_ratio": 0.995316,
+            "pct_saved": 0.4684,
+            "cases_gt_0_08pct": 4
+          },
+          "external": {
+            "geomean_ratio": 0.999767,
+            "pct_saved": 0.0233,
+            "cases_gt_0_08pct": 1
+          },
+          "broad": {
+            "geomean_ratio": 0.999999,
+            "pct_saved": 0.0001,
+            "cases_gt_0_08pct": 0
+          },
+          "sentinel": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "portfolio": {
+            "geomean_ratio": 0.999332,
+            "pct_saved": 0.0668,
+            "cases_gt_0_08pct": 5
+          },
+          "top_cases": [
+            {
+              "case": "development/papaparse/csv",
+              "pct_saved": 2.177,
+              "est_insns_saved": 188919446
+            },
+            {
+              "case": "development/immutable/persistent",
+              "pct_saved": 1.648,
+              "est_insns_saved": 218382649
+            },
+            {
+              "case": "external/jetstream3-js-subset/hash-map",
+              "pct_saved": 1.022,
+              "est_insns_saved": 60074092
+            },
+            {
+              "case": "development/lodash/transform",
+              "pct_saved": 0.692,
+              "est_insns_saved": 66295632
+            },
+            {
+              "case": "development/meriyah/parse",
+              "pct_saved": 0.136,
+              "est_insns_saved": 12426864
+            }
+          ]
+        },
+        "high": {
+          "development": {
+            "geomean_ratio": 0.993801,
+            "pct_saved": 0.6199,
+            "cases_gt_0_08pct": 4
+          },
+          "external": {
+            "geomean_ratio": 0.999692,
+            "pct_saved": 0.0308,
+            "cases_gt_0_08pct": 1
+          },
+          "broad": {
+            "geomean_ratio": 0.999999,
+            "pct_saved": 0.0001,
+            "cases_gt_0_08pct": 0
+          },
+          "sentinel": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "portfolio": {
+            "geomean_ratio": 0.999116,
+            "pct_saved": 0.0884,
+            "cases_gt_0_08pct": 5
+          }
+        }
+      },
+      "rank": 4
     },
     {
-      "rank": 5,
       "id": "array_with_storage_remove_empty_btreeset",
       "carried": "candidate_1",
       "touches_dispatch_rs": false,
-      "reach": {
-        "development": {
-          "geomean_ratio": 0.999755,
-          "pct_saved": 0.0245,
-          "cases_gt_0_08pct": 0
-        },
-        "external": {
-          "geomean_ratio": 0.99974,
-          "pct_saved": 0.026,
-          "cases_gt_0_08pct": 6
-        },
-        "broad": {
-          "geomean_ratio": 0.998846,
-          "pct_saved": 0.1154,
-          "cases_gt_0_08pct": 1
-        },
-        "sentinel": {
-          "geomean_ratio": 1.0,
-          "pct_saved": 0.0,
-          "cases_gt_0_08pct": 0
-        },
-        "portfolio": {
-          "geomean_ratio": 0.9995,
-          "pct_saved": 0.05,
-          "cases_gt_0_08pct": 7
-        },
-        "top_cases": [
-          {
-            "case": "broad/array_allocation",
-            "pct_saved": 2.845,
-            "est_insns_saved": 3100000
+      "price_basis": "exact_x86_64_asm",
+      "upper_bound_caveat": "Exact 31 x86_64 insns/call across all 1,718,660 empty-holes calls (99.99994% empty).",
+      "reach_range": {
+        "low": {
+          "development": {
+            "geomean_ratio": 0.999755,
+            "pct_saved": 0.0245,
+            "cases_gt_0_08pct": 0
           },
-          {
-            "case": "external/sunspider-1.0/3d-cube",
-            "pct_saved": 0.26,
-            "est_insns_saved": 633299
+          "external": {
+            "geomean_ratio": 0.99974,
+            "pct_saved": 0.026,
+            "cases_gt_0_08pct": 6
           },
-          {
-            "case": "external/sunspider-1.0/crypto-aes",
-            "pct_saved": 0.23,
-            "est_insns_saved": 661943
+          "broad": {
+            "geomean_ratio": 0.998846,
+            "pct_saved": 0.1154,
+            "cases_gt_0_08pct": 1
           },
-          {
-            "case": "external/kraken-1.1/json-parse-financial",
-            "pct_saved": 0.161,
-            "est_insns_saved": 651031
+          "sentinel": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
           },
-          {
-            "case": "external/kraken-1.1/stanford-crypto-ccm",
-            "pct_saved": 0.116,
-            "est_insns_saved": 4791267
-          },
-          {
-            "case": "external/sunspider-1.0/3d-raytrace",
-            "pct_saved": 0.095,
-            "est_insns_saved": 330646
-          },
-          {
-            "case": "external/sunspider-1.0/string-tagcloud",
-            "pct_saved": 0.086,
-            "est_insns_saved": 310155
+          "portfolio": {
+            "geomean_ratio": 0.9995,
+            "pct_saved": 0.05,
+            "cases_gt_0_08pct": 7
           }
-        ]
-      }
+        },
+        "central": {
+          "development": {
+            "geomean_ratio": 0.999755,
+            "pct_saved": 0.0245,
+            "cases_gt_0_08pct": 0
+          },
+          "external": {
+            "geomean_ratio": 0.99974,
+            "pct_saved": 0.026,
+            "cases_gt_0_08pct": 6
+          },
+          "broad": {
+            "geomean_ratio": 0.998846,
+            "pct_saved": 0.1154,
+            "cases_gt_0_08pct": 1
+          },
+          "sentinel": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "portfolio": {
+            "geomean_ratio": 0.9995,
+            "pct_saved": 0.05,
+            "cases_gt_0_08pct": 7
+          },
+          "top_cases": [
+            {
+              "case": "broad/array_allocation",
+              "pct_saved": 2.845,
+              "est_insns_saved": 3100000
+            },
+            {
+              "case": "external/sunspider-1.0/3d-cube",
+              "pct_saved": 0.26,
+              "est_insns_saved": 633299
+            },
+            {
+              "case": "external/sunspider-1.0/crypto-aes",
+              "pct_saved": 0.23,
+              "est_insns_saved": 661943
+            },
+            {
+              "case": "external/kraken-1.1/json-parse-financial",
+              "pct_saved": 0.161,
+              "est_insns_saved": 651031
+            },
+            {
+              "case": "external/kraken-1.1/stanford-crypto-ccm",
+              "pct_saved": 0.116,
+              "est_insns_saved": 4791267
+            },
+            {
+              "case": "external/sunspider-1.0/3d-raytrace",
+              "pct_saved": 0.095,
+              "est_insns_saved": 330646
+            },
+            {
+              "case": "external/sunspider-1.0/string-tagcloud",
+              "pct_saved": 0.086,
+              "est_insns_saved": 310155
+            }
+          ]
+        },
+        "high": {
+          "development": {
+            "geomean_ratio": 0.999755,
+            "pct_saved": 0.0245,
+            "cases_gt_0_08pct": 0
+          },
+          "external": {
+            "geomean_ratio": 0.99974,
+            "pct_saved": 0.026,
+            "cases_gt_0_08pct": 6
+          },
+          "broad": {
+            "geomean_ratio": 0.998846,
+            "pct_saved": 0.1154,
+            "cases_gt_0_08pct": 1
+          },
+          "sentinel": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "portfolio": {
+            "geomean_ratio": 0.9995,
+            "pct_saved": 0.05,
+            "cases_gt_0_08pct": 7
+          }
+        }
+      },
+      "rank": 5
     },
     {
-      "rank": 6,
       "id": "residual_dev10_mat_bundle",
       "carried": "new_sweep_discovery",
       "touches_dispatch_rs": false,
-      "reach": {
-        "development": {
-          "geomean_ratio": 0.996212,
-          "pct_saved": 0.3788,
-          "cases_gt_0_08pct": 5
-        },
-        "external": {
-          "geomean_ratio": 1.0,
-          "pct_saved": 0.0,
-          "cases_gt_0_08pct": 0
-        },
-        "broad": {
-          "geomean_ratio": 1.0,
-          "pct_saved": 0.0,
-          "cases_gt_0_08pct": 0
-        },
-        "sentinel": {
-          "geomean_ratio": 1.0,
-          "pct_saved": 0.0,
-          "cases_gt_0_08pct": 0
-        },
-        "portfolio": {
-          "geomean_ratio": 0.999559,
-          "pct_saved": 0.0441,
-          "cases_gt_0_08pct": 5
-        },
-        "top_cases": [
-          {
-            "case": "development/meriyah/parse",
-            "pct_saved": 1.172,
-            "est_insns_saved": 106858800
+      "price_basis": "derived_asm_and_sample",
+      "upper_bound_caveat": "Composite upper bound of 5 independent ops (PrologueEnd 169k, Add(str) 156k, Unary 123k, TypeofGlobal 115k, CallGlobal String 79k).",
+      "reach_range": {
+        "low": {
+          "development": {
+            "geomean_ratio": 0.997322,
+            "pct_saved": 0.2678,
+            "cases_gt_0_08pct": 5
           },
-          {
-            "case": "development/graphlib/paths",
-            "pct_saved": 1.065,
-            "est_insns_saved": 45633000
+          "external": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
           },
-          {
-            "case": "development/js-yaml/document",
-            "pct_saved": 0.776,
-            "est_insns_saved": 68904000
+          "broad": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
           },
-          {
-            "case": "development/moment/dates",
-            "pct_saved": 0.564,
-            "est_insns_saved": 136807800
+          "sentinel": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
           },
-          {
-            "case": "development/immutable/persistent",
-            "pct_saved": 0.189,
-            "est_insns_saved": 24988200
+          "portfolio": {
+            "geomean_ratio": 0.999688,
+            "pct_saved": 0.0312,
+            "cases_gt_0_08pct": 5
           }
-        ]
-      }
+        },
+        "central": {
+          "development": {
+            "geomean_ratio": 0.995735,
+            "pct_saved": 0.4265,
+            "cases_gt_0_08pct": 5
+          },
+          "external": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "broad": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "sentinel": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "portfolio": {
+            "geomean_ratio": 0.999503,
+            "pct_saved": 0.0497,
+            "cases_gt_0_08pct": 5
+          },
+          "top_cases": [
+            {
+              "case": "development/meriyah/parse",
+              "pct_saved": 1.097,
+              "est_insns_saved": 99999988
+            },
+            {
+              "case": "development/js-yaml/document",
+              "pct_saved": 1.023,
+              "est_insns_saved": 90863518
+            },
+            {
+              "case": "development/graphlib/paths",
+              "pct_saved": 1.005,
+              "est_insns_saved": 43082859
+            },
+            {
+              "case": "development/moment/dates",
+              "pct_saved": 0.837,
+              "est_insns_saved": 203161662
+            },
+            {
+              "case": "development/immutable/persistent",
+              "pct_saved": 0.277,
+              "est_insns_saved": 36765822
+            }
+          ]
+        },
+        "high": {
+          "development": {
+            "geomean_ratio": 0.994371,
+            "pct_saved": 0.5629,
+            "cases_gt_0_08pct": 5
+          },
+          "external": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "broad": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "sentinel": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "portfolio": {
+            "geomean_ratio": 0.999344,
+            "pct_saved": 0.0656,
+            "cases_gt_0_08pct": 5
+          }
+        }
+      },
+      "rank": 6
     },
     {
-      "rank": 7,
       "id": "moment_dynamic_append_shared_transition_mono_ic",
       "carried": "candidate_4",
       "touches_dispatch_rs": false,
-      "reach": {
-        "development": {
-          "geomean_ratio": 0.996808,
-          "pct_saved": 0.3192,
-          "cases_gt_0_08pct": 1
-        },
-        "external": {
-          "geomean_ratio": 1.0,
-          "pct_saved": 0.0,
-          "cases_gt_0_08pct": 0
-        },
-        "broad": {
-          "geomean_ratio": 1.0,
-          "pct_saved": 0.0,
-          "cases_gt_0_08pct": 0
-        },
-        "sentinel": {
-          "geomean_ratio": 1.0,
-          "pct_saved": 0.0,
-          "cases_gt_0_08pct": 0
-        },
-        "portfolio": {
-          "geomean_ratio": 0.999628,
-          "pct_saved": 0.0372,
-          "cases_gt_0_08pct": 1
-        },
-        "top_cases": [
-          {
-            "case": "development/moment/dates",
-            "pct_saved": 3.146,
-            "est_insns_saved": 763182850
+      "price_basis": "derived_sample_moment_dates",
+      "upper_bound_caveat": "Upper bound assumes bounded dynamic-append promotion captures all 10 Duration keys on {} without regressing map-churn cases.",
+      "reach_range": {
+        "low": {
+          "development": {
+            "geomean_ratio": 0.998024,
+            "pct_saved": 0.1976,
+            "cases_gt_0_08pct": 1
+          },
+          "external": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "broad": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "sentinel": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "portfolio": {
+            "geomean_ratio": 0.99977,
+            "pct_saved": 0.023,
+            "cases_gt_0_08pct": 1
           }
-        ]
-      }
+        },
+        "central": {
+          "development": {
+            "geomean_ratio": 0.997043,
+            "pct_saved": 0.2957,
+            "cases_gt_0_08pct": 1
+          },
+          "external": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "broad": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "sentinel": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "portfolio": {
+            "geomean_ratio": 0.999656,
+            "pct_saved": 0.0344,
+            "cases_gt_0_08pct": 1
+          },
+          "top_cases": [
+            {
+              "case": "development/moment/dates",
+              "pct_saved": 2.918,
+              "est_insns_saved": 707744255
+            }
+          ]
+        },
+        "high": {
+          "development": {
+            "geomean_ratio": 0.995981,
+            "pct_saved": 0.4019,
+            "cases_gt_0_08pct": 1
+          },
+          "external": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "broad": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "sentinel": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "portfolio": {
+            "geomean_ratio": 0.999532,
+            "pct_saved": 0.0468,
+            "cases_gt_0_08pct": 1
+          }
+        }
+      },
+      "rank": 7
     },
     {
-      "rank": 8,
       "id": "fast_call_k0x01_capturing_closures",
       "carried": "candidate_5_demoted",
       "touches_dispatch_rs": false,
-      "reach": {
-        "development": {
-          "geomean_ratio": 0.998574,
-          "pct_saved": 0.1426,
-          "cases_gt_0_08pct": 4
-        },
-        "external": {
-          "geomean_ratio": 0.99996,
-          "pct_saved": 0.004,
-          "cases_gt_0_08pct": 1
-        },
-        "broad": {
-          "geomean_ratio": 1.0,
-          "pct_saved": 0.0,
-          "cases_gt_0_08pct": 0
-        },
-        "sentinel": {
-          "geomean_ratio": 0.999997,
-          "pct_saved": 0.0003,
-          "cases_gt_0_08pct": 0
-        },
-        "portfolio": {
-          "geomean_ratio": 0.999813,
-          "pct_saved": 0.0187,
-          "cases_gt_0_08pct": 5
-        },
-        "top_cases": [
-          {
-            "case": "development/immutable/persistent",
-            "pct_saved": 0.762,
-            "est_insns_saved": 100999800
+      "price_basis": "derived_asm_and_sample",
+      "upper_bound_caveat": "Assumes all 305k capturing-closure callers execute in-dispatch without materialization.",
+      "reach_range": {
+        "low": {
+          "development": {
+            "geomean_ratio": 0.998711,
+            "pct_saved": 0.1289,
+            "cases_gt_0_08pct": 4
           },
-          {
-            "case": "development/lodash/transform",
-            "pct_saved": 0.234,
-            "est_insns_saved": 22389400
+          "external": {
+            "geomean_ratio": 0.99997,
+            "pct_saved": 0.003,
+            "cases_gt_0_08pct": 1
           },
-          {
-            "case": "development/graphlib/paths",
-            "pct_saved": 0.23,
-            "est_insns_saved": 9842800
+          "broad": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
           },
-          {
-            "case": "external/jetstream3-js-subset/cdjs",
-            "pct_saved": 0.182,
-            "est_insns_saved": 9908800
+          "sentinel": {
+            "geomean_ratio": 0.999998,
+            "pct_saved": 0.0002,
+            "cases_gt_0_08pct": 0
           },
-          {
-            "case": "development/js-yaml/document",
-            "pct_saved": 0.121,
-            "est_insns_saved": 10788800
+          "portfolio": {
+            "geomean_ratio": 0.999834,
+            "pct_saved": 0.0166,
+            "cases_gt_0_08pct": 5
           }
-        ]
-      }
+        },
+        "central": {
+          "development": {
+            "geomean_ratio": 0.997917,
+            "pct_saved": 0.2083,
+            "cases_gt_0_08pct": 4
+          },
+          "external": {
+            "geomean_ratio": 0.999952,
+            "pct_saved": 0.0048,
+            "cases_gt_0_08pct": 1
+          },
+          "broad": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "sentinel": {
+            "geomean_ratio": 0.999997,
+            "pct_saved": 0.0003,
+            "cases_gt_0_08pct": 0
+          },
+          "portfolio": {
+            "geomean_ratio": 0.999732,
+            "pct_saved": 0.0268,
+            "cases_gt_0_08pct": 5
+          },
+          "top_cases": [
+            {
+              "case": "development/immutable/persistent",
+              "pct_saved": 1.223,
+              "est_insns_saved": 162113204
+            },
+            {
+              "case": "development/lodash/transform",
+              "pct_saved": 0.35,
+              "est_insns_saved": 33569204
+            },
+            {
+              "case": "development/graphlib/paths",
+              "pct_saved": 0.237,
+              "est_insns_saved": 10137543
+            },
+            {
+              "case": "external/jetstream3-js-subset/cdjs",
+              "pct_saved": 0.214,
+              "est_insns_saved": 11653482
+            },
+            {
+              "case": "development/js-yaml/document",
+              "pct_saved": 0.175,
+              "est_insns_saved": 15520539
+            }
+          ]
+        },
+        "high": {
+          "development": {
+            "geomean_ratio": 0.997245,
+            "pct_saved": 0.2755,
+            "cases_gt_0_08pct": 4
+          },
+          "external": {
+            "geomean_ratio": 0.999937,
+            "pct_saved": 0.0063,
+            "cases_gt_0_08pct": 1
+          },
+          "broad": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "sentinel": {
+            "geomean_ratio": 0.999996,
+            "pct_saved": 0.0004,
+            "cases_gt_0_08pct": 0
+          },
+          "portfolio": {
+            "geomean_ratio": 0.999646,
+            "pct_saved": 0.0354,
+            "cases_gt_0_08pct": 5
+          }
+        }
+      },
+      "rank": 8
     },
     {
-      "rank": 9,
       "id": "fast_call_k0x03_dynamic_high_locals",
       "carried": "candidate_5_demoted",
       "touches_dispatch_rs": false,
-      "reach": {
-        "development": {
-          "geomean_ratio": 0.999153,
-          "pct_saved": 0.0847,
-          "cases_gt_0_08pct": 1
-        },
-        "external": {
-          "geomean_ratio": 1.0,
-          "pct_saved": 0.0,
-          "cases_gt_0_08pct": 0
-        },
-        "broad": {
-          "geomean_ratio": 1.0,
-          "pct_saved": 0.0,
-          "cases_gt_0_08pct": 0
-        },
-        "sentinel": {
-          "geomean_ratio": 1.0,
-          "pct_saved": 0.0,
-          "cases_gt_0_08pct": 0
-        },
-        "portfolio": {
-          "geomean_ratio": 0.999901,
-          "pct_saved": 0.0099,
-          "cases_gt_0_08pct": 1
-        },
-        "top_cases": [
-          {
-            "case": "development/meriyah/parse",
-            "pct_saved": 0.839,
-            "est_insns_saved": 76506100
-          }
-        ]
-      }
-    },
-    {
-      "rank": 10,
-      "id": "well_known_symbol_constant_index",
-      "carried": "new_from_candidate_2_audit",
-      "touches_dispatch_rs": false,
-      "reach": {
-        "development": {
-          "geomean_ratio": 0.999803,
-          "pct_saved": 0.0197,
-          "cases_gt_0_08pct": 1
-        },
-        "external": {
-          "geomean_ratio": 0.999902,
-          "pct_saved": 0.0098,
-          "cases_gt_0_08pct": 1
-        },
-        "broad": {
-          "geomean_ratio": 0.99995,
-          "pct_saved": 0.005,
-          "cases_gt_0_08pct": 0
-        },
-        "sentinel": {
-          "geomean_ratio": 0.999978,
-          "pct_saved": 0.0022,
-          "cases_gt_0_08pct": 0
-        },
-        "portfolio": {
-          "geomean_ratio": 0.99991,
-          "pct_saved": 0.009,
-          "cases_gt_0_08pct": 2
-        },
-        "top_cases": [
-          {
-            "case": "external/sunspider-1.0/date-format-xparb",
-            "pct_saved": 0.245,
-            "est_insns_saved": 803720
+      "price_basis": "derived_asm_and_sample",
+      "upper_bound_caveat": "Assumes all 140.6k dynamic-high-local calls (meriyah/diff) execute in-dispatch.",
+      "reach_range": {
+        "low": {
+          "development": {
+            "geomean_ratio": 0.999447,
+            "pct_saved": 0.0553,
+            "cases_gt_0_08pct": 1
           },
-          {
-            "case": "development/papaparse/csv",
-            "pct_saved": 0.106,
-            "est_insns_saved": 9199360
+          "external": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "broad": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "sentinel": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "portfolio": {
+            "geomean_ratio": 0.999936,
+            "pct_saved": 0.0064,
+            "cases_gt_0_08pct": 1
           }
-        ]
-      }
+        },
+        "central": {
+          "development": {
+            "geomean_ratio": 0.999136,
+            "pct_saved": 0.0864,
+            "cases_gt_0_08pct": 1
+          },
+          "external": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "broad": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "sentinel": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "portfolio": {
+            "geomean_ratio": 0.999899,
+            "pct_saved": 0.0101,
+            "cases_gt_0_08pct": 1
+          },
+          "top_cases": [
+            {
+              "case": "development/meriyah/parse",
+              "pct_saved": 0.857,
+              "est_insns_saved": 78104181
+            }
+          ]
+        },
+        "high": {
+          "development": {
+            "geomean_ratio": 0.998862,
+            "pct_saved": 0.1138,
+            "cases_gt_0_08pct": 1
+          },
+          "external": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "broad": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "sentinel": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "portfolio": {
+            "geomean_ratio": 0.999868,
+            "pct_saved": 0.0132,
+            "cases_gt_0_08pct": 1
+          }
+        }
+      },
+      "rank": 9
     },
     {
-      "rank": 11,
       "id": "fpcall_js_target_forwarding",
       "carried": "new_sweep_discovery",
       "touches_dispatch_rs": false,
-      "reach": {
-        "development": {
-          "geomean_ratio": 0.99966,
-          "pct_saved": 0.034,
-          "cases_gt_0_08pct": 1
-        },
-        "external": {
-          "geomean_ratio": 1.0,
-          "pct_saved": 0.0,
-          "cases_gt_0_08pct": 0
-        },
-        "broad": {
-          "geomean_ratio": 1.0,
-          "pct_saved": 0.0,
-          "cases_gt_0_08pct": 0
-        },
-        "sentinel": {
-          "geomean_ratio": 1.0,
-          "pct_saved": 0.0,
-          "cases_gt_0_08pct": 0
-        },
-        "portfolio": {
-          "geomean_ratio": 0.99996,
-          "pct_saved": 0.004,
-          "cases_gt_0_08pct": 1
-        },
-        "top_cases": [
-          {
-            "case": "development/immutable/persistent",
-            "pct_saved": 0.34,
-            "est_insns_saved": 45000600
+      "price_basis": "derived_asm_and_sample",
+      "upper_bound_caveat": "Assumes all 75k FPCall -> JS k0x72/k0x74 targets forward in-dispatch (excludes 744k ArrayPrototypeSome in moment).",
+      "reach_range": {
+        "low": {
+          "development": {
+            "geomean_ratio": 0.999692,
+            "pct_saved": 0.0308,
+            "cases_gt_0_08pct": 1
+          },
+          "external": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "broad": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "sentinel": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "portfolio": {
+            "geomean_ratio": 0.999964,
+            "pct_saved": 0.0036,
+            "cases_gt_0_08pct": 1
           }
-        ]
-      }
+        },
+        "central": {
+          "development": {
+            "geomean_ratio": 0.999499,
+            "pct_saved": 0.0501,
+            "cases_gt_0_08pct": 1
+          },
+          "external": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "broad": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "sentinel": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "portfolio": {
+            "geomean_ratio": 0.999942,
+            "pct_saved": 0.0058,
+            "cases_gt_0_08pct": 1
+          },
+          "top_cases": [
+            {
+              "case": "development/immutable/persistent",
+              "pct_saved": 0.5,
+              "est_insns_saved": 66210614
+            }
+          ]
+        },
+        "high": {
+          "development": {
+            "geomean_ratio": 0.999338,
+            "pct_saved": 0.0662,
+            "cases_gt_0_08pct": 1
+          },
+          "external": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "broad": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "sentinel": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "portfolio": {
+            "geomean_ratio": 0.999923,
+            "pct_saved": 0.0077,
+            "cases_gt_0_08pct": 1
+          }
+        }
+      },
+      "rank": 10
     },
     {
-      "rank": 12,
+      "id": "well_known_symbol_constant_index",
+      "carried": "new_from_candidate_2_audit",
+      "touches_dispatch_rs": false,
+      "price_basis": "exact_x86_64_asm",
+      "upper_bound_caveat": "Exact 17-20 x86_64 insns saved on length jump-table + XOR compare across 851k calls.",
+      "reach_range": {
+        "low": {
+          "development": {
+            "geomean_ratio": 0.999916,
+            "pct_saved": 0.0084,
+            "cases_gt_0_08pct": 0
+          },
+          "external": {
+            "geomean_ratio": 0.999958,
+            "pct_saved": 0.0042,
+            "cases_gt_0_08pct": 1
+          },
+          "broad": {
+            "geomean_ratio": 0.999979,
+            "pct_saved": 0.0021,
+            "cases_gt_0_08pct": 0
+          },
+          "sentinel": {
+            "geomean_ratio": 0.999991,
+            "pct_saved": 0.0009,
+            "cases_gt_0_08pct": 0
+          },
+          "portfolio": {
+            "geomean_ratio": 0.999962,
+            "pct_saved": 0.0038,
+            "cases_gt_0_08pct": 1
+          }
+        },
+        "central": {
+          "development": {
+            "geomean_ratio": 0.999911,
+            "pct_saved": 0.0089,
+            "cases_gt_0_08pct": 0
+          },
+          "external": {
+            "geomean_ratio": 0.999956,
+            "pct_saved": 0.0044,
+            "cases_gt_0_08pct": 1
+          },
+          "broad": {
+            "geomean_ratio": 0.999977,
+            "pct_saved": 0.0023,
+            "cases_gt_0_08pct": 0
+          },
+          "sentinel": {
+            "geomean_ratio": 0.99999,
+            "pct_saved": 0.001,
+            "cases_gt_0_08pct": 0
+          },
+          "portfolio": {
+            "geomean_ratio": 0.999959,
+            "pct_saved": 0.0041,
+            "cases_gt_0_08pct": 1
+          },
+          "top_cases": [
+            {
+              "case": "external/sunspider-1.0/date-format-xparb",
+              "pct_saved": 0.11,
+              "est_insns_saved": 361674
+            }
+          ]
+        },
+        "high": {
+          "development": {
+            "geomean_ratio": 0.999901,
+            "pct_saved": 0.0099,
+            "cases_gt_0_08pct": 0
+          },
+          "external": {
+            "geomean_ratio": 0.999951,
+            "pct_saved": 0.0049,
+            "cases_gt_0_08pct": 1
+          },
+          "broad": {
+            "geomean_ratio": 0.999975,
+            "pct_saved": 0.0025,
+            "cases_gt_0_08pct": 0
+          },
+          "sentinel": {
+            "geomean_ratio": 0.999989,
+            "pct_saved": 0.0011,
+            "cases_gt_0_08pct": 0
+          },
+          "portfolio": {
+            "geomean_ratio": 0.999955,
+            "pct_saved": 0.0045,
+            "cases_gt_0_08pct": 1
+          }
+        }
+      },
+      "rank": 11
+    },
+    {
       "id": "realm_has_instance_symbol_linear_search",
       "carried": "candidate_2_falsified",
       "touches_dispatch_rs": false,
-      "linear_search_savings_insns": 0,
-      "reach_if_inlined_no_clone_upper_bound": {
-        "development": {
-          "geomean_ratio": 0.999968,
-          "pct_saved": 0.0032,
-          "cases_gt_0_08pct": 0
+      "price_basis": "exact_x86_64_asm",
+      "upper_bound_caveat": "Linear search already constant-folded by LLVM to index 3 (0i saved; 10-15i upper bound if no-clone inlined).",
+      "reach_range": {
+        "low": {
+          "development": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "external": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "broad": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "sentinel": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "portfolio": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          }
         },
-        "external": {
-          "geomean_ratio": 1.0,
-          "pct_saved": 0.0,
-          "cases_gt_0_08pct": 0
+        "central": {
+          "development": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "external": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "broad": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "sentinel": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "portfolio": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "top_cases": []
         },
-        "broad": {
-          "geomean_ratio": 1.0,
-          "pct_saved": 0.0,
-          "cases_gt_0_08pct": 0
+        "high": {
+          "development": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "external": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "broad": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "sentinel": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "portfolio": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          }
+        }
+      },
+      "upper_bound_if_inlined_no_clone": {
+        "low": {
+          "development": {
+            "geomean_ratio": 0.999979,
+            "pct_saved": 0.0021,
+            "cases_gt_0_08pct": 0
+          },
+          "external": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "broad": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "sentinel": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "portfolio": {
+            "geomean_ratio": 0.999998,
+            "pct_saved": 0.0002,
+            "cases_gt_0_08pct": 0
+          }
         },
-        "sentinel": {
-          "geomean_ratio": 1.0,
-          "pct_saved": 0.0,
-          "cases_gt_0_08pct": 0
+        "central": {
+          "development": {
+            "geomean_ratio": 0.999972,
+            "pct_saved": 0.0028,
+            "cases_gt_0_08pct": 0
+          },
+          "external": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "broad": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "sentinel": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "portfolio": {
+            "geomean_ratio": 0.999997,
+            "pct_saved": 0.0003,
+            "cases_gt_0_08pct": 0
+          },
+          "top_cases": []
         },
-        "portfolio": {
-          "geomean_ratio": 0.999996,
-          "pct_saved": 0.0004,
-          "cases_gt_0_08pct": 0
-        },
-        "top_cases": []
-      }
+        "high": {
+          "development": {
+            "geomean_ratio": 0.999968,
+            "pct_saved": 0.0032,
+            "cases_gt_0_08pct": 0
+          },
+          "external": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "broad": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "sentinel": {
+            "geomean_ratio": 1.0,
+            "pct_saved": 0.0,
+            "cases_gt_0_08pct": 0
+          },
+          "portfolio": {
+            "geomean_ratio": 0.999996,
+            "pct_saved": 0.0004,
+            "cases_gt_0_08pct": 0
+          }
+        }
+      },
+      "rank": 12
     }
   ],
   "local_aarch64_directional_sample_dev10": {
@@ -2212,5 +3157,100 @@
       }
     }
   },
-  "directional_aarch64_denominators_note": "Deterministic proc_pid_rusage ri_instructions from canonical aarch64 cgu=1 build (non-timed); used solely as directional per-case denominator for reach pricing, never substituted for x86_64 timing or iMac instruction counts."
+  "directional_aarch64_denominators_note": "Deterministic proc_pid_rusage ri_instructions from canonical aarch64 cgu=1 build (non-timed); used solely as directional per-case denominator for reach pricing, never substituted for x86_64 timing or iMac instruction counts.",
+  "per_event_price_derivations": {
+    "ols_86_case_regression_note": "OLS of (aarch64_insns / executed_ops) on (mat_ev/ops, seg0/ops, block_allocs/ops) achieves R^2=0.914 (n=83, RMSE=32.6 i/op; n=52 Dev10+Ext45 R^2=0.966, RMSE=25.1 i/op) but cannot isolate mat_ev due to collinearity with seg0.Return (every materialized frame generates a seg0.Return) and per-case native/regexp variation: mat_ev slope = 390 +/- 983 i/event (n=83) and -1219 +/- 941 (n=52), while seg0 = 1011 +/- 144 i/exit and block_allocs = 694 +/- 62 i/alloc. Per-event prices are therefore derived from Dev10 directional aarch64 sample-weighted leaf anchors cross-checked against static x86_64 taken-path disassembly.",
+    "dev10_sample_weighted_anchors": {
+      "dev10_total_aarch64_insns": 119453555205,
+      "dev10_mat_ev": 4301911,
+      "dev10_mat_frames": 8406866,
+      "dev10_avg_depth": 1.9542,
+      "dev10_seg0_exits": 24429513,
+      "dev10_seg0_returns": 11710611,
+      "vm_dispatch_leaf_insns_per_exit": 174.3,
+      "handle_miss_router_leaf_insns_per_non_return_exit": 19.4,
+      "materialize_fast_frames_leaf_insns_per_frame": 57.2,
+      "vm_try_fast_return_to_caller_leaf_insns_per_return": 332.3,
+      "fastctx_try_fast_return_leaf_insns_per_return": 142.2,
+      "net_materialized_frame_return_delta_insns_per_frame": 364.4,
+      "moment_mono_ic_slow_leaf_insns_per_miss": 436.4,
+      "moment_dict_layout_alloc_leaf_insns_per_alloc": "170..340"
+    },
+    "static_x86_64_taken_path_anchors": {
+      "array_with_storage_empty_btreeset_exact_insns": 31,
+      "realm_has_instance_symbol_linear_search_exact_insns": 0,
+      "realm_has_instance_symbol_hot_path_exact_insns": 11,
+      "well_known_symbol_length_switch_exact_insns": "17..20",
+      "materialize_fast_frames_fixed_insns": 65,
+      "materialize_fast_frames_per_frame_loop_insns": "74..99",
+      "vm_dispatch_seg0_bounce_static_range_insns": "175..230"
+    },
+    "adopted_range_model": {
+      "seg0_bounce_insns": {
+        "low": 150,
+        "central": 195,
+        "high": 260,
+        "basis": "derived_asm_and_sample"
+      },
+      "mat_ev_insns_formula": {
+        "low": "150 + 180 * d_case (0.5x frame-return amortization)",
+        "central": "195 + 315 * d_case (0.75x frame-return amortization)",
+        "high": "250 + 420 * d_case (1.0x full sample-anchored frame-return amortization)",
+        "basis": "derived_asm_and_sample"
+      },
+      "closure_allocation_call_k0x00_insns": {
+        "low": 400,
+        "central": 560,
+        "high": 720,
+        "basis": "derived_asm_and_sample (2x Vm::dispatch + return delta + resolve_fast_call_kind)"
+      },
+      "moment_mono_ic_insns": {
+        "low": {
+          "miss": 300,
+          "dict_alloc": 120
+        },
+        "central": {
+          "miss": 435,
+          "dict_alloc": 200
+        },
+        "high": {
+          "miss": 550,
+          "dict_alloc": 340
+        },
+        "basis": "derived_sample_moment_dates"
+      },
+      "array_with_storage_insns": {
+        "low": 31,
+        "central": 31,
+        "high": 31,
+        "basis": "exact_x86_64_asm"
+      },
+      "well_known_symbol_insns": {
+        "low": 17,
+        "central": 18,
+        "high": 20,
+        "basis": "exact_x86_64_asm"
+      },
+      "realm_has_instance_symbol_linear_search_insns": {
+        "low": 0,
+        "central": 0,
+        "high": 0,
+        "basis": "exact_x86_64_asm"
+      }
+    }
+  },
+  "rank_stability_summary": {
+    "strict_tier_boundaries": [
+      "Tier 1 (#1 k0x00, #2 RegOp::New, #3 captured non-number Binary/CmpJF): every Tier 1 item strictly exceeds Tier 2 (#4..#7) and Tier 3 (#8..#12) across the full low..high range (except #3 StrictEq/StrictNe-only low 0.075% slightly overlaps #4 GetProp high 0.088%, while remaining strictly above #5 ArrayRef::with_storage 0.050% exact).",
+      "#5 ArrayRef::with_storage (0.050% exact) strictly exceeds #7 moment mono IC ([0.023%..0.047%]) and #8..#12 on 86-case portfolio reach (while #7 dominates #5 on Development by ~12x: 0.296% vs 0.025%).",
+      "Tier 3 (#8 k0x01, #9 k0x03, #10 FPCall->JS, #11 well_known_symbol, #12 realm_has_instance_symbol): all strictly below Tier 1 and below #5 ArrayRef::with_storage."
+    ],
+    "overlapping_pairs_that_can_swap": [
+      "#1 k0x00 ([0.231%..0.454%]) vs #2 RegOp::New ([0.165%..0.343%])",
+      "#2 RegOp::New ([0.165%..0.343%]) vs #3 captured non-number Binary/CmpJF ([0.104%..0.211%])",
+      "#4 GetProp/GetPropNamed ([0.041%..0.088%]) vs #5 ArrayRef::with_storage (0.050% exact) vs #6 residual Dev10 bundle ([0.031%..0.066%])",
+      "#6 residual Dev10 bundle ([0.031%..0.066%]) vs #7 moment mono IC ([0.023%..0.047%]) vs #8 k0x01 ([0.017%..0.035%])",
+      "#9 k0x03 ([0.006%..0.013%]) vs #10 FPCall->JS ([0.004%..0.008%]) vs #11 well_known_symbol ([0.004%..0.005%])"
+    ]
+  }
 }
