@@ -35,5 +35,5 @@ missing_safety_doc = "warn"
 [profile.release]
 opt-level = 3
 lto = "fat"
-codegen-units = 16
+codegen-units = 1
 panic = "abort"

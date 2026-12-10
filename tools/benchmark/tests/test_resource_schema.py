@@ -87,7 +87,7 @@ class ResourceSchemaTests(unittest.TestCase):
         )
         self.assertEqual(
             analysis.protocol_sha256,
-            "3e266bed5136ec4bc29374df55d1b5a08e02996e69b7073138e822a3ac66eed3",
+            "6e12c335a6d11289241a1e86044dd481fdf7d632299ef0c50cbfa5c42c6630a6",
         )
         self.assertNotIn("tools/benchmark/resource_runner.py", analysis.protocol_file_ids)
 

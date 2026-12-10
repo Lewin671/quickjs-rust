@@ -28,7 +28,8 @@ units require nonempty memory targets and `panel_required: true`.
 
 `layout_variants` writes a schema-1 `quickjs-layout-variants` identity, six
 immutable executable paths and nm/disassembly/normalized-body audits. The
-fixed NOP sizes are natural/16/64/240/512/1008; compiler alignment may round
+fixed NOP sizes are natural/16/32/240/512/1008 (historical v1–v6 artifacts keep
+natural/16/64/240/512/1008); compiler alignment may round
 one shift by less than 32 bytes. Every original text symbol must keep its
 order, normalized instruction body and a single uniform displacement.
 A whole-page movement of `__text` is recorded separately from the
