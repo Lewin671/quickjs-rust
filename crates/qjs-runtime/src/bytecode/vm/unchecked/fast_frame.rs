@@ -54,7 +54,7 @@ use crate::bytecode::vm_bindings::clone_local_value;
 use crate::bytecode::vm_call_fast::{
     BorrowedCalleeAction, FAST_CALL_DIRECT_MUTABLE_UPVALUES, FAST_CALL_IN_DISPATCH,
     FAST_CALL_KIND_MASK, FAST_CALL_NO_THIS, FAST_CALL_NO_UPVALUES, FAST_CALL_READONLY_UPVALUES,
-    FAST_CALL_SLOPPY_DIRECT, classify_borrowed_callee,
+    FAST_CALL_SLOPPY_DIRECT, FAST_CALL_UNKNOWN, classify_borrowed_callee, resolve_fast_call_kind,
 };
 use crate::bytecode::vm_fast_native::try_fast_native_borrowed_args_values;
 use crate::context::{ActivationContext, CallSlotRef, Realm};
@@ -808,7 +808,23 @@ impl<'c> FastCtx<'c> {
                     );
                 }
                 let raw_kind = func.fast_call_kind.get();
-                if !plain_call_admits_in_dispatch(func, raw_kind) {
+                if (raw_kind & FAST_CALL_IN_DISPATCH) == 0 {
+                    if raw_kind == FAST_CALL_UNKNOWN {
+                        return self.try_fast_call_local_slow(
+                            frame_ptr,
+                            after_pc,
+                            callee_slot,
+                            arg0,
+                            arg1,
+                            argc,
+                            dst,
+                        );
+                    }
+                    return None;
+                }
+                if ((raw_kind & FAST_CALL_NO_THIS) == 0 && (!func.is_strict || func.lexical_this))
+                    || func.lexical_scope_proof.get() != 0
+                {
                     return None;
                 }
                 let bc = func.bytecode.as_deref()?;
@@ -1353,6 +1369,27 @@ impl<'c> FastCtx<'c> {
         }
     }
 
+    /// Cold `FAST_CALL_UNKNOWN` resolution + retry for `try_fast_call_or_resolved`.
+    /// Kept out of line as a terminal exit so resolving a first-time callee
+    /// never extends register live ranges across the hot `Call`/`CallResolved` body.
+    #[cold]
+    #[inline(never)]
+    fn resolve_and_retry_call_or_resolved<'s>(
+        &self,
+        frame: FrameRef<'s, 'c>,
+        after_pc: AfterPc<'s>,
+        raw: &RegInst,
+        resolved: bool,
+        func: &Function,
+    ) -> Option<FrameRef<'s, 'c>> {
+        let kind = resolve_fast_call_kind(func);
+        debug_assert_ne!(kind, FAST_CALL_UNKNOWN);
+        if (kind & FAST_CALL_IN_DISPATCH) == 0 {
+            return None;
+        }
+        self.try_fast_call_or_resolved(frame, after_pc, raw, resolved)
+    }
+
     /// Out-of-line in-dispatch `Call` / `CallResolved` trampoline (Design B).
     #[inline(never)]
     pub(in crate::bytecode::vm) fn try_fast_call_or_resolved<'s>(
@@ -1394,17 +1431,25 @@ impl<'c> FastCtx<'c> {
             let regs_base = cur.regs_ptr;
             let func = (*regs_base.add(callee_reg)).as_function()?;
             let raw_kind = func.fast_call_kind.get();
-            if resolved {
-                if (raw_kind & FAST_CALL_IN_DISPATCH) == 0 || func.lexical_scope_proof.get() != 0 {
-                    return None;
+            if (raw_kind & FAST_CALL_IN_DISPATCH) == 0 {
+                if raw_kind == FAST_CALL_UNKNOWN {
+                    return self
+                        .resolve_and_retry_call_or_resolved(frame, after_pc, raw, resolved, func);
                 }
+                return None;
+            }
+            if func.lexical_scope_proof.get() != 0 {
+                return None;
+            }
+            if resolved {
                 if (raw_kind & FAST_CALL_NO_THIS) == 0
                     && !func.is_strict
                     && !is_fast_object_receiver(&*regs_base.add(base_reg))
                 {
                     return None;
                 }
-            } else if !plain_call_admits_in_dispatch(func, raw_kind) {
+            } else if (raw_kind & FAST_CALL_NO_THIS) == 0 && (!func.is_strict || func.lexical_this)
+            {
                 return None;
             }
             let bc = func.bytecode.as_deref()?;

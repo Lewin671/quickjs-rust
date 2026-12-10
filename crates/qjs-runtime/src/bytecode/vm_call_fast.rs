@@ -189,6 +189,57 @@ pub(super) fn clear_caller_arg_tail(registers: &mut [Value], start: usize, count
     }
 }
 
+/// Precomputes `fast_call_kind` for zero-capture, no-scope-proof plain closures
+/// whose reference admission is unconditionally skippable (`can_skip_references`).
+/// Returns `FAST_CALL_UNKNOWN` when dynamic or realm-dependent classification
+/// is needed so `resolve_fast_call_kind` runs on first call instead.
+pub(super) fn compute_static_no_capture_fast_call_kind(
+    bytecode: &crate::Bytecode,
+    has_name_binding: bool,
+    lexical_this: bool,
+    lexical_arguments: bool,
+    is_generator: bool,
+    is_async: bool,
+) -> u8 {
+    if is_generator
+        || is_async
+        || has_name_binding
+        || !bytecode.binding_plan.received.is_empty()
+        || bytecode.has_direct_local_upvalue_routes()
+        || (lexical_this && (bytecode.uses_lexical_this() || bytecode.reads_new_target()))
+        || (lexical_arguments && bytecode.reads_arguments())
+        || !bytecode.has_direct_seedable_parameters()
+        || bytecode.needs_arguments_object()
+        || bytecode.has_dynamic_scope_tree()
+        || bytecode.contains_direct_eval()
+        || bytecode.contains_with()
+        || bytecode.contains_super_operation()
+        || bytecode.creates_capturing_closures()
+    {
+        return FAST_CALL_UNKNOWN;
+    }
+    let Some(tpl) = bytecode.direct_leaf_template() else {
+        return FAST_CALL_UNKNOWN;
+    };
+    if !tpl.can_skip_references {
+        return FAST_CALL_UNKNOWN;
+    }
+    let mut raw = FAST_CALL_NO_UPVALUES;
+    if !tpl.has_dynamic_high_locals {
+        raw |= FAST_CALL_CLEAN_SIMPLE;
+        if !tpl.uses_this {
+            raw |= FAST_CALL_NO_THIS;
+        }
+        if tpl.contiguous_param_base != NO_REG
+            && !bytecode.reg_code.insts.is_empty()
+            && (!lexical_this || !tpl.uses_this)
+        {
+            raw |= FAST_CALL_IN_DISPATCH;
+        }
+    }
+    raw
+}
+
 #[cold]
 #[inline(never)]
 pub(super) fn resolve_fast_call_kind(func: &Function) -> u8 {
@@ -1071,5 +1122,77 @@ mod tests {
         )
         .expect("eval bounded");
         assert_eq!(depth_out, Value::string_from_utf8("ok:75|err:RangeError"));
+    }
+
+    #[test]
+    fn fast_call_unknown_resolves_in_dispatch_and_static_seed_matches_resolver() {
+        use super::{
+            FAST_CALL_UNKNOWN, compute_static_no_capture_fast_call_kind, resolve_fast_call_kind,
+        };
+        let mut root = crate::context::HostRoot::script();
+        let cases = [
+            "(function plain(a, b) { return a + b; })",
+            "(function method(x) { return this.v + x; })",
+            "((x) => x * 2)",
+            "(function named(x) { return x > 0 ? named(x - 1) : 1; })",
+            "(function usesArgs(x) { return x + arguments.length; })",
+            "(function usesEval(x) { return eval('x + 1'); })",
+            "(function usesWith(o) { with (o) { return x; } })",
+            "(function usesSloppy(x) { undeclaredGlobalForSeedTest = x; return x; })",
+        ];
+        for src in cases {
+            let program = qjs_parser::parse_script(src).expect("parse");
+            let code = crate::compile_script(&program).expect("compile");
+            let val = crate::bytecode::eval_bytecode_in_realm(
+                &code,
+                root.activation.realm(),
+                &mut root.runtime,
+                None,
+            )
+            .expect("eval");
+            let func = val.into_function().expect("function");
+            let bc = func.bytecode.as_deref().expect("bytecode");
+            let seeded = compute_static_no_capture_fast_call_kind(
+                bc,
+                func.has_name_binding,
+                func.lexical_this,
+                func.lexical_arguments,
+                func.is_generator,
+                func.is_async,
+            );
+            func.fast_call_kind.set(FAST_CALL_UNKNOWN);
+            let resolved = resolve_fast_call_kind(&func);
+            if seeded != FAST_CALL_UNKNOWN {
+                assert_eq!(
+                    seeded, resolved,
+                    "static seed diverged from resolve_fast_call_kind for {src}"
+                );
+            }
+        }
+
+        // Exercise first-call FAST_CALL_UNKNOWN resolution across CallLocal,
+        // Call (3+ args), CallResolved (method), and freshly allocated closures.
+        let out = eval(
+            r#"
+            function run() {
+                let acc = 0;
+                for (let i = 0; i < 8; i++) {
+                    const f1 = function(x) { return x + 1; };
+                    acc += f1(i);
+                    const f3 = function(a, b, c) { return a + b + c; };
+                    acc += f3(i, 1, 2);
+                    const obj = { v: i, m: function(x) { return this.v + x; } };
+                    acc += obj.m(3);
+                    const captured = i * 2;
+                    const capFn = function(x) { return captured + x; };
+                    acc += capFn(1);
+                }
+                return acc;
+            }
+            run();
+            "#,
+        )
+        .expect("eval");
+        assert_eq!(out, Value::number(204.0));
     }
 }
