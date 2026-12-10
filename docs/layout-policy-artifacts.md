@@ -362,3 +362,23 @@ evaluates held-out with v4's bands, ceiling, precision and rule
 (`HELD_OUT_SUCCESSOR` in `layout_policy.py` binds its path, hash and parents);
 the decision records `held_out_policy_sha256`. Promotion still requires the
 held-out gate.
+
+## Recipe fat1, policy v7
+
+[iMac v7](../benchmarks/policies/imac-x86_64-rust1.95-fat1-layout-v7.json) is
+the first artifact of a different measurement recipe: `codegen-units=1`, hence
+`fat1` rather than `fat16` in its name. It inherits v6's `held_out_rule` and
+`formal_precision_rule` and carries fresh bands from its own full A/A, with
+`parent_policy_sha256` naming v6. Its `offsets` are
+`(0, 16, 32, 240, 512, 1008)`; v1-v6 used `64` where it uses `32`, and the two
+lists were measured to be equivalent for band derivation.
+
+The recipe is part of `host_identity()`, so this is a hard boundary, not a
+successor: `load_policy(live=True)` raises `host/recipe mismatch:
+recalibration required` for any plan still naming a `fat16` artifact, which is
+the intended failure. **No figure converts across the boundary.** Both roles of
+a ratio always shared one recipe, so a recipe change voids a comparison instead
+of rescaling it; at one frozen revision `cgu=1` retires `+0.37%` more
+instructions than `cgu=16` portfolio-wide, wall-neutral, with `13` of `86`
+cases moving over `1%` on no source change
+([T081](../tasks/T081-cgu1-layout-policy-v7.md)).
