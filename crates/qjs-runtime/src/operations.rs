@@ -438,19 +438,59 @@ pub(crate) fn eval_binary_without_env(left: &Value, op: BinaryOp, right: &Value)
             _ => return None,
         },
         BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => {
-            let (crate::ValueView::String(left), crate::ValueView::String(right)) =
-                (left.view(), right.view())
-            else {
-                return None;
+            let result = match (left.view(), right.view()) {
+                (crate::ValueView::String(left), crate::ValueView::String(right)) => {
+                    // Two strings compare by code units; no conversion can run.
+                    let ordering = left.cmp(right);
+                    match op {
+                        BinaryOp::Lt => ordering.is_lt(),
+                        BinaryOp::Le => ordering.is_le(),
+                        BinaryOp::Gt => ordering.is_gt(),
+                        _ => ordering.is_ge(),
+                    }
+                }
+                (
+                    crate::ValueView::Undefined,
+                    crate::ValueView::Number(_)
+                    | crate::ValueView::Boolean(_)
+                    | crate::ValueView::Null
+                    | crate::ValueView::Undefined
+                    | crate::ValueView::String(_)
+                    | crate::ValueView::BigInt(_),
+                )
+                | (
+                    crate::ValueView::Number(_)
+                    | crate::ValueView::Boolean(_)
+                    | crate::ValueView::Null
+                    | crate::ValueView::String(_)
+                    | crate::ValueView::BigInt(_),
+                    crate::ValueView::Undefined,
+                ) => false,
+                (left_view, right_view) => {
+                    // Excludes `Object` (which also carries Symbol primitives)
+                    // so `ToNumber(Symbol)` TypeError and `ToPrimitive` still
+                    // route through `eval_relational`.
+                    let l = match left_view {
+                        crate::ValueView::Number(n) => n,
+                        crate::ValueView::Boolean(b) => f64::from(u8::from(b)),
+                        crate::ValueView::Null => 0.0,
+                        _ => return None,
+                    };
+                    let r = match right_view {
+                        crate::ValueView::Number(n) => n,
+                        crate::ValueView::Boolean(b) => f64::from(u8::from(b)),
+                        crate::ValueView::Null => 0.0,
+                        _ => return None,
+                    };
+                    match op {
+                        BinaryOp::Lt => l < r,
+                        BinaryOp::Le => l <= r,
+                        BinaryOp::Gt => l > r,
+                        _ => l >= r,
+                    }
+                }
             };
-            // Two strings compare by code units; no conversion can run.
-            let ordering = left.cmp(right);
-            return Some(Value::boolean(match op {
-                BinaryOp::Lt => ordering.is_lt(),
-                BinaryOp::Le => ordering.is_le(),
-                BinaryOp::Gt => ordering.is_gt(),
-                _ => ordering.is_ge(),
-            }));
+            return Some(Value::boolean(result));
         }
         BinaryOp::Instanceof => {
             return eval_instanceof_without_env(left, right).map(Value::boolean);
@@ -1502,6 +1542,151 @@ mod tests {
                 "true:true:true:true:true:1111:111:true:proto-get|own:number|own:number|inh-get|inh-get"
                     .into()
             )
+        );
+    }
+
+    #[test]
+    fn eval_binary_without_env_primitive_relational_preserves_symbol_string_and_object_semantics() {
+        use super::eval_binary_without_env;
+        use qjs_ast::BinaryOp::{Ge, Gt, Le, Lt};
+
+        let ops = [Lt, Le, Gt, Ge];
+        let undef = Value::undefined();
+        let non_object_prims = [
+            Value::undefined(),
+            Value::null(),
+            Value::boolean(false),
+            Value::boolean(true),
+            Value::number(0.0),
+            Value::number(f64::NAN),
+            Value::string_from_utf8("1"),
+            Value::bigint(num_bigint::BigInt::from(1)),
+        ];
+        for prim in &non_object_prims {
+            for op in ops {
+                assert_eq!(
+                    eval_binary_without_env(&undef, op, prim),
+                    Some(Value::boolean(false))
+                );
+                assert_eq!(
+                    eval_binary_without_env(prim, op, &undef),
+                    Some(Value::boolean(false))
+                );
+            }
+        }
+
+        // Number / Boolean / Null direct f64 relational comparison
+        assert_eq!(
+            eval_binary_without_env(&Value::null(), Lt, &Value::number(1.0)),
+            Some(Value::boolean(true))
+        );
+        assert_eq!(
+            eval_binary_without_env(&Value::null(), Le, &Value::number(0.0)),
+            Some(Value::boolean(true))
+        );
+        assert_eq!(
+            eval_binary_without_env(&Value::null(), Ge, &Value::number(-0.0)),
+            Some(Value::boolean(true))
+        );
+        assert_eq!(
+            eval_binary_without_env(&Value::boolean(true), Gt, &Value::boolean(false)),
+            Some(Value::boolean(true))
+        );
+        assert_eq!(
+            eval_binary_without_env(&Value::boolean(true), Ge, &Value::number(1.0)),
+            Some(Value::boolean(true))
+        );
+        assert_eq!(
+            eval_binary_without_env(&Value::number(f64::NAN), Le, &Value::null()),
+            Some(Value::boolean(false))
+        );
+        assert_eq!(
+            eval_binary_without_env(&Value::boolean(false), Gt, &Value::number(f64::NAN)),
+            Some(Value::boolean(false))
+        );
+
+        // Both-operands-are-strings path stays intact
+        assert_eq!(
+            eval_binary_without_env(
+                &Value::string_from_utf8("a"),
+                Lt,
+                &Value::string_from_utf8("b")
+            ),
+            Some(Value::boolean(true))
+        );
+        assert_eq!(
+            eval_binary_without_env(
+                &Value::string_from_utf8("10"),
+                Lt,
+                &Value::string_from_utf8("2")
+            ),
+            Some(Value::boolean(true))
+        );
+        assert_eq!(
+            eval_binary_without_env(
+                &Value::string_from_utf8("ab"),
+                Ge,
+                &Value::string_from_utf8("ab")
+            ),
+            Some(Value::boolean(true))
+        );
+
+        // Symbol primitives (represented as Object) and ordinary Objects MUST return None
+        // so `ToNumber(Symbol)` TypeError and `ToPrimitive` run via `eval_relational`.
+        let sym = crate::eval("Symbol('rel')").expect("symbol");
+        let obj = crate::eval("({ valueOf() { return 1; } })").expect("object");
+        for other in [
+            &undef,
+            &Value::number(1.0),
+            &Value::null(),
+            &Value::boolean(true),
+            &Value::string_from_utf8("1"),
+        ] {
+            for op in ops {
+                assert_eq!(eval_binary_without_env(&sym, op, other), None);
+                assert_eq!(eval_binary_without_env(other, op, &sym), None);
+                assert_eq!(eval_binary_without_env(&obj, op, other), None);
+                assert_eq!(eval_binary_without_env(other, op, &obj), None);
+            }
+        }
+
+        // End-to-end JS verification including TypeError on Symbol and ToPrimitive ordering with undefined.
+        let out = crate::eval(
+            r#"
+            const results = [];
+            results.push(1 < undefined, 1 <= undefined, 1 > undefined, 1 >= undefined);
+            results.push(undefined < 1, undefined <= 1, undefined > 1, undefined >= 1);
+            results.push(undefined < "1", "1" <= undefined, undefined < 1n, 1n >= undefined);
+            results.push(null < 1, null <= 0, null >= 0, null > 0);
+            results.push(true > false, true >= 1, false <= -0, NaN <= null, NaN >= true);
+            results.push("a" < "b", "b" <= "b", "10" < "2", "z" > "a");
+
+            let symThrows = 0;
+            const s = Symbol("s");
+            for (const fn of [
+                () => s < undefined,
+                () => undefined < s,
+                () => s <= 0,
+                () => 0 >= s,
+                () => s > null,
+                () => true < s,
+                () => s < s,
+            ]) {
+                try { fn(); } catch (e) { if (e instanceof TypeError) symThrows++; }
+            }
+
+            let log = [];
+            const probe = { valueOf() { log.push("v"); return 5; } };
+            const p1 = undefined < probe;
+            const p2 = probe < undefined;
+
+            `${results.map(Number).join("")}|${symThrows}|${p1}:${p2}:${log.join("")}`;
+            "#,
+        )
+        .expect("eval relational");
+        assert_eq!(
+            out,
+            Value::string_from_utf8("0000000000001110111001111|7|false:false:vv")
         );
     }
 }
