@@ -101,22 +101,22 @@ tool and artifact meanings are in [benchmarking.md](benchmarking.md).
   counts. Keep the hot functions in the linker order file and regenerate it
   in the commit that adds a hot function; a stale file surfaces as a
   regression several commits later, where no per-commit comparison sees it.
-- **An executor's address and its callees' addresses both matter.** An
-  order alone does not hold them, because functions placed earlier change
-  size with most edits. Give the executor and each hot callee a fixed slot,
-  and re-pin after every change to them. The fast address window depends on
-  the executor revision; a formerly good offset can become the degraded one.
-  Re-scan the controls rather than treating a default offset as universal.
-  Revision-bound evidence belongs in the owning task (for example,
-  [batch 1](../tasks/T037-integration-batch-1.md#placement-check)).
+- **An executor's address and its callees' addresses both matter.** An order alone does not hold them, because
+  functions placed earlier change size with most edits. Give the executor and each hot callee a fixed slot and re-pin
+  after every change to them. The fast address window depends on the executor revision, so a formerly good offset can
+  become the degraded one: re-scan the controls instead of treating a default offset as universal; revision-bound
+  evidence is in [the owning task](../tasks/T037-integration-batch-1.md#placement-check).
 - **Keep an executor in its caller's codegen unit.** A generic dispatch
   loop is instantiated where it is called; moving that caller to another
   module recompiles the loop differently.
-- **Know each case's codegen band.** Functions holding a dispatch loop are
-  compiled differently after edits anywhere in the crate, which moves
-  call-heavy cases with identical execution counts. Measure the band with a
-  semantically neutral rebuild of the base, and judge a control regression
-  inside it, with every other hot function byte-identical, on the aggregate.
+- **Know each case's codegen band.** Functions holding a dispatch loop are compiled differently after edits
+  anywhere in the crate, which moves call-heavy cases at identical execution counts. The band is the one in
+  `benchmarks/policies/`, not one you re-measure per change; judge a control regression on the aggregate, with
+  every other hot function byte-identical.
+- **Price the allocator before planning work that removes allocations.** A large allocation count is not a cost. This
+  engine's size-class allocator costs only `~106` retired instructions per alloc+free pair, so all of Development's
+  `33.6M` allocations are `~3.8%` of its instructions, removing `14.8%` of them bought `<= 0.56%`, and one extra
+  discriminant branch per read cancelled that ([Stage 18](../tasks/proposals/T077-exec-core-stage18.md)).
 - **Hand a dispatch loop the storage, not its owner.** Reaching a register
   file through its owning struct adds a pointer load the loop cannot keep
   in a register. When instructions fall and cycles rise, suspect an extra
