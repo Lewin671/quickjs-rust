@@ -1,6 +1,6 @@
 # T077 Execution-Core Stage 18 — Frozen Proposal (`35c690bd`)
 
-- **Status**: **ACTIVE — `S18.1` (`874708b1`), `S18.3` (`28b22aa9`), `S18.4` (`474a4bee`), AND LEAD DECISION 5 CROSS-REALM FIX (`6314c1a6`) ACCEPTED; `crates/` FROZEN AT `6314c1a6`; DEFINITIVE STAGE JOB `20261210T053635Z-t077-s18-final-xlayout` (`35c690bd -> 6314c1a6`) QUEUED UNDER LEAD CONTROL.**
+- **Status**: **COMPLETE — `S18.1` + `S18.3` + `S18.4` + the Lead Decision 5 cross-realm admission fix shipped at `6314c1a6`; `S18.2` falsified in-branch; `S17.3` deferred. Certified stage measurement `20261210T065429Z-t077-s18-recert` (`35c690bd -> 6314c1a6`): development `0.98165i / 0.98161w`, external `0.99134i / 0.99276w`, broad `0.99931i`, sentinel `0.99740i`, 86-case portfolio `0.99294i / 0.99259w`, `0/86` cases above their own `instruction_band` and `0/86` above their own `wall_band`. Held-out (same job, rule `six-layout-persistence-v4`) lane `0.97979w` against its `1.01869` ceiling at `0.97361i`, `9/9` programs pass, no failures, no missing cases, no events.**
 - **Frozen base**: `35c690bd1b8d09419c824f43db3fa23118e7175c` (`main` after Stage 17 merge `105e8f25` and dispatch-span bookkeeping fix `35c690bd`).
 - **Branch**: `agent/t077-exec-core-s18/agy`.
 - **Fresh attribution**: [Stage 18 fresh attribution](../diagnostics/T077-stage18-attribution/README.md) and [summary.json](../diagnostics/T077-stage18-attribution/summary.json).
@@ -434,3 +434,90 @@ Built with the exact `tools/benchmark/build_cache.py` recipe (`--locked --releas
 - `./scripts/compare-qjs.sh`: **`352/352` pass**.
 - `./scripts/test262-subset.sh`: **`5,176/5,176` pass**.
 - `./scripts/check-touched.sh --staged --explain` and `--base 474a4bee --explain`: pass (`check-context: ok`, `fmt`, `clippy`, `check-file-size`, `2,478/2,478` `qjs-runtime`, `65/65` focused Test262 slices across `eval-code`, `block`, `function`).
+
+## 10. Stage acceptance (lead) — certified measurement, held-out, and a measurement-hygiene failure
+
+### 10.1 The figures of record
+
+Job `20261210T065429Z-t077-s18-recert`, `35c690bd -> 6314c1a6`, built once and used for both
+gates: 86 cases x 6 `layout_variants` offsets x 3 pairs, then the held-out panel at 30 pairs.
+Queued with `--timing`, so the disturbance monitor ran: `3` samples of light background activity,
+below the threshold, all of them this harness's own `otool-classic` during the build phase.
+Adjudicated by the lead from the raw bundle: per case, median over the pairs within each layout,
+then geomean across the six layouts, each case against **its own** band.
+
+| lane | instructions | wall | `w` at `0 mod 32` | `w` at `16 mod 32` |
+| --- | ---: | ---: | ---: | ---: |
+| broad (25) | `0.99931` | `0.99638` | `0.99565` | `0.99712` |
+| sentinel (6) | `0.99740` | `0.99397` | `0.99842` | `0.98954` |
+| development (10) | **`0.98165`** | `0.98161` | `0.97979` | `0.98344` |
+| external (45) | `0.99134` | `0.99276` | `0.99370` | `0.99182` |
+| **portfolio (86)** | **`0.99294`** | **`0.99259`** | | |
+
+`0/86` cases above their own `instruction_band`, `0/86` above their own `wall_band`.
+
+Development, by instructions: `js-yaml/document 0.95021`, `moment/dates 0.95319` (`0.92760w`),
+`meriyah/parse 0.95921`, `lodash/transform 0.97872`, `immutable/persistent 0.98839`,
+`graphlib/paths 0.99537`, `big.js/arith 0.99668`, `diff/compare 0.99677`,
+`matter-js/simulate 0.99980`, `papaparse/csv 1.00007`. Largest single-case wins:
+`external/sunspider-1.0/string-fasta 0.82500`, `external/jetstream3-js-subset/cdjs 0.86363`.
+
+Largest instruction regressions, all under the verdict code's `1.01` floor and all in cases
+dominated by fast-native calls, which is where the admission guard's cost belongs:
+`broad/string_slice 1.00816`, `broad/array_index_of 1.00801`,
+`external/sunspider-1.0/3d-morph 1.00578`, `external/kraken-1.1/audio-oscillator 1.00375`.
+
+### 10.2 Held-out acceptance
+
+Same job, rule `six-layout-persistence-v4`, 9 programs x 6 layouts x 30 pairs. Lane
+**`0.97979w`** against its **`1.01869`** ceiling; per-layout lanes `0.97341`–`0.98559`;
+**`9/9` programs pass**; `0` failures, `0` missing, `0` events. Pooled over 6x30 the lane is
+`0.97361i / 0.98026w`. Best programs: `crypto-js/hash 0.94127i`, `handlebars/render 0.96515i`,
+`acorn/parse 0.96538i`. `mustache/render` moved on wall only (`1.02248`, band `1.06781`) at
+`0.98460i`.
+
+### 10.3 What the same-realm admission guard cost
+
+Two measurements against the same base `35c690bd` price it directly:
+
+| | `474a4bee` (no guard) | `6314c1a6` (guard) | guard |
+| --- | ---: | ---: | ---: |
+| development | `0.98118` | `0.98168` | `+0.051%` |
+| external | `0.99073` | `0.99128` | `+0.055%` |
+| broad+sentinel | `0.99860` | `0.99895` | `+0.035%` |
+| portfolio | `0.99244` | `0.99292` | `+0.048%` |
+
+`+0.05%` portfolio-wide for `5` extra instructions per fast-native call, in exchange for a
+cross-realm correctness regression and half of a pre-existing one. Not a close call.
+
+### 10.4 Measurement-chain consistency
+
+Three independent routes to the same Dev10 number. `S18.1` alone measured `0.9925`; the two
+adjacent sub-step pairs multiplied to `0.98857`; `0.9925 x 0.98857 = 0.98123` against the direct
+`35c690bd -> 474a4bee` stage measurement's `0.98118` — agreement to `0.005%`. The certified
+re-run then reproduced the shipping figure to `0.003%` (`0.98168 -> 0.98165`) and every per-case
+instruction ratio to about `0.001%` (`string-fasta 0.82501 -> 0.82500`, `cdjs 0.86381 -> 0.86363`,
+`moment/dates 0.95320 -> 0.95319`).
+
+### 10.5 Lead process failure: three jobs queued without the disturbance monitor
+
+`imac-bench.sh run --timing` does not only reserve a quiet slot; it starts the sampler that writes
+`intruders.log`. The lead queued `20261210T045000Z-t077-s18-stage-xlayout`,
+`20261210T053635Z-t077-s18-final-xlayout` and `20261210T063517Z-t077-s18-heldout` **without it**,
+breaking the practice every Stage 17 and `S18.1` screen had followed.
+
+The held-out job failed loudly and usefully: `layout_panel` reads `intruders.log`, all four layout
+shards raised `FileNotFoundError` on their first read, and the run aborted after `923 s` with
+`4/54` case-variant measurements and `no conclusion`. It produced no `panel.json` and is void —
+neither a pass nor a fail.
+
+The two stage jobs failed silently, which is worse. Their **instruction** figures were never at
+risk, since retired instructions are immune to background load, but their **wall** figures came
+from unwatched runs and were reported as if certified. The re-run above is what replaced them. In
+the event nothing had been disturbed — wall agreed to `0.04%` — but that could not have been known
+without re-running, and "it turned out fine" is not a method.
+
+Two rules follow. `--timing` is required for any job whose output includes a wall figure, not only
+for one whose primary metric is time. And a wait condition is not a success condition:
+`imac-bench.sh status` prints `done` for a failed job too (`done 1`), so the exit code must be read
+before the data is.
