@@ -41,7 +41,7 @@ had to be explained away rather than measured:
   once more.
 
 Both were resolved correctly, but each cost a day of attribution to establish
-that the instrument moved rather than the engine. `cgu=1` cuts `771 -> 61`
+that the instrument had moved rather than the engine. `cgu=1` cuts `771 -> 61`
 changed symbols on a representative pair and removes `-23/-58` `(%rbp)` spills
 from `run_frame_dispatch::<false>` / `Vm::dispatch::<false>`.
 
@@ -57,56 +57,48 @@ Success criteria:
 ## Why one recalibration and not two
 
 `layout_schedule_bands.estimate` derives every `wall_band` as
-`spread(values) = max(values) / min(values)` over the six per-layout medians,
-and every lane ceiling from the spread of per-layout lane geomeans. The bands
-are therefore a direct function of `layout_identity.OFFSETS`. Changing the
-recipe and changing the offsets each invalidate the same artifact and each
-require the same full A/A, so doing them separately pays the qualification
-twice. They go together.
+`spread(values) = max/min` over the six per-layout medians and every lane
+ceiling from the spread of per-layout lane geomeans, so bands are a direct
+function of `layout_identity.OFFSETS`. Changing the recipe and changing the
+offsets each invalidate the same artifact and each need the same full A/A, so
+doing them separately pays qualification twice. They go together.
 
 ## Decisions
 
 ### Recipe
 
-`codegen-units=1`; everything else byte-for-byte as `RUST_RECIPE` has it today
-(`lto="fat"`, `opt-level=3`, `panic="abort"`, `--locked --release -p qjs-cli
---features agents`, `CARGO_ENCODED_RUSTFLAGS=-Csymbol-mangling-version=v0` plus
-`-Cllvm-args=-align-all-functions=4`, `CARGO_INCREMENTAL=0`). `--features
-agents` stays for comparability regardless of the allocator question.
+`codegen-units=1`, everything else byte-for-byte as `RUST_RECIPE` has it today.
+`Cargo.toml`'s release profile moves with it, keeping T047's workspace/harness
+parity, because the configuration we measure should be the one we ship.
 
 ### Offsets: `64 -> 32`
 
 `OFFSETS` becomes `(0, 16, 32, 240, 512, 1008)`.
 
-The pad is a single `.p2align 4` NOP atom ordered before the natural symbol
-inventory (`layout_variants.py` `HELPER`), and `-align-all-functions=4` gives
-every function 16-byte alignment. An offset that is not a multiple of `16` is
-absorbed by alignment padding, so the realized shift would round up and fail
-`layout_variant_audit.audit`'s `actual_uniform_shift` check. Offsets are
-therefore multiples of `16`, and a uniform shift has exactly four distinct
-phases `mod 64`.
-
-The current list realizes phases `{0, 16, 0, 48, 0, 48}`: phase `32` is never
-sampled and phase `0` is sampled three times, because `64` is the same phase as
-`0` and contributes nothing the natural variant does not already give. Swapping
-it for `32` yields `{0, 16, 32, 48, 0, 48}` — all four phases, better balance,
-same number of builds, same build cost.
+Offsets must be multiples of `16`: the pad is one `.p2align 4` NOP atom ordered
+before the natural symbol inventory, and `-align-all-functions=4` aligns every
+function, so a non-multiple shift is absorbed by alignment padding and fails
+`layout_variant_audit`'s `actual_uniform_shift` check. A uniform shift therefore
+has exactly four phases `mod 64`. The current list realizes `{0, 16, 0, 48, 0,
+48}`: phase `32` is never sampled, phase `0` three times, and `64` adds nothing
+over offset `0` that the larger offsets do not already cover. The swap gives
+`{0, 16, 32, 48, 0, 48}` — all four phases, and the Comet Lake 32-byte half-line
+parity goes from `4/2` to `3/3` — at the same build cost.
 
 **This does not fix the `mod 32` 50/50 artifact, and nothing can.** With
-16-byte granularity `mod 32` has two residues and six offsets split 3/3 between
-them, so a change that shifts a hot function `16 B` has every offset either
-double or cancel the shift and the panel reports exactly half the alignment
-penalty. That is a property of uniform 16-byte-granular shifts, not of the list.
-The working rule stays: report the two parity classes before calling such a case
-a regression. An earlier note in
-[T077](T077-core-rebuild.md) claimed a future offset list could fix this; that
-claim was wrong and is corrected there.
+16-byte granularity `mod 32` has two residues and six offsets split `3/3`, so a
+change that shifts a hot function `16 B` has every offset either double or
+cancel the shift and the panel reports exactly half the alignment penalty. That
+is a property of uniform 16-byte-granular shifts, not of the list. The rule
+stays: report the two parity classes before calling such a case a regression. An
+earlier note in [T077](T077-core-rebuild.md) claimed a future offset list could
+fix this; that claim was wrong and is corrected there.
 
 ### Naming
 
-`imac-x86_64-rust1.95-fat1-layout-v7.json`. The version counter stays monotone
-across the whole family rather than restarting at `v1` for the new recipe, so
-"v7" orders unambiguously against v1..v6 in every record that cites a policy.
+`imac-x86_64-rust1.95-fat1-layout-v7.json`. The counter stays monotone across
+the family rather than restarting at `v1`, so "v7" orders unambiguously against
+v1..v6 in every record that cites a policy.
 
 ## Plan
 
@@ -120,31 +112,79 @@ across the whole family rather than restarting at `v1` for the new recipe, so
    fetched. Every number any record cites lives in the JSON, so nothing
    citable is lost. Implement it as a prune step in the queue script, not as a
    manual `rm`.
-2. **Job plan for the recalibration.** `layout_schedule_bands.inputs` needs all
-   three frozen A2 lane sources (`portfolio`, `development`, `held-out`), a
-   held-out 30-pair A/A pilot, and `require_same(binding(4), ...)` — the
-   workers-4 schedule. `layout_qualification.main` additionally needs a
-   canonical formal bundle with byte-identical roles
-   (`verify_formal_identity`), a sealed `intruders.log` that
-   `pair_disturbance.verify_formal_load` accepts, and a host attestation.
-   Produce the exact command sequence, each job's expected wall-clock and disk,
-   and the order that lets a failure be resumed rather than restarted.
+2. **Job plan for the recalibration — done, with two lead amendments below.**
+   The plan is at `tasks/diagnostics/T081-jobplan/README.md`. Note the pipeline:
+   `layout_qualification.py` is the **legacy v2 serial 76-case** qualifier — it
+   emits held-out `wall_band` with no `instruction_band` and has no
+   `development` lane — so v7 uses
+   `layout_schedule_calibration.py` -> `layout_schedule_bands.py` ->
+   `layout_schedule_publish.py` -> `layout_schedule_qualification.py`.
+   `layout_schedule_bands.inputs` needs all three frozen A2 lane sources
+   (`portfolio`, `development`, `held-out`), a held-out 30-pair A/A pilot, and
+   `require_same(binding(4), ...)` — the workers-4 schedule.
 3. **Run it** through the serialized queue, lead-owned, with `--timing` on every
    job that produces a wall figure.
 4. **Publish v7** only if `qualify` reports `qualified: true` with an empty
    `failures` list. An unqualified artifact is recorded and not used, as v1 was.
-5. **Bridge.** Measure `main` `94efda72` under both recipes across the 86-case
-   portfolio and record the per-lane conversion, so Stage <= 18 figures convert
-   instead of expiring. `performance-workflow.md` already requires this.
+5. **Bridge — and it is not a conversion factor.** A stage figure is a
+   candidate/base ratio in which **both roles were built with the same recipe**,
+   so changing the recipe does not rescale any past ratio. There is no number to
+   multiply `Dev10 0.98165` by, and a record implying otherwise would invite
+   exactly that mistake. What the recipe change actually moves is the noise
+   floor (the bands) and which cases show drift. So the bridge measures the
+   **absolute** `cgu=1 / cgu=16` cost of one frozen revision (`94efda72`) across
+   the 86 cases, and the record states plainly that Stage <= 18 ratios stay
+   valid as measured, carrying v6's wider drift allowance rather than v7's.
+   Protocol: `layout_panel` refuses it (`layout_panel.py:44-48` requires both
+   matrices' `host` to equal the live `host_identity()`, and the recipe is part
+   of that host) and `perf-compare.sh` cannot produce it (it builds both roles
+   through `qjs_build_revision` with the current checkout's recipe), so the
+   bridge runs on the raw `layout_variants` + `tools.benchmark.screen` path,
+   which takes explicit equal-length binary paths and does not enforce six
+   offsets. Build both recipes over the **7-offset union**
+   `{0, 16, 32, 64, 240, 512, 1008}` and pair offset `k` against the same offset
+   `k`, never a `32` against a `64`; then take medians over `new6` and `old6`
+   separately, which isolates the `64 -> 32` swap from the recipe effect for
+   about ten extra minutes.
 6. **Switch the recipe** in `tools/benchmark/build_cache.py` and `OFFSETS` in
    `layout_identity.py` in the same commit as the v7 artifact, so no revision
    ever exists in which the recipe and the binding policy disagree.
+
+## Prerequisites, and the two the lead changed
+
+The plan's audit ran the experiment instead of reasoning about it: with only
+`OFFSETS` changed, `tools/benchmark/tests` goes from `767/767` to `8` failures
+and `65` errors; with all six prerequisites fixed it returns to `767/767`. All
+six, with file and line, are in
+[the job plan](diagnostics/T081-jobplan/README.md) §0.3. Two are corrected here
+because the plan's fix was the short-term one.
+
+1. **`scripts/lib.sh:122` would have silently measured the wrong binary.**
+   `qjs_build_revision` caches at
+   `target/perf-loop/compiler-fat16-abort-v1/rev-<sha>/qjs` and returns that path
+   whenever the file exists, **without ever comparing it to `RUST_RECIPE`**. The
+   `fat16` in the name is a label nothing validates, so under `cgu=1` a cached
+   `cgu=16` binary for the same sha is measured under a `cgu=1` host
+   attestation: no error, plausible numbers, the whole calibration void.
+   **Amendment:** do not bump the label to `compiler-fat1-abort-v1`; that fixes
+   this migration and leaves the identical trap armed for the next one. Key the
+   cache on a digest of the actual recipe (`cargo_args` plus `environment`), so
+   a recipe change can never collide with a stale entry and a label can never
+   drift from what it labels.
+2. **`Cargo.toml:38`.** `test_build_cache.py:107` asserts the workspace release
+   profile matches `RUST_RECIPE` (T047's parity). **Amendment:** satisfy it by
+   moving `Cargo.toml` to `codegen-units = 1` too, not by relaxing the test. The
+   configuration we measure should be the configuration we ship; leaving them
+   apart would mean v7's bands describe a binary nobody runs.
 
 ## Scope
 
 - Allowed paths: `tools/benchmark/`, `benchmarks/policies/`, `scripts/`,
   `docs/performance-workflow.md`, `docs/layout-policy-artifacts.md`,
-  `docs/performance-knowledge.md`, this file.
+  `docs/performance-knowledge.md`, this file, and — because changing `OFFSETS`
+  rehashes protocol aggregates and changing the recipe breaks workspace/harness
+  parity — `Cargo.toml`, `benchmarks/analysis.json`,
+  `benchmarks/resource-analysis.json`, `benchmarks/performance-policy.json`.
 - Forbidden paths: `crates/**` — this task changes no engine code. Any
   engine-visible change belongs to a performance stage, not to the instrument.
 - Owner boundary: the lead owns the queue, the adjudication and the publish.
@@ -176,6 +216,4 @@ have.
 - [ ] `build_cache.py` recipe and `layout_identity.OFFSETS` switched in the same
       commit as the artifact; `check.sh` green; CI green.
 
-## Verification
-
-Not started.
+## Verification: not started.
