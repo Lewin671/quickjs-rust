@@ -23,13 +23,21 @@ def _run_bash(script: str) -> subprocess.CompletedProcess[str]:
 
 
 def _write_fake_repo(root: Path, cgu: int, rustflags: str = "-Copt=a") -> str:
+    """A checkout-shaped double whose RUST_RECIPE the caller can mutate.
+
+    `qjs_build_revision` asks the checkout it is pointed at for its own
+    `recipe_cache_key`, so the double implements it too. The real function is
+    pinned by `test_recipe_cache_key_matches_live_rust_recipe_and_format`,
+    which runs against this repository; what the double establishes is the
+    behaviour under a recipe change, which cannot be tested on the real one.
+    """
     (root / "tools/benchmark").mkdir(parents=True, exist_ok=True)
     (root / "tools/__init__.py").write_text("", encoding="utf-8")
     (root / "tools/benchmark/__init__.py").write_text("", encoding="utf-8")
     (root / "tools/benchmark/build_cache.py").write_text(
         textwrap.dedent(
             f"""\
-            import argparse, os, stat
+            import argparse, hashlib, json, os, stat
             from pathlib import Path
 
             RUST_RECIPE = {{
@@ -37,6 +45,14 @@ def _write_fake_repo(root: Path, cgu: int, rustflags: str = "-Copt=a") -> str:
                 "environment": {{"CARGO_INCREMENTAL": "0", "CARGO_ENCODED_RUSTFLAGS": {rustflags!r}}},
                 "binary": "qjs",
             }}
+
+            def recipe_cache_key():
+                payload = json.dumps(
+                    {{"cargo_args": RUST_RECIPE["cargo_args"],
+                      "environment": RUST_RECIPE["environment"]}},
+                    sort_keys=True, separators=(",", ":"),
+                ).encode("utf-8")
+                return "recipe-" + hashlib.sha256(payload).hexdigest()[:12]
 
             def main():
                 p = argparse.ArgumentParser()

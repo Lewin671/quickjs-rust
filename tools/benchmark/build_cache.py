@@ -98,6 +98,22 @@ def _spec(kind: str, inputs: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def recipe_cache_key() -> str:
+    """Short, self-describing directory name for RUST_RECIPE's build outputs.
+
+    Callers cache revision builds under this name so that changing the recipe
+    can never collide with an executable built by a different one. It keys on
+    the recipe's own content rather than a hand-written label, because a label
+    can drift from what it labels without anything noticing.
+    """
+    payload = json.dumps(
+        {"cargo_args": RUST_RECIPE["cargo_args"], "environment": RUST_RECIPE["environment"]},
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return "recipe-" + hashlib.sha256(payload).hexdigest()[:12]
+
+
 def rust_spec(source: Path) -> dict[str, Any]:
     environment = effective_build_environment()
     rustc = configured_tool(

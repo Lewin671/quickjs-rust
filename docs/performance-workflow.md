@@ -49,7 +49,7 @@ External and both npm lanes' times include startup, parsing and shutdown; held-o
   `CMakeLists.txt` defines no option of that name.
 - A committed candidate. `perf-compare.sh` builds candidate and base from
   commits in clean worktrees and caches each executable as
-  `target/perf-loop/compiler-fat16-abort-v1/rev-<sha>/qjs`. Keep that cache between the queue run
+  `target/perf-loop/<recipe-key>/rev-<sha>/qjs`, `<recipe-key>` being `build_cache.recipe_cache_key()`. Keep that cache between the queue run
   and the decision run: `decide` requires the decision's base executable to
   be byte-identical to the queue's candidate.
 - Serialized timing. `compare`, `screen` and `front_end` hold
@@ -113,14 +113,14 @@ manifest files, adds the development channel for legacy bundles. New bundles sea
 
 ## 2. Profile, then freeze the plan
 
-Profile the queue's candidate executable (`target/perf-loop/compiler-fat16-abort-v1/rev-<sha>/qjs`)
+Profile the queue's candidate executable (`target/perf-loop/<recipe-key>/rev-<sha>/qjs`)
 on a ranked workload (`python3 -m tools.benchmark.bundles` writes each external case to `target/bundles/<suite>--<case>.js` as a run executes it),
 then import the sampler output into a receipt:
 
 ```sh
 python3 -m tools.benchmark.profile \
   --input /path/to/case.sample --workload /path/to/case.js \
-  --binary target/perf-loop/compiler-fat16-abort-v1/rev-<sha>/qjs \
+  --binary target/perf-loop/<recipe-key>/rev-<sha>/qjs \
   --base-sha <full-queue-candidate-sha> \
   --tool 'sample <version>' --opportunity-id external/sunspider-1.0/3d-cube \
   --command-json '["sample","<pid>","10","-file","/path/to/case.sample"]' \

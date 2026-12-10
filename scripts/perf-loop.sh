@@ -34,7 +34,7 @@ Schema 3 builds/audits six variants of each revision before timing; mandatory
 panels always complete all six. Other events append variants 1..5 to the
 immutable natural screen. Use the site's serialized timing queue.
 Legacy base binaries are cached under
-target/perf-loop/compiler-fat16-abort-v1/rev-<sha>/.
+target/perf-loop/<recipe-key>/rev-<sha>/, keyed on a digest of RUST_RECIPE.
 EOF
 }
 

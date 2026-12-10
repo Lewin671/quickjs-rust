@@ -120,16 +120,8 @@ qjs_build_cli_bin() {
 qjs_recipe_cache_key() {
   local root="$1"
   (
-    cd "$root" && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$root" python3 -c '
-import hashlib, json
-from tools.benchmark.build_cache import RUST_RECIPE
-payload = json.dumps(
-    {"cargo_args": RUST_RECIPE["cargo_args"], "environment": RUST_RECIPE["environment"]},
-    sort_keys=True,
-    separators=(",", ":"),
-).encode("utf-8")
-print("recipe-" + hashlib.sha256(payload).hexdigest()[:12])
-'
+    cd "$root" && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$root" python3 -c \
+      'from tools.benchmark.build_cache import recipe_cache_key; print(recipe_cache_key())'
   )
 }
 

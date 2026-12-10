@@ -26,8 +26,9 @@ def build(revision: str, output: Path) -> dict:
             cache = ROOT / 'target/quick-triage-cache' / spec['key_sha256']
             hit, _ = build_cache.materialize(cache, spec_path, output)
             if not hit:
-                # Reuse dependencies from the established revision-build cache.
-                target = ROOT / 'target/perf-loop/compiler-fat16-abort-v1/build-rev'
+                # Reuse dependencies from the revision-build cache of this
+                # recipe; a stale name here would silently stop sharing them.
+                target = ROOT / 'target/perf-loop' / build_cache.recipe_cache_key() / 'build-rev'
                 built = subprocess.check_output([
                     'python3', '-m', 'tools.benchmark.build_cache', 'build-rust',
                     '--source', str(source), '--target-dir', str(target)], cwd=ROOT, text=True).strip()
