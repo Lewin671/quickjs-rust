@@ -192,10 +192,11 @@ fn eval_fast_native_in_place<'a>(
                 if target.bound.is_some()
                     || target.is_class_constructor
                     || target.native_entry.is_none()
-                    || target
-                        .realm()
-                        .is_some_and(|target_realm| !std::rc::Rc::ptr_eq(target_realm, realm))
                 {
+                    return None;
+                }
+                let target_realm = target.realm()?;
+                if !std::rc::Rc::ptr_eq(target_realm, realm) {
                     return None;
                 }
                 native = target.native?;
