@@ -1,0 +1,1201 @@
+{
+  "stage": 18,
+  "base_sha": "35c690bd1b8d09419c824f43db3fa23118e7175c",
+  "stage17_merge_sha": "105e8f25",
+  "measurement_scope": "local_non_timed_only_no_imac_job_no_held_out",
+  "asm_host": "local aarch64-apple-darwin cross-compiling x86_64-apple-darwin (rustc 1.95.0 / LLVM 22.1.2, exact tools/benchmark/build_cache.py:43-58 recipe)",
+  "asm_baseline": {
+    "cgu16": {
+      "run_frame_dispatch::<false>": {
+        "symbol": "qjs_runtime::bytecode::vm::dispatch::run_frame_dispatch::<false>",
+        "insns_total": 3466,
+        "exact_code_bytes": 14856,
+        "padded_span_bytes": 14864,
+        "subq": 152,
+        "rbp_refs": 253,
+        "pbc_calls": 0
+      },
+      "run_frame_dispatch::<true>": {
+        "symbol": "qjs_runtime::bytecode::vm::dispatch::run_frame_dispatch::<true>",
+        "insns_total": 3586,
+        "exact_code_bytes": 15232,
+        "padded_span_bytes": 15232,
+        "subq": 120,
+        "rbp_refs": 236,
+        "pbc_calls": 1
+      },
+      "Vm>::dispatch::<false>": {
+        "symbol": "<qjs_runtime::bytecode::vm::Vm>::dispatch::<false>",
+        "insns_total": 959,
+        "exact_code_bytes": 4048,
+        "padded_span_bytes": 4048,
+        "subq": 376,
+        "rbp_refs": 227,
+        "pbc_calls": 3
+      },
+      "inline_data::try_binary_slow": {
+        "symbol": "qjs_runtime::bytecode::vm::inline_data::try_binary_slow",
+        "insns_total": 1137,
+        "exact_code_bytes": 4808,
+        "padded_span_bytes": 4816,
+        "subq": 72,
+        "rbp_refs": 80,
+        "pbc_calls": 3
+      },
+      "vm_frame_init::prepare_full_frame_into_storage": {
+        "symbol": "qjs_runtime::bytecode::vm_frame_init::prepare_full_frame_into_storage",
+        "insns_total": 3731,
+        "exact_code_bytes": 17084,
+        "padded_span_bytes": 17088,
+        "subq": 616,
+        "rbp_refs": 747,
+        "pbc_calls": 41
+      },
+      "can_use_direct_mutable_full_upvalues": {
+        "symbol": "qjs_runtime::bytecode::vm_frame_init::can_use_direct_mutable_full_upvalues",
+        "insns_total": 66,
+        "exact_code_bytes": 209,
+        "padded_span_bytes": 224,
+        "subq": null,
+        "rbp_refs": 1,
+        "pbc_calls": 0
+      },
+      "SizeClassAllocator as core::alloc::global::GlobalAlloc>::alloc": {
+        "symbol": "<qjs::allocator::SizeClassAllocator as core::alloc::global::GlobalAlloc>::alloc",
+        "insns_total": 56,
+        "exact_code_bytes": 198,
+        "padded_span_bytes": 208,
+        "subq": 16,
+        "rbp_refs": 3,
+        "pbc_calls": 0
+      },
+      "SizeClassAllocator as core::alloc::global::GlobalAlloc>::alloc_zeroed": {
+        "symbol": "<qjs::allocator::SizeClassAllocator as core::alloc::global::GlobalAlloc>::alloc_zeroed",
+        "insns_total": 66,
+        "exact_code_bytes": 230,
+        "padded_span_bytes": 240,
+        "subq": null,
+        "rbp_refs": 0,
+        "pbc_calls": 1
+      },
+      "SizeClassAllocator as core::alloc::global::GlobalAlloc>::dealloc": {
+        "symbol": "<qjs::allocator::SizeClassAllocator as core::alloc::global::GlobalAlloc>::dealloc",
+        "insns_total": 51,
+        "exact_code_bytes": 191,
+        "padded_span_bytes": 192,
+        "subq": null,
+        "rbp_refs": 10,
+        "pbc_calls": 0
+      },
+      "SizeClassAllocator as core::alloc::global::GlobalAlloc>::realloc": {
+        "symbol": "<qjs::allocator::SizeClassAllocator as core::alloc::global::GlobalAlloc>::realloc",
+        "insns_total": 181,
+        "exact_code_bytes": 665,
+        "padded_span_bytes": 672,
+        "subq": 56,
+        "rbp_refs": 16,
+        "pbc_calls": 0
+      },
+      "FastCtx>::try_fast_call_or_resolved": {
+        "symbol": "<qjs_runtime::bytecode::vm::unchecked::fast_frame::FastCtx>::try_fast_call_or_resolved",
+        "insns_total": 434,
+        "exact_code_bytes": 1935,
+        "padded_span_bytes": 1936,
+        "subq": 184,
+        "rbp_refs": 121,
+        "pbc_calls": 0
+      },
+      "FastCtx>::try_fast_call_local": {
+        "symbol": "<qjs_runtime::bytecode::vm::unchecked::fast_frame::FastCtx>::try_fast_call_local",
+        "insns_total": 404,
+        "exact_code_bytes": 1653,
+        "padded_span_bytes": 1664,
+        "subq": 120,
+        "rbp_refs": 60,
+        "pbc_calls": 0
+      },
+      "FastCtx>::try_fast_return": {
+        "symbol": "<qjs_runtime::bytecode::vm::unchecked::fast_frame::FastCtx>::try_fast_return",
+        "insns_total": 190,
+        "exact_code_bytes": 646,
+        "padded_span_bytes": 656,
+        "subq": 40,
+        "rbp_refs": 14,
+        "pbc_calls": 0
+      },
+      "try_fast_return_to_caller": {
+        "symbol": "<qjs_runtime::bytecode::vm::Vm>::try_fast_return_to_caller",
+        "insns_total": 642,
+        "exact_code_bytes": 2914,
+        "padded_span_bytes": 2928,
+        "subq": 184,
+        "rbp_refs": 92,
+        "pbc_calls": 10
+      },
+      "try_fast_get_method_named": {
+        "symbol": "qjs_runtime::bytecode::vm::inline_props::try_fast_get_method_named",
+        "insns_total": 443,
+        "exact_code_bytes": 1764,
+        "padded_span_bytes": 1776,
+        "subq": 72,
+        "rbp_refs": 28,
+        "pbc_calls": 5
+      },
+      "try_fast_get_named_same_reg": {
+        "symbol": "qjs_runtime::bytecode::vm::inline_props::try_fast_get_named_same_reg",
+        "insns_total": 169,
+        "exact_code_bytes": 651,
+        "padded_span_bytes": 656,
+        "subq": 24,
+        "rbp_refs": 8,
+        "pbc_calls": 1
+      },
+      "CacheData>::get_slow_into": {
+        "symbol": "<qjs_runtime::bytecode::named_property_cache::CacheData>::get_slow_into",
+        "insns_total": 486,
+        "exact_code_bytes": 1936,
+        "padded_span_bytes": 1936,
+        "subq": null,
+        "rbp_refs": 0,
+        "pbc_calls": 0
+      },
+      "ObjectLiteralShape>::linked_layout": {
+        "symbol": "<qjs_runtime::value::object::literal::ObjectLiteralShape>::linked_layout",
+        "insns_total": 406,
+        "exact_code_bytes": 1708,
+        "padded_span_bytes": 1712,
+        "subq": 280,
+        "rbp_refs": 64,
+        "pbc_calls": 0
+      },
+      "try_fast_global_op": {
+        "symbol": "qjs_runtime::bytecode::vm::inline_data::try_fast_global_op",
+        "insns_total": 2776,
+        "exact_code_bytes": 12224,
+        "padded_span_bytes": 12224,
+        "subq": 120,
+        "rbp_refs": 253,
+        "pbc_calls": 19
+      },
+      "inline_data::try_fast_clear_local": {
+        "symbol": "qjs_runtime::bytecode::vm::inline_data::try_fast_clear_local",
+        "insns_total": 77,
+        "exact_code_bytes": 221,
+        "padded_span_bytes": 224,
+        "subq": null,
+        "rbp_refs": 0,
+        "pbc_calls": 1
+      },
+      "typed_array::typed_array_is_out_of_bounds": {
+        "symbol": "qjs_runtime::typed_array::typed_array_is_out_of_bounds",
+        "insns_total": 142,
+        "exact_code_bytes": 453,
+        "padded_span_bytes": 464,
+        "subq": null,
+        "rbp_refs": 0,
+        "pbc_calls": 0
+      }
+    },
+    "cgu1": {
+      "run_frame_dispatch::<false>": {
+        "symbol": "qjs_runtime::bytecode::vm::dispatch::run_frame_dispatch::<false>",
+        "insns_total": 3469,
+        "exact_code_bytes": 14872,
+        "padded_span_bytes": 14880,
+        "subq": 152,
+        "rbp_refs": 230,
+        "pbc_calls": 0
+      },
+      "run_frame_dispatch::<true>": {
+        "symbol": "qjs_runtime::bytecode::vm::dispatch::run_frame_dispatch::<true>",
+        "insns_total": 3566,
+        "exact_code_bytes": 15220,
+        "padded_span_bytes": 15232,
+        "subq": 120,
+        "rbp_refs": 198,
+        "pbc_calls": 1
+      },
+      "Vm>::dispatch::<false>": {
+        "symbol": "<qjs_runtime::bytecode::vm::Vm>::dispatch::<false>",
+        "insns_total": 975,
+        "exact_code_bytes": 4380,
+        "padded_span_bytes": 4384,
+        "subq": 376,
+        "rbp_refs": 169,
+        "pbc_calls": 3
+      },
+      "inline_data::try_binary_slow": {
+        "symbol": "qjs_runtime::bytecode::vm::inline_data::try_binary_slow",
+        "insns_total": 1137,
+        "exact_code_bytes": 4808,
+        "padded_span_bytes": 4816,
+        "subq": 72,
+        "rbp_refs": 80,
+        "pbc_calls": 3
+      },
+      "vm_frame_init::prepare_full_frame_into_storage": {
+        "symbol": "qjs_runtime::bytecode::vm_frame_init::prepare_full_frame_into_storage",
+        "insns_total": 3850,
+        "exact_code_bytes": 17904,
+        "padded_span_bytes": 17904,
+        "subq": 648,
+        "rbp_refs": 745,
+        "pbc_calls": 41
+      },
+      "can_use_direct_mutable_full_upvalues": {
+        "symbol": "qjs_runtime::bytecode::vm_frame_init::can_use_direct_mutable_full_upvalues",
+        "insns_total": 66,
+        "exact_code_bytes": 209,
+        "padded_span_bytes": 224,
+        "subq": null,
+        "rbp_refs": 1,
+        "pbc_calls": 0
+      },
+      "SizeClassAllocator as core::alloc::global::GlobalAlloc>::alloc": {
+        "symbol": "<qjs::allocator::SizeClassAllocator as core::alloc::global::GlobalAlloc>::alloc",
+        "insns_total": 56,
+        "exact_code_bytes": 198,
+        "padded_span_bytes": 208,
+        "subq": 16,
+        "rbp_refs": 3,
+        "pbc_calls": 0
+      },
+      "SizeClassAllocator as core::alloc::global::GlobalAlloc>::alloc_zeroed": {
+        "symbol": "<qjs::allocator::SizeClassAllocator as core::alloc::global::GlobalAlloc>::alloc_zeroed",
+        "insns_total": 87,
+        "exact_code_bytes": 316,
+        "padded_span_bytes": 320,
+        "subq": 16,
+        "rbp_refs": 3,
+        "pbc_calls": 1
+      },
+      "SizeClassAllocator as core::alloc::global::GlobalAlloc>::dealloc": {
+        "symbol": "<qjs::allocator::SizeClassAllocator as core::alloc::global::GlobalAlloc>::dealloc",
+        "insns_total": 51,
+        "exact_code_bytes": 191,
+        "padded_span_bytes": 192,
+        "subq": null,
+        "rbp_refs": 10,
+        "pbc_calls": 0
+      },
+      "SizeClassAllocator as core::alloc::global::GlobalAlloc>::realloc": {
+        "symbol": "<qjs::allocator::SizeClassAllocator as core::alloc::global::GlobalAlloc>::realloc",
+        "insns_total": 181,
+        "exact_code_bytes": 665,
+        "padded_span_bytes": 672,
+        "subq": 56,
+        "rbp_refs": 16,
+        "pbc_calls": 0
+      },
+      "FastCtx>::try_fast_call_or_resolved": {
+        "symbol": "<qjs_runtime::bytecode::vm::unchecked::fast_frame::FastCtx>::try_fast_call_or_resolved",
+        "insns_total": 434,
+        "exact_code_bytes": 1935,
+        "padded_span_bytes": 1936,
+        "subq": 184,
+        "rbp_refs": 121,
+        "pbc_calls": 0
+      },
+      "FastCtx>::try_fast_call_local": {
+        "symbol": "<qjs_runtime::bytecode::vm::unchecked::fast_frame::FastCtx>::try_fast_call_local",
+        "insns_total": 404,
+        "exact_code_bytes": 1653,
+        "padded_span_bytes": 1664,
+        "subq": 120,
+        "rbp_refs": 60,
+        "pbc_calls": 0
+      },
+      "FastCtx>::try_fast_return": {
+        "symbol": "<qjs_runtime::bytecode::vm::unchecked::fast_frame::FastCtx>::try_fast_return",
+        "insns_total": 190,
+        "exact_code_bytes": 646,
+        "padded_span_bytes": 656,
+        "subq": 40,
+        "rbp_refs": 14,
+        "pbc_calls": 0
+      },
+      "try_fast_return_to_caller": {
+        "symbol": "<qjs_runtime::bytecode::vm::Vm>::try_fast_return_to_caller",
+        "insns_total": 642,
+        "exact_code_bytes": 2914,
+        "padded_span_bytes": 2928,
+        "subq": 184,
+        "rbp_refs": 92,
+        "pbc_calls": 10
+      },
+      "try_fast_get_method_named": {
+        "symbol": "qjs_runtime::bytecode::vm::inline_props::try_fast_get_method_named",
+        "insns_total": 443,
+        "exact_code_bytes": 1764,
+        "padded_span_bytes": 1776,
+        "subq": 72,
+        "rbp_refs": 28,
+        "pbc_calls": 5
+      },
+      "try_fast_get_named_same_reg": {
+        "symbol": "qjs_runtime::bytecode::vm::inline_props::try_fast_get_named_same_reg",
+        "insns_total": 169,
+        "exact_code_bytes": 651,
+        "padded_span_bytes": 656,
+        "subq": 24,
+        "rbp_refs": 8,
+        "pbc_calls": 1
+      },
+      "CacheData>::get_slow_into": {
+        "symbol": "<qjs_runtime::bytecode::named_property_cache::CacheData>::get_slow_into",
+        "insns_total": 408,
+        "exact_code_bytes": 1560,
+        "padded_span_bytes": 1568,
+        "subq": null,
+        "rbp_refs": 0,
+        "pbc_calls": 0
+      },
+      "ObjectLiteralShape>::linked_layout": {
+        "symbol": "<qjs_runtime::value::object::literal::ObjectLiteralShape>::linked_layout",
+        "insns_total": 379,
+        "exact_code_bytes": 1524,
+        "padded_span_bytes": 1536,
+        "subq": 120,
+        "rbp_refs": 43,
+        "pbc_calls": 0
+      },
+      "try_fast_global_op": {
+        "symbol": "qjs_runtime::bytecode::vm::inline_data::try_fast_global_op",
+        "insns_total": 2776,
+        "exact_code_bytes": 12224,
+        "padded_span_bytes": 12224,
+        "subq": 120,
+        "rbp_refs": 253,
+        "pbc_calls": 19
+      },
+      "inline_data::try_fast_clear_local": {
+        "symbol": "qjs_runtime::bytecode::vm::inline_data::try_fast_clear_local",
+        "insns_total": 77,
+        "exact_code_bytes": 221,
+        "padded_span_bytes": 224,
+        "subq": null,
+        "rbp_refs": 0,
+        "pbc_calls": 1
+      },
+      "typed_array::typed_array_is_out_of_bounds": {
+        "symbol": "qjs_runtime::typed_array::typed_array_is_out_of_bounds",
+        "insns_total": 142,
+        "exact_code_bytes": 453,
+        "padded_span_bytes": 464,
+        "subq": null,
+        "rbp_refs": 0,
+        "pbc_calls": 0
+      }
+    }
+  },
+  "binding_policy_audit": {
+    "path": "benchmarks/policies/imac-x86_64-rust1.95-fat16-layout-v6.json",
+    "lane_wall_ceilings": {
+      "broad": 1.0168055768076618,
+      "development": 1.0093470890377252,
+      "external": 1.0058044684360443,
+      "held-out": 1.0186859720383867,
+      "portfolio": 1.0068492308023842,
+      "sentinel": 1.0186722331290212
+    },
+    "instruction_band_distribution": {
+      "1.0069": {
+        "count": 84,
+        "cases": "84_other_cases"
+      },
+      "1.0121": {
+        "count": 1,
+        "cases": [
+          "external/kraken-1.1/audio-beat-detection"
+        ]
+      },
+      "1.0163": {
+        "count": 1,
+        "cases": [
+          "external/sunspider-1.0/regexp-dna"
+        ]
+      }
+    },
+    "wall_band_min": {
+      "case": "broad/array_allocation",
+      "value": 1.0501274307821105
+    },
+    "wall_band_max": {
+      "case": "broad/global_read",
+      "value": 1.1131654120394188
+    },
+    "layout_rule_instruction_floor": 1.01
+  },
+  "local_perf_counters_86_totals": {
+    "cases_run": 86,
+    "counters_per_case": 147,
+    "dev10": {
+      "executed_ops": 1094673241,
+      "dispatched_branch_return_ops": 251903830,
+      "dispatched_numeric_ops": 192949828,
+      "dispatched_named_property_ops": 163219943,
+      "dispatched_local_binding_ops": 138838883,
+      "dispatched_computed_property_ops": 108134730,
+      "dispatched_call_construct_ops": 41639884,
+      "dispatched_global_binding_ops": 11924414,
+      "in_dispatch_fast_calls": 25591607,
+      "in_dispatch_fast_returns": 16677099,
+      "in_dispatch_fast_frame_materializations": 4719197,
+      "in_dispatch_materialized_frames": 8914508,
+      "in_dispatch_fast_call_fallbacks": 1483219,
+      "generic_call_frames": 512696,
+      "native_calls": 14907919,
+      "ic_object_hits": 127871628,
+      "ic_object_misses": 1529140,
+      "ic_misses_mono_site": 1368510,
+      "ic_mega_lookups": 4421066,
+      "ic_mega_hits": 4381325,
+      "property_id_probes": 22412311,
+      "property_text_probes": 8442752,
+      "property_symbol_probes": 2779130,
+      "binding_boundary_events": 6794788,
+      "indexed_context_materializations": 314890,
+      "binding_cell_allocations": 457292,
+      "arguments_materializations": 126974
+    },
+    "ext45": {
+      "executed_ops": 4421078935,
+      "dispatched_numeric_ops": 1704616283,
+      "dispatched_named_property_ops": 439103535,
+      "dispatched_computed_property_ops": 731789860,
+      "dispatched_call_construct_ops": 178370074,
+      "dispatched_global_binding_ops": 209639682,
+      "in_dispatch_fast_calls": 17045110,
+      "in_dispatch_fast_frame_materializations": 1947626,
+      "in_dispatch_materialized_frames": 2606753,
+      "in_dispatch_fast_call_fallbacks": 121879,
+      "generic_call_frames": 19797,
+      "native_calls": 13521268,
+      "binding_boundary_events": 7757102
+    },
+    "broad_sentinel31": {
+      "executed_ops": 44461560,
+      "in_dispatch_fast_calls": 2470037,
+      "in_dispatch_fast_frame_materializations": 23,
+      "binding_boundary_events": 300469
+    }
+  },
+  "dev10_allocator_and_heap_reach": {
+    "total_block_allocs_35c690bd": 33651050,
+    "total_block_allocs_b4aaa565": 33710895,
+    "heap_rc_total": 10001950,
+    "heap_rc_share_pct": 29.72,
+    "heap_rc_by_kind": {
+      "String": {
+        "allocs": 4928458,
+        "heap_box_bytes": 72,
+        "pct_of_all_allocs": 14.65
+      },
+      "Object": {
+        "allocs": 3252742,
+        "heap_box_bytes": 104,
+        "pct_of_all_allocs": 9.67
+      },
+      "Function": {
+        "allocs": 931497,
+        "heap_box_bytes": 208,
+        "pct_of_all_allocs": 2.77
+      },
+      "Array": {
+        "allocs": 889243,
+        "heap_box_bytes": 72,
+        "pct_of_all_allocs": 2.64
+      },
+      "Map": {
+        "allocs": 5,
+        "heap_box_bytes": 128,
+        "pct_of_all_allocs": 0.0
+      },
+      "Set": {
+        "allocs": 5,
+        "heap_box_bytes": 128,
+        "pct_of_all_allocs": 0.0
+      },
+      "Proxy": {
+        "allocs": 0,
+        "heap_box_bytes": 96,
+        "pct_of_all_allocs": 0.0
+      },
+      "BigInt": {
+        "allocs": 0,
+        "heap_box_bytes": 48,
+        "pct_of_all_allocs": 0.0
+      }
+    },
+    "size_class_top10": {
+      "c1(32)": {
+        "allocs": 7875864,
+        "pct": 23.4
+      },
+      "c0(16)": {
+        "allocs": 7146290,
+        "pct": 21.24
+      },
+      "c4(80)": {
+        "allocs": 6405945,
+        "pct": 19.04
+      },
+      "c6(112)": {
+        "allocs": 3449216,
+        "pct": 10.25
+      },
+      "c3(64)": {
+        "allocs": 2841221,
+        "pct": 8.44
+      },
+      "c2(48)": {
+        "allocs": 1664143,
+        "pct": 4.95
+      },
+      "c10(224)": {
+        "allocs": 1015817,
+        "pct": 3.02
+      },
+      "c8(160)": {
+        "allocs": 808055,
+        "pct": 2.4
+      },
+      "c7(128)": {
+        "allocs": 564634,
+        "pct": 1.68
+      },
+      "c9(192)": {
+        "allocs": 564470,
+        "pct": 1.68
+      }
+    },
+    "js_string_length_distribution_dev10": {
+      "total": 4928455,
+      "len0": 106922,
+      "len1_8": 3798589,
+      "len9_16": 779299,
+      "len17_24": 101135,
+      "len25_32": 33778,
+      "len33_64": 102576,
+      "len65_plus": 5664,
+      "wide": 492,
+      "non_empty_latin1_le_24_pct": 97.04
+    },
+    "per_case_block_allocs": {
+      "development/big.js/arith": {
+        "system_page_allocs": 66,
+        "system_page_frees": 21,
+        "empty_pool_hits": 31,
+        "page_recycles": 60,
+        "block_allocs": 957783,
+        "block_frees": 956632,
+        "scan_visits": 0
+      },
+      "development/diff/compare": {
+        "system_page_allocs": 126,
+        "system_page_frees": 80,
+        "empty_pool_hits": 1,
+        "page_recycles": 89,
+        "block_allocs": 9226705,
+        "block_frees": 9226698,
+        "scan_visits": 0
+      },
+      "development/graphlib/paths": {
+        "system_page_allocs": 294,
+        "system_page_frees": 247,
+        "empty_pool_hits": 49,
+        "page_recycles": 304,
+        "block_allocs": 1329973,
+        "block_frees": 1329966,
+        "scan_visits": 0
+      },
+      "development/immutable/persistent": {
+        "system_page_allocs": 425,
+        "system_page_frees": 380,
+        "empty_pool_hits": 156,
+        "page_recycles": 544,
+        "block_allocs": 3798129,
+        "block_frees": 3798122,
+        "scan_visits": 0
+      },
+      "development/js-yaml/document": {
+        "system_page_allocs": 290,
+        "system_page_frees": 244,
+        "empty_pool_hits": 81,
+        "page_recycles": 333,
+        "block_allocs": 1931222,
+        "block_frees": 1931215,
+        "scan_visits": 0
+      },
+      "development/lodash/transform": {
+        "system_page_allocs": 669,
+        "system_page_frees": 623,
+        "empty_pool_hits": 132,
+        "page_recycles": 763,
+        "block_allocs": 1727769,
+        "block_frees": 1727762,
+        "scan_visits": 0
+      },
+      "development/matter-js/simulate": {
+        "system_page_allocs": 214,
+        "system_page_frees": 167,
+        "empty_pool_hits": 4,
+        "page_recycles": 179,
+        "block_allocs": 753076,
+        "block_frees": 751925,
+        "scan_visits": 0
+      },
+      "development/meriyah/parse": {
+        "system_page_allocs": 794,
+        "system_page_frees": 748,
+        "empty_pool_hits": 6,
+        "page_recycles": 762,
+        "block_allocs": 2855252,
+        "block_frees": 2855245,
+        "scan_visits": 0
+      },
+      "development/moment/dates": {
+        "system_page_allocs": 1047,
+        "system_page_frees": 1002,
+        "empty_pool_hits": 2150,
+        "page_recycles": 3160,
+        "block_allocs": 8706648,
+        "block_frees": 8706641,
+        "scan_visits": 0
+      },
+      "development/papaparse/csv": {
+        "system_page_allocs": 742,
+        "system_page_frees": 696,
+        "empty_pool_hits": 31,
+        "page_recycles": 735,
+        "block_allocs": 2364493,
+        "block_frees": 2364486,
+        "scan_visits": 0
+      }
+    }
+  },
+  "dev10_prepare_full_frame_into_storage": {
+    "totals": {
+      "total": 555956,
+      "direct_mut": 59850,
+      "direct_ro": 36050,
+      "other": 460056
+    },
+    "ext_hash_map_calls": 2,
+    "ext_cdjs_calls": 18039,
+    "ext_raytrace_calls": 181
+  },
+  "fast_frame_materialization_causes": {
+    "dev10_by_slow_inst_op": {
+      "CallResolved": 1441217,
+      "Binary": 990092,
+      "GetProp": 405574,
+      "Call": 392737,
+      "New": 207891,
+      "CompareJumpFalse": 173947,
+      "FunctionPrologueEnd": 168818,
+      "GetPropNamed": 158105,
+      "Add": 155614,
+      "EnumerateKeys": 146691,
+      "Unary": 122753,
+      "TypeofGlobal": 114614,
+      "CallGlobal": 80114,
+      "SetPropNamed": 79360,
+      "GetMethodNamed": 40226,
+      "StoreLocal": 19804,
+      "NewRegExp": 12442,
+      "CallLocal": 5452,
+      "FreshIterationScope": 2239,
+      "EnterTry": 1306,
+      "CompareConstJumpFalse": 160,
+      "LoadGlobal": 20,
+      "GetThisPropNamed": 12,
+      "DeleteProp": 4,
+      "GetThisMethodNamed": 3,
+      "SetProp": 1,
+      "DefineObjectProperty": 1
+    },
+    "dev10_call_resolved_split": {
+      "native": 1369587,
+      "js": 71630,
+      "other": 0
+    },
+    "dev10_call_resolved_native_top": {
+      "FunctionPrototypeCall": 1187232,
+      "RegExpPrototypeExec": 51827,
+      "DateUtc": 47999,
+      "StringPrototypeReplace": 42619,
+      "StringPrototypeToUpperCase": 14399,
+      "ArrayPrototypeJoin": 12434,
+      "ObjectKeys": 10538
+    },
+    "ext_selected_call_resolved_native": {
+      "external/jetstream3-js-subset/cdjs": {
+        "StringPrototypeLocaleCompare": 596718
+      },
+      "external/kraken-1.1/stanford-crypto-pbkdf2": {
+        "ArrayPrototypeConcat": 65558
+      }
+    },
+    "dev10_binary_and_compare_mat_by_op": {
+      "Binary::StrictNe": 562517,
+      "Binary::Instanceof": 326600,
+      "Binary::StrictEq": 99989,
+      "Binary::In": 923,
+      "Binary::BitwiseAnd": 63,
+      "CompareJumpFalse::StrictNe": 150926,
+      "CompareJumpFalse::StrictEq": 23021
+    },
+    "dev10_fast_call_fallback_reasons": {
+      "total": 969197,
+      "plain_not_in_dispatch": 849874,
+      "resolved_not_in_dispatch": 119317,
+      "regs_overflow": 6,
+      "by_raw_fast_call_kind": {
+        "0x05_FAST_CALL_SLOPPY_DIRECT": 403396,
+        "0x01_FAST_CALL_INELIGIBLE": 383388,
+        "0x03_DIRECT_MUTABLE_UPVALUES_NOT_IN_DISPATCH": 140590,
+        "0x00_FAST_CALL_UNKNOWN": 41817
+      }
+    },
+    "per_case_top_ops": {
+      "development/big.js/arith": {
+        "New": 8394,
+        "CompareJumpFalse": 4209,
+        "CallResolved": 2699,
+        "NewRegExp": 2101,
+        "GetMethodNamed": 1
+      },
+      "development/diff/compare": {
+        "CallResolved": 45834,
+        "NewRegExp": 6495,
+        "FreshIterationScope": 2239,
+        "FunctionPrologueEnd": 1118,
+        "GetProp": 319,
+        "Add": 318,
+        "StoreLocal": 160,
+        "Call": 159
+      },
+      "development/graphlib/paths": {
+        "CallGlobal": 47999,
+        "CallResolved": 40745,
+        "Add": 28056,
+        "Binary": 923,
+        "GetThisMethodNamed": 2,
+        "GetMethodNamed": 2,
+        "GetPropNamed": 1
+      },
+      "development/immutable/persistent": {
+        "Call": 158628,
+        "CompareJumpFalse": 150124,
+        "GetProp": 126615,
+        "GetPropNamed": 120761,
+        "New": 103497,
+        "Binary": 99988,
+        "CallResolved": 75001,
+        "Unary": 41647
+      },
+      "development/js-yaml/document": {
+        "CallResolved": 174921,
+        "Add": 84027,
+        "CallGlobal": 30813,
+        "CompareJumpFalse": 19611,
+        "StoreLocal": 19602,
+        "GetMethodNamed": 7003,
+        "NewRegExp": 3823,
+        "GetPropNamed": 17
+      },
+      "development/lodash/transform": {
+        "Binary": 562777,
+        "CallResolved": 81274,
+        "GetProp": 40469,
+        "Call": 40263,
+        "CallLocal": 1540,
+        "CompareConstJumpFalse": 160,
+        "GetPropNamed": 22,
+        "Unary": 8
+      },
+      "development/matter-js/simulate": {
+        "GetMethodNamed": 33202,
+        "CallResolved": 4560,
+        "TypeofGlobal": 1799,
+        "GetProp": 119,
+        "EnumerateKeys": 83,
+        "SetPropNamed": 52,
+        "StoreLocal": 42,
+        "GetPropNamed": 27
+      },
+      "development/meriyah/parse": {
+        "Call": 193686,
+        "FunctionPrologueEnd": 167700,
+        "SetPropNamed": 79304,
+        "GetProp": 16899,
+        "Unary": 9099,
+        "GetPropNamed": 5233,
+        "EnumerateKeys": 2598,
+        "CallGlobal": 1299
+      },
+      "development/moment/dates": {
+        "CallResolved": 974464,
+        "Binary": 326404,
+        "EnumerateKeys": 144005,
+        "TypeofGlobal": 112815,
+        "New": 95998,
+        "Unary": 71999,
+        "Add": 43199,
+        "GetPropNamed": 25
+      },
+      "development/papaparse/csv": {
+        "GetProp": 221153,
+        "CallResolved": 41719,
+        "GetPropNamed": 32012,
+        "NewRegExp": 5,
+        "EnumerateKeys": 5,
+        "GetMethodNamed": 3,
+        "LoadGlobal": 1,
+        "CallGlobal": 1
+      },
+      "external/jetstream3-js-subset/cdjs": {
+        "CallResolved": 596718,
+        "New": 198094,
+        "StoreLocal": 67648,
+        "GetPropNamed": 8,
+        "GetMethodNamed": 4,
+        "Call": 2
+      },
+      "external/jetstream3-js-subset/hash-map": {
+        "New": 90016,
+        "GetProp": 90000,
+        "GetThisPropNamed": 1,
+        "GetPropNamed": 1
+      },
+      "external/jetstream3-js-subset/raytrace-public-class-fields": {
+        "New": 717093,
+        "GetThisPropNamed": 2
+      },
+      "external/kraken-1.1/stanford-crypto-pbkdf2": {
+        "CallResolved": 65558,
+        "New": 16383,
+        "Unary": 8,
+        "NewRegExp": 7,
+        "GetMethodNamed": 7,
+        "Call": 7,
+        "BinaryConst": 7,
+        "GetThisPropNamed": 1
+      }
+    }
+  },
+  "moment_mono_ic_thrash": {
+    "ic_misses_mono_site_total_dev10": 1368510,
+    "moment_dates_mono_misses": 1368060,
+    "data_value_slow_site_s3_ordinary_objects": 1295986,
+    "entries_mono_overwrites_stale_version": 719980,
+    "entries_mono_overwrites_same_guard": 0,
+    "entries_mono_overwrites_stale_chain": 0
+  },
+  "local_aarch64_directional_sample_dev10": {
+    "note": "Directional local aarch64 sample only (NOT x86_64 timed evidence); confirms post-Stage-17 active CPU hotspots.",
+    "cases": {
+      "development/big.js/arith": {
+        "active_samples": 1532,
+        "top5": [
+          [
+            "_RINvNtNtNtCsl7wGSyauV5F_11qjs_runtime8bytecode2vm8dispatch18run_frame_dispatchKb0_EB8_",
+            855,
+            55.81
+          ],
+          [
+            "_dyld_start",
+            659,
+            43.02
+          ],
+          [
+            "_RNvNtNtNtCsl7wGSyauV5F_11qjs_runtime8bytecode2vm12inline_props17try_fast_set_prop",
+            7,
+            0.46
+          ],
+          [
+            "_RNvNtNtNtCsl7wGSyauV5F_11qjs_runtime8bytecode2vm12inline_props17try_fast_get_prop",
+            6,
+            0.39
+          ],
+          [
+            "_tlv_get_addr",
+            5,
+            0.33
+          ]
+        ]
+      },
+      "development/diff/compare": {
+        "active_samples": 1254,
+        "top5": [
+          [
+            "_RINvNtNtNtCsl7wGSyauV5F_11qjs_runtime8bytecode2vm8dispatch18run_frame_dispatchKb0_EB8_",
+            557,
+            44.42
+          ],
+          [
+            "_RINvMs_NtNtCsl7wGSyauV5F_11qjs_runtime8bytecode2vmNtB5_2Vm8dispatchKb0_EB9_",
+            53,
+            4.23
+          ],
+          [
+            "_RNvNtNtCsl7wGSyauV5F_11qjs_runtime8bytecode11vm_literals33build_object_data_literal_in_regs",
+            44,
+            3.51
+          ],
+          [
+            "_tlv_get_addr",
+            42,
+            3.35
+          ],
+          [
+            "_RINvMs2_NtNtCsg55jX0GwzBC_3std6thread5localINtB6_8LocalKeyNtNtCs8esCVCtnX10_3qjs9allocator4PoolE4withNCNvBW_8allocate0OhEBY_",
+            38,
+            3.03
+          ]
+        ]
+      },
+      "development/graphlib/paths": {
+        "active_samples": 128,
+        "top5": [
+          [
+            "_RINvNtNtNtCsl7wGSyauV5F_11qjs_runtime8bytecode2vm8dispatch18run_frame_dispatchKb0_EB8_",
+            94,
+            73.44
+          ],
+          [
+            "_RNvMs_NtNtNtCsl7wGSyauV5F_11qjs_runtime5value6layout4editNtB6_6Lookup6remove",
+            7,
+            5.47
+          ],
+          [
+            "_RNvNtNtNtCsl7wGSyauV5F_11qjs_runtime8bytecode2vm11inline_data20try_store_local_slow",
+            6,
+            4.69
+          ],
+          [
+            "_RNvNtNtNtCsl7wGSyauV5F_11qjs_runtime8bytecode2vm12inline_props24try_fast_set_string_prop",
+            6,
+            4.69
+          ],
+          [
+            "_RNvMNtNtNtCsl7wGSyauV5F_11qjs_runtime5value6object10data_writeNtB4_9ObjectRef29write_or_create_data_key_impl",
+            5,
+            3.91
+          ]
+        ]
+      },
+      "development/immutable/persistent": {
+        "active_samples": 821,
+        "top5": [
+          [
+            "_RINvNtNtNtCsl7wGSyauV5F_11qjs_runtime8bytecode2vm8dispatch18run_frame_dispatchKb0_EB8_",
+            363,
+            44.21
+          ],
+          [
+            "_RINvMs_NtNtCsl7wGSyauV5F_11qjs_runtime8bytecode2vmNtB5_2Vm8dispatchKb0_EB9_",
+            77,
+            9.38
+          ],
+          [
+            "_RNvMNtNtCsl7wGSyauV5F_11qjs_runtime8bytecode11frame_stackNtNtB4_2vm2Vm25try_fast_return_to_caller",
+            61,
+            7.43
+          ],
+          [
+            "_RNvMs2_NtNtNtNtCsl7wGSyauV5F_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx25try_fast_call_or_resolved",
+            37,
+            4.51
+          ],
+          [
+            "_tlv_get_addr",
+            26,
+            3.17
+          ]
+        ]
+      },
+      "development/js-yaml/document": {
+        "active_samples": 561,
+        "top5": [
+          [
+            "_RINvNtNtNtCsl7wGSyauV5F_11qjs_runtime8bytecode2vm8dispatch18run_frame_dispatchKb0_EB8_",
+            331,
+            59.0
+          ],
+          [
+            "_RNvMs2_NtNtNtNtCsl7wGSyauV5F_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx15try_fast_return",
+            31,
+            5.53
+          ],
+          [
+            "_RNvMs2_NtNtNtNtCsl7wGSyauV5F_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx19try_fast_call_local",
+            28,
+            4.99
+          ],
+          [
+            "_RNvNtNtNtCsl7wGSyauV5F_11qjs_runtime8bytecode2vm12inline_props25try_fast_get_method_named",
+            24,
+            4.28
+          ],
+          [
+            "_RINvMs_NtNtCsl7wGSyauV5F_11qjs_runtime8bytecode2vmNtB5_2Vm8dispatchKb0_EB9_",
+            24,
+            4.28
+          ]
+        ]
+      },
+      "development/lodash/transform": {
+        "active_samples": 594,
+        "top5": [
+          [
+            "_RINvNtNtNtCsl7wGSyauV5F_11qjs_runtime8bytecode2vm8dispatch18run_frame_dispatchKb0_EB8_",
+            288,
+            48.48
+          ],
+          [
+            "_RINvMs_NtNtCsl7wGSyauV5F_11qjs_runtime8bytecode2vmNtB5_2Vm8dispatchKb0_EB9_",
+            52,
+            8.75
+          ],
+          [
+            "_RNvMNtNtCsl7wGSyauV5F_11qjs_runtime8bytecode11frame_stackNtNtB4_2vm2Vm25try_fast_return_to_caller",
+            32,
+            5.39
+          ],
+          [
+            "_RNvMs2_NtNtNtNtCsl7wGSyauV5F_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx25try_fast_call_or_resolved",
+            27,
+            4.55
+          ],
+          [
+            "_RNvMs2_NtNtNtNtCsl7wGSyauV5F_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx15try_fast_return",
+            26,
+            4.38
+          ]
+        ]
+      },
+      "development/matter-js/simulate": {
+        "active_samples": 1347,
+        "top5": [
+          [
+            "_RINvNtNtNtCsl7wGSyauV5F_11qjs_runtime8bytecode2vm8dispatch18run_frame_dispatchKb0_EB8_",
+            1122,
+            83.3
+          ],
+          [
+            "_RNvNtNtNtCsl7wGSyauV5F_11qjs_runtime8bytecode2vm12inline_props27try_fast_get_named_same_reg",
+            104,
+            7.72
+          ],
+          [
+            "_RINvNtNtNtCsl7wGSyauV5F_11qjs_runtime8bytecode2vm12inline_props18try_fast_set_namedKb0_EB8_",
+            70,
+            5.2
+          ],
+          [
+            "_RNvNtNtNtCsl7wGSyauV5F_11qjs_runtime8bytecode2vm12inline_props17try_fast_get_prop",
+            12,
+            0.89
+          ],
+          [
+            "_RNvMs2_NtNtNtNtCsl7wGSyauV5F_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx25try_fast_call_or_resolved",
+            11,
+            0.82
+          ]
+        ]
+      },
+      "development/meriyah/parse": {
+        "active_samples": 317,
+        "top5": [
+          [
+            "_RINvNtNtNtCsl7wGSyauV5F_11qjs_runtime8bytecode2vm8dispatch18run_frame_dispatchKb0_EB8_",
+            122,
+            38.49
+          ],
+          [
+            "_RINvMs_NtNtCsl7wGSyauV5F_11qjs_runtime8bytecode2vmNtB5_2Vm8dispatchKb0_EB9_",
+            20,
+            6.31
+          ],
+          [
+            "_RNvMs2_NtNtNtNtCsl7wGSyauV5F_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx25try_fast_call_or_resolved",
+            19,
+            5.99
+          ],
+          [
+            "_RNvMNtNtCsl7wGSyauV5F_11qjs_runtime8bytecode11frame_stackNtNtB4_2vm2Vm25try_fast_return_to_caller",
+            13,
+            4.1
+          ],
+          [
+            "_RINvMs6_NtCsfNEzM6rR6Th_9hashbrown3rawINtB6_8RawTableTNtNtNtCsl7wGSyauV5F_11qjs_runtime5value9js_string8JsStringuEE14reserve_rehashNCINvNtB8_3map11make_hasherBQ_uINtNtCsl8K0bEFm1U0_4core4hash18BuildHasherDefaultNtNtBU_9name_hash10NameHasherEE0EBW_",
+            12,
+            3.79
+          ]
+        ]
+      },
+      "development/moment/dates": {
+        "active_samples": 2005,
+        "top5": [
+          [
+            "_RINvNtNtNtCsl7wGSyauV5F_11qjs_runtime8bytecode2vm8dispatch18run_frame_dispatchKb0_EB8_",
+            725,
+            36.16
+          ],
+          [
+            "_RINvMs_NtNtCsl7wGSyauV5F_11qjs_runtime8bytecode2vmNtB5_2Vm8dispatchKb0_EB9_",
+            132,
+            6.58
+          ],
+          [
+            "_RNvMNtNtCsl7wGSyauV5F_11qjs_runtime8bytecode11frame_stackNtNtB4_2vm2Vm25try_fast_return_to_caller",
+            89,
+            4.44
+          ],
+          [
+            "_RNvMs2_NtNtNtNtCsl7wGSyauV5F_11qjs_runtime8bytecode2vm9unchecked10fast_frameNtB5_7FastCtx25try_fast_call_or_resolved",
+            62,
+            3.09
+          ],
+          [
+            "_RNvMs6_NtNtCsl7wGSyauV5F_11qjs_runtime8bytecode20named_property_cacheNtB5_9CacheData13get_slow_into",
+            55,
+            2.74
+          ]
+        ]
+      },
+      "development/papaparse/csv": {
+        "active_samples": 335,
+        "top5": [
+          [
+            "_RINvNtNtNtCsl7wGSyauV5F_11qjs_runtime8bytecode2vm8dispatch18run_frame_dispatchKb0_EB8_",
+            116,
+            34.63
+          ],
+          [
+            "_RNvNtNtNtCsl7wGSyauV5F_11qjs_runtime6regexp2vm6latin114exec_at_latin1",
+            30,
+            8.96
+          ],
+          [
+            "_RNvMs7_NtNtCsl7wGSyauV5F_11qjs_runtime8property4atomNtB5_10AtomDomain4find",
+            22,
+            6.57
+          ],
+          [
+            "_RINvNtNtNtCsl7wGSyauV5F_11qjs_runtime8bytecode2vm8dispatch18run_frame_dispatchKb1_EB8_",
+            20,
+            5.97
+          ],
+          [
+            "_RNvMNtNtNtCsl7wGSyauV5F_11qjs_runtime5value6object16named_propertiesNtB4_9ObjectRef12own_property",
+            14,
+            4.18
+          ]
+        ]
+      }
+    }
+  }
+}

@@ -936,7 +936,6 @@ impl Bytecode {
         super::binding_captures::link_children(&mut code, &bytecode.locals, global_scope);
         finalize_ops(&mut bytecode, &mut code);
         let elide_prologue_end = !is_generator
-            && (bytecode.parameter_slots.is_empty() || !bytecode.cached_creates_capturing_closures)
             && bytecode.binding_plan.arguments_body_copy.is_none()
             && bytecode
                 .binding_plan
@@ -946,6 +945,10 @@ impl Bytecode {
                     // reads the lowered pc. Safe because an unsplit body has
                     // `variable_target == 0` in every scope, so a peephole that
                     // skips the op after the prologue cannot change the answer.
+                    // When `prologue_pc == 0`, zero ops execute between frame
+                    // entry and `FunctionPrologueEnd`, so frame-entry
+                    // `link_frame_write_capabilities` already saw the exact
+                    // same `local_upvalues` and `enter_function_body` is a no-op.
                     let body_var_target_zero = bytecode
                         .binding_plan
                         .pc_scopes
@@ -953,7 +956,11 @@ impl Bytecode {
                         .is_none_or(|scope| {
                             bytecode.binding_plan.scopes[scope.0].variable_target.0 == 0
                         });
+                    let no_prologue_write_link = prologue_pc == 0
+                        || bytecode.parameter_slots.is_empty()
+                        || !bytecode.cached_creates_capturing_closures;
                     body_var_target_zero
+                        && no_prologue_write_link
                         && (!bytecode.cached_contains_direct_eval || prologue_pc == 0)
                 });
         let static_proof = super::reg_lower::StaticLocalProof::compute(
@@ -1078,7 +1085,8 @@ impl Bytecode {
             Some(_) => super::reg_code::NO_REG,
         };
         let has_dynamic_high_locals = (32..self.locals.len()).any(|slot| {
-            (base_authoritative_slots & (1_u128 << slot)) != 0
+            ((base_authoritative_slots & (1_u128 << slot)) != 0
+                || self.locals[slot].sloppy_global_fallback)
                 && (local_init_mask & (1_u128 << slot)) == 0
         });
         let has_clear_local = self

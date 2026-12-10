@@ -53,7 +53,8 @@ use crate::bytecode::vm::inline_data::FrameMeta;
 use crate::bytecode::vm_bindings::clone_local_value;
 use crate::bytecode::vm_call_fast::{
     BorrowedCalleeAction, FAST_CALL_DIRECT_MUTABLE_UPVALUES, FAST_CALL_IN_DISPATCH,
-    FAST_CALL_KIND_MASK, FAST_CALL_NO_THIS, FAST_CALL_READONLY_UPVALUES, classify_borrowed_callee,
+    FAST_CALL_KIND_MASK, FAST_CALL_NO_THIS, FAST_CALL_NO_UPVALUES, FAST_CALL_READONLY_UPVALUES,
+    FAST_CALL_SLOPPY_DIRECT, classify_borrowed_callee,
 };
 use crate::bytecode::vm_fast_native::try_fast_native_borrowed_args_values;
 use crate::context::{ActivationContext, CallSlotRef, Realm};
@@ -575,23 +576,33 @@ impl<'c> FastCtx<'c> {
         raw_kind: u8,
     ) -> (u32, *mut ActiveFrameCache, u8) {
         let base_kind = raw_kind & FAST_CALL_KIND_MASK;
-        let (kind_flag, init_mutable, realm_binding_slots) = match base_kind {
-            FAST_CALL_READONLY_UPVALUES => (
-                READONLY_UPVALUES | FAST_CAPTURED_CELLS,
-                0_u128,
-                func.realm_upvalue_slots & tpl.received_upvalue_mask,
-            ),
-            FAST_CALL_DIRECT_MUTABLE_UPVALUES => (
-                DIRECT_MUTABLE_UPVALUES | FAST_CAPTURED_CELLS,
-                if func.has_initialized_mutable_upvalues() {
-                    tpl.initialized_mutable_cells
-                } else {
-                    0_u128
-                },
-                func.realm_upvalue_slots & tpl.received_upvalue_mask,
-            ),
-            _ => (0_u32, 0_u128, 0_u128),
-        };
+        debug_assert!(matches!(
+            base_kind,
+            FAST_CALL_NO_UPVALUES
+                | FAST_CALL_READONLY_UPVALUES
+                | FAST_CALL_DIRECT_MUTABLE_UPVALUES
+                | FAST_CALL_SLOPPY_DIRECT
+        ));
+        let (kind_flag, init_mutable, realm_binding_slots) =
+            if base_kind == FAST_CALL_READONLY_UPVALUES {
+                (
+                    READONLY_UPVALUES | FAST_CAPTURED_CELLS,
+                    0_u128,
+                    func.realm_upvalue_slots & tpl.received_upvalue_mask,
+                )
+            } else if base_kind >= FAST_CALL_DIRECT_MUTABLE_UPVALUES {
+                (
+                    DIRECT_MUTABLE_UPVALUES | FAST_CAPTURED_CELLS,
+                    if func.has_initialized_mutable_upvalues() {
+                        tpl.initialized_mutable_cells
+                    } else {
+                        0_u128
+                    },
+                    func.realm_upvalue_slots & tpl.received_upvalue_mask,
+                )
+            } else {
+                (0_u32, 0_u128, 0_u128)
+            };
         let mut callee_flags = CLEAN_SIMPLE | kind_flag;
         if func.is_strict {
             callee_flags |= STRICT;

@@ -13,7 +13,7 @@ mod well_formed;
 pub(super) const MAX_STRING_LENGTH: usize = (1 << 30) - 1;
 
 pub(crate) use case::{
-    native_string_prototype_locale_compare, native_string_prototype_normalize,
+    ascii_case, native_string_prototype_locale_compare, native_string_prototype_normalize,
     native_string_prototype_to_lower_case, native_string_prototype_to_upper_case,
 };
 pub(crate) use code_units::{

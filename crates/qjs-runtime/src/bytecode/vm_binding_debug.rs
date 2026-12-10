@@ -311,4 +311,100 @@ mod tests {
             Ok(Value::string("ReferenceError:35".into()))
         );
     }
+
+    #[test]
+    fn sloppy_direct_in_dispatch_and_prologue_elision_preserve_bindings_under_dual_policy() {
+        let sloppy_src = r#"
+            const frozenConst = 99;
+            var accLog = [];
+            Object.defineProperty(globalThis, "accProp", {
+                get() { accLog.push("get"); return 7; },
+                set(v) { accLog.push("set:" + v); },
+                configurable: true
+            });
+            var existingGlobal = 10;
+            var runner = (function() {
+                let captured = 0;
+                function step(mode, v) {
+                    captured += v;
+                    if (mode === 1) {
+                        freshGlobal = captured;
+                    } else if (mode === 2) {
+                        existingGlobal = captured + 1;
+                    } else if (mode === 3) {
+                        frozenConst = v;
+                    } else if (mode === 4) {
+                        accProp = captured;
+                    }
+                    return captured;
+                }
+                function loop() {
+                    let s = 0;
+                    for (let i = 0; i < 8; i++) {
+                        s += step(0, 1);
+                    }
+                    step(1, 2);
+                    step(2, 3);
+                    let constErr = "";
+                    try { step(3, 4); } catch (e) { constErr = e.name; }
+                    step(4, 5);
+                    return [s, captured, freshGlobal, existingGlobal, constErr, frozenConst, accLog.join(",")].join("|");
+                }
+                return loop;
+            })();
+            runner();
+        "#;
+        // captured progression: 8*1=8 (s=36), +2=10 (freshGlobal=10), +3=13 (existingGlobal=14),
+        // +4=17 (frozenConst throws TypeError), +5=22 (accProp set:22).
+        let expected_sloppy = Value::string("36|22|10|14|TypeError|99|set:22".into());
+        for force in [false, true] {
+            assert_eq!(
+                eval_with_policy(sloppy_src, force),
+                Ok(expected_sloppy.clone()),
+                "sloppy direct failed with force={force}"
+            );
+        }
+
+        let prologue_src = r#"
+            // Simple parameter captured + mutated (FunctionPrologueEnd elided at pc 0).
+            function capSimple(a) {
+                a += 1;
+                const read = () => a;
+                a += 2;
+                return read();
+            }
+            // Parameter-expression split scope (FunctionPrologueEnd retained).
+            function paramExprSplit(a = () => b, b = 1) {
+                var b = 2;
+                return a() + ":" + b;
+            }
+            // Destructured parameter captured + mutated (prologue_pc > 0, retained).
+            function capDestruct([x]) {
+                x += 5;
+                const read = () => x;
+                x += 1;
+                return read();
+            }
+            // Rest parameter captured + mutated (prologue_pc > 0, retained).
+            function capRest(...xs) {
+                const read = () => xs.length;
+                xs.push(99);
+                return read();
+            }
+            // arguments_body_copy (retained).
+            function argBodyCopy(a = 3) {
+                var arguments = 7;
+                return a + arguments;
+            }
+            [capSimple(10), paramExprSplit(), capDestruct([4]), capRest(1, 2), argBodyCopy()].join("|");
+        "#;
+        let expected_prologue = Value::string("13|1:2|10|3|10".into());
+        for force in [false, true] {
+            assert_eq!(
+                eval_with_policy(prologue_src, force),
+                Ok(expected_prologue.clone()),
+                "prologue elision failed with force={force}"
+            );
+        }
+    }
 }

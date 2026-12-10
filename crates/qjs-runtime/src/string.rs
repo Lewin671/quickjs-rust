@@ -26,7 +26,7 @@ pub(crate) use property::{
     string_own_property_keys, string_own_property_names, string_property,
 };
 pub(crate) use prototype::{
-    StringHtmlKind, StringPadKind, ends_with_code_units, find_code_units,
+    StringHtmlKind, StringPadKind, ascii_case, ends_with_code_units, find_code_units,
     native_string_prototype_at, native_string_prototype_char_at,
     native_string_prototype_char_code_at, native_string_prototype_code_point_at,
     native_string_prototype_concat, native_string_prototype_ends_with,

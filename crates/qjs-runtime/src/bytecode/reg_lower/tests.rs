@@ -381,6 +381,9 @@ fn function_prologue_end_elision_matches_body_entry_and_generator_contracts() {
          function splitDefault(a = 1) { var b = a + 1; return b; }\
          function argBodyCopy(a = 1) { var arguments = 2; return arguments + a; }\
          function capParam(a) { return () => a; }\
+         function capDestruct([a]) { return () => a; }\
+         function capRest(...a) { return () => a.length; }\
+         function capDefault(a = 1) { return () => a; }\
          function evalParam(a = eval('5')) { return a; }\
          class GenMethods { *m() {} async *am() {} }",
     )
@@ -406,7 +409,15 @@ fn function_prologue_end_elision_matches_body_entry_and_generator_contracts() {
     assert!(has_prologue("asyncGen"));
     assert!(has_prologue("splitDefault"));
     assert!(has_prologue("argBodyCopy"));
-    assert!(has_prologue("capParam"));
+    // Simple parameter and plain identifier rest parameter with capturing closure
+    // both have prologue_pc == 0: frame entry already ran link_frame_write_capabilities,
+    // so FunctionPrologueEnd is elided.
+    assert!(!has_prologue("capParam"));
+    assert!(!has_prologue("capRest"));
+    // Non-simple parameter bindings (destructuring, defaults) have prologue_pc > 0
+    // and must retain FunctionPrologueEnd.
+    assert!(has_prologue("capDestruct"));
+    assert!(has_prologue("capDefault"));
     assert!(has_prologue("evalParam"));
 
     let class_def = &top.reg_code.classes[0];

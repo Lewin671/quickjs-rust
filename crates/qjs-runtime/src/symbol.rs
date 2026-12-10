@@ -285,6 +285,13 @@ pub(crate) fn realm_to_string_tag_symbol(realm: &crate::function::Realm) -> Opti
     realm.well_known_symbol(index)
 }
 
+pub(crate) fn realm_has_instance_symbol(realm: &crate::function::Realm) -> Option<ObjectRef> {
+    let index = WELL_KNOWN_SYMBOL_NAMES
+        .iter()
+        .position(|name| *name == "hasInstance")?;
+    realm.well_known_symbol(index)
+}
+
 pub(crate) fn to_string_tag_symbol(env: &crate::context::Context<'_>) -> Option<ObjectRef> {
     well_known_symbol(env, "toStringTag")
 }

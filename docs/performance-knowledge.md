@@ -55,18 +55,18 @@ tool and artifact meanings are in [benchmarking.md](benchmarking.md).
 - **Benchmark builds always enable `--features agents`.** `tools/benchmark/build_cache.py`
   passes `--features agents` for baseline comparability; do not change it, and treat
   optimizations gated off under `feature = "agents"` as inactive in measured builds.
-- **Judge the external lane on a layout-averaged median.** The formal comparison is
-  single-layout, so its lane figure carries a fixed placement offset of roughly `0.5%`
-  (`2%` per case) that 30 blocks of timing cannot average away. Decide the external gate
-  on the median of all cases across the full `layout_variants` offset list, at the same
-  `< 1.000` threshold. Lanes whose instruction counts change are judged on the formal.
-- **Gate small-loop non-call cases on a cross-layout median.** Single-layout tight-loop
-  screens swing over `10%` purely from `mod 32`/`mod 64` placement on identical code;
-  adjudicate non-call gates with the `layout_variants` cross-layout median. Run the whole
-  offset list, never a subset: it balances the hot loop's `mod 32` parity but not its
-  `mod 64` class, so a subset can weight one class and bias the median. Candidate and base
-  differ in size, so one offset places them differently and the list samples only a few
-  *relative* alignments: the median reduces placement error, it does not remove it.
+- **Judge the external lane on a layout-averaged median.** The formal comparison is single-layout, so its lane
+  figure carries a fixed placement offset of roughly `0.5%` (`2%` per case) that 30 blocks of timing cannot average
+  away. Decide the external gate on the median of all cases across the full `layout_variants` offset list, at the
+  same `< 1.000` threshold. Lanes whose instruction counts change are judged on the formal.
+- **Gate small-loop non-call cases on a cross-layout median, and read wall as a 50/50 mix.** Single-layout
+  tight-loop screens swing over `10%` purely from `mod 32`/`mod 64` placement on identical code, so adjudicate
+  non-call gates on the `layout_variants` cross-layout median, running the whole offset list, never a subset.
+  But that list is three offsets at `0 mod 32` and three at `16 mod 32` (and nothing but `0 mod 16`), so when a
+  change shifts a hot function `16 B` every offset either doubles or cancels the shift: the panel reports exactly
+  **half** the alignment penalty, never zero and never all of it. It split `34` of `86` cases' wall by over `3%`
+  along that parity in Stage 18 and pushed a case past its wall band at a byte-identical instruction count, so
+  report the two classes before calling that a regression ([Stage 18](../tasks/proposals/T077-exec-core-stage18.md)).
 - **A changed instruction count is never placement, but not always real work.** No number of layouts explains
   a per-case instruction ratio off `1.000`; under `codegen-units=16` it can still be build partitioning, when a
   size change elsewhere moves rustc's CGU merge so a pre-link inline unswitches a loop in an untouched
@@ -101,22 +101,22 @@ tool and artifact meanings are in [benchmarking.md](benchmarking.md).
   counts. Keep the hot functions in the linker order file and regenerate it
   in the commit that adds a hot function; a stale file surfaces as a
   regression several commits later, where no per-commit comparison sees it.
-- **An executor's address and its callees' addresses both matter.** An
-  order alone does not hold them, because functions placed earlier change
-  size with most edits. Give the executor and each hot callee a fixed slot,
-  and re-pin after every change to them. The fast address window depends on
-  the executor revision; a formerly good offset can become the degraded one.
-  Re-scan the controls rather than treating a default offset as universal.
-  Revision-bound evidence belongs in the owning task (for example,
-  [batch 1](../tasks/T037-integration-batch-1.md#placement-check)).
+- **An executor's address and its callees' addresses both matter.** An order alone does not hold them, because
+  functions placed earlier change size with most edits. Give the executor and each hot callee a fixed slot and re-pin
+  after every change to them. The fast address window depends on the executor revision, so a formerly good offset can
+  become the degraded one: re-scan the controls instead of treating a default offset as universal; revision-bound
+  evidence is in [the owning task](../tasks/T037-integration-batch-1.md#placement-check).
 - **Keep an executor in its caller's codegen unit.** A generic dispatch
   loop is instantiated where it is called; moving that caller to another
   module recompiles the loop differently.
-- **Know each case's codegen band.** Functions holding a dispatch loop are
-  compiled differently after edits anywhere in the crate, which moves
-  call-heavy cases with identical execution counts. Measure the band with a
-  semantically neutral rebuild of the base, and judge a control regression
-  inside it, with every other hot function byte-identical, on the aggregate.
+- **Know each case's codegen band.** Functions holding a dispatch loop are compiled differently after edits
+  anywhere in the crate, which moves call-heavy cases at identical execution counts. The band is the one in
+  `benchmarks/policies/`, not one you re-measure per change; judge a control regression on the aggregate, with
+  every other hot function byte-identical.
+- **Price the allocator before planning work that removes allocations.** A large allocation count is not a cost. This
+  engine's size-class allocator costs only `~106` retired instructions per alloc+free pair, so all of Development's
+  `33.6M` allocations are `~3.8%` of its instructions, removing `14.8%` of them bought `<= 0.56%`, and one extra
+  discriminant branch per read cancelled that ([Stage 18](../tasks/proposals/T077-exec-core-stage18.md)).
 - **Hand a dispatch loop the storage, not its owner.** Reaching a register
   file through its owning struct adds a pointer load the loop cannot keep
   in a register. When instructions fall and cycles rise, suspect an extra

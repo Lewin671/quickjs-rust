@@ -157,6 +157,88 @@ impl ObjectRef {
             ColdPayload::General(_) | ColdPayload::String(_) | ColdPayload::Slot(_) => None,
         }
     }
+
+    /// Classifies an ordinary/built-in object's own `Object.prototype.toString`
+    /// default tag in one `cold.get()` check.
+    ///
+    /// Returns `(default_tag, check_proto_arguments)`: when
+    /// `check_proto_arguments` is `true`, no own brand or own `to_string_tag`
+    /// settled the tag, so a caller walking the prototype chain must upgrade
+    /// `default_tag` to `"[object Arguments]"` if the first prototype with a
+    /// `to_string_tag` carries `"Arguments"`.
+    pub(crate) fn fast_builtin_to_string_tag(&self) -> (&'static str, bool) {
+        let cold_tag_from_extra = |extra: Option<&ObjectColdData>| -> (&'static str, bool) {
+            if let Some(cold) = extra {
+                if let Some(slot) = cold.builtin_slot.borrow().as_ref() {
+                    match slot {
+                        BuiltinSlot::Boolean(_) => return ("[object Boolean]", false),
+                        BuiltinSlot::BigInt(_) => return ("[object Object]", false),
+                        BuiltinSlot::Number(_) => return ("[object Number]", false),
+                        BuiltinSlot::RegExp(_) => return ("[object RegExp]", false),
+                        _ => {}
+                    }
+                }
+                if self.is_error_object() {
+                    return ("[object Error]", false);
+                }
+                if let Some(tag) = cold.to_string_tag.borrow().as_deref() {
+                    return (
+                        if tag == "Arguments" {
+                            "[object Arguments]"
+                        } else if self.is_array_prototype_exotic() {
+                            "[object Array]"
+                        } else {
+                            "[object Object]"
+                        },
+                        false,
+                    );
+                }
+            }
+            if self.is_error_object() {
+                ("[object Error]", false)
+            } else if self.is_array_prototype_exotic() {
+                ("[object Array]", false)
+            } else {
+                ("[object Object]", true)
+            }
+        };
+        match self.0.cold.get() {
+            None => {
+                if self.is_error_object() {
+                    ("[object Error]", false)
+                } else if self.is_array_prototype_exotic() {
+                    ("[object Array]", false)
+                } else {
+                    ("[object Object]", true)
+                }
+            }
+            Some(ColdPayload::Date(_)) => ("[object Date]", false),
+            Some(ColdPayload::String(_)) => ("[object String]", false),
+            Some(ColdPayload::Slot(data)) => {
+                match &*data.slot.borrow() {
+                    BuiltinSlot::Boolean(_) => return ("[object Boolean]", false),
+                    BuiltinSlot::BigInt(_) => return ("[object Object]", false),
+                    BuiltinSlot::Number(_) => return ("[object Number]", false),
+                    BuiltinSlot::RegExp(_) => return ("[object RegExp]", false),
+                    _ => {}
+                }
+                cold_tag_from_extra(data.extra.get().map(Box::as_ref))
+            }
+            Some(ColdPayload::General(cold)) => cold_tag_from_extra(Some(cold)),
+        }
+    }
+
+    /// Checks whether this object carries an own `cold.to_string_tag`, returning
+    /// `Some(true)` for `"Arguments"`, `Some(false)` for any other tag, or
+    /// `None` if absent.
+    #[inline]
+    pub(crate) fn own_to_string_tag_is_arguments(&self) -> Option<bool> {
+        let cold = self.0.cold_if_present()?;
+        cold.to_string_tag
+            .borrow()
+            .as_deref()
+            .map(|tag| tag == "Arguments")
+    }
 }
 
 impl ObjectRef {

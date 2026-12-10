@@ -115,6 +115,27 @@ fn construct_date_value(
     date_utc_from_arguments(argument_values, env).map(time_clip)
 }
 
+pub(crate) fn fast_date_utc(argument_values: &[Value]) -> Option<Value> {
+    const DEFAULTS: [f64; 7] = [f64::NAN, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0];
+    let mut values = DEFAULTS;
+    for (slot, arg) in values.iter_mut().zip(argument_values.iter()) {
+        *slot = match arg.view() {
+            crate::ValueView::Number(n) => n,
+            crate::ValueView::Undefined => f64::NAN,
+            crate::ValueView::Null => 0.0,
+            crate::ValueView::Boolean(b) => {
+                if b {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+            _ => return None,
+        };
+    }
+    Some(Value::number(time_clip(date_utc_from_numbers(values))))
+}
+
 fn date_utc_from_arguments(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
@@ -128,8 +149,12 @@ fn date_utc_from_arguments(
         optional_utc_number(argument_values, 5, 0.0, env)?,
         optional_utc_number(argument_values, 6, 0.0, env)?,
     ];
+    Ok(date_utc_from_numbers(values))
+}
+
+fn date_utc_from_numbers(values: [f64; 7]) -> f64 {
     if values.into_iter().any(|value| !value.is_finite()) {
-        return Ok(f64::NAN);
+        return f64::NAN;
     }
     let [year, month, date, hours, minutes, seconds, millis] = values;
 
@@ -139,8 +164,7 @@ fn date_utc_from_arguments(
     } else {
         year
     };
-    Ok(make_day(year, month, date) * MS_PER_DAY
-        + time_from_components(hours, minutes, seconds, millis))
+    make_day(year, month, date) * MS_PER_DAY + time_from_components(hours, minutes, seconds, millis)
 }
 
 fn optional_utc_number(
