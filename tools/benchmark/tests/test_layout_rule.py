@@ -309,6 +309,19 @@ class StaticAuditTests(unittest.TestCase):
                 audit(base, value, 16)
 
 
+    def test_relative_code_target_mnemonics_are_the_closed_otool_set(self):
+        """A shift-variant absolute operand is only symbolized for code targets.
+
+        `otool` mis-decodes data and jump tables as instructions, so a body can
+        hold a nonsense mnemonic with a real-looking absolute operand. Under
+        `codegen-units=1` that produced an `xbegin` in `atomics_notify` whose
+        operand moved with the pad and failed the audit as body drift. Widening
+        this to any in-range immediate would be wrong: a true constant does not
+        move with the code, so symbolizing it would manufacture drift.
+        """
+        from tools.benchmark.layout_variant_audit import BRANCHES
+        self.assertEqual(BRANCHES, ('j', 'call', 'loop', 'xbegin'))
+
     def test_section_page_relocation_preserves_declared_padding_and_function_bodies(self):
         base = {'addresses': {'first': 0x2000, 'last': 0x2100},
                 'sections': [(0x2000, 512, '__TEXT/__text', 0)],
