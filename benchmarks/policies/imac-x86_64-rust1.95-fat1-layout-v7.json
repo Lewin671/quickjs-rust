@@ -1,0 +1,3721 @@
+{
+  "artifact_type": "quickjs-layout-policy",
+  "cases": {
+    "broad/array_allocation": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.2760192230251879
+    },
+    "broad/array_dynamic_read": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.050506729049036
+    },
+    "broad/array_index_of": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0656674727462576
+    },
+    "broad/array_read": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0267733730024988
+    },
+    "broad/array_write": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0267733730024988
+    },
+    "broad/branch_arithmetic": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0832648107606095
+    },
+    "broad/captured_read": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0422119256538491
+    },
+    "broad/captured_write": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0417761875999585
+    },
+    "broad/closure_allocation_call": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0667212912649413
+    },
+    "broad/dynamic_method_call": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0883738948686963
+    },
+    "broad/empty_loop": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.1010824332492433
+    },
+    "broad/function_call_reordered": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0377956742145251
+    },
+    "broad/function_call_two_args": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.061926395512937
+    },
+    "broad/global_read": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.045417255682075
+    },
+    "broad/local_read": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0446246733837914
+    },
+    "broad/many_locals_call": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.144639361510475
+    },
+    "broad/math_abs": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0423299899391014
+    },
+    "broad/method_call": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0670049917439095
+    },
+    "broad/object_allocation": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0763346862509846
+    },
+    "broad/plain_function_call": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0372223511357743
+    },
+    "broad/property_dynamic_read": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0267733730024988
+    },
+    "broad/property_read": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0421642946537928
+    },
+    "broad/property_write": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.027509242929439
+    },
+    "broad/string_slice": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0490140094852025
+    },
+    "broad/top_level_function_call": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0541429509788989
+    },
+    "development/big.js/arith": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0267733730024988
+    },
+    "development/diff/compare": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0481037929892305
+    },
+    "development/graphlib/paths": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0267733730024988
+    },
+    "development/immutable/persistent": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0314591280427965
+    },
+    "development/js-yaml/document": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0281739790205917
+    },
+    "development/lodash/transform": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0267733730024988
+    },
+    "development/matter-js/simulate": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0267733730024988
+    },
+    "development/meriyah/parse": {
+      "instruction_band": 1.0013,
+      "wall_band": 1.0285850078922427
+    },
+    "development/moment/dates": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.038254275636578
+    },
+    "development/papaparse/csv": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0267733730024988
+    },
+    "external/jetstream3-js-subset/cdjs": {
+      "instruction_band": 1.0026,
+      "wall_band": 1.0267733730024988
+    },
+    "external/jetstream3-js-subset/gaussian-blur": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.032258902218405
+    },
+    "external/jetstream3-js-subset/hash-map": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0358000851864664
+    },
+    "external/jetstream3-js-subset/raytrace-public-class-fields": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0682060375827633
+    },
+    "external/jetstream3-js-subset/stanford-crypto-aes": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0267733730024988
+    },
+    "external/kraken-1.1/ai-astar": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0441121026300832
+    },
+    "external/kraken-1.1/audio-beat-detection": {
+      "instruction_band": 1.0019,
+      "wall_band": 1.0563919336536782
+    },
+    "external/kraken-1.1/audio-dft": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0267733730024988
+    },
+    "external/kraken-1.1/audio-fft": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0267733730024988
+    },
+    "external/kraken-1.1/audio-oscillator": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0267733730024988
+    },
+    "external/kraken-1.1/imaging-darkroom": {
+      "instruction_band": 1.0013,
+      "wall_band": 1.0461165040046354
+    },
+    "external/kraken-1.1/imaging-desaturate": {
+      "instruction_band": 1.001,
+      "wall_band": 1.0789400457051888
+    },
+    "external/kraken-1.1/imaging-gaussian-blur": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.049456824126014
+    },
+    "external/kraken-1.1/json-parse-financial": {
+      "instruction_band": 1.001,
+      "wall_band": 1.0504821693023059
+    },
+    "external/kraken-1.1/json-stringify-tinderbox": {
+      "instruction_band": 1.0127,
+      "wall_band": 1.0286480471734223
+    },
+    "external/kraken-1.1/stanford-crypto-aes": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0267733730024988
+    },
+    "external/kraken-1.1/stanford-crypto-ccm": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0267733730024988
+    },
+    "external/kraken-1.1/stanford-crypto-pbkdf2": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0267733730024988
+    },
+    "external/kraken-1.1/stanford-crypto-sha256-iterative": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0267733730024988
+    },
+    "external/sunspider-1.0/3d-cube": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0267733730024988
+    },
+    "external/sunspider-1.0/3d-morph": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0299315198821835
+    },
+    "external/sunspider-1.0/3d-raytrace": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0267733730024988
+    },
+    "external/sunspider-1.0/access-binary-trees": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0267733730024988
+    },
+    "external/sunspider-1.0/access-fannkuch": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0340510049678648
+    },
+    "external/sunspider-1.0/access-nbody": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.067422217389387
+    },
+    "external/sunspider-1.0/access-nsieve": {
+      "instruction_band": 1.001,
+      "wall_band": 1.0518788607337592
+    },
+    "external/sunspider-1.0/bitops-3bit-bits-in-byte": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0414048904262982
+    },
+    "external/sunspider-1.0/bitops-bits-in-byte": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0267733730024988
+    },
+    "external/sunspider-1.0/bitops-bitwise-and": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.035122695200695
+    },
+    "external/sunspider-1.0/bitops-nsieve-bits": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0526228774501698
+    },
+    "external/sunspider-1.0/controlflow-recursive": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0415699236489762
+    },
+    "external/sunspider-1.0/crypto-aes": {
+      "instruction_band": 1.001,
+      "wall_band": 1.0267733730024988
+    },
+    "external/sunspider-1.0/crypto-md5": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0314619420698625
+    },
+    "external/sunspider-1.0/crypto-sha1": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0267733730024988
+    },
+    "external/sunspider-1.0/date-format-tofte": {
+      "instruction_band": 1.0013,
+      "wall_band": 1.0267733730024988
+    },
+    "external/sunspider-1.0/date-format-xparb": {
+      "instruction_band": 1.0009,
+      "wall_band": 1.0373845292212265
+    },
+    "external/sunspider-1.0/math-cordic": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.036280636486475
+    },
+    "external/sunspider-1.0/math-partial-sums": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0267733730024988
+    },
+    "external/sunspider-1.0/math-spectral-norm": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0341829976265444
+    },
+    "external/sunspider-1.0/regexp-dna": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0267733730024988
+    },
+    "external/sunspider-1.0/string-base64": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0267733730024988
+    },
+    "external/sunspider-1.0/string-fasta": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.027014387048128
+    },
+    "external/sunspider-1.0/string-tagcloud": {
+      "instruction_band": 1.0023,
+      "wall_band": 1.0267733730024988
+    },
+    "external/sunspider-1.0/string-unpack-code": {
+      "instruction_band": 1.0043,
+      "wall_band": 1.0402193814347913
+    },
+    "external/sunspider-1.0/string-validate-input": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0267733730024988
+    },
+    "sentinel/capturing_closure_call": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0267733730024988
+    },
+    "sentinel/heterogeneous_property_read": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0267733730024988
+    },
+    "sentinel/polymorphic_call_site": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0794845898898973
+    },
+    "sentinel/prototype_method_call": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0268702759372614
+    },
+    "sentinel/recursive_call_tree": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0432019746847572
+    },
+    "sentinel/string_key_map_churn": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0289267611216055
+    }
+  },
+  "development_manifest_sha256": "2f35fddc49930a43644cfe9452a6c994da2059bc59e2fc855f706f602076fd13",
+  "evidence": {
+    "development-a2": {
+      "path": "/Users/qingyingliu/Code/co-work-space/tmp/bench-queue/20261210T105839Z-t081-a2-development/out/attempt0/a2.json",
+      "sha256": "8e831c537394c12c86a6f692fb299b306723f82c429ae5a72bf39f0ae1ee3629"
+    },
+    "formal-load": {
+      "path": "/Users/qingyingliu/Code/co-work-space/tmp/bench-queue/20261210T124212Z-t081-formal-aa/out/attempt0/load.json",
+      "sha256": "3c03fa672fd97331f8d8b4c5c679febacc5862a71121d2e6b2d29b1b7ce70590"
+    },
+    "formal-summary": {
+      "path": "/Users/qingyingliu/Code/co-work-space/tmp/bench-queue/20261210T124212Z-t081-formal-aa/out/attempt0/bundle/summary.json",
+      "sha256": "3d38c9b0ef156e3ca5209f5c2b9bedaaa5dd6f0addf48d9ed8e4dd74b1bced76"
+    },
+    "held-out-a2": {
+      "path": "/Users/qingyingliu/Code/co-work-space/tmp/bench-queue/20261210T104542Z-t081-a2-heldout/out/attempt0/a2.json",
+      "sha256": "1a9ac1e002890bf5062b3ff43c9d7aa886ea76ac815423c8f886f40be4b8832a"
+    },
+    "held-out-estimator-aa": {
+      "path": "/Users/qingyingliu/Code/co-work-space/tmp/bench-queue/20261210T105837Z-t081-heldout-estimator/out/attempt0/screen.json",
+      "sha256": "dda475b48b97cebd67d5ed4aa77d19230dc154732e8715f63860263f1a2f4075"
+    },
+    "host-attestation": {
+      "path": "/Users/qingyingliu/Code/co-work-space/tmp/bench-queue/20261210T124212Z-t081-formal-aa/out/attempt0/host-attestation.json",
+      "sha256": "5d6e1df59e836cd6afe7f37f47c4b7675d5c5e8f8a1782504e6d6145b2bea1e2"
+    },
+    "pilot/development": {
+      "path": "/Users/qingyingliu/Code/co-work-space/tmp/bench-queue/20261210T115555Z-t081-pilot-development/out/attempt0/screen.json",
+      "sha256": "4f23eacf2e7141ed37009b8d55d93715f30693009cf9854a81474c66f870e51d"
+    },
+    "pilot/held-out": {
+      "path": "/Users/qingyingliu/Code/co-work-space/tmp/bench-queue/20261210T115553Z-t081-pilot-held-out/out/attempt0/screen.json",
+      "sha256": "f036eabfb71214f7d05f40a617ce83d6829edc8595469854982caa414b0e7fc8"
+    },
+    "pilot/portfolio": {
+      "path": "/Users/qingyingliu/Code/co-work-space/tmp/bench-queue/20261210T115554Z-t081-pilot-portfolio/out/attempt0/screen.json",
+      "sha256": "74b32401d0e3e0e8d10c4757bc9a2005e27bb64a05b1c18972b016ca6a84dcf8"
+    },
+    "plan": {
+      "path": "tasks/calibration-plans/T081.json",
+      "sha256": "9fbdc0434e3f5341df0be9f11fa382e2feaeef2a2839369e52839a5a49e5e51b"
+    },
+    "portfolio-a2": {
+      "path": "/Users/qingyingliu/Code/co-work-space/tmp/bench-queue/20261210T105838Z-t081-a2-portfolio/out/attempt0/a2.json",
+      "sha256": "0fe64158eb60f84864c1a794dd4e961233297a78b0a6b2c420d9076d9cd550ec"
+    },
+    "screen-power/broad/array_allocation": {
+      "path": "/Users/qingyingliu/Code/co-work-space/tmp/bench-queue/20261210T115554Z-t081-pilot-portfolio/out/attempt0/power/broad--array_allocation/continuation.json",
+      "sha256": "3896d3b90575bd641e8e1dd4ac8b5c61b41fc480f73123bb4d68149635eb6057"
+    },
+    "screen-power/broad/closure_allocation_call": {
+      "path": "/Users/qingyingliu/Code/co-work-space/tmp/bench-queue/20261210T115554Z-t081-pilot-portfolio/out/attempt0/power/broad--closure_allocation_call/continuation.json",
+      "sha256": "ed944105a49e5e8d82a58192a59268b68682fb786afd95273f99e079fab4e040"
+    },
+    "seed": {
+      "path": "/Users/qingyingliu/Code/co-work-space/tmp/bench-queue/20261210T115435Z-t081-seed/out/seed.json",
+      "sha256": "0280a358d23faa26fcb0deb75bd1034e876f0e6680e51ab014948f827e9d6b73"
+    }
+  },
+  "failures": [],
+  "formal_lane_schedule": "workers-4",
+  "formal_precision_rule": "threshold-median-v2",
+  "formal_precision_validation": "tasks/archive/T062-formal-precision-rule.md",
+  "held_out": {
+    "held-out/acorn/parse": {
+      "instruction_band": 1.0009,
+      "wall_band": 1.0267733730024988
+    },
+    "held-out/crypto-js/hash": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0275703720547678
+    },
+    "held-out/d3-array/aggregate": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0739257782147749
+    },
+    "held-out/decimal.js/arith": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0267733730024988
+    },
+    "held-out/esprima/parse": {
+      "instruction_band": 1.0052,
+      "wall_band": 1.0637721693539846
+    },
+    "held-out/handlebars/render": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.114233714771191
+    },
+    "held-out/marked/render": {
+      "instruction_band": 1.0034,
+      "wall_band": 1.0267733730024988
+    },
+    "held-out/mustache/render": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.066072105909762
+    },
+    "held-out/ramda/pipeline": {
+      "instruction_band": 1.0008,
+      "wall_band": 1.0267733730024988
+    }
+  },
+  "held_out_manifest_sha256": "276e5b5e8b8359a46e6949079fcb05d7a996e38f8ef9934b708e6321562c6451",
+  "held_out_rule": "six-layout-persistence-v4",
+  "host": {
+    "build_environment": {},
+    "cargo": "cargo 1.95.0 (f2d3ce0bd 2026-03-21)",
+    "cargo_configuration": {
+      "cargo_home": "/Users/qingyingliu/.cargo",
+      "configs": []
+    },
+    "cpu": "Intel(R) Core(TM) i7-10700 CPU @ 2.90GHz",
+    "hardware": "iMac20,1",
+    "linker": "Apple clang version 14.0.0 (clang-1400.0.29.202)\nTarget: x86_64-apple-darwin21.6.0\nThread model: posix\nInstalledDir: /Library/Developer/CommandLineTools/usr/bin",
+    "machine": "x86_64",
+    "manifests": {
+      "benchmarks/external-preview.json": "740f0ca71bb11fc550f244f8f4ae4f3b91eca276920bce0bd31c81b64d060219",
+      "benchmarks/generic-sentinels-manifest.json": "ff3132906d183565fcf2c01f0e495a0cfb3c1ba1157e5af39e42b4567be3fc26",
+      "benchmarks/held-out-preview.json": "276e5b5e8b8359a46e6949079fcb05d7a996e38f8ef9934b708e6321562c6451",
+      "benchmarks/manifest.json": "73cf9d522ba668e3d00b10170875d22a60f43212dd71bb4d290ff599884247c6",
+      "rust-toolchain.toml": "80fd9457547f340dddb065165021df33dc8aa4a4bbf79a068dc189c5947d9e9d"
+    },
+    "memory": "34359738368",
+    "os": "12.6",
+    "recipe": {
+      "binary": "qjs",
+      "cargo_args": [
+        "--locked",
+        "--release",
+        "-p",
+        "qjs-cli",
+        "--features",
+        "agents",
+        "--config=profile.release.opt-level=3",
+        "--config=profile.release.lto=\"fat\"",
+        "--config=profile.release.codegen-units=1",
+        "--config=profile.release.panic=\"abort\""
+      ],
+      "environment": {
+        "CARGO_ENCODED_RUSTFLAGS": "-Csymbol-mangling-version=v0\u001f-Cllvm-args=-align-all-functions=4",
+        "CARGO_INCREMENTAL": "0"
+      }
+    },
+    "rustc": "rustc 1.95.0 (59807616e 2026-04-14)\nbinary: rustc\ncommit-hash: 59807616e1fa2540724bfbac14d7976d7e4a3860\ncommit-date: 2026-04-14\nhost: x86_64-apple-darwin\nrelease: 1.95.0\nLLVM version: 22.1.2",
+    "system": "Darwin"
+  },
+  "host_node": "iMac.lan",
+  "lanes": {
+    "broad": 1.0275831924322554,
+    "development": 1.006196280697862,
+    "external": 1.0097301785516686,
+    "held-out": 1.0128335588199728,
+    "portfolio": 1.014857456624035,
+    "sentinel": 1.0167184935023235
+  },
+  "measurement_schedule": {
+    "kind": "case-shards-v1",
+    "workers": 4
+  },
+  "offsets": [
+    0,
+    16,
+    32,
+    240,
+    512,
+    1008
+  ],
+  "parent_policy_sha256": "be123f7c5cfd46aa863467256eb8bf6947ff64f72541efc371f05a36c5535a31",
+  "precision": {
+    "cases": {
+      "broad/array_allocation": {
+        "pairs": 240,
+        "precise": true,
+        "relative_half_width": 0.008520931412577148,
+        "required_pairs": 240,
+        "status": "precise"
+      },
+      "broad/array_dynamic_read": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.00837475690145495,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "broad/array_index_of": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.007430177065235188,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "broad/array_read": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.01084283218074411,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "broad/array_write": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.016401037792385997,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "broad/branch_arithmetic": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.010320164917140273,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "broad/captured_read": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.004511202856587904,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "broad/captured_write": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.011803824422585096,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "broad/closure_allocation_call": {
+        "pairs": 107,
+        "precise": true,
+        "relative_half_width": 0.022237474674676516,
+        "required_pairs": 107,
+        "status": "precise"
+      },
+      "broad/dynamic_method_call": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.011761512411197383,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "broad/empty_loop": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.016174589202636813,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "broad/function_call_reordered": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.012320425144408897,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "broad/function_call_two_args": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.011648107844397959,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "broad/global_read": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.010583586436199388,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "broad/local_read": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.01240856307004079,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "broad/many_locals_call": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.01999541147434325,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "broad/math_abs": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.009170207819917175,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "broad/method_call": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.007817353262753901,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "broad/object_allocation": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.017153819772711687,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "broad/plain_function_call": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.015508153768838628,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "broad/property_dynamic_read": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.009057898554891919,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "broad/property_read": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.011382897211188459,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "broad/property_write": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.008334740986165379,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "broad/string_slice": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.008687822406313161,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "broad/top_level_function_call": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.00940407024107337,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "development/big.js/arith": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.001229704889105454,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "development/diff/compare": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.006992503334249278,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "development/graphlib/paths": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.0091703142997146,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "development/immutable/persistent": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.01351402877651453,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "development/js-yaml/document": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.011163371579854253,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "development/lodash/transform": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.009272892373071606,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "development/matter-js/simulate": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.003744770991206403,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "development/meriyah/parse": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.006700319092127538,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "development/moment/dates": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.011203402696717601,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "development/papaparse/csv": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.006216124701673875,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/jetstream3-js-subset/cdjs": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.004077240458350895,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/jetstream3-js-subset/gaussian-blur": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.008157665952682747,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/jetstream3-js-subset/hash-map": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.013121482490659586,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/jetstream3-js-subset/raytrace-public-class-fields": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.005323647433951528,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/jetstream3-js-subset/stanford-crypto-aes": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.007173873604949144,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/kraken-1.1/ai-astar": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.005526046814328556,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/kraken-1.1/audio-beat-detection": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.0029399555451610215,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/kraken-1.1/audio-dft": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.007330275536551856,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/kraken-1.1/audio-fft": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.0035466147317693153,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/kraken-1.1/audio-oscillator": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.0015143068156031614,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/kraken-1.1/imaging-darkroom": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.005039617170938815,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/kraken-1.1/imaging-desaturate": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.00364165957727014,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/kraken-1.1/imaging-gaussian-blur": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.003668749492128809,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/kraken-1.1/json-parse-financial": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.00422462875584273,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/kraken-1.1/json-stringify-tinderbox": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.005745069548050985,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/kraken-1.1/stanford-crypto-aes": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.0058048659996039476,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/kraken-1.1/stanford-crypto-ccm": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.008836382833575573,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/kraken-1.1/stanford-crypto-pbkdf2": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.004616016005464241,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/kraken-1.1/stanford-crypto-sha256-iterative": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.004005593496156701,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/sunspider-1.0/3d-cube": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.003911682485247869,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/sunspider-1.0/3d-morph": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.002672751692836428,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/sunspider-1.0/3d-raytrace": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.004933670903699783,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/sunspider-1.0/access-binary-trees": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.0036085992230818764,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/sunspider-1.0/access-fannkuch": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.0023818554199575015,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/sunspider-1.0/access-nbody": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.00456829371527645,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/sunspider-1.0/access-nsieve": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.0077199500163602774,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/sunspider-1.0/bitops-3bit-bits-in-byte": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.0042872754006701985,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/sunspider-1.0/bitops-bits-in-byte": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.0036749331231757942,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/sunspider-1.0/bitops-bitwise-and": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.001929152034255699,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/sunspider-1.0/bitops-nsieve-bits": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.0038562446808523276,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/sunspider-1.0/controlflow-recursive": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.006032943462499496,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/sunspider-1.0/crypto-aes": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.004294299572973559,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/sunspider-1.0/crypto-md5": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.00586709953694986,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/sunspider-1.0/crypto-sha1": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.0038663867130324103,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/sunspider-1.0/date-format-tofte": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.006592530228558102,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/sunspider-1.0/date-format-xparb": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.007747713653448951,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/sunspider-1.0/math-cordic": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.00462373458959342,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/sunspider-1.0/math-partial-sums": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.007422792824883784,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/sunspider-1.0/math-spectral-norm": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.005119659849148528,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/sunspider-1.0/regexp-dna": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.002434704740119198,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/sunspider-1.0/string-base64": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.005757989615876813,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/sunspider-1.0/string-fasta": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.002914735813279057,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/sunspider-1.0/string-tagcloud": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.007382783925979242,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/sunspider-1.0/string-unpack-code": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.0051771495531758305,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/sunspider-1.0/string-validate-input": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.006511751959696888,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "sentinel/capturing_closure_call": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.014761552508367082,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "sentinel/heterogeneous_property_read": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.0276330194826504,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "sentinel/polymorphic_call_site": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.011682133492388891,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "sentinel/prototype_method_call": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.007391324577518121,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "sentinel/recursive_call_tree": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.010222909922625423,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "sentinel/string_key_map_churn": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.012553568666440862,
+        "required_pairs": 30,
+        "status": "precise"
+      }
+    },
+    "formal": {
+      "broad/array_allocation": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.007347297442852119,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "broad/array_dynamic_read": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.002538826991549392,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "broad/array_index_of": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.0022461734847716297,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "broad/array_read": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.002468667083438625,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "broad/array_write": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.002443018796100649,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "broad/branch_arithmetic": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.004288287953839065,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "broad/captured_read": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.0036676547356986333,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "broad/captured_write": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.010705262893095702,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "broad/closure_allocation_call": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.010396018175863109,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "broad/dynamic_method_call": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.005799843321115938,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "broad/empty_loop": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.0034078037955456164,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "broad/function_call_reordered": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.004721967668091187,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "broad/function_call_two_args": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.0034394005670284056,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "broad/global_read": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.0038424455022514348,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "broad/local_read": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.004656066318901253,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "broad/many_locals_call": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.010619464518224486,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "broad/math_abs": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.004193701734935162,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "broad/method_call": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.00439795100255802,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "broad/object_allocation": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.002742512062580138,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "broad/plain_function_call": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.011075983086854979,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "broad/property_dynamic_read": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.004657546619100117,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "broad/property_read": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.003147080977457195,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "broad/property_write": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.002797892879019548,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "broad/string_slice": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.0019690174441526764,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "broad/top_level_function_call": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.003472245192417178,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "development/big.js/arith": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.004777540201865493,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "development/diff/compare": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.013693801815854112,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "development/graphlib/paths": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.00780282251476172,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "development/immutable/persistent": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.00747597134812894,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "development/js-yaml/document": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.010992956509250362,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "development/lodash/transform": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.009807771627668771,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "development/matter-js/simulate": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.006216340224216355,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "development/meriyah/parse": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.005370501336518618,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "development/moment/dates": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.012589379243497456,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "development/papaparse/csv": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.00933272506755034,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/jetstream3-js-subset/cdjs": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.006781795278358427,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/jetstream3-js-subset/gaussian-blur": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.007346955366571928,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/jetstream3-js-subset/hash-map": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.00803775498843029,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/jetstream3-js-subset/raytrace-public-class-fields": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.010667962777736628,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/jetstream3-js-subset/stanford-crypto-aes": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.006573302722912233,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/kraken-1.1/ai-astar": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.014073385405245276,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/kraken-1.1/audio-beat-detection": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.004230389504479959,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/kraken-1.1/audio-dft": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.013244299000595205,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/kraken-1.1/audio-fft": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.001990360196428176,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/kraken-1.1/audio-oscillator": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.0030993719952714383,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/kraken-1.1/imaging-darkroom": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.003617288164739829,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/kraken-1.1/imaging-desaturate": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.0035301404022660687,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/kraken-1.1/imaging-gaussian-blur": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.0018408990386744595,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/kraken-1.1/json-parse-financial": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.005308977782505719,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/kraken-1.1/json-stringify-tinderbox": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.010414686347488988,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/kraken-1.1/stanford-crypto-aes": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.0057879616691034474,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/kraken-1.1/stanford-crypto-ccm": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.002852088188465718,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/kraken-1.1/stanford-crypto-pbkdf2": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.0029471647989125493,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/kraken-1.1/stanford-crypto-sha256-iterative": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.004594497326663616,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/sunspider-1.0/3d-cube": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.006566090763403976,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/sunspider-1.0/3d-morph": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.0030243812912054135,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/sunspider-1.0/3d-raytrace": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.005962970989092264,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/sunspider-1.0/access-binary-trees": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.008233749326225226,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/sunspider-1.0/access-fannkuch": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.006176594293190396,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/sunspider-1.0/access-nbody": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.007833179398756496,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/sunspider-1.0/access-nsieve": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.006098440428997209,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/sunspider-1.0/bitops-3bit-bits-in-byte": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.005238843281067496,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/sunspider-1.0/bitops-bits-in-byte": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.004988151424289544,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/sunspider-1.0/bitops-bitwise-and": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.0033164573362864935,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/sunspider-1.0/bitops-nsieve-bits": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.004970505917123225,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/sunspider-1.0/controlflow-recursive": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.009239114685408056,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/sunspider-1.0/crypto-aes": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.008491851181892995,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/sunspider-1.0/crypto-md5": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.00724765760414825,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/sunspider-1.0/crypto-sha1": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.009295709488769344,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/sunspider-1.0/date-format-tofte": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.006857892006034705,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/sunspider-1.0/date-format-xparb": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.009767870681228974,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/sunspider-1.0/math-cordic": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.005054462045218866,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/sunspider-1.0/math-partial-sums": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.00815021177705666,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/sunspider-1.0/math-spectral-norm": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.008201113886051603,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/sunspider-1.0/regexp-dna": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.0019563318529707274,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/sunspider-1.0/string-base64": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.008443607528968444,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/sunspider-1.0/string-fasta": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.0035350824258773006,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/sunspider-1.0/string-tagcloud": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.01263482710557029,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/sunspider-1.0/string-unpack-code": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.011439060765638942,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "external/sunspider-1.0/string-validate-input": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.009262234236155686,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "sentinel/capturing_closure_call": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.006111005410785353,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "sentinel/heterogeneous_property_read": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.005438112235102821,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "sentinel/polymorphic_call_site": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.0024413711984607733,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "sentinel/prototype_method_call": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.004591789768610521,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "sentinel/recursive_call_tree": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.003713667497100337,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "sentinel/string_key_map_churn": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.0036540894596306384,
+        "required_pairs": 30,
+        "status": "precise"
+      }
+    },
+    "held_out": {
+      "held-out/acorn/parse": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.01048929072304583,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "held-out/crypto-js/hash": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.004541304335751839,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "held-out/d3-array/aggregate": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.011700498951790816,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "held-out/decimal.js/arith": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.006657144263811476,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "held-out/esprima/parse": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.008268624261745794,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "held-out/handlebars/render": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.012041930235551446,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "held-out/marked/render": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.005008613207073909,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "held-out/mustache/render": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.0080224816803256,
+        "required_pairs": 30,
+        "status": "precise"
+      },
+      "held-out/ramda/pipeline": {
+        "pairs": 30,
+        "precise": true,
+        "relative_half_width": 0.008236179312241187,
+        "required_pairs": 30,
+        "status": "precise"
+      }
+    }
+  },
+  "qualification": {
+    "cases": {
+      "broad/array_allocation": {
+        "blocks": 240,
+        "confidence_interval": {
+          "lower": 0.9923564753363394,
+          "upper": 1.0061567187554044
+        },
+        "precise": true,
+        "ratio": 1.0008122767995071,
+        "relative_half_width": 0.008520931412577148
+      },
+      "broad/array_dynamic_read": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9966514448164298,
+          "upper": 1.0108455875393934
+        },
+        "precise": true,
+        "ratio": 1.0024503098882906,
+        "relative_half_width": 0.00837475690145495
+      },
+      "broad/array_index_of": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9871911861701821,
+          "upper": 1.0013468148826685
+        },
+        "precise": true,
+        "ratio": 0.9939615049051952,
+        "relative_half_width": 0.007430177065235188
+      },
+      "broad/array_read": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9918447667822294,
+          "upper": 1.008618068639231
+        },
+        "precise": true,
+        "ratio": 1.0025991731377983,
+        "relative_half_width": 0.01084283218074411
+      },
+      "broad/array_write": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9938763631614748,
+          "upper": 1.0156809533352749
+        },
+        "precise": true,
+        "ratio": 0.9992915351024482,
+        "relative_half_width": 0.016401037792385997
+      },
+      "broad/branch_arithmetic": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9936020499088076,
+          "upper": 1.0080855474168722
+        },
+        "precise": true,
+        "ratio": 1.003856186925875,
+        "relative_half_width": 0.010320164917140273
+      },
+      "broad/captured_read": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9960082390553531,
+          "upper": 1.0024625525963051
+        },
+        "precise": true,
+        "ratio": 1.0005014342685647,
+        "relative_half_width": 0.004511202856587904
+      },
+      "broad/captured_write": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9926881606977118,
+          "upper": 1.0127747140018633
+        },
+        "precise": true,
+        "ratio": 1.0009595630653325,
+        "relative_half_width": 0.011803824422585096
+      },
+      "broad/closure_allocation_call": {
+        "blocks": 107,
+        "confidence_interval": {
+          "lower": 0.9844641616299277,
+          "upper": 1.0232775923322754
+        },
+        "precise": true,
+        "ratio": 1.001017491222311,
+        "relative_half_width": 0.022237474674676516
+      },
+      "broad/dynamic_method_call": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.99228961202277,
+          "upper": 1.0119083669369577
+        },
+        "precise": true,
+        "ratio": 1.0001451473731298,
+        "relative_half_width": 0.011761512411197383
+      },
+      "broad/empty_loop": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9916117747469942,
+          "upper": 1.01757491503191
+        },
+        "precise": true,
+        "ratio": 1.0076506878520246,
+        "relative_half_width": 0.016174589202636813
+      },
+      "broad/function_call_reordered": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9846143068127591,
+          "upper": 1.0066833696543047
+        },
+        "precise": true,
+        "ratio": 0.9944315501790848,
+        "relative_half_width": 0.012320425144408897
+      },
+      "broad/function_call_two_args": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9913387116121717,
+          "upper": 1.0081257539289292
+        },
+        "precise": true,
+        "ratio": 0.9965182024380255,
+        "relative_half_width": 0.011648107844397959
+      },
+      "broad/global_read": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9916834487926061,
+          "upper": 1.010725742290231
+        },
+        "precise": true,
+        "ratio": 1.0021790162902509,
+        "relative_half_width": 0.010583586436199388
+      },
+      "broad/local_read": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9893141187844872,
+          "upper": 1.0102600366644903
+        },
+        "precise": true,
+        "ratio": 1.0015900854235062,
+        "relative_half_width": 0.01240856307004079
+      },
+      "broad/many_locals_call": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9865515699521804,
+          "upper": 1.0203147494167444
+        },
+        "precise": true,
+        "ratio": 1.0062780745340336,
+        "relative_half_width": 0.01999541147434325
+      },
+      "broad/math_abs": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9877962642642397,
+          "upper": 1.0039318937189154
+        },
+        "precise": true,
+        "ratio": 0.9968545612912807,
+        "relative_half_width": 0.009170207819917175
+      },
+      "broad/method_call": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9953766079017445,
+          "upper": 1.0056707925964732
+        },
+        "precise": true,
+        "ratio": 1.0031578184751941,
+        "relative_half_width": 0.007817353262753901
+      },
+      "broad/object_allocation": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9884934214062497,
+          "upper": 1.016432289745183
+        },
+        "precise": true,
+        "ratio": 0.9992906382363191,
+        "relative_half_width": 0.017153819772711687
+      },
+      "broad/plain_function_call": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9737612329230594,
+          "upper": 1.0013854889021503
+        },
+        "precise": true,
+        "ratio": 0.988862471857364,
+        "relative_half_width": 0.015508153768838628
+      },
+      "broad/property_dynamic_read": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 1.0003751243441696,
+          "upper": 1.0156171170055226
+        },
+        "precise": true,
+        "ratio": 1.0065003390390426,
+        "relative_half_width": 0.009057898554891919
+      },
+      "broad/property_read": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9924659145925585,
+          "upper": 1.0137210064600453
+        },
+        "precise": true,
+        "ratio": 1.0037630520839738,
+        "relative_half_width": 0.011382897211188459
+      },
+      "broad/property_write": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9962880791860909,
+          "upper": 1.0095423500570377
+        },
+        "precise": true,
+        "ratio": 1.0045918822737112,
+        "relative_half_width": 0.008334740986165379
+      },
+      "broad/string_slice": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9982131963535676,
+          "upper": 1.0130545100601047
+        },
+        "precise": true,
+        "ratio": 1.004329077398173,
+        "relative_half_width": 0.008687822406313161
+      },
+      "broad/top_level_function_call": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9932106487755241,
+          "upper": 1.0051653954428903
+        },
+        "precise": true,
+        "ratio": 1.0025508714807911,
+        "relative_half_width": 0.00940407024107337
+      },
+      "development/big.js/arith": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9980891053228536,
+          "upper": 1.0005300199145148
+        },
+        "precise": true,
+        "ratio": 0.9993164603754319,
+        "relative_half_width": 0.001229704889105454
+      },
+      "development/diff/compare": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9934444476403774,
+          "upper": 1.0063678632458313
+        },
+        "precise": true,
+        "ratio": 0.9993796973797224,
+        "relative_half_width": 0.006992503334249278
+      },
+      "development/graphlib/paths": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.992271288185315,
+          "upper": 1.0086494044214114
+        },
+        "precise": true,
+        "ratio": 1.001370727768557,
+        "relative_half_width": 0.0091703142997146
+      },
+      "development/immutable/persistent": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9875946596446927,
+          "upper": 1.0106849893780327
+        },
+        "precise": true,
+        "ratio": 0.997208682545917,
+        "relative_half_width": 0.01351402877651453
+      },
+      "development/js-yaml/document": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9927318668128324,
+          "upper": 1.0080049952754297
+        },
+        "precise": true,
+        "ratio": 1.0038141015212265,
+        "relative_half_width": 0.011163371579854253
+      },
+      "development/lodash/transform": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.985684092587668,
+          "upper": 1.0001433366800705
+        },
+        "precise": true,
+        "ratio": 0.9948242350920822,
+        "relative_half_width": 0.009272892373071606
+      },
+      "development/matter-js/simulate": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9981509123158193,
+          "upper": 1.0044599499822722
+        },
+        "precise": true,
+        "ratio": 1.0007125108012862,
+        "relative_half_width": 0.003744770991206403
+      },
+      "development/meriyah/parse": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9985852700852673,
+          "upper": 1.0116084159597203
+        },
+        "precise": true,
+        "ratio": 1.0048754299313414,
+        "relative_half_width": 0.006700319092127538
+      },
+      "development/moment/dates": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9825221072345667,
+          "upper": 1.0035880183227501
+        },
+        "precise": true,
+        "ratio": 0.9924689885796878,
+        "relative_half_width": 0.011203402696717601
+      },
+      "development/papaparse/csv": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9981456252571355,
+          "upper": 1.0085072998019484
+        },
+        "precise": true,
+        "ratio": 1.0022770208546934,
+        "relative_half_width": 0.006216124701673875
+      },
+      "external/jetstream3-js-subset/cdjs": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9930618522339703,
+          "upper": 1.0011708045624759
+        },
+        "precise": true,
+        "ratio": 0.9971108041955434,
+        "relative_half_width": 0.004077240458350895
+      },
+      "external/jetstream3-js-subset/gaussian-blur": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9917069620829495,
+          "upper": 1.0053856698480512
+        },
+        "precise": true,
+        "ratio": 0.999796976202572,
+        "relative_half_width": 0.008157665952682747
+      },
+      "external/jetstream3-js-subset/hash-map": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9939410866083759,
+          "upper": 1.0127163506541161
+        },
+        "precise": true,
+        "ratio": 1.0069830671730549,
+        "relative_half_width": 0.013121482490659586
+      },
+      "external/jetstream3-js-subset/raytrace-public-class-fields": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9997580996968696,
+          "upper": 1.0088391629542197
+        },
+        "precise": true,
+        "ratio": 1.0050804593388931,
+        "relative_half_width": 0.005323647433951528
+      },
+      "external/jetstream3-js-subset/stanford-crypto-aes": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9972859874873652,
+          "upper": 1.0071352115409895
+        },
+        "precise": true,
+        "ratio": 1.0044403911095865,
+        "relative_half_width": 0.007173873604949144
+      },
+      "external/kraken-1.1/ai-astar": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.99269777548596,
+          "upper": 1.0028816540829184
+        },
+        "precise": true,
+        "ratio": 0.9981834698657752,
+        "relative_half_width": 0.005526046814328556
+      },
+      "external/kraken-1.1/audio-beat-detection": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9981190570334824,
+          "upper": 1.0027748986606988
+        },
+        "precise": true,
+        "ratio": 1.0010534826899389,
+        "relative_half_width": 0.0029399555451610215
+      },
+      "external/kraken-1.1/audio-dft": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9952334163845117,
+          "upper": 1.0069243526790022
+        },
+        "precise": true,
+        "ratio": 0.9995970310161346,
+        "relative_half_width": 0.007330275536551856
+      },
+      "external/kraken-1.1/audio-fft": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9949822496156746,
+          "upper": 1.0000760427173372
+        },
+        "precise": true,
+        "ratio": 0.9985110683200106,
+        "relative_half_width": 0.0035466147317693153
+      },
+      "external/kraken-1.1/audio-oscillator": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 1.0003833049451236,
+          "upper": 1.002586919005077
+        },
+        "precise": true,
+        "ratio": 1.0018981922020176,
+        "relative_half_width": 0.0015143068156031614
+      },
+      "external/kraken-1.1/imaging-darkroom": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9892829366643732,
+          "upper": 0.9984302397338349
+        },
+        "precise": true,
+        "ratio": 0.9942685439389036,
+        "relative_half_width": 0.005039617170938815
+      },
+      "external/kraken-1.1/imaging-desaturate": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9972365517657488,
+          "upper": 1.0030502387521079
+        },
+        "precise": true,
+        "ratio": 0.9994107251133723,
+        "relative_half_width": 0.00364165957727014
+      },
+      "external/kraken-1.1/imaging-gaussian-blur": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9971463571858772,
+          "upper": 1.0025683215912025
+        },
+        "precise": true,
+        "ratio": 0.9989035945360627,
+        "relative_half_width": 0.003668749492128809
+      },
+      "external/kraken-1.1/json-parse-financial": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9930896028967015,
+          "upper": 1.001467824210314
+        },
+        "precise": true,
+        "ratio": 0.9972850377902274,
+        "relative_half_width": 0.00422462875584273
+      },
+      "external/kraken-1.1/json-stringify-tinderbox": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9934736638077998,
+          "upper": 1.0036827160257156
+        },
+        "precise": true,
+        "ratio": 0.9979494271612367,
+        "relative_half_width": 0.005745069548050985
+      },
+      "external/kraken-1.1/stanford-crypto-aes": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 1.0003169263948473,
+          "upper": 1.0107171860720259
+        },
+        "precise": true,
+        "ratio": 1.0061236321097051,
+        "relative_half_width": 0.0058048659996039476
+      },
+      "external/kraken-1.1/stanford-crypto-ccm": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9989859780494798,
+          "upper": 1.0109295796464934
+        },
+        "precise": true,
+        "ratio": 1.002074862533247,
+        "relative_half_width": 0.008836382833575573
+      },
+      "external/kraken-1.1/stanford-crypto-pbkdf2": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9943619858105507,
+          "upper": 1.003180688753098
+        },
+        "precise": true,
+        "ratio": 0.9989519766522774,
+        "relative_half_width": 0.004616016005464241
+      },
+      "external/kraken-1.1/stanford-crypto-sha256-iterative": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9959743399096512,
+          "upper": 1.0023039838948333
+        },
+        "precise": true,
+        "ratio": 0.9999638082479323,
+        "relative_half_width": 0.004005593496156701
+      },
+      "external/sunspider-1.0/3d-cube": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9995990616471583,
+          "upper": 1.0071204450531508
+        },
+        "precise": true,
+        "ratio": 1.0035091757888737,
+        "relative_half_width": 0.003911682485247869
+      },
+      "external/sunspider-1.0/3d-morph": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9945503512679511,
+          "upper": 0.9991052770355113
+        },
+        "precise": true,
+        "ratio": 0.9964420348999192,
+        "relative_half_width": 0.002672751692836428
+      },
+      "external/sunspider-1.0/3d-raytrace": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9949105779277918,
+          "upper": 1.0028769815487224
+        },
+        "precise": true,
+        "ratio": 0.9979534078571297,
+        "relative_half_width": 0.004933670903699783
+      },
+      "external/sunspider-1.0/access-binary-trees": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.993784662929771,
+          "upper": 1.0000671714250204
+        },
+        "precise": true,
+        "ratio": 0.996471305844925,
+        "relative_half_width": 0.0036085992230818764
+      },
+      "external/sunspider-1.0/access-fannkuch": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9980319718429297,
+          "upper": 1.0027779767930998
+        },
+        "precise": true,
+        "ratio": 1.0004091397043546,
+        "relative_half_width": 0.0023818554199575015
+      },
+      "external/sunspider-1.0/access-nbody": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9930675465484371,
+          "upper": 1.0018361355638998
+        },
+        "precise": true,
+        "ratio": 0.9972802663905784,
+        "relative_half_width": 0.00456829371527645
+      },
+      "external/sunspider-1.0/access-nsieve": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9940052776459808,
+          "upper": 1.004228784380043
+        },
+        "precise": true,
+        "ratio": 1.001678948705406,
+        "relative_half_width": 0.0077199500163602774
+      },
+      "external/sunspider-1.0/bitops-3bit-bits-in-byte": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9960811199836181,
+          "upper": 1.0023976955585612
+        },
+        "precise": true,
+        "ratio": 0.9981184867234774,
+        "relative_half_width": 0.0042872754006701985
+      },
+      "external/sunspider-1.0/bitops-bits-in-byte": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9971367187722588,
+          "upper": 1.0016933541014539
+        },
+        "precise": true,
+        "ratio": 0.9980256764851587,
+        "relative_half_width": 0.0036749331231757942
+      },
+      "external/sunspider-1.0/bitops-bitwise-and": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9982210635149511,
+          "upper": 1.001599430563969
+        },
+        "precise": true,
+        "ratio": 1.0001467837102678,
+        "relative_half_width": 0.001929152034255699
+      },
+      "external/sunspider-1.0/bitops-nsieve-bits": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.994761318164906,
+          "upper": 1.0015823259104142
+        },
+        "precise": true,
+        "ratio": 0.9985973612067971,
+        "relative_half_width": 0.0038562446808523276
+      },
+      "external/sunspider-1.0/controlflow-recursive": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9959204481530478,
+          "upper": 1.0068404931861772
+        },
+        "precise": true,
+        "ratio": 1.0008027070375034,
+        "relative_half_width": 0.006032943462499496
+      },
+      "external/sunspider-1.0/crypto-aes": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 1.0006402522833668,
+          "upper": 1.0075851249088363
+        },
+        "precise": true,
+        "ratio": 1.0032767539726772,
+        "relative_half_width": 0.004294299572973559
+      },
+      "external/sunspider-1.0/crypto-md5": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.992815681612119,
+          "upper": 1.0040418584837987
+        },
+        "precise": true,
+        "ratio": 0.9981854053542547,
+        "relative_half_width": 0.00586709953694986
+      },
+      "external/sunspider-1.0/crypto-sha1": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9927409947323529,
+          "upper": 1.0001041618521778
+        },
+        "precise": true,
+        "ratio": 0.9965793153238687,
+        "relative_half_width": 0.0038663867130324103
+      },
+      "external/sunspider-1.0/date-format-tofte": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9968167838732025,
+          "upper": 1.00928351324344
+        },
+        "precise": true,
+        "ratio": 1.0033883286532206,
+        "relative_half_width": 0.006592530228558102
+      },
+      "external/sunspider-1.0/date-format-xparb": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9955251297416221,
+          "upper": 1.0081299813525426
+        },
+        "precise": true,
+        "ratio": 1.0003793287684155,
+        "relative_half_width": 0.007747713653448951
+      },
+      "external/sunspider-1.0/math-cordic": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9973565861546722,
+          "upper": 1.004077542222349
+        },
+        "precise": true,
+        "ratio": 0.9994563214580356,
+        "relative_half_width": 0.00462373458959342
+      },
+      "external/sunspider-1.0/math-partial-sums": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9918777351734249,
+          "upper": 1.003924581187575
+        },
+        "precise": true,
+        "ratio": 0.9965275635391377,
+        "relative_half_width": 0.007422792824883784
+      },
+      "external/sunspider-1.0/math-spectral-norm": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9963323136037286,
+          "upper": 1.0049328973696245
+        },
+        "precise": true,
+        "ratio": 1.001433196146095,
+        "relative_half_width": 0.005119659849148528
+      },
+      "external/sunspider-1.0/regexp-dna": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9981545221336636,
+          "upper": 1.0020618432480533
+        },
+        "precise": true,
+        "ratio": 1.000584733680074,
+        "relative_half_width": 0.002434704740119198
+      },
+      "external/sunspider-1.0/string-base64": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9952590710708312,
+          "upper": 1.0051115898256782
+        },
+        "precise": true,
+        "ratio": 0.9993573008647483,
+        "relative_half_width": 0.005757989615876813
+      },
+      "external/sunspider-1.0/string-fasta": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9993271029611476,
+          "upper": 1.003919411272888
+        },
+        "precise": true,
+        "ratio": 1.002239877457329,
+        "relative_half_width": 0.002914735813279057
+      },
+      "external/sunspider-1.0/string-tagcloud": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.987166973292297,
+          "upper": 1.0017634987120938
+        },
+        "precise": true,
+        "ratio": 0.9944218967173671,
+        "relative_half_width": 0.007382783925979242
+      },
+      "external/sunspider-1.0/string-unpack-code": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9958116568183912,
+          "upper": 1.0048079158596384
+        },
+        "precise": true,
+        "ratio": 0.9996326680389606,
+        "relative_half_width": 0.0051771495531758305
+      },
+      "external/sunspider-1.0/string-validate-input": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9920220381776026,
+          "upper": 1.0022384677677285
+        },
+        "precise": true,
+        "ratio": 0.9957543623473366,
+        "relative_half_width": 0.006511751959696888
+      },
+      "sentinel/capturing_closure_call": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9876276803188463,
+          "upper": 1.012898759047859
+        },
+        "precise": true,
+        "ratio": 1.0022065981805897,
+        "relative_half_width": 0.014761552508367082
+      },
+      "sentinel/heterogeneous_property_read": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9929619768185641,
+          "upper": 1.0296413576334928
+        },
+        "precise": true,
+        "ratio": 1.0019543340013086,
+        "relative_half_width": 0.0276330194826504
+      },
+      "sentinel/polymorphic_call_site": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9894710287864741,
+          "upper": 1.00807841349957
+        },
+        "precise": true,
+        "ratio": 0.9964378930164768,
+        "relative_half_width": 0.011682133492388891
+      },
+      "sentinel/prototype_method_call": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9945772247384745,
+          "upper": 1.0059779680754906
+        },
+        "precise": true,
+        "ratio": 0.9985970134271106,
+        "relative_half_width": 0.007391324577518121
+      },
+      "sentinel/recursive_call_tree": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9892793927903173,
+          "upper": 1.0040012275992871
+        },
+        "precise": true,
+        "ratio": 0.9993927069111223,
+        "relative_half_width": 0.010222909922625423
+      },
+      "sentinel/string_key_map_churn": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9866479240314568,
+          "upper": 1.0075834513923683
+        },
+        "precise": true,
+        "ratio": 0.9950915018939508,
+        "relative_half_width": 0.012553568666440862
+      }
+    },
+    "formal": {
+      "broad/array_allocation": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9955538371398005,
+          "upper": 1.0085963691344544
+        },
+        "precise": true,
+        "ratio": 1.0028684673016395,
+        "relative_half_width": 0.007347297442852119
+      },
+      "broad/array_dynamic_read": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 1.0006721009688007,
+          "upper": 1.0046977520851028
+        },
+        "precise": true,
+        "ratio": 1.0021534578366724,
+        "relative_half_width": 0.002538826991549392
+      },
+      "broad/array_index_of": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9972943820160123,
+          "upper": 1.0011230019085051
+        },
+        "precise": true,
+        "ratio": 0.9988793456079146,
+        "relative_half_width": 0.0022461734847716297
+      },
+      "broad/array_read": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9959015995813191,
+          "upper": 0.9999548133129814
+        },
+        "precise": true,
+        "ratio": 0.9983601490785494,
+        "relative_half_width": 0.002468667083438625
+      },
+      "broad/array_write": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.995776091143699,
+          "upper": 1.0002930185717798
+        },
+        "precise": true,
+        "ratio": 0.9982087908510706,
+        "relative_half_width": 0.002443018796100649
+      },
+      "broad/branch_arithmetic": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9953487886585743,
+          "upper": 1.0025774776032383
+        },
+        "precise": true,
+        "ratio": 0.9982964947703549,
+        "relative_half_width": 0.004288287953839065
+      },
+      "broad/captured_read": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9949817593483552,
+          "upper": 1.001177592235898
+        },
+        "precise": true,
+        "ratio": 0.9975190368165683,
+        "relative_half_width": 0.0036676547356986333
+      },
+      "broad/captured_write": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9890935473098467,
+          "upper": 1.0081369452934539
+        },
+        "precise": true,
+        "ratio": 0.9996820537596632,
+        "relative_half_width": 0.010705262893095702
+      },
+      "broad/closure_allocation_call": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.987853018381631,
+          "upper": 1.0057206194292037
+        },
+        "precise": true,
+        "ratio": 0.9981227563158077,
+        "relative_half_width": 0.010396018175863109
+      },
+      "broad/dynamic_method_call": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9984370665943203,
+          "upper": 1.0078872413674835
+        },
+        "precise": true,
+        "ratio": 1.0020753612761313,
+        "relative_half_width": 0.005799843321115938
+      },
+      "broad/empty_loop": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9942961895027008,
+          "upper": 1.0003024539202272
+        },
+        "precise": true,
+        "ratio": 0.9976845558311846,
+        "relative_half_width": 0.0034078037955456164
+      },
+      "broad/function_call_reordered": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9932035579004469,
+          "upper": 1.0023737892171027
+        },
+        "precise": true,
+        "ratio": 0.9976628574605186,
+        "relative_half_width": 0.004721967668091187
+      },
+      "broad/function_call_two_args": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9981707966540896,
+          "upper": 1.003375387975428
+        },
+        "precise": true,
+        "ratio": 0.9999362068187033,
+        "relative_half_width": 0.0034394005670284056
+      },
+      "broad/global_read": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9944305303144343,
+          "upper": 1.001285270236405
+        },
+        "precise": true,
+        "ratio": 0.9982515754329424,
+        "relative_half_width": 0.0038424455022514348
+      },
+      "broad/local_read": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9970348553208952,
+          "upper": 1.0031967314474013
+        },
+        "precise": true,
+        "ratio": 0.998547428398211,
+        "relative_half_width": 0.004656066318901253
+      },
+      "broad/many_locals_call": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9965868737013707,
+          "upper": 1.0148889873877347
+        },
+        "precise": true,
+        "ratio": 1.004224659250498,
+        "relative_half_width": 0.010619464518224486
+      },
+      "broad/math_abs": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9984515335784996,
+          "upper": 1.0048108787209422
+        },
+        "precise": true,
+        "ratio": 1.0006145995388547,
+        "relative_half_width": 0.004193701734935162
+      },
+      "broad/method_call": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9965013300471518,
+          "upper": 1.0025328199809271
+        },
+        "precise": true,
+        "ratio": 0.9981430358158645,
+        "relative_half_width": 0.00439795100255802
+      },
+      "broad/object_allocation": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9981832196015363,
+          "upper": 1.0030507443939127
+        },
+        "precise": true,
+        "ratio": 1.0003073893124352,
+        "relative_half_width": 0.002742512062580138
+      },
+      "broad/plain_function_call": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9921796640415943,
+          "upper": 1.0095964585098645
+        },
+        "precise": true,
+        "ratio": 0.9985366830962856,
+        "relative_half_width": 0.011075983086854979
+      },
+      "broad/property_dynamic_read": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9968618869970778,
+          "upper": 1.005689192381672
+        },
+        "precise": true,
+        "ratio": 1.0015048177085708,
+        "relative_half_width": 0.004657546619100117
+      },
+      "broad/property_read": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.995826348789474,
+          "upper": 1.0011498657147566
+        },
+        "precise": true,
+        "ratio": 0.9989602949486001,
+        "relative_half_width": 0.003147080977457195
+      },
+      "broad/property_write": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 1.001028231922525,
+          "upper": 1.0059602126883715
+        },
+        "precise": true,
+        "ratio": 1.0031534966634932,
+        "relative_half_width": 0.002797892879019548
+      },
+      "broad/string_slice": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9992800986046313,
+          "upper": 1.0028170047267255
+        },
+        "precise": true,
+        "ratio": 1.0008463208620322,
+        "relative_half_width": 0.0019690174441526764
+      },
+      "broad/top_level_function_call": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9994492692645482,
+          "upper": 1.0049996668871257
+        },
+        "precise": true,
+        "ratio": 1.002919602184817,
+        "relative_half_width": 0.003472245192417178
+      },
+      "development/big.js/arith": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9990202651558118,
+          "upper": 1.0077047194333173
+        },
+        "precise": true,
+        "ratio": 1.0029132610098588,
+        "relative_half_width": 0.004777540201865493
+      },
+      "development/diff/compare": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9903093001192609,
+          "upper": 1.0076946294844322
+        },
+        "precise": true,
+        "ratio": 1.0038703994114913,
+        "relative_half_width": 0.013693801815854112
+      },
+      "development/graphlib/paths": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 1.0000993002190366,
+          "upper": 1.0138056445070873
+        },
+        "precise": true,
+        "ratio": 1.007902897555783,
+        "relative_half_width": 0.00780282251476172
+      },
+      "development/immutable/persistent": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.993926621492859,
+          "upper": 1.005329351820337
+        },
+        "precise": true,
+        "ratio": 0.9978693094536841,
+        "relative_half_width": 0.00747597134812894
+      },
+      "development/js-yaml/document": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9980693299215851,
+          "upper": 1.0164622301951933
+        },
+        "precise": true,
+        "ratio": 1.0054098039464363,
+        "relative_half_width": 0.010992956509250362
+      },
+      "development/lodash/transform": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9916226062420975,
+          "upper": 1.0072357908578342
+        },
+        "precise": true,
+        "ratio": 1.0013482143049537,
+        "relative_half_width": 0.009807771627668771
+      },
+      "development/matter-js/simulate": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9958936845408902,
+          "upper": 1.0047582271963362
+        },
+        "precise": true,
+        "ratio": 0.9985508951011914,
+        "relative_half_width": 0.006216340224216355
+      },
+      "development/meriyah/parse": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9934585876490079,
+          "upper": 1.0040109239223727
+        },
+        "precise": true,
+        "ratio": 0.9986476851943253,
+        "relative_half_width": 0.005370501336518618
+      },
+      "development/moment/dates": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9898065137600373,
+          "upper": 1.013669136151476
+        },
+        "precise": true,
+        "ratio": 1.0022675633394464,
+        "relative_half_width": 0.012589379243497456
+      },
+      "development/papaparse/csv": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.996014771818458,
+          "upper": 1.0073805703397865
+        },
+        "precise": true,
+        "ratio": 0.9980658957355878,
+        "relative_half_width": 0.00933272506755034
+      },
+      "external/jetstream3-js-subset/cdjs": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9850269619783458,
+          "upper": 0.9958487269435681
+        },
+        "precise": true,
+        "ratio": 0.9917072131781464,
+        "relative_half_width": 0.006781795278358427
+      },
+      "external/jetstream3-js-subset/gaussian-blur": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9926336327141492,
+          "upper": 1.0070803805438326
+        },
+        "precise": true,
+        "ratio": 0.9997353694064204,
+        "relative_half_width": 0.007346955366571928
+      },
+      "external/jetstream3-js-subset/hash-map": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9932190035561603,
+          "upper": 1.0086540082009496
+        },
+        "precise": true,
+        "ratio": 1.000611339416078,
+        "relative_half_width": 0.00803775498843029
+      },
+      "external/jetstream3-js-subset/raytrace-public-class-fields": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9938999484041162,
+          "upper": 1.0115880945448867
+        },
+        "precise": true,
+        "ratio": 1.000910419446384,
+        "relative_half_width": 0.010667962777736628
+      },
+      "external/jetstream3-js-subset/stanford-crypto-aes": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.996509671689781,
+          "upper": 1.0074957828019948
+        },
+        "precise": true,
+        "ratio": 1.0030600314281077,
+        "relative_half_width": 0.006573302722912233
+      },
+      "external/kraken-1.1/ai-astar": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9910208884751989,
+          "upper": 1.0095712059479138
+        },
+        "precise": true,
+        "ratio": 1.0049679073833588,
+        "relative_half_width": 0.014073385405245276
+      },
+      "external/kraken-1.1/audio-beat-detection": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9971052085794716,
+          "upper": 1.0025602328102012
+        },
+        "precise": true,
+        "ratio": 1.0013233519887086,
+        "relative_half_width": 0.004230389504479959
+      },
+      "external/kraken-1.1/audio-dft": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9944849715724952,
+          "upper": 1.0126313464148788
+        },
+        "precise": true,
+        "ratio": 0.9993950594280956,
+        "relative_half_width": 0.013244299000595205
+      },
+      "external/kraken-1.1/audio-fft": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 1.000578916478115,
+          "upper": 1.0030395237533436
+        },
+        "precise": true,
+        "ratio": 1.0025704289268582,
+        "relative_half_width": 0.001990360196428176
+      },
+      "external/kraken-1.1/audio-oscillator": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.997926197395415,
+          "upper": 1.002308737677941
+        },
+        "precise": true,
+        "ratio": 0.9992118085810802,
+        "relative_half_width": 0.0030993719952714383
+      },
+      "external/kraken-1.1/imaging-darkroom": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.997174521926123,
+          "upper": 1.0038701400825476
+        },
+        "precise": true,
+        "ratio": 1.0007815895224665,
+        "relative_half_width": 0.003617288164739829
+      },
+      "external/kraken-1.1/imaging-desaturate": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.997395135785839,
+          "upper": 1.0032715436796908
+        },
+        "precise": true,
+        "ratio": 0.9997423129488949,
+        "relative_half_width": 0.0035301404022660687
+      },
+      "external/kraken-1.1/imaging-gaussian-blur": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9987715668846344,
+          "upper": 1.001576388699743
+        },
+        "precise": true,
+        "ratio": 1.0006102045019678,
+        "relative_half_width": 0.0018408990386744595
+      },
+      "external/kraken-1.1/json-parse-financial": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9958061852137097,
+          "upper": 1.0063581805140136
+        },
+        "precise": true,
+        "ratio": 1.001092898126691,
+        "relative_half_width": 0.005308977782505719
+      },
+      "external/kraken-1.1/json-stringify-tinderbox": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 1.0029007719264191,
+          "upper": 1.0213719991842987
+        },
+        "precise": true,
+        "ratio": 1.0108443721027243,
+        "relative_half_width": 0.010414686347488988
+      },
+      "external/kraken-1.1/stanford-crypto-aes": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9928071889952867,
+          "upper": 1.0025172592444789
+        },
+        "precise": true,
+        "ratio": 0.9985535189500019,
+        "relative_half_width": 0.0057879616691034474
+      },
+      "external/kraken-1.1/stanford-crypto-ccm": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9971132385809882,
+          "upper": 1.0026527832960501
+        },
+        "precise": true,
+        "ratio": 0.9998012619260975,
+        "relative_half_width": 0.002852088188465718
+      },
+      "external/kraken-1.1/stanford-crypto-pbkdf2": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 1.0008203864181626,
+          "upper": 1.0048847076815508
+        },
+        "precise": true,
+        "ratio": 1.0037699690310482,
+        "relative_half_width": 0.0029471647989125493
+      },
+      "external/kraken-1.1/stanford-crypto-sha256-iterative": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9978014930313129,
+          "upper": 1.0041102866417158
+        },
+        "precise": true,
+        "ratio": 1.0023858893235862,
+        "relative_half_width": 0.004594497326663616
+      },
+      "external/sunspider-1.0/3d-cube": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9961257395059411,
+          "upper": 1.0056982065022746
+        },
+        "precise": true,
+        "ratio": 0.9991377771722162,
+        "relative_half_width": 0.006566090763403976
+      },
+      "external/sunspider-1.0/3d-morph": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9981250670938696,
+          "upper": 1.0037604349226903
+        },
+        "precise": true,
+        "ratio": 1.0007338342369478,
+        "relative_half_width": 0.0030243812912054135
+      },
+      "external/sunspider-1.0/3d-raytrace": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9952123447132902,
+          "upper": 1.0067917016080203
+        },
+        "precise": true,
+        "ratio": 1.001146767052802,
+        "relative_half_width": 0.005962970989092264
+      },
+      "external/sunspider-1.0/access-binary-trees": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9900441822100954,
+          "upper": 1.0031528255943918
+        },
+        "precise": true,
+        "ratio": 0.9949605696742161,
+        "relative_half_width": 0.008233749326225226
+      },
+      "external/sunspider-1.0/access-fannkuch": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9910898157429289,
+          "upper": 1.0010961384552832
+        },
+        "precise": true,
+        "ratio": 0.9972113754428859,
+        "relative_half_width": 0.006176594293190396
+      },
+      "external/sunspider-1.0/access-nbody": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9925075883917345,
+          "upper": 1.0046025252815627
+        },
+        "precise": true,
+        "ratio": 0.996794455488039,
+        "relative_half_width": 0.007833179398756496
+      },
+      "external/sunspider-1.0/access-nsieve": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9958614759190996,
+          "upper": 1.0050330426273053
+        },
+        "precise": true,
+        "ratio": 1.0019346778055254,
+        "relative_half_width": 0.006098440428997209
+      },
+      "external/sunspider-1.0/bitops-3bit-bits-in-byte": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.995957147566038,
+          "upper": 1.0047188068937123
+        },
+        "precise": true,
+        "ratio": 0.9994826738035134,
+        "relative_half_width": 0.005238843281067496
+      },
+      "external/sunspider-1.0/bitops-bits-in-byte": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.998058191455244,
+          "upper": 1.0065327182033124
+        },
+        "precise": true,
+        "ratio": 1.0015369004866712,
+        "relative_half_width": 0.004988151424289544
+      },
+      "external/sunspider-1.0/bitops-bitwise-and": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.99715810095596,
+          "upper": 1.0029463368027614
+        },
+        "precise": true,
+        "ratio": 0.9996311028979752,
+        "relative_half_width": 0.0033164573362864935
+      },
+      "external/sunspider-1.0/bitops-nsieve-bits": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9982561827121164,
+          "upper": 1.0062229876631834
+        },
+        "precise": true,
+        "ratio": 1.0012462870688101,
+        "relative_half_width": 0.004970505917123225
+      },
+      "external/sunspider-1.0/controlflow-recursive": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9969861033573628,
+          "upper": 1.0094434219792632
+        },
+        "precise": true,
+        "ratio": 1.0002024369556057,
+        "relative_half_width": 0.009239114685408056
+      },
+      "external/sunspider-1.0/crypto-aes": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9949455076173342,
+          "upper": 1.0081277296712146
+        },
+        "precise": true,
+        "ratio": 1.0033944368021137,
+        "relative_half_width": 0.008491851181892995
+      },
+      "external/sunspider-1.0/crypto-md5": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9974510584154573,
+          "upper": 1.0078212746548785
+        },
+        "precise": true,
+        "ratio": 1.0046802421637477,
+        "relative_half_width": 0.00724765760414825
+      },
+      "external/sunspider-1.0/crypto-sha1": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9949479490883297,
+          "upper": 1.0088538119617856
+        },
+        "precise": true,
+        "ratio": 1.0041966961795017,
+        "relative_half_width": 0.009295709488769344
+      },
+      "external/sunspider-1.0/date-format-tofte": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9923732073493043,
+          "upper": 1.004858401779563
+        },
+        "precise": true,
+        "ratio": 0.9980141286646838,
+        "relative_half_width": 0.006857892006034705
+      },
+      "external/sunspider-1.0/date-format-xparb": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9948816602056937,
+          "upper": 1.0114567492697097
+        },
+        "precise": true,
+        "ratio": 1.0016725414201795,
+        "relative_half_width": 0.009767870681228974
+      },
+      "external/sunspider-1.0/math-cordic": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9978667771686618,
+          "upper": 1.0050991173148471
+        },
+        "precise": true,
+        "ratio": 1.0029104569200458,
+        "relative_half_width": 0.005054462045218866
+      },
+      "external/sunspider-1.0/math-partial-sums": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9919473112023132,
+          "upper": 1.0031698793726198
+        },
+        "precise": true,
+        "ratio": 1.000031891860294,
+        "relative_half_width": 0.00815021177705666
+      },
+      "external/sunspider-1.0/math-spectral-norm": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9946069370885862,
+          "upper": 1.0060707210285726
+        },
+        "precise": true,
+        "ratio": 0.9978869366159817,
+        "relative_half_width": 0.008201113886051603
+      },
+      "external/sunspider-1.0/regexp-dna": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9981729216984843,
+          "upper": 1.0018614423525984
+        },
+        "precise": true,
+        "ratio": 1.000125679179976,
+        "relative_half_width": 0.0019563318529707274
+      },
+      "external/sunspider-1.0/string-base64": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9910674277648766,
+          "upper": 1.004333244720963
+        },
+        "precise": true,
+        "ratio": 0.9994356121596674,
+        "relative_half_width": 0.008443607528968444
+      },
+      "external/sunspider-1.0/string-fasta": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9988083465321117,
+          "upper": 1.0058691045808952
+        },
+        "precise": true,
+        "ratio": 1.0023392163647569,
+        "relative_half_width": 0.0035350824258773006
+      },
+      "external/sunspider-1.0/string-tagcloud": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 1.0000024239517864,
+          "upper": 1.0213108778291744
+        },
+        "precise": true,
+        "ratio": 1.0085677980762355,
+        "relative_half_width": 0.01263482710557029
+      },
+      "external/sunspider-1.0/string-unpack-code": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9928188826000552,
+          "upper": 1.0112732045119022
+        },
+        "precise": true,
+        "ratio": 0.9998360195288372,
+        "relative_half_width": 0.011439060765638942
+      },
+      "external/sunspider-1.0/string-validate-input": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9983866818884606,
+          "upper": 1.0098467613117088
+        },
+        "precise": true,
+        "ratio": 1.000579162734644,
+        "relative_half_width": 0.009262234236155686
+      },
+      "sentinel/capturing_closure_call": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9930421283907008,
+          "upper": 1.0024607060939879
+        },
+        "precise": true,
+        "ratio": 0.9963718721918691,
+        "relative_half_width": 0.006111005410785353
+      },
+      "sentinel/heterogeneous_property_read": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9927975760448562,
+          "upper": 1.0023063791776243
+        },
+        "precise": true,
+        "ratio": 0.9968852055443604,
+        "relative_half_width": 0.005438112235102821
+      },
+      "sentinel/polymorphic_call_site": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.997424230537759,
+          "upper": 1.001839207427675
+        },
+        "precise": true,
+        "ratio": 0.9998593133268407,
+        "relative_half_width": 0.0024413711984607733
+      },
+      "sentinel/prototype_method_call": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9959093172570797,
+          "upper": 1.0031469462317495
+        },
+        "precise": true,
+        "ratio": 0.9985617605563013,
+        "relative_half_width": 0.004591789768610521
+      },
+      "sentinel/recursive_call_tree": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9965835207913265,
+          "upper": 1.0029150675901477
+        },
+        "precise": true,
+        "ratio": 0.9992043548545633,
+        "relative_half_width": 0.003713667497100337
+      },
+      "sentinel/string_key_map_churn": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 1.0010860518418432,
+          "upper": 1.0073965484694085
+        },
+        "precise": true,
+        "ratio": 1.003728833518521,
+        "relative_half_width": 0.0036540894596306384
+      }
+    },
+    "formal/broad": {
+      "blocks": 30,
+      "confidence_interval": {
+        "lower": 0.9989469526933695,
+        "upper": 1.0009895065556111
+      },
+      "precise": true,
+      "ratio": 0.9998963952597655,
+      "relative_half_width": 0.0010932245590922207
+    },
+    "formal/development": {
+      "blocks": 30,
+      "confidence_interval": {
+        "lower": 0.9989289700726238,
+        "upper": 1.0044997551195678
+      },
+      "precise": true,
+      "ratio": 1.0016793071655026,
+      "relative_half_width": 0.002815719496139346
+    },
+    "formal/external": {
+      "blocks": 30,
+      "confidence_interval": {
+        "lower": 0.9998341376857274,
+        "upper": 1.0020214450651233
+      },
+      "precise": true,
+      "ratio": 1.0008567064534553,
+      "relative_half_width": 0.0011637416267062939
+    },
+    "formal/portfolio": {
+      "blocks": 30,
+      "confidence_interval": {
+        "lower": 0.9999592142554538,
+        "upper": 1.001314177208765
+      },
+      "precise": true,
+      "ratio": 1.0005503328311263,
+      "relative_half_width": 0.0007634242402152491
+    },
+    "formal/sentinel": {
+      "blocks": 30,
+      "confidence_interval": {
+        "lower": 0.9978007064588268,
+        "upper": 1.00076646256924
+      },
+      "precise": true,
+      "ratio": 0.99909900357278,
+      "relative_half_width": 0.0016689627259132145
+    },
+    "held_out": {
+      "held-out/acorn/parse": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9881705840182688,
+          "upper": 1.0079261280450784
+        },
+        "precise": true,
+        "ratio": 0.9985357925579985,
+        "relative_half_width": 0.01048929072304583
+      },
+      "held-out/crypto-js/hash": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9964623183190847,
+          "upper": 1.0043905980874106
+        },
+        "precise": true,
+        "ratio": 1.0009875569656805,
+        "relative_half_width": 0.004541304335751839
+      },
+      "held-out/d3-array/aggregate": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.999827991061625,
+          "upper": 1.0160260017162006
+        },
+        "precise": true,
+        "ratio": 1.0042754775438891,
+        "relative_half_width": 0.011700498951790816
+      },
+      "held-out/decimal.js/arith": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.994151419612094,
+          "upper": 1.0061339376136211
+        },
+        "precise": true,
+        "ratio": 0.9994802533780527,
+        "relative_half_width": 0.006657144263811476
+      },
+      "held-out/esprima/parse": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9879797079732894,
+          "upper": 1.0027009255778
+        },
+        "precise": true,
+        "ratio": 0.9944779609818541,
+        "relative_half_width": 0.008268624261745794
+      },
+      "held-out/handlebars/render": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9910500064582466,
+          "upper": 1.009669030811279
+        },
+        "precise": true,
+        "ratio": 0.9976553348696529,
+        "relative_half_width": 0.012041930235551446
+      },
+      "held-out/marked/render": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.9916251148694036,
+          "upper": 1.001397414855618
+        },
+        "precise": true,
+        "ratio": 0.9964067986045091,
+        "relative_half_width": 0.005008613207073909
+      },
+      "held-out/mustache/render": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 1.0030273221015689,
+          "upper": 1.0162794016660142
+        },
+        "precise": true,
+        "ratio": 1.0081912061841365,
+        "relative_half_width": 0.0080224816803256
+      },
+      "held-out/ramda/pipeline": {
+        "blocks": 30,
+        "confidence_interval": {
+          "lower": 0.999755021543763,
+          "upper": 1.0146642647013469
+        },
+        "precise": true,
+        "ratio": 1.0063755750101038,
+        "relative_half_width": 0.008236179312241187
+      }
+    },
+    "screen/broad": {
+      "blocks": 30,
+      "confidence_interval": {
+        "lower": 0.9990280399058504,
+        "upper": 1.007090533038494
+      },
+      "precise": true,
+      "ratio": 1.0026727587332842,
+      "relative_half_width": 0.004405998135215139
+    },
+    "screen/development": {
+      "blocks": 30,
+      "confidence_interval": {
+        "lower": 0.9973804220398562,
+        "upper": 1.0021209937209514
+      },
+      "precise": true,
+      "ratio": 0.9996179431323173,
+      "relative_half_width": 0.002504007261805219
+    },
+    "screen/external": {
+      "blocks": 30,
+      "confidence_interval": {
+        "lower": 0.9988160946899789,
+        "upper": 1.0007181910488303
+      },
+      "precise": true,
+      "ratio": 0.9997345586186509,
+      "relative_half_width": 0.0009838935962547257
+    },
+    "screen/held-out": {
+      "blocks": 30,
+      "confidence_interval": {
+        "lower": 0.9989399866686979,
+        "upper": 1.0036604125435533
+      },
+      "precise": true,
+      "ratio": 1.0006999132722403,
+      "relative_half_width": 0.0029584286278514504
+    },
+    "screen/portfolio-76": {
+      "blocks": 30,
+      "confidence_interval": {
+        "lower": 0.9991628922762441,
+        "upper": 1.0023093264402165
+      },
+      "precise": true,
+      "ratio": 1.0006375647089114,
+      "relative_half_width": 0.0016706965541428698
+    },
+    "screen/sentinel": {
+      "blocks": 30,
+      "confidence_interval": {
+        "lower": 0.9953792869854292,
+        "upper": 1.0052083632231823
+      },
+      "precise": true,
+      "ratio": 0.9989432410975407,
+      "relative_half_width": 0.006271749853132835
+    }
+  },
+  "qualified": true,
+  "schema_version": 1
+}
