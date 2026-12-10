@@ -185,15 +185,16 @@ The full record, including every case's band, is in
   said the floor "now binds instead of a drift allowance under it", conflating
   the A/A noise floor with the verdict threshold; the merge commit `ae81b4fb`
   carries the same conflation and cannot be rewritten.
-- **Open question this creates, deliberately not answered here**: with bands at
-  `1.0008`, the `1.01` floor is now `12x` the measured noise, so a real per-case
-  instruction regression just under `1%` passes silently. Lowering the floor
-  would spend the new precision — but a tighter gate rejects good work, and
-  Stage 17 already has a recorded instance of the lead setting a gate `7x`
-  tighter than the band and wrongly reverting a sub-step for it. Deciding this
-  needs a measurement of how much past accepted work a lower floor would have
-  rejected, and it belongs to
-  [T022](../T022-performance-priority-controller.md), not to a stage.
+- **Open question this creates, since priced and handed to
+  [T022](../T022-performance-priority-controller.md)**: with bands at `1.0008`
+  the `1.01` floor is `12x` the measured noise. The measurement is in
+  [diagnostics](../diagnostics/T022-instruction-floor/README.md) and the fear
+  that motivated caution was misplaced: the floor **cannot reject on its own**,
+  because rejection also requires a median above `1.03`, so no floor down to
+  `1.0010` would have rejected any accepted case in Stage 17 or 18. It governs
+  labels. It is blocked on scope instead — `max(1.01, I_i)` is a published
+  decision rule that held-out promotion shares under
+  `six-layout-persistence-v4`.
 - **Wall bands tightened, against first appearances**: the maximum rose
   (`1.11317 -> 1.27602`) while the **median fell** (`1.05013 -> 1.03412`), with
   only `5` of `86` widening by over `2%`. The maximum is one case,
