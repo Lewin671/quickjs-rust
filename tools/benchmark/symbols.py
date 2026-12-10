@@ -22,11 +22,19 @@ class SymbolError(RuntimeError):
 
 
 def parse_nm(output: str) -> dict[str, int]:
-    """Sizes of text symbols from address-sorted `nm -n -C` output.
+    """Per-copy sizes of text symbols from address-sorted `nm -n -C` output.
 
-    A symbol's size is the distance to the next defined address. The Rust
-    hash suffix is dropped and symbols that then share a name (monomorphized
-    copies) are summed, so the result is comparable across builds.
+    A symbol's size is the distance to the next defined address. The legacy
+    Rust hash suffix is dropped because it changes every build, which would
+    otherwise make one function look like two; `-Csymbol-mangling-version=v0`,
+    which the measurement recipe uses, has no such suffix.
+
+    Each name maps to the **tuple of its copies' sizes, never their sum**. A
+    function can exist once per codegen unit, so summing turns a change in
+    copy count into an apparent size change: that is how a byte-identical
+    function with two copies in one build and one in the next read as a
+    `1504 B` growth and produced a false attribution in T077 Stage 18. Copies
+    stay separate here, and `size_diff` states the count when it changes.
     """
     entries: list[tuple[int, str, str]] = []
     for line in output.splitlines():
@@ -38,14 +46,14 @@ def parse_nm(output: str) -> dict[str, int]:
             entries.append((int(address, 16), kind, name))
         except ValueError:
             continue
-    sizes: dict[str, int] = defaultdict(int)
+    copies: dict[str, list[int]] = defaultdict(list)
     for (address, kind, name), (next_address, _, _) in zip(entries, entries[1:]):
         if kind in TEXT_TYPES and next_address > address:
-            sizes[_RUST_HASH.sub("", name)] += next_address - address
-    return dict(sizes)
+            copies[_RUST_HASH.sub("", name)].append(next_address - address)
+    return {name: tuple(sorted(sizes)) for name, sizes in copies.items()}
 
 
-def symbol_sizes(binary: Path) -> dict[str, int]:
+def symbol_sizes(binary: Path) -> dict[str, tuple[int, ...]]:
     try:
         completed = subprocess.run(
             ["nm", "-n", "-C", "--defined-only", str(binary)],
@@ -62,13 +70,22 @@ def symbol_sizes(binary: Path) -> dict[str, int]:
 
 
 def size_diff(base: Path, candidate: Path) -> list[tuple[str, int, int]]:
-    """(name, base size, candidate size) for every changed symbol, largest change first."""
+    """(name, base bytes, candidate bytes) per changed symbol, largest change first.
+
+    The bytes are totals over a symbol's codegen-unit copies, so they are only
+    a size comparison when the copy count is unchanged. When it changes, the
+    name carries `(xN -> xM)` so the row is read as duplication rather than as
+    the function growing or shrinking by a whole copy.
+    """
     before, after = symbol_sizes(base), symbol_sizes(candidate)
-    changed = [
-        (name, before.get(name, 0), after.get(name, 0))
-        for name in before.keys() | after.keys()
-        if before.get(name, 0) != after.get(name, 0)
-    ]
+    changed = []
+    for name in before.keys() | after.keys():
+        old_copies, new_copies = before.get(name, ()), after.get(name, ())
+        if old_copies == new_copies:
+            continue
+        label = name if len(old_copies) == len(new_copies) else (
+            f"{name}  (x{len(old_copies)} -> x{len(new_copies)})")
+        changed.append((label, sum(old_copies), sum(new_copies)))
     changed.sort(key=lambda row: (-abs(row[2] - row[1]), row[0]))
     return changed
 

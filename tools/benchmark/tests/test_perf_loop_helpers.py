@@ -89,7 +89,13 @@ class WrapperScheduleTests(unittest.TestCase):
 
 
 class SymbolTests(unittest.TestCase):
-    def test_sizes_come_from_address_gaps_and_sum_duplicate_names(self):
+    def test_sizes_come_from_address_gaps_and_list_duplicate_names(self):
+        """Duplicate names are codegen-unit copies and are listed, never summed.
+
+        A demangling `nm` (local Xcode does; the measurement host's does not)
+        gives every copy of a function the same name, so summing them would
+        report a change in copy count as a change in size.
+        """
         output = (
             "0000000100000000 T __mh_execute_header\n"
             "0000000100000890 t alloc::boxed::box_new_uninit\n"
@@ -98,14 +104,14 @@ class SymbolTests(unittest.TestCase):
             "0000000100000a00 s literal_data\n"
         )
         sizes = symbols.parse_nm(output)
-        self.assertEqual(sizes["alloc::boxed::box_new_uninit"], 0x30)
-        self.assertEqual(sizes["core::ptr::drop_in_place<Value>"], 0x20 + 0x120)
+        self.assertEqual(sizes["alloc::boxed::box_new_uninit"], (0x30,))
+        self.assertEqual(sizes["core::ptr::drop_in_place<Value>"], (0x20, 0x120))
         self.assertNotIn("literal_data", sizes)
 
     def test_rust_hash_suffix_does_not_split_a_function(self):
         base = symbols.parse_nm("0000000000000010 t qjs::vm::run::h0123456789abcdef\n0000000000000050 t end\n")
         cand = symbols.parse_nm("0000000000000010 t qjs::vm::run::hfedcba9876543210\n0000000000000060 t end\n")
-        self.assertEqual((base, cand), ({"qjs::vm::run": 0x40}, {"qjs::vm::run": 0x50}))
+        self.assertEqual((base, cand), ({"qjs::vm::run": (0x40,)}, {"qjs::vm::run": (0x50,)}))
 
     def test_render_orders_by_absolute_change(self):
         text = symbols.render([("probe", 1200, 544), ("run", 100, 120)], 5)
