@@ -1,6 +1,6 @@
 # T077 Execution-Core Stage 18 — Frozen Proposal (`35c690bd`)
 
-- **Status**: **APPROVED WITH AMENDMENTS (Lead Decision 1) — IMPLEMENTING `S18.1` (`S18.1 -> S18.2 -> S18.3 -> S18.4` under `imac-x86_64-rust1.95-fat16-layout-v6.json`; `S18.0` and `t077-s18-attr` declined for now).**
+- **Status**: **ACTIVE — `S18.1` ACCEPTED (`874708b1`); IMPLEMENTING `S18.2` (`S18.1 [ACCEPTED] -> S18.2 -> S18.3 -> S18.4` under `imac-x86_64-rust1.95-fat16-layout-v6.json`).**
 - **Frozen base**: `35c690bd1b8d09419c824f43db3fa23118e7175c` (`main` after Stage 17 merge `105e8f25` and dispatch-span bookkeeping fix `35c690bd`).
 - **Branch**: `agent/t077-exec-core-s18/agy`.
 - **Fresh attribution**: [Stage 18 fresh attribution](../diagnostics/T077-stage18-attribution/README.md) and [summary.json](../diagnostics/T077-stage18-attribution/summary.json).
@@ -142,3 +142,23 @@ All Stage 18 acceptance measurements are owned and serialized by the lead on the
 - **Re-derived Dev10 gate (set before measurement)**: `Dev10 <= 0.995i` derived from `7.74% × 7.4% = 0.573%` materialization reduction plus `80,097` `u32`-key `hasOwnProperty` calls (explicitly NOT based on the directional `0.9934i` `aarch64` check). `cdjs <= 0.960i` and all other gates stand unchanged.
 - **Screen set widened to 44 cases**: Added `external/sunspider-1.0/regexp-dna` (binding `instruction_band = 1.0163`, reported explicitly) to isolate whether `eval_fast_native_in_place` growth (`3,675 -> 5,173` insns, `rbp 272 -> 282`) costs already-admitted natives (`fast_regexp_prototype_test_in_realm`) anything across Dev10's `14.9M` native calls.
 - **Re-verified local `x86_64` ASM pre-gate** (exact `build_cache.py:43-58` `cgu=16` recipe on local `aarch64-apple-darwin` cross-compiling `x86_64-apple-darwin`, `rustc 1.95.0 / LLVM 22.1.2`, clean `git archive 35c690bd` vs fixed head): `run_frame_dispatch::<false>` `3,465i / 14,856 B` (`14,864 B` padded, `subq 152 / rbp 253`) **`ident=True`**, `run_frame_dispatch::<true>` **`ident=True`**, `Vm::dispatch::<false>` **`ident=True`**, `try_binary_slow` **`ident=True`**, `eval_fast_native_in_place` `3,675i -> 4,720i` (`17,056 B` exact/padded, `subq 184 / rbp 277`).
+
+### `S18.1` Acceptance Receipt (`874708b1` vs `35c690bd`) — **ACCEPTED**
+- **Lead-run iMac jobs**: `20261210T000516Z-t077-s181-xlayout-screen` (full **86 cases** × 6 `layout_variants` offsets × 3 pairs; clean: 2 light intruder samples below threshold) and `20261210T010129Z-t077-s181-asm` (dedicated two-build exact `nm` comparison closing the ASM gate directly rather than inferring from `--symbols 40`). `1+1` budget not consumed.
+- **Lane results**:
+  - **Development (10)**: **`0.9925i` / `0.9939w`** (`<= 0.995i` **PASS**; `js-yaml/document 0.9577i`, `moment/dates 0.9824i`, `lodash/transform 0.9913i`, `meriyah/parse 0.9975i`).
+  - **External (45)**: **`0.9968i` / `0.9988w`** (`<= 1.000i` **PASS**; **`jetstream3/cdjs 0.8688i / 0.8869w`** vs `<= 0.960i` gate).
+  - **Broad (25)**: **`0.9998i` / `0.9994w`** (`<= 1.000i` **PASS**).
+  - **Sentinel (6)**: **`1.0000i` / `1.0067w`** (`<= 1.000i` **PASS**).
+  - **Portfolio (86)**: **`0.9974i` / `0.9990w`**; **`0/86`** above binding `instruction_band` (worst `broad/string_slice 1.0041i` vs `1.0069`), **`0/86`** above binding `wall_band`.
+- **Exact iMac `nm` sizes (`20261210T010129Z-t077-s181-asm`)**:
+  - `run_frame_dispatch::<false>`: `14,864 -> 14,864 B` (**identical**).
+  - `run_frame_dispatch::<true>`: `15,232 -> 15,232 B` (**identical**).
+  - `try_binary_slow`: `4,816 -> 4,816 B` (**identical**).
+  - `try_non_number_binary_fast`: `368 -> 368 B` (**identical**).
+  - `try_fast_native_slice_call_in_regs`: `624 -> 624 B` (**identical**).
+  - `eval_fast_native_in_place`: `14,176 -> 17,056 B` (`+2,880 B`, the only function that moved).
+- **`regexp-dna` control (`external/sunspider-1.0/regexp-dna`)**: **`1.0000i`** (band `1.0163`). Proves that growing `eval_fast_native_in_place` by `+2,880 B` and adding the jump-table loop cost already-admitted natives (`fast_regexp_prototype_test_in_realm`) nothing across Dev10's `14.9M` native calls — establishing evidence that widening this whitelist again later does not penalize existing entries.
+- **Gate-vs-outcome comparison & over-delivery note**:
+  - `cdjs` delivered `-13.1%` instructions (`0.8688i`) against a `-5%` to `-10%` prediction (`<= 0.960i` gate).
+  - `Dev10` delivered `0.9925i` (`-0.75%`) against the Lead Decision 2 `<= 0.995i` gate derived from `7.74% × 7.4% = 0.573%`. The derivation under-modelled the mechanism because it counted only fast-frame materializations and omitted the direct `u32`-key `hasOwnProperty` fast-path savings (`lodash`) and direct `localeCompare` savings (`cdjs`); future gate derivations should explicitly state what they leave out.
