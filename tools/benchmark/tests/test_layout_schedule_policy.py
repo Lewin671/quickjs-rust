@@ -4,8 +4,12 @@ import unittest
 from unittest.mock import patch
 
 from tools.benchmark.case_schedule import binding
+from tools.benchmark.formal_precision import RULE as FORMAL_PRECISION_RULE
 from tools.benchmark.layout_schedule_bands import estimate
-from tools.benchmark.layout_schedule_qualification import qualify, compare_bands
+from tools.benchmark.layout_schedule_publish import policy_version_labels
+from tools.benchmark.layout_schedule_qualification import (
+    FORMAL_PRECISION_VALIDATION, qualify, compare_bands,
+)
 
 
 IDS = ['broad/a','sentinel/a','external/s/a','development/s/a']
@@ -59,8 +63,20 @@ class PolicyTests(unittest.TestCase):
             result=qualify(s,pilots,formal)
         self.assertTrue(result['qualified']);self.assertEqual(s,before)
         for group in ('cases','held_out','lanes'):self.assertEqual(result[group],s[group])
+        self.assertEqual(result['formal_precision_rule'], FORMAL_PRECISION_RULE)
+        self.assertEqual(result['formal_precision_validation'], FORMAL_PRECISION_VALIDATION)
         self.assertTrue(all(n=={30} for n in observed))
-        self.assertEqual(compare_bands(s,result)['lanes']['portfolio'],{'v4':1.01,'v5':1.01})
+        self.assertEqual(compare_bands(s,result)['lanes']['portfolio'],{'parent':1.01,'candidate':1.01})
+        self.assertEqual(compare_bands(s,result,'v6','v7')['lanes']['portfolio'],{'v6':1.01,'v7':1.01})
+        self.assertEqual(
+            policy_version_labels({'parent_policy': 'benchmarks/policies/imac-x86_64-rust1.95-fat16-layout-v6.json'}),
+            ('v6', 'v7'),
+        )
+        self.assertEqual(
+            policy_version_labels({'parent_policy': 'benchmarks/policies/imac-x86_64-rust1.95-fat16-layout-v6.json',
+                                   'policy_version': 'v8'}),
+            ('v6', 'v8'),
+        )
 
     def test_reject_mixed_schedule_instruction_event_and_lane_escape(self):
         s=seed();pilots={'portfolio':packet(IDS[:3]),'development':packet(IDS[3:]),'held-out':packet(HELD)}

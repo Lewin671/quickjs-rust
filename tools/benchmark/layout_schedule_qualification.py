@@ -1,4 +1,4 @@
-"""Qualify schedule-specific v5 bands without inheriting serial gates/precision."""
+"""Qualify schedule-specific layout bands without inheriting serial gates/precision."""
 from __future__ import annotations
 
 import copy
@@ -6,12 +6,17 @@ import json
 from pathlib import Path
 
 from .case_schedule import require_same
+from .formal_precision import RULE as FORMAL_PRECISION_RULE
 from .layout_identity import OFFSETS, digest, same_node
 from .layout_policy import HELD_OUT_RULE, analyze, rows
 from .layout_power import precision_record
 
+FORMAL_PRECISION_VALIDATION = 'tasks/archive/T062-formal-precision-rule.md'
 
-def qualify(seed, pilots, formal, extensions=None, formal_extensions=None):
+
+def qualify(seed, pilots, formal, extensions=None, formal_extensions=None, *,
+            formal_precision_rule=FORMAL_PRECISION_RULE,
+            formal_precision_validation=FORMAL_PRECISION_VALIDATION):
     if set(pilots) != {'portfolio', 'development', 'held-out'}:
         raise ValueError('qualification needs three complete pilots')
     require_same(seed, *pilots.values())
@@ -62,9 +67,12 @@ def qualify(seed, pilots, formal, extensions=None, formal_extensions=None):
         lane('formal/' + name, {n: v for n, v in formal.items() if name == 'portfolio' or n.startswith(name + '/')}, seed['lanes'][name])
     policy = {k: copy.deepcopy(seed[k]) for k in ('host', 'host_node', 'measurement_schedule', 'formal_lane_schedule',
               'cases', 'held_out', 'lanes', 'development_manifest_sha256', 'held_out_manifest_sha256')}
+    precision_fields = ({'formal_precision_rule': formal_precision_rule,
+                         'formal_precision_validation': formal_precision_validation}
+                        if formal_precision_rule else {})
     return {**policy, 'schema_version': 1, 'artifact_type': 'quickjs-layout-policy', 'qualified': not failures,
             'failures': failures, 'offsets': list(OFFSETS), 'held_out_rule': HELD_OUT_RULE,
-            'precision': precision, 'qualification': stats}
+            **precision_fields, 'precision': precision, 'qualification': stats}
 
 
 def replay_formal(folder, seed, revision, attestation, load):
@@ -94,7 +102,8 @@ def replay_formal(folder, seed, revision, attestation, load):
     return extract(folder, seed['host_node'], development=True)
 
 
-def compare_bands(parent, policy):
+def compare_bands(parent, policy, parent_label='parent', policy_label='candidate'):
     """Full auditable differences, with no selected-case summary."""
-    return {group: {name: {'v4': old, 'v5': policy[group][name]} for name, old in parent[group].items()}
+    return {group: {name: {parent_label: old, policy_label: policy[group][name]}
+                    for name, old in parent[group].items()}
             for group in ('cases', 'held_out', 'lanes')}

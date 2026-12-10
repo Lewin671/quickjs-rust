@@ -235,6 +235,16 @@ class QualificationTests(unittest.TestCase):
             data = policy()
             path.write_text(json.dumps(data))
             self.assertEqual(load_policy(path, digest(path), live=False)['cases'], data['cases'])
+            other_offsets = [0, 16, 64, 240, 512, 1008] if list(OFFSETS)[2] != 64 else [0, 16, 32, 240, 512, 1008]
+            historical = {**data, 'offsets': other_offsets}
+            historical_path = Path(tmp) / 'historical.json'
+            historical_path.write_text(json.dumps(historical))
+            self.assertEqual(load_policy(historical_path, digest(historical_path), live=False)['offsets'],
+                             historical['offsets'])
+            with patch('tools.benchmark.layout_policy.host_identity', return_value=data['host']), \
+                 patch('tools.benchmark.layout_policy.platform.node', return_value='iMac.local'):
+                with self.assertRaisesRegex(ValueError, 'offsets mismatch'):
+                    load_policy(historical_path, digest(historical_path), live=True)
             with self.assertRaises(ValueError):
                 load_policy(path, '0'*64, live=False)
             with patch('tools.benchmark.layout_policy.host_identity', return_value={}):
