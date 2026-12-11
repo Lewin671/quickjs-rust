@@ -107,7 +107,7 @@ Cross-compiled at `64bb7ac5` with exact v7 `RUST_RECIPE` (`rustc 1.95.0 / LLVM 2
 
 | Symbol (`qjs_runtime::`) | Padded B | Insns | `subq` (B) | `(%rbp)` refs | `callq` | Notes |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| `bytecode::vm::dispatch::run_frame_dispatch::<false>` | 14,880 | 3,469† | **152** | **230**† | **88**† | †Code `0x100405a50..0x100409184`: **3,158 insns (14,132 B), 229 `(%rbp)`, 86 `callq`** + 748 B (187-entry) jump table. Identical to Stage 19 `88c9eee2` (`152 / 230`). |
+| `bytecode::vm::dispatch::run_frame_dispatch::<false>` | 14,880 | 3,158† | **152** | **229**† | **86**† | †Code `0x100405a50..0x100409184`: **3,158 insns (`14,132 B`), `229` `(%rbp)`, `86` direct `callq`** + `748 B` (187-entry) jump table (`14,880 B` padded). Raw objdump over jump-table bytes adds 1 spurious `(%rbp)` (`230` in Stage 19's grep metric) and 2 spurious `callq` (`88`). |
 | `bytecode::vm::dispatch::run_frame_dispatch::<true>` | 15,232 | 3,566 | 120 | 198 | 95 | Top-level script & `eval`/`with` slow dispatch (`allow_fast_calls = false`). |
 | `bytecode::vm::Vm::dispatch::<false>` | 4,384 | 975 | 376 | 169 | 23 | Outer bounce loop. |
 | `bytecode::vm::Vm::run_completion` | 2,256 | 521 | 200 | 125 | 26 | Frame completion loop. |
@@ -187,35 +187,67 @@ Measured locally on macOS `aarch64` (`RUST_RECIPE`, 3× macOS `sample` repeats +
   - `diff/compare` (`17,456.5M`): `binding_slow 2,519.7M (14.4%)`, `loop_exits 1,105.8M (6.3%)`, `call_return 1,024.2M (5.9%)`, `strings_keys 842.9M (4.8%)`.
   - Outliers: `bitops-bitwise-and` (`856.3M`: `binding_slow 517.5M = 60.4%`), `math-partial-sums` (`347.3M`: `binding_slow 135.8M = 39.1%`), `controlflow-recursive` (`174.1M`: `call_return 77.8M = 44.7%`), `top_level_function_call` (`16,173.1M`: `binding_slow 7,339.1M = 45.4%`, `loop_exits 3,921.9M = 24.2%`, `call_return 2,485.2M = 15.4%`), `global_read` (`10,277.5M`: `binding_slow 5,729.1M = 55.7%`), `captured_write` (`7,908.3M`: `call_return 2,697.9M = 34.1%`, `binding_slow 1,500.7M = 19.0%`), `recursive_call_tree` (`8,951.9M`: `call_return 3,080.7M = 34.4%`).
 
-### 5.2 Per-Case Attribution Matrix (23 Cases, `Rust − NG` in M Retired Instructions, Directional)
+### 5.2 Comparable Cross-Engine Per-Case Deltas (23 Cases, `Rust − NG` in M Retired Insns, Directional)
 
-| Case | Rust (M) | NG (M) | `R/N` ins | `R/N` cyc | Gap (M) | `dispatch` | `call_ret` | `loop_ex` | `binding` | `prop_ic` | `alloc` | `gc` | `str_key` | `builtin` |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `lodash/transform` | 9,587.7 | 6,422.3 | 1.49 | 1.11 | +3,165.4 | -703.2 | **+2,204.9** | **+1,258.6** | +472.0 | -154.5 | -36.2 | +0.0 | -105.1 | +266.0 |
-| `meriyah/parse` | 9,122.2 | 6,046.9 | 1.51 | 1.38 | +3,075.3 | -14.9 | **+731.2** | **+713.4** | +276.4 | +622.1 | -920.9 | **+814.3** | **+847.1** | +44.6 |
-| `immutable/persistent` | 13,251.8 | 8,471.1 | 1.56 | 1.37 | +4,780.7 | +29.4 | **+2,276.4** | **+1,324.1** | **+1,849.6** | +8.1 | -852.4 | -39.1 | +0.0 | +223.7 |
-| `moment/dates` | 24,256.2 | 20,909.7 | 1.16 | 1.13 | +3,346.5 | -1,984.7 | **+2,897.4** | **+2,070.8** | +1,163.5 | +1,081.2 | -3,211.0 | -175.4 | **+1,588.3** | +148.0 |
-| `js-yaml/document` | 8,882.9 | 7,257.3 | 1.22 | 1.02 | +1,625.6 | -248.3 | **+1,469.5** | +230.0 | +244.2 | +430.3 | -543.2 | +0.0 | -26.2 | +136.6 |
-| `graphlib/paths` | 4,285.7 | 4,367.6 | 0.98 | 0.85 | -81.9 | -174.1 | +231.7 | +0.0 | +424.7 | +89.8 | -608.8 | +0.0 | +0.0 | -45.2 |
-| `diff/compare` | 17,456.5 | 16,354.6 | 1.07 | 0.96 | +1,101.9 | -1,736.7 | +945.3 | +1,105.8 | **+2,426.4** | +1,005.1 | -3,258.2 | -121.9 | +764.0 | +310.1 |
-| `big.js/arith` | 8,630.4 | 9,794.0 | 0.88 | 0.75 | -1,163.6 | +1,045.1 | +0.0 | +0.0 | +0.0 | -1,489.8 | -10.1 | +0.0 | +0.0 | +0.0 |
-| `papaparse/csv` | 8,677.1 | 9,902.4 | 0.88 | 0.83 | -1,225.3 | +5.7 | -25.5 | +821.9 | +133.3 | +573.5 | -1,915.5 | +377.3 | -30.6 | -739.0 |
-| `matter-js/simulate` | 15,310.7 | 13,812.5 | 1.11 | 0.75 | +1,498.2 | +1,577.5 | +178.8 | +0.0 | -834.4 | +1,304.5 | +0.0 | +0.0 | +0.0 | -554.6 |
-| `ext/bitops-bitwise-and` | 856.3 | 243.4 | **3.52** | 2.00 | +612.9 | +80.6 | +0.0 | +0.0 | **+517.5** | +14.8 | +0.0 | +0.0 | +0.0 | +0.0 |
-| `ext/math-partial-sums` | 347.3 | 163.4 | **2.12** | 1.45 | +183.8 | +45.1 | -3.5 | +0.0 | **+135.8** | +13.4 | +0.0 | +0.0 | +0.0 | -2.9 |
-| `ext/crypto-md5` | 186.8 | 113.2 | **1.65** | 1.23 | +73.6 | +36.0 | +35.2 | +0.0 | +2.4 | +0.0 | +0.0 | +0.0 | +0.0 | +0.0 |
-| `ext/controlflow-rec` | 174.1 | 119.4 | **1.46** | 1.25 | +54.7 | -32.0 | **+72.9** | +0.0 | +13.8 | +0.0 | +0.0 | +0.0 | +0.0 | +0.0 |
-| `ext/3d-raytrace` | 346.6 | 273.5 | 1.27 | 1.03 | +73.1 | +18.9 | +28.8 | +12.1 | -11.8 | +40.2 | -9.6 | +0.0 | +0.0 | -5.5 |
-| `ext/access-bin-trees` | 246.2 | 273.5 | 0.90 | 0.91 | -27.3 | — | +41.3 | +44.4 | — | +17.2 | — | +0.0 | +0.0 | +0.0 |
-| `ext/cdjs` | 5,454.6 | 6,577.8 | 0.83 | 0.89 | -1,123.2 | -1,071.4 | +1,093.2 | +430.3 | +0.0 | +325.5 | -2,001.5 | +432.2 | -296.4 | +58.2 |
-| `ext/raytrace-pub-flds` | 5,437.5 | 6,992.7 | 0.78 | 0.72 | -1,555.2 | -1,160.0 | +1,258.5 | +994.2 | -47.8 | -342.5 | -2,085.4 | +0.0 | +0.0 | +0.0 |
-| `broad/top_level_fn` | 16,173.1 | 4,357.0 | **3.71** | 2.76 | +11,816.1 | -1,251.3 | +2,346.1 | **+3,921.9** | **+6,929.6** | +0.0 | +194.2 | +0.0 | +0.0 | -324.5 |
-| `broad/global_read` | 10,277.5 | 6,866.2 | **1.50** | 0.68 | +3,411.3 | -2,317.8 | +0.0 | +0.0 | **+5,729.1** | +0.0 | +0.0 | +0.0 | +0.0 | +0.0 |
-| `broad/captured_write` | 7,908.3 | 5,677.1 | **1.39** | 1.08 | +2,231.2 | -613.4 | **+2,500.9** | +0.0 | +909.5 | +0.0 | +0.0 | +0.0 | +0.0 | -565.8 |
-| `broad/closure_alloc` | 2,292.9 | 4,831.2 | 0.47 | 0.52 | -2,538.3 | -477.2 | +458.0 | +828.7 | +0.0 | -634.4 | -2,290.5 | -130.1 | +0.0 | +0.0 |
-| `sentinel/rec_call_tree` | 8,951.9 | 6,494.2 | **1.38** | 1.19 | +2,457.7 | -707.6 | **+2,811.2** | +0.0 | +354.1 | +0.0 | +0.0 | +0.0 | +0.0 | +0.0 |
+*(Consistent with §5.1, `dispatch_core`, `call_return`, and `loop_exits` are summed into one comparable **ExecCore** column; per-case Rust internal sub-buckets live strictly in §5.3.)*
 
-*(Note: on `sentinel/recursive_call_tree`, Rust spends `61.6%` in `run_frame_dispatch::<false>`, `20.6%` in `FastCtx::try_fast_call_*`, `12.1%` in `FastCtx::try_fast_return`, and `4.0%` in `try_captured_cell_load` — proving that even Tier-0 in-dispatch calls are ~34% heavier than NG's `JS_CallInternal` inline call/return.)*
+| Case | Rust (M) | NG (M) | `R/N` ins | `R/N` cyc | Net Gap (M) | **ExecCore** | `binding` | `prop_ic` | `alloc` | `gc` | `str_key` | `builtin` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `lodash/transform` | 9,587.7 | 6,422.3 | 1.49 | 1.11 | +3,165.4 | **+2,760.3** | +472.0 | -154.5 | -36.2 | +0.0 | -105.1 | +266.0 |
+| `meriyah/parse` | 9,122.2 | 6,046.9 | 1.51 | 1.38 | +3,075.3 | **+1,429.7** | +276.4 | +622.1 | -920.9 | **+814.3** | **+847.1** | +44.6 |
+| `immutable/persistent` | 13,251.8 | 8,471.1 | 1.56 | 1.37 | +4,780.7 | **+3,630.0** | **+1,849.6** | +8.1 | -852.4 | -39.1 | +0.0 | +223.7 |
+| `moment/dates` | 24,256.2 | 20,909.7 | 1.16 | 1.13 | +3,346.5 | **+2,983.4** | +1,163.5 | +1,081.2 | -3,211.0 | -175.4 | **+1,588.3** | +148.0 |
+| `js-yaml/document` | 8,882.9 | 7,257.3 | 1.22 | 1.02 | +1,625.6 | **+1,451.2** | +244.2 | +430.3 | -543.2 | +0.0 | -26.2 | +136.6 |
+| `graphlib/paths` | 4,285.7 | 4,367.6 | 0.98 | 0.85 | -81.9 | +57.5 | +424.7 | +89.8 | -608.8 | +0.0 | +0.0 | -45.2 |
+| `diff/compare` | 17,456.5 | 16,354.6 | 1.07 | 0.96 | +1,101.9 | +314.3 | **+2,426.4** | +1,005.1 | -3,258.2 | -121.9 | +764.0 | +310.1 |
+| `big.js/arith` | 8,630.4 | 9,794.0 | 0.88 | 0.75 | -1,163.6 | +1,045.1 | +0.0 | -1,489.8 | -10.1 | +0.0 | +0.0 | +0.0 |
+| `papaparse/csv` | 8,677.1 | 9,902.4 | 0.88 | 0.83 | -1,225.3 | +802.0 | +133.3 | +573.5 | -1,915.5 | +377.3 | -30.6 | -739.0 |
+| `matter-js/simulate` | 15,310.7 | 13,812.5 | 1.11 | 0.75 | +1,498.2 | +1,756.3 | -834.4 | +1,304.5 | +0.0 | +0.0 | +0.0 | -554.6 |
+| `ext/bitops-bitwise-and` | 856.3 | 243.4 | **3.52** | 2.00 | +612.9 | +80.6 | **+517.5** | +14.8 | +0.0 | +0.0 | +0.0 | +0.0 |
+| `ext/math-partial-sums` | 347.3 | 163.4 | **2.12** | 1.45 | +183.8 | +41.6 | **+135.8** | +13.4 | +0.0 | +0.0 | +0.0 | -2.9 |
+| `ext/crypto-md5` | 186.8 | 113.2 | **1.65** | 1.23 | +73.6 | **+71.2** | +2.4 | +0.0 | +0.0 | +0.0 | +0.0 | +0.0 |
+| `ext/controlflow-rec` | 174.1 | 119.4 | **1.46** | 1.25 | +54.7 | **+40.8** | +13.8 | +0.0 | +0.0 | +0.0 | +0.0 | +0.0 |
+| `ext/3d-raytrace` | 346.6 | 273.5 | 1.27 | 1.03 | +73.1 | +59.8 | -11.8 | +40.2 | -9.6 | +0.0 | +0.0 | -5.5 |
+| `ext/access-bin-trees` | 246.2 | 273.5 | 0.90 | 0.91 | -27.3 | +24.8 | +5.8 | +17.2 | -70.4 | +0.0 | +0.0 | +0.0 |
+| `ext/cdjs` | 5,454.6 | 6,577.8 | 0.83 | 0.89 | -1,123.2 | +452.1 | +0.0 | +325.5 | -2,001.5 | +432.2 | -296.4 | +58.2 |
+| `ext/raytrace-pub-flds` | 5,437.5 | 6,992.7 | 0.78 | 0.72 | -1,555.2 | +1,092.7 | -47.8 | -342.5 | -2,085.4 | +0.0 | +0.0 | +0.0 |
+| `broad/top_level_fn` | 16,173.1 | 4,357.0 | **3.71** | 2.76 | +11,816.1 | **+5,016.8** | **+6,929.6** | +0.0 | +194.2 | +0.0 | +0.0 | -324.5 |
+| `broad/global_read` | 10,277.5 | 6,866.2 | **1.50** | 0.68 | +3,411.3 | -2,317.8 | **+5,729.1** | +0.0 | +0.0 | +0.0 | +0.0 | +0.0 |
+| `broad/captured_write` | 7,908.3 | 5,677.1 | **1.39** | 1.08 | +2,231.2 | **+1,887.5** | +909.5 | +0.0 | +0.0 | +0.0 | +0.0 | -565.8 |
+| `broad/closure_alloc` | 2,292.9 | 4,831.2 | 0.47 | 0.52 | -2,538.3 | +809.5 | +0.0 | -634.4 | -2,290.5 | -130.1 | +0.0 | +0.0 |
+| `sentinel/rec_call_tree` | 8,951.9 | 6,494.2 | **1.38** | 1.19 | +2,457.7 | **+2,103.6** | +354.1 | +0.0 | +0.0 | +0.0 | +0.0 | +0.0 |
+
+### 5.3 Rust-Side Absolute Removable Cost Pools (23 Cases, M Retired Insns, Directional)
+
+*(All per-case reach ranges in [T077-structural-ng-gap.md](../../proposals/T077-structural-ng-gap.md) are derived exclusively from these Rust-side absolute pools.)*
+
+| Case | Rust Total (M) | `dispatch_core` | `call_return` | `loop_exits` | `binding_slow` | `property_ic` | `gc` | `strings_keys` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `lodash/transform` | 9,587.7 | 4,625.0 | 2,384.1 | 1,258.6 | 880.0 | 0.0 | 0.0 | 0.0 |
+| `meriyah/parse` | 9,122.2 | 3,985.9 | 731.2 | 713.4 | 276.4 | 972.0 | 1,141.4 | 847.1 |
+| `immutable/persistent` | 13,251.8 | 6,210.8 | 2,417.1 | 1,324.1 | 1,849.6 | 641.0 | 0.0 | 0.0 |
+| `moment/dates` | 24,256.2 | 8,480.6 | 3,668.9 | 2,070.8 | 1,331.8 | 3,213.5 | 0.0 | 2,079.3 |
+| `js-yaml/document` | 8,882.9 | 5,021.2 | 1,772.8 | 230.0 | 277.9 | 632.4 | 0.0 | 47.9 |
+| `graphlib/paths` | 4,285.7 | 2,683.4 | 231.7 | 0.0 | 424.7 | 849.4 | 0.0 | 0.0 |
+| `diff/compare` | 17,456.5 | 6,770.5 | 1,024.2 | 1,105.8 | 2,519.7 | 2,583.1 | 0.0 | 842.9 |
+| `big.js/arith` | 8,630.4 | 8,547.1 | 0.0 | 0.0 | 0.0 | 41.7 | 0.0 | 0.0 |
+| `papaparse/csv` | 8,677.1 | 2,964.2 | 296.4 | 821.9 | 229.1 | 808.4 | 377.3 | 970.1 |
+| `matter-js/simulate` | 15,310.7 | 13,224.6 | 178.8 | 0.0 | 163.9 | 1,743.4 | 0.0 | 0.0 |
+| `ext/bitops-bitwise-and` | 856.3 | 324.0 | 0.0 | 0.0 | 517.5 | 14.8 | 0.0 | 0.0 |
+| `ext/math-partial-sums` | 347.3 | 194.4 | 0.0 | 0.0 | 135.8 | 13.4 | 0.0 | 0.0 |
+| `ext/crypto-md5` | 186.8 | 147.2 | 37.2 | 0.0 | 2.4 | 0.0 | 0.0 | 0.0 |
+| `ext/controlflow-rec` | 174.1 | 82.4 | 77.8 | 0.0 | 13.8 | 0.0 | 0.0 | 0.0 |
+| `ext/3d-raytrace` | 346.6 | 230.4 | 28.8 | 12.1 | 5.6 | 65.0 | 0.0 | 0.0 |
+| `ext/access-bin-trees` | 246.2 | 78.5 | 41.3 | 44.4 | 5.8 | 47.5 | 0.0 | 0.0 |
+| `ext/cdjs` | 5,454.6 | 2,791.3 | 1,093.2 | 430.3 | 0.0 | 372.2 | 581.5 | 58.2 |
+| `ext/raytrace-pub-flds` | 5,437.5 | 2,589.9 | 1,411.5 | 994.2 | 0.0 | 441.9 | 0.0 | 0.0 |
+| `broad/top_level_fn` | 16,173.1 | 2,232.8 | 2,485.2 | 3,921.9 | 7,339.1 | 0.0 | 0.0 | 0.0 |
+| `broad/global_read` | 10,277.5 | 4,548.4 | 0.0 | 0.0 | 5,729.1 | 0.0 | 0.0 | 0.0 |
+| `broad/captured_write` | 7,908.3 | 3,709.7 | 2,697.9 | 0.0 | 1,500.7 | 0.0 | 0.0 | 0.0 |
+| `broad/closure_alloc` | 2,292.9 | 580.1 | 718.2 | 828.7 | 0.0 | 0.0 | 0.0 | 0.0 |
+| `sentinel/rec_call_tree` | 8,951.9 | 5,517.0 | 3,080.7 | 0.0 | 354.1 | 0.0 | 0.0 | 0.0 |
+
+*(Note: on `sentinel/recursive_call_tree`, Rust spends `61.6%` in `run_frame_dispatch::<false>`, `20.6%` in `FastCtx::try_fast_call_*`, `12.1%` in `FastCtx::try_fast_return`, and `4.0%` in `try_captured_cell_load` — proving that even Tier-0 in-dispatch calls are ~34% of total runtime.)*
 
 ---
 
@@ -240,3 +272,34 @@ In fresh `64bb7ac5` `sample` stacks (`dev-meriyah-rust.r0..r2.txt`, ~470 samples
    - On every `for..in` step, `ForInKeyIsEnumerable` (`dispatch.rs:1156`, `vm.rs:732`, `vm_ops.rs:280`) hashes the `JsString` back through `AtomTable` to check enumerability.
 2. **Dynamic `obj[str]` probes (`8,317,149` `property_text_probes` on Dev10)**:
    - `diff/compare` (`4.15M`), `papaparse/csv` (`2.59M`), `moment/dates` (`803k`), `js-yaml` (`336k`), `lodash` (`156k`) probe `AtomTable` by raw string bytes on every keyed access because `JsString` carries no cached `KeyId` / atom tag (unlike NG's `JSString.atom_type` + cached inline `hash`).
+
+---
+
+## 7. Top-Level Script & `REFERENCE_HOOKS` (`SLOW = true`) Audit (86 Portfolio Cases)
+
+### 7.1 Controlled Micro-Reproduction (`64bb7ac5`, local `aarch64` `RUST_RECIPE`, directional)
+
+Measured with `/usr/bin/time -l` and `--features agents,perf-counters` on `/Users/qingyingliu/Code/co-work-space/tmp/qjs-ng-gap/t-{top,fn,top-bit,fn-bit}.js` (300k-iteration loops):
+
+| Script | Rust (M insns) | NG (M insns) | `R/NG` | `BindBnd` | `GlobOps` | `LocOps` | `ref_chk` | Dispatch Mode (`sample`) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `t-fn.js` (inside `function run()`) | 58.2 | 90.4 | **0.644×** | 0 | 0 | 5 | 0 | `run_frame_dispatch::<false>` |
+| `t-top.js` (identical loop at top level) | 471.8 | 164.5 | **2.868×** | 900,005 | 600,000 | 600,004 | 0 | `run_frame_dispatch::<false>` (`HAS_GLOBAL_ROOT`) |
+| `t-fn-bit.js` (bitwise inside function) | 81.2 | 63.1 | 1.286× | 0 | 0 | 5 | 0 | `run_frame_dispatch::<false>` |
+| `t-top-bit.js` (bitwise at top level) | 474.0 | 131.5 | **3.603×** | 900,005 | 600,000 | 600,004 | 0 | `run_frame_dispatch::<false>` (`HAS_GLOBAL_ROOT`) |
+
+### 7.2 Two Compound Causes (Verified at `file:line`)
+
+1. **Cause 1 — `REFERENCE_HOOKS` pins frames with any configurable/undeclared global write to `SLOW = true`**:
+   - At `vm_frame_init.rs:140-142`, `!bytecode.binding_plan.references.can_skip(&*env)` sets `REFERENCE_HOOKS` (NOT `has_binding_scope()`, NOT `DIRECT_EVAL_WITH_STACK`). `reference_admission.rs:285-307` requires every checked `ReferenceTarget::Name` assignment (`x = expr` where `x` is not read at start) to already be a **non-configurable (`IMMUTABLE`)** own property on `globalThis` at frame entry (`PC = 0`).
+   - A single undeclared or configurable global write (`bitwiseAndValue = ...` in `bitops-bitwise-and`, `a2 = ... = a9 = 0.0` inside `function partial(n)` in `math-partial-sums`, `for (i = 0; ...)` in `date-format-{tofte,xparb}`, `username = ...` in `string-validate-input`, or `benchmarkResult = ...` in `broad-micro.js`) sets `REFERENCE_HOOKS` on the entire frame (`ref_chk >= 1`) → `vm.rs:433-434` routes the entire frame to `run_frame_dispatch::<true>` (`SLOW = true`), which (a) compiles out every `!SLOW && (flags & FLAG_*_STATIC)` arm in `dispatch.rs` and `inline_specialized.rs`, (b) sets `allow_fast_calls = false` (`vm.rs:443`), and (c) executes `AdmissionContext` + `try_elide_event_inline` on every `BindingBoundary`.
+   - **Conservative, not required for correctness**: per [env-model-rewrite.md](../../../docs/design/env-model-rewrite.md) (`L84-87`) and `static_locals.rs:19-72`, `REFERENCE_HOOKS` only guards reference selection at checked global `Name` sites; it never invalidates private local slot authority (`FLAG_*_STATIC`) and never requires disabling in-dispatch calls (`allow_fast_calls`).
+2. **Cause 2 — Even with `SLOW = false`, top-level `var`s (`HAS_GLOBAL_ROOT`, `global_scope = true`) bypass every register fast path (`8.1×` on `t-top.js` vs `t-fn.js`)**:
+   - `StaticLocalProof::compute` (`static_locals.rs:153`) hard-excludes `!global_scope`; top-level `var`s live on `globalThis` rather than `active.authoritative_slots`, so every `CmpLtJumpFalse`/`Add`/`LoadLocal` misses `fast_read_*_hot` into `try_compare_numbers_slow`/`try_captured_cell_load_slow` → `local_global_caches[slot].try_load_into(...)`, every write runs `StoreGlobalSloppy` → `try_fast_global_op` (`2,776i`, 10 scalar args), and `BindingBoundary` still dispatches 3×/iter (`900,005` ops on a 300k loop).
+
+### 7.3 86-Portfolio Case Audit (`25` Broad + `6` Sentinel + `10` Dev + `45` External; zero held-out accessed)
+
+Measured by source audit + `--features agents,perf-counters` across all 86 non-held-out portfolio cases:
+- **Hot loop body directly at top level (`global_scope = true`)**: **`4 / 86`** (`broad/top_level_function_call`, `sunspider-1.0/bitops-bitwise-and`, `kraken-1.1/json-parse-financial`, `sunspider-1.0/regexp-dna`). Additionally, `10 / 10` Dev10 drivers and `19 / 45` External scripts run outer driver loops at top level calling library/workload functions.
+- **Hot execution pinned to `SLOW = true` by `REFERENCE_HOOKS` (`ref_chk > 0`, top-level OR sloppy function)**: **`14 / 86`** — `broad/top_level_function_call` (`1/25` Broad hot; `FastCl = 0, DLF = 100,002`), `0/6` Sentinel, `0/10` Dev10 (`ref_chk = 0` on all 10 Dev cases), and **`13 / 45` External**: `sunspider-1.0/{bitops-bitwise-and, math-partial-sums, 3d-raytrace, 3d-cube, 3d-morph, bitops-3bit-bits-in-byte, date-format-tofte, date-format-xparb, string-validate-input}` and `kraken-1.1/{audio-beat-detection, audio-dft, audio-fft, audio-oscillator}` (`date-format-tofte`, `audio-oscillator`, `string-validate-input` all show `FastCl = 0` with `4k–20k` `DLF` outer bounces!).
+- **`broad/global_read` note**: `runGlobalRead` (`broad-micro.js:161`) runs inside a function (`SLOW = false`), not at top level; its `5,729.1M` `binding_slow` (`55.7%`) is pure `try_fast_global_op` global-read overhead, addressed by the same cached global-slot fast path.

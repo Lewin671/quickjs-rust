@@ -9,13 +9,13 @@
 
 ---
 
-## 1. Executive Diagnosis: Why Micro-Fixes Cannot Close the NG Gap
+## 1. Executive Diagnosis: Four Structural Ceilings
 
-Stage 17 iMac formal standing vs QuickJS-NG (`rust/NG` wall time, `>1` slower): Dev10 `~1.27×` (`immutable 1.73`, `meriyah 1.72`, `lodash 1.60`, `moment 1.48`, `graphlib 1.23`, `js-yaml 1.20`, `diff 1.19`), Ext45 `~0.91×` with tail outliers (`bitops-bitwise-and 3.0`, `math-partial-sums 1.91`, `crypto-md5 1.70`, `controlflow-recursive 1.46`), Broad (`top_level_function_call 3.15`, `global_read 1.50`, `captured_write 1.34`), Sentinel (`recursive_call_tree 1.45`).
+Stage 17 iMac formal standing vs QuickJS-NG (`rust/NG` wall time, `>1` slower): Dev10 `~1.27×` (`immutable 1.73`, `meriyah 1.72`, `lodash 1.60`, `moment 1.48`, `graphlib 1.23`, `js-yaml 1.20`, `diff 1.19`), Ext45 `~0.91×` with severe tail outliers (`bitops-bitwise-and 3.0`, `math-partial-sums 1.91`, `crypto-md5 1.70`, `controlflow-recursive 1.46`), Broad (`top_level_function_call 3.15`, `global_read 1.50`, `captured_write 1.34`), Sentinel (`recursive_call_tree 1.45`).
 
-Fresh `64bb7ac5` local `aarch64` attribution (`profile_gap.py --profile --sample-repeats 3`, **directional only**; full 23-case matrix in [diagnostics §5](../diagnostics/T077-structural-ng-gap/README.md#5-directional-rust-vs-ng-attribution-64bb7ac5-task-2)): Dev10 Rust `119,461.1M` vs NG `103,338.5M` retired insns (**`1.156×`**, net gap **`+16,122.6M`**); Top-5 slower Dev Rust `65,100.8M` vs NG `49,107.3M` (**`1.326×`**, net gap **`+15,993.5M`**).
+Fresh `64bb7ac5` local `aarch64` attribution (`profile_gap.py --profile --sample-repeats 3`, **directional only**; full 23-case comparable deltas & Rust-side absolute pools in [diagnostics §5](../diagnostics/T077-structural-ng-gap/README.md#5-directional-rust-vs-ng-attribution-64bb7ac5-task-2)): Dev10 Rust `119,461.1M` vs NG `103,338.5M` retired insns (**`1.156×`**, net gap **`+16,122.6M`**); Top-5 slower Dev Rust `65,100.8M` vs NG `49,107.3M` (**`1.326×`**, net gap **`+15,993.5M`**).
 
-> **Cross-engine bucket comparability caveat**: QuickJS-NG executes dispatch, inline JS→JS calls (`OP_call`), and returns (`OP_return`) inside one `JS_CallInternal` function (`quickjs.c:17550-18160`), so leaf-symbol sampling attributes nearly all of NG's call/return work to `dispatch_core` (showing NG `call_return = 1.7%` and `loop_exits = 0.0%`). **Only the combined Execution Core (`dispatch_core + call_return + loop_exits`) is comparable across engines**: Dev10 Rust `82.74B` vs NG `66.51B` = **`+16.23B`** (`100.7%` of the `+16.12B` net gap); Top-5 Rust `44.89B` vs NG `32.64B` = **`+12.25B`** (`76.6%` of the `+15.99B` Top-5 gap). The three indented sub-rows below are **non-comparable across engines** and are shown strictly as **Rust-side absolute cost pools** from which §6 derives per-stage reach.
+> **Cross-engine bucket comparability caveat**: QuickJS-NG executes dispatch, inline JS→JS calls (`OP_call`), and returns (`OP_return`) inside one `JS_CallInternal` function (`quickjs.c:17550-18160`), so leaf-symbol sampling attributes nearly all of NG's call/return work to `dispatch_core` (showing NG `call_return = 1.7%` and `loop_exits = 0.0%`). **Only the combined Execution Core (`dispatch_core + call_return + loop_exits`) is comparable across engines**: Dev10 Rust `82.74B` vs NG `66.51B` = **`+16.23B`** (`100.7%` of the `+16.12B` net gap); Top-5 Rust `44.89B` vs NG `32.64B` = **`+12.25B`** (`76.6%` of the `+15.99B` Top-5 gap). The three indented sub-rows below are **non-comparable across engines** and are shown strictly as **Rust-side absolute cost pools** from which §7 derives all aggregate and per-case reach targets.
 
 | Bucket (Dev10, `64bb7ac5` arm64 directional) | Rust (M / % of Rust) | NG (M / % of NG) | Comparable `R − NG` (M) |
 | --- | ---: | ---: | ---: |
@@ -32,183 +32,167 @@ Fresh `64bb7ac5` local `aarch64` attribution (`profile_gap.py --profile --sample
 
 *(Direct `/usr/bin/time -l` measurement of Top-5 library load-only `lib-*.js`: `1,609M` vs `627M` = `+982M`, `6.1%` of the `+15,994M` Top-5 gap. Steady-state execution is ~94%.)*
 
-Three structural ceilings block further micro-patches:
-1. **Saturated `x86_64` register allocation & wide-arity helper ABI**: `run_frame_dispatch::<false>` is `14,880 B` (`subq 152`, `230 (%rbp)` refs, `86` code `callq`s incl. `27× drop_erased_header`). Only `%rbx` (`regs_ptr`) and `%r12` (`pc`) stay loop-carried; `%r13/%r14/%r15` are clobbered as call temps, forcing `active_ref` (`80` refs) and `frame` (`66` refs) onto the stack (`62–64%` of stack accesses). Meanwhile `try_fast_global_op` (10 args), `try_binary_slow` (8 args), and `try_compare_jump_false_general` (8 args) spill args onto the stack and blocked S18.3 / S19.2 Part B.
-2. **Fragmented execution & dual frame stacks**: `FastFrame` (shadow stack) vs `FrameHeader` + `ActiveFrameCache` + `ColdFrame` creates 5 call tiers, 3 return tiers, `4.30M` Dev10 materializations (`8.41M` flushed frames), `0` fast calls from top-level scripts (`SLOW = true`), and heavy Tier-0 calls (`recursive_call_tree` `34.4%` in `call_return`).
-3. **Runtime-decided bindings + non-intrusive GC + uncached string keys**: `LoadLocal`/`StoreLocal`/`try_fast_global_op` dynamically test static `BindingPlan` facts; dead loop `BindingBoundary` burns `60.4%` of `bitops-bitwise-and`; `meriyah` spends `12.5%` leaf / `~14.2%` inclusive stack in double-triggered 3-pass `HashMap` GC plus `9.3%` in `strings_keys`.
-
-QuickJS-Rust already **beats NG by `-11.36B` on `allocation`** and matches NG on hot micro-ops. Lifting these structural ceilings moves all lanes below `1.00×` NG.
+Four structural ceilings explain the gap:
+1. **Top-level scripts & `REFERENCE_HOOKS` (`SLOW = true`) self-inflicted penalty (§2)**: A 300k loop (`t-top.js` vs `t-fn.js`, `64bb7ac5` arm64 directional) costs **`471.8M` vs `58.2M` (`8.1×` slower at top level; `2.87×` slower than NG)**, while the identical loop inside a function is **`0.644×` (`1.55×` faster than NG)**. Across the 86 non-held-out portfolio cases, `REFERENCE_HOOKS` pins **`14 / 86` cases** (`13/45` External + `broad/top_level_function_call`) to `SLOW = true` (`allow_fast_calls = false`, all `!SLOW` static paths compiled out), driving the worst `2.0–3.7×` outliers.
+2. **Fragmented execution & dual frame stacks (§3)**: `FastFrame` (shadow stack) vs `FrameHeader` + `ActiveFrameCache` + `ColdFrame` creates 5 call tiers, 3 return tiers, `4.30M` Dev10 materializations (`8.41M` flushed frames), and heavy Tier-0 calls (`recursive_call_tree` `34.4%` in `call_return`).
+3. **Saturated `x86_64` registers & wide-arity helper ABI (§4)**: `run_frame_dispatch::<false>` (`14,132 B` code + `748 B` jump table = `14,880 B`, `subq 152`, **`229` `(%rbp)` refs**, **`86` direct `callq`s** incl. `27× drop_erased_header`) pins only `%rbx`/`%r12`; `%r13/%r14/%r15` are clobbered as call temps, spilling `active_ref` (`80`) and `frame` (`66`) (`63.8%` of code stack accesses). `try_fast_global_op` (10 args), `try_binary_slow` (8 args), and `try_compare_jump_false_general` (8 args) push stack args and blocked S18.3 / S19.2 Part B.
+4. **Function-body runtime binding probes + non-intrusive GC + uncached string keys (§5–§6)**: `LoadLocal`/`StoreLocal` test static `BindingPlan` facts dynamically; `meriyah` spends `12.5%` leaf / `~14.2%` inclusive stack in double-triggered 3-pass `HashMap` GC plus `9.3%` in `strings_keys`.
 
 ---
 
-## 2. Axis 1: Sound Low-Arity Context & Zero-Exit Dispatch on `x86_64`
+## 2. Axis 0 (Stage T0): Top-Level Script & `REFERENCE_HOOKS` Fast-Path Unlock
 
-Copying NG's monolithic `JS_CallInternal` shape caused four recorded `regs_ptr`-eviction rollbacks (`S12.0`, `S12.2`, `S13.4`, Stage 11). We must shrink `run_frame_dispatch` while keeping rare ops from bouncing back through `Vm::dispatch` — **and preserve strict Rustonomicon aliasing soundness**.
+### 2.1 Root Cause & 86-Portfolio Audit ([diagnostics §7](../diagnostics/T077-structural-ng-gap/README.md#7-top-level-script--reference_hooks-slow--true-audit-86-portfolio-cases))
 
-### 2.1 Sound Low-Arity Context & Aliasing Proof (Built on `unchecked` + `ActivationBorrow`)
+Two compound causes create the `8.1×` top-level / `SLOW` penalty:
+1. **`REFERENCE_HOOKS` (NOT `has_binding_scope()` and NOT `DIRECT_EVAL_WITH_STACK`) forces `SLOW = true`**: At `vm_frame_init.rs:140-142`, `!bytecode.binding_plan.references.can_skip(&*env)` sets `REFERENCE_HOOKS` whenever *even one* checked `ReferenceTarget::Name` write (`x = expr`) is not already a non-configurable (`IMMUTABLE`) own property on `globalThis` at `PC = 0` (`reference_admission.rs:285-307`). That flips `must_slow = true` (`vm.rs:433-434`), routing the **entire frame** into `run_frame_dispatch::<true>` (`SLOW = true`), which (a) compiles out every `!SLOW && (flags & FLAG_*_STATIC)` arm in `dispatch.rs`/`inline_specialized.rs`, (b) sets `allow_fast_calls = false` (`vm.rs:443`), and (c) runs `AdmissionContext` + `try_elide_event_inline` on every `BindingBoundary`.
+   - **86-case portfolio count** (`25` Broad + `6` Sentinel + `10` Dev + `45` External; zero held-out accessed): **`14 / 86` cases** hit `REFERENCE_HOOKS` (`ref_chk > 0`) on hot execution — `broad/top_level_function_call` (`FastCl = 0, DLF = 100,002`) and **`13 / 45` External** (`bitops-bitwise-and`, `math-partial-sums` [inside `function partial(n)` via undeclared `a2..a9`!], `date-format-tofte` [`FastCl=0, DLF=16.5k`], `date-format-xparb`, `string-validate-input` [`FastCl=0, DLF=20k`], `3d-{raytrace,cube,morph}`, `bitops-3bit-bits-in-byte`, and `kraken-1.1/audio-{beat-detection,dft,fft,oscillator}` [`FastCl=0, DLF=4k`]). **`0 / 10` Dev10** and **`0 / 6` Sentinel** hit `ref_chk > 0`.
+2. **Even with `SLOW = false`, top-level `var`s (`HAS_GLOBAL_ROOT`, `global_scope = true`) bypass every register fast path**: Verified on `t-top.js` (`ref_chk = 0`, `run_frame_dispatch::<false>`, yet **`471.8M` vs `58.2M` = `8.1×`**): `static_locals.rs:153` hard-excludes `!global_scope`, top-level `var`s miss `active.authoritative_slots`/`fast_read_*_hot` into `try_compare_numbers_slow`/`try_captured_cell_load_slow` → `local_global_caches`, writes execute `StoreGlobalSloppy` → `try_fast_global_op` (`2,776i`, 10 scalar args), and `BindingBoundary` still dispatches 3×/iter (`900,005` ops on 300k iters).
+   - **86-case top-level loop count**: **`4 / 86`** execute their hot loop body directly at top level (`broad/top_level_function_call`, `sunspider-1.0/bitops-bitwise-and`, `kraken-1.1/json-parse-financial`, `sunspider-1.0/regexp-dna`); `10/10` Dev10 and `19/45` External have outer top-level driver loops. (`broad/global_read` runs inside `function runGlobalRead` with `SLOW = false`, paying pure `try_fast_global_op` cost: `5,729.1M / 10,277.5M = 55.7%`.)
 
-**Why `&mut Vm` + `regs: *mut Value` is unsound**: `Vm` owns `&mut RuntimeServices`, which owns `active_storage: FrameStorage` (backing `registers`, `frames`, `fast_frames`, `fast_actives`). Holding `&mut Vm` (which carries LLVM `noalias`) simultaneously with a live raw pointer `regs: *mut Value` into `active_storage.registers` violates Stacked Borrows / Tree Borrows: touching `&mut Vm` asserts exclusive access over `active_storage`, invalidating `regs`.
+### 2.2 General Fix Preserving the Protected Environment Model (`env-model-rewrite.md`)
 
-The codebase already solved this correctly in [unchecked/mod.rs](../../crates/qjs-runtime/src/bytecode/vm/unchecked/mod.rs) and [fast_frame.rs](../../crates/qjs-runtime/src/bytecode/vm/unchecked/fast_frame.rs): `enter_fast_segment` (`fast_frame.rs:1510`) borrows `&mut FrameStorage` once, hands `run_frame_dispatch` a **shared** `ctx: &FastCtx<'c>` (containing only raw pointers + `&'c Cell<_>`, zero `noalias` over registers) plus branded handles `RegWindow<'s, 'r>` (sole exclusive owner of the active register window), `FrameRef<'s, 'c>`, `ActiveRef<'s, 'c>`, and `Pc<'s>`, and drops `RegWindow` before any code forms `&mut FrameStorage` or `ActivationBorrow::Frame(idx)` (`vm_context.rs:33`).
+`REFERENCE_HOOKS` pinning the whole frame to `SLOW = true` is **purely conservative**, not required for correctness (`env-model-rewrite.md:84-87`, `static_locals.rs:19-72`):
+1. **Decouple `REFERENCE_HOOKS` from `SLOW`, `FLAG_*_STATIC`, and `allow_fast_calls`**:
+   - Restrict `SLOW = true` strictly to frames that can dynamically alter local-slot authority: `has_binding_scope() || (flags & DIRECT_EVAL_WITH_STACK) != 0 || binding_debug.forcing()`.
+   - Private local slots (`FLAG_*_STATIC`) never alias globals and cannot lose authority from a configurable global assignment; in-dispatch calls (`allow_fast_calls`) remain sound when `active_reference_count == 0` (any saved reference bank on `ColdFrame` stays intact across callee frames).
+   - `BindingBoundary` checks `(frame.header_flags() & REFERENCE_HOOKS) != 0` only at `BindingBoundary` ops (and once `AdmissionCache` proves `all_bound` under `(realm_gen, global_layout)`, elides inline with a 2-load structural guard; scripts with zero `checked` sites omit `BindingBoundary` in non-eval/`with` loops).
+2. **Fast Cached Global-Slot Path for `HAS_GLOBAL_ROOT` Top-Level `var`s & Sloppy Globals**:
+   - In any frame statically free of `eval`, `with`, and module imports, reuse the existing `GlobalBindingCache` (`fast_realm_addr`, `fast_realm_gen`, `fast_layout_id`, `fast_slot_index`) for writable own data properties on `globalThis`:
+     - Compact cached global load/store helper (2-load guard: `realm_gen == cached_gen && global_layout == cached_layout` → direct `global_obj.slots[offset]` read/write) replaces the 8-guard `try_fast_global_op` cascade for both top-level `var`s and function-body global reads (`broad/global_read`).
+     - In `HAS_GLOBAL_ROOT` scripts (`t-top.js`, `bitops-bitwise-and`), lower `Add`/`CmpLtJumpFalse` reads of top-level `var`s through cached global loads into temp regs (or inline 2-load `local_global_caches` read) instead of failing `fast_read_*_hot` into `try_compare_numbers_slow`/`try_captured_cell_load_slow`.
+   - **Invalidation & Protected Env-Model Proof**: Any later direct `eval` (declaring a global lexical or `with`), `delete globalThis.x`, `Object.defineProperty` converting a data property to an accessor/non-writable, or global `Proxy` bumps `realm_binding_generation` or `global_layout_id` (`env-model-rewrite.md` invariant #8). Both `GlobalBindingCache` and `AdmissionCache` fail their 2-load structural guard immediately and fall back to full semantic `Get`/`SetMutableBinding`/`GlobalReference::select`. Zero name-keyed per-call snapshots are introduced.
+3. **Why Stage T0 runs 2nd (immediately after `A1`) & Reach Re-Attribution**:
+   - Stage T0 is `1–1.5 eng-wk`, orthogonal to `FastFrame` vs `ExecFrame` (zero throwaway work before Stage B), and directly eliminates the worst `2.0–3.7×` portfolio outliers (`top_level_function_call`, `bitops-bitwise-and`, `math-partial-sums`, `global_read`, plus 10 more `ref_chk > 0` Ext45 cases).
+   - **Re-attributed reach**: Stage B and Stage C no longer claim `top_level_function_call`, `bitops-bitwise-and`, `math-partial-sums`, or `global_read`! (On `top_level_function_call`'s `16,173.1M` Rust total, `7,339.1M` is `binding_slow` + `3,921.9M` is `loop_exits` from `SLOW=true`, while `call_return` is only `2,485.2M = 15.4%`.)
 
-We preserve that exact discipline across **two strictly disjoint aliasing phases**:
+---
 
-#### Phase 1 — Segment-resident `DispatchCtx<'s, 'r, 'c>` (for non-reentrant slow helpers; zero `&mut Vm`)
+## 3. Axis 1 (Stage B): Unified `ExecFrame` & Call/Return Protocol (Settled Before L1/L2)
+
+**Ordering rationale (eliminating double verification)**: Building the low-arity handler ABI and two-phase `COLD_TABLE` loop on top of `FastFrame`/`FastCtx` and then deleting `FastFrame`/`FastCtx` in Stage B would pay the `x86_64` ASM pre-gate and iMac verification cost twice. Therefore **Stage B lands immediately after `A1` + `T0`** to settle `ExecFrame` as the final frame representation first; `L1` and `L2` then build once on top of `ExecFrame`. During Stage B (before `L2`), rare ops still exit to `Vm::dispatch`, **but with zero `FastFrame` shadow stack and zero `materialize_fast_frames` (`8.41M` flushed frames → `0`)** — exiting only commits `pc` and `frames.set_len(new_len)`!
+
+### 3.1 Compile-Time Fixed `FrameTemplate` & Single `ExecFrame` Stack
+
+Replace `DirectLeafTemplate` + `FAST_CALL_*` bitmasks with one immutable `FrameTemplate` on `Bytecode` (`reg_count`, `param_count`, `param_base`, `this_slot`, `arguments_slot`, `cell_init_range`, `flags`: `STRICT | CONSTRUCT_BASE | CONSTRUCT_DERIVED | ARROW_LEXICAL_THIS | HAS_HOME_OBJECT | HAS_REST_OR_DEFAULTS | NEEDS_DYNAMIC_SCOPE`).
+
+Replace the dual `FastFrame` / `FrameHeader` stacks with **one `ExecFrame` (`<= 64 B`, `#[repr(C)]`, `Copy`) directly inside `FrameStorage::frames`**:
+- Fields: `base: u32`, `reg_count: u16`, `caller_dst: u16`, `saved_pc: u32`, `flags: u16` (`CONSTRUCT`, `CONSTRUCT_DERIVED`, `HAS_CELLS`, `HAS_AUX`), `argc: u16`, `callee: *const FunctionData` (rooted in `prefix[0]`), `upvalues_ptr: *const UpvalueCellPtr` (borrowed from `callee.upvalues`, **zero `Vec` clone**), `aux_idx: u32` (`NONE` for 99% of frames; side-table `ColdFrameAux` only for `eval`/`with`/generators/rest-args).
+- **Handles all ordinary JS calls & returns in-dispatch**: ordinary/method calls, capturing closures (`cell_init_range` inline `BindingCell` init, `75.8%` of `k0x01`), lazy `arguments` (`arguments_slot` sentinel, `14.6%` of `k0x01`), `new` (`CONSTRUCT`/`CONSTRUCT_DERIVED` via cached prototype+layout; absorbs `S19.6` if landed or delivers the `1.31M` materialization win if skipped), `super` (`callee.home_object`, `9.3%` of `k0x01`), inline `flags == 0` return (`<= 40` insns vs `190i` `FastCtx::try_fast_return` + `642i` `try_fast_return_to_caller`), and unified T4 shared-stack callbacks.
+- **Deletes**: `FastFrame`, `FastCtx` call/return trampolines, `materialize_fast_frames` (`fast_frame.rs`, ~1,800 lines), `DirectLeafTemplate` & `FAST_CALL_*` (`vm_call_fast.rs`, ~1,075 lines), `ActiveFrameCache` 136 B per-call copies (`install_owned_callee_active`), `enter_indexed_function_activation` split, and `eval_shared_stack_direct_leaf` duplication.
+
+### 3.2 `FrameStorage` Capacity & Growth Invariant (Invariant B7 — Miri Pre-Gate)
+
+Today `fast_frame.rs` Invariant 7 prevents pointer invalidation by forbidding `fast_frames`/`fast_actives`/`registers` reallocation inside a fast segment. Because Stage B pushes `ExecFrame`s directly into `FrameStorage::frames` and `FrameStorage::registers` from inside Phase 1, it enforces **Invariant B7**:
+1. **Pre-reserved headroom before Phase 1 entry**: `with_window` ensures `frames.capacity() - frames.len() >= MIN_FRAME_HEADROOM` (e.g., `32`) and `registers.len() - top_end >= MIN_REG_HEADROOM` (e.g., `256` pre-cleared `Undefined` slots) *before* minting `ExecCtx` (`frame_base`, `frame_cap_end = frame_base.add(frames.capacity())`, `regs_base`, `regs_end = regs_base.add(registers.len())`).
+2. **Hard bounds check before every inline push — zero in-segment reallocation**: `try_push_inline` checks `depth < max_js_frames`, `next_frame < ctx.frame_cap_end`, and `next_regs_end <= ctx.regs_end` **before** writing any slot. If either buffer lacks capacity, `try_push_inline` returns `false` and **immediately exits Phase 1 (`with_window`)**!
+3. **Commit-before-grow on Phase 1 exit**: `with_window` commits `(*end_frame).pc = end_pc` and `vm.storage.frames.set_len(new_len)` (valid because `ExecFrame: Copy` and every slot in `0..new_len` is initialized), then drops all Phase 1 handles cleanly. Only in **Phase 2** (exclusive `&mut Vm`, zero live pointers into `FrameStorage`) does the cold handler call `frames.reserve(...)` / `registers.resize(...)`, push the frame, and re-enter Phase 1 with fresh pointers.
+4. **Miri pre-gate (mandatory for Stage B)**: Dedicated unit tests forcing repeated `frames` and `registers` capacity overflow + reallocation + nested inline push/pop + unwind must pass under **`cargo +nightly miri test`** (already validated on our standalone prototype in `/tmp/t077-phase0/proto_crate`, §4.1).
+
+### 3.3 `unsafe`-Convergence Resolution (`AGENTS.md` Boundary)
+
+To resolve the tension between `AGENTS.md` (confining `unsafe` behind a safe API) and Stage B's zero-indirection hot path: **100% of `#[allow(unsafe_code)]` stays confined inside `crates/qjs-runtime/src/bytecode/vm/unchecked/`** (keeping `dispatch.rs` 100% safe Rust under workspace `unsafe_code = "deny"`). `unchecked/` exposes `#[inline(always)]` zero-cost branded accessors (`ExecFrameRef<'s, 'c>::{flags, upvalues_ptr, bytecode, realm, width}`, `ExecCtx<'c>::{try_push_inline, try_pop_inline}`), following the exact pattern `FrameRef`/`RegWindow` already use (`fast_frame.rs:376-501`) so LLVM lowers every accessor to a single register-offset load with zero overhead.
+
+---
+
+## 4. Axis 2 (Stages A1, L1, L2): Sound 3-GPR Context & Zero-Exit Dispatch on `ExecFrame`
+
+### 4.1 Sound Two-Phase Borrow Model (`rustc 1.95.0` + Miri Verified)
+
+Holding `vm: &mut Vm` (`noalias`) alongside `regs: *mut Value` into `vm.runtime.active_storage` is aliasing UB, and returning `&'c FastCtx<'c>` from a helper that constructs `FastCtx` locally fails borrow checking (`E0515`). We avoid **both** by making `ExecCtx<'c>` **`Copy`** (raw pointers derived once from `FrameStorage` + shared `&'c Cell` counters — zero `&'c Self` self-borrow, zero `&mut Vm`) and entering Phase 1 via a **rank-2 scoped `with_window` callback** (preserving invariant `Brand<'s>`):
 
 ```rust
+#[derive(Clone, Copy)]
+pub(in crate::bytecode::vm) struct ExecCtx<'c> {
+    frame_base: *mut ExecFrame,      // replaces `FastCtx::frame_base`
+    frame_cap_end: *mut ExecFrame,   // replaces `FastCtx::frame_limit` (Invariant B7)
+    regs_base: *mut Value,           // provenance root for inline push/pop
+    regs_end: *mut Value,            // replaces `FastCtx::regs_end`
+    js_frames: &'c Cell<usize>,      // replaces `FastCtx::js_frames`
+    max_js_frames: usize,
+    interrupt_state: &'c Cell<u8>,   // replaces `FastCtx::interrupt_state`
+}
+
 #[repr(C)]
 pub(in crate::bytecode::vm) struct DispatchCtx<'s, 'r, 'c> {
-    ctx: &'c FastCtx<'c>,          // shared borrow (replaces `ctx: &FastCtx<'c>` at dispatch.rs:77)
-    frame: FrameRef<'s, 'c>,       // replaces `frame: FrameRef<'s, 'c>` at dispatch.rs:78
-    regs: RegWindow<'s, 'r>,       // replaces `regs: RegWindow<'s, 'r>` at dispatch.rs:79 (sole exclusive window owner)
-    active: ActiveRef<'s, 'c>,     // replaces `active_ref: ActiveRef<'s, 'c>` at dispatch.rs:80
-    pc: Pc<'s>,                    // replaces `pc: Pc<'s>` at dispatch.rs:81
+    pub ctx: ExecCtx<'c>,            // Copy value (replaces `&FastCtx<'c>` at dispatch.rs:77; NO E0515!)
+    pub frame: ExecFrameRef<'s, 'c>, // replaces `FrameRef<'s, 'c>` at dispatch.rs:78
+    pub regs: RegWindow<'s, 'r>,     // replaces `RegWindow<'s, 'r>` at dispatch.rs:79 (sole window owner)
+    pub pc: Pc<'s>,                  // replaces `Pc<'s>` at dispatch.rs:81
 }
-```
 
-- **Aliasing proof**: `DispatchCtx` contains **zero `&mut Vm`** and **zero `&mut FrameStorage`**. Every field is an existing branded type from `unchecked`. Passing `&mut DispatchCtx<'s, 'r, 'c>` to a non-reentrant helper (`try_binary_slow`, `try_compare_jump_false_general`, `try_fast_global_op`) transfers sole exclusive access to `RegWindow<'s, 'r>` and shared access to `&FastCtx<'c>` with zero aliasing overlap.
-- **Hot-loop register residency**: Inside the hot inline `'inner` loop, `regs`, `pc`, `frame`, and `active` remain **loop-local SSA variables** (NOT accessed through an indirect `&mut DispatchCtx` pointer on every hot op). `DispatchCtx` is materialized on the stack only on the cold edge calling an out-of-line helper, and local variables are updated on return — OR, if kept in a single struct, the ASM pre-gate must explicitly verify LLVM promoted `regs`/`pc` into callee-saved GPRs with zero per-op memory reloads.
-
-#### Phase 2 — Lexical two-phase `'reload` / `'inner` loop (for re-entrant `COLD_TABLE` ops; Stage A3+)
-
-Ops that can run JS getters/proxies, allocate frames via `ActivationBorrow::Frame(top_idx)`, or grow `FrameStorage` (`EnumerateKeys`, `ForInKeyIsEnumerable`, `New`, cold `Call`/`Return`, `DeleteProp`, `Throw`) require `&mut Vm`. Instead of holding `&mut Vm` alongside `RegWindow`, `run_frame_dispatch` uses a **borrow-checker-enforced lexical scope boundary** inside the single dispatch function:
-
-```rust
 'reload: loop {
-    // Phase 1: borrow `vm` exclusively to mint branded handles (`FastCtx`, `FrameRef`,
-    // `RegWindow`, `ActiveRef`, `Pc`). No `&mut Vm` exists anywhere inside `'inner`!
-    let slow_inst: RegInst = {
-        let (ctx, mut frame, mut regs, mut active, mut pc) = enter_window(vm);
+    // Phase 1: branded handles live ONLY inside `with_window`; ZERO `&mut Vm` exists!
+    let slow_inst = with_window(vm, |DispatchCtx { ctx, mut frame, mut regs, mut pc }| {
         'inner: loop {
-            // ~16-20 hot zero-call ops inline on local `regs`/`pc`/`frame`/`active`.
-            // Non-reentrant slow helpers build `&mut DispatchCtx` on the cold edge (3 GPRs).
-            // Any re-entrant / rare op commits `pc` (and flushes FastFrame pre-Stage B)
-            // and breaks `'inner`:
-            //   _ => { commit_window_pc(&ctx, frame, pc); break 'inner inst; }
+            // ~16-20 hot zero-call ops on local SSA `regs`, `pc`, `frame` (NOT behind a pointer!).
+            // Non-reentrant slow helpers materialize `&mut DispatchCtx` on the cold edge (3 GPRs).
+            // Any re-entrant / rare op or capacity-overflow push breaks `'inner` -> returns `(frame, pc, inst)`.
         }
-    }; // <--- `RegWindow`, `FrameRef`, `ActiveRef`, `FastCtx` DROP HERE! Provenance returns to `vm`.
+    }); // <--- `with_window` commits `pc` & `frames.set_len(new_len)`, drops Phase-1 borrows!
 
-    // Phase 2: `vm: &mut Vm` now holds SOLE exclusive access — zero aliasing UB!
-    // `ActivationBorrow::Frame(top_idx)` and `FrameStorage` growth are 100% sound and Miri-clean.
+    // Phase 2: `vm: &mut Vm` regains SOLE exclusive provenance (`ActivationBorrow::Frame` & Vec growth sound!).
     match COLD_TABLE[slow_inst.op as usize](vm, slow_inst) {
-        Step::Continue => continue 'reload, // refreshes local handles directly inside this function
-        Step::ReturnTop(val) => return Ok(Completion::Return(val)),
-        Step::Throw(err) => return Err(err),
+        Step::Continue => continue 'reload,
+        Step::ReturnTop(v) => return Ok(Completion::Return(v)),
+        Step::Throw(e) => return Err(e),
     }
 }
 ```
 
-- **Why this is sound**: Phase 1 and Phase 2 have non-overlapping lexical lifetimes enforced by Rust's borrow checker. No raw pointer into `active_storage` survives across the Phase 1 → Phase 2 boundary; `COLD_TABLE` handlers receive exclusive `&mut Vm` cleanly, and `continue 'reload` re-mints fresh branded handles directly inside `run_frame_dispatch` without bouncing back to `Vm::dispatch`.
+- **Prototype verification**: Standalone prototype `/tmp/t077-phase0/proto_crate` exercising rank-2 `with_window`, `Copy` `ExecCtx`, 3-GPR `try_binary_slow(&mut DispatchCtx, RegInst)`, inline `try_push_inline`/`try_pop_inline`, and forced Phase-2 `frames`/`registers` reallocation passed **`cargo check` on `rustc 1.95.0 (59807616e 2026-04-14)`** and **`cargo +nightly miri run`** with zero errors and zero UB (`miri+rustc1.95 proto ok: Value(42)`).
 
-### 2.2 Exact System V `x86_64` Handler ABI & Tail-Call Verification
+### 4.2 Exact 3-GPR System V ABI, Tail-Call Caveat & Dispatch Options (`x86_64`)
 
-- `RegInst` is **12 bytes** (`#[repr(C)]`, `reg_code.rs:261-274`), classified `INTEGER, INTEGER` under System V AMD64, so passing `RegInst` by value occupies **2 GPRs (`%rsi`, `%rdx`)**.
-- Therefore, both Phase-1 handlers `fn(&mut DispatchCtx<'s, 'r, 'c>, RegInst) -> FastStep` and Phase-2 handlers `fn(&mut Vm, RegInst) -> Step` use **3 GPRs (`%rdi`, `%rsi`, `%rdx`)** — well under the 6 System V GPR parameter registers (`%rdi, %rsi, %rdx, %rcx, %r8, %r9`), with **zero stack-arg pushes** (fixing `try_fast_global_op`'s 4 stack pushes and `try_binary_slow`/`try_compare_jump_false_general`'s 2 stack pushes).
-- **Important stable-Rust caveat**: Stable Rust 1.95 has no guaranteed `become` tail call. Dropping arity from 8–10 args to 3 GPRs removes the stack-arg ABI barrier (S19.2 Part B) and makes sibling tail calls **eligible**, NOT guaranteed. Every stage relying on sibling tail calls (Stage A2 `try_binary_slow` router, etc.) **must verify actual `jmp` (not `callq`) in `x86_64` disassembly** in its local ASM pre-gate.
-
-### 2.3 Comparing Dispatch Loop Structures on Stable Rust 1.95
-
-*(Constraints: stable Rust 1.95 only — no nightly `become`, no C/FFI, no inline asm beyond the existing zero-instruction `pin_dispatch_regs` hint.)*
-
-| Option | Loop Shape | Hot-Op Dispatch Cost | `x86_64` Frame / Spill Behavior | Verdict |
-| --- | --- | --- | --- | --- |
-| **A. Minimal-inline `match` + 3-GPR handlers** | Single `match` with ~20 hot arms + ~120 cold arms each calling a helper | 1 indirect jump (`jmp *table`) | ~120 distinct `callq` sites still inhabit the same LLVM CFG (`subq` ~96–136); fragile as Stage C adds opcodes. | Viable, but fragile. |
-| **B. Full 256-entry handler table** | `loop { match TABLE[op](...) { ... } }` | 1 indirect `callq` + `ret` on **every** op | Loop is ~12 insns (`subq <= 32`, `(%rbp) <= 4`) — **`152/230` bound becomes irrelevant**. Risk: +3–6 cycles/op on tight ALU loops (`big.js`, `matter-js`). | Clean **automatic fallback** if Option C fails ASM pre-gate. |
-| **C. Hybrid: Tiny inline `match` + `_ => COLD_TABLE[op]` (Recommended)** | `'inner` handles **only** ~16–20 zero-call hot ops inline (local/const/int-ALU/branch/fast-return/monomorphic `GetPropNamed`); **all ~120 remaining ops break `'inner` into ONE `_ =>` arm** invoking `COLD_TABLE[op](vm, slow_inst)` | **Zero-call indirect jump** on ~75–85% of dynamic ops; 1 indirect call on cold/rare ops (which already exited or called out!) | CFG collapses from `187` arms / `86 callq`s (`14,880 B`) to **~20 arms / `<= 6 callq`s (`~4–6 KB`)**. Only 1 `COLD_TABLE` call site exists outside `'inner`, and `27× drop_erased_header` collapses to 1 cold helper (Stage A1). Target `subq <= 96`, `(%rbp) <= 80`, with `regs`/`pc` confirmed in callee-saved GPRs in ASM. | **Primary design.** Hot-op speed of Option A + permanent immunity to opcode-count bloat. |
+- **3-GPR ABI (0 stack args)**: `RegInst` is **12 bytes** (`#[repr(C)]`, `reg_code.rs:261-274`), classified `INTEGER, INTEGER` on System V AMD64 (**2 GPRs: `%rsi`, `%rdx`**). Together with `&mut DispatchCtx` or `&mut Vm` in `%rdi`, both Phase-1 and Phase-2 handlers use **3 GPRs (`%rdi`, `%rsi`, `%rdx`)** — well under the 6 System V GPR arg registers, eliminating stack pushes (`try_fast_global_op` 4 pushes, `try_binary_slow`/`try_compare_jump_false_general` 2 pushes).
+- **Stable-Rust tail-call & register-residency caveats**:
+  1. Stable Rust 1.95 has no guaranteed `become`. 3-GPR arity makes sibling tail calls **eligible**, not guaranteed; **Stage L1's local `x86_64` ASM pre-gate must verify actual `jmp` (not `callq`) in disassembly** of the `try_binary_slow` router.
+  2. Reaching `pc`/`regs`/`frame` behind an indirect pointer puts them in memory across calls; `'inner` keeps `regs`, `pc`, `frame` as **local SSA values** (materializing `DispatchCtx` only on cold edges), and **Stages L1/L2 ASM pre-gates must confirm in `x86_64` disassembly** that `regs`/`pc` reside in callee-saved GPRs with zero per-op memory reloads on hot inline arms.
+- **Dispatch structure options (stable Rust 1.95; no `become`/C/FFI/asm)**:
+  - *Option A (Minimal-inline `match` + 3-GPR handlers)*: ~120 distinct cold `callq` sites still inhabit the same CFG (`subq` ~96–136); fragile as Stage C adds opcodes.
+  - *Option B (Full 256-entry handler table)*: Loop is ~12 insns (`subq <= 32, (%rbp) <= 4`), making the `152/229` bound irrelevant, at +3–6 cyc/op on tight ALU loops. **Automatic fallback if Option C spills.**
+  - *Option C (Hybrid `'inner` ~16–20 hot ops + ONE `_ => COLD_TABLE[op](vm, slow_inst)` — Recommended)*: Collapses `run_frame_dispatch` from `14,880 B / 187 arms / 86 callq / subq 152 / 229 rbp` to **`~4–6 KB / ~20 arms / <= 6 callq / subq <= 96 / rbp <= 80`** (after A1 collapses `27× drop_erased_header` into 1 cold helper), giving zero-call dispatch on ~75–85% of dynamic ops and permanent immunity to opcode-count bloat.
 
 ---
 
-## 3. Axis 2: One Uniform Compile-Time Call & Return Protocol (Stage B)
+## 5. Axis 3 (Stage C): Function-Body Compile-Time Binding & Operand Opcodes
 
-Targets Rust's **`12,705.2M` `call_return` pool** (`10.6%` of Dev10 Rust; `10,974.1M` = `16.9%` of Top-5 Rust) and the remainder of Rust's **`7,524.5M` `loop_exits` pool** (`8.41M` materialized frames), plus `top_level_function_call` (`16.17B` Rust: `3.92B` `loop_exits` + `2.49B` `call_return` + `7.34B` `SLOW`-mode `binding_slow`), `recursive_call_tree` (`3.08B / 8.95B = 34.4%` `call_return`), `controlflow-recursive` (`44.7%` `call_return`), and `captured_write` (`34.1%` `call_return`).
-
-### 3.1 Compile-Time Fixed `FrameTemplate` & Single `ExecFrame` Stack
-
-Replace `DirectLeafTemplate` + `FAST_CALL_*` bitmasks with one immutable `FrameTemplate` on `Bytecode`:
-- `reg_count: u16`, `param_count: u16`, `param_base: u16` (`NO_REG` if pattern/rest), `this_slot: u16`, `arguments_slot: u16`, `cell_init_range: (u16, u16)` (contiguous local slots needing fresh `BindingCell`s on entry), and `flags: FrameFlags` (`STRICT`, `CONSTRUCT_BASE`, `CONSTRUCT_DERIVED`, `ARROW_LEXICAL_THIS`, `HAS_HOME_OBJECT`, `HAS_REST_OR_DEFAULTS`, `NEEDS_DYNAMIC_SCOPE`).
-
-Eliminate the parallel `FastFrame` shadow stack completely: **every JS frame is a single compact `ExecFrame` (`<= 64 B`, `#[repr(C)]`) pushed directly onto `frame_bank.frames`**:
-- Fields: `base: u32`, `reg_count: u16`, `caller_dst: u16`, `saved_pc: u32`, `flags: u16` (`CONSTRUCT`, `CONSTRUCT_DERIVED`, `HAS_CELLS`, `HAS_AUX`), `argc: u16`, `callee: *const FunctionData` (rooted in `prefix[0]`), `upvalues_ptr: *const UpvalueCellPtr` (borrowed directly from `callee.upvalues`, **zero `Vec` clone**), `aux_idx: u32` (`NONE` for 99% of frames; side-table `ColdFrameAux` only for `eval`/`with`/generators/rest-args).
-- **Zero `ActiveFrameCache` 136 B per-call copies** (`install_owned_callee_active` deleted) and **zero `materialize_fast_frames`** (since `frame_bank.frames` *is* the live stack!).
-
-### 3.2 All Ordinary JS Calls & Returns Inside Dispatch
-
-1. **Ordinary, method, and `SLOW`-caller → fast-callee calls**: Remove `allow_fast_calls = !SLOW` (`vm.rs:443`). Top-level scripts call JS functions via the same in-dispatch push (`top_level_function_call` drops `100,002` outer-loop bounces to `0`). One `push_js_frame` handles ordinary calls and methods (coercing sloppy `this` only when `!STRICT && uses_this && !is_object`).
-2. **Capturing closures (`75.8%` of `k0x01` fallbacks)**: `ExecFrame` borrows `callee.upvalues` directly (zero `Vec` clone) and initializes `cell_init_range` slots with fresh `BindingCell`s in-dispatch — bypassing `prepare_full_frame_into_storage` (`3,850i`) and `Box<ColdFrame>`.
-3. **`arguments` (`14.6%` of `k0x01`, `127k` Dev10 `ArgMat`)**: When `arguments_slot != NO_REG`, raw args stay in a contiguous arg slice while `regs[arguments_slot]` holds an unmaterialized sentinel; JS `arguments` materializes lazily only on `GetArguments`.
-4. **`new` / `Construct` (Stage 19 `S19.6` coordination)**: `RegOp::New` routes through `COLD_TABLE` (zero `'inner` bloat) into `op_new(&mut Vm, inst) -> Step`, allocating receiver from the constructor's cached `prototype` + initial `Layout` and pushing an `ExecFrame` with `CONSTRUCT` (or `CONSTRUCT_DERIVED` with TDZ `this`). If Stage 19 lands `S19.6`, Stage B replaces its separate trampoline with `op_new`; if skipped, Stage B delivers the `1.31M` materialization win directly.
-5. **`super` (`9.3%` of `k0x01`)**: `SuperGet`/`SuperCall` read `callee.home_object` directly from `ExecFrame` without `ColdFrame` or `ActivationContext`.
-6. **Unified Return**: Inline `'inner` `RegOp::Return` (when `depth > boundary_depth && flags == 0`) clears written regs, pops `ExecFrame`, writes `caller_dst`, and switches local `regs`/`pc`/`frame` in ~25–35 insns (vs `190i` `FastCtx::try_fast_return` + `642i` `try_fast_return_to_caller`). Cold returns (`CONSTRUCT`, `CONSTRUCT_DERIVED`, `HAS_AUX`, `boundary_depth`) route to `COLD_TABLE` `return_slow(&mut Vm, inst)`.
-7. **Native calls & T4 callbacks (`14.25M` `Native`, `1.50M` `ShStk`)**: Native calls run directly from `COLD_TABLE` without materializing any JS frames; T4 callbacks simply push an `ExecFrame` at `boundary_depth = current_depth` and enter the same `run_frame_dispatch`.
-
-### 3.3 Explicit Deletions Enabled by Stages A3 + B
-
-- Delete `FastFrame`, `FastCtx` call/return trampolines, and `materialize_fast_frames` (`fast_frame.rs`, ~1,800 lines).
-- Delete `DirectLeafTemplate` and `FAST_CALL_*` multi-tier flags (`vm_call_fast.rs`, ~1,075 lines).
-- Delete outer `Vm::dispatch` bounce loop (`vm.rs:420-820`) and 136 B `ActiveFrameCache` copy/flush machinery.
-- Delete `enter_indexed_function_activation` vs `enter_function_activation` split (`vm_call.rs:1026-1365`) and `eval_shared_stack_direct_leaf` duplication (`vm.rs:159-316`).
+Targets the **remaining function-body `binding_slow` pool** after Stage T0 (Dev10 `7,953.0M` total, dominated by `diff 2,519.7M`, `immutable 1,849.6M`, `moment 1,331.8M`, `lodash 880.0M`, plus `captured_write 1,500.7M` and `crypto-md5` bitwise ops):
+- Emit distinct opcodes from `BindingPlan`: `LoadReg`/`StoreReg`/`MoveReg` (inline, zero `FLAG_*_STATIC` / `fast_read_*_hot` tests), `LoadUpvalue(dst, u)`/`StoreUpvalue(u, src)` (direct `upvalues_ptr[u]`), `LoadCell(dst, c)`/`StoreCell(c, src)` (direct `regs[c].as_cell()`, deleting the 12-guard hot `load_local_slow` cascade), `LoadDynamic`/`StoreDynamic` (`COLD_TABLE`, ONLY when `eval`/`with`/imports exist), inline int32 `BitAnd`/`BitOr`/`BitXor`/shifts (`crypto-md5`), static `GetLength`, and dead loop `BindingBoundary` elision for non-capturing loops (`captured_write 300k`, `diff 2.29M`, `papaparse 1.24M`).
+- **Protected boundary proof (`env-model-rewrite.md`)**: Locals remain slot-indexed registers; captured variables remain shared `BindingCell`s at fixed upvalue indices (`callee.upvalues[u]`). Zero per-call name-keyed snapshots or legacy applyback.
 
 ---
 
-## 4. Axis 3: Compile-Time Binding & Operand Decisions (Stage C)
+## 6. Later Stages: Cycle GC (D1/D2) & Cached-Atom `JsString` / `KeyId` Enumeration (E)
 
-Targets Rust's **`7,953.0M` `binding_slow` pool** (`6.7%` of Dev10 Rust; `4,615.7M` Top-5 Rust; `2,519.7M` `diff`; `1,849.6M` `immutable`; `517.5M / 856.3M = 60.4%` on `bitops-bitwise-and`; `135.8M / 347.3M = 39.1%` on `math-partial-sums`; `5,729.1M / 10,277.5M = 55.7%` on `global_read`; `1,500.7M / 7,908.3M = 19.0%` on `captured_write`).
-
-### 4.1 Distinct Compile-Time Opcodes
-
-`BindingPlan` already classifies every variable reference at compile time. Emit distinct opcodes instead of runtime flag probes:
-- **Private local**: `LoadReg` / `StoreReg` / `MoveReg` (inline `'inner`, zero `FLAG_*_STATIC` or `fast_read_slot_hot` bitmask checks).
-- **Received upvalue**: `LoadUpvalue(dst, u)` / `StoreUpvalue(u, src)` → direct `(*upvalues_ptr.add(u)).get()/set()` (with `LoadUpvalueTdz` only when `BindingPlan` cannot prove initialization).
-- **Own captured cell**: `LoadCell(dst, c)` / `StoreCell(c, src)` → direct `regs[c].as_cell().get()/set()`, deleting the 12-guard `load_local_slow` hot cascade.
-- **Clean global**: `LoadGlobalCached(dst, site)` / `StoreGlobalCached(site, src)` (in functions statically free of `eval`/`with`/imports/sloppy-fallback) → single `global_shape` guard + direct slot load/store (vs `try_fast_global_op`'s `2,776i` / 8-guard check); miss routes to `COLD_TABLE`.
-- **Dynamic scope**: `LoadDynamic` / `StoreDynamic` (`COLD_TABLE`), emitted ONLY when `eval`, `with`, or live module imports exist in the lexical chain.
-- **Static-operand ALU/Compare/Props**: Compiler loads captured operands into temps before ALU/Compare (removing `fast_read_*_hot` tests across `Binary`, `CompareJumpFalse`, `Unary`, `GetMethodNamed`, `CallLocal`, `Return`); add inline int32 `BitAnd`/`BitOr`/`BitXor`/shifts (`crypto-md5` `1.65×`); split static `GetLength` from `GetPropNamed`.
-- **Dead loop `BindingBoundary` elision**: Omit `BindingBoundary` when a loop creates no closures capturing per-iteration `let`/`const` bindings and contains no `eval`/`with` (eliminating `1.80M` on `bitops-bitwise-and`, `762k` on `math-partial-sums`, `300k` on `captured_write`, and most of `6.79M` Dev10 `BindBnd`).
-
-### 4.2 Protected Architectural Boundary Proof (`docs/design/env-model-rewrite.md`)
-
-**Strictly preserved**: locals remain slot-indexed registers in the frame window; captured variables remain shared `BindingCell`s at fixed upvalue indices (`callee.upvalues[u]`). Zero per-call name-keyed snapshots, zero name maps on normal calls, zero legacy applyback. `BindingPlan` drives compile-time opcode selection; `eval`/`with` stay isolated in `LoadDynamic`/`StoreDynamic` + `ColdFrameAux`.
+- **Stage D1 (Safe Rust, `0.5–1 eng-wk`) & D2 (Confined `unsafe` + Miri, `2–3 eng-wk`)**: Targets Rust's **`1,518.7M` Dev10 `gc` pool** (`meriyah 1,141.4M = 12.5%` leaf / `~14.2%` inclusive stack, `cdjs 581.5M = 10.7%`, `papaparse 377.3M = 4.3%`; [diagnostics §6.1](../diagnostics/T077-structural-ng-gap/README.md#61-cycle-gc-attribution-meriyahparse-125-leaf--142-inclusive-stack-vs-ng-5)). D1 replaces fixed `AUTO_GC_DEBT_THRESHOLD = 32_768` (`gc.rs:148`) with NG-style live-proportional `max(MIN, live + live/2)` and eliminates double exit GC (`drain_promise_jobs_with_mode` + `teardown_when_orphaned`). D2 embeds intrusive list links + `gc_trial_rc`/`gc_color` in `HeapHeader`, deleting 6 `WeakBucket` Vecs & `GcIdentityMap` `HashMap` (confined `#[allow(unsafe_code)]`, `// SAFETY:`, `debug_assert!`, Miri).
+- **Stage E (`1.5–2 eng-wk`)**: Targets Rust's **`4,787.4M` Dev10 `strings_keys` pool** (`moment 2,079.3M`, `papaparse 970.1M`, `meriyah 847.1M`, `diff 842.9M`) + `8.32M` `property_text_probes` ([diagnostics §6.2](../diagnostics/T077-structural-ng-gap/README.md#62-property-key--enumeration-attribution-strings_keys-30376m-dev10-8471m-meriyah-15883m-moment-7640m-diff)). Adds interior-mutable `Cell<u32>` `cached_key_id` + cached hash on heap `JsString`s; upgrades `EnumerateKeysCache` to 4-entry polymorphic `KeyId` cache in `COLD_TABLE`; skips `NameSet<JsString>` on clean prototype chains and passes `KeyId` to `ForInKeyIsEnumerable`.
 
 ---
 
-## 5. Later Stages: Cycle GC & Property-Key / Enumeration
+## 7. Reordered Bisectable Migration Plan, Sizing & Rust-Side Reach
 
-### 5.1 Stage D — Cycle GC Trigger Hygiene (D1) & Intrusive `HeapHeader` Collector (D2)
+Every stage is independently screenable with **zero double-payment** (`L1`/`L2` are built and ASM-gated once on final `ExecFrame`). All reach ranges below are **derived exclusively from measured Rust-side absolute cost pools at `64bb7ac5`** ([diagnostics §5.3](../diagnostics/T077-structural-ng-gap/README.md#53-rust-side-absolute-removable-cost-pools-23-cases-m-retired-insns-directional); Dev10 Rust total `119,461.1M`, directional arm64 — **never** M1 acceptance gates). Each stage requires its own frozen performance unit plan and iMac v7 6-layout formal verification.
 
-Targets Rust's **`1,518.7M` `gc` pool** on Dev10, concentrated in **`meriyah/parse` (`1,141.4M = 12.5%` leaf / `~14.2%` inclusive stack)**, `cdjs` (`581.5M = 10.7%`), and `papaparse` (`377.3M = 4.3%`) ([diagnostics §6.1](../diagnostics/T077-structural-ng-gap/README.md#61-cycle-gc-attribution-meriyahparse-125-leaf--142-inclusive-stack-vs-ng-5)).
-- **D1 (Safe Rust, `0.5–1 eng-wk`)**: Replace fixed `AUTO_GC_DEBT_THRESHOLD = 32_768` (`gc.rs:148`) with a live-heap-proportional threshold matching NG (`max(MIN, live + live / 2)`), and eliminate the back-to-back double GC on exit (`drain_promise_jobs_with_mode` + `teardown_when_orphaned` with zero intervening allocations).
-- **D2 (Confined `unsafe` + Miri, `2–3 eng-wk`)**: Embed intrusive doubly-linked list pointers + `gc_trial_rc: u32` + `gc_color: u8` in `HeapHeader` for cycle-capable objects, deleting the 6 `WeakBucket` Vecs, per-allocation `Weak::downgrade`, `Weak::upgrade`, and `GcIdentityMap` `hashbrown::HashMap` (matching NG `JS_RunGC`, `quickjs.c:6958-7089`). Confined to one `#[allow(unsafe_code)]` module with `// SAFETY:` proofs, `debug_assert!` checks, and Miri unit tests per `AGENTS.md`.
+| Order / Stage | Size (eng-wk) | Scope & Deletions | Mandatory Local `x86_64` v7 ASM / Miri Pre-Gate | Directional Expected Reach (Derived from Rust Absolute Pools) | Correctness & iMac v7 Checks |
+| --- | :---: | --- | --- | --- | --- |
+| **1. A1** | 0.5–1 | Collapse `27×` inlined `drop_erased_header` in `dispatch.rs` into 1 `#[cold] #[inline(never)]` helper. No ABI or loop change. | `drop_erased_header` calls `27 → <= 2`; `< 14,880 B`; `subq <= 152` (target `<= 136`), `(%rbp) <= 229` (target `<= 190`); `%rbx`/`%r12` preserved. | `dispatch_core` (`62.51B`): **Dev10 `-0.2% .. -0.6%`** insns; frees `x86_64` spill/i-cache headroom for all later stages. | `check.sh`, `compare-qjs.sh`, Test262; iMac v7 screen. |
+| **2. T0** *(Top-Level & `REF_HOOKS`)* | 1–1.5 | Decouple `REFERENCE_HOOKS` from `SLOW` (`allow_fast_calls`, `FLAG_*_STATIC`); fast 2-load `GlobalBindingCache` load/store for `HAS_GLOBAL_ROOT` scripts & sloppy globals (`eval`/delete/accessor invalidation preserved). | `run_frame_dispatch::<false>` `<=` A1 `subq`/`(%rbp)`; `t-top.js` drops `>3×`; `FastCl > 0` on `top_level_fn` / `date-format-tofte` / `audio-oscillator`. | **`top_level_fn`** (`16.17B`: `7.34B` `binding` + `3.92B` `loop_ex`): **`-60% .. -72%`**; **`bitops`** (`856M`: `518M` `binding`): **`-55% .. -70%`**; **`math-partial-sums`** (`347M`: `136M` `binding`): **`-30% .. -45%`**; **`global_read`** (`10.28B`: `5.73B` `binding`): **`-35% .. -50%`**; **Dev10 `-0.5% .. -1.5%`** (global reads + driver loops). | Same + Test262 global/eval/delete/accessor/strict-mode tests; iMac v7 formal. |
+| **3. B** *(Unified `ExecFrame`)* | 4–6 | Compile-time `FrameTemplate` + single `ExecFrame` (`<= 64 B`) on `frame_bank.frames`; in-dispatch ordinary/capturing/`arguments`/`new` (absorbs/subsumes `S19.6`)/`super`/return/T4. Deletes `FastFrame`/`FastCtx`/`materialize_fast_frames`, `DirectLeafTemplate`, `ActiveFrameCache` copies. | `run_frame_dispatch` `<=` A1 bound; inline hot `Return <= 40` insns; **Miri clean on Invariant B7 capacity-overflow & growth tests**; `unsafe` confined to `unchecked/`. | `materialize` share of `loop_exits` (`~3.4–4.9B`) + `40–60%` of Rust `call_return` (`12.71B` → `5.1–7.6B`): **Dev10 `-7.1% .. -10.5%`** (Top-5 `-11% .. -17%`); `recursive_call_tree` (`3.08B / 8.95B` `call_ret`) **`-20% .. -30%`**; `controlflow-rec` (`77.8M / 174M`) **`-25% .. -35%`**; `captured_write` (`2.70B / 7.91B`) **`-15% .. -25%`**. | Same + Test262 `call`/`new`/`super`/`arguments`/`class`/`eval` + recursion limits; iMac v7 formal (`MatEv` deleted, `GenFrm` `-90%+`). |
+| **4a. L1** *(3-GPR Arity Walls on `ExecFrame`)* | 1–1.5 | Introduce Phase-1 `DispatchCtx` (`ExecCtx: Copy` + `with_window`); convert the 3 arity walls (`try_binary_slow`, `try_compare_jump_false_general`, `try_fast_global_op`) on final `ExecFrame` to 3-GPR `(&mut DispatchCtx, RegInst)`. | `<=` B `subq`/`(%rbp)`; **0 stack-arg `pushq`** at the 3 call sites; **`try_binary_slow` router disassembly confirms `jmp` (not `callq`)**; `regs`/`pc` confirmed in callee-saved GPRs on hot inline arms; numeric/cmp helpers `<= 72/80` and `<= 56/23`. | S18.3/S19.2 captured `StrictEq`/`StrictNe` bounces + remaining global helper calls: **Dev10 `-1.0% .. -2.2%`** (`1.2–2.6B` of `binding_slow` + `loop_exits`). | Same + Test262 binary/comparison/global slices; iMac v7 formal. |
+| **4b. L2** *(Hybrid Zero-Exit Loop on `ExecFrame`)* | 2–3 | Hybrid `'reload` / `'inner` `COLD_TABLE` zero-exit loop (Option C: ~18 inline ops + `_ => COLD_TABLE[op](vm, inst)`). Deletes outer `Vm::dispatch` bounce completely. | `run_frame_dispatch` `~4–6 KB`, **`subq <= 96`, `(%rbp) <= 80`**; disassembly confirms `regs`/`pc` in callee-saved GPRs with **zero per-op reloads from `DispatchCtx`** on hot inline arms; Miri clean on `with_window`. *(Fallback: Option B full table.)* | Remaining outer-bounce `loop_exits` (`~2.6–4.1B`): **Dev10 `-2.2% .. -3.5%`** insns + estimated `3–6%` `x86_64` wall lift on spill-heavy Dev cases (`lodash`, `moment`, `immutable`). | Same + Miri on `unchecked`; iMac v7 6-layout formal + held-out non-regression. |
+| **5. C** *(Function Binding/Operand Opcodes)* | 3–4 | Distinct function-body opcodes (`LoadReg`/`LoadUpvalue`/`LoadCell`/`LoadDynamic`), int32 bitwise ops, `GetLength`, dead loop `BindingBoundary` elision (capturing fns). Deletes `FLAG_*_STATIC` & 12-guard hot `load_local_slow`. | `run_frame_dispatch` stays within L2 bound (`subq <= 96`, `(%rbp) <= 80`). | `45–70%` of remaining function-body `binding_slow` (`diff 2.52B`, `immutable 1.85B`, `moment 1.33B`, `lodash 0.88B`, `captured_write 1.50B`): **Dev10 `-3.0% .. -4.8%`**; `crypto-md5` **`-20% .. -30%`**; `captured_write` extra `-10% .. -15%`. *(Excludes T0 gains!)* | Same + Test262 `let`/`const`/`var`/`with`/`for`/`eval`/`module` + env-model invariant tests; iMac v7 formal. |
+| **6. D1 / D2** *(Cycle GC)* | 0.5–1 / 2–3 | D1: live-proportional GC threshold + fix double exit GC. D2: intrusive `HeapHeader` list + mark/trial-rc, deleting `WeakBucket` Vecs & `GcIdentityMap`. | Miri clean on D2 intrusive `HeapHeader` module. | `55–80%` of Rust `gc` (`1.52B` Dev10; `1.14B` `meriyah`, `0.58B` `cdjs`): **Dev10 `-0.7% .. -1.0%`**, **`meriyah` `-8% .. -11%`**, `cdjs` `-5% .. -8%`. | Same + cycle-GC stress tests + Miri; iMac v7 formal + peak RSS gate. |
+| **7. E** *(Cached `KeyId` & Enum)* | 1.5–2 | Cached `KeyId`/hash on `JsString`; 4-entry polymorphic `KeyId` `EnumerateKeysCache` skipping `NameSet<JsString>` on clean proto chains; `KeyId` `ForInKeyIsEnumerable`. | N/A (not in dispatch). | `50–75%` of Rust `strings_keys` (`4.79B` Dev10): **Dev10 `-2.0% .. -3.0%`** (`2.4–3.6B`), **`meriyah` `-6% .. -9%`**, `moment` `-4% .. -7%`, `diff` `-3% .. -5%`. | Same + Test262 `for-in`/`Object.keys`/Proxy `ownKeys`; iMac v7 formal (`property_text_probes` `-70%+`). |
 
-### 5.2 Stage E — Cached-Atom `JsString` & `KeyId`-Native Enumeration (`1.5–2 eng-wk`)
-
-Targets Rust's **`4,787.4M` `strings_keys` pool** (`4.0%` of Dev10 Rust: `moment 2,079.3M`, `papaparse 970.1M`, `meriyah 847.1M`, `diff 842.9M`) plus `8.32M` Dev10 `property_text_probes` ([diagnostics §6.2](../diagnostics/T077-structural-ng-gap/README.md#62-property-key--enumeration-attribution-strings_keys-30376m-dev10-8471m-meriyah-15883m-moment-7640m-diff)).
-1. Add interior-mutable `Cell<u32>` `cached_key_id` + cached 32-bit hash on heap `JsString`s so dynamic `obj[str]` (`GetProp`/`SetProp`) bypasses `AtomTable` byte hashing on hit.
-2. Upgrade `EnumerateKeysCache` to 4-entry polymorphic `(LayoutId, proto_epoch) -> Arc<[KeyId]>` inside `COLD_TABLE`; skip `NameSet<JsString>` entirely when prototype chain has 0 enumerable keys (else dedup by `KeyId`), and pass `KeyId` directly to `ForInKeyIsEnumerable`.
-
----
-
-## 6. Bisectable Staged Migration Plan, Sizing & Rust-Side Reach
-
-All reach ranges below are **estimated from measured Rust-side absolute instruction pools** at `64bb7ac5` (Dev10 Rust total = `119,461.1M`; directional arm64 — **never** M1 acceptance gates). Every sub-step is independently screenable, requires a frozen performance unit plan, and is adjudicated only on the iMac v7 6-layout panel.
-
-| Stage | Size (eng-wk) | Scope & Deletions | Stage B Prereq? | Mandatory Local `x86_64` v7 ASM Pre-Gate | Directional Expected Reach (Derived from Rust Absolute Pool) | Correctness & iMac v7 Verification |
-| --- | :---: | --- | :---: | --- | --- | --- |
-| **A1** | 0.5–1 | Collapse `27×` inlined `drop_erased_header` in `dispatch.rs` into one `#[cold] #[inline(never)]` overwrite-drop helper. No ABI or loop change. | No *(run first for headroom)* | `drop_erased_header` calls `27 → <= 2`; padded size `< 14,880 B`; `subq <= 152` (target `<= 136`), `(%rbp) <= 230` (target `<= 190`); `%rbx`/`%r12` preserved. | `dispatch_core` (`62.51B`): **Dev10 `-0.2% .. -0.6%`** insns (`0.2–0.7B`); primary payoff is `x86_64` spill/i-cache headroom. | `check.sh`, `compare-qjs.sh`, Test262; iMac v7 screen confirming zero regression + freed ASM budget. |
-| **A2** | 1–1.5 | Introduce Phase-1 `DispatchCtx<'s,'r,'c>` (zero `&mut Vm`); convert **only** the 3 arity walls (`try_binary_slow`, `try_compare_jump_false_general`, `try_fast_global_op`) to 3-GPR `(&mut DispatchCtx, RegInst)`, unblocking S18.3/S19.2 captured `StrictEq`/`StrictNe`. | Soft *(establishes `DispatchCtx`)* | `run_frame_dispatch` `<=` A1 `subq`/`(%rbp)`; **0 stack-arg `pushq`** at the 3 call sites; **`regs`/`pc` verified in callee-saved GPRs** on hot inline arms; **`try_binary_slow` router disassembly confirms `jmp` (not `callq`)**; numeric/cmp helpers stay `<= 72/80` and `<= 56/23`. | `binding_slow` (`7.95B`) + S19.2 bounces in `loop_exits` (`7.52B`): **Dev10 `-1.0% .. -2.5%`** (`1.2–3.0B`); `global_read` `-10% .. -25%`, `bitops` `-10% .. -20%`. | Same + Test262 binary/comparison/global slices; iMac v7 formal. |
-| **A3** | 2–3 | Hybrid `'reload` / `'inner` zero-exit dispatch (Option C: ~18 inline ops + `_ => COLD_TABLE[op](vm, inst)`). Deletes outer `Vm::dispatch` bounce for depth-0/rare ops. | **Hard prereq** | `run_frame_dispatch` `~4–6 KB`, **`subq <= 96`, `(%rbp) <= 80`**; disassembly confirms `regs_ptr`, `pc` (and `frame`/`active`) in callee-saved GPRs with **zero per-op reloads from `DispatchCtx`** on hot inline arms; single `COLD_TABLE` call outside `'inner`. *(Fallback: Option B full table.)* | `35–55%` of Rust `loop_exits` (`7.52B` → `2.6–4.1B`): **Dev10 `-2.2% .. -3.5%`** insns + estimated `3–6%` `x86_64` wall lift on spill-heavy cases (`lodash`, `moment`, `immutable`). | Same + Miri check on `unchecked` segment boundary; iMac v7 6-layout formal + held-out non-regression. |
-| **B** | 4–6 | Uniform compile-time `FrameTemplate` + `ExecFrame` on `frame_bank`; in-dispatch ordinary/capturing/`arguments`/`new` (absorbs/subsumes `S19.6`)/`super`/`SLOW`-caller calls; unified return & T4 callbacks. Deletes `FastFrame`/`FastCtx`/`materialize_fast_frames`, `DirectLeafTemplate`, `ActiveFrameCache` copies. | — | `run_frame_dispatch` stays within A3 bound (`subq <= 96`, `(%rbp) <= 80`, `regs`/`pc` callee-saved); inline hot `Return` `<= 40` insns. | Remaining `loop_exits` (`~3.4–4.9B`) + `40–60%` of Rust `call_return` (`12.71B` → `5.1–7.6B`): **Dev10 `-7.1% .. -10.5%`** (`8.5–12.5B`; Top-5 `-11% .. -17%`); `top_level_fn` `-60% .. -70%`, `recursive_call_tree` `-20% .. -30%`. | Same + Test262 `call`/`new`/`super`/`arguments`/`class`/`eval` + recursion limits; iMac v7 formal (`MatEv` deleted, `GenFrm` `-90%+`). |
-| **C** | 3–4 | Distinct compile-time binding/operand opcodes (`LoadReg`/`LoadUpvalue`/`LoadCell`/`LoadGlobalCached`/`LoadDynamic`), int32 bitwise ops, `GetLength`, dead loop `BindingBoundary` elision. Deletes `FLAG_*_STATIC` & 12-guard hot `load_local_slow`. | — | `run_frame_dispatch` stays within A3 bound (`subq <= 96`, `(%rbp) <= 80`); `LoadGlobalCached` inline path `<= 8` insns. | `50–75%` of remaining Rust `binding_slow` (`7.95B` → `4.0–6.0B`): **Dev10 `-3.3% .. -5.0%`**; `bitops` `-55% .. -70%`, `math-partial-sums` `-30% .. -45%`, `crypto-md5` `-20% .. -30%`, `global_read` `-35% .. -50%`. | Same + Test262 `let`/`const`/`var`/`with`/`for`/`eval`/`module` + env-model invariant tests; iMac v7 formal (`BindBnd` `-90%+`). |
-| **D1 / D2** | 0.5–1 / 2–3 | D1: live-proportional GC threshold + fix double exit GC. D2: intrusive `HeapHeader` linked list + mark/trial-rc, deleting `WeakBucket` Vecs & `GcIdentityMap`. | — | N/A (not in dispatch). | `55–80%` of Rust `gc` (`1.52B` Dev10; `1.14B` `meriyah`, `0.58B` `cdjs`): **Dev10 `-0.7% .. -1.0%`**, **`meriyah` `-8% .. -11%`**, `cdjs` `-5% .. -8%`. | Same + cycle-GC stress tests + **Miri** on D2 intrusive `HeapHeader`; iMac v7 formal + peak RSS gate. |
-| **E** | 1.5–2 | Cached `KeyId`/hash on `JsString`; 4-entry polymorphic `KeyId` `EnumerateKeysCache` skipping `NameSet<JsString>` on clean proto chains; `KeyId` `ForInKeyIsEnumerable`. | — | N/A (not in dispatch). | `50–75%` of Rust `strings_keys` (`4.79B` Dev10): **Dev10 `-2.0% .. -3.0%`** (`2.4–3.6B`), **`meriyah` `-6% .. -9%`**, `moment` `-4% .. -7%`, `diff` `-3% .. -5%`. | Same + Test262 `for-in`/`Object.keys`/Proxy `ownKeys`; iMac v7 formal (`property_text_probes` `-70%+`). |
-
-**Cumulative directional reach (A1–E)**: **~`-16.5% .. -26%`** on Dev10 retired instructions (moving `1.156×` → `~0.85–0.96×` NG, plus `x86_64` spill wall recovery from A1/A3 closing iMac's `1.27×` wall gap below `1.00×` NG), while resolving every current `>1.2×` outlier across Dev, Ext45, Broad, and Sentinel.
+**Cumulative directional reach (`A1`–`E`)**: **~`-16.5% .. -27%`** on Dev10 retired instructions (`1.156× → ~0.85–0.96×` NG, plus `x86_64` spill wall lift from `A1`/`L2` closing iMac's `1.27×` wall gap below `1.00×` NG), while resolving every current `>1.2×` outlier across Dev, Ext45, Broad, and Sentinel without double-counting across stages.
 
 ---
 
-## 7. Key Risks & Mitigations
+## 8. Key Risks & Mitigations
 
-1. **A2/A3 LLVM register promotion or tail-call misses**: Mitigated by mandatory local `x86_64` v7 ASM pre-gates checking actual `jmp` (not `callq`) and zero per-op memory reloads on hot inline arms. Escape hatches: shrink A3 inline op set (18 → 12 ops) or switch to Option B full 256-entry handler table.
-2. **A3/B `ExecFrame` micro-call regression (`recursive_call_tree`)**: Keep `ExecFrame <= 64 B` and inline `flags == 0` return `<= 40` insns; screen `recursive_call_tree` on the first Stage B build before adding `arguments`/`new`/`super`.
-3. **Stage C `eval`/`with`/TDZ edge cases**: Keep `LoadDynamic`/`StoreDynamic` isolated in `COLD_TABLE` and verify full Test262 lexical/eval/with coverage.
-4. **Stage D2 intrusive `unsafe` GC & peak RSS**: Land safe D1 first (captures >50% of `meriyah`'s GC win immediately); require Miri-clean unit tests and bounded iMac peak RSS for D2.
-5. **Stage 19 merge coordination (`S19.4`/`S19.5`/`S19.6`)**: Stage 19 lands first on `main`; A1/A2/A3 rebase cleanly on top (`S19.4` orthogonal, `S19.5` slots into `COLD_TABLE`, `S19.6` either unified into or delivered by Stage B).
+1. **Stage T0 global invalidation edge cases**: Direct `eval` declaring global lexicals, `delete globalThis.x`, `Object.defineProperty` getter/setter/non-writable transitions, and `with` must bump `realm_binding_generation` or `global_layout_id`. Gate on full Test262 `global`/`eval`/`strict-mode` + targeted invalidation unit tests.
+2. **Stage B `FrameStorage` growth & micro-call overhead**: Enforce Invariant B7 under Miri on forced capacity-overflow + unwind tests; keep `ExecFrame <= 64 B` and hot return `<= 40` insns, screening `recursive_call_tree` early.
+3. **Stage L1/L2 LLVM tail-call or register-promotion misses**: Mandatory local `x86_64` v7 ASM pre-gates confirming `jmp` (not `callq`) and zero per-op reloads on hot arms; escape hatches: shrink L2 inline op set (18 → 12) or fall back to Option B full 256-entry handler table.
+4. **Stage D2 intrusive `unsafe` GC & RSS**: Ship safe D1 first (>50% of `meriyah`'s GC win immediately); require Miri-clean unit tests and bounded peak RSS on iMac for D2.
+5. **Stage 19 coordination (`S19.4`/`S19.5`/`S19.6`)**: Stage 19 lands first on `main`; `A1`/`T0`/`B` rebase cleanly on top (`S19.4` orthogonal, `S19.5` slots into `COLD_TABLE` in `L2`, `S19.6` absorbed into or delivered by `B`).
