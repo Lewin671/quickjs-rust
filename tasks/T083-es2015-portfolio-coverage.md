@@ -1,16 +1,22 @@
 # T083: ES2015+ portfolio coverage
 
 - Status: active.
-- Implementation: none.
-- Verified at: the coverage audit below was taken at `64bb7ac5`
-  (source scan of the 86 non-held-out portfolio cases plus the lead's own
-  count of `let`/`const` in the ten development libraries).
+- Implementation: the driver `benchmarks/development/d3-delaunay.js` is on
+  `main` but **not wired into any manifest**, because wiring it in needs a new
+  policy version (below). It is inert until then.
+- Verified at: driver verified at `f3ffb695` on local arm64 -- checksum
+  `edf5e468` identical on `qjs --raw` and `quickjs-ng --script`, and again
+  through the lane's own `tools.benchmark.development run --blocks 1`
+  (candidate `631.4 ms`, NG `464.5 ms`); `./scripts/check.sh` ok with the
+  driver present. The coverage audit below was taken at `64bb7ac5`.
 - Evidence: [coverage gap](diagnostics/T077-structural-ng-gap/README.md),
-  §"portfolio coverage".
-- Unresolved: whether held-out also needs an ES2015+ case.
-- Next action: write the `d3-delaunay` driver (selection recorded below), check
-  its checksum agrees on both engines, then qualify its per-case band on the
-  iMac under the v7 policy.
+  §"portfolio coverage"; the selection record and measurements below.
+- Unresolved: whether held-out also needs an ES2015+ case; the v8
+  qualification chain has not been run.
+- Next action: run the policy **v8** qualification chain on the iMac
+  (below), then commit the manifest entry and v8 together. Must not start
+  until [T082](T082-structural-ng-gap.md)'s Stage A1 and Stage Lex are
+  measured and merged under v7.
 
 ## Goal
 
@@ -77,6 +83,70 @@ one line. The portfolio therefore evaluates the engine on 2010-era idioms,
 where it beats NG, and is close to blind on the idioms where local directional
 measurement puts it `1.61x` (`for (let ...)`) to `2.30x` (loop-body `const`)
 behind NG inside ordinary functions, and far worse at top level.
+
+## Why this needs policy v8, not an additive band
+
+Every qualified policy binds `development_manifest_sha256`
+(`tools/benchmark/layout_policy.py:122`), so an eleventh development case
+makes v7 itself unloadable: `load_policy` raises `layout policy development
+manifest mismatch`, and `tools/benchmark/tests/test_development.py:111` pins
+the suite count at ten. The manifest entry therefore cannot be committed
+before the new policy exists -- not even on a branch, since the hook runs
+these tests. The driver alone is inert and is committed.
+
+Pin values, so the manifest entry can be rebuilt mechanically:
+
+- package `d3-delaunay@6.0.6`, npm, ISC, evidence
+  `https://www.npmjs.com/package/d3-delaunay/v/6.0.6`
+- tarball `https://registry.npmjs.org/d3-delaunay/-/d3-delaunay-6.0.6.tgz`
+- tarball `sha256` `642eef95edb32cba9b7c7d2d6dc0c201fad3f7ce4f9a45c5c13c0f253b8621d1`
+- integrity `sha512-DMQIEvSJhZCB6pwedcXaAlQ+MeKU5LlM2XakKtc73b/VM+RBiI1SRXycOEOKg2jsKj4zZ9F0KGYG6nCGwwWu/g==`
+- file `dist/d3-delaunay.js` `sha256`
+  `8a77df6ab77345f39106bdf019cb6a2d65209d6bc2cd5d86af79a312806da1b6`
+- case id `d3-delaunay/tessellate`, `expected_checksum` `edf5e468`,
+  `reference_median_ns` `850000000.0`, `timeout_seconds` `60`
+
+## Qualification chain (iMac, serialized through `scripts/imac-bench.sh`)
+
+The additive development path is the one [T057](archive/T057-development-policy.md)
+used for v3 and [T081](archive/T081-cgu1-layout-policy-v7.md) used for v7;
+`docs/layout-policy-artifacts.md` owns the artifact contracts. Five phases, in
+order, each its own job, every job with `--timing`:
+
+1. `layout_development_a2` over the eleven-case lane, six placements, five
+   pairs: freezes the new case's `wall_band` and `instruction_band` envelope.
+   New envelopes come only from five-pair A2; longer runs qualify them and
+   never widen them.
+2. 30-pair development A/A and its automatic power continuation.
+3. Sealed 86+1-case 30-block `workers-4` formal A/A.
+4. The retained formal case continuation.
+5. `layout_development_qualification` publish: replays every input and writes
+   `benchmarks/policies/imac-x86_64-rust1.95-fat1-layout-v8.json` with its
+   actual qualification state. The publisher refuses to transplant bands to a
+   new host or recipe, so v8 must keep v7's recipe exactly: only the lane
+   inventory changes.
+
+v8 differs from v7 by one case and its bands, so Stage `<= Lex` numbers
+measured under v7 stay comparable; T081's "no number converts across the
+recipe boundary" rule is about the recipe, which v8 must not touch.
+
+## Measured behaviour of the chosen case
+
+Local arm64, directional, at the Stage 19 head `f3ffb695`, whole process,
+`/usr/bin/time -l` retired instructions:
+
+| phase (cumulative) | NG | rust | cumulative | marginal |
+|---|---:|---:|---:|---:|
+| Delaunay construction + index fold | `1.421B` | `2.570B` | `1.809x` | -- |
+| `+ find` with per-iteration closures | `4.964B` | `9.573B` | `1.929x` | `1.977x` |
+| `+ for-of` over `neighbors` generators | `5.068B` | `10.077B` | `1.989x` | `4.849x` |
+| `+ Voronoi` cells, `contains`, hull | `5.452B` | `10.907B` | `2.000x` | `2.158x` |
+
+At `2.00x` the case would be the worst in the development lane by a wide
+margin (`immutable 1.729` is today's worst) and it is the only case that
+exercises `for-of`, generators and per-iteration closure capture at all.
+Sizing the generator phase is what uncovered
+[T082](T082-structural-ng-gap.md) gap 3, the `17x` iteration-protocol cost.
 
 ## Constraints
 

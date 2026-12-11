@@ -12,10 +12,13 @@
   [attribution and ASM](diagnostics/T077-structural-ng-gap/README.md).
   Lead-side reproductions are in `tmp/qjs-ng-gap/` in the workspace (local
   arm64, directional only).
-- Unresolved: the portfolio cannot see the ES2015+ cliff (below); each stage
-  still needs its own frozen performance unit before runtime code is written.
+- Unresolved: the portfolio cannot see gap 2 or gap 3 below; each stage still
+  needs its own frozen performance unit before runtime code is written; the
+  plan document itself still shows the two-gap framing and the pre-`Iter`
+  stage order.
 - Next action: implement **Stage A1** then **Stage Lex** (plan §7), each with
-  its local `x86_64` ASM pre-gate, then one iMac v7 formal plus held-out.
+  its local `x86_64` ASM pre-gate, then one iMac v7 formal plus held-out; then
+  attribute and freeze **Stage Iter** (decision 4).
 
 ## Goal
 
@@ -32,7 +35,7 @@ by headroom `A1` and `B` change. `L1`/`L2` deliberately land after Stage `B`
 so the low-arity handler ABI and the zero-exit loop are verified once,
 against the final frame representation, instead of twice.
 
-## Two independent gaps, not one
+## Three independent gaps, not one
 
 Keeping these apart matters, because the measured lane gap and the largest
 per-case ratios have different causes.
@@ -55,7 +58,45 @@ per-case ratios have different causes.
 The development libraries we trail worst (`immutable 1.729`, `meriyah 1.641`,
 `lodash 1.594`, `moment 1.389`) are not explained by gap 2: `lodash`,
 `immutable`, `moment`, `matter-js` and `big.js` contain **zero** `let`/`const`.
-Gap 2 is additional, not an explanation of gap 1.
+Gaps 2 and 3 are additional, not an explanation of gap 1.
+
+3. **What the portfolio does not measure at all: the iteration protocol.**
+   Discovered 2026-12-11 while sizing [T083](T083-es2015-portfolio-coverage.md)'s
+   case. Local arm64 directional at the Stage 19 head (`f3ffb695`), 480,000
+   element steps **inside a function**, `/usr/bin/time -l` retired
+   instructions per element:
+
+   | construct | NG | rust | ratio |
+   |---|---:|---:|---:|
+   | `for (var k = 0; k < a.length; k++)` over a 512-array | `405` | `455` | `1.13x` |
+   | `for (var v of a)` | `429` | `7,454` | **`17.37x`** |
+   | `for (let v of a)` | `458` | `8,002` | `17.47x` |
+   | `for (const v of a)` | `458` | `8,016` | `17.49x` |
+   | `for (const v of set)` | `325` | `5,896` | `18.14x` |
+   | `[...a]` spread | `361` | `6,617` | `18.32x` |
+   | `for (const c of string)` | `1,099` | `5,996` | `5.46x` |
+   | `for (const v of generator())` | `1,296` | `10,053` | `7.76x` |
+
+   Three things this says. The `var` row rules out lexical binding as the
+   cause: `var`, `let` and `const` cost within `8%` of each other, so gap 2
+   accounts for `~550` of the `~7,500`. The per-element cost barely moves with
+   array length (`8,874` at `len=8`, `8,021` at `len=512`), so it is a
+   per-step cost, not per-iterator setup. And rust's absolute cost is nearly
+   flat across sources (`5,900`-`8,000`) while NG's varies `325`-`1,296`: NG
+   has fast paths per iterator kind and we have none.
+
+   Mechanism, read off the source: `RegOp::IteratorStep` is handled in
+   `bytecode/vm/rare_ops.rs:141` and is listed in
+   `bytecode/vm/unchecked/mod.rs:116`, so **every element of every `for-of`
+   exits the inner dispatch loop**, and the step itself runs the fully generic
+   protocol (`iterator/protocol.rs:24`): a generic `call_function` for `next`
+   with a freshly heap-allocated `Vec` of arguments, then a **string-keyed**
+   `property_value(result, "done")` lookup, on every element.
+
+   This reaches `for-of`, spread, array and object destructuring from
+   iterables, `Array.from`, `yield*`, and `Map`/`Set` iteration -- most of how
+   modern JavaScript loops. `0/86` portfolio cases exercise it hot, which is
+   why eighteen stages of this campaign never saw it.
 
 The same run puts the broad lane at `0.7548x` NG overall, with the losses
 concentrated exactly where Stages `Lex` and `T0a` aim:
@@ -81,10 +122,27 @@ Kraken `0.709`, JetStream subset `0.989`, SunSpider `0.985`.
    see a `1.6-2.3x` regression range is not fit to adjudicate this campaign.
    Constraints: a real third-party library or script, pinned and hash-verified
    like every other case, chosen for idiom coverage before measurement; its
-   per-case band qualified on the iMac under the v7 policy before any stage
-   cites it; never a synthetic micro-case shaped to move a number. Owned by
-   [T083](T083-es2015-portfolio-coverage.md).
-4. **No reach figure from a local arm64 profile becomes a gate.** Gates come
+   per-case band qualified on the iMac before any stage cites it; never a
+   synthetic micro-case shaped to move a number. Owned by
+   [T083](T083-es2015-portfolio-coverage.md). Adding a case turns out to
+   require a **new policy version**, not an additive band: every qualified
+   policy binds `development_manifest_sha256`
+   (`layout_policy.py:122`), so an eleventh case makes v7 unloadable. v8 is
+   therefore qualified only **after** A1 and Lex are measured and merged under
+   v7, so no in-flight stage has its policy changed underneath it.
+4. **Stage `Iter` is inserted as the next stage after `Lex`**, and would have
+   outranked `Lex` had gap 3 been measured before the plan was frozen. Scope:
+   an in-dispatch `IteratorStep` that does not exit the inner loop, plus a
+   fast path per built-in iterator kind (array, string, `Map`, `Set`,
+   generator) that skips the generic `call_function`, the per-step argument
+   `Vec` and the string-keyed `"done"` lookup. Its reach is `~7,000`
+   instructions per element on the most common loop in modern JavaScript,
+   against `~550` for `Lex`'s per-iteration scope on the same loop. It is not
+   promoted ahead of `Lex` only because `Lex` is already in flight and
+   stopping it would waste the work; it is **not** re-ordered behind `T0a` or
+   `B`. Per decision 1 it gets its own frozen attribution before any runtime
+   code is written, since the `~7,000` figure is local arm64 and directional.
+5. **No reach figure from a local arm64 profile becomes a gate.** Gates come
    from `benchmarks/policies/` per-case bands, as T081 established. The plan's
    ranges are for ordering work, nothing else.
 
@@ -103,7 +161,11 @@ Kraken `0.709`, JetStream subset `0.989`, SunSpider `0.985`.
 - [ ] Stage Lex landed; `for (let ...)` in a function body no worse than
       `for (var ...)` against NG, with per-iteration closure semantics and
       TDZ behaviour unchanged.
-- [ ] ES2015+ coverage qualified in the portfolio (T083).
+- [ ] Stage Iter landed; `for-of` over an array, a `Set` and a generator, and
+      spread, all below `1.00x` NG per element, with iterator-protocol
+      semantics (`next`/`return`/`throw` overrides, abrupt completion and
+      `IteratorClose`) unchanged.
+- [ ] ES2015+ coverage qualified in the portfolio as policy v8 (T083).
 - [ ] Every lane and the held-out set below `1.00x` NG.
 
 ## Verification
