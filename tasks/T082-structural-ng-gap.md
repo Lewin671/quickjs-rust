@@ -93,6 +93,12 @@ Gaps 2 and 3 are additional, not an explanation of gap 1.
    with a freshly heap-allocated `Vec` of arguments, then a **string-keyed**
    `property_value(result, "done")` lookup, on every element.
 
+   A `sample` profile of the array `for-of` loop confirms the exit directly:
+   `4003` of `4010` samples sit in `Vm::dispatch::<false>`, the **outer**
+   bounce loop, and `6` in `run_frame_dispatch::<false>`, the inner loop where
+   ordinary work runs. For this construct the inner loop is effectively
+   unused.
+
    This reaches `for-of`, spread, array and object destructuring from
    iterables, `Array.from`, `yield*`, and `Map`/`Set` iteration -- most of how
    modern JavaScript loops. `0/86` portfolio cases exercise it hot, which is
