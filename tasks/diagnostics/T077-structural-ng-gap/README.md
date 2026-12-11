@@ -1,0 +1,233 @@
+# T077 Structural NG-Gap Diagnostic Inventory (`64bb7ac5`)
+
+- **Base revision**: `64bb7ac5fe96a4cc044589c57fe0900dca8f1d07` (`main`, post-Stage 19 S19.1/S19.2 screen adjudication; `crates/` identical to Stage 19 baseline `88c9eee2` / `a5ff9891`).
+- **Companion design draft**: [T077-structural-ng-gap.md](../../proposals/T077-structural-ng-gap.md) (**DRAFT**, not frozen).
+- **Provenance & hard disclaimers**:
+  - All profiling and instruction counts below were measured locally on macOS `aarch64` (`Apple Silicon`) at `64bb7ac5` using the exact `tools/benchmark/build_cache.py` `RUST_RECIPE` (`codegen-units=1`, `lto="fat"`, `opt-level=3`, `panic="abort"`, `--features agents`, `CARGO_ENCODED_RUSTFLAGS="-Csymbol-mangling-version=v0\x1f-Cllvm-args=-align-all-functions=4"`), compared against QuickJS-NG (`third_party/quickjs-ng/build/qjs`).
+  - **All `aarch64` timings, cycles, and instruction attributions are directional only.** No acceptance gate is derived from M1 profiles; all formal acceptance gates live exclusively in [imac-x86_64-rust1.95-fat1-layout-v7.json](../../../benchmarks/policies/imac-x86_64-rust1.95-fat1-layout-v7.json) (T081).
+  - All `x86_64` ASM measurements were cross-compiled locally for `x86_64-apple-darwin` at `64bb7ac5` with the exact same v7 `RUST_RECIPE` and verified to match Stage 19's `88c9eee2` x86_64 baseline (`run_frame_dispatch::<false>` `14,880 B`, `subq 152`, `(%rbp) 230`).
+  - Zero iMac jobs were submitted. `benchmarks/held-out*` was neither read nor profiled.
+  - Repeatable local script: `/Users/qingyingliu/Code/co-work-space/tmp/qjs-ng-gap/profile_gap.py` (`--perf-counters` and `--profile --sample-repeats 3`).
+
+---
+
+## 1. Call, Method, `new`, and Return Path Inventory (Task 1a)
+
+### 1.1 Call Tiers (5 distinct JS→JS tiers)
+
+| Tier | Entrypoint (`file:line`) | Admission Predicates | Fallback Trigger & Destination | Fallback / Per-Call Cost |
+| --- | --- | --- | --- | --- |
+| **T0** In-dispatch `FastFrame` trampoline | `dispatch.rs:495-617` → `FastCtx::{try_fast_call_local, try_fast_call_global, try_fast_call_or_resolved}` (`fast_frame.rs:758, 999, 1358`) | `!SLOW` (`vm.rs:443`: `allow_fast_calls = !SLOW`), `FAST_CALL_IN_DISPATCH` (`vm_call_fast.rs:28, 90`: `CLEAN_SIMPLE`, `contiguous_param_base != NO_REG`, `!has_dynamic_high_locals`, `!needs_ref_hooks`, `!lexical_this \|\| !uses_this`, `lexical_scope_proof == 0`, not `FAST_CALL_UNKNOWN`, not class ctor, no `arguments`/`super`/`capturing_closures`/`has_name_binding`/`eval`/`with`), `js_frames < max_js_frames`, `frame_ptr < frame_limit`, `avail_slots` sufficient; plain call requires `!uses_this \|\| (strict && !lexical_this)`, method call requires `strict \|\| !uses_this \|\| is_fast_object_receiver`. **`RegOp::New` (`dispatch.rs:568`) is never admitted.** | Any predicate failure returns `None` → `FastCtx::materialize_fast_frames` (`fast_frame.rs:1692`) flushes all shadow frames onto `active_storage` and exits `run_frame_dispatch` to outer `Vm::dispatch` (`vm.rs:420`). | Even on hit: `try_fast_call_local` (`404i`, `subq 120`, `61 rbp`), `try_fast_call_or_resolved` (`428i`, `subq 184`, `115 rbp`), `try_fast_call_global` (`542i`, `subq 120`, `131 rbp`), `install_owned_callee_active` copies 136-byte `ActiveFrameCache`. On fallback: materializes entire fast stack (`~199i` + per-frame `FrameHeader` flush + outer loop re-entry). |
+| **T1** Outer-loop `CLEAN_SIMPLE` direct-leaf push | `vm.rs:519-567` → `Vm::try_fast_call_local` (`vm_call_fast.rs:328`), `Vm::handle_call_global`, `Vm::try_fast_direct_construct` (`vm_call_fast.rs:597`) | `DirectLeafTemplate` present (incl. `FAST_CALL_UNKNOWN` lazy resolve, non-contiguous params, sloppy `this` coercion, `FAST_CALL_SLOPPY_DIRECT`, ordinary `new`, base-class `new` with direct/constant fields, `Function.prototype.call` in-place forwarding at `vm_call.rs:358-408`). | Missing `DirectLeafTemplate`, `has_dynamic_high_locals` (`k0x03`), `needs_ref_hooks`, derived ctor / `reads_new_target` / `creates_closures` ctor, native callee, proxy/non-callable → falls to `dispatch_call_slice` (`vm_call.rs:829`) or `dispatch_construct_slice` (`vm_call.rs:1086`). | Exits inner dispatch (`Vm::dispatch::<false>` `975i / subq 376`), calls `Vm::try_fast_call_local` (`852i / subq 264 / 179 rbp`) or `try_fast_direct_leaf_call_ool` (`799i / subq 184`), pushes 64-byte `FrameHeader` via `push_clean_direct_leaf` (`frame_bank.rs:203`), installs `ActiveFrameCache`, re-enters `run_frame_dispatch`. |
+| **T2** Outer-loop indexed cold-frame push | `vm_call.rs:1026, 1190, 1234` (`enter_indexed_function_activation`) → `prepare_full_frame_into_storage` (`vm_frame_init.rs:63`) | Indexed-only function with `has_dynamic_high_locals`, `needs_ref_hooks`, or constructor with `reads_new_target`/`creates_closures`. | Functions needing lexical/captured/arguments/super/eval env → T3. | `dispatch_call_slice` (`2,206i / subq 856 / 599 rbp`) or `dispatch_construct_slice` (`1,698i / subq 1,016 / 445 rbp`) + `prepare_full_frame_into_storage` (`3,850i / subq 648 / 745 rbp`) + `Box<ActivationContext>` + pooled `Box<ColdFrame>`. |
+| **T3** Outer-loop generic full-frame push | `vm_call.rs:1053, 1275, 1339` (`enter_function_activation`) → `prepare_full_frame_into_storage` (`vm_frame_init.rs:63`) | Capturing closures (`k0x01`, `75.8%` of `k0x01` in Stage 19 attribution), `arguments` (`14.6%`), `super` (`9.3%`), derived constructors, `eval`/`with`, rest/pattern params, `has_name_binding`. | None (general fallback). | Same `dispatch_call_slice` + `prepare_full_frame_into_storage` (`3,850i`) + upvalue `Vec` clone + `local_upvalues` / `ArgumentsRecipe` + `Box<ColdFrame>`. |
+| **T4** Re-entrant shared-stack Rust→JS callback | `function/call.rs:42-395` → `eval_shared_stack_direct_leaf` (`vm.rs:159, 196`) or `prepare_bytecode_call` → nested `Vm::run_completion` (`frame_stack.rs:119`) | Native builtin (`Array.prototype.{map,forEach,sort}`, `String.prototype.replace`, `JSON.parse` reviver, etc.) calling a JS callback. | Non-direct-leaf callbacks take generic `eval_call_bytecode`. | Pushes onto `active_storage` at `boundary_depth > 0`, runs nested `Vm::run_completion` (`521i / subq 200`), `eval_shared_stack_direct_leaf` (`103i / subq 320`). **1,503,289** entries on Dev10 (`lodash 562.5k`, `immutable 362.3k`, `meriyah 134.0k`). |
+
+### 1.2 Return Tiers (3 distinct return tiers)
+
+| Tier | Entrypoint (`file:line`) | Admission Predicates | Fallback & Cost |
+| --- | --- | --- | --- |
+| **R0** In-dispatch fast return | `dispatch.rs:1171` → `FastCtx::try_fast_return` (`fast_frame.rs:689`) | `fast_depth > 0`, `!SLOW`, `CLEAN_SIMPLE`, non-`CONSTRUCT`, `src` passes `fast_read_slot_hot`. | `190i / subq 40 / 14 rbp`. Clears `written_ranges` + prefix, pops shadow `FastFrame`, writes return slot into caller, stays in `run_frame_dispatch`. Fallback materializes fast frames → R1/R2. |
+| **R1** Outer-loop fast return | `vm.rs:512` → `Vm::try_fast_return_to_caller` (`frame_stack.rs:64`) | `frames.len() > boundary_depth + 1`, `CLEAN_SIMPLE`, `!CONSTRUCT_DERIVED`, `src` passes `fast_read_slot_hot`. | `642i / subq 184 / 92 rbp`. Handles `CONSTRUCT` object-return check, clears `written_ranges`, pops `FrameHeader`, calls `load_active_from_top()`, re-enters `run_frame_dispatch`. |
+| **R2** Generic completion settle | `vm.rs:606` → `Vm::run_completion` (`frame_stack.rs:119`) → `Vm::settle_return_to_caller` (`frame_stack.rs:255`) | Any cold/generic frame, `CONSTRUCT_DERIVED`, `boundary_depth` return, or non-fast-read `src`. | `settle_return_to_caller` (`725i / subq 184 / 112 rbp`) + `run_completion` (`521i`). Clears full register window, recycles `Box<ColdFrame>`, reloads active cache. |
+
+### 1.3 `64bb7ac5` Measured Event Counts (`--features agents,perf-counters`, `QJS_PERF_COUNTERS=1`)
+
+Command: `python3 /Users/qingyingliu/Code/co-work-space/tmp/qjs-ng-gap/profile_gap.py --perf-counters` at `64bb7ac5`.
+
+| Case | Ops (M) | `FastCall` (T0) | `FC_FB` (T0→T1) | `DLF` (T0+T1) | `GenFrm` (T2+T3) | `MatEv` | `MatFrm` | `Native` | `ShStk` (T4) | `ArgMat` | `CellAl` | `BindBnd` | `TxtPrb` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `lodash/transform` | 86.94 | 4,273,546 | 123,509 | 4,917,018 | 41,094 | 685,229 | 1,369,662 | 245,978 | 562,520 | 58 | 42,276 | 240,615 | 155,946 |
+| `meriyah/parse` | 76.01 | 2,020,322 | 143,064 | 2,290,859 | 13,002 | 477,120 | 555,108 | 563,965 | 133,971 | 0 | 8,094 | 936,086 | 16,827 |
+| `immutable/persistent` | 103.51 | 4,140,955 | 579,695 | 5,191,848 | 237,618 | 880,196 | 1,921,891 | 952,622 | 362,254 | 50,001 | 196,275 | 986,342 | 32,986 |
+| `moment/dates` | 172.15 | 7,392,843 | 12,184 | 7,702,634 | 55,424 | 1,488,031 | 3,287,883 | 5,706,967 | 86,400 | 43,200 | 55,781 | 1,068,026 | 802,933 |
+| `js-yaml/document` | 105.76 | 3,507,780 | 68,709 | 3,526,705 | 39,293 | 244,752 | 463,256 | 2,564,266 | 171 | 3 | 98,363 | 18,425 | 336,439 |
+| `graphlib/paths` | 31.11 | 821,514 | 99,445 | 947,210 | 53,560 | 117,729 | 138,834 | 161,600 | 75,480 | 33,503 | 36,479 | 8,021 | 65,865 |
+| `diff/compare` | 166.17 | 2,315,248 | 51,211 | 2,389,905 | 72,285 | 56,650 | 58,245 | 1,348,500 | 70,753 | 2 | 18,230 | 2,288,119 | 4,147,536 |
+| `big.js/arith` | 206.46 | 20,701 | 1,519 | 31,235 | 2 | 17,404 | 18,302 | 136,502 | 0 | 0 | 98 | 11,411 | 126,398 |
+| `papaparse/csv` | 46.31 | 910,924 | 89 | 1,076,991 | 61 | 294,899 | 516,055 | 2,223,927 | 91,443 | 0 | 763 | 1,236,754 | 2,588,292 |
+| `matter-js/simulate` | 238.79 | 591,194 | 374 | 711,660 | 357 | 39,902 | 77,631 | 342,475 | 120,297 | 207 | 923 | 959 | 43,927 |
+| **Dev10 Total** | **1,233.22** | **25,995,027** | **1,079,799** | **28,786,065** | **512,696** | **4,301,912** | **8,406,867** | **14,246,802** | **1,503,289** | **126,974** | **457,282** | **6,794,758** | **8,317,149** |
+| `ext/bitops-bitwise-and` | 7.80 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1,800,013 | 1,256 |
+| `ext/math-partial-sums` | 3.17 | 0 | 5 | 5 | 0 | 0 | 0 | 63,488 | 0 | 0 | 0 | 761,986 | 1,436 |
+| `ext/crypto-md5` | 3.13 | 112,092 | 9 | 112,100 | 0 | 41 | 122 | 15,858 | 0 | 0 | 0 | 18 | 9,419 |
+| `ext/controlflow-recursive` | 2.66 | 245,470 | 19 | 245,489 | 0 | 16 | 1,603 | 0 | 0 | 0 | 0 | 10 | 1,260 |
+| `ext/3d-raytrace` | 4.94 | 38,997 | 1,360 | 56,627 | 1 | 15,294 | 16,224 | 5,533 | 0 | 0 | 0 | 51,438 | 8,236 |
+| `ext/cdjs` | 100.38 | 2,510,993 | 36,081 | 2,860,039 | 18,038 | 284,737 | 408,431 | 650,926 | 0 | 0 | 0 | 17 | 1,664 |
+| `ext/raytrace-pub-fields` | 91.50 | 1,231,983 | 27 | 2,209,859 | 180 | 717,095 | 782,564 | 20,820 | 0 | 0 | 0 | 8 | 1,698 |
+| `broad/top_level_fn_call` | — | **0** | 1 | **100,002** | 0 | 0 | 0 | 3 | 0 | 0 | 0 | 21 | 1,521 |
+| `broad/closure_alloc_call` | — | 2 | **100,001** | 100,004 | 0 | 1 | 1 | 3 | 0 | 0 | 0 | 16 | 1,511 |
+| `broad/captured_write` | — | 100,001 | 3 | 100,004 | 1 | 1 | 1 | 3 | 0 | 0 | 0 | **300,016** | 1,511 |
+| `sentinel/recursive_tree` | — | 1,270,000 | 3 | 1,270,004 | 0 | 1 | 1 | 3 | 0 | 0 | 0 | 21 | 1,436 |
+
+Key observation on `broad/top_level_function_call`: top-level scripts execute in `run_frame_dispatch::<true>` (`SLOW = true`), which hard-disables in-dispatch calls (`allow_fast_calls = false` at `vm.rs:443`), producing `FastCall = 0` and `100,002` outer-loop `DLF` bounces for 100k iterations (`3.71×` instructions vs NG).
+
+---
+
+## 2. Inner Dispatch Loop Exits & Frame Materializations (Task 1b)
+
+Every exit from `run_frame_dispatch::<SLOW>` (`dispatch.rs:76`) either calls `fast.materialize_fast_frames(...)` (`fast_frame.rs:1692`) when `fast.depth() > 0` or returns `FrameExit::SlowInst(pc)` to `Vm::dispatch` (`vm.rs:420`), which executes one instruction in the outer `match` and re-enters `run_frame_dispatch`.
+
+### 2.1 Complete Exit Taxonomy (`file:line`)
+
+| Exit Category | `dispatch.rs` Lines | Condition Causing Exit | Dev10 `MatEv` / Stage 19 Probe 1 & 2 Counts |
+| --- | --- | --- | --- |
+| **Unconditional `RegOp::New`** | `dispatch.rs:568-571` | `New` has no in-dispatch path; always exits to `Vm::dispatch` → `try_fast_direct_construct` / `dispatch_construct_slice`. | `337,085` Dev10 `mat_ev` + `971,210` Ext45 (`raytrace-public-class-fields 717k`, `cdjs 254k`) = **`1.31M` materializations** (Stage 19 [attribution](../T077-stage19-attribution/README.md) §3.2). |
+| **Call fallbacks (`Call`, `CallLocal`, `CallGlobal`, `CallResolved`, `CallMethod*`)** | `dispatch.rs:495-617` | `SLOW = true` (`allow_fast_calls = false`), native callee not in `vm_fast_native`, `FAST_CALL_UNKNOWN` (`k0x00`), capturing/arguments/super callee (`k0x01`), `has_dynamic_high_locals` (`k0x03`), sloppy non-object method receiver, or frame/slot limit. | **`1,079,799`** Dev10 `FC_FB` (`immutable 579.7k`, `meriyah 143.1k`, `lodash 123.5k`, `graphlib 99.4k`, `js-yaml 68.7k`, `diff 51.2k`) + `14.25M` `Native` (unadmitted natives exit). |
+| **Binary / Compare slow paths** | `dispatch.rs:778-975` | Non-number or captured-cell operands failing `try_binary_slow` / `try_compare_jump_false_general` (e.g. captured `StrictEq`/`StrictNe`, `Instanceof`, `In`, non-number relational, `BigInt`, object `ToPrimitive`). | **`2,569,020`** Dev10 bounces (`1,101,636 mat_ev` + `1,467,384 seg0`), dominated by captured `StrictEq`/`StrictNe` (`S19.2`) and `Instanceof` (`S19.3`). |
+| **Property IC misses & non-object reads/writes** | `dispatch.rs:620-775` (`inline_props.rs`) | `GetProp` / `SetProp` / `GetPropNamed` / `SetPropNamed` / `GetMethodNamed` on string/number/prototype-getter/accessor/IC miss/proxy/out-of-bounds/dynamic-append shape miss. | `537k` `GetProp` + `153k` `GetPropNamed` (`String`/`Number`) + `SetPropNamed` dynamic-append misses (`S19.4`/`S19.5`). |
+| **Rare / general ops routed out** | `dispatch.rs:1020-1170` | `EnumerateKeys`, `ForInKeyIsEnumerable`, `NewObject`/`NewArray` cold forms, `DefineProperty`, `DeleteProp`, `Typeof` non-fast, `Throw`, `Try`/`Catch`, `Iterator*`, `Yield`/`Await`, `Super*`, `With*`, `Eval`, `NewClass`, `Rest`, `Spread`. | `EnumerateKeys` alone = **`228,571`** Dev10 `mat_ev` (`meriyah`, `lodash`, `js-yaml`); total Dev10 **`4,301,912` `MatEv` materializing `8,406,867` frames** (avg `1.95` frames flushed per exit!). |
+| **Return fallback (`RegOp::Return`)** | `dispatch.rs:1171-1189` | `fast.depth() == 0` (outer `Vm::dispatch` frame), `CONSTRUCT` / `CONSTRUCT_DERIVED`, `SLOW`, or non-fast-read return slot. | Every T1/T2/T3/T4 call (`~2.8M` non-T0 DLF + `513k` GenFrm + `1.50M` ShStk) + every materialized T0 frame (`8.41M` `MatFrm`) must return via R1 (`try_fast_return_to_caller`) or R2 (`settle_return_to_caller`). |
+| **Binding slow paths** | `dispatch.rs:121-250` | `LoadLocal`/`StoreLocal`/`AssignLocal` on TDZ/sloppy-global/direct-eval/`with`/module-import, `BindingBoundary` in `SLOW` failing inline elision, `GlobalOp` miss in `try_fast_global_op`. | Drives `6,794,758` Dev10 `BindBnd` events + `1.80M` on `bitops-bitwise-and` + `762k` on `math-partial-sums` + `300k` on `captured_write`. |
+
+**Amplification effect**: Each time a leaf function exits dispatch at depth `d` (e.g., for `New`, `EnumerateKeys`, or a native call), `materialize_fast_frames` flushes all `d` ancestor `FastFrame`s (`8.41M` frames across `4.30M` events on Dev10). Every one of those `8.41M` frames can no longer take `R0` (`try_fast_return`) and must bounce out through `Vm::dispatch` + `R1` (`try_fast_return_to_caller`), multiplying loop-exit cost by the call depth!
+
+---
+
+## 3. Compile-Time-Known Runtime Checks in Hot Ops (Task 1c)
+
+All facts below are already known by `qjs-runtime`'s compiler (`BindingPlan` / `RegLowering` / `static_locals.rs`) when emitting bytecode, yet are re-checked dynamically at runtime:
+
+| Op Family | File:Line | Runtime Check Performed Today | Static Fact Known at Compile Time |
+| --- | --- | --- | --- |
+| **Local / Captured Load & Store** (`LoadLocal`, `StoreLocal`, `AssignLocal`, `StoreConstLocal`) | `dispatch.rs:199-245`, `inline_data.rs:310-490`, `vm_bindings.rs:480-567` | (1) Tests `(flags & FLAG_*_STATIC) != 0` on every op. (2) Same opcode handles private local, received upvalue, own captured cell, global-root script var, sloppy-global fallback, and module import. (3) `try_captured_cell_load` → `try_captured_cell_load_slow` → `load_local_slow` tests up to 12 flags: `FAST_CAPTURED_CELLS`, `HAS_GLOBAL_ROOT`, `DIRECT_EVAL_WITH_STACK`, `has_binding_scope()`, `contains_direct_eval()`, `scope_cursor_is_none()`, `initialized_mutable_slots`, `realm_binding_slots` + generation, `indexed_cell_slots`, `sloppy_global_fallback`, `is_direct_eval_code()`, `local.name != "this"`, `module_import_value`. | `BindingPlan` statically classifies every binding as exactly one of: (a) private register slot, (b) own cell slot (fixed index, TDZ vs hoisted), (c) received upvalue (fixed upvalue index), (d) script lexical/var global binding, or (e) dynamic lookup (ONLY when `contains_direct_eval \|\| has_with`). |
+| **Global Read / Write** (`LoadGlobal`, `StoreGlobal`, `StoreGlobalSloppy`) | `inline_data.rs:107-265`, `frame_meta.rs:163-191` | `try_fast_global_op` (`2,776i`, `subq 120`, `253 rbp`, **10 scalar args** pushing 4 onto the x86_64 stack) re-checks `has_binding_scope`, `active_reference_count`, `direct_eval_with_stack`, `scope_cursor_is_none`, `has_module_imports`, `has_global_binding_root`, `sloppy_fallback_slot`, and `has_global_hoist_slot` on every global op. | In functions/scripts free of `eval`, `with`, and module imports, global resolution depends only on global-object shape/generation (1 guard, not 8). |
+| **`BindingBoundary`** | `dispatch.rs:121-163` | Emitted in loops inside `SLOW = true` scripts (`bitops-bitwise-and 1.80M` = `23.1%` of all ops; `math-partial-sums 762k` = `24.0%`) and capturing functions (`captured_write 300k` = `23.1%`, `diff 2.29M`, `papaparse 1.24M`). In `SLOW = true`, constructs `AdmissionContext` and calls `try_elide_event_inline` on every iteration. | When a loop body creates no closures capturing loop-scoped `let`/`const` bindings and contains no `eval`/`with`, per-iteration `BindingBoundary` is dead at compile time. |
+| **Binary / Compare / Unary** (`Binary`, `BinaryConst`, `CompareJumpFalse`, `CompareConstJumpFalse`, `Unary`) | `dispatch.rs:778-975`, `inline_data.rs:972-1350` | Lack static-operand flags; dynamically inspect `active.fast_read_*_hot` / `ALL_LOCALS_FAST_READ` bitmasks on every op, even when operands are provably private locals or known cell slots. | Operand storage class (private slot vs cell slot vs upvalue) is fixed per register at compile time. |
+| **Property Get / Set / Method** (`GetPropNamed`, `SetPropNamed`, `GetMethodNamed`) | `inline_props.rs:266, 541, 706-765` | `GetPropNamed` checks `site.is_length` on every named access; `GetMethodNamed` checks `fast_read_slot_hot` dynamically; `SetPropNamed` branches on 5 static flags (`discard_res`, `obj_is_local`, `obj_is_this`, `val_is_local`, `is_static`) + `is_global_object` at runtime. | `is_length` (known from static property atom), `obj_is_this`, `discard_res`, and local/cell operand class are compile-time constants. |
+| **Call & Return** (`Call`, `CallResolved`, `CallLocal`, `Return`) | `dispatch.rs:477-618, 1171`, `fast_frame.rs:707, 795` | `Call`/`CallResolved` probes `native_entry.is_some()` inline before JS fast call; `CallLocal`/`Return` re-check `fast_read_slot_hot` and callee `FAST_CALL_*` bitmasks + `contiguous_param_base` + `uses_this` + `is_strict` on every dynamic call. | Caller `src` storage class is compile-time fixed; callee entry descriptor (`FrameTemplate`) can be pre-resolved to a single entry-kind tag or function pointer at compile time / first call. |
+
+---
+
+## 4. `x86_64-apple-darwin` Dispatch Loop ASM Anatomy (`64bb7ac5`, Task 1d)
+
+Cross-compiled at `64bb7ac5` with exact v7 `RUST_RECIPE` (`rustc 1.95.0 / LLVM 22.1.2`, `cgu=1`, `lto="fat"`, `-Csymbol-mangling-version=v0 -Cllvm-args=-align-all-functions=4`), disassembled with `/opt/homebrew/opt/llvm/bin/llvm-objdump`.
+
+### 4.1 Hot VM Function Size & Spill Table
+
+| Symbol (`qjs_runtime::`) | Padded B | Insns | `subq` (B) | `(%rbp)` refs | `callq` | Notes |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| `bytecode::vm::dispatch::run_frame_dispatch::<false>` | 14,880 | 3,469† | **152** | **230**† | **88**† | †Code `0x100405a50..0x100409184`: **3,158 insns (14,132 B), 229 `(%rbp)`, 86 `callq`** + 748 B (187-entry) jump table. Identical to Stage 19 `88c9eee2` (`152 / 230`). |
+| `bytecode::vm::dispatch::run_frame_dispatch::<true>` | 15,232 | 3,566 | 120 | 198 | 95 | Top-level script & `eval`/`with` slow dispatch (`allow_fast_calls = false`). |
+| `bytecode::vm::Vm::dispatch::<false>` | 4,384 | 975 | 376 | 169 | 23 | Outer bounce loop. |
+| `bytecode::vm::Vm::run_completion` | 2,256 | 521 | 200 | 125 | 26 | Frame completion loop. |
+| `FastCtx::try_fast_call_local` | 1,664 | 404 | 120 | 61 | 7 | T0 local callee push. |
+| `FastCtx::try_fast_call_or_resolved` | 1,888 | 428 | 184 | 115 | 4 | T0 generic/method callee push. |
+| `FastCtx::try_fast_call_global` | 2,288 | 542 | 120 | 131 | 18 | T0 global callee push. |
+| `FastCtx::try_fast_return` | 656 | 190 | 40 | 14 | 7 | R0 fast return. |
+| `FastCtx::materialize_fast_frames` | 800 | 199 | 88 | 31 | 8 | Shadow stack flush on exit. |
+| `FastCtx::push_owned_borrowed_args_frame` | 864 | 205 | 104 | 48 | 4 | Helper inside T0. |
+| `FastCtx::push_owned_values_frame` | 1,008 | 236 | 88 | 48 | 7 | Helper inside T0. |
+| `Vm::try_fast_call_local` | 3,792 | 852 | 264 | 179 | 35 | T1 outer local call. |
+| `Vm::try_fast_direct_leaf_call_ool` | 3,568 | 799 | 184 | 151 | 36 | T1 outer direct-leaf call. |
+| `Vm::try_fast_return_to_caller` | 2,928 | 642 | 184 | 92 | 33 | R1 outer fast return. |
+| `Vm::settle_return_to_caller` | 3,344 | 725 | 184 | 112 | 59 | R2 generic return settle. |
+| `Vm::dispatch_call_slice` | 10,352 | 2,206 | **856** | **599** | 89 | T2/T3/native call router. |
+| `Vm::dispatch_construct_slice` | 8,144 | 1,698 | **1,016** | **445** | 86 | T2/T3/native construct router. |
+| `vm_frame_init::prepare_full_frame_into_storage` | **17,904** | **3,850** | **648** | **745** | **185** | T2/T3 frame construction. |
+| `inline_data::try_fast_global_op` | 12,224 | 2,776 | 120 | 253 | 79 | **10 scalar args** (4 pushed on stack at call site!). |
+| `inline_data::try_binary_slow` | 4,816 | 1,137 | 72 | 80 | 16 | **8 scalar args** (2 on stack; S19.2 Part B sibling tail-call wall). |
+| `inline_data::try_compare_jump_false_general` | 1,632 | 449 | 56 | 23 | 13 | **8 scalar args** (all 5 callee-saved GPRs + `%rbp` saturated). |
+| `vm_bindings::Vm::load_local_slow` | 4,864 | 1,097 | 168 | 113 | 43 | Slow local/captured/global loader. |
+| `gc::collect_cycles_and_sweep_inner` | 13,664 | 3,037 | 440 | 519 | 175 | 3-pass cycle collector. |
+
+### 4.2 Why `run_frame_dispatch::<false>` Spills on `x86_64`
+
+Inspection of `run_frame_dispatch::<false>` disassembly (`0x100405a50..0x100409184`) exposes the exact structural cause of the 4 historical spill regressions (`S12.0`, `S12.2`, `S13.4`, Stage 11) and the larger x86_64 vs M1 wall gap (`lodash` M1 cycles `1.11×` vs iMac wall `1.60×`):
+
+1. **Only 2 of 5 callee-saved GPRs hold loop-carried state**: `%rbx = regs_ptr` (4 writes) and `%r12 = pc` (6 writes).
+2. **`%r13`, `%r14`, `%r15` are NOT loop-carried**: LLVM repurposes them as call-surviving scratch temporaries across the `86` `callq` sites inside inline arms (`%r13`: 21 writes, `%r14`: 101 writes, `%r15`: 60 writes).
+3. **Hot loop pointers are ALREADY spilled to the stack**: `active_ref` lives at `-0x38(%rbp)` (**80 memory refs**), and `frame` lives in caller-saved `%r11` + spilled at `-0x30(%rbp)` (**66 memory refs**) — **`146 / 229 = 63.8%`** of all `(%rbp)` references in the dispatch loop!
+4. **Inlined drops and high-arity calls explode live ranges**: The `86` `callq` sites in `run_frame_dispatch::<false>` break down into:
+   - **`27×` `value::heap_rc::drop_erased_header`** (inlined refcount-drop slow paths scattered across register-overwriting arms — 31.4% of all calls in the dispatch function!),
+   - **`8×` panic/abort stubs** (`5× panic_fmt`, `1× abort_refcount_overflow`, `1× expect_failed`, `1× panic_already_mutably_borrowed`),
+   - **`10×` `RawValue`/conversion helpers** (`3× is_truthy_bigint_cold`, `2× RawValue::view`, `2× strict_eq`, `2× strict_eq_distinct_heap_cold`, `1× to_int32_number_slow` ×2),
+   - **`4×` `FastCtx` call/return trampolines** (`try_fast_call_local`, `try_fast_call_global`, `try_fast_call_or_resolved`, `try_fast_return`),
+   - **`37×` out-of-line `inline_data` / `inline_props` / `vm_call` / `vm_fast_native` / `frame_meta` helpers**, many taking **6–10 scalar arguments** (e.g., `try_fast_global_op` emits `4× pushq` + `callq` + `addq $0x20, %rsp`; `try_binary_slow` and `try_compare_jump_false_general` take 8 scalar args, forcing 2 stack args and killing sibling tail calls).
+
+**Inline vs out-of-line summary**:
+- **Inline inside `run_frame_dispatch::<false>`**: `LoadConst`, `LoadLocal`/`StoreLocal`/`AssignLocal`/`StoreConstLocal` (static private slots), `Add`/`Sub`/`Mul`/`AddConst`/`StrictEqConst` (int32/f64 fast paths), `CmpLtJumpFalse`/`CmpConstStrictEqJumpFalse` (number/const fast paths), `Jump`/`JumpIf*`, `UpdateLocal`, `GetPropNamed` (monomorphic `FLAG_GET_NAMED_STATIC` fast path via `#[inline(always)] fast_get_named_hot_into`), plus `27×` inlined `RawValue` overwrite-drop paths.
+- **Out-of-line (staying in dispatch)**: `FastCtx::try_fast_call_*` / `try_fast_return`, `try_fast_native_slice_call_in_regs`, `try_fast_global_op`, `try_captured_cell_load`/`assign`, `try_binary_slow`/`miss`/`const_*`, `try_compare_*_general`, `try_fast_{get,set}_{prop,named,index}`, `try_fast_get_method_named`, `try_fast_new_function`, `try_inline_general_op`.
+- **Exits dispatch completely**: `RegOp::New`, all T0 call/return fallbacks, all binary/compare/property slow misses, `EnumerateKeys`, `ForInKeyIsEnumerable`, and ~40 rare/general ops (`dispatch.rs:1020-1170`).
+
+---
+
+## 5. Directional Rust-vs-NG Attribution (`64bb7ac5`, Task 2)
+
+Measured locally on macOS `aarch64` (`RUST_RECIPE`, 3× macOS `sample` repeats + `/usr/bin/time -l` retired instructions & cycles; **directional only**). Command: `python3 /Users/qingyingliu/Code/co-work-space/tmp/qjs-ng-gap/profile_gap.py --profile --sample-repeats 3`.
+
+### 5.1 Dev10 Aggregate & Top-5 Slower Dev Cases
+
+**Dev10 Aggregate**: Rust `119,461.1M` vs NG `103,338.5M` retired insns (**`1.156×` insns**, `0.992×` cycles on M1; net gap **`+16,122.6M`**).
+**Top-5 Slower Dev (`lodash`, `meriyah`, `immutable`, `moment`, `js-yaml`)**: Rust `65,100.8M` vs NG `49,107.3M` (**`1.326×` insns**, `1.181×` cycles on M1; net gap **`+15,993.5M`** — `99.2%` of the entire Dev10 net gap!).
+
+| Category | Dev10 Rust (M / %) | Dev10 NG (M / %) | Dev10 `R − NG` (M) | Dev10 `% of Gap` | Top-5 Rust (M / %) | Top-5 NG (M / %) | Top-5 `R − NG` (M) | Top-5 `% of Gap` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `call_return` | 12,705.2 (10.6%) | 1,795.6 (1.7%) | **+10,909.6** | **+67.7%** | 10,974.1 (16.9%) | 1,394.7 (2.8%) | **+9,579.4** | **+59.9%** |
+| `loop_exits` | 7,524.5 (6.3%) | 0.0 (0.0%) | **+7,524.5** | **+46.7%** | 5,596.8 (8.6%) | 0.0 (0.0%) | **+5,596.8** | **+35.0%** |
+| `binding_slow` | 7,953.0 (6.7%) | 1,797.3 (1.7%) | **+6,155.8** | **+38.2%** | 4,615.7 (7.1%) | 610.0 (1.2%) | **+4,005.7** | **+25.0%** |
+| `property_ic` | 11,485.0 (9.6%) | 8,014.8 (7.8%) | **+3,470.2** | **+21.5%** | 5,459.0 (8.4%) | 3,471.9 (7.1%) | **+1,987.1** | **+12.4%** |
+| `strings_keys` | 4,787.4 (4.0%) | 1,749.8 (1.7%) | **+3,037.6** | **+18.8%** | 2,974.4 (4.6%) | 670.2 (1.4%) | **+2,304.2** | **+14.4%** |
+| `gc` | 1,518.7 (1.3%) | 663.4 (0.6%) | **+855.2** | **+5.3%** | 1,141.4 (1.8%) | 541.5 (1.1%) | **+599.9** | **+3.8%** |
+| `builtins` | 4,251.0 (3.6%) | 4,460.9 (4.3%) | -209.9 | -1.3% | 2,212.1 (3.4%) | 1,393.2 (2.8%) | +818.9 | +5.1% |
+| `parse_compile`† | 0.0 (0.0%) | 0.0 (0.0%) | +0.0† | 0.0%† | 0.0 (0.0%) | 0.0 (0.0%) | +0.0† | 0.0%† |
+| `other` | 443.4 (0.4%) | 2,503.1 (2.4%) | -2,059.7 | -12.8% | 343.7 (0.5%) | 756.8 (1.5%) | -413.1 | -2.6% |
+| `dispatch_core`‡ | 62,513.3 (52.3%) | 64,717.7 (62.6%) | -2,204.3 | -13.7% | 28,323.6 (43.5%) | 31,245.3 (63.6%) | -2,921.7 | -18.3% |
+| `allocation` | 6,279.7 (5.3%) | 17,635.8 (17.1%) | **-11,356.2** | **-70.4%** | 3,460.1 (5.3%) | 9,023.7 (18.4%) | **-5,563.6** | **-34.8%** |
+
+- †**Direct `parse_compile` / library-load measurement** (`sample` attaches after startup ~5–15ms, so `parse_compile` reads `0.0%` in sampling): measuring the 5 standalone library-load bundles (`/Users/qingyingliu/Code/co-work-space/tmp/qjs-ng-gap/lib-*.js`) directly with `/usr/bin/time -l` at `64bb7ac5` gives: `lib-lodash` `601.4M` vs `171.2M` (`3.51×`, `+430.2M`), `lib-meriyah` `345.8M` vs `146.4M` (`2.36×`, `+199.4M`), `lib-immutable` `344.5M` vs `117.5M` (`2.93×`, `+227.0M`), `lib-moment` `183.3M` vs `113.6M` (`1.61×`, `+69.7M`), `lib-js-yaml` `134.0M` vs `78.1M` (`1.72×`, `+55.9M`); empty script baseline `33.0M` vs `23.3M` (`+9.6M`). Total Top-5 library load = **`+982.2M`** (`2.57×`), which is **`6.1%`** of the Top-5 total gap (`+15,993.5M`). Steady-state execution is ~94% of the gap.
+- ‡**Important note on NG's `dispatch_core`**: QuickJS-NG's `JS_CallInternal` executes dispatch, inline JS→JS calls (`OP_call`), and returns (`OP_return`) inside one function (`quickjs.c:17550-18160`). Summing `dispatch_core + call_return + loop_exits` gives an apples-to-apples execution-core total: Dev10 Rust `82.74B` vs NG `66.51B` = **`+16.23B`** (**`100.7%`** of the net Dev10 gap); Top-5 Rust `44.89B` vs NG `32.64B` = **`+12.25B`** (**`76.6%`** of the Top-5 gap).
+
+### 5.2 Per-Case Attribution Matrix (23 Cases, `Rust − NG` in M Retired Instructions, Directional)
+
+| Case | Rust (M) | NG (M) | `R/N` ins | `R/N` cyc | Gap (M) | `dispatch` | `call_ret` | `loop_ex` | `binding` | `prop_ic` | `alloc` | `gc` | `str_key` | `builtin` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `lodash/transform` | 9,587.7 | 6,422.3 | 1.49 | 1.11 | +3,165.4 | -703.2 | **+2,204.9** | **+1,258.6** | +472.0 | -154.5 | -36.2 | +0.0 | -105.1 | +266.0 |
+| `meriyah/parse` | 9,122.2 | 6,046.9 | 1.51 | 1.38 | +3,075.3 | -14.9 | **+731.2** | **+713.4** | +276.4 | +622.1 | -920.9 | **+814.3** | **+847.1** | +44.6 |
+| `immutable/persistent` | 13,251.8 | 8,471.1 | 1.56 | 1.37 | +4,780.7 | +29.4 | **+2,276.4** | **+1,324.1** | **+1,849.6** | +8.1 | -852.4 | -39.1 | +0.0 | +223.7 |
+| `moment/dates` | 24,256.2 | 20,909.7 | 1.16 | 1.13 | +3,346.5 | -1,984.7 | **+2,897.4** | **+2,070.8** | +1,163.5 | +1,081.2 | -3,211.0 | -175.4 | **+1,588.3** | +148.0 |
+| `js-yaml/document` | 8,882.9 | 7,257.3 | 1.22 | 1.02 | +1,625.6 | -248.3 | **+1,469.5** | +230.0 | +244.2 | +430.3 | -543.2 | +0.0 | -26.2 | +136.6 |
+| `graphlib/paths` | 4,285.7 | 4,367.6 | 0.98 | 0.85 | -81.9 | -174.1 | +231.7 | +0.0 | +424.7 | +89.8 | -608.8 | +0.0 | +0.0 | -45.2 |
+| `diff/compare` | 17,456.5 | 16,354.6 | 1.07 | 0.96 | +1,101.9 | -1,736.7 | +945.3 | +1,105.8 | **+2,426.4** | +1,005.1 | -3,258.2 | -121.9 | +764.0 | +310.1 |
+| `big.js/arith` | 8,630.4 | 9,794.0 | 0.88 | 0.75 | -1,163.6 | +1,045.1 | +0.0 | +0.0 | +0.0 | -1,489.8 | -10.1 | +0.0 | +0.0 | +0.0 |
+| `papaparse/csv` | 8,677.1 | 9,902.4 | 0.88 | 0.83 | -1,225.3 | +5.7 | -25.5 | +821.9 | +133.3 | +573.5 | -1,915.5 | +377.3 | -30.6 | -739.0 |
+| `matter-js/simulate` | 15,310.7 | 13,812.5 | 1.11 | 0.75 | +1,498.2 | +1,577.5 | +178.8 | +0.0 | -834.4 | +1,304.5 | +0.0 | +0.0 | +0.0 | -554.6 |
+| `ext/bitops-bitwise-and` | 856.3 | 243.4 | **3.52** | 2.00 | +612.9 | +80.6 | +0.0 | +0.0 | **+517.5** | +14.8 | +0.0 | +0.0 | +0.0 | +0.0 |
+| `ext/math-partial-sums` | 347.3 | 163.4 | **2.12** | 1.45 | +183.8 | +45.1 | -3.5 | +0.0 | **+135.8** | +13.4 | +0.0 | +0.0 | +0.0 | -2.9 |
+| `ext/crypto-md5` | 186.8 | 113.2 | **1.65** | 1.23 | +73.6 | +36.0 | +35.2 | +0.0 | +2.4 | +0.0 | +0.0 | +0.0 | +0.0 | +0.0 |
+| `ext/controlflow-rec` | 174.1 | 119.4 | **1.46** | 1.25 | +54.7 | -32.0 | **+72.9** | +0.0 | +13.8 | +0.0 | +0.0 | +0.0 | +0.0 | +0.0 |
+| `ext/3d-raytrace` | 346.6 | 273.5 | 1.27 | 1.03 | +73.1 | +18.9 | +28.8 | +12.1 | -11.8 | +40.2 | -9.6 | +0.0 | +0.0 | -5.5 |
+| `ext/access-bin-trees` | 246.2 | 273.5 | 0.90 | 0.91 | -27.3 | — | +41.3 | +44.4 | — | +17.2 | — | +0.0 | +0.0 | +0.0 |
+| `ext/cdjs` | 5,454.6 | 6,577.8 | 0.83 | 0.89 | -1,123.2 | -1,071.4 | +1,093.2 | +430.3 | +0.0 | +325.5 | -2,001.5 | +432.2 | -296.4 | +58.2 |
+| `ext/raytrace-pub-flds` | 5,437.5 | 6,992.7 | 0.78 | 0.72 | -1,555.2 | -1,160.0 | +1,258.5 | +994.2 | -47.8 | -342.5 | -2,085.4 | +0.0 | +0.0 | +0.0 |
+| `broad/top_level_fn` | 16,173.1 | 4,357.0 | **3.71** | 2.76 | +11,816.1 | -1,251.3 | +2,346.1 | **+3,921.9** | **+6,929.6** | +0.0 | +194.2 | +0.0 | +0.0 | -324.5 |
+| `broad/global_read` | 10,277.5 | 6,866.2 | **1.50** | 0.68 | +3,411.3 | -2,317.8 | +0.0 | +0.0 | **+5,729.1** | +0.0 | +0.0 | +0.0 | +0.0 | +0.0 |
+| `broad/captured_write` | 7,908.3 | 5,677.1 | **1.39** | 1.08 | +2,231.2 | -613.4 | **+2,500.9** | +0.0 | +909.5 | +0.0 | +0.0 | +0.0 | +0.0 | -565.8 |
+| `broad/closure_alloc` | 2,292.9 | 4,831.2 | 0.47 | 0.52 | -2,538.3 | -477.2 | +458.0 | +828.7 | +0.0 | -634.4 | -2,290.5 | -130.1 | +0.0 | +0.0 |
+| `sentinel/rec_call_tree` | 8,951.9 | 6,494.2 | **1.38** | 1.19 | +2,457.7 | -707.6 | **+2,811.2** | +0.0 | +354.1 | +0.0 | +0.0 | +0.0 | +0.0 | +0.0 |
+
+*(Note: on `sentinel/recursive_call_tree`, Rust spends `61.6%` in `run_frame_dispatch::<false>`, `20.6%` in `FastCtx::try_fast_call_*`, `12.1%` in `FastCtx::try_fast_return`, and `4.0%` in `try_captured_cell_load` — proving that even Tier-0 in-dispatch calls are ~34% heavier than NG's `JS_CallInternal` inline call/return.)*
+
+---
+
+## 6. GC & Property-Key / Enumeration Attribution
+
+### 6.1 Cycle GC Attribution (`meriyah/parse` ~14.2% vs NG ~5%)
+
+In fresh `64bb7ac5` `sample` stacks (`dev-meriyah-rust.r0..r2.txt`, ~470 samples/run), GC accounts for **~64–68 / 470 samples (~14.2%)** — **`+814.3M` (`26.5%` of `meriyah/parse`'s entire `+3,075.3M` gap)**, plus `+377.3M` on `papaparse` and `+432.2M` on `cdjs`. Two independent defects combine:
+
+1. **Back-to-back double full-heap GC on exit**:
+   - At the end of `Realm::eval_with_resolver`, `drain_promise_jobs_with_mode` (`promise/jobs.rs:172-176`) sees `js_frames == 0` and checks `should_collect_for_debt()` against the fixed constant `AUTO_GC_DEBT_THRESHOLD = 32_768` (`gc.rs:148`, independent of live heap size). Because `meriyah` allocates >32k AST nodes, **full GC #1 runs while the entire parsed AST is still live**, reclaiming nearly nothing (**37–42 samples = ~8.3%** of the whole run).
+   - Milliseconds later, `RuntimeServices::drop` (`context/services.rs:270`) calls `teardown_when_orphaned()` → `collect_cycles_and_sweep_orphaned()` (`gc.rs:1141`), running **full GC #2 on the exact same heap** (**26–30 samples = ~5.9%** of the whole run).
+2. **Per-node algorithmic overhead vs QuickJS-NG**:
+   - **QuickJS-NG** (`third_party/quickjs-ng/quickjs.c:1583-1602, 7078`): triggers proportionally to live bytes (`malloc_gc_threshold = live + live / 2`, floor `256 KiB`). `JS_RunGC` walks intrusive doubly-linked lists (`JSGCObjectHeader.link`) with inline `mark` / `ref_count` fields — **zero hash tables, zero auxiliary allocations, zero `Weak::upgrade`**.
+   - **quickjs-rust** (`gc.rs:251-304, 1198-1540`): every Object/Array/Function/Proxy/Map/Set allocation pushes a `Weak` handle into 6 `RefCell<WeakBucket>` Vecs. Each `collect_cycles_and_sweep_inner` (`13,664 B`, `3,037i`, `subq 440`, `519 rbp`) runs **3 full graph passes** (`Discover`, `TrialDelete`, `MarkStrong`), cloning `GcNode`s and probing a `hashbrown::HashMap<(u8, usize), usize>` (`GcIdentityMap`) on every visited edge (`3*E` hash probes + `3*N` `Rc` clones + `N` `Weak::upgrade`s + table rehashes).
+
+### 6.2 Property-Key & Enumeration Attribution (`strings_keys`: `+3,037.6M` Dev10, `+847.1M` `meriyah`, `+1,588.3M` `moment`, `+764.0M` `diff`)
+
+1. **`EnumerateKeys` / `for..in` (`meriyah` ~10% combined `hashbrown<JsString>` + `enumerable_keys`)**:
+   - `EnumerateKeys` (`vm_ops.rs:214`) unconditionally exits dispatch (`228,571` Dev10 materializations). Its `EnumerateKeysCache` is 1-entry monomorphic, so polymorphic AST/node shapes miss continuously.
+   - On miss, `enumerable_keys` (`vm_props.rs:1397-1491`) calls `own_string_keys_with_enumerability` (`key_order.rs:19-47`, allocating a `BTreeMap` + `Vec` + cloning `JsString`s) and inserts every key into a brand-new `NameSet<JsString>` (`hashbrown` hashing raw string bytes instead of reusing the `Layout`'s `KeyId(NonZeroU32)` atoms — even when `Object.prototype` has 0 enumerable keys!).
+   - On every `for..in` step, `ForInKeyIsEnumerable` (`dispatch.rs:1156`, `vm.rs:732`, `vm_ops.rs:280`) hashes the `JsString` back through `AtomTable` to check enumerability.
+2. **Dynamic `obj[str]` probes (`8,317,149` `property_text_probes` on Dev10)**:
+   - `diff/compare` (`4.15M`), `papaparse/csv` (`2.59M`), `moment/dates` (`803k`), `js-yaml` (`336k`), `lodash` (`156k`) probe `AtomTable` by raw string bytes on every keyed access because `JsString` carries no cached `KeyId` / atom tag (unlike NG's `JSString.atom_type` + cached inline `hash`).
