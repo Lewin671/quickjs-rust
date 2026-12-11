@@ -64,6 +64,7 @@ pub(super) struct BindingPlan {
     pub(super) root_ordinals: Box<[Option<usize>]>,
     pub(super) local_bindings: Box<[Option<crate::binding::BindingId>]>,
     pub(super) realm_lexical_slots: Box<[bool]>,
+    pub(super) realm_lexical_mask: u128,
     pub(super) has_realm_lexicals: bool,
     pub(super) exposure: crate::binding::EvalExposurePlan,
     pub(super) received: Box<[super::binding_captures::CaptureRoute]>,
@@ -157,6 +158,7 @@ impl BindingPlan {
             root_ordinals: Box::default(),
             local_bindings: Box::default(),
             realm_lexical_slots: vec![false; bytecode.locals.len()].into_boxed_slice(),
+            realm_lexical_mask: 0,
             has_realm_lexicals: false,
             exposure: crate::binding::EvalExposurePlan::default(),
             received: vec![

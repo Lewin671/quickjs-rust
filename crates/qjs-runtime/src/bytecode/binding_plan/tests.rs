@@ -619,3 +619,105 @@ fn global_block_and_cross_script_cross_realm_lexical_semantics_hold() {
         Some("ReferenceError")
     );
 }
+
+#[test]
+fn realm_lexical_inline_cell_paths_preserve_tdz_const_accessors_and_generation() {
+    // 1. Top-level let accumulator with both `for (let i)` and `for (var i)` plus `c++` / `c = const`.
+    let r1 = crate::eval(
+        r#"
+        let c = 0;
+        for (let i = 0; i < 20; i++) { c = c + i; }
+        for (var j = 0; j < 10; j++) { c = c + j; }
+        c++;
+        let d = c;
+        d = 7;
+        `${c}:${d}`;
+        "#,
+    )
+    .expect("top-level let loop should succeed");
+    assert_eq!(r1.string_to_utf8_lossy().as_deref(), Some("236:7"));
+
+    // 2. Top-level const assignment / binary-assign / update still throws TypeError without mutating.
+    let r2 = crate::eval(
+        r#"
+        const k = 10;
+        const errs = [];
+        try { k = 20; errs.push("ok1"); } catch (e) { errs.push(e.name); }
+        try { k = k + 1; errs.push("ok2"); } catch (e) { errs.push(e.name); }
+        try { k++; errs.push("ok3"); } catch (e) { errs.push(e.name); }
+        errs.push(String(k));
+        errs.join(",");
+        "#,
+    )
+    .expect("top-level const checks should succeed");
+    assert_eq!(
+        r2.string_to_utf8_lossy().as_deref(),
+        Some("TypeError,TypeError,TypeError,10")
+    );
+
+    // 3. Top-level TDZ still throws ReferenceError across read, binary, assign, and update.
+    for src in [
+        "let out = tdz + 1; let tdz = 2; out;",
+        "tdz = 1; let tdz = 2;",
+        "tdz = tdz + 1; let tdz = 2;",
+        "tdz++; let tdz = 2;",
+    ] {
+        let err = crate::eval(src).expect_err(&format!("expected TDZ error for `{src}`"));
+        assert!(
+            err.message.contains("ReferenceError")
+                || err
+                    .thrown
+                    .as_ref()
+                    .is_some_and(|v| format!("{v:?}").contains("ReferenceError")),
+            "expected ReferenceError for `{src}`, got {err:?}"
+        );
+    }
+
+    // 4. globalThis property does not alias top-level let, while globalThis accessors & var stay synced.
+    let rt_acc = crate::Runtime::new();
+    let realm_acc = rt_acc.main_realm();
+    let r4 = realm_acc
+        .eval(
+            r#"
+            globalThis.c = 999;
+            let c = 1;
+            for (let i = 0; i < 5; i++) { c = c + i; }
+            let gets = 0, sets = 0;
+            Object.defineProperty(globalThis, "accG", {
+                get() { gets++; return 10; },
+                set(v) { sets += v; },
+                configurable: true,
+            });
+            accG = accG + 5;
+            var gData = 10;
+            globalThis.gData = 20;
+            gData = gData + 5;
+            `${c}:${globalThis.c}:${gets}:${sets}:${gData}:${globalThis.gData}`;
+            "#,
+        )
+        .expect("globalThis independence and accessor/var check should succeed");
+    assert_eq!(
+        r4.string_to_utf8_lossy().as_deref(),
+        Some("11:999:1:15:25:25")
+    );
+
+    // 5. Cross-script generation bump mid-loop preserves top-level let updates.
+    let rt = crate::Runtime::new();
+    let realm = rt.main_realm();
+    realm
+        .eval("let acc = 0;")
+        .expect("script 1 should declare acc");
+    let r5 = realm
+        .eval(
+            r#"
+            const indirect = eval;
+            for (let i = 0; i < 6; i++) {
+                if (i === 3) indirect("let bumped = 100;");
+                acc = acc + i;
+            }
+            acc;
+            "#,
+        )
+        .expect("script 2 across generation bump should succeed");
+    assert_eq!(r5, crate::Value::number(15.0));
+}
