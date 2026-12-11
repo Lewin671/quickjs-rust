@@ -432,7 +432,8 @@ fn try_captured_cell_load_slow(
         {
             return true;
         }
-        if let Some(cell) = warm_captured_cell_core(active, meta, slot, flags, true)
+        if slot_is_realm_lexical(meta, slot)
+            && let Some(cell) = warm_captured_cell_core(active, meta, slot, flags, true)
             && cell.metadata().kind == crate::binding::BindingKind::Lexical
         {
             return cell.copy_value_into(&mut regs[dst as usize]);
@@ -716,7 +717,7 @@ fn try_captured_cell_assign(
                 return true;
             }
             regs[src as usize] = value;
-        } else if can_write_lexical_cell(active, meta, bit) {
+        } else if can_write_lexical_cell(meta, bit) {
             let value = std::mem::replace(&mut regs[src as usize], Value::undefined());
             if let Some(cell) = meta.local_upvalue_cell(slot) {
                 match cell.try_replace_initialized_lexical(value) {
@@ -865,7 +866,7 @@ fn try_store_const_captured_cell(
                 cell.replace_initialized_mutable(value);
                 return true;
             }
-        } else if can_write_lexical_cell(active, meta, bit)
+        } else if can_write_lexical_cell(meta, bit)
             && let Some(cell) = meta.local_upvalue_cell(slot)
         {
             let value = crate::bytecode::vm_bindings::clone_local_value(constant);
@@ -878,14 +879,17 @@ fn try_store_const_captured_cell(
 }
 
 #[inline(always)]
-fn can_write_lexical_cell(active: &ActiveFrameCache, meta: FrameMeta<'_>, bit: u128) -> bool {
+fn slot_is_realm_lexical(meta: FrameMeta<'_>, slot: usize) -> bool {
+    slot < 128 && (meta.bytecode().binding_plan.realm_lexical_mask & (1_u128 << slot)) != 0
+}
+
+#[inline(always)]
+fn can_write_lexical_cell(meta: FrameMeta<'_>, bit: u128) -> bool {
     !meta.bytecode().contains_direct_eval()
         && !meta.has_module_imports()
         && !meta.bytecode().is_direct_eval_code()
         && (!meta.has_global_binding_root()
-            || (meta.bytecode().binding_plan.realm_lexical_mask & bit) != 0
-            || ((active.realm_binding_slots & bit) != 0
-                && meta.realm().binding_cells().generation() == active.realm_binding_generation))
+            || (meta.bytecode().binding_plan.realm_lexical_mask & bit) != 0)
 }
 
 #[inline(always)]
@@ -902,7 +906,8 @@ fn read_captured_number_inline(
         {
             return Some(number);
         }
-        if let Some(cell) = warm_captured_cell(active, meta, slot, false)
+        if slot_is_realm_lexical(meta, slot)
+            && let Some(cell) = warm_captured_cell(active, meta, slot, false)
             && cell.metadata().kind == crate::binding::BindingKind::Lexical
         {
             return cell.number_if_active_object_route();
@@ -921,6 +926,9 @@ fn read_captured_number_cold(
     slot: usize,
     flags: u32,
 ) -> Option<f64> {
+    if slot >= 128 {
+        return None;
+    }
     let bit = 1_u128 << slot;
     if (flags & DIRECT_EVAL_WITH_STACK) == 0 {
         if (meta.indexed_cell_slots() & bit) != 0 {
@@ -967,6 +975,9 @@ pub(super) fn try_assign_captured_value(
     {
         return cache.try_store_in_realm(meta.realm(), value).is_ok();
     }
+    if slot >= 128 {
+        return false;
+    }
     let bit = 1_u128 << slot;
     if !meta.direct_eval_with_stack() && !active.has_binding_scope() && meta.scope_cursor_is_none()
     {
@@ -975,7 +986,7 @@ pub(super) fn try_assign_captured_value(
                 cell.replace_initialized_mutable(value);
                 return true;
             }
-        } else if can_write_lexical_cell(active, meta, bit)
+        } else if can_write_lexical_cell(meta, bit)
             && let Some(cell) = meta.local_upvalue_cell(slot)
         {
             return cell.try_replace_initialized_lexical(value).is_ok();
@@ -1813,6 +1824,9 @@ impl Vm<'_, '_> {
         {
             return true;
         }
+        if slot >= 128 {
+            return false;
+        }
         let bit = 1_u128 << slot;
         let delta = match op {
             qjs_ast::UpdateOp::Increment => 1.0,
@@ -1830,10 +1844,7 @@ impl Vm<'_, '_> {
                 && !self.has_module_imports()
                 && !self.current_bytecode().is_direct_eval_code()
                 && (!self.has_global_binding_root()
-                    || (self.current_bytecode().binding_plan.realm_lexical_mask & bit) != 0
-                    || ((self.active.realm_binding_slots & bit) != 0
-                        && self.realm().binding_cells().generation()
-                            == self.active.realm_binding_generation))
+                    || (self.current_bytecode().binding_plan.realm_lexical_mask & bit) != 0)
                 && let Some(cell) = self.local_upvalue_cell(slot)
             {
                 return cell.try_update_lexical_number(delta);
