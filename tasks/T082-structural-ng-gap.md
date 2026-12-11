@@ -25,9 +25,10 @@
   `8a536148`, so not caused by Stage Lex; it also likely keeps
   `FreshIterationScope` alive for top-level `for (let ...)`. Gets its own task
   if Stage Lex closes without it.
-- Next action: implement **Stage A1** then **Stage Lex** (plan §7), each with
-  its local `x86_64` ASM pre-gate, then one iMac v7 formal plus held-out; then
-  attribute and freeze **Stage Iter** (decision 4).
+- Next action: adjudicate iMac screen `20261211T191008Z-t082-a1lex-screen`
+  (six layouts x five pairs x 86 cases, transitions A->B->C on
+  `lead/t082-a1-lex-integrate`), then the formal 30-block plus held-out panel
+  for A->C, then merge; then attribute and freeze **Stage Iter** (decision 4).
 
 ## Goal
 
@@ -64,54 +65,28 @@ per-case ratios have different causes.
    body costs only 26% more than none, so the per-iteration scope is paid
    whether or not anything captures.
 
+3. **What the portfolio does not measure at all: the iteration protocol.**
+   Discovered 2026-12-11 while sizing [T083](T083-es2015-portfolio-coverage.md)'s
+   case. Local arm64 directional at the Stage 19 head, per element **inside a
+   function**: an indexed array loop costs `455` instructions against NG's
+   `405` (`1.13x`), but `for (var v of a)` costs `7,454` against `429`
+   (**`17.37x`**), `for (const v of set)` `18.14x`, `[...a]` `18.32x`, and
+   `for-of` over a generator `7.76x`. `var`, `let` and `const` differ by `8%`,
+   so this is not gap 2; the cost is per step, not per iterator; and our
+   absolute cost is flat across sources while NG's varies `325`-`1,296`,
+   because NG has a fast path per iterator kind and we have none. Mechanism:
+   `RegOp::IteratorStep` is a rare op (`vm/rare_ops.rs:141`), so **every
+   element of every `for-of` exits the inner dispatch loop**, and the step runs
+   the generic protocol (`iterator/protocol.rs:24`) with a generic
+   `call_function`, a freshly allocated argument `Vec` and a string-keyed
+   `"done"` lookup. `0/86` portfolio cases exercise it hot, which is why
+   eighteen stages never saw it. Tables, controls and the profile:
+   [iteration protocol](diagnostics/T082-iteration-protocol/README.md).
+
 The development libraries we trail worst (`immutable 1.729`, `meriyah 1.641`,
 `lodash 1.594`, `moment 1.389`) are not explained by gap 2: `lodash`,
 `immutable`, `moment`, `matter-js` and `big.js` contain **zero** `let`/`const`.
 Gaps 2 and 3 are additional, not an explanation of gap 1.
-
-3. **What the portfolio does not measure at all: the iteration protocol.**
-   Discovered 2026-12-11 while sizing [T083](T083-es2015-portfolio-coverage.md)'s
-   case. Local arm64 directional at the Stage 19 head (`f3ffb695`), 480,000
-   element steps **inside a function**, `/usr/bin/time -l` retired
-   instructions per element:
-
-   | construct | NG | rust | ratio |
-   |---|---:|---:|---:|
-   | `for (var k = 0; k < a.length; k++)` over a 512-array | `405` | `455` | `1.13x` |
-   | `for (var v of a)` | `429` | `7,454` | **`17.37x`** |
-   | `for (let v of a)` | `458` | `8,002` | `17.47x` |
-   | `for (const v of a)` | `458` | `8,016` | `17.49x` |
-   | `for (const v of set)` | `325` | `5,896` | `18.14x` |
-   | `[...a]` spread | `361` | `6,617` | `18.32x` |
-   | `for (const c of string)` | `1,099` | `5,996` | `5.46x` |
-   | `for (const v of generator())` | `1,296` | `10,053` | `7.76x` |
-
-   Three things this says. The `var` row rules out lexical binding as the
-   cause: `var`, `let` and `const` cost within `8%` of each other, so gap 2
-   accounts for `~550` of the `~7,500`. The per-element cost barely moves with
-   array length (`8,874` at `len=8`, `8,021` at `len=512`), so it is a
-   per-step cost, not per-iterator setup. And rust's absolute cost is nearly
-   flat across sources (`5,900`-`8,000`) while NG's varies `325`-`1,296`: NG
-   has fast paths per iterator kind and we have none.
-
-   Mechanism, read off the source: `RegOp::IteratorStep` is handled in
-   `bytecode/vm/rare_ops.rs:141` and is listed in
-   `bytecode/vm/unchecked/mod.rs:116`, so **every element of every `for-of`
-   exits the inner dispatch loop**, and the step itself runs the fully generic
-   protocol (`iterator/protocol.rs:24`): a generic `call_function` for `next`
-   with a freshly heap-allocated `Vec` of arguments, then a **string-keyed**
-   `property_value(result, "done")` lookup, on every element.
-
-   A `sample` profile of the array `for-of` loop confirms the exit directly:
-   `4003` of `4010` samples sit in `Vm::dispatch::<false>`, the **outer**
-   bounce loop, and `6` in `run_frame_dispatch::<false>`, the inner loop where
-   ordinary work runs. For this construct the inner loop is effectively
-   unused.
-
-   This reaches `for-of`, spread, array and object destructuring from
-   iterables, `Array.from`, `yield*`, and `Map`/`Set` iteration -- most of how
-   modern JavaScript loops. `0/86` portfolio cases exercise it hot, which is
-   why eighteen stages of this campaign never saw it.
 
 The same run puts the broad lane at `0.7548x` NG overall, with the losses
 concentrated exactly where Stages `Lex` and `T0a` aim:
@@ -119,6 +94,7 @@ concentrated exactly where Stages `Lex` and `T0a` aim:
 `property_write 1.137`; everything else is at or below `0.98x`, down to
 `object_allocation 0.242` and `closure_allocation_call 0.271`. External:
 Kraken `0.709`, JetStream subset `0.989`, SunSpider `0.985`.
+
 
 ## Stage A1 + Stage Lex: first delivery, in repair (2026-12-11)
 
@@ -130,20 +106,25 @@ both independently -- and the merge onto `main` is conflict-free and passes
 that, and both are in repair:
 
 1. **Correctness, from Lex part 2.** A fused local receiver (`q.x`, `q[0]`)
-   does not count as a read of the slot, so a TDZ violation can go **silent**
-   and return the previous iteration's value. A regression against
-   `8a536148`.
-2. **Performance, from Lex part 4.** Top-level `var` costs `+19.6%` for no
-   benefit, because the new lexical clause calls `warm_captured_cell_core`
-   before testing the cheap static mask. `broad/top_level_function_call` and
-   `broad/global_read` are top-level `var` cases, so this would breach their
-   `1.01` instruction gate.
+   did not count as a read of the slot, so a TDZ violation could go
+   **silent** and return the previous iteration's value. A regression
+   against `8a536148`.
+2. **Performance, from Lex part 4.** Top-level `var` cost `+19.6%` for no
+   benefit. `broad/top_level_function_call` and `broad/global_read` are
+   top-level `var` cases, so this would have breached their `1.01`
+   instruction gate.
+
+**Both repaired** (peer `ed092759`, `986ff146`, `00e52c60`; lead `5e795254`,
+finishing the no-drift guarantee the classifier claimed but did not yet
+have). Lead-verified: 17 read shapes agree with base and NG, `t-top` is back
+to `1,465.9` against a `1,496.4` baseline, and the merged chain passes
+`check.sh`, `compare-qjs.sh` and an unchanged `x86_64` ASM pre-gate. iMac
+screen `20261211T191008Z-t082-a1lex-screen` is in flight.
 
 Standing lesson from blocker 1: a `~14.5k`-file `language/` Test262
 differential against the base showed **zero** differences, and the stage's own
 `2,486` unit tests missed it too. **A passing Test262 run is not evidence for a
-static-admission change**; the read set has to be proved exhaustive at the type
-level instead.
+static-admission change**; prove the read set exhaustive at the type level.
 
 Numbers, bisects, counters and repros: [A1+Lex evidence](diagnostics/T082-a1-lex/README.md).
 

@@ -58,3 +58,78 @@ both sites on the cheap static `realm_lexical_mask` test first. This matters
 beyond the repro: `broad/top_level_function_call` and `broad/global_read` are
 top-level `var` cases, and `+19.6%` instructions would breach their `1.01`
 per-case instruction gate.
+
+## Repair round 1 and the lead's verification (2026-12-11)
+
+Three repair commits from the peer (`ed092759`, `986ff146`, `00e52c60`) plus
+one lead commit (`5e795254`). Branch head `5e795254`.
+
+**Blocker 1 repaired structurally.** `ed092759` introduces
+`bytecode/ir/slot_access.rs`: one `LocalSlotAccess` classification
+(`InitStore` / `Clear` / `ObserveRead` / `ObserveWrite`) and
+`Op::for_each_local_slot_access`, from which `compute_preinit_non_tdz_slots`,
+`op_touches_local_slot` and `compute_readonly_received_upvalue_slots` are all
+derived, so the three consumers cannot disagree. It classifies the fused
+receivers on `GetPropNamed` (`cache.local_slot()`), `GetPropIndex`
+(`decode_index_receiver`) and `SetPropNamed`. The lead's `5e795254` finished
+the no-drift guarantee the commit message claimed: 23 arms still used
+`{ .. }`, including `SetPropIndex` -- the dual of the very fusion that caused
+the defect -- so every arm now binds its fields by name and a new
+slot-bearing field fails to compile. The lead checked the two variants that
+could plausibly already carry a slot: `EnumerateKeysCache` holds a layout
+version, a validity dependency and a keys array keyed on the runtime
+receiver, with no local slot, and `SetPropIndex` carries only an index and a
+strictness flag, so nothing live was hiding behind the wildcards.
+
+Verified by the lead across 17 read shapes, each run on the fixed head, the
+base `8a536148` and QuickJS-NG: all three agree on every shape. That includes
+both silent variants (`switch` reading a later case, `while` reading before
+the declaration), which now throw `ReferenceError`, and the two positive
+controls, which still return their values.
+
+**Blocker 2 repaired, and it ended better than baseline.** `986ff146` gates
+the `HAS_GLOBAL_ROOT` lexical cell paths on the static `realm_lexical_mask`,
+and `00e52c60` adds a `HAS_REALM_LEXICALS` frame-header flag (bit `16`;
+the lead confirmed bit `16` was free and that `flags` is a `u32` with no
+16-bit masking) and outlines the lookup into one `#[inline(never)]`
+`realm_lexical_cell`, so a plain `var` script skips the path on a single
+register bit test.
+
+Lead-measured, local arm64 directional, median of 3, net of `empty.js`,
+insns/iteration:
+
+| repro | base `8a536148` | before repair `370ac9b9` | after `5e795254` | NG | after/NG |
+|---|---:|---:|---:|---:|---:|
+| `u-var` | 118.4 | 111.8 | 116.8 | 235.2 | `0.50x` |
+| `u-let` | 506.5 | 111.7 | **116.9** | 301.4 | **`0.39x`** |
+| `u-let-closure` | 640.1 | 633.8 | 638.6 | 380.7 | `1.68x` |
+| `u-const` | 809.5 | 134.8 | **140.2** | 346.6 | **`0.40x`** |
+| `t-fn` | 118.3 | 111.7 | 116.7 | 235.2 | `0.50x` |
+| `t-fn-let` | 506.4 | 111.8 | **116.9** | 336.5 | **`0.35x`** |
+| `t-top` | 1,496.4 | 1,766.5 | **1,465.9** | 483.0 | `3.03x` |
+| `t-top-let` | 5,467.5 | 574.6 | **604.6** | 379.5 | `1.59x` |
+| `t-top-block` | 5,232.8 | 134.7 | **139.4** | 338.4 | **`0.41x`** |
+| `t-mix1` | 4,631.7 | 717.7 | **650.8** | 387.4 | `1.68x` |
+| `t-mix2` | 3,296.5 | 1,627.9 | **1,599.0** | 474.4 | `3.37x` |
+
+`t-top` is `1,465.9` against a `1,496.4` baseline, so the regression is not
+merely repaired but slightly reversed, and `t-mix2` improved further.
+`u-let-closure` still costs `638`: that loop's closure genuinely captures, so
+the per-iteration scope is required, and the remaining `1.68x` there is a
+later stage's work, not a miss.
+
+**Merged chain and its gates.** `lead/t082-a1-lex-integrate` carries
+A `f569ef18` (`main`) -> B `98f66ead` (A1) -> C `57179023` (A1 + Lex). Both
+merges were conflict-free. On C: `./scripts/check.sh` exit `0` with 5,176
+Test262 subset cases, `./scripts/compare-qjs.sh` exit `0`. The lead re-ran the
+`x86_64` ASM pre-gate on the merged chain and it reproduces exactly --
+`run_frame_dispatch::<false>` `drop_erased_header` `27 -> 2`, size
+`14,876 -> 14,722`, `subq` `152` held, `(%rbp)` `230 -> 160`, `%rbx`/`%r12`
+`2`/`3` preserved, C identical to B on every metric, and
+`Vm::dispatch::<false>` byte-identical across all three. The repair cost no
+ASM headroom.
+
+iMac screen `20261211T191008Z-t082-a1lex-screen` submitted: six layouts x
+five pairs x 86 cases, two transitions (A->B, B->C) so a breach is
+attributable to one stage. Five pairs, not three, because a three-pair screen
+carries `decision_evidence: false`.
