@@ -5,7 +5,9 @@
   no runtime code has changed.
 - Verified at: `64bb7ac5` (plan and evidence merged to `main` after four lead
   review rounds and one independent review by a different model).
-  `./scripts/check-context.py` ok; docs-only, so no Rust gates applied.
+  `./scripts/check-context.py` ok; docs-only, so no Rust gates applied. The
+  campaign's NG standing below was re-measured at the Stage 19 head
+  (`f3ffb695`) on the acceptance host, replacing the Stage 17 figure.
 - Evidence: [staged plan](proposals/T077-structural-ng-gap.md),
   [attribution and ASM](diagnostics/T077-structural-ng-gap/README.md).
   Lead-side reproductions are in `tmp/qjs-ng-gap/` in the workspace (local
@@ -23,20 +25,26 @@ the campaign contract; this task owns the structural axes and their order.
 
 The plan's stage order, scopes, deletions, per-stage reach ranges, gates and
 engineer-week sizing live in [the plan](proposals/T077-structural-ng-gap.md);
-they are not restated here. Stage 19 of
-[T077](T077-core-rebuild.md) keeps `S19.4`–`S19.6`; `L1`/`L2` deliberately
-land after Stage `B` so the low-arity handler ABI and the zero-exit loop are
-verified once, against the final frame representation, instead of twice.
+they are not restated here. Stage 19 of [T077](T077-core-rebuild.md) keeps
+only `S19.4`; its `S19.5` and `S19.6` are deferred into `L2` and `B` here,
+because both are `run_frame_dispatch` size and arity work whose price is set
+by headroom `A1` and `B` change. `L1`/`L2` deliberately land after Stage `B`
+so the low-arity handler ABI and the zero-exit loop are verified once,
+against the final frame representation, instead of twice.
 
 ## Two independent gaps, not one
 
 Keeping these apart matters, because the measured lane gap and the largest
 per-case ratios have different causes.
 
-1. **What the portfolio measures.** Development lane `~1.27x` NG at Stage 17.
-   Attributed to call/return tiers, dispatch exits and frame materialization,
-   runtime-decided binding paths, cycle GC and string-key hashing. These hit
-   ES5-style code too.
+1. **What the portfolio measures.** Development lane `1.2249x` NG, measured on
+   the acceptance host at the Stage 19 head (`f3ffb695`, 30 blocks,
+   `20261211T140322Z-t077-s19-accept`; `1.27x` at Stage 17): `immutable 1.729`,
+   `meriyah 1.641`, `lodash 1.594`, `moment 1.389`, `graphlib 1.198`,
+   `js-yaml 1.149`, `diff 1.051`, `papaparse 0.981`, `matter-js 0.978`,
+   `big.js 0.872`. Attributed to call/return tiers, dispatch exits and frame
+   materialization, runtime-decided binding paths, cycle GC and string-key
+   hashing. These hit ES5-style code too.
 2. **What the portfolio barely measures.** Post-ES2015 binding idioms. Same
    loop body, local arm64 directional at `64bb7ac5`: `for (var i...)` inside a
    function is `0.78x` NG, `for (let i...)` is `1.61x`, with one `const` in the
@@ -44,10 +52,17 @@ per-case ratios have different causes.
    body costs only 26% more than none, so the per-iteration scope is paid
    whether or not anything captures.
 
-The six development libraries we trail worst (`immutable 1.73`,
-`meriyah 1.72`, `lodash 1.60`, `moment 1.48`) are not explained by gap 2:
-`lodash`, `immutable`, `moment`, `matter-js` and `big.js` contain **zero**
-`let`/`const`. Gap 2 is additional, not an explanation of gap 1.
+The development libraries we trail worst (`immutable 1.729`, `meriyah 1.641`,
+`lodash 1.594`, `moment 1.389`) are not explained by gap 2: `lodash`,
+`immutable`, `moment`, `matter-js` and `big.js` contain **zero** `let`/`const`.
+Gap 2 is additional, not an explanation of gap 1.
+
+The same run puts the broad lane at `0.7548x` NG overall, with the losses
+concentrated exactly where Stages `Lex` and `T0a` aim:
+`top_level_function_call 3.137`, `global_read 1.496`, `captured_write 1.313`,
+`property_write 1.137`; everything else is at or below `0.98x`, down to
+`object_allocation 0.242` and `closure_allocation_call 0.271`. External:
+Kraken `0.709`, JetStream subset `0.989`, SunSpider `0.985`.
 
 ## Lead decisions (2026-12-11)
 
