@@ -161,22 +161,31 @@ Measured locally on macOS `aarch64` (`RUST_RECIPE`, 3× macOS `sample` repeats +
 **Dev10 Aggregate**: Rust `119,461.1M` vs NG `103,338.5M` retired insns (**`1.156×` insns**, `0.992×` cycles on M1; net gap **`+16,122.6M`**).
 **Top-5 Slower Dev (`lodash`, `meriyah`, `immutable`, `moment`, `js-yaml`)**: Rust `65,100.8M` vs NG `49,107.3M` (**`1.326×` insns**, `1.181×` cycles on M1; net gap **`+15,993.5M`** — `99.2%` of the entire Dev10 net gap!).
 
-| Category | Dev10 Rust (M / %) | Dev10 NG (M / %) | Dev10 `R − NG` (M) | Dev10 `% of Gap` | Top-5 Rust (M / %) | Top-5 NG (M / %) | Top-5 `R − NG` (M) | Top-5 `% of Gap` |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `call_return` | 12,705.2 (10.6%) | 1,795.6 (1.7%) | **+10,909.6** | **+67.7%** | 10,974.1 (16.9%) | 1,394.7 (2.8%) | **+9,579.4** | **+59.9%** |
-| `loop_exits` | 7,524.5 (6.3%) | 0.0 (0.0%) | **+7,524.5** | **+46.7%** | 5,596.8 (8.6%) | 0.0 (0.0%) | **+5,596.8** | **+35.0%** |
-| `binding_slow` | 7,953.0 (6.7%) | 1,797.3 (1.7%) | **+6,155.8** | **+38.2%** | 4,615.7 (7.1%) | 610.0 (1.2%) | **+4,005.7** | **+25.0%** |
-| `property_ic` | 11,485.0 (9.6%) | 8,014.8 (7.8%) | **+3,470.2** | **+21.5%** | 5,459.0 (8.4%) | 3,471.9 (7.1%) | **+1,987.1** | **+12.4%** |
-| `strings_keys` | 4,787.4 (4.0%) | 1,749.8 (1.7%) | **+3,037.6** | **+18.8%** | 2,974.4 (4.6%) | 670.2 (1.4%) | **+2,304.2** | **+14.4%** |
-| `gc` | 1,518.7 (1.3%) | 663.4 (0.6%) | **+855.2** | **+5.3%** | 1,141.4 (1.8%) | 541.5 (1.1%) | **+599.9** | **+3.8%** |
-| `builtins` | 4,251.0 (3.6%) | 4,460.9 (4.3%) | -209.9 | -1.3% | 2,212.1 (3.4%) | 1,393.2 (2.8%) | +818.9 | +5.1% |
-| `parse_compile`† | 0.0 (0.0%) | 0.0 (0.0%) | +0.0† | 0.0%† | 0.0 (0.0%) | 0.0 (0.0%) | +0.0† | 0.0%† |
-| `other` | 443.4 (0.4%) | 2,503.1 (2.4%) | -2,059.7 | -12.8% | 343.7 (0.5%) | 756.8 (1.5%) | -413.1 | -2.6% |
-| `dispatch_core`‡ | 62,513.3 (52.3%) | 64,717.7 (62.6%) | -2,204.3 | -13.7% | 28,323.6 (43.5%) | 31,245.3 (63.6%) | -2,921.7 | -18.3% |
-| `allocation` | 6,279.7 (5.3%) | 17,635.8 (17.1%) | **-11,356.2** | **-70.4%** | 3,460.1 (5.3%) | 9,023.7 (18.4%) | **-5,563.6** | **-34.8%** |
+> **Cross-engine bucket comparability**: QuickJS-NG executes dispatch, inline JS→JS calls (`OP_call`), and returns (`OP_return`) inside one `JS_CallInternal` function (`quickjs.c:17550-18160`), so leaf-symbol sampling attributes nearly all of NG's call/return work to `dispatch_core` (leaving NG `call_return` at `1.7%` and `loop_exits` at `0.0%`). Therefore, **only the combined Execution Core (`dispatch_core + call_return + loop_exits`) is comparable across engines**. The three sub-rows indented beneath it are **Rust-side internal cost pools** (non-comparable cross-engine deltas omitted).
+
+| Category | Dev10 Rust (M / %) | Dev10 NG (M / %) | Dev10 `R − NG` (M) | Top-5 Rust (M / %) | Top-5 NG (M / %) | Top-5 `R − NG` (M) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Execution Core** (`dispatch + call_ret + loop_exits`) | **82,743.0 (69.3%)** | **66,513.3 (64.4%)** | **+16,229.7** | **44,894.5 (69.0%)** | **32,640.0 (66.5%)** | **+12,254.5** |
+| &nbsp;&nbsp;↳ `dispatch_core` *(sub-bucket, non-comparable)* | 62,513.3 (52.3%) | 64,717.7 (62.6%) | *(non-comparable)* | 28,323.6 (43.5%) | 31,245.3 (63.6%) | *(non-comparable)* |
+| &nbsp;&nbsp;↳ `call_return` *(sub-bucket, non-comparable)* | 12,705.2 (10.6%) | 1,795.6 (1.7%) | *(non-comparable)* | 10,974.1 (16.9%) | 1,394.7 (2.8%) | *(non-comparable)* |
+| &nbsp;&nbsp;↳ `loop_exits` *(sub-bucket, non-comparable)* | 7,524.5 (6.3%) | 0.0 (0.0%) | *(non-comparable)* | 5,596.8 (8.6%) | 0.0 (0.0%) | *(non-comparable)* |
+| `binding_slow` | 7,953.0 (6.7%) | 1,797.3 (1.7%) | **+6,155.8** | 4,615.7 (7.1%) | 610.0 (1.2%) | **+4,005.7** |
+| `property_ic` | 11,485.0 (9.6%) | 8,014.8 (7.8%) | **+3,470.2** | 5,459.0 (8.4%) | 3,471.9 (7.1%) | **+1,987.1** |
+| `strings_keys` | 4,787.4 (4.0%) | 1,749.8 (1.7%) | **+3,037.6** | 2,974.4 (4.6%) | 670.2 (1.4%) | **+2,304.2** |
+| `gc` | 1,518.7 (1.3%) | 663.4 (0.6%) | **+855.2** | 1,141.4 (1.8%) | 541.5 (1.1%) | **+599.9** |
+| `builtins` | 4,251.0 (3.6%) | 4,460.9 (4.3%) | -209.9 | 2,212.1 (3.4%) | 1,393.2 (2.8%) | +818.9 |
+| `parse_compile`† | 0.0 (0.0%) | 0.0 (0.0%) | +0.0† | 0.0 (0.0%) | 0.0 (0.0%) | +0.0† |
+| `other` | 443.4 (0.4%) | 2,503.1 (2.4%) | -2,059.7 | 343.7 (0.5%) | 756.8 (1.5%) | -413.1 |
+| `allocation` | 6,279.7 (5.3%) | 17,635.8 (17.1%) | **-11,356.2** | 3,460.1 (5.3%) | 9,023.7 (18.4%) | **-5,563.6** |
 
 - †**Direct `parse_compile` / library-load measurement** (`sample` attaches after startup ~5–15ms, so `parse_compile` reads `0.0%` in sampling): measuring the 5 standalone library-load bundles (`/Users/qingyingliu/Code/co-work-space/tmp/qjs-ng-gap/lib-*.js`) directly with `/usr/bin/time -l` at `64bb7ac5` gives: `lib-lodash` `601.4M` vs `171.2M` (`3.51×`, `+430.2M`), `lib-meriyah` `345.8M` vs `146.4M` (`2.36×`, `+199.4M`), `lib-immutable` `344.5M` vs `117.5M` (`2.93×`, `+227.0M`), `lib-moment` `183.3M` vs `113.6M` (`1.61×`, `+69.7M`), `lib-js-yaml` `134.0M` vs `78.1M` (`1.72×`, `+55.9M`); empty script baseline `33.0M` vs `23.3M` (`+9.6M`). Total Top-5 library load = **`+982.2M`** (`2.57×`), which is **`6.1%`** of the Top-5 total gap (`+15,993.5M`). Steady-state execution is ~94% of the gap.
-- ‡**Important note on NG's `dispatch_core`**: QuickJS-NG's `JS_CallInternal` executes dispatch, inline JS→JS calls (`OP_call`), and returns (`OP_return`) inside one function (`quickjs.c:17550-18160`). Summing `dispatch_core + call_return + loop_exits` gives an apples-to-apples execution-core total: Dev10 Rust `82.74B` vs NG `66.51B` = **`+16.23B`** (**`100.7%`** of the net Dev10 gap); Top-5 Rust `44.89B` vs NG `32.64B` = **`+12.25B`** (**`76.6%`** of the Top-5 gap).
+- **Rust-side absolute removable-cost pools (key cases, M retired insns, `64bb7ac5` arm64 directional)** — used by the design draft to derive per-stage reach without subtracting non-comparable cross-engine sub-buckets:
+  - `lodash/transform` (`9,587.7M`): `call_return 2,384.1M (24.9%)`, `loop_exits 1,258.6M (13.1%)`, `binding_slow 880.0M (9.2%)`.
+  - `meriyah/parse` (`9,122.2M`): `gc 1,141.4M (12.5% leaf / ~14.2% inclusive stack)`, `strings_keys 847.1M (9.3%)`, `call_return 731.2M (8.0%)`, `loop_exits 713.4M (7.8%)`, `property_ic 972.0M (10.7%)`.
+  - `immutable/persistent` (`13,251.8M`): `call_return 2,417.1M (18.2%)`, `binding_slow 1,849.6M (14.0%)`, `loop_exits 1,324.1M (10.0%)`.
+  - `moment/dates` (`24,256.2M`): `call_return 3,668.9M (15.1%)`, `loop_exits 2,070.8M (8.5%)`, `strings_keys 2,079.3M (8.6%)`, `binding_slow 1,331.8M (5.5%)`.
+  - `diff/compare` (`17,456.5M`): `binding_slow 2,519.7M (14.4%)`, `loop_exits 1,105.8M (6.3%)`, `call_return 1,024.2M (5.9%)`, `strings_keys 842.9M (4.8%)`.
+  - Outliers: `bitops-bitwise-and` (`856.3M`: `binding_slow 517.5M = 60.4%`), `math-partial-sums` (`347.3M`: `binding_slow 135.8M = 39.1%`), `controlflow-recursive` (`174.1M`: `call_return 77.8M = 44.7%`), `top_level_function_call` (`16,173.1M`: `binding_slow 7,339.1M = 45.4%`, `loop_exits 3,921.9M = 24.2%`, `call_return 2,485.2M = 15.4%`), `global_read` (`10,277.5M`: `binding_slow 5,729.1M = 55.7%`), `captured_write` (`7,908.3M`: `call_return 2,697.9M = 34.1%`, `binding_slow 1,500.7M = 19.0%`), `recursive_call_tree` (`8,951.9M`: `call_return 3,080.7M = 34.4%`).
 
 ### 5.2 Per-Case Attribution Matrix (23 Cases, `Rust − NG` in M Retired Instructions, Directional)
 
@@ -212,9 +221,9 @@ Measured locally on macOS `aarch64` (`RUST_RECIPE`, 3× macOS `sample` repeats +
 
 ## 6. GC & Property-Key / Enumeration Attribution
 
-### 6.1 Cycle GC Attribution (`meriyah/parse` ~14.2% vs NG ~5%)
+### 6.1 Cycle GC Attribution (`meriyah/parse` `12.5%` leaf / `~14.2%` inclusive stack vs NG ~5%)
 
-In fresh `64bb7ac5` `sample` stacks (`dev-meriyah-rust.r0..r2.txt`, ~470 samples/run), GC accounts for **~64–68 / 470 samples (~14.2%)** — **`+814.3M` (`26.5%` of `meriyah/parse`'s entire `+3,075.3M` gap)**, plus `+377.3M` on `papaparse` and `+432.2M` on `cdjs`. Two independent defects combine:
+In fresh `64bb7ac5` `sample` stacks (`dev-meriyah-rust.r0..r2.txt`, ~470 samples/run), GC accounts for **`1,141.4M` (`12.5%` leaf-symbol attribution; ~64–68 / 470 samples = `~14.2%` inclusive of GC call-stack frames)** on `meriyah/parse` (`+814.3M` vs NG), plus `377.3M` on `papaparse` and `581.5M` (`+432.2M` vs NG) on `cdjs`. Two independent defects combine:
 
 1. **Back-to-back double full-heap GC on exit**:
    - At the end of `Realm::eval_with_resolver`, `drain_promise_jobs_with_mode` (`promise/jobs.rs:172-176`) sees `js_frames == 0` and checks `should_collect_for_debt()` against the fixed constant `AUTO_GC_DEBT_THRESHOLD = 32_768` (`gc.rs:148`, independent of live heap size). Because `meriyah` allocates >32k AST nodes, **full GC #1 runs while the entire parsed AST is still live**, reclaiming nearly nothing (**37–42 samples = ~8.3%** of the whole run).
