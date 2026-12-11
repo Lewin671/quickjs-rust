@@ -19,9 +19,9 @@ use super::unchecked::{
 use super::*;
 use crate::bytecode::frame_bank::{
     CLEAN_SIMPLE, CLEAN_SIMPLE_INIT_MASK_BITS, DIRECT_EVAL_WITH_STACK, DIRECT_MUTABLE_UPVALUES,
-    FAST_CAPTURED_CELLS, FAST_RECEIVED_INDEX_BITS, HAS_GLOBAL_ROOT, HAS_MODULE_IMPORTS,
-    HAS_REALM_LEXICALS, READONLY_UPVALUES, clear_slot, copy_reg_slot_fast, store_bool_slot,
-    store_into_undefined_slot, store_number_slot, store_slot,
+    FAST_CAPTURED_CELLS, FAST_RECEIVED_INDEX_BITS, HAS_GLOBAL_ROOT, HAS_REALM_LEXICALS,
+    READONLY_UPVALUES, clear_slot, copy_reg_slot_fast, store_bool_slot, store_into_undefined_slot,
+    store_number_slot, store_slot,
 };
 use crate::bytecode::global_binding_cache::GlobalBindingCache;
 use crate::bytecode::reg_code::{
@@ -300,47 +300,17 @@ pub(super) fn try_private_load<'s, const SLOW: bool>(
     false
 }
 
-/// Single shared guard predicate for warm captured-cell access, reused by
-/// `try_captured_cell_load`, `read_captured_number_inline`, and
-/// `with_captured_local_ref` so their invariants cannot drift.
-/// Resolves a captured local cell without re-checking `FAST_CAPTURED_CELLS`.
-/// Checks the direct `local_upvalue_cell` fast path before `cold.indexed_cell_slots`
-/// so frames without a binding scope (e.g. `diff/compare`'s `6.98M` captured reads)
-/// avoid an extra `ColdFrame` pointer chase and `u128` mask on every load.
-#[inline(always)]
-fn warm_captured_cell_core<'r>(
-    active: &ActiveFrameCache,
-    meta: FrameMeta<'r>,
-    slot: usize,
-    flags: u32,
-    check_indexed_fallback: bool,
-) -> Option<&'r BindingCell> {
-    if slot >= 128 || (flags & DIRECT_EVAL_WITH_STACK) != 0 {
-        return None;
-    }
-    let bit = 1_u128 << slot;
-    if !active.has_binding_scope()
-        && !meta.bytecode().contains_direct_eval()
-        && meta.scope_cursor_is_none()
-        && (((flags & HAS_GLOBAL_ROOT) == 0
-            && (flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0)
-            || (active.initialized_mutable_slots & bit) != 0
-            || ((meta.bytecode().binding_plan.realm_lexical_mask & bit) != 0
-                && !meta.has_module_imports()
-                && !meta.bytecode().is_direct_eval_code())
-            || ((active.realm_binding_slots & bit) != 0
-                && meta.realm().binding_cells().generation() == active.realm_binding_generation))
-    {
-        return meta.local_upvalue_cell(slot);
-    }
-    if check_indexed_fallback && (meta.indexed_cell_slots() & bit) != 0 {
-        return meta.local_upvalue_cell(slot);
-    }
-    None
-}
+#[path = "inline_data_captured.rs"]
+mod captured;
+
+use captured::{
+    can_write_lexical_cell_raw, read_captured_number_cold, try_assign_lexical_cell_value,
+    try_captured_cell_load_cold, try_load_realm_lexical, warm_captured_cell_core,
+    warm_captured_cell_core_inline,
+};
 
 #[inline(always)]
-fn warm_captured_cell<'r>(
+fn warm_captured_cell<'r, const INLINE_CORE: bool>(
     active: &ActiveFrameCache,
     meta: FrameMeta<'r>,
     slot: usize,
@@ -355,7 +325,11 @@ fn warm_captured_cell<'r>(
             return owner.upvalues.get(idx as usize);
         }
     }
-    warm_captured_cell_core(active, meta, slot, flags, check_indexed_fallback)
+    if INLINE_CORE {
+        warm_captured_cell_core_inline::<false>(active, meta, slot, flags, check_indexed_fallback)
+    } else {
+        warm_captured_cell_core(active, meta, slot, flags, check_indexed_fallback)
+    }
 }
 
 /// Shared Tier-B helper for borrowing a captured local's value without cloning
@@ -371,7 +345,7 @@ pub(super) fn with_captured_local_ref<R>(
     slot: usize,
     f: impl FnOnce(&Value) -> Option<R>,
 ) -> Option<R> {
-    let cell = warm_captured_cell(active, meta, slot, true)?;
+    let cell = warm_captured_cell::<false>(active, meta, slot, true)?;
     cell.with_value(f).flatten()
 }
 
@@ -434,9 +408,9 @@ fn try_captured_cell_load_slow(
             return true;
         }
         if (flags & HAS_REALM_LEXICALS) != 0
-            && let Some(cell) = realm_lexical_cell(active, meta, slot, flags)
+            && let Some(hit) = try_load_realm_lexical(regs, active, meta, dst, slot, flags)
         {
-            return cell.copy_value_into(&mut regs[dst as usize]);
+            return hit;
         }
     } else if let Some(cell) = warm_captured_cell_core(active, meta, slot, flags, true) {
         if cell.copy_value_into(&mut regs[dst as usize]) {
@@ -449,53 +423,6 @@ fn try_captured_cell_load_slow(
         return false;
     }
     try_captured_cell_load_cold(regs, active, meta, dst, slot, flags)
-}
-
-#[cold]
-#[inline(never)]
-fn try_captured_cell_load_cold(
-    regs: &mut [Value],
-    active: &ActiveFrameCache,
-    meta: FrameMeta<'_>,
-    dst: u16,
-    slot: usize,
-    flags: u32,
-) -> bool {
-    if (flags & DIRECT_EVAL_WITH_STACK) == 0 {
-        let bit = 1_u128 << slot;
-        if (meta.indexed_cell_slots() & bit) != 0 {
-            if let Some(cell) = meta.local_upvalue_cell(slot)
-                && cell.copy_value_into(&mut regs[dst as usize])
-            {
-                crate::diagnostics::count!(indexed_cell_reads);
-                return true;
-            }
-        } else if !active.has_binding_scope()
-            && !meta.bytecode().contains_direct_eval()
-            && meta.scope_cursor_is_none()
-        {
-            if (active.initialized_mutable_slots & bit) != 0
-                || ((active.realm_binding_slots & bit) != 0
-                    && meta.realm().binding_cells().generation() == active.realm_binding_generation)
-            {
-                if let Some(cell) = meta.local_upvalue_cell(slot)
-                    && cell.copy_value_into(&mut regs[dst as usize])
-                {
-                    return true;
-                }
-            } else if (flags & HAS_GLOBAL_ROOT) == 0
-                && !meta.bytecode().is_direct_eval_code()
-                && let Some(cell) = meta.local_upvalue_cell(slot)
-                && let Some(local) = meta.bytecode().locals.get(slot)
-                && !local.sloppy_global_fallback
-                && local.name != "this"
-                && cell.copy_value_into(&mut regs[dst as usize])
-            {
-                return true;
-            }
-        }
-    }
-    false
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -717,7 +644,7 @@ fn try_captured_cell_assign(
                 return true;
             }
             regs[src as usize] = value;
-        } else if can_write_lexical_cell(meta, bit) {
+        } else if can_write_lexical_cell_raw(meta.bytecode(), meta.header_flags(), slot) {
             let value = std::mem::replace(&mut regs[src as usize], Value::undefined());
             if let Some(cell) = meta.local_upvalue_cell(slot) {
                 match cell.try_replace_initialized_lexical(value) {
@@ -866,7 +793,7 @@ fn try_store_const_captured_cell(
                 cell.replace_initialized_mutable(value);
                 return true;
             }
-        } else if can_write_lexical_cell(meta, bit)
+        } else if can_write_lexical_cell_raw(meta.bytecode(), meta.header_flags(), slot)
             && let Some(cell) = meta.local_upvalue_cell(slot)
         {
             let value = crate::bytecode::vm_bindings::clone_local_value(constant);
@@ -876,39 +803,6 @@ fn try_store_const_captured_cell(
         }
     }
     false
-}
-
-#[inline(never)]
-fn realm_lexical_cell<'r>(
-    active: &ActiveFrameCache,
-    meta: FrameMeta<'r>,
-    slot: usize,
-    flags: u32,
-) -> Option<&'r BindingCell> {
-    if slot < 128
-        && (flags & (DIRECT_EVAL_WITH_STACK | HAS_MODULE_IMPORTS)) == 0
-        && !active.has_binding_scope()
-        && meta.scope_cursor_is_none()
-        && (meta.bytecode().binding_plan.realm_lexical_mask & (1_u128 << slot)) != 0
-        && !meta.bytecode().contains_direct_eval()
-        && !meta.bytecode().is_direct_eval_code()
-        && let Some(cell) = meta.local_upvalue_cell(slot)
-        && cell.metadata().kind == crate::binding::BindingKind::Lexical
-    {
-        return Some(cell);
-    }
-    None
-}
-
-#[inline(always)]
-fn can_write_lexical_cell(meta: FrameMeta<'_>, bit: u128) -> bool {
-    let flags = meta.header_flags();
-    ((flags & HAS_GLOBAL_ROOT) == 0
-        || ((flags & HAS_REALM_LEXICALS) != 0
-            && (meta.bytecode().binding_plan.realm_lexical_mask & bit) != 0))
-        && (flags & HAS_MODULE_IMPORTS) == 0
-        && !meta.bytecode().contains_direct_eval()
-        && !meta.bytecode().is_direct_eval_code()
 }
 
 #[inline(always)]
@@ -925,59 +819,10 @@ fn read_captured_number_inline(
         {
             return Some(number);
         }
-        if (flags & HAS_REALM_LEXICALS) != 0
-            && let Some(cell) = realm_lexical_cell(active, meta, slot, flags)
-        {
-            return cell.number_if_active_object_route();
-        }
-    } else if let Some(cell) = warm_captured_cell(active, meta, slot, false) {
+    } else if let Some(cell) = warm_captured_cell::<true>(active, meta, slot, false) {
         return cell.number_if_active_object_route();
     }
     read_captured_number_cold(active, meta, slot, flags)
-}
-
-#[cold]
-#[inline(never)]
-fn read_captured_number_cold(
-    active: &ActiveFrameCache,
-    meta: FrameMeta<'_>,
-    slot: usize,
-    flags: u32,
-) -> Option<f64> {
-    if slot >= 128 {
-        return None;
-    }
-    let bit = 1_u128 << slot;
-    if (flags & DIRECT_EVAL_WITH_STACK) == 0 {
-        if (meta.indexed_cell_slots() & bit) != 0 {
-            return meta
-                .local_upvalue_cell(slot)
-                .and_then(|cell| cell.number_if_active_object_route());
-        }
-        if !active.has_binding_scope()
-            && !meta.bytecode().contains_direct_eval()
-            && meta.scope_cursor_is_none()
-        {
-            if (active.initialized_mutable_slots & bit) != 0
-                || ((active.realm_binding_slots & bit) != 0
-                    && meta.realm().binding_cells().generation() == active.realm_binding_generation)
-            {
-                return meta
-                    .local_upvalue_cell(slot)
-                    .and_then(|cell| cell.number_if_active_object_route());
-            }
-            if (flags & HAS_GLOBAL_ROOT) == 0
-                && !meta.bytecode().is_direct_eval_code()
-                && let Some(cell) = meta.local_upvalue_cell(slot)
-                && let Some(local) = meta.bytecode().locals.get(slot)
-                && !local.sloppy_global_fallback
-                && local.name != "this"
-            {
-                return cell.number_if_active_object_route();
-            }
-        }
-    }
-    None
 }
 
 #[inline(never)]
@@ -993,21 +838,19 @@ pub(super) fn try_assign_captured_value(
     {
         return cache.try_store_in_realm(meta.realm(), value).is_ok();
     }
-    if slot >= 128 {
-        return false;
-    }
-    let bit = 1_u128 << slot;
-    if !meta.direct_eval_with_stack() && !active.has_binding_scope() && meta.scope_cursor_is_none()
+    if slot < 128
+        && !meta.direct_eval_with_stack()
+        && !active.has_binding_scope()
+        && meta.scope_cursor_is_none()
     {
+        let bit = 1_u128 << slot;
         if (active.initialized_mutable_slots & bit) != 0 {
             if let Some(cell) = meta.local_upvalue_cell(slot) {
                 cell.replace_initialized_mutable(value);
                 return true;
             }
-        } else if can_write_lexical_cell(meta, bit)
-            && let Some(cell) = meta.local_upvalue_cell(slot)
-        {
-            return cell.try_replace_initialized_lexical(value).is_ok();
+        } else {
+            return try_assign_lexical_cell_value(meta, slot, value);
         }
     }
     false
@@ -1858,12 +1701,11 @@ impl Vm<'_, '_> {
                 if let Some(cell) = self.local_upvalue_cell(slot) {
                     return cell.try_update_initialized_mutable_number(delta);
                 }
-            } else if !self.current_bytecode().contains_direct_eval()
-                && !self.has_module_imports()
-                && !self.current_bytecode().is_direct_eval_code()
-                && (!self.has_global_binding_root()
-                    || (self.current_bytecode().binding_plan.realm_lexical_mask & bit) != 0)
-                && let Some(cell) = self.local_upvalue_cell(slot)
+            } else if can_write_lexical_cell_raw(
+                self.current_bytecode(),
+                self.top_header().flags,
+                slot,
+            ) && let Some(cell) = self.local_upvalue_cell(slot)
             {
                 return cell.try_update_lexical_number(delta);
             }
@@ -1969,7 +1811,7 @@ pub(super) fn try_load_local_or_undefined(
         }
         return true;
     }
-    if let Some(cell) = warm_captured_cell(active, meta, slot, true) {
+    if let Some(cell) = warm_captured_cell::<false>(active, meta, slot, true) {
         if cell.copy_value_into(&mut regs[dst as usize]) {
             return true;
         }
