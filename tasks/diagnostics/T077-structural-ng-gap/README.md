@@ -279,27 +279,54 @@ In fresh `64bb7ac5` `sample` stacks (`dev-meriyah-rust.r0..r2.txt`, ~470 samples
 
 ### 7.1 Controlled Micro-Reproduction (`64bb7ac5`, local `aarch64` `RUST_RECIPE`, directional)
 
-Measured with `/usr/bin/time -l` and `--features agents,perf-counters` on `/Users/qingyingliu/Code/co-work-space/tmp/qjs-ng-gap/t-{top,fn,top-bit,fn-bit}.js` (300k-iteration loops):
+Measured with `/usr/bin/time -l` and `--features agents,perf-counters` on `/Users/qingyingliu/Code/co-work-space/tmp/qjs-ng-gap/t-*.js` (300k-iteration `c = c + i` / `v = v & i` loops; `~33.0M` Rust process startup subtracted for per-iteration estimates):
 
-| Script | Rust (M insns) | NG (M insns) | `R/NG` | `BindBnd` | `GlobOps` | `LocOps` | `ref_chk` | Dispatch Mode (`sample`) |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| `t-fn.js` (inside `function run()`) | 58.2 | 90.4 | **0.644×** | 0 | 0 | 5 | 0 | `run_frame_dispatch::<false>` |
-| `t-top.js` (identical loop at top level) | 471.8 | 164.5 | **2.868×** | 900,005 | 600,000 | 600,004 | 0 | `run_frame_dispatch::<false>` (`HAS_GLOBAL_ROOT`) |
-| `t-fn-bit.js` (bitwise inside function) | 81.2 | 63.1 | 1.286× | 0 | 0 | 5 | 0 | `run_frame_dispatch::<false>` |
-| `t-top-bit.js` (bitwise at top level) | 474.0 | 131.5 | **3.603×** | 900,005 | 600,000 | 600,004 | 0 | `run_frame_dispatch::<false>` (`HAS_GLOBAL_ROOT`) |
+| Script | Rust (M insns) | Rust `i/it` | NG (M insns) | `R/NG` | `BindBnd` | `GlobOps` | Seg Exits/it | Dispatch Mode (`sample`) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | :---: | --- |
+| `t-fn.js` (`var c, var i`, in fn) | 58.2 | ~84 | 90.4 | **0.644×** | 0 | 0 | 0 | `run_frame_dispatch::<false>` |
+| `t-fn-let.js` (`let c, let i`, in fn) | 174.8 | ~473 | 125.6 | **1.39–1.50×** | 0 | 0 | **1** | `run_frame_dispatch::<false>` (`FreshIterationScope` exit) |
+| `t-fn-bit.js` (bitwise, in fn) | 81.2 | ~161 | 63.1 | 1.286× | 0 | 0 | 0 | `run_frame_dispatch::<false>` |
+| `t-top.js` (`var c, var i`, top level) | 471.9 | ~1,463 | 164.5 | **2.868×** | 900,005 | 600,000 | 0 | `run_frame_dispatch::<false>` (`HAS_GLOBAL_ROOT`) |
+| `t-top-bit.js` (bitwise, top level) | 474.0 | ~1,470 | 131.5 | **3.603×** | 900,005 | 600,000 | 0 | `run_frame_dispatch::<false>` (`HAS_GLOBAL_ROOT`) |
+| `t-mix2.js` (`let c, var i`, top level) | 1,012.1 | ~3,264 | 162.2 | **6.24×** | 0 | 300,000 | **2** | `run_frame_dispatch::<false>` (realm-lexical `c` exits) |
+| `t-mix1.js` (`var c, let i`, top level) | 1,412.4 | ~4,598 | 136.3 | **10.37×** | 900,003 | 300,000 | **4** | `run_frame_dispatch::<false>` (block `let i` exits) |
+| `t-top-block.js` (`{ let c, let i }`, top) | 1,592.9 | ~5,310 | 121.8 | **13.08×** | 0 | 0 | **5** | `run_frame_dispatch::<false>` (block `let c, i` exits) |
+| `t-top-let.js` (`let c, let i`, top level) | 1,663.4 | ~5,435 | 133.7 | **12.44×** | 0 | 0 | **5** | `run_frame_dispatch::<false>` (realm `c` + block `i` exits) |
 
-### 7.2 Two Compound Causes (Verified at `file:line`)
+*(Lead's independent measurement at `64bb7ac5` matched within run noise: `t-top-let` `1,659.6M vs 137.4M = 12.06×`, `t-mix1` `1,407.4M` scaling linearly across `n = 50k/100k/200k/400k` at `4,637/4,620/4,619/4,616 i/it`, proving a constant per-iteration defect.)*
 
-1. **Cause 1 — `REFERENCE_HOOKS` pins frames with any configurable/undeclared global write to `SLOW = true`**:
-   - At `vm_frame_init.rs:140-142`, `!bytecode.binding_plan.references.can_skip(&*env)` sets `REFERENCE_HOOKS` (NOT `has_binding_scope()`, NOT `DIRECT_EVAL_WITH_STACK`). `reference_admission.rs:285-307` requires every checked `ReferenceTarget::Name` assignment (`x = expr` where `x` is not read at start) to already be a **non-configurable (`IMMUTABLE`)** own property on `globalThis` at frame entry (`PC = 0`).
-   - A single undeclared or configurable global write (`bitwiseAndValue = ...` in `bitops-bitwise-and`, `a2 = ... = a9 = 0.0` inside `function partial(n)` in `math-partial-sums`, `for (i = 0; ...)` in `date-format-{tofte,xparb}`, `username = ...` in `string-validate-input`, or `benchmarkResult = ...` in `broad-micro.js`) sets `REFERENCE_HOOKS` on the entire frame (`ref_chk >= 1`) → `vm.rs:433-434` routes the entire frame to `run_frame_dispatch::<true>` (`SLOW = true`), which (a) compiles out every `!SLOW && (flags & FLAG_*_STATIC)` arm in `dispatch.rs` and `inline_specialized.rs`, (b) sets `allow_fast_calls = false` (`vm.rs:443`), and (c) executes `AdmissionContext` + `try_elide_event_inline` on every `BindingBoundary`.
-   - **Conservative, not required for correctness**: per [env-model-rewrite.md](../../../docs/design/env-model-rewrite.md) (`L84-87`) and `static_locals.rs:19-72`, `REFERENCE_HOOKS` only guards reference selection at checked global `Name` sites; it never invalidates private local slot authority (`FLAG_*_STATIC`) and never requires disabling in-dispatch calls (`allow_fast_calls`).
-2. **Cause 2 — Even with `SLOW = false`, top-level `var`s (`HAS_GLOBAL_ROOT`, `global_scope = true`) bypass every register fast path (`8.1×` on `t-top.js` vs `t-fn.js`)**:
-   - `StaticLocalProof::compute` (`static_locals.rs:153`) hard-excludes `!global_scope`; top-level `var`s live on `globalThis` rather than `active.authoritative_slots`, so every `CmpLtJumpFalse`/`Add`/`LoadLocal` misses `fast_read_*_hot` into `try_compare_numbers_slow`/`try_captured_cell_load_slow` → `local_global_caches[slot].try_load_into(...)`, every write runs `StoreGlobalSloppy` → `try_fast_global_op` (`2,776i`, 10 scalar args), and `BindingBoundary` still dispatches 3×/iter (`900,005` ops on a 300k loop).
+### 7.2 Five Verified Root Causes (`file:line`) & Per-Iteration Budgets
 
-### 7.3 86-Portfolio Case Audit (`25` Broad + `6` Sentinel + `10` Dev + `45` External; zero held-out accessed)
+1. **Cause 1 (`vm_frame_init.rs:140-142`, `reference_admission.rs:285-307`) — `REFERENCE_HOOKS` pins frames with any configurable/undeclared global write to `SLOW = true`**:
+   - `!bytecode.binding_plan.references.can_skip(&*env)` sets `REFERENCE_HOOKS` (NOT `has_binding_scope()` and NOT `DIRECT_EVAL_WITH_STACK`) whenever *even one* checked `ReferenceTarget::Name` write (`x = expr`) is not already a non-configurable (`IMMUTABLE`) own property on `globalThis` at `PC = 0`.
+   - That sets `must_slow = true` (`vm.rs:433-434`), routing the **entire frame** to `run_frame_dispatch::<true>` (`SLOW = true`), compiling out `!SLOW && FLAG_*_STATIC`, disabling `allow_fast_calls` (`vm.rs:443`), and running `AdmissionContext` + `try_elide_event_inline` on every `BindingBoundary`. Purely conservative (`env-model-rewrite.md:84-87`, `static_locals.rs:19-72`).
+2. **Cause 2 (`static_locals.rs:153`, `inline_data.rs:107`) — Top-level `var`s (`HAS_GLOBAL_ROOT`) bypass register fast paths even when `SLOW = false`** (`t-top.js`: `~1,463 i/it`, 0 exits):
+   - `try_fast_global_op` (`2× StoreGlobalSloppy`): `~408 i/it` (`27.9%`); `read_captured_number_cold` + `try_binary_slow` + `try_compare_numbers_slow` + `try_binary_miss`: `~498 i/it` (`34.0%`); `run_frame_dispatch::<false>` (incl. `3× BindingBoundary`): `~346 i/it` (`23.6%`); `try_captured_cell_load_{cold,slow}` (`LoadLocal`): `~201 i/it` (`13.8%`). **Total: `1,463 / 1,463 i/it` (`100%`).**
+3. **Cause 3 (`vm_frame_bindings.rs:340-353`) — Blanket exclusion of block-scoped `let`/`const` from `authoritative_slots` in `global_scope == true`** *(primary driver of the `10.4–13.1×` blowup!)*:
+   - `initial_authoritative_slots` tests `(local.compiler_temporary || !bytecode.global_scope && env.permits_owned_slots())`, zeroing `authoritative_slots` for **every** non-temporary local in a global script — including block-scoped `let`/`const` bindings (`for (let i...)`, `{ let c = 0; ... }`) that are neither hoisted `var`s nor realm lexicals (`realm_lexical_slots[slot] == false`) and live solely in `regs[slot]`!
+   - Because `reg_lower.rs:505` sets `local_global_caches[slot] = None` for non-hoisted locals and `inline_data.rs:883,923` reject `(flags & HAS_GLOBAL_ROOT) != 0`, **every** `CmpLtJumpFalse`, `Add`, `UpdateLocal`, and (in `t-top-block`) `AssignLocal` exits `run_frame_dispatch::<false>` into `Vm::dispatch` → `handle_segment_miss` → `load_local_slow` (walking 10 guards down to `self.get_local(slot)` at `vm_bindings.rs:557`) / `store_local_slow` / `assign_local_slow` + futile `populate_local_global_{load,store}_cache`!
+4. **Cause 4 (`inline_data.rs:425, 710, 862, 883, 923`) — `HAS_GLOBAL_ROOT` locks top-level realm lexicals (`let c = 0`) out of inline `BindingCell` fast paths**:
+   - Top-level `let c` already has its canonical `BindingCell` in `local_upvalues[slot]` (`vm_frame_bindings.rs:197-200`) and `realm_binding_slots`, yet `HAS_GLOBAL_ROOT` skips `warm_captured_cell` and rejects `try_captured_cell_assign` (`inline_data.rs:710`), forcing every read/write of `c` out to `Vm::dispatch` → `load_local_slow` / `assign_local_slow` + `hashbrown::HashMap<String, BindingCell>::get` (`~101 i/it` on `t-mix2`).
+5. **Cause 5 (`compiler_control.rs:142,215,299`, `vm_bindings.rs:1111`) — Unconditional segment-exiting `RegOp::FreshIterationScope`**:
+   - Emitted for every `for (let ...)` even when the loop body contains no closure/class/eval/`with` capturing loop bindings (`local_upvalues[slot]` is `None`, so `fresh_iteration_scope` is a pure no-op). Alone accounts for **100% of `t-fn-let`'s `+389 i/it` overhead** (`473 i/it`: `Vm::dispatch 186`, `run_frame_dispatch 140`, `handle_segment_miss + run_general_op + fresh_iteration_scope + drop 146`) and 1 of the 4–5 exits/iter on `t-mix1`/`t-top-let`/`t-top-block`.
 
-Measured by source audit + `--features agents,perf-counters` across all 86 non-held-out portfolio cases:
-- **Hot loop body directly at top level (`global_scope = true`)**: **`4 / 86`** (`broad/top_level_function_call`, `sunspider-1.0/bitops-bitwise-and`, `kraken-1.1/json-parse-financial`, `sunspider-1.0/regexp-dna`). Additionally, `10 / 10` Dev10 drivers and `19 / 45` External scripts run outer driver loops at top level calling library/workload functions.
-- **Hot execution pinned to `SLOW = true` by `REFERENCE_HOOKS` (`ref_chk > 0`, top-level OR sloppy function)**: **`14 / 86`** — `broad/top_level_function_call` (`1/25` Broad hot; `FastCl = 0, DLF = 100,002`), `0/6` Sentinel, `0/10` Dev10 (`ref_chk = 0` on all 10 Dev cases), and **`13 / 45` External**: `sunspider-1.0/{bitops-bitwise-and, math-partial-sums, 3d-raytrace, 3d-cube, 3d-morph, bitops-3bit-bits-in-byte, date-format-tofte, date-format-xparb, string-validate-input}` and `kraken-1.1/{audio-beat-detection, audio-dft, audio-fft, audio-oscillator}` (`date-format-tofte`, `audio-oscillator`, `string-validate-input` all show `FastCl = 0` with `4k–20k` `DLF` outer bounces!).
-- **`broad/global_read` note**: `runGlobalRead` (`broad-micro.js:161`) runs inside a function (`SLOW = false`), not at top level; its `5,729.1M` `binding_slow` (`55.7%`) is pure `try_fast_global_op` global-read overhead, addressed by the same cached global-slot fast path.
+**JS-thread per-iteration instruction budgets (`64bb7ac5` arm64 `sample` on JS worker thread, adding to 100%)**:
+
+| Component | `t-mix1` (`var c, let i`, 4 exits/it) | `t-top-let` (`let c, let i`, 5 exits/it) | `t-mix2` (`let c, var i`, 2 exits/it) | `t-fn-let` (in fn, 1 exit/it) |
+| --- | ---: | ---: | ---: | ---: |
+| `load_local_slow` + `upvalue_slot_value` + `eval_load_local_op` + `param_crosses_body` | ~1,259 (27.4%) | ~1,315 (24.2%) | ~387 (11.9%) | 0 (0.0%) |
+| `store_local_slow` + `assign_local_slow` + `op_assign_local` + `op_compare_jump_false` | ~412 (9.0%) | ~1,057 (19.4%) | ~655 (20.1%) | 0 (0.0%) |
+| Outer `Vm::dispatch::<false>` + `handle_segment_miss` bounce | ~754 (16.4%) | ~976 (18.0%) | ~320 (9.8%) | ~226 (47.8%) |
+| `populate_local_global_{load,store}_cache` (futile global probes) | ~480 (10.4%) | ~447 (8.2%) | ~203 (6.2%) | 0 (0.0%) |
+| `run_frame_dispatch::<false>` (inner dispatch + `BindingBoundary`) | ~412 (9.0%) | ~529 (9.7%) | ~415 (12.7%) | ~140 (29.7%) |
+| Inline slow helpers (`try_binary_slow`, `try_fast_global_op`, `read_captured_number_cold`, `try_compare_numbers_slow`, `try_update_captured_number`) | ~606 (13.2%) | ~285 (5.2%) | ~571 (17.5%) | 0 (0.0%) |
+| Remaining callees (`fresh_iteration_scope`, `hashbrown<String, BindingCell>`, `BindingCell::read`, `run_general_op`, `fast_number_binary_numbers`, `FrameBytecode` drop) | ~675 (14.7%) | ~826 (15.2%) | ~713 (21.8%) | ~107 (22.5%) |
+| **Total per iteration (`(300k total − 33M) / 300k`)** | **~4,598 (100%)** | **~5,435 (100%)** | **~3,264 (100%)** | **~473 (100%)** |
+
+### 7.3 86-Portfolio Case Audit & Measurement-Validity Coverage Gap
+
+Measured by source audit + `--features agents,perf-counters` across all 86 non-held-out portfolio cases (`25` Broad + `6` Sentinel + `10` Dev + `45` External; zero held-out accessed):
+- **Hot loop body directly at top level (`global_scope = true`)**: **`4 / 86`** (`broad/top_level_function_call`, `sunspider-1.0/bitops-bitwise-and`, `kraken-1.1/json-parse-financial`, `sunspider-1.0/regexp-dna`; plus `10/10` Dev10 and `19/45` External outer driver loops). **All 4 use legacy `var` bindings.**
+- **Hot execution pinned to `SLOW = true` by `REFERENCE_HOOKS` (`ref_chk > 0`)**: **`14 / 86`** (`broad/top_level_function_call` + **`13 / 45` External**: `sunspider-1.0/{bitops-bitwise-and, math-partial-sums, 3d-raytrace, 3d-cube, 3d-morph, bitops-3bit-bits-in-byte, date-format-tofte, date-format-xparb, string-validate-input}` and `kraken-1.1/{audio-beat-detection, audio-dft, audio-fft, audio-oscillator}`; `0/10` Dev10, `0/6` Sentinel).
+- **`broad/global_read` note**: `runGlobalRead` (`broad-micro.js:161`) runs inside a function (`SLOW = false`), paying pure `try_fast_global_op` overhead (`5,729.1M = 55.7%`).
+- **CRITICAL COVERAGE GAP (measurement-validity defect)**: **Zero of the 86 portfolio cases (`0 / 86`) run a hot loop with top-level or block-scoped `let`/`const` bindings in global/module code.** As a result, the campaign's formal acceptance evidence is completely blind to the engine's worst performance cliff (`10.4–13.1×` slower than NG on `t-mix1`/`t-top-let`/`t-top-block`, plus `1.50×` on `t-fn-let`). **Recommendation (for lead decision)**: add a representative modern ES2015+ top-level script or ES module workload (using `let`/`const` and `for (let ...)`) to the development lane or held-out lane so formal tracking cannot miss global/module lexical regressions; do not add synthetic micro-cases to inflate aggregate scores.
