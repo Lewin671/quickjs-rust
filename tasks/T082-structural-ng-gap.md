@@ -25,17 +25,19 @@
   `8a536148`, so not caused by Stage Lex; it also likely keeps
   `FreshIterationScope` alive for top-level `for (let ...)`. Gets its own task
   if Stage Lex closes without it.
-- Next action: iMac screen `20261211T191008Z-t082-a1lex-screen` is adjudicated
-  and **blocks the merge**: composed A->C has exactly one reject,
-  `sentinel/heterogeneous_property_read` (instruction hard cap 1.045 in all
-  six layouts), from Stage A1's `Option<Value>` slow-path round trip; Stage
-  Lex's `broad/captured_read` wall cost is real but composes to 0/6 over band
-  under A->C and is a recovery, not a gate. Verdict, mechanisms and the ruled-
-  out hypothesis: [A1+Lex evidence](diagnostics/T082-a1-lex/README.md). Agy is
-  repairing both on `agent/t082-a1-lex/agy` on top of `5e795254`
-  (`tmp/qjs-ng-gap/feedback-a1-lex-r2.md`). Then rescreen A->C, run the formal
-  30-block plus held-out panel, merge; then attribute and freeze **Stage
-  Iter** (decision 4).
+- Next action: adjudicate iMac rescreen
+  `20261211T234816Z-t082-a1lex-rescreen` (six layouts x five pairs x 86
+  cases, the single transition A `f569ef18` -> D `c80b8170` on
+  `lead/t082-a1-lex-integrate`), expecting zero rejects and control events on
+  `external/sunspider-1.0/3d-raytrace` and `.../bitops-bitwise-and` for the
+  panel to resolve; then the formal 30-block plus held-out panel at four
+  workers, then merge; then attribute and freeze **Stage Iter** (decision 4).
+  Round 1's screen rejected A->C on `sentinel/heterogeneous_property_read`;
+  both that and the non-blocking Stage Lex captured-cell tax are repaired and
+  lead-verified at D (`check.sh` and `compare-qjs.sh` exit `0`, all four ASM
+  hard bounds held, 17 correctness shapes matching NG). Verdicts, mechanisms,
+  the ruled-out hypothesis and the D numbers:
+  [A1+Lex evidence](diagnostics/T082-a1-lex/README.md).
 
 ## Goal
 
