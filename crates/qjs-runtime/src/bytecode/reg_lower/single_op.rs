@@ -512,6 +512,15 @@ pub(super) fn lower_single_op(
             source_text,
         } => {
             let idx = u32::try_from(tables.functions.len()).expect("function table overflow");
+            let static_no_capture_fast_call_kind =
+                crate::bytecode::vm_call_fast::compute_static_no_capture_fast_call_kind(
+                    &bytecode,
+                    has_name_binding,
+                    lexical_this,
+                    lexical_arguments,
+                    is_generator,
+                    is_async,
+                );
             tables.functions.push(FunctionTemplate {
                 name,
                 has_name_binding,
@@ -525,6 +534,7 @@ pub(super) fn lower_single_op(
                 lexical_arguments,
                 is_generator,
                 is_async,
+                static_no_capture_fast_call_kind,
                 source_text,
             });
             RegInst::op_a_imm(RegOp::NewFunction, t(d), idx)

@@ -394,6 +394,7 @@ pub(super) struct FunctionTemplate {
     pub(super) lexical_arguments: bool,
     pub(super) is_generator: bool,
     pub(super) is_async: bool,
+    pub(super) static_no_capture_fast_call_kind: u8,
     pub(super) source_text: Option<JsString>,
 }
 

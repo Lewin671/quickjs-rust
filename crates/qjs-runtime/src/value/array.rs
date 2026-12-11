@@ -269,15 +269,10 @@ impl ArrayData {
 impl ArrayRef {
     pub(crate) fn new(realm: &crate::function::Realm, elements: Vec<Value>) -> Self {
         let length = elements.len();
-        Self::with_storage(realm.array_named_seed(), elements, length, BTreeSet::new())
+        Self::with_dense_storage(realm.array_named_seed(), elements, length)
     }
     pub(crate) fn new_with_length(realm: &crate::function::Realm, length: usize) -> Self {
-        Self::with_storage(
-            realm.array_named_seed(),
-            Vec::new(),
-            length,
-            BTreeSet::new(),
-        )
+        Self::with_dense_storage(realm.array_named_seed(), Vec::new(), length)
     }
     pub(crate) fn new_sparse(
         realm: &crate::function::Realm,
@@ -317,11 +312,10 @@ impl ArrayRef {
         elements: Vec<Value>,
     ) -> Self {
         let length = elements.len();
-        Self::with_storage(
+        Self::with_dense_storage(
             Rc::new(super::layout::NamedStorage::new(domain, None, 4)),
             elements,
             length,
-            BTreeSet::new(),
         )
     }
     #[cfg(test)]
@@ -329,11 +323,10 @@ impl ArrayRef {
         domain: &crate::property::atom::AtomDomain,
         length: usize,
     ) -> Self {
-        Self::with_storage(
+        Self::with_dense_storage(
             Rc::new(super::layout::NamedStorage::new(domain, None, 4)),
             Vec::new(),
             length,
-            BTreeSet::new(),
         )
     }
     #[cfg(test)]
@@ -354,15 +347,35 @@ impl ArrayRef {
         holes: Vec<usize>,
     ) -> Self {
         let length = elements.len();
+        if holes.is_empty() {
+            return Self::with_dense_storage(seed, elements, length);
+        }
         let holes: BTreeSet<_> = holes.into_iter().collect();
         let all_holes = holes.len() == length && (0..length).all(|i| holes.contains(&i));
-        let (elements, holes) = if all_holes {
-            (Vec::new(), BTreeSet::new())
-        } else {
-            (elements, holes)
-        };
+        if all_holes {
+            return Self::with_dense_storage(seed, Vec::new(), length);
+        }
         Self::with_storage(seed, elements, length, holes)
     }
+    fn with_dense_storage(
+        seed: Rc<super::layout::NamedStorage>,
+        elements: Vec<Value>,
+        length: usize,
+    ) -> Self {
+        let domain = seed.domain().clone();
+        let data = ArrayData {
+            seed: Cell::new(Some(seed)),
+            elements: RefCell::new(elements),
+            state: PackedState::new(length),
+            cold: OnceCell::new(),
+        };
+        crate::diagnostics::count!(property_array_seed_headers);
+        let array = Self(HeapRc::new(data));
+        domain.gc().register_array(&array);
+        array
+    }
+    #[cold]
+    #[inline(never)]
     fn with_storage(
         seed: Rc<super::layout::NamedStorage>,
         elements: Vec<Value>,
@@ -1697,5 +1710,80 @@ mod lazy_named_tests {
         assert!(!sparse.set(0, Value::number(9.0)));
         assert!(!sparse.set(sparse_idx + 1, Value::number(9.0)));
         assert_eq!(sparse.len(), sparse_idx + 1);
+    }
+
+    #[test]
+    fn dense_and_sparse_constructors_preserve_storage_and_builtin_array_semantics() {
+        let domain = crate::property::atom::AtomDomain::new();
+
+        let dense = ArrayRef::new_in_domain(&domain, vec![Value::number(1.0), Value::number(2.0)]);
+        assert!(dense.0.cold.get().is_none());
+        assert_eq!(dense.len(), 2);
+        assert_eq!(dense.get(0), Some(Value::number(1.0)));
+        assert_eq!(dense.get(1), Some(Value::number(2.0)));
+
+        let empty_len = ArrayRef::new_with_length_in_domain(&domain, 4);
+        assert!(empty_len.0.cold.get().is_none());
+        assert_eq!(empty_len.len(), 4);
+        assert_eq!(empty_len.get(0), None);
+        assert_eq!(empty_len.get(3), None);
+
+        let no_holes_sparse = ArrayRef::new_sparse_in_domain(
+            &domain,
+            vec![Value::number(10.0), Value::number(20.0)],
+            Vec::new(),
+        );
+        assert!(no_holes_sparse.0.cold.get().is_none());
+        assert_eq!(no_holes_sparse.get(1), Some(Value::number(20.0)));
+
+        let all_holes_sparse = ArrayRef::new_sparse_in_domain(
+            &domain,
+            vec![Value::undefined(), Value::undefined(), Value::undefined()],
+            vec![0, 1, 2],
+        );
+        assert!(all_holes_sparse.0.cold.get().is_none());
+        assert_eq!(all_holes_sparse.len(), 3);
+        assert_eq!(all_holes_sparse.get(0), None);
+        assert_eq!(all_holes_sparse.get(2), None);
+
+        let partial_holes = ArrayRef::new_sparse_in_domain(
+            &domain,
+            vec![Value::number(1.0), Value::undefined(), Value::number(3.0)],
+            vec![1],
+        );
+        assert!(partial_holes.0.cold.get().is_some());
+        assert_eq!(partial_holes.get(0), Some(Value::number(1.0)));
+        assert_eq!(partial_holes.get(1), None);
+        assert_eq!(partial_holes.get(2), Some(Value::number(3.0)));
+
+        let out = crate::eval(
+            r#"
+            const lit = [1, 2, 3];
+            const sparseLit = [1, , 3];
+            const allHolesLit = [, , ,];
+            const byCtor = Array(3);
+            const sliced = lit.slice(1);
+            const keys = Object.keys({ a: 1, b: 2 });
+            const split = "x,y,z".split(",");
+            [
+                lit.length,
+                0 in lit,
+                1 in sparseLit,
+                2 in sparseLit,
+                allHolesLit.length,
+                0 in allHolesLit,
+                byCtor.length,
+                0 in byCtor,
+                sliced.join(":"),
+                keys.join(":"),
+                split.join(":"),
+            ].join("|");
+            "#,
+        )
+        .expect("eval");
+        assert_eq!(
+            out,
+            Value::string_from_utf8("3|true|false|true|3|false|3|false|2:3|a:b|x:y:z")
+        );
     }
 }

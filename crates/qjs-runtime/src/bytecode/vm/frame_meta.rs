@@ -229,11 +229,12 @@ pub(super) fn try_fast_new_function(
     {
         return false;
     }
+    let creation = callee.creation_context();
     let function = crate::Function::new_user_compiled(crate::function::CompiledUserFunction {
         name: tpl.name.clone(),
         has_name_binding: tpl.has_name_binding,
         params: std::rc::Rc::clone(&tpl.params),
-        creation: std::rc::Rc::clone(callee.creation_context()),
+        creation: std::rc::Rc::clone(creation),
         bytecode: std::rc::Rc::clone(&tpl.bytecode),
         source_text: tpl.source_text.clone(),
         local_names: std::rc::Rc::clone(&tpl.local_names),
@@ -252,6 +253,11 @@ pub(super) fn try_fast_new_function(
         lexical_scope: None,
         upvalues: Vec::new(),
     });
+    if tpl.static_no_capture_fast_call_kind != 0 && creation.imports().is_empty() {
+        function
+            .fast_call_kind
+            .set(tpl.static_no_capture_fast_call_kind);
+    }
     crate::bytecode::frame_bank::store_slot(&mut regs[dst as usize], Value::function(function));
     true
 }
