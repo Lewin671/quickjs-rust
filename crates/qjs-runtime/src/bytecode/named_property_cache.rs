@@ -917,6 +917,49 @@ impl CacheData {
     /// into `dst` without closure calls or `Option<Value>` `sret` copies.
     /// All other IC states (versioned own, prototype constant, first-holder
     /// prototype, polymorphic, megamorphic) route to [`Self::get_slow_into`].
+    #[inline(never)]
+    fn get_slow(
+        &self,
+        domain: &AtomDomain,
+        bytecode: Option<&crate::Bytecode>,
+        site_name: Option<crate::bytecode::linked_code::PropertyNameId>,
+        object: &ObjectRef,
+    ) -> Option<Value> {
+        let mut out = Value::undefined();
+        self.get_slow_into(domain, bytecode, site_name, object, &mut out)
+            .then_some(out)
+    }
+
+    #[cfg_attr(debug_assertions, inline(never))]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn get_hot_own_shared(
+        &self,
+        domain: &AtomDomain,
+        bytecode: Option<&crate::Bytecode>,
+        site_name: Option<crate::bytecode::linked_code::PropertyNameId>,
+        object: &ObjectRef,
+    ) -> Option<Value> {
+        let expected_id = self.mono_layout_id.get();
+        if expected_id != 0 {
+            let raw = self.mono_slot_flags.get();
+            if (raw as i32) >= 0 {
+                let slot = (raw & MONO_SLOT_MASK) as usize;
+                if let Some(value) = object.load_shared_slot_by_id(domain, expected_id, slot) {
+                    #[cfg(debug_assertions)]
+                    if (raw & MONO_VERIFY_BIT) != 0 {
+                        self.verify_mono(NamedTarget::Object(object));
+                    }
+                    count_event(NamedTarget::Object(object), Event::Hit);
+                    return Some(value);
+                }
+                crate::diagnostics::count!(ic_misses_mono_site);
+                count_event(NamedTarget::Object(object), Event::Miss);
+                return None;
+            }
+        }
+        self.get_slow(domain, bytecode, site_name, object)
+    }
+
     #[cfg_attr(debug_assertions, inline(never))]
     #[cfg_attr(not(debug_assertions), inline(always))]
     pub(super) fn get_hot_own_shared_into(

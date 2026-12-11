@@ -1021,7 +1021,9 @@ impl ArrayRef {
             && let Ok(mut elements) = self.0.elements.try_borrow_mut()
             && let Some(target) = elements.get_mut(index)
         {
-            crate::bytecode::frame_bank::copy_value_into_slot(target, value);
+            let old = std::mem::replace(target, value.clone());
+            drop(elements);
+            crate::bytecode::frame_bank::drop_value_cold_if_heap(old);
             return true;
         }
         false

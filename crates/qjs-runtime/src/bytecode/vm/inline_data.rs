@@ -1237,10 +1237,11 @@ pub(super) fn try_compare_jump_false<'s>(
             )
         {
             let cond = eval_number_compare_code(l, r, flags & FLAG_CMP_OP_MASK)?;
-            if !cond {
-                store_bool_slot(regs.get_mut(dst), false);
+            if cond {
+                return Some(true);
             }
-            return Some(cond);
+            store_bool_slot(regs.get_mut(dst), false);
+            return Some(false);
         }
     } else if (flags & BOTH_LOCAL_CMP) == BOTH_LOCAL_CMP
         && active.fast_read_two_hot(left_reg.idx(), right_reg.idx())
@@ -1250,8 +1251,12 @@ pub(super) fn try_compare_jump_false<'s>(
         )
     {
         let cond = eval_number_compare_code(l, r, flags & FLAG_CMP_OP_MASK)?;
-        store_bool_slot(regs.get_mut(dst), cond);
-        return Some(cond);
+        if cond {
+            store_bool_slot(regs.get_mut(dst), true);
+            return Some(true);
+        }
+        store_bool_slot(regs.get_mut(dst), false);
+        return Some(false);
     }
     try_compare_jump_false_general(
         regs.as_slice_mut(tables),

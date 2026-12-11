@@ -95,12 +95,17 @@ const _: () = {
 };
 
 #[cfg_attr(not(debug_assertions), inline(always))]
-const fn non_heap_from_bits(bits: u64) -> RawValue {
+const fn non_heap_ptr(bits: u64) -> NonNull<HeapHeader> {
     debug_assert!(bits >= TAG_IMM_BASE);
     // SAFETY: `bits >= TAG_IMM_BASE > 0`, so `without_provenance_mut(bits as usize)`
     // is guaranteed non-null. Immediate and number encodings are never
     // dereferenced as pointers.
-    RawValue(unsafe { NonNull::new_unchecked(ptr::without_provenance_mut(bits as usize)) })
+    unsafe { NonNull::new_unchecked(ptr::without_provenance_mut(bits as usize)) }
+}
+
+#[cfg_attr(not(debug_assertions), inline(always))]
+const fn non_heap_from_bits(bits: u64) -> RawValue {
+    RawValue(non_heap_ptr(bits))
 }
 
 #[cold]
@@ -410,8 +415,10 @@ impl RawValue {
     pub(crate) fn overwrite_if_number(&mut self, value: f64) -> bool {
         if self.is_number() {
             // Current slot holds a non-owning number word, so overwriting `self.0`
-            // directly leaks nothing and skips `Drop`.
-            self.0 = Self::number(value).0;
+            // directly leaks nothing and skips `Drop`. Assign the raw pointer
+            // directly instead of constructing a temporary `RawValue` (whose
+            // `Drop` LLVM could not fold across `#[inline(never)]` NaN encoding).
+            self.0 = non_heap_ptr(encode_f64_bits(value));
             true
         } else {
             false
@@ -421,7 +428,7 @@ impl RawValue {
     #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn add_if_number(&mut self, delta: f64) -> bool {
         if let Some(current) = self.as_number() {
-            self.0 = Self::number(current + delta).0;
+            self.0 = non_heap_ptr(encode_f64_bits(current + delta));
             true
         } else {
             false
@@ -431,7 +438,7 @@ impl RawValue {
     #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn overwrite_if_boolean(&mut self, value: bool) -> bool {
         if self.is_boolean() {
-            self.0 = Self::boolean(value).0;
+            self.0 = non_heap_ptr(if value { RAW_TRUE } else { RAW_FALSE });
             true
         } else {
             false

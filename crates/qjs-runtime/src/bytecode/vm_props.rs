@@ -1683,14 +1683,14 @@ pub(super) fn eval_number_unary_into<'s>(
         UnaryOp::Not => {
             let result = !crate::is_truthy(regs.get(src));
             if !src_is_local && dst != src {
-                super::frame_bank::clear_slot(regs.get_mut(src));
+                super::frame_bank::clear_slot_cold(regs.get_mut(src));
             }
             super::frame_bank::store_bool_slot(regs.get_mut(dst), result);
             return true;
         }
         UnaryOp::Void => {
             if !src_is_local && dst != src {
-                super::frame_bank::clear_slot(regs.get_mut(src));
+                super::frame_bank::clear_slot_cold(regs.get_mut(src));
             }
             super::frame_bank::clear_slot(regs.get_mut(dst));
             return true;
