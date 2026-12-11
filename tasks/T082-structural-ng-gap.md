@@ -15,7 +15,16 @@
 - Unresolved: the portfolio cannot see gap 2 or gap 3 below; each stage still
   needs its own frozen performance unit before runtime code is written; the
   plan document itself still shows the two-gap framing and the pre-`Iter`
-  stage order.
+  stage order; the two Stage Lex blockers below are in repair; and one
+  **pre-existing** divergence the review surfaced is still open -- at script
+  top level `for (let x...)`, `for-of` heads and `switch(){case: let x}` are
+  registered as *global lexical* declarations, so after a prior `let x = 1`,
+  `$262.evalScript("for (let x=0;x<2;x++){}")` throws
+  `SyntaxError: global lexical declaration x conflicts...` where it is legal
+  (a loop scope is not the global lexical environment). Identical at
+  `8a536148`, so not caused by Stage Lex; it also likely keeps
+  `FreshIterationScope` alive for top-level `for (let ...)`. Gets its own task
+  if Stage Lex closes without it.
 - Next action: implement **Stage A1** then **Stage Lex** (plan §7), each with
   its local `x86_64` ASM pre-gate, then one iMac v7 formal plus held-out; then
   attribute and freeze **Stage Iter** (decision 4).
@@ -110,6 +119,33 @@ concentrated exactly where Stages `Lex` and `T0a` aim:
 `property_write 1.137`; everything else is at or below `0.98x`, down to
 `object_allocation 0.242` and `closure_allocation_call 0.271`. External:
 Kraken `0.709`, JetStream subset `0.989`, SunSpider `0.985`.
+
+## Stage A1 + Stage Lex: first delivery, in repair (2026-12-11)
+
+Five commits on `agent/t082-a1-lex/agy` atop `8a536148` (A1 `a6fc0ac0`; Lex
+parts 1-4 `a0b5c5f0`, `54b0296e`, `0fb61ca6`, `370ac9b9`). **Not merged.**
+The ASM pre-gate and every directional target are met -- the lead re-measured
+both independently -- and the merge onto `main` is conflict-free and passes
+`./scripts/check.sh` and `./scripts/compare-qjs.sh`. Two blockers found after
+that, and both are in repair:
+
+1. **Correctness, from Lex part 2.** A fused local receiver (`q.x`, `q[0]`)
+   does not count as a read of the slot, so a TDZ violation can go **silent**
+   and return the previous iteration's value. A regression against
+   `8a536148`.
+2. **Performance, from Lex part 4.** Top-level `var` costs `+19.6%` for no
+   benefit, because the new lexical clause calls `warm_captured_cell_core`
+   before testing the cheap static mask. `broad/top_level_function_call` and
+   `broad/global_read` are top-level `var` cases, so this would breach their
+   `1.01` instruction gate.
+
+Standing lesson from blocker 1: a `~14.5k`-file `language/` Test262
+differential against the base showed **zero** differences, and the stage's own
+`2,486` unit tests missed it too. **A passing Test262 run is not evidence for a
+static-admission change**; the read set has to be proved exhaustive at the type
+level instead.
+
+Numbers, bisects, counters and repros: [A1+Lex evidence](diagnostics/T082-a1-lex/README.md).
 
 ## Lead decisions (2026-12-11)
 
