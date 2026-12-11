@@ -6,8 +6,8 @@ use std::rc::Rc;
 use super::DirectCallSlots;
 use super::frame_bank::{
     CLEAN_SIMPLE, CONSTRUCT, CONSTRUCT_DERIVED, DIRECT_EVAL_WITH_STACK, DIRECT_MUTABLE_UPVALUES,
-    FAST_CAPTURED_CELLS, HAS_GLOBAL_ROOT, HAS_MODULE_IMPORTS, PREFIX, READONLY_UPVALUES, RECEIVER,
-    REFERENCE_HOOKS, ROOT_FULL_ENV, STRICT, store_slot,
+    FAST_CAPTURED_CELLS, HAS_GLOBAL_ROOT, HAS_MODULE_IMPORTS, HAS_REALM_LEXICALS, PREFIX,
+    READONLY_UPVALUES, RECEIVER, REFERENCE_HOOKS, ROOT_FULL_ENV, STRICT, store_slot,
 };
 use super::frame_program::FrameBytecode;
 use super::ir::Bytecode;
@@ -113,6 +113,7 @@ fn prepare_full_frame_into_storage(
         }
     }
     if bytecode.binding_plan.has_realm_lexicals {
+        extra_flags |= HAS_REALM_LEXICALS;
         for (slot, &lexical) in bytecode.binding_plan.realm_lexical_slots.iter().enumerate() {
             if lexical && let Some(meta) = bytecode.binding_meta(slot) {
                 env.declare_global_lexical(meta);

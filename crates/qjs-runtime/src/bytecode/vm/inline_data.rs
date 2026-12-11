@@ -19,8 +19,9 @@ use super::unchecked::{
 use super::*;
 use crate::bytecode::frame_bank::{
     CLEAN_SIMPLE, CLEAN_SIMPLE_INIT_MASK_BITS, DIRECT_EVAL_WITH_STACK, DIRECT_MUTABLE_UPVALUES,
-    FAST_CAPTURED_CELLS, FAST_RECEIVED_INDEX_BITS, HAS_GLOBAL_ROOT, READONLY_UPVALUES, clear_slot,
-    copy_reg_slot_fast, store_bool_slot, store_into_undefined_slot, store_number_slot, store_slot,
+    FAST_CAPTURED_CELLS, FAST_RECEIVED_INDEX_BITS, HAS_GLOBAL_ROOT, HAS_MODULE_IMPORTS,
+    HAS_REALM_LEXICALS, READONLY_UPVALUES, clear_slot, copy_reg_slot_fast, store_bool_slot,
+    store_into_undefined_slot, store_number_slot, store_slot,
 };
 use crate::bytecode::global_binding_cache::GlobalBindingCache;
 use crate::bytecode::reg_code::{
@@ -432,9 +433,8 @@ fn try_captured_cell_load_slow(
         {
             return true;
         }
-        if slot_is_realm_lexical(meta, slot)
-            && let Some(cell) = warm_captured_cell_core(active, meta, slot, flags, true)
-            && cell.metadata().kind == crate::binding::BindingKind::Lexical
+        if (flags & HAS_REALM_LEXICALS) != 0
+            && let Some(cell) = realm_lexical_cell(active, meta, slot, flags)
         {
             return cell.copy_value_into(&mut regs[dst as usize]);
         }
@@ -878,18 +878,37 @@ fn try_store_const_captured_cell(
     false
 }
 
-#[inline(always)]
-fn slot_is_realm_lexical(meta: FrameMeta<'_>, slot: usize) -> bool {
-    slot < 128 && (meta.bytecode().binding_plan.realm_lexical_mask & (1_u128 << slot)) != 0
+#[inline(never)]
+fn realm_lexical_cell<'r>(
+    active: &ActiveFrameCache,
+    meta: FrameMeta<'r>,
+    slot: usize,
+    flags: u32,
+) -> Option<&'r BindingCell> {
+    if slot < 128
+        && (flags & (DIRECT_EVAL_WITH_STACK | HAS_MODULE_IMPORTS)) == 0
+        && !active.has_binding_scope()
+        && meta.scope_cursor_is_none()
+        && (meta.bytecode().binding_plan.realm_lexical_mask & (1_u128 << slot)) != 0
+        && !meta.bytecode().contains_direct_eval()
+        && !meta.bytecode().is_direct_eval_code()
+        && let Some(cell) = meta.local_upvalue_cell(slot)
+        && cell.metadata().kind == crate::binding::BindingKind::Lexical
+    {
+        return Some(cell);
+    }
+    None
 }
 
 #[inline(always)]
 fn can_write_lexical_cell(meta: FrameMeta<'_>, bit: u128) -> bool {
-    !meta.bytecode().contains_direct_eval()
-        && !meta.has_module_imports()
+    let flags = meta.header_flags();
+    ((flags & HAS_GLOBAL_ROOT) == 0
+        || ((flags & HAS_REALM_LEXICALS) != 0
+            && (meta.bytecode().binding_plan.realm_lexical_mask & bit) != 0))
+        && (flags & HAS_MODULE_IMPORTS) == 0
+        && !meta.bytecode().contains_direct_eval()
         && !meta.bytecode().is_direct_eval_code()
-        && (!meta.has_global_binding_root()
-            || (meta.bytecode().binding_plan.realm_lexical_mask & bit) != 0)
 }
 
 #[inline(always)]
@@ -906,9 +925,8 @@ fn read_captured_number_inline(
         {
             return Some(number);
         }
-        if slot_is_realm_lexical(meta, slot)
-            && let Some(cell) = warm_captured_cell(active, meta, slot, false)
-            && cell.metadata().kind == crate::binding::BindingKind::Lexical
+        if (flags & HAS_REALM_LEXICALS) != 0
+            && let Some(cell) = realm_lexical_cell(active, meta, slot, flags)
         {
             return cell.number_if_active_object_route();
         }
