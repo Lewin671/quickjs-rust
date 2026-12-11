@@ -275,11 +275,22 @@ In fresh `64bb7ac5` `sample` stacks (`dev-meriyah-rust.r0..r2.txt`, ~470 samples
 
 ---
 
-## 7. Top-Level Script & `REFERENCE_HOOKS` (`SLOW = true`) Audit (86 Portfolio Cases)
+## 7. Block-Scoped `let`/`const`, Top-Level Scripts & `REFERENCE_HOOKS` Audit (86 Portfolio Cases)
 
 ### 7.1 Controlled Micro-Reproduction (`64bb7ac5`, local `aarch64` `RUST_RECIPE`, directional)
 
-Measured with `/usr/bin/time -l` and `--features agents,perf-counters` on `/Users/qingyingliu/Code/co-work-space/tmp/qjs-ng-gap/t-*.js` (300k-iteration `c = c + i` / `v = v & i` loops; `~33.0M` Rust process startup subtracted for per-iteration estimates):
+Measured with `/usr/bin/time -l` and `--features agents,perf-counters` on `/Users/qingyingliu/Code/co-work-space/tmp/qjs-ng-gap/{u,t}-*.js` (300k-iteration loops).
+
+**Ordinary function-body loops (`u-*.js`, zero top-level code involved; lead's `64bb7ac5` measurement net of `~22M` startup)**:
+
+| Script (inside `function run()`) | Rust (M insns) | Rust `i/it` | NG (M insns) | `R/NG` | Primary Overhead Mechanism |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `u-var.js` (`var s=0; for (var i=0;...) s+=i;`) | 73.2 | ~171 | 94.2 | **0.78×** | Baseline — **22% faster than NG** (0 exits). |
+| `u-let.js` (`var s=0; for (let i=0;...) s+=i;`) | 176.9 | ~516 | 110.1 | **1.61×** | **61% slower** — 1 no-op `FreshIterationScope` exit/iter. |
+| `u-let-closure.js` (unexecuted closure capturing `i`) | 216.7 | ~649 | 133.9 | **1.62×** | Only `+26%` over `u-let` — confirms near-full per-iter env penalty even with zero capture! |
+| `u-const.js` (`for (let i=0;...) { const k=i; s+=k; }`) | 284.3 | ~874 | 123.7 | **2.30×** | **2.30× slower** — `FreshIterationScope` exit (`~299 i/it`) + `ClearLocal` killing `FLAG_LOCAL_OP_STATIC` (`try_fast_clear_local ~77 i/it` + `try_private_store_local_src ~151 i/it` + dispatch `~347 i/it`, verified via `sample` on 10M iters). |
+
+**Top-level vs function-body loops (`t-*.js`, `c = c + i` / `v = v & i` × 300k; `~33.0M` startup subtracted)**:
 
 | Script | Rust (M insns) | Rust `i/it` | NG (M insns) | `R/NG` | `BindBnd` | `GlobOps` | Seg Exits/it | Dispatch Mode (`sample`) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | :---: | --- |
@@ -307,8 +318,9 @@ Measured with `/usr/bin/time -l` and `--features agents,perf-counters` on `/User
    - Because `reg_lower.rs:505` sets `local_global_caches[slot] = None` for non-hoisted locals and `inline_data.rs:883,923` reject `(flags & HAS_GLOBAL_ROOT) != 0`, **every** `CmpLtJumpFalse`, `Add`, `UpdateLocal`, and (in `t-top-block`) `AssignLocal` exits `run_frame_dispatch::<false>` into `Vm::dispatch` → `handle_segment_miss` → `load_local_slow` (walking 10 guards down to `self.get_local(slot)` at `vm_bindings.rs:557`) / `store_local_slow` / `assign_local_slow` + futile `populate_local_global_{load,store}_cache`!
 4. **Cause 4 (`inline_data.rs:425, 710, 862, 883, 923`) — `HAS_GLOBAL_ROOT` locks top-level realm lexicals (`let c = 0`) out of inline `BindingCell` fast paths**:
    - Top-level `let c` already has its canonical `BindingCell` in `local_upvalues[slot]` (`vm_frame_bindings.rs:197-200`) and `realm_binding_slots`, yet `HAS_GLOBAL_ROOT` skips `warm_captured_cell` and rejects `try_captured_cell_assign` (`inline_data.rs:710`), forcing every read/write of `c` out to `Vm::dispatch` → `load_local_slow` / `assign_local_slow` + `hashbrown::HashMap<String, BindingCell>::get` (`~101 i/it` on `t-mix2`).
-5. **Cause 5 (`compiler_control.rs:142,215,299`, `vm_bindings.rs:1111`) — Unconditional segment-exiting `RegOp::FreshIterationScope`**:
-   - Emitted for every `for (let ...)` even when the loop body contains no closure/class/eval/`with` capturing loop bindings (`local_upvalues[slot]` is `None`, so `fresh_iteration_scope` is a pure no-op). Alone accounts for **100% of `t-fn-let`'s `+389 i/it` overhead** (`473 i/it`: `Vm::dispatch 186`, `run_frame_dispatch 140`, `handle_segment_miss + run_general_op + fresh_iteration_scope + drop 146`) and 1 of the 4–5 exits/iter on `t-mix1`/`t-top-let`/`t-top-block`.
+5. **Cause 5 (`compiler_control.rs:142,215,299`, `static_locals.rs:105`, `vm_bindings.rs:1111`) — Unconditional `RegOp::FreshIterationScope` + per-iteration `ClearLocal` TDZ resets in ANY function body**:
+   - `FreshIterationScope` is emitted and exits `run_frame_dispatch` on every `for (let ...)` even when no closure/class/`eval`/`with` in the loop body can capture the loop binding (pure no-op costing `+345–389 i/it` on `u-let`/`t-fn-let`, flipping function loops from `0.78×` to `1.61×` NG!).
+   - Declaring `const k = i;` inside a loop body (`u-const.js`, `874 i/it`, **`2.30×` NG**) additionally emits per-iteration `ClearLocal` (`try_fast_clear_local ~77 i/it`), which kills `FLAG_LOCAL_OP_STATIC` (`static_locals.rs:105`) and forces `const k = i` through out-of-line `try_private_store_local_src` (`~151 i/it`, recomputing `fast_*_locals` masks on every iteration) even when `k` is unconditionally initialized before any read and never escapes!
 
 **JS-thread per-iteration instruction budgets (`64bb7ac5` arm64 `sample` on JS worker thread, adding to 100%)**:
 
@@ -323,10 +335,17 @@ Measured with `/usr/bin/time -l` and `--features agents,perf-counters` on `/User
 | Remaining callees (`fresh_iteration_scope`, `hashbrown<String, BindingCell>`, `BindingCell::read`, `run_general_op`, `fast_number_binary_numbers`, `FrameBytecode` drop) | ~675 (14.7%) | ~826 (15.2%) | ~713 (21.8%) | ~107 (22.5%) |
 | **Total per iteration (`(300k total − 33M) / 300k`)** | **~4,598 (100%)** | **~5,435 (100%)** | **~3,264 (100%)** | **~473 (100%)** |
 
-### 7.3 86-Portfolio Case Audit & Measurement-Validity Coverage Gap
+### 7.3 86-Portfolio Case Audit & ES2015+ Measurement-Validity Blind Spot
 
-Measured by source audit + `--features agents,perf-counters` across all 86 non-held-out portfolio cases (`25` Broad + `6` Sentinel + `10` Dev + `45` External; zero held-out accessed):
-- **Hot loop body directly at top level (`global_scope = true`)**: **`4 / 86`** (`broad/top_level_function_call`, `sunspider-1.0/bitops-bitwise-and`, `kraken-1.1/json-parse-financial`, `sunspider-1.0/regexp-dna`; plus `10/10` Dev10 and `19/45` External outer driver loops). **All 4 use legacy `var` bindings.**
-- **Hot execution pinned to `SLOW = true` by `REFERENCE_HOOKS` (`ref_chk > 0`)**: **`14 / 86`** (`broad/top_level_function_call` + **`13 / 45` External**: `sunspider-1.0/{bitops-bitwise-and, math-partial-sums, 3d-raytrace, 3d-cube, 3d-morph, bitops-3bit-bits-in-byte, date-format-tofte, date-format-xparb, string-validate-input}` and `kraken-1.1/{audio-beat-detection, audio-dft, audio-fft, audio-oscillator}`; `0/10` Dev10, `0/6` Sentinel).
-- **`broad/global_read` note**: `runGlobalRead` (`broad-micro.js:161`) runs inside a function (`SLOW = false`), paying pure `try_fast_global_op` overhead (`5,729.1M = 55.7%`).
-- **CRITICAL COVERAGE GAP (measurement-validity defect)**: **Zero of the 86 portfolio cases (`0 / 86`) run a hot loop with top-level or block-scoped `let`/`const` bindings in global/module code.** As a result, the campaign's formal acceptance evidence is completely blind to the engine's worst performance cliff (`10.4–13.1×` slower than NG on `t-mix1`/`t-top-let`/`t-top-block`, plus `1.50×` on `t-fn-let`). **Recommendation (for lead decision)**: add a representative modern ES2015+ top-level script or ES module workload (using `let`/`const` and `for (let ...)`) to the development lane or held-out lane so formal tracking cannot miss global/module lexical regressions; do not add synthetic micro-cases to inflate aggregate scores.
+Measured by source audit + `--features agents,perf-counters` + saved `64bb7ac5` profiles across all 86 non-held-out portfolio cases (`25` Broad + `6` Sentinel + `10` Dev + `45` External; zero held-out accessed):
+- **ES2015+ loop idioms (`for (let ...)` or `const` declared inside a loop body) across the 86-case portfolio**:
+  - **Broad 25**: **`0 / 25`** (zero `let`/`const` anywhere in `broad-micro.js`).
+  - **Sentinel 6**: **`0 / 6`** (zero `let`/`const` anywhere in `generic-sentinels.js`).
+  - **Dev 10**: Only **`4 / 10`** contain any `for (let` or `const`-in-loop (`meriyah/parse` [5 `for(let)`, 93 `const`-in-loop], `diff/compare` [25 `for(let)`, 45 `const`-in-loop], `graphlib/paths` [6 `for(let)`, 7 `const`-in-loop], `papaparse/csv` [1 `for(let)`, 0 `const`-in-loop]); **`6 / 10`** (`lodash`, `immutable`, `moment`, `js-yaml`, `big.js`, `matter-js`) contain **zero `let`/`const` anywhere** (2010-era `var` bundles).
+  - **External 45**: Only **`3 / 45`** (`jetstream3-js-subset/{gaussian-blur, stanford-crypto-aes, raytrace-public-class-fields}`); **`42 / 45`** (all SunSpider, Kraken, Octane, and `cdjs`) contain **zero** `for (let` or `const`-in-loop.
+  - **Total**: Only **`7 / 86` (`8.1%`)** contain any `for (let` or `const`-in-loop in source, and in saved `64bb7ac5` samples only **`4 / 86`** (`diff`, `meriyah`, `graphlib`, `raytrace-public-class-fields`) show any hot-path hits (`fresh_iteration_scope`: 3 samples on `diff`, 0 elsewhere; `try_fast_clear_local`: 26 total samples across those 4).
+- **Top-level hot loops & `REFERENCE_HOOKS` (`SLOW = true`)**:
+  - Hot loop body directly at top level (`global_scope = true`): **`4 / 86`** (`broad/top_level_function_call`, `sunspider-1.0/bitops-bitwise-and`, `kraken-1.1/json-parse-financial`, `sunspider-1.0/regexp-dna`; plus `10/10` Dev10 and `19/45` External outer driver loops). **All 4 use legacy `var`; `0 / 86` use top-level `let`/`const`.**
+  - Hot execution pinned to `SLOW = true` by `REFERENCE_HOOKS` (`ref_chk > 0`): **`14 / 86`** (`broad/top_level_function_call` + **`13 / 45` External**: `sunspider-1.0/{bitops-bitwise-and, math-partial-sums, 3d-raytrace, 3d-cube, 3d-morph, bitops-3bit-bits-in-byte, date-format-tofte, date-format-xparb, string-validate-input}` and `kraken-1.1/{audio-beat-detection, audio-dft, audio-fft, audio-oscillator}`; `0/10` Dev10, `0/6` Sentinel).
+  - `broad/global_read` (`broad-micro.js:161`) runs inside a function (`SLOW = false`), paying pure `try_fast_global_op` overhead (`5,729.1M = 55.7%`).
+- **CRITICAL MEASUREMENT-VALIDITY BLIND SPOT**: The 86-case portfolio measures quickjs-rust overwhelmingly on **2010-era `var` JavaScript** (where we already beat NG by 22% on tight loops) and is **nearly blind to the dominant 2015+ `for (let ...)` + `const`-in-loop idioms** where we lose by **`1.61×` to `2.30×` inside ordinary functions** (`u-let`, `u-const`) and **`10.4×` to `13.1×` at top level** (`t-mix1`, `t-top-let`, `t-top-block`). **Recommendation (left strictly to lead decision)**: evaluate adding representative modern ES2015+ workloads (both function-body `for (let)`/`const`-in-loop and top-level/module `let`/`const`) to the development or held-out lane to close this measurement blind spot. **Justification rule**: fixing block-scoped `let`/`const` and `FreshIterationScope` is justified strictly because these are the universal idioms of modern JavaScript, never by adding cases to move a benchmark score.
