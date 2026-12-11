@@ -460,69 +460,38 @@ impl BindingPlan {
             return;
         }
 
+        use super::ir::LocalSlotAccess;
         let mut try_cleared = 0_u128;
         let mut cleared_anywhere = 0_u128;
         let mut store_once = 0_u128;
         let mut multi_store_or_write = 0_u128;
         for op in code {
-            match op {
-                Op::StoreLocal(slot) if *slot < 128 => {
-                    let bit = 1_u128 << *slot;
-                    if (store_once & bit) != 0 {
+            let is_non_local_clear = matches!(op, Op::FreshIterationScope(_) | Op::EnterTry { .. });
+            op.for_each_local_slot_access(|slot, access| {
+                if slot >= 128 {
+                    return;
+                }
+                let bit = 1_u128 << slot;
+                match access {
+                    LocalSlotAccess::InitStore => {
+                        if (store_once & bit) != 0 {
+                            multi_store_or_write |= bit;
+                        } else {
+                            store_once |= bit;
+                        }
+                    }
+                    LocalSlotAccess::ObserveWrite => {
                         multi_store_or_write |= bit;
-                    } else {
-                        store_once |= bit;
                     }
-                }
-                Op::AssignLocal(slot)
-                | Op::AppendStringLiteralLocal { slot, .. }
-                | Op::StoreGlobalSloppy { slot, .. }
-                | Op::StoreLocalOrGlobalSloppy { slot, .. }
-                    if *slot < 128 =>
-                {
-                    multi_store_or_write |= 1_u128 << *slot;
-                }
-                Op::StoreIdentWith {
-                    slot: Some(slot), ..
-                }
-                | Op::StoreResolvedIdentWith {
-                    slot: Some(slot), ..
-                } if *slot < 128 => {
-                    multi_store_or_write |= 1_u128 << *slot;
-                }
-                Op::ClearLocal(slot) if *slot < 128 => {
-                    cleared_anywhere |= 1_u128 << *slot;
-                }
-                Op::FreshIterationScope(slots) => {
-                    for &slot in slots {
-                        if slot < 128 {
-                            cleared_anywhere |= 1_u128 << slot;
-                            try_cleared |= 1_u128 << slot;
+                    LocalSlotAccess::Clear => {
+                        cleared_anywhere |= bit;
+                        if is_non_local_clear {
+                            try_cleared |= bit;
                         }
                     }
+                    LocalSlotAccess::ObserveRead => {}
                 }
-                Op::EnterTry {
-                    cleanup_slots,
-                    catch_scope,
-                    ..
-                } => {
-                    for &slot in cleanup_slots {
-                        if slot < 128 {
-                            try_cleared |= 1_u128 << slot;
-                            cleared_anywhere |= 1_u128 << slot;
-                        }
-                    }
-                    if let Some(super::ir::CatchScope::Clear { slots }) = catch_scope {
-                        for &slot in slots {
-                            if slot < 128 {
-                                try_cleared |= 1_u128 << slot;
-                                cleared_anywhere |= 1_u128 << slot;
-                            }
-                        }
-                    }
-                }
-                _ => {}
-            }
+            });
         }
 
         let mut closure_or_class_visible = 0_u128;
@@ -701,30 +670,19 @@ impl BindingPlan {
             let Some(cur) = in_mask[pc] else {
                 continue;
             };
-            let observed_slot = match op {
-                Op::LoadLocal(slot)
-                | Op::LoadLocalOrUndefined(slot)
-                | Op::AppendStringLiteralLocal { slot, .. }
-                | Op::AssignLocal(slot)
-                | Op::StoreGlobalSloppy { slot, .. }
-                | Op::StoreLocalOrGlobalSloppy { slot, .. } => Some(*slot),
-                Op::LoadIdentWith { slot, .. }
-                | Op::StoreIdentWith { slot, .. }
-                | Op::TypeofIdentWith { slot, .. }
-                | Op::ResolveIdentWith { slot, .. }
-                | Op::DeleteIdentWith { slot, .. }
-                | Op::LoadResolvedIdentWith { slot, .. }
-                | Op::StoreResolvedIdentWith { slot, .. } => *slot,
-                _ => None,
-            };
-            if let Some(slot) = observed_slot
-                && slot < 128
-            {
-                let bit = 1_u128 << slot;
-                if (candidates & bit) != 0 && (cur & bit) == 0 {
-                    tdz_observable |= bit;
+            op.for_each_local_slot_access(|slot, access| {
+                if slot < 128
+                    && matches!(
+                        access,
+                        LocalSlotAccess::ObserveRead | LocalSlotAccess::ObserveWrite
+                    )
+                {
+                    let bit = 1_u128 << slot;
+                    if (candidates & bit) != 0 && (cur & bit) == 0 {
+                        tdz_observable |= bit;
+                    }
                 }
-            }
+            });
         }
 
         let preinit = candidates & !tdz_observable;

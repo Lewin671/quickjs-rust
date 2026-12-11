@@ -721,3 +721,150 @@ fn realm_lexical_inline_cell_paths_preserve_tdz_const_accessors_and_generation()
         .expect("script 2 across generation bump should succeed");
     assert_eq!(r5, crate::Value::number(15.0));
 }
+
+#[test]
+fn fused_local_receiver_tdz_is_preserved_across_all_shapes() {
+    use crate::bytecode::reg_code::RegOp;
+
+    // 1. Direct preinit_non_tdz_mask checks: fused GetPropNamed (`q.length`) and
+    //    fused GetPropIndex (`q[0]`) before initialization must NOT pre-initialize `q`.
+    for src in [
+        "function f() { q.length; let q = 'a'; }",
+        "function f() { q[0]; let q = ['a']; }",
+        "function f() { for (var i = 0; i < 2; i++) { switch (i) { case 0: let q = 'a'; break; case 1: q.length; } } }",
+        "function f() { for (var i = 0; i < 2; i++) { switch (i) { case 0: const q = ['a']; break; case 1: q[0]; } } }",
+    ] {
+        let root = compile(src);
+        let body = functions(&root)[0];
+        let q_slot = body
+            .locals
+            .iter()
+            .position(|l| l.name == "q")
+            .unwrap_or_else(|| panic!("missing local `q` in `{src}`"));
+        assert_eq!(
+            body.binding_plan.preinit_non_tdz_mask & (1_u128 << q_slot),
+            0,
+            "fused receiver TDZ must exclude `q` from preinit_non_tdz_mask in `{src}`"
+        );
+        assert!(
+            body.reg_code
+                .insts
+                .iter()
+                .any(|inst| inst.op == RegOp::ClearLocal && inst.a as usize == q_slot),
+            "expected ClearLocal retained for `q` in `{src}`"
+        );
+    }
+
+    // Positive control: initialized-first `q` read only via fused receivers still elides ClearLocal.
+    let ok_root = compile("function f() { let q = 'a'; return q.length + q[0].length; }");
+    let ok_body = functions(&ok_root)[0];
+    let ok_q = ok_body
+        .locals
+        .iter()
+        .position(|l| l.name == "q")
+        .expect("missing local `q`");
+    assert_ne!(
+        ok_body.binding_plan.preinit_non_tdz_mask & (1_u128 << ok_q),
+        0,
+        "initialized-first `q` with fused reads should stay pre-initialized"
+    );
+
+    // 2. Runtime semantics for every TDZ shape (let, const, class, GetPropNamed, GetPropIndex,
+    //    typeof, nested member, new, class extends, loop/switch stale value, top-level block).
+    let sync = crate::eval(
+        r#"
+        function catchCtor(fn) {
+            try { return "NOERR:" + fn(); } catch (e) { return e.constructor.name; }
+        }
+        const results = [
+            // Shape A: straight-line fused GetPropNamed (let, const, class)
+            catchCtor(() => { q.length; let q = "a"; }),
+            catchCtor(() => { q.length; const q = "a"; }),
+            catchCtor(() => { q.prototype; class q {} }),
+            // Shape B: loop + switch stale-value TDZ (let, const, class)
+            catchCtor(() => {
+                for (var i = 0; i < 2; i++) {
+                    switch (i) { case 0: let q = "a"; break; case 1: q.length; }
+                }
+                return "no error";
+            }),
+            catchCtor(() => {
+                for (var i = 0; i < 2; i++) {
+                    switch (i) { case 0: const q = "a"; break; case 1: q.length; }
+                }
+                return "no error";
+            }),
+            catchCtor(() => {
+                for (var i = 0; i < 2; i++) {
+                    switch (i) { case 0: class q {} break; case 1: q.prototype; }
+                }
+                return "no error";
+            }),
+            // Fused GetPropIndex (`q[0]`) straight-line & loop/switch
+            catchCtor(() => { q[0]; let q = ["a"]; }),
+            catchCtor(() => {
+                for (var i = 0; i < 2; i++) {
+                    switch (i) { case 0: let q = ["a"]; break; case 1: q[0]; }
+                }
+                return "no error";
+            }),
+            // Compound / derived fused-receiver expressions
+            catchCtor(() => { typeof q.x; let q = { x: 1 }; }),
+            catchCtor(() => { q.x.y; let q = { x: { y: 1 } }; }),
+            catchCtor(() => { new q.X(); let q = { X: function() {} }; }),
+            catchCtor(() => { class X extends q.Y {} let q = { Y: class {} }; }),
+        ];
+        // Top-level block variants
+        try { { q.length; let q = "a"; } results.push("NOERR"); } catch (e) { results.push(e.constructor.name); }
+        try { { q[0]; let q = ["a"]; } results.push("NOERR"); } catch (e) { results.push(e.constructor.name); }
+        results.join(",");
+        "#,
+    )
+    .expect("sync fused-receiver TDZ suite should succeed");
+    assert_eq!(
+        sync.string_to_utf8_lossy().as_deref(),
+        Some(
+            "ReferenceError,ReferenceError,ReferenceError,ReferenceError,ReferenceError,ReferenceError,ReferenceError,ReferenceError,ReferenceError,ReferenceError,ReferenceError,ReferenceError,ReferenceError,ReferenceError"
+        )
+    );
+
+    // 3. Async function variants (straight-line named/index + loop/switch stale value).
+    let async_out = crate::eval(
+        r#"
+        const out = [];
+        async function a1() { q.length; let q = "a"; }
+        async function a2() { q[0]; let q = ["a"]; }
+        async function a3() {
+            for (var i = 0; i < 2; i++) {
+                switch (i) { case 0: let q = "a"; break; case 1: q.length; }
+            }
+            return "no error";
+        }
+        async function a4() {
+            await Promise.resolve();
+            for (var i = 0; i < 2; i++) {
+                switch (i) { case 0: const q = ["a"]; break; case 1: q[0]; }
+            }
+            return "no error";
+        }
+        a1().then(() => out.push("NOERR"), e => out.push(e.constructor.name));
+        a2().then(() => out.push("NOERR"), e => out.push(e.constructor.name));
+        a3().then(() => out.push("NOERR"), e => out.push(e.constructor.name));
+        a4().then(() => out.push("NOERR"), e => out.push(e.constructor.name));
+        out;
+        "#,
+    )
+    .expect("async fused-receiver TDZ suite should succeed");
+    let crate::ValueOwned::Array(arr) = async_out.into_owned() else {
+        panic!("expected array");
+    };
+    assert_eq!(
+        arr.to_vec(),
+        vec![
+            crate::Value::string("ReferenceError".into()),
+            crate::Value::string("ReferenceError".into()),
+            crate::Value::string("ReferenceError".into()),
+            crate::Value::string("ReferenceError".into()),
+        ]
+    );
+}
