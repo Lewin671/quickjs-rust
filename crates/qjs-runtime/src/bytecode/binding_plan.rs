@@ -79,6 +79,13 @@ pub(super) struct BindingPlan {
     /// `arguments` / mapped parameters, realm lexicals, direct-eval roots, and
     /// module live bindings). Populated after `link_children` + `finalize_ops`.
     pub(super) escaping_slots: Vec<usize>,
+    /// Bitmask of non-escaping, non-hoisted, non-parameter block/loop lexical
+    /// slots `< 128` whose TDZ state is provably unobservable along every
+    /// reachable CFG path and never cleared by exception-handler cleanup.
+    /// These slots are pre-initialized to `Undefined` at frame entry and their
+    /// `Op::ClearLocal` resets are elided so declaration stores retain
+    /// `FLAG_LOCAL_OP_STATIC`.
+    pub(super) preinit_non_tdz_mask: u128,
     pub(super) dynamic_cell_slots: Vec<usize>,
     pub(super) sloppy_global_slots: Vec<usize>,
     pub(super) module_live_candidates: Vec<usize>,
@@ -170,6 +177,7 @@ impl BindingPlan {
             initial_slots,
             cell_slots,
             escaping_slots: Vec::new(),
+            preinit_non_tdz_mask: 0,
             dynamic_cell_slots,
             sloppy_global_slots: bytecode
                 .locals
@@ -420,6 +428,308 @@ impl BindingPlan {
             || local.sloppy_global_fallback
             || self.realm_lexical_slots.get(slot).copied().unwrap_or(false)
             || self.escaping_slots.binary_search(&slot).is_ok()
+    }
+
+    /// Computes [`Self::preinit_non_tdz_mask`] via forward intersection
+    /// dataflow over `code` (with all `Op::ClearLocal` still present) and
+    /// upgrades those slots' [`Self::initial_slots`] entries from
+    /// [`InitialSlot::Empty`] to [`InitialSlot::Undefined`].
+    ///
+    /// A non-escaping lexical slot `s < 128` is admitted iff:
+    /// 1. `!is_generator` (values are never retained across `yield`/`await`),
+    /// 2. `s` never appears in any `Op::EnterTry` `cleanup_slots` or
+    ///    `CatchScope::Clear` (so unwinding can never clear `local_init_mask[s]`),
+    /// 3. Along every reachable CFG path from `pc = 0`, every instruction that
+    ///    reads, assigns, updates, or checks TDZ on `s` executes only after
+    ///    `Op::StoreLocal(s)` has initialized `s` without an intervening
+    ///    `Op::ClearLocal(s)`, `Op::FreshIterationScope`, `EnterTry` exception
+    ///    edge, or `Op::AbruptJump`.
+    pub(super) fn compute_preinit_non_tdz_slots(
+        &mut self,
+        code: &[Op],
+        locals: &[Local],
+        is_generator: bool,
+    ) {
+        self.preinit_non_tdz_mask = 0;
+        if is_generator || self.dynamic_scope_tree || code.is_empty() {
+            return;
+        }
+
+        let mut try_cleared = 0_u128;
+        let mut cleared_anywhere = 0_u128;
+        let mut store_once = 0_u128;
+        let mut multi_store_or_write = 0_u128;
+        for op in code {
+            match op {
+                Op::StoreLocal(slot) if *slot < 128 => {
+                    let bit = 1_u128 << *slot;
+                    if (store_once & bit) != 0 {
+                        multi_store_or_write |= bit;
+                    } else {
+                        store_once |= bit;
+                    }
+                }
+                Op::AssignLocal(slot)
+                | Op::AppendStringLiteralLocal { slot, .. }
+                | Op::StoreGlobalSloppy { slot, .. }
+                | Op::StoreLocalOrGlobalSloppy { slot, .. }
+                    if *slot < 128 =>
+                {
+                    multi_store_or_write |= 1_u128 << *slot;
+                }
+                Op::StoreIdentWith {
+                    slot: Some(slot), ..
+                }
+                | Op::StoreResolvedIdentWith {
+                    slot: Some(slot), ..
+                } if *slot < 128 => {
+                    multi_store_or_write |= 1_u128 << *slot;
+                }
+                Op::ClearLocal(slot) if *slot < 128 => {
+                    cleared_anywhere |= 1_u128 << *slot;
+                }
+                Op::FreshIterationScope(slots) => {
+                    for &slot in slots {
+                        if slot < 128 {
+                            cleared_anywhere |= 1_u128 << slot;
+                            try_cleared |= 1_u128 << slot;
+                        }
+                    }
+                }
+                Op::EnterTry {
+                    cleanup_slots,
+                    catch_scope,
+                    ..
+                } => {
+                    for &slot in cleanup_slots {
+                        if slot < 128 {
+                            try_cleared |= 1_u128 << slot;
+                            cleared_anywhere |= 1_u128 << slot;
+                        }
+                    }
+                    if let Some(super::ir::CatchScope::Clear { slots }) = catch_scope {
+                        for &slot in slots {
+                            if slot < 128 {
+                                try_cleared |= 1_u128 << slot;
+                                cleared_anywhere |= 1_u128 << slot;
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let mut closure_or_class_visible = 0_u128;
+        if !self.pc_scopes.is_empty() && !self.scopes.is_empty() {
+            let mut visited_scopes = vec![false; self.scopes.len()];
+            for (pc, op) in code.iter().enumerate() {
+                if !matches!(op, Op::NewFunction { .. } | Op::NewClass { .. }) {
+                    continue;
+                }
+                let mut cur_scope = self.pc_scopes.get(pc).copied();
+                while let Some(id) = cur_scope {
+                    if visited_scopes[id.0] {
+                        break;
+                    }
+                    visited_scopes[id.0] = true;
+                    let descriptor = &self.scopes[id.0];
+                    for &binding_id in &descriptor.declarations {
+                        let slot = self.bindings[binding_id.0].slot.0;
+                        if slot < 128 {
+                            closure_or_class_visible |= 1_u128 << slot;
+                        }
+                    }
+                    cur_scope = descriptor.parent;
+                }
+            }
+        }
+
+        let mut candidates = 0_u128;
+        let mut entry_init = 0_u128;
+        for (slot, local) in locals.iter().enumerate().take(128) {
+            let bit = 1_u128 << slot;
+            if matches!(
+                self.initial_slots.get(slot),
+                Some(
+                    InitialSlot::Undefined
+                        | InitialSlot::IncomingOrUndefined
+                        | InitialSlot::ReceiverOrUndefined
+                )
+            ) {
+                entry_init |= bit;
+            }
+            let is_const_reassigned = !local.mutable && (multi_store_or_write & bit) != 0;
+            let is_function_name = self
+                .local_bindings
+                .get(slot)
+                .and_then(|id| *id)
+                .is_some_and(|id| {
+                    self.bindings[id.0].kind == crate::binding::BindingKind::FunctionName
+                });
+            if !local.hoisted
+                && !local.parameter
+                && !local.compiler_temporary
+                && local.name != "this"
+                && !is_const_reassigned
+                && !is_function_name
+                && (closure_or_class_visible & bit) == 0
+                && !self.slot_may_escape_to_cell(slot, local)
+                && matches!(self.initial_slots.get(slot), Some(InitialSlot::Empty))
+                && (try_cleared & bit) == 0
+            {
+                candidates |= bit;
+            }
+        }
+        if candidates == 0 {
+            return;
+        }
+
+        let always_init = entry_init & !cleared_anywhere;
+        let len = code.len();
+        let mut in_mask: Vec<Option<u128>> = vec![None; len];
+        let mut worklist = Vec::with_capacity(len.min(64));
+        let mut in_worklist = vec![false; len];
+        in_mask[0] = Some(entry_init);
+        worklist.push(0);
+        in_worklist[0] = true;
+
+        let enqueue = |target: usize,
+                       mask: u128,
+                       in_mask: &mut [Option<u128>],
+                       worklist: &mut Vec<usize>,
+                       in_worklist: &mut [bool]| {
+            if target >= len {
+                return;
+            }
+            let changed = match in_mask[target] {
+                None => {
+                    in_mask[target] = Some(mask);
+                    true
+                }
+                Some(prev) => {
+                    let merged = prev & mask;
+                    if merged != prev {
+                        in_mask[target] = Some(merged);
+                        true
+                    } else {
+                        false
+                    }
+                }
+            };
+            if changed && !in_worklist[target] {
+                worklist.push(target);
+                in_worklist[target] = true;
+            }
+        };
+
+        while let Some(pc) = worklist.pop() {
+            in_worklist[pc] = false;
+            let Some(cur) = in_mask[pc] else {
+                continue;
+            };
+            let mut next = cur;
+            match &code[pc] {
+                Op::StoreLocal(slot) if *slot < 128 => {
+                    next |= 1_u128 << *slot;
+                }
+                Op::ClearLocal(slot) if *slot < 128 => {
+                    next &= !(1_u128 << *slot);
+                }
+                Op::FreshIterationScope(slots) => {
+                    for &slot in slots {
+                        if slot < 128 {
+                            next &= !(1_u128 << slot);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            match &code[pc] {
+                Op::Jump(target) => {
+                    enqueue(*target, next, &mut in_mask, &mut worklist, &mut in_worklist);
+                }
+                Op::AbruptJump(target) => {
+                    enqueue(
+                        *target,
+                        next & !cleared_anywhere,
+                        &mut in_mask,
+                        &mut worklist,
+                        &mut in_worklist,
+                    );
+                }
+                Op::JumpIfFalse(target) | Op::JumpIfTrue(target) | Op::JumpIfNotNullish(target) => {
+                    enqueue(*target, next, &mut in_mask, &mut worklist, &mut in_worklist);
+                    enqueue(pc + 1, next, &mut in_mask, &mut worklist, &mut in_worklist);
+                }
+                Op::EnterTry { catch, finally, .. } => {
+                    let handler_mask = cur & always_init;
+                    if let Some(catch_pc) = catch {
+                        enqueue(
+                            *catch_pc,
+                            handler_mask,
+                            &mut in_mask,
+                            &mut worklist,
+                            &mut in_worklist,
+                        );
+                    }
+                    if let Some(finally_pc) = finally {
+                        enqueue(
+                            *finally_pc,
+                            handler_mask,
+                            &mut in_mask,
+                            &mut worklist,
+                            &mut in_worklist,
+                        );
+                    }
+                    enqueue(pc + 1, next, &mut in_mask, &mut worklist, &mut in_worklist);
+                }
+                Op::Return | Op::Throw | Op::ThrowReferenceError(_) => {}
+                _ => {
+                    enqueue(pc + 1, next, &mut in_mask, &mut worklist, &mut in_worklist);
+                }
+            }
+        }
+
+        let mut tdz_observable = 0_u128;
+        for (pc, op) in code.iter().enumerate() {
+            let Some(cur) = in_mask[pc] else {
+                continue;
+            };
+            let observed_slot = match op {
+                Op::LoadLocal(slot)
+                | Op::LoadLocalOrUndefined(slot)
+                | Op::AppendStringLiteralLocal { slot, .. }
+                | Op::AssignLocal(slot)
+                | Op::StoreGlobalSloppy { slot, .. }
+                | Op::StoreLocalOrGlobalSloppy { slot, .. } => Some(*slot),
+                Op::LoadIdentWith { slot, .. }
+                | Op::StoreIdentWith { slot, .. }
+                | Op::TypeofIdentWith { slot, .. }
+                | Op::ResolveIdentWith { slot, .. }
+                | Op::DeleteIdentWith { slot, .. }
+                | Op::LoadResolvedIdentWith { slot, .. }
+                | Op::StoreResolvedIdentWith { slot, .. } => *slot,
+                _ => None,
+            };
+            if let Some(slot) = observed_slot
+                && slot < 128
+            {
+                let bit = 1_u128 << slot;
+                if (candidates & bit) != 0 && (cur & bit) == 0 {
+                    tdz_observable |= bit;
+                }
+            }
+        }
+
+        let preinit = candidates & !tdz_observable;
+        self.preinit_non_tdz_mask = preinit;
+        let mut remaining = preinit;
+        while remaining != 0 {
+            let slot = remaining.trailing_zeros() as usize;
+            remaining &= remaining - 1;
+            self.initial_slots[slot] = InitialSlot::Undefined;
+        }
     }
 
     pub(super) fn validate(&self, slots: usize, code_len: usize) {

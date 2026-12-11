@@ -24,7 +24,9 @@ pub(super) fn compute_must_init(
     let mut cleared_anywhere = 0_u128;
     for op in code {
         match op {
-            Op::ClearLocal(slot) if *slot < 128 => {
+            Op::ClearLocal(slot)
+                if *slot < 128 && (plan.preinit_non_tdz_mask & (1_u128 << *slot)) == 0 =>
+            {
                 cleared_anywhere |= 1_u128 << *slot;
             }
             Op::FreshIterationScope(slots) => {
@@ -106,7 +108,9 @@ pub(super) fn compute_must_init(
             Op::StoreLocal(slot) | Op::AssignLocal(slot) | Op::LoadLocal(slot) if *slot < 128 => {
                 next |= 1_u128 << *slot;
             }
-            Op::ClearLocal(slot) if *slot < 128 => {
+            Op::ClearLocal(slot)
+                if *slot < 128 && (plan.preinit_non_tdz_mask & (1_u128 << *slot)) == 0 =>
+            {
                 next &= !(1_u128 << *slot);
             }
             Op::FreshIterationScope(slots) => {

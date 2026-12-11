@@ -947,6 +947,9 @@ impl Bytecode {
                 });
             }
         }
+        bytecode
+            .binding_plan
+            .compute_preinit_non_tdz_slots(&code, &bytecode.locals, is_generator);
         let elide_prologue_end = !is_generator
             && bytecode.binding_plan.arguments_body_copy.is_none()
             && bytecode
@@ -1074,7 +1077,8 @@ impl Bytecode {
             !self.binding_plan.references.dynamic && self.binding_plan.references.sites.is_empty();
         let creates_closures = self.creates_closures();
         let reads_new_target = self.reads_new_target();
-        let local_init_mask = self.cached_hoisted_mask | all_param_mask;
+        let local_init_mask =
+            self.cached_hoisted_mask | all_param_mask | self.binding_plan.preinit_non_tdz_mask;
         let fast_store_locals = base_authoritative_slots & self.cached_mutable_mask;
         let fast_read_locals = base_authoritative_slots & local_init_mask;
         let fast_assign_locals = fast_store_locals & local_init_mask;

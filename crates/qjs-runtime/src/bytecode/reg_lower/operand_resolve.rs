@@ -1044,6 +1044,14 @@ pub(super) fn lower_with_operand_resolution(
             // --- ClearLocal ---
             Op::ClearLocal(slot) => {
                 let slot = *slot;
+                if !is_ref
+                    && slot < 128
+                    && (lowerer.plan.preinit_non_tdz_mask & (1_u128 << slot)) != 0
+                {
+                    lowerer.materialize_local_slot(slot as u16, lowerer.vstack.len(), scope);
+                    pc += 1;
+                    continue;
+                }
                 lowerer.materialize_local_slot(slot as u16, lowerer.vstack.len(), scope);
                 lowerer.prepare_non_stable_below(
                     lowerer.vstack.len(),

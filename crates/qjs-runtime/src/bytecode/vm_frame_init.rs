@@ -219,7 +219,7 @@ fn prepare_full_frame_into_storage(
     {
         let regs = &mut runtime.active_storage.registers[base..base + num_registers];
         if is_direct_call {
-            local_init_mask = bytecode.hoisted_mask();
+            local_init_mask = bytecode.hoisted_mask() | bytecode.binding_plan.preinit_non_tdz_mask;
             if num_locals > 128 {
                 for &slot in bytecode.hoisted_slots() {
                     if (slot as usize) >= 128 {

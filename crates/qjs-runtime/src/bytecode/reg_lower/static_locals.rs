@@ -186,7 +186,7 @@ impl StaticLocalProof {
         let mut entry_init = 0_u128;
         for (slot, local) in locals.iter().enumerate().take(128) {
             let bit = 1_u128 << slot;
-            if local.hoisted || local.parameter {
+            if local.hoisted || local.parameter || (plan.preinit_non_tdz_mask & bit) != 0 {
                 entry_init |= bit;
             }
             let realm_lexical = plan.realm_lexical_slots.get(slot).copied().unwrap_or(false);

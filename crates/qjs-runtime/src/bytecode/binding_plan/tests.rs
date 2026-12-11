@@ -367,3 +367,113 @@ fn for_let_per_iteration_semantics_hold_across_captures_eval_class_with_and_cont
         Some("1:0:0,1:1:0,3:0:2,3:1:2#0,1,2,3|1,2,3#0,11,22|0,1,2|0,1,2|6#771")
     );
 }
+
+#[test]
+fn non_escaping_unconditional_const_elides_clear_local_and_keeps_static_store() {
+    use crate::bytecode::reg_code::{FLAG_LOCAL_OP_STATIC, RegOp};
+
+    let root = compile(
+        "function f() { var s = 0; for (let i = 0; i < 10; i++) { const k = i; s += k; } return s; }",
+    );
+    let body = functions(&root)[0];
+    assert!(
+        body.reg_code
+            .insts
+            .iter()
+            .all(|inst| inst.op != RegOp::ClearLocal),
+        "expected ClearLocal elided for non-escaping TDZ-unobservable loop bindings"
+    );
+    let static_stores = body
+        .reg_code
+        .insts
+        .iter()
+        .filter(|inst| {
+            matches!(inst.op, RegOp::StoreLocal | RegOp::StoreConstLocal)
+                && (inst.flags & FLAG_LOCAL_OP_STATIC) != 0
+        })
+        .count();
+    assert!(
+        static_stores >= 2,
+        "expected FLAG_LOCAL_OP_STATIC on pre-initialized loop let/const stores (got {static_stores})"
+    );
+
+    // Observable TDZ / const re-assignment must NOT pre-initialize and must retain ClearLocal
+    // on reachable declarations.
+    for tdz_src in [
+        "function f(flag) { if (flag) return x; let x = 1; return x; }",
+        "function f() { const k = k + 1; return k; }",
+        "function f() { for (let i = 0; i < 3; i++) { if (i === 1) return k; const k = i; } }",
+        "function f() { const c = 1; c = 2; return c; }",
+    ] {
+        let root = compile(tdz_src);
+        let body = functions(&root)[0];
+        assert!(
+            body.reg_code
+                .insts
+                .iter()
+                .any(|inst| inst.op == RegOp::ClearLocal),
+            "expected ClearLocal retained for `{tdz_src}`"
+        );
+    }
+    let unreach_root = compile("function f() { return x; let x = 1; }");
+    assert_eq!(
+        functions(&unreach_root)[0]
+            .binding_plan
+            .preinit_non_tdz_mask,
+        0
+    );
+}
+
+#[test]
+fn tdz_and_const_assignment_errors_survive_clear_local_elision() {
+    let result = crate::eval(
+        r#"
+        function run() {
+            const errs = [];
+            function catchName(fn) {
+                try { fn(); return "ok"; } catch (e) { return e.name; }
+            }
+            // 1. Read before initialization in straight-line & self-init.
+            errs.push(catchName(() => { let a = b; let b = 1; return a; }));
+            errs.push(catchName(() => { const k = k + 1; return k; }));
+            // 2. TDZ inside a loop body after continue on an earlier iteration.
+            errs.push(catchName(() => {
+                for (let i = 0; i < 3; i++) {
+                    if (i === 0) { const k = 10; continue; }
+                    if (i === 1) { return k; }
+                    const k = i;
+                }
+            }));
+            // 3. TDZ across switch cases.
+            errs.push(catchName(() => {
+                switch (2) {
+                    case 1: let x = 1; break;
+                    case 2: return x;
+                }
+            }));
+            // 4. Assignment to const throws TypeError (including discarded & update).
+            errs.push(catchName(() => { const c = 1; c = 2; }));
+            errs.push(catchName(() => { const c = 1; c++; }));
+            errs.push(catchName(() => { const c = 'a'; c += 'b'; }));
+            // 5. Non-escaping loop const still evaluates accurately with continue/break.
+            let sum = 0;
+            for (let i = 0; i < 6; i++) {
+                if (i === 2) continue;
+                const k = i * 2;
+                sum += k;
+                if (i === 4) break;
+            }
+            errs.push(String(sum));
+            return errs.join(",");
+        }
+        run();
+        "#,
+    )
+    .expect("eval should succeed");
+    assert_eq!(
+        result.string_to_utf8_lossy().as_deref(),
+        Some(
+            "ReferenceError,ReferenceError,ReferenceError,ReferenceError,TypeError,TypeError,TypeError,16"
+        )
+    );
+}
