@@ -122,6 +122,24 @@ impl ObjectRef {
     }
 
     /// Direct monomorphic own-shared slot load keyed by never-reused `LayoutId`
+    /// plus live `AtomDomain` identity, returning `Option<Value>` in a single
+    /// register without requiring a stack `dst: &mut Value` slot.
+    #[cfg_attr(debug_assertions, inline(never))]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(crate) fn load_shared_slot_by_id(
+        &self,
+        domain: &AtomDomain,
+        expected_id: u64,
+        slot: usize,
+    ) -> Option<Value> {
+        let store = self.0.properties.borrow();
+        if store.layout_id().get() != expected_id || !store.domain().ptr_eq(domain) {
+            return None;
+        }
+        store.slot_value(slot).cloned()
+    }
+
+    /// Direct monomorphic own-data slot load guarded by `layout_id`
     /// plus live `AtomDomain` identity. Writes directly into `dst` with zero
     /// closure calls or `Option<Value>` `sret` copies, releasing the `RefCell`
     /// borrow before dropping any overwritten value in `dst`.
@@ -143,7 +161,7 @@ impl ObjectRef {
         };
         let cloned = value.clone();
         drop(store);
-        *dst = cloned;
+        crate::bytecode::frame_bank::store_slot(dst, cloned);
         true
     }
 

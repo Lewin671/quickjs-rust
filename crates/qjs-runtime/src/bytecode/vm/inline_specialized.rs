@@ -12,7 +12,7 @@ use super::frame_access::ActiveFrameCache;
 use super::inline_data::{self, FrameMeta};
 use super::unchecked::{OpInst, RegWindow, VerifiedTables};
 use crate::Value;
-use crate::bytecode::frame_bank::{clear_slot, store_bool_slot, store_number_slot};
+use crate::bytecode::frame_bank::{clear_slot_cold, store_bool_slot, store_number_slot};
 use crate::bytecode::reg_code::{
     FLAG_BIN_ASSIGN_DST, FLAG_BIN_LHS_LOCAL, FLAG_BIN_RHS_LOCAL, FLAG_CMP_LHS_LOCAL,
     FLAG_CMP_POP_FALLTHROUGH, FLAG_CMP_RHS_LOCAL, FLAG_SPEC_BIN_STATIC, FLAG_SPEC_CMP_STATIC,
@@ -238,12 +238,12 @@ pub(super) fn try_strict_eq_const<'s, const SLOW: bool>(
         && let Some(eq) = inline_data::try_strict_eq_fast(regs.get(lhs), tables.const_at(const_idx))
     {
         if !lhs_local && dst != lhs {
-            clear_slot(regs.get_mut(lhs));
+            clear_slot_cold(regs.get_mut(lhs));
         }
-        store_bool_slot(regs.get_mut(dst), eq);
         if assign_dst {
             crate::diagnostics::count!(authoritative_assign_local_hits);
         }
+        store_bool_slot(regs.get_mut(dst), eq);
         return true;
     }
     inline_data::try_binary_const_miss(
@@ -342,7 +342,7 @@ pub(super) fn try_cmp_const_strict_eq_jump_false<'s, const SLOW: bool>(
     {
         let write_dst = !cond || (flags & FLAG_CMP_POP_FALLTHROUGH) == 0;
         if !lhs_local && (!write_dst || dst != lhs) {
-            clear_slot(regs.get_mut(lhs));
+            clear_slot_cold(regs.get_mut(lhs));
         }
         if !cond {
             store_bool_slot(regs.get_mut(dst), false);
