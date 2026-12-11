@@ -169,10 +169,164 @@ fn try_fast_get_named_captured_local(
     true
 }
 
+#[cold]
+#[inline(never)]
+fn try_fast_get_named_non_mono_same_reg(
+    slot: &mut Value,
+    meta: FrameMeta<'_>,
+    site: &NamedGetSite,
+) -> bool {
+    let Some(receiver) = slot.as_object() else {
+        return false;
+    };
+    let mut out = Value::undefined();
+    if site.cache.get_slow_into(
+        meta.domain(),
+        Some(meta.bytecode()),
+        Some(site.name),
+        receiver,
+        &mut out,
+    ) {
+        store_slot(slot, out);
+        return true;
+    }
+    false
+}
+
+/// Outlined destination-slot fast path for non-monomorphic `ObjectRef` sites
+/// (`SharedPoly`, prototype, megamorphic) when the receiver lives in a
+/// register. Re-derives the split register borrow inside its own frame and
+/// inlines `CacheData::get_slow_into_inline` so polymorphic reads pay a single
+/// call frame and zero `Option<Value>` temp round trips while keeping
+/// `run_frame_dispatch` free of split borrows.
+#[inline(never)]
+fn try_fast_get_named_non_mono_reg<'s>(
+    regs: &mut RegWindow<'s, '_>,
+    meta: FrameMeta<'_>,
+    src: Reg<'s>,
+    dst: Reg<'s>,
+    clear_src: bool,
+    site: &NamedGetSite,
+) -> bool {
+    let Some((obj_ref, dst_slot)) = regs.get_src_dst_mut(src, dst) else {
+        return try_fast_get_named_non_mono_same_reg(regs.get_mut(dst), meta, site);
+    };
+    let Some(receiver) = obj_ref.as_object() else {
+        return false;
+    };
+    let ok = site.cache.get_slow_into_inline(
+        meta.domain(),
+        || (Some(meta.bytecode()), Some(site.name)),
+        receiver,
+        dst_slot,
+    );
+    if ok && clear_src {
+        clear_slot_cold(regs.get_mut(src));
+    }
+    ok
+}
+
+/// Outlined destination-slot fast path for non-object heap receivers (`Array`,
+/// `Function`, `Map`, `Set`, `String`) and non-monomorphic `This` object
+/// receivers in `GetPropNamed`/`GetThisPropNamed`, keeping those paths out of
+/// `run_frame_dispatch`.
+#[cold]
+#[inline(never)]
+fn try_fast_get_named_other_op<'s>(
+    regs: &mut RegWindow<'s, '_>,
+    meta: FrameMeta<'_>,
+    inst: GetNamedInst<'s, '_>,
+    site: &NamedGetSite,
+) -> bool {
+    let dst = inst.reg_a();
+    let assign_dst = (inst.flags() & FLAG_DST_ASSIGN_LOCAL) != 0;
+    let realm = meta.realm();
+    let domain = realm.atoms();
+    let bytecode = meta.bytecode();
+    let hit = match inst.target() {
+        GetNamedTarget::Local(slot) => {
+            if let Some((obj_ref, dst_slot)) = regs.get_src_dst_mut(slot, dst) {
+                fast_get_named_non_object_into(realm, domain, bytecode, obj_ref, site, dst_slot)
+            } else {
+                let mut out = Value::undefined();
+                let ok = fast_get_named_non_object_into(
+                    realm,
+                    domain,
+                    bytecode,
+                    regs.get(slot),
+                    site,
+                    &mut out,
+                );
+                if ok {
+                    store_slot(regs.get_mut(dst), out);
+                }
+                ok
+            }
+        }
+        GetNamedTarget::Obj(obj_reg) => {
+            if let Some((obj_ref, dst_slot)) = regs.get_src_dst_mut(obj_reg, dst) {
+                let ok = fast_get_named_non_object_into(
+                    realm, domain, bytecode, obj_ref, site, dst_slot,
+                );
+                if ok {
+                    clear_slot_cold(regs.get_mut(obj_reg));
+                }
+                ok
+            } else {
+                let mut out = Value::undefined();
+                let ok = fast_get_named_non_object_into(
+                    realm,
+                    domain,
+                    bytecode,
+                    regs.get(obj_reg),
+                    site,
+                    &mut out,
+                );
+                if ok {
+                    store_slot(regs.get_mut(dst), out);
+                }
+                ok
+            }
+        }
+        GetNamedTarget::This => {
+            let Some(receiver) = meta.initialized_receiver() else {
+                return false;
+            };
+            if let Some(obj) = receiver.as_object() {
+                if !obj.is_typed_array_exotic() && !crate::symbol::is_symbol_primitive(obj) {
+                    site.cache.get_slow_into_inline(
+                        domain,
+                        || (Some(bytecode), Some(site.name)),
+                        obj,
+                        regs.get_mut(dst),
+                    )
+                } else {
+                    false
+                }
+            } else {
+                fast_get_named_non_object_into(
+                    realm,
+                    domain,
+                    bytecode,
+                    receiver,
+                    site,
+                    regs.get_mut(dst),
+                )
+            }
+        }
+    };
+    if hit && assign_dst {
+        crate::diagnostics::count!(authoritative_assign_local_hits);
+    }
+    hit
+}
+
 /// Single shared inline named-read fast path used by `GetPropNamed` and
-/// `GetThisPropNamed`. Keeps only `.length` and monomorphic own-shared
-/// `ObjectRef` slot hits inline, writing directly into `&mut regs[dst]`
-/// without closure calls or `Option<Value>` `sret` copies.
+/// `GetThisPropNamed`. Keeps `.length` and monomorphic own-shared `ObjectRef`
+/// hits inline by register without split-borrowing `regs` (tail-merging the
+/// destination overwrite drop), and outlines non-monomorphic `ObjectRef` sites
+/// (`SharedPoly`, prototype, megamorphic) and non-object heap receivers to
+/// destination-slot helpers.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn try_fast_get_named_op<'s, const SLOW: bool>(
@@ -184,6 +338,8 @@ pub(super) fn try_fast_get_named_op<'s, const SLOW: bool>(
     inst: GetNamedInst<'s, '_>,
     site: &NamedGetSite,
 ) -> bool {
+    use crate::bytecode::named_property_cache::MonoOwnSharedGet;
+
     let dst = inst.reg_a();
     let flags = inst.flags();
     let assign_dst = (flags & FLAG_DST_ASSIGN_LOCAL) != 0;
@@ -200,63 +356,83 @@ pub(super) fn try_fast_get_named_op<'s, const SLOW: bool>(
             return false;
         }
     }
-    let clear_reg: Option<Reg<'s>>;
-    let value = {
-        let obj_ref: &Value = match inst.target() {
-            GetNamedTarget::Local(slot) => {
-                if is_static {
-                    debug_assert!(active.debug_fast_read_slot(slot.idx()));
-                } else {
-                    cold_if_fast::<SLOW>();
-                    if !active.fast_read_slot_hot(slot.idx()) {
-                        return try_fast_get_named_captured_local(
-                            regs.as_slice_mut(tables),
-                            active,
-                            meta,
-                            dst.idx(),
-                            slot.idx(),
-                            assign_dst,
-                            site,
-                        );
+    let src_reg: Option<Reg<'s>>;
+    let clear_src: bool;
+    let obj_ref: &Value = match inst.target() {
+        GetNamedTarget::Local(slot) => {
+            if is_static {
+                debug_assert!(active.debug_fast_read_slot(slot.idx()));
+            } else {
+                cold_if_fast::<SLOW>();
+                if !active.fast_read_slot_hot(slot.idx()) {
+                    return try_fast_get_named_captured_local(
+                        regs.as_slice_mut(tables),
+                        active,
+                        meta,
+                        dst.idx(),
+                        slot.idx(),
+                        assign_dst,
+                        site,
+                    );
+                }
+            }
+            src_reg = Some(slot);
+            clear_src = false;
+            regs.get(slot)
+        }
+        GetNamedTarget::Obj(obj_reg) => {
+            src_reg = Some(obj_reg);
+            clear_src = obj_reg != dst;
+            regs.get(obj_reg)
+        }
+        GetNamedTarget::This => {
+            if (meta.header_flags() & DIRECT_EVAL_WITH_STACK) != 0 {
+                return false;
+            }
+            let Some(receiver) = meta.initialized_receiver() else {
+                return false;
+            };
+            src_reg = None;
+            clear_src = false;
+            receiver
+        }
+    };
+    let out = 'hit: {
+        if site.is_length {
+            if let Some(array) = obj_ref.as_array() {
+                break 'hit Value::number(array.len() as f64);
+            }
+            if let Some(text) = obj_ref.as_js_string() {
+                break 'hit Value::number(text.len_units() as f64);
+            }
+        }
+        if let Some(receiver) = obj_ref.as_object() {
+            if !receiver.is_typed_array_exotic() && !crate::symbol::is_symbol_primitive(receiver) {
+                match site.cache.get_mono_own_shared(domain, receiver) {
+                    MonoOwnSharedGet::Hit(v) => break 'hit v,
+                    MonoOwnSharedGet::MonoMiss => return false,
+                    MonoOwnSharedGet::NonMono => {
+                        if let Some(src) = src_reg {
+                            let hit = try_fast_get_named_non_mono_reg(
+                                regs, meta, src, dst, clear_src, site,
+                            );
+                            if hit && assign_dst {
+                                crate::diagnostics::count!(authoritative_assign_local_hits);
+                            }
+                            return hit;
+                        }
+                        return try_fast_get_named_other_op(regs, meta, inst, site);
                     }
                 }
-                clear_reg = None;
-                regs.get(slot)
             }
-            GetNamedTarget::Obj(obj_reg) => {
-                clear_reg = if obj_reg != dst { Some(obj_reg) } else { None };
-                regs.get(obj_reg)
-            }
-            GetNamedTarget::This => {
-                if (meta.header_flags() & DIRECT_EVAL_WITH_STACK) != 0 {
-                    return false;
-                }
-                let Some(receiver) = meta.initialized_receiver() else {
-                    return false;
-                };
-                clear_reg = None;
-                receiver
-            }
-        };
-        let mut out = if site.is_length {
-            let len = if let Some(array) = obj_ref.as_array() {
-                Some(array.len())
-            } else {
-                obj_ref.as_js_string().map(crate::JsString::len_units)
-            };
-            len.map(|len| Value::number(len as f64))
-        } else {
-            None
-        };
-        if out.is_none() {
-            out = fast_get_named_hot(meta.realm(), domain, meta.bytecode(), obj_ref, site);
+            return false;
         }
-        out
-    };
-    let Some(out) = value else {
+        if obj_ref.is_heap_value() {
+            return try_fast_get_named_other_op(regs, meta, inst, site);
+        }
         return false;
     };
-    if let Some(clear_reg) = clear_reg {
+    if clear_src && let Some(clear_reg) = src_reg {
         clear_slot_cold(regs.get_mut(clear_reg));
     }
     if assign_dst {
@@ -371,34 +547,6 @@ pub(super) fn try_fast_set_prop_dense_hot<'s, const SLOW: bool>(
         }
     }
     false
-}
-
-#[cfg_attr(debug_assertions, inline(never))]
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn fast_get_named_hot(
-    realm: &Realm,
-    domain: &crate::property::atom::AtomDomain,
-    bytecode: &Bytecode,
-    object: &Value,
-    site: &NamedGetSite,
-) -> Option<Value> {
-    match object.view() {
-        crate::ValueView::Object(receiver)
-            if !receiver.is_typed_array_exotic()
-                && !crate::symbol::is_symbol_primitive(receiver) =>
-        {
-            site.cache
-                .get_hot_own_shared(domain, Some(bytecode), Some(site.name), receiver)
-        }
-        crate::ValueView::Array(_)
-        | crate::ValueView::Function(_)
-        | crate::ValueView::Map(_)
-        | crate::ValueView::Set(_)
-        | crate::ValueView::String(_) => {
-            fast_get_named_non_object(realm, domain, bytecode, object, site)
-        }
-        _ => None,
-    }
 }
 
 #[cfg_attr(debug_assertions, inline(never))]
@@ -1559,18 +1707,6 @@ pub(super) fn try_fast_get_prop(
     }
     store_slot(&mut regs[dst as usize], value);
     true
-}
-
-#[inline(never)]
-fn fast_get_named_non_object(
-    realm: &Realm,
-    domain: &crate::property::atom::AtomDomain,
-    bytecode: &Bytecode,
-    object: &Value,
-    site: &NamedGetSite,
-) -> Option<Value> {
-    let mut out = Value::undefined();
-    fast_get_named_non_object_into(realm, domain, bytecode, object, site, &mut out).then_some(out)
 }
 
 #[inline(never)]

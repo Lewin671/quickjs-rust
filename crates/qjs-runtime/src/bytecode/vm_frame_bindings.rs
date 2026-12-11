@@ -337,15 +337,38 @@ impl Vm<'_, '_> {
                 });
             return bytecode.authoritative_mask_clean() & !occupied;
         }
+        if bytecode.global_scope {
+            return Self::initial_global_authoritative_slots(bytecode, local_upvalues, env);
+        }
+        let permits_owned = env.permits_owned_slots();
         bytecode
             .locals
             .iter()
             .enumerate()
             .take(u128::BITS as usize)
             .filter_map(|(slot, local)| {
-                let is_global_private_block_lexical = bytecode.global_scope
-                    && env.permits_owned_slots()
-                    && !bytecode.is_direct_eval_code()
+                (!local.sloppy_global_fallback
+                    && local_upvalues.get(slot).is_none_or(Option::is_none)
+                    && (local.compiler_temporary || permits_owned))
+                    .then_some(1_u128 << slot)
+            })
+            .fold(0, |slots, slot| slots | slot)
+    }
+
+    #[inline(never)]
+    fn initial_global_authoritative_slots(
+        bytecode: &Bytecode,
+        local_upvalues: &[Option<BindingCell>],
+        env: &crate::context::ActivationContext,
+    ) -> u128 {
+        let allow_private_block = env.permits_owned_slots() && !bytecode.is_direct_eval_code();
+        bytecode
+            .locals
+            .iter()
+            .enumerate()
+            .take(u128::BITS as usize)
+            .filter_map(|(slot, local)| {
+                let is_global_private_block_lexical = allow_private_block
                     && !local.hoisted
                     && !local.parameter
                     && !local.is_received_upvalue()
@@ -358,9 +381,7 @@ impl Vm<'_, '_> {
                         .unwrap_or(false);
                 (!local.sloppy_global_fallback
                     && local_upvalues.get(slot).is_none_or(Option::is_none)
-                    && (local.compiler_temporary
-                        || (!bytecode.global_scope && env.permits_owned_slots())
-                        || is_global_private_block_lexical))
+                    && (local.compiler_temporary || is_global_private_block_lexical))
                     .then_some(1_u128 << slot)
             })
             .fold(0, |slots, slot| slots | slot)

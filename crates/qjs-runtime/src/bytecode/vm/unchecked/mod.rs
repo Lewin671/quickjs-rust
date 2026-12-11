@@ -1768,7 +1768,6 @@ impl<'s, 'r> RegWindow<'s, 'r> {
 
     /// Returns `Some((&regs[src], &mut regs[dst]))` when `src != dst`, or
     /// `None` if `src == dst` (preventing aliasing mutable references).
-    #[cfg(test)]
     #[inline(always)]
     pub(super) fn get_src_dst_mut(
         &mut self,

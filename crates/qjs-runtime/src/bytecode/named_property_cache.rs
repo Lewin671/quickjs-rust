@@ -416,6 +416,17 @@ impl Entries {
     }
 }
 
+/// Outcome of the inline monomorphic own-shared read check in [`CacheData::get_mono_own_shared`].
+pub(super) enum MonoOwnSharedGet {
+    /// Monomorphic own-shared slot hit, returning the cloned property value in registers.
+    Hit(Value),
+    /// Active monomorphic site missed this object's layout (do not enter `get_slow_into`).
+    MonoMiss,
+    /// Site is not a monomorphic own-shared entry (empty, polymorphic, prototype, megamorphic);
+    /// caller should route to [`CacheData::get_slow_into`].
+    NonMono,
+}
+
 impl CacheData {
     /// Fresh metadata owned directly by one compiled program site.
     pub(super) fn local_site() -> Self {
@@ -913,32 +924,19 @@ impl CacheData {
     }
 
     /// Minimal inline monomorphic own-shared data read for `Vm::dispatch`.
-    /// Keyed by never-reused `LayoutId` + live `AtomDomain`; writes directly
-    /// into `dst` without closure calls or `Option<Value>` `sret` copies.
-    /// All other IC states (versioned own, prototype constant, first-holder
-    /// prototype, polymorphic, megamorphic) route to [`Self::get_slow_into`].
-    #[inline(never)]
-    fn get_slow(
-        &self,
-        domain: &AtomDomain,
-        bytecode: Option<&crate::Bytecode>,
-        site_name: Option<crate::bytecode::linked_code::PropertyNameId>,
-        object: &ObjectRef,
-    ) -> Option<Value> {
-        let mut out = Value::undefined();
-        self.get_slow_into(domain, bytecode, site_name, object, &mut out)
-            .then_some(out)
-    }
-
+    /// Keyed by never-reused `LayoutId` + live `AtomDomain`, returning the
+    /// hit value by register without split-borrowing the register window.
+    /// Non-monomorphic IC states (versioned own, prototype constant,
+    /// first-holder prototype, polymorphic, megamorphic) return
+    /// [`MonoOwnSharedGet::NonMono`] so the caller routes directly to
+    /// [`Self::get_slow_into`] through an outlined destination-slot helper.
     #[cfg_attr(debug_assertions, inline(never))]
     #[cfg_attr(not(debug_assertions), inline(always))]
-    pub(super) fn get_hot_own_shared(
+    pub(super) fn get_mono_own_shared(
         &self,
         domain: &AtomDomain,
-        bytecode: Option<&crate::Bytecode>,
-        site_name: Option<crate::bytecode::linked_code::PropertyNameId>,
         object: &ObjectRef,
-    ) -> Option<Value> {
+    ) -> MonoOwnSharedGet {
         let expected_id = self.mono_layout_id.get();
         if expected_id != 0 {
             let raw = self.mono_slot_flags.get();
@@ -950,14 +948,14 @@ impl CacheData {
                         self.verify_mono(NamedTarget::Object(object));
                     }
                     count_event(NamedTarget::Object(object), Event::Hit);
-                    return Some(value);
+                    return MonoOwnSharedGet::Hit(value);
                 }
                 crate::diagnostics::count!(ic_misses_mono_site);
                 count_event(NamedTarget::Object(object), Event::Miss);
-                return None;
+                return MonoOwnSharedGet::MonoMiss;
             }
         }
-        self.get_slow(domain, bytecode, site_name, object)
+        MonoOwnSharedGet::NonMono
     }
 
     #[cfg_attr(debug_assertions, inline(never))]
@@ -1143,7 +1141,7 @@ impl CacheData {
     }
 
     #[inline(never)]
-    fn get_slow_into(
+    pub(super) fn get_slow_into(
         &self,
         domain: &AtomDomain,
         bytecode: Option<&crate::Bytecode>,
@@ -1151,8 +1149,28 @@ impl CacheData {
         object: &ObjectRef,
         dst: &mut Value,
     ) -> bool {
+        self.get_slow_into_inline(domain, || (bytecode, site_name), object, dst)
+    }
+
+    /// Inlineable core of [`Self::get_slow_into`] so an outlined VM helper
+    /// (such as `try_fast_get_named_non_mono_op`) can re-derive its register
+    /// split borrow and execute the polymorphic/prototype/megamorphic lookup
+    /// in a single non-inlined call frame, loading `bytecode`/`site_name`
+    /// only on the megamorphic or cold miss paths.
+    #[inline(always)]
+    pub(super) fn get_slow_into_inline<'a>(
+        &self,
+        domain: &AtomDomain,
+        cold_site: impl FnOnce() -> (
+            Option<&'a crate::Bytecode>,
+            Option<crate::bytecode::linked_code::PropertyNameId>,
+        ),
+        object: &ObjectRef,
+        dst: &mut Value,
+    ) -> bool {
         let target = NamedTarget::Object(object);
         if self.mono_layout_id.get() == MONO_MEGA_SENTINEL {
+            let (bytecode, site_name) = cold_site();
             if let (Some(bc), Some(name_id)) = (bytecode, site_name)
                 && let Some(key) = bc.linked_property_name_if_linked(domain, name_id)
                 && domain.mega_lookup_into(object, key, dst)
@@ -1195,6 +1213,7 @@ impl CacheData {
                 return hit;
             }
             let state = self.state.borrow();
+            let (bytecode, site_name) = cold_site();
             return self.get_slow_state_cold(&state, domain, bytecode, site_name, object, dst);
         }
         let state = self.state.borrow();
@@ -1237,6 +1256,7 @@ impl CacheData {
                 PolySharedMatch::Miss => {}
             }
         }
+        let (bytecode, site_name) = cold_site();
         self.get_slow_state_cold(&state, domain, bytecode, site_name, object, dst)
     }
     #[cfg(test)]
