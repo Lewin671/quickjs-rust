@@ -129,7 +129,83 @@ Test262 subset cases, `./scripts/compare-qjs.sh` exit `0`. The lead re-ran the
 `Vm::dispatch::<false>` byte-identical across all three. The repair cost no
 ASM headroom.
 
-iMac screen `20261211T191008Z-t082-a1lex-screen` submitted: six layouts x
-five pairs x 86 cases, two transitions (A->B, B->C) so a breach is
-attributable to one stage. Five pairs, not three, because a three-pair screen
-carries `decision_evidence: false`.
+## iMac screen `20261211T191008Z-t082-a1lex-screen`
+
+Six layouts at the v7 offsets `[0,16,32,240,512,1008]` x five pairs x all 86
+policy cases, run as two transitions (A->B, B->C) so a breach is attributable
+to one stage. Exit `0` after 8,715 s; the variant guard passed (`static_pass`,
+the v7 offsets, three distinct variant sets).
+
+Five pairs, not three, because `layout_rule.evaluate` raises
+`layout verdict needs at least five pairs` below that. Note separately that
+`screen.py` hardcodes `decision_evidence: false` **at every pair count** and
+is serial-only, while policy v7 binds
+`measurement_schedule = case-shards-v1/4`; `evaluate` therefore refuses a
+screen packet outright (`measurement schedule mismatch: recalibration
+required`). A screen can block a merge but can never grant one. The numbers
+below are the v7 arithmetic applied descriptively; the formal verdict comes
+from `layout_iteration` plus `layout_panel` at four workers.
+
+**Composed A->C -- the merge that actually ships -- has exactly one reject.**
+
+| | insn geomean | portfolio wall | development wall | rejects |
+|---|---|---|---|---|
+| A->B (A1) | 0.9917-0.9921 | 0.9635-0.9828 | 0.9664-0.9842 | 1 |
+| B->C (Lex) | 0.9954-0.9961 | 0.9856-1.0108 | 0.9669-0.9921 | 1 |
+| A->C composed | 0.9875-0.9878 | 0.9686-0.9874 | 0.9516-0.9697 | **1** |
+
+No lane is over its ceiling in any layout on the composed chain. Composed
+instruction wins: `development/diff/compare` 0.8608,
+`development/graphlib/paths` 0.8852,
+`external/jetstream3-js-subset/raytrace-public-class-fields` 0.9111,
+`development/meriyah/parse` 0.9438. Only two of 86 cases exceed 1.01 on
+composed instructions, and both are the same mechanism.
+
+**The reject: `sentinel/heterogeneous_property_read`, Stage A1.** Instruction
+median 1.0452-1.0454 and min above 1.045 in all six layouts, against a ceiling
+of `max(1.01, 1.0008) = 1.0100` and a median hard cap of 1.03 -- a panel
+instruction hard-cap reject in every layout, with the wall also over its
+1.0268 band in all six. `external/sunspider-1.0/3d-raytrace` is 1.0169 on the
+same mechanism (a control event, under the 1.03 cap). Reproduced on local
+arm64: B/A `1.0339` on that case while `broad/property_read` *improved* to
+0.9756.
+
+Mechanism: A1 moved the named-get fast path from the store-into-destination
+form (`get_hot_own_shared_into`, taking `dst: &mut Value`) to a by-value
+`Option<Value>` form, which is what let it drop the `get_src_dst_mut` split
+borrow and shrink `run_frame_dispatch`. The non-mono path now routes through a
+new `#[inline(never)] CacheData::get_slow` that is a pure wrapper -- it builds
+a stack temp, inits it to `undefined`, calls `get_slow_into` with
+`&mut temp`, reloads, carries the temp's refcount/drop edge, and the caller
+then does a second `store_slot`. Confirmed in the B disassembly. A three-shape
+site is `Entries::SharedPoly`, so all three reads per iteration pay it.
+
+**Not blocking: `broad/captured_read`, Stage Lex.** Wall 1.0431-1.0654 against
+a 1.0422 band in all six layouts with instructions flat at 1.0000, so the
+B->C leg rejects on persistence -- but composed under A->C it is 0/6 over
+band (wall 0.9539-1.0405), because A1's win on that case absorbs it. The cost
+is real and worth recovering: `run_frame_dispatch::<false>` is byte-identical
+B->C, so the variants cannot reach it, and a per-symbol size diff of the two
+x86 cross-builds shows every captured-cell helper grew --
+`try_captured_cell_load_slow` +453, `initial_authoritative_slots` +523,
+`try_fast_get_prop_captured` +110, `try_update_captured_number` +107,
+`try_assign_captured_value` +95, plus a new 561-byte `realm_lexical_cell` and
+seven more. The pattern is one `#[inline(always)]` predicate
+(`can_write_lexical_cell`, and `warm_captured_cell_core`'s new disjunct)
+replicated into every hot helper; a `var` capture never takes either branch,
+so instructions stay flat while the surrounding code moves.
+
+Ruled out, do not retry: the three eager
+`let preinit_non_tdz = (… & bit) != 0;` bindings in `inline_data.rs` looked
+like the tax. The lead rewrote all three to evaluate lazily inside the
+disjunct, rebuilt and measured **no effect** (1.0000 on `captured_read`,
+`capturing_closure_call` and `string_key_map_churn`); LLVM had already sunk
+the load. Reverted. `Vm::dispatch::<false>` is byte-identical across A, B
+and C.
+
+`external/sunspider-1.0/bitops-bitwise-and` is 1.0193 on the B->C leg and
+composes to 1.0095 -- within 0.0005 of the 1.01 ceiling, so it is the one
+number that could turn the formal run into a reject.
+
+Round-2 feedback to agy: `tmp/qjs-ng-gap/feedback-a1-lex-r2.md` in the
+workspace.
