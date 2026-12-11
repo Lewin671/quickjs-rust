@@ -7,7 +7,9 @@ update the resume block in the commit that lands it. When a task closes, move it
 ## Active
 | Task | Status | What it is |
 | --- | --- | --- |
-| [T077](T077-core-rebuild.md) core rebuild | active | Execution-core Stages 0–18 merged on `main` (`94efda72`; Stage 18 portfolio `0.99294i / 0.99259w`, held-out `9/9` pass); Stage 19 starts from a fresh attribution under the v7 recipe. |
+| [T077](T077-core-rebuild.md) core rebuild | active | Execution-core Stages 0–19 on `main`; `S19.1`/`S19.2` repaired and rescreened (every declared control back inside the v7 band), acceptance run in flight. Structural work moved to [T082](T082-structural-ng-gap.md). |
+| [T082](T082-structural-ng-gap.md) structural NG gap | active | The structural axes and their order, with two independent gaps kept apart: the measured `~1.27x` development-lane gap, and a post-ES2015 binding cliff (`1.61x` for `for (let ...)`, `2.30x` with a loop-body `const`) the portfolio barely covers. |
+| [T083](T083-es2015-portfolio-coverage.md) ES2015+ portfolio coverage | active | Only `7/86` portfolio cases contain `for (let` or a loop-body `const`; pin one real ES2015+ workload for the development lane and qualify its band. |
 | [T079](T079-regexp-test-exec-override.md) RegExp.prototype.test exec override | active | Pre-existing conformance gap (ES2025 22.2.6.16 / 22.2.7.1): both `native_regexp_prototype_test` and `fast_regexp_prototype_test_in_realm` bypass `Get(R, "exec")`. |
 | [T080](T080-object-tostring-hasown-conformance.md) Object toString / hasOwn / isArray gaps | active | Four pre-existing conformance gaps from T077 Stage 18 review: `Object.create(argumentsObj)` `toString` tag, Proxy prototype `get` trap under primitives, `Object.hasOwn(revokedProxy, k)` throwing, and `Array.isArray(otherRealm.Array.prototype)` returning `false`. |
 | [T073](T073-local-read-bimodal.md) local-read bimodality | active | Diagnosis complete: candidate text-layout CPU tails; T017 adopts case-health containment only. |
