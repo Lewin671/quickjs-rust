@@ -247,3 +247,123 @@ fn variable_boundary_splits_only_for_parameter_expressions() {
         );
     }
 }
+
+#[test]
+fn non_escaping_for_let_elides_fresh_iteration_scope() {
+    use crate::bytecode::reg_code::RegOp;
+
+    for source in [
+        "function f() { var s = 0; for (let i = 0; i < 10; i++) s += i; return s; }",
+        "function f(a) { var s = 0; for (let x of a) s += x; return s; }",
+        "function f(o) { var s = ''; for (let k in o) s += k; return s; }",
+        "function f() { var s = 0; for (let i = 0; i < 3; i++) { let j = i; var g = () => j; s += g(); } return s; }",
+    ] {
+        let root = compile(source);
+        let body = functions(&root)[0];
+        assert!(
+            body.reg_code
+                .insts
+                .iter()
+                .all(|inst| inst.op != RegOp::FreshIterationScope),
+            "expected FreshIterationScope elision for `{source}`"
+        );
+    }
+
+    for source in [
+        "function f() { var fs = []; for (let i = 0; i < 3; i++) fs.push(() => i); return fs; }",
+        "function f() { var fs = []; for (let i = 0; (fs.push(() => i), i < 3); i++) {} return fs; }",
+        "function f() { var fs = []; for (let i = 0; i < 3; (fs.push(() => i), i++)) {} return fs; }",
+        "function f() { var fs = []; for (let i = 0; i < 3; i++) { function g() { return i; } fs.push(g); } return fs; }",
+        "function f() { var cs = []; for (let i = 0; i < 3; i++) { class C { m() { return i; } } cs.push(new C()); } return cs; }",
+        "function f() { var cs = []; for (let i = 0; i < 3; i++) { class C { v = i; } cs.push(new C()); } return cs; }",
+        "function f() { var cs = []; for (let i = 0; i < 3; i++) { class C { static { cs.push(() => i); } } } return cs; }",
+        "function f() { var fs = []; for (let i = 0; i < 3; i++) { eval('fs.push(() => i)'); } return fs; }",
+        "function f(o) { var s = 0; for (let i = 0; i < 3; i++) { with (o) { s += i; } } return s; }",
+    ] {
+        let root = compile(source);
+        let body = functions(&root)[0];
+        assert!(
+            body.reg_code
+                .insts
+                .iter()
+                .any(|inst| inst.op == RegOp::FreshIterationScope),
+            "expected FreshIterationScope retained for `{source}`"
+        );
+    }
+}
+
+#[test]
+fn for_let_per_iteration_semantics_hold_across_captures_eval_class_with_and_control_flow() {
+    let result = crate::eval(
+        r#"
+        function run() {
+            // 1. Nested for (let ...) with break/continue and body mutation.
+            const out = [];
+            for (let i = 0; i < 4; i++) {
+                if (i === 1) continue;
+                for (let j = 0; j < 3; j++) {
+                    if (j === 2) break;
+                    const capturedI = i;
+                    out.push(() => `${i}:${j}:${capturedI}`);
+                    j += 0;
+                }
+                i += 1;
+            }
+            const r1 = out.map(fn => fn()).join(",");
+
+            // 2. Closure in test and update expressions.
+            const testFns = [];
+            const updFns = [];
+            for (let i = 0; (testFns.push(() => i), i < 3); (updFns.push(() => i), i++)) {
+                i += 10;
+                i -= 10;
+            }
+            const r2 = testFns.map(f => f()).join(",") + "|" + updFns.map(f => f()).join(",");
+
+            // 3. Class declaration, function declaration, direct eval, and with in loop body.
+            const cls = [];
+            const fns = [];
+            const evs = [];
+            for (let i = 0; i < 3; i++) {
+                class C {
+                    x = i;
+                    #p() { return i * 10; }
+                    read() { return this.x + this.#p(); }
+                }
+                cls.push(new C());
+                function getI() { return i; }
+                fns.push(getI);
+                eval("evs.push(() => i)");
+            }
+            let withSum = 0;
+            const obj = { a: 1 };
+            for (let i = 0; i < 3; i++) {
+                with (obj) { withSum += a + i; }
+            }
+            const r3 = [
+                cls.map(c => c.read()).join(","),
+                fns.map(f => f()).join(","),
+                evs.map(f => f()).join(","),
+                withSum,
+            ].join("|");
+
+            // 4. Non-escaping nested for (let ...) with mutation, break, continue.
+            let plain = 0;
+            for (let i = 0; i < 10; i++) {
+                if (i === 3) continue;
+                if (i === 8) break;
+                for (let j = 0; j < 3; j++) {
+                    plain += i * 10 + j;
+                }
+            }
+            return `${r1}#${r2}#${r3}#${plain}`;
+        }
+        run();
+        "#,
+    )
+    .expect("eval should succeed");
+    assert_eq!(
+        result.string_to_utf8_lossy().as_deref(),
+        Some("1:0:0,1:1:0,3:0:2,3:1:2#0,1,2,3|1,2,3#0,11,22|0,1,2|0,1,2|6#771")
+    );
+}

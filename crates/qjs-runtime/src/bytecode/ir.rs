@@ -935,6 +935,18 @@ impl Bytecode {
         bytecode.install_scope_plan(scopes, eval, code.len());
         super::binding_captures::link_children(&mut code, &bytecode.locals, global_scope);
         finalize_ops(&mut bytecode, &mut code);
+        bytecode
+            .binding_plan
+            .compute_escaping_slots(&code, &bytecode.locals, is_function_body);
+        for op in &mut code {
+            if let Op::FreshIterationScope(slots) = op {
+                slots.retain(|&slot| {
+                    bytecode.locals.get(slot).is_some_and(|local| {
+                        bytecode.binding_plan.slot_may_escape_to_cell(slot, local)
+                    })
+                });
+            }
+        }
         let elide_prologue_end = !is_generator
             && bytecode.binding_plan.arguments_body_copy.is_none()
             && bytecode

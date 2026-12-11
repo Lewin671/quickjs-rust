@@ -6,7 +6,7 @@
 
 use qjs_ast::{BindingPattern, FunctionParams};
 
-use super::ir::{Bytecode, Op};
+use super::ir::{Bytecode, Local, Op};
 use super::ir_class::{ClassElementDef, ClassPrivateElementDef};
 
 #[derive(Clone, Copy, Debug)]
@@ -73,6 +73,12 @@ pub(super) struct BindingPlan {
     pub(super) received_indices: Box<[Option<usize>]>,
     pub(super) initial_slots: Vec<InitialSlot>,
     pub(super) cell_slots: Vec<usize>,
+    /// Sorted, deduplicated set of local slots in this body that may ever be
+    /// promoted to or backed by a `BindingCell` (covering `Op::NewFunction`,
+    /// `Op::NewClass` methods/fields/static-blocks/private-members/inner-name,
+    /// `arguments` / mapped parameters, realm lexicals, direct-eval roots, and
+    /// module live bindings). Populated after `link_children` + `finalize_ops`.
+    pub(super) escaping_slots: Vec<usize>,
     pub(super) dynamic_cell_slots: Vec<usize>,
     pub(super) sloppy_global_slots: Vec<usize>,
     pub(super) module_live_candidates: Vec<usize>,
@@ -163,6 +169,7 @@ impl BindingPlan {
             },
             initial_slots,
             cell_slots,
+            escaping_slots: Vec::new(),
             dynamic_cell_slots,
             sloppy_global_slots: bytecode
                 .locals
@@ -280,6 +287,141 @@ impl Bytecode {
 }
 
 impl BindingPlan {
+    /// Computes the complete sorted, deduplicated set of local slots that can
+    /// ever be promoted to or backed by a `BindingCell`, across all nested
+    /// functions, classes, `arguments` mappings, realm/module bindings, and
+    /// direct-eval roots. Must be called after `link_children` and
+    /// `finalize_ops`.
+    pub(super) fn compute_escaping_slots(
+        &mut self,
+        code: &[Op],
+        locals: &[Local],
+        is_function_body: bool,
+    ) {
+        use super::binding_captures::CaptureRoute;
+
+        let mut escaping = self.cell_slots.clone();
+        let record_child =
+            |escaping: &mut Vec<usize>, child: &Bytecode, lexical_captures: &[(String, usize)]| {
+                for &(_, slot) in lexical_captures {
+                    escaping.push(slot);
+                }
+                for route in &child.binding_plan.received {
+                    if let CaptureRoute::ParentLocal(slot) = *route {
+                        escaping.push(slot.0);
+                    }
+                }
+            };
+        let record_private = |escaping: &mut Vec<usize>, def: &ClassPrivateElementDef| match def {
+            ClassPrivateElementDef::Field { initializer, .. } => {
+                if let Some(init) = initializer {
+                    record_child(escaping, &init.bytecode, &init.lexical_captures);
+                }
+            }
+            ClassPrivateElementDef::Method { def, .. }
+            | ClassPrivateElementDef::Getter { def, .. }
+            | ClassPrivateElementDef::Setter { def, .. } => {
+                record_child(escaping, &def.bytecode, &def.lexical_captures);
+            }
+        };
+
+        for op in code {
+            match op {
+                Op::NewFunction {
+                    bytecode,
+                    lexical_captures,
+                    ..
+                } => record_child(&mut escaping, bytecode, lexical_captures),
+                Op::NewClass { definition } => {
+                    if let Some(slot) = definition.name_slot {
+                        escaping.push(slot);
+                    }
+                    record_child(
+                        &mut escaping,
+                        &definition.constructor.bytecode,
+                        &definition.constructor.lexical_captures,
+                    );
+                    for element in &definition.elements {
+                        match element {
+                            ClassElementDef::Method(def) => {
+                                record_child(&mut escaping, &def.bytecode, &def.lexical_captures);
+                            }
+                            ClassElementDef::Field(def) => {
+                                if let Some(init) = &def.initializer {
+                                    record_child(
+                                        &mut escaping,
+                                        &init.bytecode,
+                                        &init.lexical_captures,
+                                    );
+                                }
+                            }
+                            ClassElementDef::StaticBlock(def) => {
+                                record_child(&mut escaping, &def.bytecode, &def.lexical_captures);
+                            }
+                            ClassElementDef::Private(def) => record_private(&mut escaping, def),
+                        }
+                    }
+                    for def in &definition.private_elements {
+                        record_private(&mut escaping, def);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if let Some(slot) = self.arguments_slot {
+            escaping.push(slot);
+            for mapped in self.parameters.mapped_slots.iter().flatten().copied() {
+                escaping.push(mapped);
+            }
+        }
+        if let Some((_, target)) = self.arguments_body_copy {
+            escaping.push(target);
+        }
+        if !is_function_body && let Some(root_scope) = self.scopes.first() {
+            for &slot in &self.module_live_candidates {
+                if let Some(local) = locals.get(slot)
+                    && root_scope
+                        .lookup
+                        .get(&local.name)
+                        .is_some_and(|id| self.bindings[id.0].slot.0 == slot)
+                {
+                    escaping.push(slot);
+                }
+            }
+        }
+        for (slot, ordinal) in self.root_ordinals.iter().enumerate() {
+            if ordinal.is_some() {
+                escaping.push(slot);
+            }
+        }
+        for (slot, &is_realm) in self.realm_lexical_slots.iter().enumerate() {
+            if is_realm {
+                escaping.push(slot);
+            }
+        }
+        for (slot, local) in locals.iter().enumerate() {
+            if local.is_received_upvalue() || local.sloppy_global_fallback {
+                escaping.push(slot);
+            }
+        }
+        escaping.sort_unstable();
+        escaping.dedup();
+        self.escaping_slots = escaping;
+    }
+
+    /// Returns `true` if `slot` can ever be backed by or promoted to a
+    /// `BindingCell` during execution of this body (including via direct `eval`
+    /// or `with` anywhere in the dynamic scope tree).
+    #[inline]
+    pub(super) fn slot_may_escape_to_cell(&self, slot: usize, local: &Local) -> bool {
+        self.dynamic_scope_tree
+            || local.is_received_upvalue()
+            || local.sloppy_global_fallback
+            || self.realm_lexical_slots.get(slot).copied().unwrap_or(false)
+            || self.escaping_slots.binary_search(&slot).is_ok()
+    }
+
     pub(super) fn validate(&self, slots: usize, code_len: usize) {
         use crate::binding::{BindingKind, InitPolicy, WritePolicy};
         for (index, binding) in self.bindings.iter().enumerate() {

@@ -592,6 +592,16 @@ pub(super) fn lower_with_operand_resolution(
             continue;
         }
 
+        // Elide FreshIterationScope when BindingPlan proved none of its loop
+        // slots can escape to a BindingCell (empty slot list is a runtime no-op).
+        if !has_reference_event[pc]
+            && matches!(op_ref, Op::FreshIterationScope(slots) if slots.is_empty())
+        {
+            lowerer.flush_all(scope);
+            pc += 1;
+            continue;
+        }
+
         // Flush before hard barrier ops (and do not defer them).
         let is_ref = has_reference_event[pc];
         let is_hard = hard_barrier[pc];
