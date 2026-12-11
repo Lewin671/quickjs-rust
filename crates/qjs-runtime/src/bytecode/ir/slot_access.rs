@@ -8,6 +8,8 @@
 //! fields explicitly), adding a new `Op` variant or adding a slot-bearing
 //! field fails to compile until it is classified here, preventing silent drift
 //! between TDZ analysis, readonly upvalue detection, and slot-use tracking.
+//! For that guarantee to hold, no arm may use `{ .. }`: every variant with
+//! fields destructures them, binding the ones it ignores to `_` by name.
 
 use super::{CatchScope, ObjectRestExclusion, Op, decode_index_receiver};
 
@@ -165,7 +167,12 @@ impl Op {
             Self::LoadConst(_)
             | Self::LoadThis
             | Self::LoadNewTarget
-            | Self::AppendStringLiteralGlobal { .. }
+            | Self::AppendStringLiteralGlobal {
+                name: _,
+                value: _,
+                is_strict: _,
+                discard: _,
+            }
             | Self::DefineGlobalVar(_)
             | Self::LoadGlobal(_)
             | Self::StoreGlobalStrict(_)
@@ -174,13 +181,20 @@ impl Op {
             | Self::ExitWith
             | Self::Pop
             | Self::Dup
-            | Self::NewArray { .. }
+            | Self::NewArray { elements: _ }
             | Self::NewConstArray(_)
-            | Self::ExtendArray { .. }
-            | Self::NewTemplateObject { .. }
-            | Self::NewRegExp { .. }
+            | Self::ExtendArray { elements: _ }
+            | Self::NewTemplateObject {
+                site: _,
+                cooked: _,
+                raw: _,
+            }
+            | Self::NewRegExp {
+                pattern: _,
+                flags: _,
+            }
             | Self::NewObjectLiteral
-            | Self::NewObjectDataLiteral { .. }
+            | Self::NewObjectDataLiteral { shape: _ }
             | Self::EnterDisposableScope
             | Self::RegisterDisposable
             | Self::RegisterAsyncDisposable
@@ -190,37 +204,60 @@ impl Op {
             | Self::SetComputedFunctionName(_)
             | Self::DefineObjectProperty(_)
             | Self::CopyObjectSpread
-            | Self::EnumerateKeys { .. }
+            | Self::EnumerateKeys { cache: _ }
             | Self::ForInKeyIsEnumerable
             | Self::GetIterator
             | Self::GetAsyncIterator
             | Self::RequireObjectCoercible
             | Self::GetProp
-            | Self::SetProp { .. }
+            | Self::SetProp { is_strict: _ }
             | Self::GetPrivate(_)
             | Self::SetPrivate(_)
             | Self::PrivateIn(_)
-            | Self::DeleteProp { .. }
+            | Self::DeleteProp { is_strict: _ }
             | Self::DeleteIdent(_)
             | Self::RequireCallable
             | Self::Call(_)
-            | Self::CallDirectEval { .. }
+            | Self::CallDirectEval {
+                argc: _,
+                is_strict: _,
+            }
             | Self::CallSpread
-            | Self::CallDirectEvalSpread { .. }
-            | Self::IteratorClose { .. }
+            | Self::CallDirectEvalSpread { is_strict: _ }
+            | Self::IteratorClose { swallow: _ }
             | Self::New(_)
             | Self::NewSpread
-            | Self::NewFunction { .. }
-            | Self::NewClass { .. }
-            | Self::BeginClass { .. }
-            | Self::DefineClassElement { .. }
+            | Self::NewFunction {
+                name: _,
+                has_name_binding: _,
+                params: _,
+                local_names: _,
+                lexical_captures: _,
+                bytecode: _,
+                constructable: _,
+                is_strict: _,
+                lexical_this: _,
+                lexical_arguments: _,
+                is_generator: _,
+                is_async: _,
+                source_text: _,
+            }
+            | Self::NewClass { definition: _ }
+            | Self::BeginClass { has_heritage: _ }
+            | Self::DefineClassElement {
+                index: _,
+                computed_key: _,
+            }
             | Self::FinishClass
-            | Self::SuperGet { .. }
+            | Self::SuperGet { key: _ }
             | Self::SuperReference
             | Self::SuperGetComputed
-            | Self::SuperSet { .. }
-            | Self::SuperSetComputed { .. }
-            | Self::SuperMethod { .. }
+            | Self::SuperSet {
+                key: _,
+                is_strict: _,
+            }
+            | Self::SuperSetComputed { is_strict: _ }
+            | Self::SuperMethod { key: _ }
             | Self::SuperMethodComputed
             | Self::CallResolved(_)
             | Self::CallResolvedGuardedMathUnary
@@ -249,10 +286,16 @@ impl Op {
             | Self::FunctionPrologueEnd
             | Self::Yield
             | Self::Await
-            | Self::ImportCall { .. }
+            | Self::ImportCall { has_options: _ }
             | Self::ImportMeta
-            | Self::SetPropIndex { .. }
-            | Self::BindingBoundary { .. } => {}
+            | Self::SetPropIndex {
+                index: _,
+                is_strict: _,
+            }
+            | Self::BindingBoundary {
+                event: _,
+                cleanup: _,
+            } => {}
         }
     }
 }
