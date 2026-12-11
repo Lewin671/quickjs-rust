@@ -7,9 +7,9 @@
   count of `let`/`const` in the ten development libraries).
 - Evidence: [coverage gap](diagnostics/T077-structural-ng-gap/README.md),
   §"portfolio coverage".
-- Unresolved: which workload to pin, and whether held-out also needs a case.
-- Next action: choose and pin one real ES2015+ library or script for the
-  development lane, write its driver, then qualify its per-case band on the
+- Unresolved: whether held-out also needs an ES2015+ case.
+- Next action: write the `d3-delaunay` driver (selection recorded below), check
+  its checksum agrees on both engines, then qualify its per-case band on the
   iMac under the v7 policy.
 
 ## Goal
@@ -22,6 +22,49 @@ Success: a pinned, hash-verified third-party workload whose executed hot path
 uses `let`/`const` bindings, including a `for (let ...)` loop and a loop-body
 `const`, with a qualified per-case instruction band under
 `benchmarks/policies/imac-x86_64-rust1.95-fat1-layout-v7.json`.
+
+## Workload selected: `d3-delaunay` 6.0.6 (2026-12-11)
+
+Recorded **before any performance measurement of any candidate**, against the
+idiom criteria in "Constraints" alone. No candidate was timed, on either
+engine, before this section was written.
+
+Pinned artifact: `dist/d3-delaunay.js`, the non-minified UMD bundle, ISC,
+sole dependency `delaunator@5` bundled in. Candidates were scanned for
+module format and for the syntax the blind spot is about; counts are of the
+exact file that would be executed:
+
+| candidate | size | `for (let/const` | `let` | `const` | `var` | `class` |
+|---|---:|---:|---:|---:|---:|---:|
+| `d3-delaunay` `dist/d3-delaunay.js` | 48K | 36 | 91 | 188 | **0** | 5 |
+| `earcut` `dist/earcut.dev.js` | 42K | 21 | 74 | 94 | **0** | 0 |
+| `delaunator` `delaunator.js` | 26K | 13 | 46 | 98 | **0** | 1 |
+| `flatbush` `flatbush.js` | 21K | 15 | 45 | 104 | 1 | 1 |
+| `rbush` `rbush.js` | 17K | 13 | 29 | 59 | **0** | 1 |
+| `highlight.js` `lib/core.js` | 74K | 7 | 30 | 136 | 2 | 12 |
+| `mathjs` `lib/browser/math.js` | 638K | 522 | 1395 | 1707 | 180 | 17 |
+| `topojson-client` `dist/topojson-client.js` | 14K | 0 | 0 | 0 | 43 | 0 |
+
+Why this one, in order of weight:
+
+1. It is the richest **in-function** ES2015+ surface among the self-contained
+   non-minified bundles: `for (let ...)` loops, loop-body `const`, `for-of`,
+   classes and iterators, with zero `var`. `mathjs` scores higher on raw
+   counts but ships only a minified bundle, which would make any later
+   attribution unreadable, and it bundles `decimal.js`, a held-out library.
+2. Computational geometry is a workload family the development lane does not
+   have (utility, parser, persistent structures, dates, diff, CSV, YAML,
+   decimal, physics, graph), so it adds coverage rather than weight to an
+   idiom already represented.
+3. It is deterministic without `Date`, `Intl` or locale: an integer point set
+   in, an index array and cell polygons out.
+4. `0` lines of the bundle come from `d3-array`, the held-out d3 case; the two
+   packages share no code, so nothing here reads or tunes against held-out.
+
+Realm **top-level** `let`/`const` cannot come from a library: a UMD factory's
+top level is a function scope. That axis is carried by the first-party driver,
+which declares its own state with top-level `const`/`let` rather than the
+`var` the ten existing drivers use.
 
 ## Why
 
