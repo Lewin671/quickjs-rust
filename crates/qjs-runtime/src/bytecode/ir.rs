@@ -512,6 +512,11 @@ pub(super) enum Op {
     },
 }
 
+#[path = "ir/slot_access.rs"]
+mod slot_access;
+
+pub(super) use slot_access::LocalSlotAccess;
+
 pub(super) use super::ir_class::{
     ClassConstructorDef, ClassDefinition, ClassElementDef, ClassFieldDef, ClassFieldInitializerDef,
     ClassMemberKeyDef, ClassMethodDef, ClassMethodKind, ClassPrivateElementDef,
@@ -875,7 +880,6 @@ impl Bytecode {
             .fold(0_u128, |mask, (slot, local)| {
                 mask | if local.mutable { 1_u128 << slot } else { 0 }
             });
-        bytecode.cached_authoritative_mask_clean = bytecode.compute_authoritative_mask_clean();
         bytecode.cached_creates_closures = bytecode.compute_creates_closures(&code);
         bytecode.cached_creates_capturing_closures =
             bytecode.compute_creates_capturing_closures(&code);
@@ -935,6 +939,25 @@ impl Bytecode {
         bytecode.install_scope_plan(scopes, eval, code.len());
         super::binding_captures::link_children(&mut code, &bytecode.locals, global_scope);
         finalize_ops(&mut bytecode, &mut code);
+        bytecode.binding_plan.compute_escaping_slots(
+            &code,
+            &bytecode.locals,
+            is_function_body,
+            is_direct_eval_source,
+        );
+        for op in &mut code {
+            if let Op::FreshIterationScope(slots) = op {
+                slots.retain(|&slot| {
+                    bytecode.locals.get(slot).is_some_and(|local| {
+                        bytecode.binding_plan.slot_may_escape_to_cell(slot, local)
+                    })
+                });
+            }
+        }
+        bytecode
+            .binding_plan
+            .compute_preinit_non_tdz_slots(&code, &bytecode.locals, is_generator);
+        bytecode.cached_authoritative_mask_clean = bytecode.compute_authoritative_mask_clean();
         let elide_prologue_end = !is_generator
             && bytecode.binding_plan.arguments_body_copy.is_none()
             && bytecode
@@ -1062,7 +1085,8 @@ impl Bytecode {
             !self.binding_plan.references.dynamic && self.binding_plan.references.sites.is_empty();
         let creates_closures = self.creates_closures();
         let reads_new_target = self.reads_new_target();
-        let local_init_mask = self.cached_hoisted_mask | all_param_mask;
+        let local_init_mask =
+            self.cached_hoisted_mask | all_param_mask | self.binding_plan.preinit_non_tdz_mask;
         let fast_store_locals = base_authoritative_slots & self.cached_mutable_mask;
         let fast_read_locals = base_authoritative_slots & local_init_mask;
         let fast_assign_locals = fast_store_locals & local_init_mask;
@@ -1402,7 +1426,19 @@ impl Bytecode {
             if local.sloppy_global_fallback {
                 continue;
             }
-            if local.compiler_temporary || !self.global_scope {
+            let is_global_private_block_lexical = self.global_scope
+                && !self.is_direct_eval_code()
+                && !local.hoisted
+                && !local.parameter
+                && !local.is_received_upvalue()
+                && local.name != "this"
+                && !self
+                    .binding_plan
+                    .realm_lexical_slots
+                    .get(slot)
+                    .copied()
+                    .unwrap_or(false);
+            if local.compiler_temporary || !self.global_scope || is_global_private_block_lexical {
                 clean |= 1_u128 << slot;
             }
         }
@@ -1450,10 +1486,15 @@ impl Bytecode {
             slots |= 1_u128 << slot;
         }
         let writes_or_rebinds_received = code.iter().any(|op| {
-            self.received_upvalue_slots.iter().any(|&slot| {
-                op_touches_local_slot(op, slot)
-                    && !matches!(op, Op::LoadLocal(index) | Op::LoadLocalOrUndefined(index) if *index == slot)
-            })
+            let mut mutated = false;
+            op.for_each_local_slot_access(|slot, access| {
+                if access != LocalSlotAccess::ObserveRead
+                    && self.received_upvalue_slots.contains(&slot)
+                {
+                    mutated = true;
+                }
+            });
+            mutated
         });
         if writes_or_rebinds_received { 0 } else { slots }
     }
@@ -1574,27 +1615,15 @@ fn collect_local_slots(locals: &[Local]) -> crate::value::name_hash::NameMap<Str
     slots
 }
 
-/// Whether `op` names `slot` as a frame local it reads or writes.
-fn op_touches_local_slot(op: &Op, slot: usize) -> bool {
-    match op {
-        Op::LoadLocal(index)
-        | Op::LoadLocalOrUndefined(index)
-        | Op::AppendStringLiteralLocal { slot: index, .. }
-        | Op::StoreLocal(index)
-        | Op::AssignLocal(index)
-        | Op::ClearLocal(index) => *index == slot,
-        Op::StoreGlobalSloppy { slot: index, .. }
-        | Op::StoreLocalOrGlobalSloppy { slot: index, .. } => *index == slot,
-        Op::LoadIdentWith { slot: index, .. }
-        | Op::StoreIdentWith { slot: index, .. }
-        | Op::TypeofIdentWith { slot: index, .. }
-        | Op::ResolveIdentWith { slot: index, .. }
-        | Op::DeleteIdentWith { slot: index, .. } => *index == Some(slot),
-        Op::LoadResolvedIdentWith { slot: index, .. }
-        | Op::StoreResolvedIdentWith { slot: index, .. } => *index == Some(slot),
-        Op::FreshIterationScope(slots) => slots.contains(&slot),
-        _ => false,
-    }
+/// Whether `op` names `slot` as a frame local it reads, writes, or clears.
+fn op_touches_local_slot(op: &Op, target: usize) -> bool {
+    let mut touched = false;
+    op.for_each_local_slot_access(|slot, _| {
+        if slot == target {
+            touched = true;
+        }
+    });
+    touched
 }
 
 fn collect_written_binding_names_from_ops<'a>(

@@ -24,6 +24,7 @@ pub(in crate::bytecode) const HAS_GLOBAL_ROOT: u32 = 1 << 11;
 pub(in crate::bytecode) const HAS_MODULE_IMPORTS: u32 = 1 << 12;
 pub(in crate::bytecode) const STRICT: u32 = 1 << 13;
 pub(in crate::bytecode) const LEXICAL_THIS: u32 = 1 << 15;
+pub(in crate::bytecode) const HAS_REALM_LEXICALS: u32 = 1 << 16;
 /// Structural capability encoding the `try_captured_cell_load` fast-path
 /// invariant in release builds: set only on frames with
 /// `(READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)` and guaranteed to have no

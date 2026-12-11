@@ -683,7 +683,10 @@ impl Vm<'_, '_> {
                 message: "bytecode local index out of bounds".to_owned(),
             });
         }
-        if !mutable && (self.is_local_initialized(slot) || upvalue_initialized) {
+        let preinit_non_tdz = slot < 128
+            && (self.current_bytecode().binding_plan.preinit_non_tdz_mask & (1_u128 << slot)) != 0;
+        if !mutable && !preinit_non_tdz && (self.is_local_initialized(slot) || upvalue_initialized)
+        {
             return Err(RuntimeError {
                 thrown: None,
                 message: "TypeError: assignment to constant variable".to_owned(),

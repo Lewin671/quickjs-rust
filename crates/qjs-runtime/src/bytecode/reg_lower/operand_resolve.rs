@@ -440,7 +440,13 @@ pub(super) fn lower_with_operand_resolution(
         }
         for (slot, local) in locals.iter().enumerate().take(128) {
             let bit = 1_u128 << slot;
+            let is_global_private_block_lexical = global_scope
+                && !local.hoisted
+                && !local.parameter
+                && local.name != "this"
+                && !plan.slot_may_escape_to_cell(slot, local);
             if local.compiler_temporary
+                || is_global_private_block_lexical
                 || (!global_scope
                     && !local.is_received_upvalue()
                     && !local.sloppy_global_fallback
@@ -588,6 +594,16 @@ pub(super) fn lower_with_operand_resolution(
         {
             lowerer.flush_all(scope);
             elided_prologue = true;
+            pc += 1;
+            continue;
+        }
+
+        // Elide FreshIterationScope when BindingPlan proved none of its loop
+        // slots can escape to a BindingCell (empty slot list is a runtime no-op).
+        if !has_reference_event[pc]
+            && matches!(op_ref, Op::FreshIterationScope(slots) if slots.is_empty())
+        {
+            lowerer.flush_all(scope);
             pc += 1;
             continue;
         }
@@ -1034,6 +1050,14 @@ pub(super) fn lower_with_operand_resolution(
             // --- ClearLocal ---
             Op::ClearLocal(slot) => {
                 let slot = *slot;
+                if !is_ref
+                    && slot < 128
+                    && (lowerer.plan.preinit_non_tdz_mask & (1_u128 << slot)) != 0
+                {
+                    lowerer.materialize_local_slot(slot as u16, lowerer.vstack.len(), scope);
+                    pc += 1;
+                    continue;
+                }
                 lowerer.materialize_local_slot(slot as u16, lowerer.vstack.len(), scope);
                 lowerer.prepare_non_stable_below(
                     lowerer.vstack.len(),

@@ -962,6 +962,8 @@ mod tests {
         assert_eq!(method_kind & FAST_CALL_IN_DISPATCH, FAST_CALL_IN_DISPATCH);
         assert_eq!(method_kind & FAST_CALL_NO_THIS, 0);
 
+        // Non-escaping, TDZ-unobservable `let` is pre-initialized at entry so
+        // `static_active_safe` holds; an observable TDZ `let` stays dynamic.
         let with_let = eval_fn(&mut root, "(function f(x) { let y = x + 1; return y; })");
         let with_let_tpl = with_let
             .bytecode
@@ -969,9 +971,21 @@ mod tests {
             .unwrap()
             .direct_leaf_template()
             .unwrap();
-        assert!(!with_let_tpl.static_active_safe);
+        assert!(with_let_tpl.static_active_safe);
         let with_let_kind = fast_call_kind_if_admitted(&with_let).expect("let admitted");
         assert_eq!(with_let_kind & FAST_CALL_IN_DISPATCH, FAST_CALL_IN_DISPATCH);
+
+        let with_tdz_let = eval_fn(
+            &mut root,
+            "(function f(x) { if (x < 0) return y; let y = x + 1; return y; })",
+        );
+        let with_tdz_let_tpl = with_tdz_let
+            .bytecode
+            .as_deref()
+            .unwrap()
+            .direct_leaf_template()
+            .unwrap();
+        assert!(!with_tdz_let_tpl.static_active_safe);
 
         let with_mut_upval = eval_fn(
             &mut root,

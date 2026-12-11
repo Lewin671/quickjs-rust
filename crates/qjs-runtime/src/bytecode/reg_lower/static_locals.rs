@@ -83,9 +83,12 @@
 //!
 //! ## Role of `StaticLocalProof::compute` and `plan.cell_slots`
 //!
-//! 1. **Function-level exclusion**: `is_function_body && !global_scope &&
+//! 1. **Function/script-level exclusion**: `(is_function_body || global_scope) &&
 //!    !is_direct_eval_source && !contains_direct_eval && !contains_with &&
-//!    !plan.dynamic_scope_tree`.
+//!    !plan.dynamic_scope_tree`. In `global_scope`, only non-hoisted,
+//!    non-parameter, non-realm-lexical block `let`/`const` slots (and compiler
+//!    temporaries) are eligible; global `var` and realm lexical slots remain
+//!    excluded.
 //! 2. **Per-slot exclusion**: excludes sloppy-global fallback, received
 //!    upvalues, `"this"` (derived constructor cell), realm lexical slots,
 //!    `arguments_slot` / `arguments_body_copy`, mapped parameter slots when
@@ -150,8 +153,7 @@ impl StaticLocalProof {
         contains_direct_eval: bool,
         contains_with: bool,
     ) -> Self {
-        let allow_static_locals = is_function_body
-            && !global_scope
+        let allow_static_locals = (is_function_body || global_scope)
             && !is_direct_eval_source
             && !contains_direct_eval
             && !contains_with
@@ -186,7 +188,12 @@ impl StaticLocalProof {
         let mut entry_init = 0_u128;
         for (slot, local) in locals.iter().enumerate().take(128) {
             let bit = 1_u128 << slot;
-            if local.hoisted || local.parameter {
+            let is_entry_init = if global_scope {
+                local.compiler_temporary || (plan.preinit_non_tdz_mask & bit) != 0
+            } else {
+                local.hoisted || local.parameter || (plan.preinit_non_tdz_mask & bit) != 0
+            };
+            if is_entry_init {
                 entry_init |= bit;
             }
             let realm_lexical = plan.realm_lexical_slots.get(slot).copied().unwrap_or(false);
@@ -195,6 +202,7 @@ impl StaticLocalProof {
                 || local.is_received_upvalue()
                 || local.name == "this"
                 || realm_lexical
+                || (global_scope && !local.compiler_temporary && (local.hoisted || local.parameter))
             {
                 continue;
             }
