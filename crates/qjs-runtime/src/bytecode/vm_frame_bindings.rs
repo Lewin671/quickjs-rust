@@ -343,11 +343,25 @@ impl Vm<'_, '_> {
             .enumerate()
             .take(u128::BITS as usize)
             .filter_map(|(slot, local)| {
+                let is_global_private_block_lexical = bytecode.global_scope
+                    && env.permits_owned_slots()
+                    && !bytecode.is_direct_eval_code()
+                    && !local.hoisted
+                    && !local.parameter
+                    && !local.is_received_upvalue()
+                    && local.name != "this"
+                    && !bytecode
+                        .binding_plan
+                        .realm_lexical_slots
+                        .get(slot)
+                        .copied()
+                        .unwrap_or(false);
                 (!local.sloppy_global_fallback
                     && local_upvalues.get(slot).is_none_or(Option::is_none)
                     && (local.compiler_temporary
-                        || !bytecode.global_scope && env.permits_owned_slots()))
-                .then_some(1_u128 << slot)
+                        || (!bytecode.global_scope && env.permits_owned_slots())
+                        || is_global_private_block_lexical))
+                    .then_some(1_u128 << slot)
             })
             .fold(0, |slots, slot| slots | slot)
     }

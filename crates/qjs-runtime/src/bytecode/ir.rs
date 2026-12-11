@@ -875,7 +875,6 @@ impl Bytecode {
             .fold(0_u128, |mask, (slot, local)| {
                 mask | if local.mutable { 1_u128 << slot } else { 0 }
             });
-        bytecode.cached_authoritative_mask_clean = bytecode.compute_authoritative_mask_clean();
         bytecode.cached_creates_closures = bytecode.compute_creates_closures(&code);
         bytecode.cached_creates_capturing_closures =
             bytecode.compute_creates_capturing_closures(&code);
@@ -935,9 +934,12 @@ impl Bytecode {
         bytecode.install_scope_plan(scopes, eval, code.len());
         super::binding_captures::link_children(&mut code, &bytecode.locals, global_scope);
         finalize_ops(&mut bytecode, &mut code);
-        bytecode
-            .binding_plan
-            .compute_escaping_slots(&code, &bytecode.locals, is_function_body);
+        bytecode.binding_plan.compute_escaping_slots(
+            &code,
+            &bytecode.locals,
+            is_function_body,
+            is_direct_eval_source,
+        );
         for op in &mut code {
             if let Op::FreshIterationScope(slots) = op {
                 slots.retain(|&slot| {
@@ -950,6 +952,7 @@ impl Bytecode {
         bytecode
             .binding_plan
             .compute_preinit_non_tdz_slots(&code, &bytecode.locals, is_generator);
+        bytecode.cached_authoritative_mask_clean = bytecode.compute_authoritative_mask_clean();
         let elide_prologue_end = !is_generator
             && bytecode.binding_plan.arguments_body_copy.is_none()
             && bytecode
@@ -1418,7 +1421,19 @@ impl Bytecode {
             if local.sloppy_global_fallback {
                 continue;
             }
-            if local.compiler_temporary || !self.global_scope {
+            let is_global_private_block_lexical = self.global_scope
+                && !self.is_direct_eval_code()
+                && !local.hoisted
+                && !local.parameter
+                && !local.is_received_upvalue()
+                && local.name != "this"
+                && !self
+                    .binding_plan
+                    .realm_lexical_slots
+                    .get(slot)
+                    .copied()
+                    .unwrap_or(false);
+            if local.compiler_temporary || !self.global_scope || is_global_private_block_lexical {
                 clean |= 1_u128 << slot;
             }
         }

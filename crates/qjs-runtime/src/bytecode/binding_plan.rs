@@ -305,6 +305,7 @@ impl BindingPlan {
         code: &[Op],
         locals: &[Local],
         is_function_body: bool,
+        is_direct_eval_source: bool,
     ) {
         use super::binding_captures::CaptureRoute;
 
@@ -398,9 +399,11 @@ impl BindingPlan {
                 }
             }
         }
-        for (slot, ordinal) in self.root_ordinals.iter().enumerate() {
-            if ordinal.is_some() {
-                escaping.push(slot);
+        if is_direct_eval_source {
+            for (slot, ordinal) in self.root_ordinals.iter().enumerate() {
+                if ordinal.is_some() {
+                    escaping.push(slot);
+                }
             }
         }
         for (slot, &is_realm) in self.realm_lexical_slots.iter().enumerate() {

@@ -599,8 +599,7 @@ fn try_private_store_local_src(
     let preinit_non_tdz = (meta.bytecode().binding_plan.preinit_non_tdz_mask & bit) != 0;
     if (act.fast_store_locals & bit) != 0
         || (preinit_non_tdz && (act.fast_read_locals & bit) != 0)
-        || (!meta.has_global_binding_root()
-            && (act.authoritative_slots & bit) != 0
+        || ((act.authoritative_slots & bit) != 0
             && (act.local_init_mask & bit) == 0
             && (slot < CLEAN_SIMPLE_INIT_MASK_BITS || (meta.header_flags() & CLEAN_SIMPLE) == 0))
     {
@@ -633,7 +632,6 @@ fn try_store_local_slow(
         || (preinit_non_tdz && (act.fast_read_locals & bit) != 0)
         || (uninit
             && (act.authoritative_slots & bit) != 0
-            && !meta.has_global_binding_root()
             && (slot < CLEAN_SIMPLE_INIT_MASK_BITS || (meta.header_flags() & CLEAN_SIMPLE) == 0))
     {
         if uninit {
@@ -806,8 +804,7 @@ fn try_store_const_local_slow(
     let preinit_non_tdz = (meta.bytecode().binding_plan.preinit_non_tdz_mask & bit) != 0;
     if ((act.fast_store_locals & bit) != 0
         || (preinit_non_tdz && (act.fast_read_locals & bit) != 0)
-        || (!meta.has_global_binding_root()
-            && (act.authoritative_slots & bit) != 0
+        || ((act.authoritative_slots & bit) != 0
             && (act.local_init_mask & bit) == 0
             && (slot < CLEAN_SIMPLE_INIT_MASK_BITS || (meta.header_flags() & CLEAN_SIMPLE) == 0)))
         && let Some(constant) = constants.get(const_idx)

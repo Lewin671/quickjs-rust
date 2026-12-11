@@ -440,7 +440,13 @@ pub(super) fn lower_with_operand_resolution(
         }
         for (slot, local) in locals.iter().enumerate().take(128) {
             let bit = 1_u128 << slot;
+            let is_global_private_block_lexical = global_scope
+                && !local.hoisted
+                && !local.parameter
+                && local.name != "this"
+                && !plan.slot_may_escape_to_cell(slot, local);
             if local.compiler_temporary
+                || is_global_private_block_lexical
                 || (!global_scope
                     && !local.is_received_upvalue()
                     && !local.sloppy_global_fallback

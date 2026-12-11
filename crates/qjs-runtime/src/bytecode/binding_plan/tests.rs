@@ -477,3 +477,145 @@ fn tdz_and_const_assignment_errors_survive_clear_local_elision() {
         )
     );
 }
+
+#[test]
+fn global_block_lexicals_get_authoritative_and_static_flags_while_vars_and_realm_lexicals_stay_excluded()
+ {
+    use crate::bytecode::reg_code::{
+        FLAG_SPEC_BIN_STATIC, FLAG_SPEC_CMP_STATIC, FLAG_UPDATE_STATIC, RegOp,
+    };
+
+    let block_root =
+        compile("{ let c = 0; for (let i = 0; i < 10; i++) { const k = i + 1; c = c + k; } c; }");
+    let clean = block_root.authoritative_mask_clean();
+    for name in ["c", "i", "k"] {
+        let slot = block_root
+            .locals
+            .iter()
+            .position(|l| l.name == name)
+            .unwrap_or_else(|| panic!("missing local `{name}`"));
+        assert_ne!(
+            clean & (1_u128 << slot),
+            0,
+            "top-level block lexical `{name}` should be authoritative"
+        );
+    }
+    assert!(
+        block_root
+            .reg_code
+            .insts
+            .iter()
+            .all(|i| !matches!(i.op, RegOp::ClearLocal | RegOp::FreshIterationScope)),
+        "expected ClearLocal and FreshIterationScope elided in top-level block loop"
+    );
+    assert!(
+        block_root
+            .reg_code
+            .insts
+            .iter()
+            .any(|i| i.op == RegOp::Add && (i.flags & FLAG_SPEC_BIN_STATIC) != 0),
+        "expected FLAG_SPEC_BIN_STATIC on Add in top-level block loop"
+    );
+    assert!(
+        block_root
+            .reg_code
+            .insts
+            .iter()
+            .any(|i| i.op == RegOp::CmpLtJumpFalse && (i.flags & FLAG_SPEC_CMP_STATIC) != 0),
+        "expected FLAG_SPEC_CMP_STATIC on CmpLtJumpFalse in top-level block loop"
+    );
+    assert!(
+        block_root
+            .reg_code
+            .insts
+            .iter()
+            .any(|i| i.op == RegOp::UpdateLocal && (i.flags & FLAG_UPDATE_STATIC) != 0),
+        "expected FLAG_UPDATE_STATIC on UpdateLocal in top-level block loop"
+    );
+
+    let mixed_root =
+        compile("var gv = 0; let gl = 1; const gc = 2; { let blk = 3; blk = blk + 1; }");
+    let mixed_clean = mixed_root.authoritative_mask_clean();
+    for excluded in ["gv", "gl", "gc"] {
+        let slot = mixed_root
+            .locals
+            .iter()
+            .position(|l| l.name == excluded)
+            .unwrap_or_else(|| panic!("missing local `{excluded}`"));
+        assert_eq!(
+            mixed_clean & (1_u128 << slot),
+            0,
+            "top-level var/realm lexical `{excluded}` must NOT be authoritative"
+        );
+    }
+    let blk_slot = mixed_root
+        .locals
+        .iter()
+        .position(|l| l.name == "blk")
+        .expect("missing local `blk`");
+    assert_ne!(
+        mixed_clean & (1_u128 << blk_slot),
+        0,
+        "block lexical `blk` inside global script must be authoritative"
+    );
+}
+
+#[test]
+fn global_block_and_cross_script_cross_realm_lexical_semantics_hold() {
+    let rt = crate::Runtime::new();
+    let realm1 = rt.main_realm();
+    let v = realm1
+        .eval("{ let c = 0; for (let i = 0; i < 10; i++) { const k = i; c = c + k; } c; }")
+        .expect("top-level block loop should succeed");
+    assert_eq!(v, crate::Value::number(45.0));
+
+    // Lazy class capture & closure capture inside a global block.
+    let v2 = realm1
+        .eval(
+            r#"
+            {
+                let x = 10;
+                const a = x + 1;
+                class C { m() { x += 5; return x; } }
+                const b = new C().m();
+                const c = x + 2;
+                `${a}:${b}:${c}`;
+            }
+            "#,
+        )
+        .expect("global block class capture should succeed");
+    assert_eq!(v2.string_to_utf8_lossy().as_deref(), Some("11:15:17"));
+
+    // Cross-script top-level let/const visibility, mutability, const TypeError, and block isolation.
+    realm1
+        .eval("let sharedLet = 10; const sharedConst = 20; { let hidden = 99; }")
+        .expect("script 1 should succeed");
+    let sum = realm1
+        .eval("sharedLet += 5; sharedLet + sharedConst;")
+        .expect("script 2 should see script 1 lexicals");
+    assert_eq!(sum, crate::Value::number(35.0));
+    let err_const = realm1
+        .eval("try { sharedConst = 1; 'ok'; } catch (e) { e.name; }")
+        .expect("const assign catch");
+    assert_eq!(
+        err_const.string_to_utf8_lossy().as_deref(),
+        Some("TypeError")
+    );
+    let err_hidden = realm1
+        .eval("try { hidden; } catch (e) { e.name; }")
+        .expect("hidden block let catch");
+    assert_eq!(
+        err_hidden.string_to_utf8_lossy().as_deref(),
+        Some("ReferenceError")
+    );
+
+    // Cross-realm isolation: a second Realm in the same Runtime does not see realm1's lexicals.
+    let realm2 = rt.create_realm();
+    let iso = realm2
+        .eval("try { sharedLet; } catch (e) { e.name; }")
+        .expect("cross-realm check");
+    assert_eq!(
+        iso.string_to_utf8_lossy().as_deref(),
+        Some("ReferenceError")
+    );
+}
