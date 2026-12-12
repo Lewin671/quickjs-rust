@@ -25,24 +25,30 @@
   `8a536148`, so not caused by Stage Lex; it also likely keeps
   `FreshIterationScope` alive for top-level `for (let ...)`. Gets its own task
   if Stage Lex closes without it.
-- Next action: adjudicate iMac acceptance
-  `20261212T015052Z-t082-a1lex-accept` (A `f569ef18` -> E `2c1beb28` on
-  `lead/t082-a1-lex-integrate`), one booking for four steps -- the two
-  six-variant matrices, the six-layout public screen at five pairs, the formal
-  30-block three-engine comparison at four workers, and the held-out
-  six-layout panel at thirty pairs -- then merge to `main`; then attribute and
-  freeze **Stage Iter** (decision 4). The round-3 arity repair is in and
-  lead-verified: the non-mono named read reaches `CacheData::get_slow_into`
-  with five register-only setup instructions and **zero stack arguments**, all
-  four ASM hard bounds hold with `(%rbp)` at 150 -- lower than anywhere else
-  in the chain -- `Vm::dispatch::<false>` unmoved at 4,384 B, `check.sh` and
-  `compare-qjs.sh` exit `0` at the merge point, and a 268-second targeted x86
-  probe puts the case that rejected at **0.9557** instructions / 0.9164 wall
-  against base A, with all seven probed cases under 1.0. Removing the ABI tax
-  did more than erase the 3.5%: A1's own structural win on that case had been
-  masked by it. Full chain, the ABI mechanism, the measurement trap that made
-  an arm64 count look like a pass, and the pre-gate tables:
-  [A1+Lex evidence](diagnostics/T082-a1-lex/README.md).
+- Next action: verify agy's round-4 placement repair on branch
+  `agent/t082-a1-lex-r4/agy` (based on the merge point `2c1beb28`), book one
+  iMac acceptance for it, and merge `lead/t082-a1-lex-integrate` to `main` only
+  once `broad/array_read` is inside its band; then attribute and freeze
+  **Stage Iter** (decision 4). Acceptance
+  `20261212T015052Z-t082-a1lex-accept` (A `f569ef18` -> E `2c1beb28`, exit 0
+  after 9,350 s) cleared everything round 3 targeted -- the round-2 reject at
+  **0.9556**, the Stage-Lex reject at 0.935-0.970, instruction geomean
+  0.9813-0.9817 per layout, every lane 0/6 over ceiling, the thirty-pair
+  held-out panel **PASS**, formal 30-block `success` -- but rejected one case.
+  `broad/array_read` runs 1.2% **fewer** instructions and 8% longer,
+  1.0706-1.1098 in all six layouts against a 1.02677 band, confirmed at 1.0784
+  [1.0756, 1.0834] by the 30-block run. Isolated to intra-function code
+  placement: D -> E touches nine symbols, and deleting three `#[inline(never)]`
+  helpers let the `inline(always)` named-read body inline at each dispatch call
+  site, growing `run_frame_dispatch::<false>` by 592 B and shifting every later
+  block by +107..+712 B. Size is not the lever. Per
+  [T077 Stage 15](proposals/T077-exec-core-stage15.md) this gets one repair
+  round that may change placement but never alignment padding or a
+  benchmark-specific path; if it stays over band, stop and report rather than
+  waive. Prescription: D's out-of-line structure with round 3's six-slot
+  `get_slow_into`. Also corrected: the cheap pre-acceptance tier must be all 86
+  cases at the natural layout, where this reject reads 1.0915 and the
+  seven-case probe missed it. [evidence](diagnostics/T082-a1-lex/README.md).
 
 ## Goal
 
@@ -113,7 +119,8 @@ Kraken `0.709`, JetStream subset `0.989`, SunSpider `0.985`.
 ## Stage A1 + Stage Lex: first delivery, in repair (2026-12-11)
 
 Five commits on `agent/t082-a1-lex/agy` atop `8a536148` (A1 `a6fc0ac0`; Lex
-parts 1-4 `a0b5c5f0`, `54b0296e`, `0fb61ca6`, `370ac9b9`). **Not merged.**
+parts 1-4 `a0b5c5f0`, `54b0296e`, `0fb61ca6`, `370ac9b9`). Merged into
+`lead/t082-a1-lex-integrate` only, never into `main`.
 The ASM pre-gate and every directional target are met -- the lead re-measured
 both independently -- and the merge onto `main` is conflict-free and passes
 `./scripts/check.sh` and `./scripts/compare-qjs.sh`. Two blockers found after
@@ -132,8 +139,7 @@ that, and both are in repair:
 finishing the no-drift guarantee the classifier claimed but did not yet
 have). Lead-verified: 17 read shapes agree with base and NG, `t-top` is back
 to `1,465.9` against a `1,496.4` baseline, and the merged chain passes
-`check.sh`, `compare-qjs.sh` and an unchanged `x86_64` ASM pre-gate. iMac
-screen `20261211T191008Z-t082-a1lex-screen` is in flight.
+`check.sh`, `compare-qjs.sh` and an unchanged `x86_64` ASM pre-gate.
 
 Standing lesson from blocker 1: a `~14.5k`-file `language/` Test262
 differential against the base showed **zero** differences, and the stage's own

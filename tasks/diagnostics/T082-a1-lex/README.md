@@ -490,3 +490,126 @@ matrices, the six-layout public screen at five pairs (the gate that caught
 round 2), the formal 30-block three-engine comparison at four workers, and the
 held-out six-layout panel at thirty pairs. Remote `command.sh` verified at
 7,638 bytes with both full shas and all 86 cases.
+
+## Acceptance verdict (A `f569ef18` -> E `2c1beb28`)
+
+Job `20261212T015052Z-t082-a1lex-accept`, exit 0 after 9,350 s. Everything the
+round-3 repair targeted passed, and one unrelated case rejected.
+
+Cleared:
+
+- `sentinel/heterogeneous_property_read`, the round-2 reject: wall 1.0352 ->
+  **0.9556**, 0.8502 against QuickJS-NG.
+- `broad/captured_read`, the Stage-Lex-era reject (1.0431-1.0654 in all six
+  layouts, instructions exactly 1.0000): now 0.9350-0.9704.
+- Instruction geomean 0.9813-0.9817 per layout; wall portfolio 0.9633-0.9712
+  against a 1.0149 ceiling; broad, development, external and sentinel lanes all
+  0/6 over their ceilings.
+- Held-out six-layout panel, 9 programs at 30 pairs: **zero rejects, PASS**
+  (verdict only; no per-case held-out number was read).
+- Formal 30-block three-engine comparison: `state: success`, every external and
+  development case healthy. Against QuickJS-NG, JetStream-3 subset 0.937x,
+  Kraken 1.1 0.679x, SunSpider 1.0 0.966x.
+
+Rejected, one case:
+
+| `broad/array_read` | six-layout values |
+|---|---|
+| instruction medians | 0.9880 0.9881 0.9880 0.9880 0.9880 0.9880 |
+| wall medians | 1.0915 1.0706 1.1098 1.0793 1.0848 1.0937 |
+| `wall_band` | 1.02677 |
+
+All six over band, so under v7 this is a persistent-wall reject rather than an
+event. The formal 30-block run confirms it independently at **1.0784 [1.0756,
+1.0834]**, interval healthy: 1.2% fewer instructions, 8% more wall time, an IPC
+loss of about 10%. The workload is `runArrayRead` -- four constant-index reads
+`array[0..3]` off a 4-element dense array in a tight loop. Against QuickJS-NG the
+case is still 0.9070, so this is a regression against our own base, not a loss to
+NG.
+
+The same case at D was `[0.9979, 0.9911, 0.9918, 1.0188, 0.9940, 1.0141]`, 0/6
+over band. D was clean and E is not, and D -> E is exactly the round-3 diff.
+
+## The reject is intra-function code placement
+
+D -> E changes **nine** symbols in the x86_64 cross-build:
+
+```
+ -2176  2176 -> None   inline_props::try_fast_get_named_other_op
+ -1682  1682 -> None   inline_props::try_fast_get_named_non_mono_reg
+  +718 14402 -> 15120  vm::dispatch::run_frame_dispatch::<true>
+  +592 13986 -> 14578  vm::dispatch::run_frame_dispatch::<false>
+  -155   155 -> None   inline_props::try_fast_get_named_non_mono_same_reg
+   -49   624 ->  575   inline_props::try_fast_get_named_same_reg
+   +22  1274 -> 1296   inline_props::try_fast_get_named_captured_local
+   -18  1602 -> 1584   named_property_cache::CacheData::get_slow_into
+    -2   269 ->  267   named_property_cache::Entry::matches
+```
+
+Round 3 deleted three `#[inline(never)]` helpers. `try_fast_get_named_op` is
+`inline(always)` in release, so the paths those helpers held are now inlined at
+each dispatch call site: +592 bytes inside the hot function. Aligning the two
+disassemblies by their call-target sequence, every block after the first
+named-get region shifts progressively, +107 bytes near the top to +600..+712
+near the bottom. The constant-index array-read handler is one of the displaced
+blocks.
+
+**Size is not the lever.** A's `run_frame_dispatch::<false>` is 14,876 bytes,
+larger than D (13,986) and E (14,578), and A is the 1.0 reference for this case.
+The repair target is position, not size.
+
+## What the gate can and cannot see
+
+The six layout variants shift the whole text section uniformly, so every
+function's *interior* block layout is identical in all six. An intra-function
+placement hazard is therefore invariant across the panel and looks exactly like
+a real cost. That is a known structural limit of the persistence rule, not a
+reason to waive it: the lead's 2026-10-17 decision
+([T059](../../archive/T059-held-out-layout-policy-v4.md)) answered the same
+class of problem for held-out by *calibrating bands across six layouts and
+adding the K=6 panel*, and
+[T077 Stage 15](../../proposals/T077-exec-core-stage15.md) fixes the procedure
+for a case that lands over band: one repair round that may change code
+placement, never alignment padding and never a benchmark-specific path, and if
+the case is still over band after it, stop and report to the lead instead of
+waiving the gate.
+
+Supporting observation: across four screens the instruction-attributable reject
+was real and was fixed, while the wall-only reject moved between unrelated cases
+-- `broad/captured_read` at C, `broad/array_read` at E, each with instruction
+ratios at or below 1.000, each cleared by the next revision without being
+targeted. Any edit inside a ~14.5 KB monolithic dispatch function reshuffles its
+whole interior, so with 86 cases some case landing badly is likely per attempt.
+This argues for keeping cold and variant paths out of `run_frame_dispatch` as a
+standing structural goal, which is also the round-4 prescription.
+
+## Round 4 brief
+
+Prescription: D's out-of-line structure with round 3's argument-register
+discipline, since both halves are independently verified on the acceptance host.
+Restore `try_fast_get_named_non_mono_reg`, `try_fast_get_named_non_mono_same_reg`
+and `try_fast_get_named_other_op` as `#[inline(never)]`, but keep the six-slot
+`get_slow_into(&self, domain, Some(bytecode), Some(site.name), receiver,
+dst_slot)` and do not reintroduce `get_slow_into_inline` or its lazy closure.
+Every restored helper must show zero stack arguments on x86: six declared
+one-word parameters is not sufficient, because argument promotion replaces a
+pointer parameter with the scalars loaded through it.
+
+Worktree `agent/t082-a1-lex-r4/agy` at
+`projects/quickjs-rust-worktrees/wt-quickjs-rust-t082-a1-lex-r4-agy`, based on
+`2c1beb28` with submodules initialised. Brief at
+`tmp/qjs-ng-gap/feedback-a1-lex-r4.md` in the workspace.
+
+## Process correction: the cheap probe needs full case coverage
+
+The round-3 probe ran seven hand-picked cases on the natural layout in 268 s and
+was clean, but `broad/array_read` was not among them, so it missed the reject
+that the acceptance run then found 2.6 hours later. The cases a placement change
+can break are not predictable from the diff -- that is the whole point of the
+mechanism above -- so a narrow probe cannot screen one.
+
+The cheap tier should instead be **all 86 cases on the natural layout at five
+pairs**, about a sixth of the six-layout screen's cost. At natural layout
+`array_read` reads 1.0915, so that tier would have rejected round 3 before any
+acceptance booking. Keep a narrow probe only for confirming a specific
+hypothesis, never as a pre-acceptance gate.
