@@ -22,23 +22,21 @@
   order. The pre-existing top-level `for (let ...)` global-lexical divergence
   the Stage Lex review surfaced is now
   [T084](T084-top-level-for-let-global-lexical-conflict.md).
-- Next action: attribute and freeze **Stage Iter** (lead decision 4) before any
-  runtime code, then hand it to the owner. Four repair rounds closed two
-  instruction-attributable rejects and one intra-function placement reject; the
-  last gave `try_fast_get_index` the `RegWindow` + `OpInst` ABI, removing five
-  stack arguments from every constant-index array read and turning the previous
-  reject `broad/array_read` from 1.0784 into 0.8524 wall / 0.7374 instructions.
-  Two standing lessons: a pre-acceptance screen must cover all 86 cases at the
-  natural layout, because a change inside `run_frame_dispatch` reshuffles its
-  whole interior and which case lands badly is unpredictable from the diff; and
-  the six layout variants shift text uniformly, so they cannot see an
-  intra-function placement hazard -- per
-  [T077 Stage 15](proposals/T077-exec-core-stage15.md) such a case gets one
-  repair round that may change placement but never alignment padding or a
-  benchmark-specific path, and is reported rather than waived if it persists.
-  Furthest from "better than NG on every lane": SunSpider (0.961x overall but
-  12/14 resolved wins) and `immutable`/`lodash`/`meriyah`/`moment` at
-  1.38-1.70x. [evidence](diagnostics/T082-a1-lex/README.md).
+- Next action: freeze a performance unit plan for **Stage Iter** under
+  decision 6's narrowed scope, then hand the implementation to the owner. No
+  runtime code before the plan is frozen and validated. Decision 4's
+  prerequisite is met: the attribution is frozen at
+  [diagnostics/T082-iter](diagnostics/T082-iter/README.md) from job
+  `20261212T094304Z-t082-iter-attribution` on the acceptance host, and it
+  narrowed the stage to the shared per-step path: `for-of` costs 39.2x an index
+  read for us against NG's 1.28x on a loop we already win 0.485x, the cost is
+  per element not per loop, and it barely varies by iterator kind, a
+  hand-written JS iterator being cheaper than our own built-in Array one.
+  Per-kind fast paths are deferred and re-priced afterwards. The two standing
+  lessons from Stage A1 + Lex's four repair rounds -- screen all 86 cases at
+  the natural layout, and the six layout variants cannot see an intra-function
+  placement hazard -- are in the
+  [A1+Lex evidence](diagnostics/T082-a1-lex/README.md).
 
 ## Goal
 
@@ -106,37 +104,11 @@ concentrated exactly where Stages `Lex` and `T0a` aim:
 Kraken `0.709`, JetStream subset `0.989`, SunSpider `0.985`.
 
 
-## Stage A1 + Stage Lex: first delivery, in repair (2026-12-11)
+## Stage A1 + Stage Lex: delivered (2026-12-12)
 
-Five commits on `agent/t082-a1-lex/agy` atop `8a536148` (A1 `a6fc0ac0`; Lex
-parts 1-4 `a0b5c5f0`, `54b0296e`, `0fb61ca6`, `370ac9b9`). Merged into
-`lead/t082-a1-lex-integrate` only, never into `main`.
-The ASM pre-gate and every directional target are met -- the lead re-measured
-both independently -- and the merge onto `main` is conflict-free and passes
-`./scripts/check.sh` and `./scripts/compare-qjs.sh`. Two blockers found after
-that, and both are in repair:
-
-1. **Correctness, from Lex part 2.** A fused local receiver (`q.x`, `q[0]`)
-   did not count as a read of the slot, so a TDZ violation could go
-   **silent** and return the previous iteration's value. A regression
-   against `8a536148`.
-2. **Performance, from Lex part 4.** Top-level `var` cost `+19.6%` for no
-   benefit. `broad/top_level_function_call` and `broad/global_read` are
-   top-level `var` cases, so this would have breached their `1.01`
-   instruction gate.
-
-**Both repaired** (peer `ed092759`, `986ff146`, `00e52c60`; lead `5e795254`,
-finishing the no-drift guarantee the classifier claimed but did not yet
-have). Lead-verified: 17 read shapes agree with base and NG, `t-top` is back
-to `1,465.9` against a `1,496.4` baseline, and the merged chain passes
-`check.sh`, `compare-qjs.sh` and an unchanged `x86_64` ASM pre-gate.
-
-Standing lesson from blocker 1: a `~14.5k`-file `language/` Test262
-differential against the base showed **zero** differences, and the stage's own
-`2,486` unit tests missed it too. **A passing Test262 run is not evidence for a
-static-admission change**; prove the read set exhaustive at the type level.
-
-Numbers, bisects, counters and repros: [A1+Lex evidence](diagnostics/T082-a1-lex/README.md).
+Merged to `main` as `87245c1e`. The log of its four repair rounds moved to
+[the T082 log](archive/T082-log.md); the measurements and the lead's own
+verification are in [the A1+Lex evidence](diagnostics/T082-a1-lex/README.md).
 
 ## Lead decisions (2026-12-11)
 
@@ -178,6 +150,41 @@ Numbers, bisects, counters and repros: [A1+Lex evidence](diagnostics/T082-a1-lex
 5. **No reach figure from a local arm64 profile becomes a gate.** Gates come
    from `benchmarks/policies/` per-case bands, as T081 established. The plan's
    ranges are for ordering work, nothing else.
+
+## Lead decision 6 (2026-12-12): Stage Iter's scope, after its attribution
+
+Decision 4 required a fresh attribution before any Stage Iter runtime code.
+It is now frozen: [Stage Iter attribution](diagnostics/T082-iter/README.md),
+job `20261212T094304Z-t082-iter-attribution` on the acceptance host, 16 cases
+and two engines at 30 blocks, with a checksum-agreement gate passed before any
+number was measured.
+
+The attribution **narrows decision 4's scope to its first clause**. We are
+twice as fast as NG on a plain indexed loop (0.485x) while `for-of` over the
+same array costs 39.2x an index read for us against 1.28x for NG; the cost is
+per element (~8,086) not per loop (~7,611 of setup); and it barely depends on
+the iterator kind (6,322-8,101, against NG's 421-4,479), with a hand-written JS
+object cheaper than our own built-in Array iterator. So the shared per-step
+machinery is the cost and our built-ins add to the generic path rather than
+bypassing it. Decisions, binding on later owners:
+
+1. **Stage Iter is the shared per-step path only**: an in-dispatch
+   `IteratorStep` that does not exit the inner loop, removing the generic
+   `call_function`, the per-step argument `Vec` and the string-keyed `"done"`
+   lookup from the step itself. Target: move `for-of`'s per-element cost toward
+   the 206-instruction indexed-read floor we already beat NG on.
+2. **The per-kind fast paths of decision 4 are deferred**, not cancelled, and
+   are re-priced against a fresh attribution once the shared path lands. Five
+   fast paths built on today's structure would each re-pay the cost that makes
+   a plain JS object cheaper than our built-in array iterator.
+3. **`for-of` loop setup is out of scope.** `GetIterator`/`IteratorClose` are
+   ~7,611 instructions per loop, amortised to nothing past a few elements.
+4. **The non-loop consumers stay out of this stage** -- `[...a]` (worst ratio
+   at 19.32x), `f(...a)` and array destructuring are separate ops. They are in
+   scope only where they share the per-step path, and `map_forof_entries`
+   (30,002 per entry, two nested protocols) is its own later item.
+5. **No number in the attribution is a gate**, per decision 5. Gates come from
+   `benchmarks/policies/` bands; the attribution orders work.
 
 ## Scope
 
