@@ -30,6 +30,11 @@ impl RealmState {
             length,
         )
     }
+    #[inline(always)]
+    pub(crate) fn array_named_seed_ref(&self) -> Option<&Rc<crate::value::layout::NamedStorage>> {
+        self.array_named_seed.get()
+    }
+
     pub(crate) fn array_named_seed(&self) -> Rc<crate::value::layout::NamedStorage> {
         let Some(prototype) = self.array_prototype.get() else {
             // Bootstrap arrays keep the explicit null edge; do not poison the final seed.

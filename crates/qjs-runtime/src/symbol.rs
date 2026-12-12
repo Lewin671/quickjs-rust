@@ -300,6 +300,12 @@ pub(crate) fn iterator_symbol(env: &crate::context::Context<'_>) -> Option<Objec
     well_known_symbol(env, "iterator")
 }
 
+pub(crate) const ITERATOR_SYMBOL_INDEX: usize = 5;
+const _: () = {
+    let name = WELL_KNOWN_SYMBOL_NAMES[ITERATOR_SYMBOL_INDEX].as_bytes();
+    assert!(name.len() == 8 && name[0] == b'i' && name[7] == b'r');
+};
+
 pub(crate) fn async_iterator_symbol(env: &crate::context::Context<'_>) -> Option<ObjectRef> {
     well_known_symbol(env, "asyncIterator")
 }

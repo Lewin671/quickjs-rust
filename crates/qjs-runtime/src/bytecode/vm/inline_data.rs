@@ -1573,6 +1573,24 @@ pub(super) fn try_fast_to_property_key_for_access<'s>(
     false
 }
 
+/// Out-of-line in-dispatch handler for `RegOp::IteratorStep`.
+/// Takes 3 pointer-sized arguments (`regs`, `frame`, `inst`) so x86_64 SysV
+/// emits zero stack arguments and keeps `run_frame_dispatch` compact.
+#[inline(never)]
+pub(super) fn try_fast_iterator_step<'s, 'c>(
+    regs: &mut RegWindow<'s, '_>,
+    frame: FrameRef<'s, 'c>,
+    inst: OpInst<{ RegOp::IteratorStep as u8 }>,
+) -> bool {
+    let tables = frame.tables();
+    crate::bytecode::vm_iter_fast::try_fast_iterator_step_in_regs(
+        regs.as_slice_mut(&tables),
+        frame.active_ref().get(),
+        frame.realm(),
+        inst.raw(),
+    )
+}
+
 /// Runs pure in-segment general opcodes (`Typeof`, dense `NewArray`,
 /// `NewConstArray`, `NewObjectLiteral`, `NewObjectDataLiteral`, and
 /// ordinary `ForInKeyIsEnumerable`) directly over `regs` without exiting
@@ -1635,6 +1653,12 @@ pub(super) fn try_inline_general_op(
             clear_slot(&mut regs[inst.b as usize]);
             store_slot(&mut regs[inst.a as usize], Value::boolean(enumerable));
             true
+        }
+        RegOp::GetIterator => {
+            crate::bytecode::vm_iter_fast::try_fast_get_iterator(regs, realm, inst.a, inst.b)
+        }
+        RegOp::IteratorClose => {
+            crate::bytecode::vm_iter_fast::try_fast_iterator_close(regs, realm, inst.a)
         }
         _ => false,
     }

@@ -186,10 +186,19 @@ pub(super) fn analyze_ctmp_forwarding(
             | Op::StoreGlobalSloppy { slot, .. }
             | Op::StoreLocalOrGlobalSloppy { slot, .. }
             | Op::AsyncIteratorComplete { done_slot: slot }
-            | Op::IteratorStep { done_slot: slot }
             | Op::IteratorRest { done_slot: slot } => {
                 record_write(*slot, pc, &mut slot_writes);
                 disqualify(*slot, &mut states);
+            }
+            Op::IteratorStep {
+                iterator_slot,
+                next_slot,
+                done_slot,
+            } => {
+                disqualify(*iterator_slot, &mut states);
+                disqualify(*next_slot, &mut states);
+                record_write(*done_slot, pc, &mut slot_writes);
+                disqualify(*done_slot, &mut states);
             }
             Op::LoadLocalOrUndefined(slot) => {
                 disqualify(*slot, &mut states);

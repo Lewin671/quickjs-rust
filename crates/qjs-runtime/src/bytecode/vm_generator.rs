@@ -59,6 +59,7 @@ struct SuspendedActivationData {
     storage: FrameStorage,
     root_env: Option<Box<crate::context::ActivationContext>>,
     suspension: SuspensionKind,
+    cached_active: Option<super::vm::ActiveFrameCache>,
 }
 
 #[derive(Clone, Copy)]
@@ -122,13 +123,14 @@ impl Vm<'static, '_> {
     /// `SuspendedActivation` (reusing `slot` when provided so yield/resume
     /// allocates zero heap memory); the now-empty `Vm` drops without returning
     /// anything to `StackPool`.
+    #[inline]
     fn detach_into_record(
         &mut self,
         slot: Option<Box<SuspendedActivationData>>,
         suspension: SuspensionKind,
     ) -> SuspendedActivation {
         debug_assert_eq!(self.runtime.active_storage.frames.len(), 1);
-        self.flush_active_to_top();
+        let cached_active = Some(self.active);
         let storage = std::mem::take(&mut self.runtime.active_storage);
         let root_env = self.root_env.take();
         match slot {
@@ -136,12 +138,14 @@ impl Vm<'static, '_> {
                 boxed.storage = storage;
                 boxed.root_env = root_env;
                 boxed.suspension = suspension;
+                boxed.cached_active = cached_active;
                 SuspendedActivation(boxed)
             }
             None => SuspendedActivation(Box::new(SuspendedActivationData {
                 storage,
                 root_env,
                 suspension,
+                cached_active,
             })),
         }
     }
@@ -158,7 +162,7 @@ struct SavedActiveStorage<'s> {
 }
 
 impl<'s> SavedActiveStorage<'s> {
-    #[inline(never)]
+    #[inline]
     fn enter(runtime: &'s mut crate::context::RuntimeServices) -> Self {
         let pushed = !runtime.active_storage.frames.is_empty()
             || runtime.active_storage.registers.capacity() > 0
@@ -203,7 +207,7 @@ impl SuspendedActivation {
     /// Attach services for one segment onto the single concrete `Vm`, consuming
     /// the unique `FrameStorage` owner without allocating or copying registers,
     /// and returning the empty box so re-suspension reuses it with zero allocs.
-    #[inline(never)]
+    #[inline]
     fn attach<'s>(
         mut self,
         runtime: &'s mut crate::context::RuntimeServices,
@@ -212,17 +216,24 @@ impl SuspendedActivation {
         self.0.storage.poison = cfg!(debug_assertions) && runtime.binding_debug.poisoning();
         std::mem::swap(&mut runtime.active_storage, &mut self.0.storage);
         let root_env = self.0.root_env.take();
+        let cached_active = self.0.cached_active.take();
         let mut vm = Vm {
             runtime,
             root_bytecode: None,
             root_env,
-            active: Default::default(),
+            active: cached_active.unwrap_or_default(),
             boundary_depth: 0,
         };
-        vm.load_active_from_top();
+        if cached_active.is_none() {
+            vm.load_active_from_top();
+            vm.refresh_authoritative_slots();
+        } else if vm.runtime.binding_debug.forcing()
+            || vm.active.realm_binding_generation != vm.realm().binding_cells().generation()
+        {
+            vm.refresh_authoritative_slots();
+        }
         vm.reset_segment();
         vm.set_stop_at_prologue(false);
-        vm.refresh_authoritative_slots();
         vm.verify_binding_authority();
         (vm, self.0)
     }
@@ -515,6 +526,16 @@ pub(crate) fn resume_generator(
     resume: Resume,
     caller_env: &mut crate::context::Context<'_>,
 ) -> Result<GeneratorOutcome, RuntimeError> {
+    resume_generator_with_runtime(generator, resume, caller_env.runtime)
+}
+
+/// Resumes `generator` directly against `runtime` without constructing an
+/// intermediate `Context` or allocating a `{ value, done }` result object.
+pub(crate) fn resume_generator_with_runtime(
+    generator: &ObjectRef,
+    resume: Resume,
+    runtime: &mut crate::context::RuntimeServices,
+) -> Result<GeneratorOutcome, RuntimeError> {
     let state = {
         let mut slot = generator.generator_state().borrow_mut();
         match slot.as_ref() {
@@ -543,7 +564,7 @@ pub(crate) fn resume_generator(
             completed_outcome(resume)
         }
         GeneratorState::SuspendedStart(start) => match resume {
-            Resume::Next(_) => finish(generator, run_from_start(start, caller_env.runtime)),
+            Resume::Next(_) => finish(generator, run_from_start(start, runtime)),
             Resume::Return(value) => {
                 *generator.generator_state().borrow_mut() = Some(GeneratorState::Completed);
                 Ok(GeneratorOutcome::Return(value))
@@ -557,10 +578,9 @@ pub(crate) fn resume_generator(
                 Err(throw_completion(value))
             }
         },
-        GeneratorState::SuspendedYield(record) => finish(
-            generator,
-            run_from_yield(record, resume, caller_env.runtime),
-        ),
+        GeneratorState::SuspendedYield(record) => {
+            finish(generator, run_from_yield(record, resume, runtime))
+        }
     }
 }
 

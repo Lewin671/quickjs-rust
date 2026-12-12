@@ -3,13 +3,18 @@
 use std::collections::HashMap;
 
 use crate::{
-    ArrayRef, ObjectRef, Property, PropertyKey, RuntimeError, Value, call_function, is_truthy,
-    object, object_prototype, property_value, property_value_key, symbol,
+    ArrayRef, ObjectRef, Property, PropertyKey, RuntimeError, Value, call_function,
+    call_function_slice, is_truthy, object, object_prototype, property_value, property_value_key,
+    symbol,
 };
 
+use super::frame_bank::store_bool_slot;
 use super::ir::ObjectRestExclusion;
 use super::util::is_object_value;
 use super::vm::Vm;
+use super::vm_iter_fast::{
+    FastStepOutcome, try_read_ordinary_iter_result, try_step_builtin_iterator,
+};
 use super::vm_result::ResumeMode;
 
 /// The outcome of one pass through the `yield*` delegation op.
@@ -79,17 +84,43 @@ impl Vm<'_, '_> {
     pub(super) fn iterator_step(
         &mut self,
         dst: u16,
-        iter_reg: u16,
-        next_reg: u16,
+        iter_slot: usize,
+        next_slot: usize,
         done_slot: usize,
     ) -> Result<(), RuntimeError> {
-        let next = self.take_reg(next_reg);
-        let iterator = self.take_reg(iter_reg);
-        self.store_local(done_slot, Value::boolean(true))?;
-        let result = self.iterator_step_value(&iterator, &next);
+        let fast_done = self.active.fast_assign_slot_hot(done_slot);
+        if fast_done {
+            store_bool_slot(&mut self.regs_mut()[done_slot], true);
+        } else {
+            self.store_local(done_slot, Value::boolean(true))?;
+        }
+        let result = if self.active.fast_read_slot_hot(iter_slot)
+            && self.active.fast_read_slot_hot(next_slot)
+        {
+            let regs = self.regs();
+            if regs[next_slot].as_function().and_then(|f| f.native_kind())
+                == Some(crate::NativeFunction::GeneratorPrototypeNext)
+                && let crate::ValueView::Object(gen_obj) = regs[iter_slot].view()
+            {
+                let gen_obj = gen_obj.clone();
+                self.resume_generator_step(&gen_obj)
+            } else {
+                let iterator = super::frame_bank::clone_value_fast(&regs[iter_slot]);
+                let next = super::frame_bank::clone_value_fast(&regs[next_slot]);
+                self.iterator_step_value(&iterator, &next)
+            }
+        } else {
+            let iterator = self.load_local(iter_slot)?;
+            let next = self.load_local(next_slot)?;
+            self.iterator_step_value(&iterator, &next)
+        };
         match self.handle_runtime_result(result)? {
             Some(Some(value)) => {
-                self.store_local(done_slot, Value::boolean(false))?;
+                if fast_done && self.active.fast_assign_slot_hot(done_slot) {
+                    store_bool_slot(&mut self.regs_mut()[done_slot], false);
+                } else {
+                    self.store_local(done_slot, Value::boolean(false))?;
+                }
                 self.write_reg(dst, value);
             }
             Some(None) => self.write_reg(dst, Value::undefined()),
@@ -98,19 +129,60 @@ impl Vm<'_, '_> {
         Ok(())
     }
 
+    fn resume_generator_step(
+        &mut self,
+        gen_obj: &ObjectRef,
+    ) -> Result<Option<Value>, RuntimeError> {
+        match super::vm_generator::resume_generator_with_runtime(
+            gen_obj,
+            super::vm_generator::Resume::Next(Value::undefined()),
+            self.runtime,
+        )? {
+            super::vm_generator::GeneratorOutcome::Yield(value) => Ok(Some(value)),
+            super::vm_generator::GeneratorOutcome::Return(_)
+            | super::vm_generator::GeneratorOutcome::ReturnAlreadyAwaited(_) => Ok(None),
+            super::vm_generator::GeneratorOutcome::YieldDelegate(result) => {
+                self.extract_iterator_result(result)
+            }
+            super::vm_generator::GeneratorOutcome::Await(_) => Err(RuntimeError {
+                thrown: None,
+                message: "unexpected await in synchronous generator".to_owned(),
+            }),
+        }
+    }
+
     fn iterator_step_value(
         &mut self,
         iterator: &Value,
         next: &Value,
     ) -> Result<Option<Value>, RuntimeError> {
-        let result = self.with_context(|call_env| {
-            call_function(next.clone(), iterator.clone(), Vec::new(), call_env, false)
-        })?;
+        if let Some(native_kind) = next.as_function().and_then(|f| f.native_kind()) {
+            if native_kind == crate::NativeFunction::GeneratorPrototypeNext {
+                if let crate::ValueView::Object(gen_obj) = iterator.view() {
+                    return self.resume_generator_step(gen_obj);
+                }
+            } else {
+                match try_step_builtin_iterator(iterator, next, self.realm()) {
+                    FastStepOutcome::Value(value) => return Ok(Some(value)),
+                    FastStepOutcome::Done => return Ok(None),
+                    FastStepOutcome::Fallback => {}
+                }
+            }
+        }
+        let result = self
+            .with_context(|call_env| call_function_slice(next, iterator.clone(), &[], call_env))?;
+        self.extract_iterator_result(result)
+    }
+
+    fn extract_iterator_result(&mut self, result: Value) -> Result<Option<Value>, RuntimeError> {
         if !is_iterator_result_object(&result) {
             return Err(RuntimeError {
                 thrown: None,
                 message: "TypeError: iterator result is not an object".to_owned(),
             });
+        }
+        if let Some(outcome) = try_read_ordinary_iter_result(&result, self.realm().atoms()) {
+            return Ok(outcome);
         }
         let done = self.with_context(|env| {
             property_value(result.clone(), "done", env).map(|value| is_truthy(&value))
@@ -586,12 +658,48 @@ fn iterator_step_value(
     next: &Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Option<Value>, RuntimeError> {
-    let result = call_function(next.clone(), iterator.clone(), Vec::new(), env, false)?;
+    match try_step_builtin_iterator(iterator, next, env.realm()) {
+        FastStepOutcome::Value(value) => return Ok(Some(value)),
+        FastStepOutcome::Done => return Ok(None),
+        FastStepOutcome::Fallback => {}
+    }
+    if let Some(crate::NativeFunction::GeneratorPrototypeNext) =
+        next.as_function().and_then(|f| f.native_kind())
+        && let crate::ValueView::Object(gen_obj) = iterator.view()
+    {
+        return match super::vm_generator::resume_generator(
+            gen_obj,
+            super::vm_generator::Resume::Next(Value::undefined()),
+            env,
+        )? {
+            super::vm_generator::GeneratorOutcome::Yield(value) => Ok(Some(value)),
+            super::vm_generator::GeneratorOutcome::Return(_)
+            | super::vm_generator::GeneratorOutcome::ReturnAlreadyAwaited(_) => Ok(None),
+            super::vm_generator::GeneratorOutcome::YieldDelegate(result) => {
+                extract_iterator_result_with_env(result, env)
+            }
+            super::vm_generator::GeneratorOutcome::Await(_) => Err(RuntimeError {
+                thrown: None,
+                message: "unexpected await in synchronous generator".to_owned(),
+            }),
+        };
+    }
+    let result = call_function_slice(next, iterator.clone(), &[], env)?;
+    extract_iterator_result_with_env(result, env)
+}
+
+fn extract_iterator_result_with_env(
+    result: Value,
+    env: &mut crate::context::Context<'_>,
+) -> Result<Option<Value>, RuntimeError> {
     if !is_iterator_result_object(&result) {
         return Err(RuntimeError {
             thrown: None,
             message: "TypeError: iterator result is not an object".to_owned(),
         });
+    }
+    if let Some(outcome) = try_read_ordinary_iter_result(&result, env.realm().atoms()) {
+        return Ok(outcome);
     }
     if is_truthy(&property_value(result.clone(), "done", env)?) {
         return Ok(None);

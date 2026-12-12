@@ -19,8 +19,10 @@ use super::vm::Vm;
 use super::vm_class::function_name_from_property_key;
 
 /// Fast in-segment dense array literal construction directly over the active
-/// frame's register window. Returns `false` if the literal contains elisions
-/// or spreads, leaving the registers untouched for the slow handler.
+/// frame's register window, including spread elements backed by unmodified
+/// built-in `Array`, `Set`, or `String` iterables. Returns `false` if the
+/// literal contains elisions or a spread requiring the generic protocol,
+/// leaving the registers untouched for the slow handler.
 #[inline(never)]
 pub(super) fn try_new_dense_array_in_regs(
     regs: &mut [Value],
@@ -29,22 +31,58 @@ pub(super) fn try_new_dense_array_in_regs(
     count: usize,
     elements: &[ArrayElementKind],
 ) -> bool {
-    if count != elements.len()
-        || !elements
-            .iter()
-            .all(|element| matches!(element, ArrayElementKind::Expr))
-    {
+    if count != elements.len() {
         return false;
     }
     let base = dst as usize;
-    let mut element_values = Vec::with_capacity(count);
-    for index in 0..count {
-        element_values.push(std::mem::replace(
-            &mut regs[base + index],
-            Value::undefined(),
-        ));
+    if elements
+        .iter()
+        .all(|element| matches!(element, ArrayElementKind::Expr))
+    {
+        let mut element_values = Vec::with_capacity(count);
+        for index in 0..count {
+            element_values.push(std::mem::replace(
+                &mut regs[base + index],
+                Value::undefined(),
+            ));
+        }
+        let array = ArrayRef::new(realm, element_values);
+        store_slot(&mut regs[base], Value::array(array));
+        return true;
     }
-    let array = ArrayRef::new(realm, element_values);
+    try_new_spread_array_in_regs(regs, realm, base, count, elements)
+}
+
+#[inline(never)]
+fn try_new_spread_array_in_regs(
+    regs: &mut [Value],
+    realm: &crate::function::Realm,
+    base: usize,
+    count: usize,
+    elements: &[ArrayElementKind],
+) -> bool {
+    let mut out = Vec::new();
+    for (index, kind) in elements.iter().enumerate() {
+        match kind {
+            ArrayElementKind::Expr => {
+                out.push(super::frame_bank::clone_value_fast(&regs[base + index]));
+            }
+            ArrayElementKind::Spread => {
+                if !super::vm_iter_fast::try_extend_fast_iterable(
+                    &regs[base + index],
+                    realm,
+                    &mut out,
+                ) {
+                    return false;
+                }
+            }
+            ArrayElementKind::Elision => return false,
+        }
+    }
+    for index in 1..count {
+        super::frame_bank::clear_slot(&mut regs[base + index]);
+    }
+    let array = ArrayRef::new(realm, out);
     store_slot(&mut regs[base], Value::array(array));
     true
 }

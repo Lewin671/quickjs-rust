@@ -260,6 +260,34 @@ impl SetRef {
         self.0.entries.borrow().get(position)?.clone()
     }
 
+    /// Advances from `position` in a single borrow of the backing entries,
+    /// returning `Ok((value, next_position))` for the next live entry or
+    /// `Err(storage_len)` when exhausted.
+    #[inline]
+    pub(crate) fn step_from(&self, mut position: usize) -> Result<(Value, usize), usize> {
+        let entries = self.0.entries.borrow();
+        let len = entries.len();
+        while position < len {
+            if let Some(value) = &entries[position] {
+                return Ok((
+                    crate::bytecode::frame_bank::clone_value_fast(value),
+                    position + 1,
+                ));
+            }
+            position += 1;
+        }
+        Err(len)
+    }
+
+    /// Appends every live element in insertion order into `out` in one borrow.
+    pub(crate) fn clone_live_values_into(&self, out: &mut Vec<Value>) {
+        let entries = self.0.entries.borrow();
+        out.reserve(self.0.live.get());
+        for value in entries.iter().flatten() {
+            out.push(crate::bytecode::frame_bank::clone_value_fast(value));
+        }
+    }
+
     /// Releases the storage once nothing is left to keep a position stable for.
     fn compact_if_sparse(&self) {
         if self.0.live.get() != 0 {

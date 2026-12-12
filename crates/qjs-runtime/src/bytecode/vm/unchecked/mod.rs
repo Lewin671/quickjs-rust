@@ -1156,6 +1156,8 @@ impl<'s, 'c> FetchedInst<'s, 'c> {
             assert!(!op_spec(RegOp::NewObjectLiteral).terminator);
             assert!(!op_spec(RegOp::NewObjectDataLiteral).terminator);
             assert!(!op_spec(RegOp::ForInKeyIsEnumerable).terminator);
+            assert!(!op_spec(RegOp::GetIterator).terminator);
+            assert!(!op_spec(RegOp::IteratorClose).terminator);
         }
         assert!(
             matches!(
@@ -1166,6 +1168,8 @@ impl<'s, 'c> FetchedInst<'s, 'c> {
                     | RegOp::NewObjectLiteral
                     | RegOp::NewObjectDataLiteral
                     | RegOp::ForInKeyIsEnumerable
+                    | RegOp::GetIterator
+                    | RegOp::IteratorClose
             ),
             "narrow_inline_general opcode mismatch"
         );

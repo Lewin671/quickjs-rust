@@ -1,12 +1,15 @@
 //! Binding-pattern destructuring compilation shared by declarations,
 //! function parameters, loop heads, and catch parameters.
 
+use std::rc::Rc;
+
 use qjs_ast::{BinaryOp, BindingPattern, ObjectBindingPropertyKey, VarKind};
 
 use crate::{RuntimeError, Value};
 
 use super::compiler::Compiler;
-use super::ir::{ObjectRestExclusion, Op};
+use super::ir::{NamedPropertyCache, ObjectRestExclusion, Op};
+use super::linked_code::PropertyNameId;
 
 /// Compiler state for one protected array-destructuring region driven by a
 /// lazily stepped iterator.
@@ -364,10 +367,11 @@ impl Compiler {
         let done_slot = self.temp_local("array_pattern_done");
         self.emit(Op::GetIterator);
         self.emit(Op::StoreLocal(iterator_slot));
-        self.emit(Op::LoadLocal(iterator_slot));
-        let next_key = self.const_slot(Value::string("next".to_owned().into()));
-        self.emit(Op::LoadConst(next_key));
-        self.emit(Op::GetProp);
+        self.emit(Op::GetPropNamed {
+            key: Rc::from("next"),
+            name: PropertyNameId::UNASSIGNED,
+            cache: NamedPropertyCache::for_local(iterator_slot),
+        });
         self.emit(Op::StoreLocal(next_slot));
         let false_slot = self.const_slot(Value::boolean(false));
         self.emit(Op::LoadConst(false_slot));
@@ -389,9 +393,9 @@ impl Compiler {
 
     /// Pushes the next iterator value, or undefined once exhausted.
     pub(super) fn emit_iterator_step(&mut self, destructuring: &ArrayDestructuring) {
-        self.emit(Op::LoadLocal(destructuring.iterator_slot));
-        self.emit(Op::LoadLocal(destructuring.next_slot));
         self.emit(Op::IteratorStep {
+            iterator_slot: destructuring.iterator_slot,
+            next_slot: destructuring.next_slot,
             done_slot: destructuring.done_slot,
         });
     }

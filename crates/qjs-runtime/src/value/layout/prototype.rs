@@ -297,6 +297,10 @@ impl NamedStore {
     pub(crate) fn prototype_is_object(&self, expected: &crate::ObjectRef) -> bool {
         matches!(self.prototype.as_ref(), Some(Prototype::Object(actual)) if actual.ptr_eq(expected))
     }
+    #[inline(always)]
+    pub(crate) fn prototype_ref(&self) -> Option<&Prototype> {
+        self.prototype.as_ref()
+    }
     pub(crate) fn prototype(&self) -> Option<Prototype> {
         self.prototype.clone()
     }

@@ -236,11 +236,13 @@ pub(super) enum Op {
     AsyncIteratorComplete {
         done_slot: usize,
     },
-    /// Pops a `next` method and an iterator, advances the iterator one step,
-    /// and pushes the step value (or undefined when exhausted). The boolean
-    /// local at `done_slot` records whether the iterator is done; it is also
-    /// set when the step itself fails, so abrupt completions skip the close.
+    /// Advances the iterator in `iterator_slot` using `next_slot` and pushes
+    /// the step value (or undefined when exhausted). The boolean local at
+    /// `done_slot` records whether the iterator is done; it is also set when
+    /// the step itself fails, so abrupt completions skip the close.
     IteratorStep {
+        iterator_slot: usize,
+        next_slot: usize,
         done_slot: usize,
     },
     /// Pops a `next` method and an iterator and pushes an array of the

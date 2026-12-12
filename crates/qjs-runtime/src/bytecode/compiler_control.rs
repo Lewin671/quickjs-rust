@@ -4,6 +4,8 @@
 //! its protected region closes it after inner finalizers on any abrupt exit. Protected regions also unwind with objects after all
 //! inner finalizers, while normal exits emit ExitWith directly.
 
+use std::rc::Rc;
+
 use qjs_ast::{
     AssignmentTarget, BinaryOp, BindingPattern, Expr, ForInLeft, Stmt, SwitchCase, VarKind,
 };
@@ -14,7 +16,8 @@ use super::compiler::{Compiler, LoopIterator};
 use super::compiler_lexical::{
     for_in_left_lexical_names, switch_annex_b_blocked_names, switch_lexical_declared_bindings,
 };
-use super::ir::Op;
+use super::ir::{NamedPropertyCache, Op};
+use super::linked_code::PropertyNameId;
 use super::util::stmt_writes_completion_first;
 
 impl Compiler {
@@ -103,9 +106,11 @@ impl Compiler {
         self.compile_expr(right)?;
         self.emit(Op::GetAsyncIterator);
         self.emit(Op::StoreLocal(iterator_slot));
-        self.emit(Op::LoadLocal(iterator_slot));
-        self.emit_string("next");
-        self.emit(Op::GetProp);
+        self.emit(Op::GetPropNamed {
+            key: Rc::from("next"),
+            name: PropertyNameId::UNASSIGNED,
+            cache: NamedPropertyCache::for_local(iterator_slot),
+        });
         self.emit(Op::StoreLocal(next_slot));
         let false_slot = self.const_slot(Value::boolean(false));
         self.emit(Op::LoadConst(false_slot));
@@ -162,7 +167,7 @@ impl Compiler {
             &cleanup_slots,
             &context,
             enter,
-            body_active_slot,
+            Some(body_active_slot),
         );
         Ok(())
     }
@@ -253,7 +258,6 @@ impl Compiler {
         let next_slot = self.temp_local("for_of_next");
         let done_slot = self.temp_local("for_of_done");
         let value_slot = self.temp_local("for_of_value");
-        let body_active_slot = self.temp_local("for_of_body_active");
         let iterator = LoopIterator {
             iterator_slot,
             done_slot,
@@ -264,9 +268,11 @@ impl Compiler {
         self.compile_expr(right)?;
         self.emit(Op::GetIterator);
         self.emit(Op::StoreLocal(iterator_slot));
-        self.emit(Op::LoadLocal(iterator_slot));
-        self.emit_string("next");
-        self.emit(Op::GetProp);
+        self.emit(Op::GetPropNamed {
+            key: Rc::from("next"),
+            name: PropertyNameId::UNASSIGNED,
+            cache: NamedPropertyCache::for_local(iterator_slot),
+        });
         self.emit(Op::StoreLocal(next_slot));
         let false_slot = self.const_slot(Value::boolean(false));
         self.emit(Op::LoadConst(false_slot));
@@ -280,14 +286,16 @@ impl Compiler {
         });
 
         let loop_start = self.code.len();
-        // Stepping the iterator and reading its result lie outside the close
-        // region (spec steps b/f/h); only the binding+body sets `body_active`
-        // so a thrown next()/value is propagated without an extra IteratorClose.
-        self.emit(Op::LoadConst(false_slot));
-        self.emit(Op::StoreLocal(body_active_slot));
-        self.emit(Op::LoadLocal(iterator_slot));
-        self.emit(Op::LoadLocal(next_slot));
-        self.emit(Op::IteratorStep { done_slot });
+        // `IteratorStep` sets `done_slot = true` before invoking `next()` or
+        // reading `done`/`value`, and only resets it to `false` on a yielded
+        // item. Any throw during stepping therefore leaves `done_slot == true`,
+        // so the catch handler skips `IteratorClose` without per-iteration
+        // `body_active` writes.
+        self.emit(Op::IteratorStep {
+            iterator_slot,
+            next_slot,
+            done_slot,
+        });
         self.emit(Op::LoadLocal(done_slot));
         let exit_jump = self.emit(Op::JumpIfTrue(usize::MAX));
         self.emit(Op::Pop);
@@ -298,9 +306,6 @@ impl Compiler {
         if !iteration_slots.is_empty() {
             self.emit(Op::FreshIterationScope(iteration_slots.clone()));
         }
-        let true_slot = self.const_slot(Value::boolean(true));
-        self.emit(Op::LoadConst(true_slot));
-        self.emit(Op::StoreLocal(body_active_slot));
         self.compile_for_of_iteration(left, value_slot, body, &blocked)?;
         let context = self.pop_loop();
 
@@ -314,13 +319,7 @@ impl Compiler {
         self.emit(Op::Pop);
         self.emit(Op::ExitTry);
         let cleanup_slots = self.current_lexical_slots_for_names(&blocked);
-        self.emit_for_of_loop_completion(
-            iterator,
-            &cleanup_slots,
-            &context,
-            enter,
-            body_active_slot,
-        );
+        self.emit_for_of_loop_completion(iterator, &cleanup_slots, &context, enter, None);
         Ok(())
     }
 
@@ -357,7 +356,7 @@ impl Compiler {
         cleanup_slots: &[usize],
         context: &super::compiler::LoopContext,
         enter: usize,
-        body_active_slot: usize,
+        body_active_slot: Option<usize>,
     ) {
         for slot in cleanup_slots {
             self.emit(Op::ClearLocal(*slot));
@@ -366,22 +365,25 @@ impl Compiler {
 
         let catch_target = self.code.len();
         // Per ForIn/OfBodyEvaluation, IteratorClose runs only when the abrupt
-        // completion comes from the binding/body region (step k). Abrupt
-        // completions from awaiting/stepping the iterator or reading its
-        // result's `done`/`value` (the `?`-guarded steps b/f/h) propagate
-        // without closing — the iterator is already exhausted there. The body
-        // sets `body_active` true around that region so this throw handler only
-        // closes when a body completion is in flight.
-        self.emit(Op::LoadLocal(body_active_slot));
-        let skip_close = self.emit(Op::JumpIfFalse(usize::MAX));
-        self.emit(Op::Pop);
-        self.emit_close_unless_done(iterator.iterator_slot, iterator.done_slot, true);
-        let after_close = self.emit(Op::Jump(usize::MAX));
-        let skip_close_target = self.code.len();
-        self.patch_jump(skip_close, skip_close_target);
-        self.emit(Op::Pop);
-        let close_done = self.code.len();
-        self.patch_jump(after_close, close_done);
+        // completion comes from the binding/body region (step k). For sync
+        // `for-of`, `IteratorStep` already marks `done_slot = true` before
+        // stepping, so `emit_close_unless_done` alone enforces this; `for await`
+        // also guards across the separate `CallResolved` + `Await` ops via
+        // `body_active_slot`.
+        if let Some(body_active_slot) = body_active_slot {
+            self.emit(Op::LoadLocal(body_active_slot));
+            let skip_close = self.emit(Op::JumpIfFalse(usize::MAX));
+            self.emit(Op::Pop);
+            self.emit_close_unless_done(iterator.iterator_slot, iterator.done_slot, true);
+            let after_close = self.emit(Op::Jump(usize::MAX));
+            let skip_close_target = self.code.len();
+            self.patch_jump(skip_close, skip_close_target);
+            self.emit(Op::Pop);
+            let close_done = self.code.len();
+            self.patch_jump(after_close, close_done);
+        } else {
+            self.emit_close_unless_done(iterator.iterator_slot, iterator.done_slot, true);
+        }
         self.emit(Op::ExitTry);
         self.emit(Op::Throw);
 

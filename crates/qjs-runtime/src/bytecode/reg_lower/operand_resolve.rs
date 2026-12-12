@@ -1819,9 +1819,17 @@ pub(super) fn lower_with_operand_resolution(
                     | Op::StoreGlobalSloppy { slot, .. }
                     | Op::StoreLocalOrGlobalSloppy { slot, .. }
                     | Op::AsyncIteratorComplete { done_slot: slot }
-                    | Op::IteratorStep { done_slot: slot }
                     | Op::IteratorRest { done_slot: slot } => {
                         lowerer.materialize_local_slot(*slot as u16, d - effect.peek, scope);
+                    }
+                    Op::IteratorStep {
+                        iterator_slot,
+                        next_slot,
+                        done_slot,
+                    } => {
+                        lowerer.materialize_local_slot(*iterator_slot as u16, d, scope);
+                        lowerer.materialize_local_slot(*next_slot as u16, d, scope);
+                        lowerer.materialize_local_slot(*done_slot as u16, d, scope);
                     }
                     Op::StoreIdentWith { slot: Some(s), .. }
                     | Op::StoreResolvedIdentWith { slot: Some(s), .. } => {

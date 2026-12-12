@@ -77,6 +77,7 @@ fn stack_effect(op: &Op) -> OpStackEffect {
         | Op::NewFunction { .. }
         | Op::FinishClass
         | Op::SuperGet { .. }
+        | Op::IteratorStep { .. }
         | Op::ImportMeta => (0, 0, 1, true),
 
         Op::SuperReference | Op::SuperMethod { .. } | Op::DisposeAsyncStep => (0, 0, 2, true),
@@ -161,7 +162,6 @@ fn stack_effect(op: &Op) -> OpStackEffect {
         }
 
         Op::ForInKeyIsEnumerable
-        | Op::IteratorStep { .. }
         | Op::IteratorRest { .. }
         | Op::GetProp
         | Op::SetPropNamed { .. }
@@ -315,11 +315,19 @@ fn validate_operands(op: &Op, num_locals: usize, num_constants: usize, code_len:
         | Op::StoreGlobalSloppy { slot, .. }
         | Op::StoreLocalOrGlobalSloppy { slot, .. }
         | Op::AsyncIteratorComplete { done_slot: slot }
-        | Op::IteratorStep { done_slot: slot }
         | Op::IteratorRest { done_slot: slot } => {
             assert!(
                 *slot < num_locals,
                 "local slot {slot} out of bounds ({num_locals})"
+            );
+        }
+        Op::IteratorStep {
+            iterator_slot,
+            next_slot,
+            done_slot,
+        } => {
+            assert!(
+                *iterator_slot < num_locals && *next_slot < num_locals && *done_slot < num_locals
             );
         }
         Op::YieldDelegate {

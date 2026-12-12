@@ -566,6 +566,22 @@ impl Vm<'_, '_> {
                         }
                     }
                 }
+                RegOp::Yield => {
+                    let value = self.take_reg(slow_inst.a);
+                    self.cold_mut().resume_dst = slow_inst.a;
+                    return Ok(FrameExit::Completed(Completion::Yield(value)));
+                }
+                RegOp::IteratorStep => {
+                    self.iterator_step(
+                        slow_inst.a,
+                        slow_inst.b as usize,
+                        slow_inst.c as usize,
+                        slow_inst.imm as usize,
+                    )?;
+                    if SLOW && self.active.authoritative_slots != authority_at_entry {
+                        return Ok(FrameExit::RefreshBindings);
+                    }
+                }
                 _ => {
                     if let Some(exit) =
                         self.handle_segment_miss::<SLOW>(slow_inst, authority_at_entry)?
@@ -928,6 +944,13 @@ impl Vm<'_, '_> {
         context: &str,
     ) -> Result<Vec<Value>, RuntimeError> {
         let value = self.take_reg(reg);
+        let value = match value.into_owned() {
+            crate::ValueOwned::Array(array) => match array.try_take_plain_dense_elements() {
+                Ok(values) => return Ok(values),
+                Err(array) => Value::array(array),
+            },
+            other => other.into_value(),
+        };
         self.with_context(|env| crate::array::array_like_values_with_env(value, context, env))
     }
 }

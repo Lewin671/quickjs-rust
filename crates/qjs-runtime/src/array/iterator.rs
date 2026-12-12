@@ -150,6 +150,39 @@ pub(crate) fn native_array_iterator_next(
         ));
     }
 
+    // Fast dense-array and TypedArray element access: avoids formatting
+    // `index.to_string()` and string-keyed `"length"` / element property
+    // lookups when direct dense storage answers the spec steps identically.
+    if let crate::ValueView::Array(array) = slots.target.view() {
+        let length = array.len();
+        if slots.next_index >= length {
+            iterator.update_array_iterator_slots(|state| state.done = true);
+            return Ok(iterator_result(
+                Value::undefined(),
+                true,
+                env.realm().atoms(),
+            ));
+        }
+        let index = slots.next_index;
+        iterator.update_array_iterator_slots(|state| state.next_index = index + 1);
+        let key = Value::number(index as f64);
+        let value = match slots.kind {
+            ArrayIteratorKind::Key => key,
+            ArrayIteratorKind::Value => match array.direct_dense_index_fast(index) {
+                Some(v) => v,
+                None => property_value(slots.target, &index.to_string(), env)?,
+            },
+            ArrayIteratorKind::KeyValue => {
+                let v = match array.direct_dense_index_fast(index) {
+                    Some(v) => v,
+                    None => property_value(slots.target, &index.to_string(), env)?,
+                };
+                Value::array(ArrayRef::new(env.realm(), vec![key, v]))
+            }
+        };
+        return Ok(iterator_result(value, false, env.realm().atoms()));
+    }
+
     if let crate::ValueView::Object(object) = (slots.target).view()
         && crate::typed_array::is_typed_array_object(object)
     {
@@ -162,6 +195,27 @@ pub(crate) fn native_array_iterator_next(
                 message: "TypeError: Array iterator next on out-of-bounds TypedArray".to_owned(),
             });
         }
+        let length = crate::typed_array::typed_array_length(object);
+        if slots.next_index >= length {
+            iterator.update_array_iterator_slots(|state| state.done = true);
+            return Ok(iterator_result(
+                Value::undefined(),
+                true,
+                env.realm().atoms(),
+            ));
+        }
+        let index = slots.next_index;
+        iterator.update_array_iterator_slots(|state| state.next_index = index + 1);
+        let key = Value::number(index as f64);
+        let value = match slots.kind {
+            ArrayIteratorKind::Key => key,
+            ArrayIteratorKind::Value => crate::typed_array::integer_indexed_value(object, index),
+            ArrayIteratorKind::KeyValue => {
+                let v = crate::typed_array::integer_indexed_value(object, index);
+                Value::array(ArrayRef::new(env.realm(), vec![key, v]))
+            }
+        };
+        return Ok(iterator_result(value, false, env.realm().atoms()));
     }
     let length = to_length_with_env(property_value(slots.target.clone(), "length", env)?, env)?;
     if slots.next_index >= length {

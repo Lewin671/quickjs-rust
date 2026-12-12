@@ -79,6 +79,9 @@ pub(crate) fn iterable_values_with_env(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Vec<Value>, RuntimeError> {
     let mut values = Vec::new();
+    if crate::bytecode::vm_iter_fast::try_extend_fast_iterable(&value, env.realm(), &mut values) {
+        return Ok(values);
+    }
     for_each_iterable_value_with_env(value, context, env, |value, _| {
         values.push(value);
         Ok(())
@@ -158,19 +161,39 @@ where
     }
 
     loop {
-        let step = call_function(next.clone(), iterator.clone(), Vec::new(), env, false)?;
-        if !is_object_like(&step) {
-            return Err(RuntimeError {
-                thrown: None,
-                message: format!("{context} iterator result is not an object"),
-            });
-        }
-        if is_truthy(&property_value(step.clone(), "done", env)?) {
-            break;
-        }
-        let value = match property_value(step, "value", env) {
-            Ok(value) => value,
-            Err(error) => return Err(iterator_close_on_throw(&iterator, error, env)),
+        let value = match crate::bytecode::vm_iter_fast::try_step_builtin_iterator(
+            &iterator,
+            &next,
+            env.realm(),
+        ) {
+            crate::bytecode::vm_iter_fast::FastStepOutcome::Value(value) => value,
+            crate::bytecode::vm_iter_fast::FastStepOutcome::Done => break,
+            crate::bytecode::vm_iter_fast::FastStepOutcome::Fallback => {
+                let step = crate::call_function_slice(&next, iterator.clone(), &[], env)?;
+                if !is_object_like(&step) {
+                    return Err(RuntimeError {
+                        thrown: None,
+                        message: format!("{context} iterator result is not an object"),
+                    });
+                }
+                if let Some(outcome) = crate::bytecode::vm_iter_fast::try_read_ordinary_iter_result(
+                    &step,
+                    env.realm().atoms(),
+                ) {
+                    match outcome {
+                        Some(value) => value,
+                        None => break,
+                    }
+                } else {
+                    if is_truthy(&property_value(step.clone(), "done", env)?) {
+                        break;
+                    }
+                    match property_value(step, "value", env) {
+                        Ok(value) => value,
+                        Err(error) => return Err(iterator_close_on_throw(&iterator, error, env)),
+                    }
+                }
+            }
         };
         if let Err(error) = visit(value, env) {
             return Err(iterator_close_on_throw(&iterator, error, env));

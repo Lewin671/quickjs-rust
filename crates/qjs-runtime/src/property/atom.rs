@@ -243,6 +243,15 @@ struct DomainState {
     shape_owner: RefCell<Weak<crate::value::layout::OwnerState>>,
     /// Lazily allocated bounded megamorphic cache (0 B until first megamorphic site).
     mega_cache: OnceCell<RefCell<Box<crate::property::mega_cache::MegaTable>>>,
+    /// Lazily interned string keys for the iteration protocol (`done`, `value`, `next`, `return`).
+    iter_keys: OnceCell<Box<WellKnownIterKeys>>,
+}
+
+pub(crate) struct WellKnownIterKeys {
+    pub(crate) done: KeyLease,
+    pub(crate) value: KeyLease,
+    pub(crate) next: KeyLease,
+    pub(crate) ret: KeyLease,
 }
 
 /// An owned atom interning domain. Cloning shares the domain.
@@ -367,6 +376,20 @@ impl AtomDomain {
         self.0.holder_epoch.set(next);
     }
 
+    /// Cached interned string keys for the iteration protocol (`done`, `value`,
+    /// `next`, `return`). Zero heap allocation or hash lookup after first use.
+    #[inline]
+    pub(crate) fn iter_keys(&self) -> &WellKnownIterKeys {
+        self.0.iter_keys.get_or_init(|| {
+            Box::new(WellKnownIterKeys {
+                done: self.intern("done"),
+                value: self.intern("value"),
+                next: self.intern("next"),
+                ret: self.intern("return"),
+            })
+        })
+    }
+
     pub(crate) fn new() -> Self {
         Self::with_limit(u32::MAX)
     }
@@ -393,6 +416,7 @@ impl AtomDomain {
             free_ids: RefCell::new(Vec::new()),
             shape_owner: RefCell::new(Weak::new()),
             mega_cache: OnceCell::new(),
+            iter_keys: OnceCell::new(),
             table: RefCell::new(AtomTable {
                 latin1_entries: NameMap::default(),
                 wide_entries: NameMap::default(),

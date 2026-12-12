@@ -421,12 +421,16 @@ pub(super) fn lower_single_op(
             t(d - 1),
             done_slot as u16,
         ),
-        Op::IteratorStep { done_slot } => RegInst::full(
+        Op::IteratorStep {
+            iterator_slot,
+            next_slot,
+            done_slot,
+        } => RegInst::full(
             RegOp::IteratorStep,
             0,
-            t(d - 2),
-            t(d - 2),
-            t(d - 1),
+            t(d),
+            iterator_slot as u16,
+            next_slot as u16,
             done_slot as u32,
         ),
         Op::IteratorRest { done_slot } => RegInst::full(

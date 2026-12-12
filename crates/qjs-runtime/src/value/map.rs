@@ -275,6 +275,62 @@ impl MapRef {
         self.0.entries.borrow().get(position)?.clone()
     }
 
+    /// Advances from `position` in a single borrow of the backing entries,
+    /// returning `Ok((key, value, next_position))` for the next live entry or
+    /// `Err(storage_len)` when exhausted.
+    #[inline]
+    pub(crate) fn step_from(&self, mut position: usize) -> Result<(Value, Value, usize), usize> {
+        let entries = self.0.entries.borrow();
+        let len = entries.len();
+        while position < len {
+            if let Some((key, value)) = &entries[position] {
+                return Ok((
+                    crate::bytecode::frame_bank::clone_value_fast(key),
+                    crate::bytecode::frame_bank::clone_value_fast(value),
+                    position + 1,
+                ));
+            }
+            position += 1;
+        }
+        Err(len)
+    }
+
+    /// Advances from `position` returning only the live key (avoiding cloning
+    /// the associated value when iterating `map.keys()`).
+    #[inline]
+    pub(crate) fn step_key_from(&self, mut position: usize) -> Result<(Value, usize), usize> {
+        let entries = self.0.entries.borrow();
+        let len = entries.len();
+        while position < len {
+            if let Some((key, _)) = &entries[position] {
+                return Ok((
+                    crate::bytecode::frame_bank::clone_value_fast(key),
+                    position + 1,
+                ));
+            }
+            position += 1;
+        }
+        Err(len)
+    }
+
+    /// Advances from `position` returning only the live value (avoiding cloning
+    /// the associated key when iterating `map.values()`).
+    #[inline]
+    pub(crate) fn step_value_from(&self, mut position: usize) -> Result<(Value, usize), usize> {
+        let entries = self.0.entries.borrow();
+        let len = entries.len();
+        while position < len {
+            if let Some((_, value)) = &entries[position] {
+                return Ok((
+                    crate::bytecode::frame_bank::clone_value_fast(value),
+                    position + 1,
+                ));
+            }
+            position += 1;
+        }
+        Err(len)
+    }
+
     /// Releases the storage once nothing is left to keep a position stable for.
     fn compact_if_sparse(&self) {
         if self.0.live.get() != 0 {

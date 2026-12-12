@@ -547,6 +547,7 @@ impl ObjectRef {
         }
     }
 
+    #[inline(always)]
     fn with_builtin_slot<R>(&self, f: impl FnOnce(&BuiltinSlot) -> Option<R>) -> Option<R> {
         match self.0.cold.get()? {
             ColdPayload::Slot(data) => f(&data.slot.borrow()),
@@ -556,6 +557,7 @@ impl ObjectRef {
         }
     }
 
+    #[inline(always)]
     fn with_builtin_slot_mut<R>(&self, f: impl FnOnce(&mut BuiltinSlot) -> Option<R>) -> Option<R> {
         match self.0.cold.get()? {
             ColdPayload::Slot(data) => f(&mut data.slot.borrow_mut()),
@@ -843,6 +845,17 @@ impl ObjectRef {
         });
     }
 
+    #[inline(always)]
+    pub(crate) fn with_array_iterator_slots_mut<R>(
+        &self,
+        f: impl FnOnce(&mut ArrayIteratorSlots) -> R,
+    ) -> Option<R> {
+        self.with_builtin_slot_mut(|slot| match slot {
+            BuiltinSlot::ArrayIterator(slots) => Some(f(slots)),
+            _ => None,
+        })
+    }
+
     pub(crate) fn set_string_iterator_slots(&self, slots: StringIteratorSlots) {
         self.set_builtin_slot(BuiltinSlot::StringIterator(slots));
     }
@@ -862,6 +875,17 @@ impl ObjectRef {
             }
             _ => None,
         });
+    }
+
+    #[inline(always)]
+    pub(crate) fn with_string_iterator_slots_mut<R>(
+        &self,
+        f: impl FnOnce(&mut StringIteratorSlots) -> R,
+    ) -> Option<R> {
+        self.with_builtin_slot_mut(|slot| match slot {
+            BuiltinSlot::StringIterator(slots) => Some(f(slots)),
+            _ => None,
+        })
     }
 
     pub(crate) fn set_map_iterator_slots(&self, slots: MapIteratorSlots) {
@@ -885,6 +909,17 @@ impl ObjectRef {
         });
     }
 
+    #[inline(always)]
+    pub(crate) fn with_map_iterator_slots_mut<R>(
+        &self,
+        f: impl FnOnce(&mut MapIteratorSlots) -> R,
+    ) -> Option<R> {
+        self.with_builtin_slot_mut(|slot| match slot {
+            BuiltinSlot::MapIterator(slots) => Some(f(slots)),
+            _ => None,
+        })
+    }
+
     pub(crate) fn set_set_iterator_slots(&self, slots: SetIteratorSlots) {
         self.set_builtin_slot(BuiltinSlot::SetIterator(slots));
     }
@@ -904,6 +939,33 @@ impl ObjectRef {
             }
             _ => None,
         });
+    }
+
+    #[inline(always)]
+    pub(crate) fn with_set_iterator_slots_mut<R>(
+        &self,
+        f: impl FnOnce(&mut SetIteratorSlots) -> R,
+    ) -> Option<R> {
+        self.with_builtin_slot_mut(|slot| match slot {
+            BuiltinSlot::SetIterator(slots) => Some(f(slots)),
+            _ => None,
+        })
+    }
+
+    /// Returns the intrinsic prototype kind if this object carries a built-in
+    /// synchronous iterator slot (`Array`, `String`, `Map`, or `Set`).
+    #[inline(always)]
+    pub(crate) fn builtin_iterator_intrinsic(
+        &self,
+    ) -> Option<crate::context::RealmPrototypeIntrinsic> {
+        use crate::context::RealmPrototypeIntrinsic as R;
+        self.with_builtin_slot(|slot| match slot {
+            BuiltinSlot::ArrayIterator(_) => Some(R::ArrayIterator),
+            BuiltinSlot::StringIterator(_) => Some(R::StringIterator),
+            BuiltinSlot::MapIterator(_) => Some(R::MapIterator),
+            BuiltinSlot::SetIterator(_) => Some(R::SetIterator),
+            _ => None,
+        })
     }
 
     pub(crate) fn set_regexp_string_iterator_slots(&self, slots: RegExpStringIteratorSlots) {

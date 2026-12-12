@@ -1139,12 +1139,22 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                 }
                                 break 'dispatch;
                             }
+                            RegOp::IteratorStep => {
+                                let inst = fetched.narrow::<{ RegOp::IteratorStep as u8 }>();
+                                crate::diagnostics::count!(dispatched_general_ops);
+                                if inline_data::try_fast_iterator_step(&mut regs, frame, inst) {
+                                    break 'seq inst.step();
+                                }
+                                break 'dispatch;
+                            }
                             RegOp::Typeof
                             | RegOp::NewArray
                             | RegOp::NewConstArray
                             | RegOp::NewObjectLiteral
                             | RegOp::NewObjectDataLiteral
-                            | RegOp::ForInKeyIsEnumerable => {
+                            | RegOp::ForInKeyIsEnumerable
+                            | RegOp::GetIterator
+                            | RegOp::IteratorClose => {
                                 crate::diagnostics::count!(dispatched_general_ops);
                                 let inst = fetched.narrow_inline_general();
                                 let raw = inst.raw();

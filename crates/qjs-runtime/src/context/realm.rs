@@ -193,6 +193,14 @@ impl RealmState {
         self.constructors[kind.index()].get().cloned()
     }
 
+    #[inline(always)]
+    pub(crate) fn constructor_prototype_ref(
+        &self,
+        kind: super::ConstructorIntrinsic,
+    ) -> Option<&ObjectRef> {
+        self.constructors[kind.index()].get()
+    }
+
     pub(crate) fn initialize_realm_prototype(
         &self,
         kind: super::RealmPrototypeIntrinsic,
@@ -209,6 +217,14 @@ impl RealmState {
         kind: super::RealmPrototypeIntrinsic,
     ) -> Option<ObjectRef> {
         self.realm_prototypes[kind.index()].get().cloned()
+    }
+
+    #[inline(always)]
+    pub(crate) fn realm_prototype_ref(
+        &self,
+        kind: super::RealmPrototypeIntrinsic,
+    ) -> Option<&ObjectRef> {
+        self.realm_prototypes[kind.index()].get()
     }
 
     pub(crate) fn initialize_intrinsic_constructor(
@@ -398,6 +414,11 @@ impl RealmState {
 
     pub(crate) fn well_known_symbol(&self, index: usize) -> Option<ObjectRef> {
         self.well_known_symbols.get()?.get(index).cloned()
+    }
+
+    #[inline(always)]
+    pub(crate) fn well_known_symbol_ref(&self, index: usize) -> Option<&ObjectRef> {
+        self.well_known_symbols.get()?.get(index)
     }
 
     pub(crate) fn number_prototype(&self) -> Option<ObjectRef> {

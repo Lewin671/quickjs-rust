@@ -808,6 +808,84 @@ impl ArrayRef {
         None
     }
 
+    /// True iff this array has no cold metadata (no holes, no own named/symbol
+    /// properties, untouched prototype seed), its seed is `realm`'s canonical
+    /// `%Array.prototype%` seed, and every index in `0..length` is stored densely.
+    #[inline]
+    pub(crate) fn is_plain_dense_in_realm(&self, realm: &crate::function::Realm) -> bool {
+        if self.0.cold.get().is_some() {
+            return false;
+        }
+        let Some(realm_seed) = realm.array_named_seed_ref() else {
+            return false;
+        };
+        self.0
+            .with_seed(|mine| std::ptr::eq(mine, realm_seed.as_ref()))
+            && self
+                .0
+                .elements
+                .try_borrow()
+                .is_ok_and(|elems| elems.len() == self.0.state.length())
+    }
+
+    /// True iff this array has no materialized own named/symbol properties and
+    /// still uses `realm`'s canonical `%Array.prototype%` seed (holes permitted).
+    #[inline]
+    pub(crate) fn has_default_seed_no_own_props(&self, realm: &crate::function::Realm) -> bool {
+        if self.0.materialized_named().is_some() {
+            return false;
+        }
+        let Some(realm_seed) = realm.array_named_seed_ref() else {
+            return false;
+        };
+        self.0
+            .with_seed(|mine| std::ptr::eq(mine, realm_seed.as_ref()))
+    }
+
+    /// Appends all dense elements into `out` in a single borrow. Caller must have
+    /// verified `is_plain_dense_in_realm` (or equivalent no-cold/dense check).
+    #[inline]
+    pub(crate) fn clone_dense_elements_into(&self, out: &mut Vec<Value>) {
+        let elements = self.0.elements.borrow();
+        out.reserve(elements.len());
+        for value in elements.iter() {
+            out.push(crate::bytecode::frame_bank::clone_value_fast(value));
+        }
+    }
+
+    /// Extracts all elements from a plain dense array (`cold.is_none()` and
+    /// `elements.len() == length`). Moves the backing `Vec` in O(1) when this
+    /// handle is the sole owner; otherwise clones the slice in one borrow.
+    #[inline]
+    pub(crate) fn try_take_plain_dense_elements(self) -> Result<Vec<Value>, Self> {
+        if self.0.cold.get().is_some() {
+            return Err(self);
+        }
+        let len = self.0.state.length();
+        let taken = {
+            let Ok(mut elements) = self.0.elements.try_borrow_mut() else {
+                return Err(self);
+            };
+            if elements.len() != len {
+                None
+            } else if self.is_last_reference() {
+                let taken = std::mem::take(&mut *elements);
+                self.0.state.set_length(0);
+                Some(taken)
+            } else {
+                let mut out = Vec::with_capacity(len);
+                for value in elements.iter() {
+                    out.push(crate::bytecode::frame_bank::clone_value_fast(value));
+                }
+                Some(out)
+            }
+        };
+        match taken {
+            Some(values) => Ok(values),
+            None => Err(self),
+        }
+    }
+
     pub(crate) fn direct_dense_index_value(&self, index: usize) -> Option<Value> {
         if index >= self.0.state.length()
             || self.0.has_hole(index)

@@ -82,7 +82,8 @@ pub(crate) use conversion::{
 };
 use function::{Function, NativeFunction};
 pub(crate) use function::{
-    call_field_initializer, call_function, construct_function, ensure_constructor,
+    call_field_initializer, call_function, call_function_slice, construct_function,
+    ensure_constructor,
 };
 pub(crate) use property::{
     PropertyKey, array_as_prototype_slot, array_has_own_js_property,

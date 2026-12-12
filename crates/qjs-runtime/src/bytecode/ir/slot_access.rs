@@ -125,9 +125,18 @@ impl Op {
                     visit(slot, ObserveRead);
                 }
             }
-            Self::AsyncIteratorComplete { done_slot }
-            | Self::IteratorStep { done_slot }
-            | Self::IteratorRest { done_slot } => visit(*done_slot, ObserveWrite),
+            Self::AsyncIteratorComplete { done_slot } | Self::IteratorRest { done_slot } => {
+                visit(*done_slot, ObserveWrite)
+            }
+            Self::IteratorStep {
+                iterator_slot,
+                next_slot,
+                done_slot,
+            } => {
+                visit(*iterator_slot, ObserveRead);
+                visit(*next_slot, ObserveRead);
+                visit(*done_slot, ObserveWrite);
+            }
             Self::ObjectRestExcluding { excluded } => {
                 for item in excluded {
                     if let ObjectRestExclusion::Local(slot) = *item {

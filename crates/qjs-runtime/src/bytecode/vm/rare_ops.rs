@@ -139,7 +139,7 @@ impl Vm<'_, '_> {
                 self.async_iterator_complete(inst.a, inst.b, inst.c as usize)?;
             }
             RegOp::IteratorStep => {
-                self.iterator_step(inst.a, inst.b, inst.c, inst.imm as usize)?;
+                self.iterator_step(inst.a, inst.b as usize, inst.c as usize, inst.imm as usize)?;
             }
             RegOp::IteratorRest => {
                 self.iterator_rest(inst.a, inst.b, inst.c, inst.imm as usize)?;

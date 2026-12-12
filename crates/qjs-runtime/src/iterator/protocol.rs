@@ -3,7 +3,7 @@
 //! `IteratorClose` variants (swallowing for a normal completion, preserving the
 //! pending error for an abrupt one).
 
-use crate::{RuntimeError, Value, call_function, is_truthy, property_value};
+use crate::{RuntimeError, Value, call_function_slice, is_truthy, property_value};
 
 fn is_object_value(value: &Value) -> bool {
     matches!(
@@ -25,7 +25,7 @@ pub(super) fn iterator_step(
     next: &Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Option<Value>, RuntimeError> {
-    let result = call_function(next.clone(), iterator.clone(), Vec::new(), env, false)?;
+    let result = call_function_slice(next, iterator.clone(), &[], env)?;
     if !is_object_value(&result) {
         return Err(RuntimeError {
             thrown: None,
@@ -61,7 +61,7 @@ pub(super) fn iterator_close(
     ) {
         return Ok(());
     }
-    let result = call_function(return_method, iterator.clone(), Vec::new(), env, false)?;
+    let result = call_function_slice(&return_method, iterator.clone(), &[], env)?;
     if is_object_value(&result) {
         return Ok(());
     }
@@ -86,7 +86,7 @@ pub(super) fn iterator_close_on_throw(
             crate::ValueView::Null | crate::ValueView::Undefined
         )
     {
-        let _ = call_function(return_method, iterator.clone(), Vec::new(), env, false);
+        let _ = call_function_slice(&return_method, iterator.clone(), &[], env);
     }
     error
 }

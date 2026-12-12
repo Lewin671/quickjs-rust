@@ -72,6 +72,9 @@ mod vm_frame_init;
 mod vm_generator;
 mod vm_import;
 mod vm_iter;
+pub(crate) mod vm_iter_fast;
+#[cfg(test)]
+mod vm_iter_fast_tests;
 mod vm_jobs;
 mod vm_literals;
 mod vm_module;
