@@ -27,17 +27,18 @@
   `python3 -m tools.benchmark --dry-run`. Only then book phase 1; the chain is
   five serialized `--timing` jobs and roughly a day of host time, so do not
   start it while a shorter job on the critical path is waiting.
-  **Consequence to plan around:** `layout_policy.py` binds
-  `development_manifest_sha256` to `digest(development-preview.json)` and
-  requires the policy's `development/*` set to equal `opportunity_ids()`, so
-  once that eleventh suite exists on a branch, **a job that loads v7 from that
-  branch fails**. Scope of the hazard, checked 2026-12-12: nothing in
-  `tools/benchmark/tests/` or `scripts/` pins the committed v7 bytes (the only
-  committed policy a test loads is `fat16-layout-v2`, which has no development
-  lane), and no committed `tasks/performance-units/*.json` references v7, so
-  `check.sh` is unaffected. Only ad-hoc measurement jobs that pass the v7 path
-  explicitly -- screens, panels, acceptance -- must be booked from `main` or
-  another branch without the entry. Commit the manifest entry and v8 together.
+  **A tooling change comes first.** An earlier note here said `check.sh` was
+  unaffected by the eleventh suite; that was wrong, and so was the check behind
+  it. `development_manifest_sha256` is bound by v3 through v7, tests load the
+  committed bytes of v3-v6, and `load_policy` validates it against the live
+  manifest whatever `live` is -- so `check.sh` does break. Worse, phase 5's
+  publisher loads its parent with `live=True`, so **it cannot load v7 while the
+  eleventh suite exists**: the additive path is not expressible as written, and
+  T057's v2 parent only escaped because it predates the lane. The decided fix,
+  its rejected alternatives and the revised order are in
+  [the manifest-growth record](diagnostics/T083-manifest-growth/README.md):
+  land the tooling change first as its own unit, then the suite entry, then the
+  chain, then the entry and v8 together.
 
 ## Goal
 
