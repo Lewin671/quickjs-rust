@@ -300,3 +300,95 @@ iMac rescreen `20261211T234816Z-t082-a1lex-rescreen` submitted: six layouts x
 five pairs x 86 cases, the **single** transition A->D, since both round-1
 rejects are repaired and one transition is the shipping question at half the
 host time. Remote `command.sh` verified at 6,986 bytes with both full shas.
+
+## Round-2 rescreen verdict: the arm64 fix did not hold on x86
+
+`20261211T234816Z-t082-a1lex-rescreen` finished exit `0` after 4,549 s, both
+transitions complete, `T082_GUARD ok`, light background activity in 2 samples
+(below the disturbance threshold). Portfolio is a clear win:
+
+| per layout offset | 0 | 16 | 32 | 240 | 512 | 1008 |
+|---|---:|---:|---:|---:|---:|---:|
+| geomean instructions | 0.9830 | 0.9826 | 0.9830 | 0.9828 | 0.9829 | 0.9828 |
+| geomean wall | 0.9767 | 0.9747 | 0.9623 | 0.9697 | 0.9761 | 0.9702 |
+
+Every lane ceiling holds in all six layouts (`broad`, `development`,
+`external`, `sentinel`, `portfolio`, each `0/6` over). `3d-raytrace` is an
+instruction control event at 1.0226 and the panel resolves it, because the
+median stays under the 1.03 hard cap. `bitops-bitwise-and` did not even
+register as an event.
+
+**One case still rejects, the same one as round 1.**
+
+```
+sentinel/heterogeneous_property_read   (manifest: critical = true)
+  insn median [1.0350 1.0351 1.0352 1.0352 1.0351 1.0352]
+  insn min    [1.0349 1.0350 1.0351 1.0350 1.0350 1.0350]
+  wall median [1.0575 1.1038 1.0717 1.0918 1.0859 1.1179]  band 1.0268
+```
+
+`min == median` to four digits in all six layouts: a deterministic +3.5%, and
+it breaks both v7 rules independently (the `max(1.01, instruction_band)` floor
+with the 1.03 median hard cap, and six-layout wall persistence).
+
+x86 attribution across the two screens: A->A1 `1.0452`, A1->C (Stage Lex)
+`1.0000`, A->D `1.0352`. Stage Lex is innocent; the round-2 repair recovered
+1.0 of the 4.5 points. A1 alone is still worth keeping on x86 -- its own
+portfolio is geomean instructions 0.992 and wall 0.978 -- so the case is a
+repair target, not a reason to revert A1.
+
+### The measurement trap this exposed
+
+arm64, median of 7, `instructions retired`, same iteration count:
+
+| | A `f569ef18` | A1 `98f66ead` | D `c80b8170` |
+|---|---:|---:|---:|
+| instructions | 3,745,006,141 | 3,871,730,732 | 3,748,267,068 |
+| vs A | -- | 1.0338 | **1.00088** |
+
+arm64 reports the case fixed; x86 reports 1.0352. The round-2 record above
+accepted the arm64 number as evidence that finding 1 was closed. **It was
+not.** For this case a local arm64 instruction count is not a pass signal,
+and the only locally checkable gate is the x86 cross-build disassembly.
+
+### Mechanism: the call takes more than six arguments
+
+`run_frame_dispatch::<false>` makes exactly one call for the slow/non-mono
+named read in every revision; what changed is its calling convention.
+
+| | A `f569ef18` | A1 `98f66ead` | D `c80b8170` |
+|---|---|---|---|
+| callee | `CacheData::get_slow_into` | `CacheData::get_slow` (75 B wrapper) | `try_fast_get_named_non_mono_reg` (1,682 B) |
+| arguments | self + 5 | self + 5, via an `Option<Value>` round trip | 8 (`regs, meta, src, dst, clear_src, site`) |
+| stack arguments | **0** | 0 | **2** (`pushq %rax`, `pushq %r11`) |
+
+Both prologues save the same registers (rbp/r15/r14/r13/r12/rbx + rax), so
+outlining is not the cost. x86-64 SysV has six integer argument registers; the
+seventh and eighth go through memory, and the callee reloads them
+(`movl 0x18(%rbp), %eax`, `movq 0x10(%rbp), %r14`) and then re-derives the
+register pair it was handed indirectly (`movq (%rdi,%r8,8), %r15`,
+`movq (%rdi,%rcx,8), %rbx`) plus `as_object`. That is ~12-14 instructions per
+named read; three reads per iteration against a ~974-instruction loop body
+gives the +3.5% measured.
+
+AArch64 passes eight integer arguments in registers, so the pushes and
+reloads do not exist and only the register-window re-derivation remains
+(~3 instructions, ~0.1%) -- which is precisely the arm64 1.00088. The same
+source, one ABI that spills and one that does not.
+
+### Round-3 prescription
+
+The non-monomorphic named read must reach `CacheData::get_slow_into` with at
+most six register arguments and **zero stack arguments**, with
+`(obj_ref, dst_slot)`, the same-register fallback and `as_object` resolved by
+the caller -- the shape A already had. `clear_src` and the `assign_dst`
+counter stay in the caller after the call returns rather than becoming
+parameters. A1's drop collapse must survive: `drop_erased_header` call sites
+stay `<= 2`, and the `Option<Value>` round trip must not come back for the
+monomorphic path either. `(%rbp)` has headroom for moving the resolution back
+into the caller (A 230 at the ceiling, D 184); size `< 14,880 B` and
+`subq <= 152` do not.
+
+The source shape is the implementer's call; the gate is the disassembly, and
+the one thing that must not appear is a seventh argument. Brief:
+`tmp/qjs-ng-gap/feedback-a1-lex-r3.md` (outside the repo).

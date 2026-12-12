@@ -25,19 +25,27 @@
   `8a536148`, so not caused by Stage Lex; it also likely keeps
   `FreshIterationScope` alive for top-level `for (let ...)`. Gets its own task
   if Stage Lex closes without it.
-- Next action: adjudicate iMac rescreen
-  `20261211T234816Z-t082-a1lex-rescreen` (six layouts x five pairs x 86
-  cases, the single transition A `f569ef18` -> D `c80b8170` on
-  `lead/t082-a1-lex-integrate`), expecting zero rejects and control events on
-  `external/sunspider-1.0/3d-raytrace` and `.../bitops-bitwise-and` for the
-  panel to resolve; then the formal 30-block plus held-out panel at four
-  workers, then merge; then attribute and freeze **Stage Iter** (decision 4).
-  Round 1's screen rejected A->C on `sentinel/heterogeneous_property_read`;
-  both that and the non-blocking Stage Lex captured-cell tax are repaired and
-  lead-verified at D (`check.sh` and `compare-qjs.sh` exit `0`, all four ASM
-  hard bounds held, 17 correctness shapes matching NG). Verdicts, mechanisms,
-  the ruled-out hypothesis and the D numbers:
-  [A1+Lex evidence](diagnostics/T082-a1-lex/README.md).
+- Next action: land the round-3 repair of
+  `sentinel/heterogeneous_property_read`, then re-verify. The rescreen
+  `20261211T234816Z-t082-a1lex-rescreen` (A `f569ef18` -> D `c80b8170`) came
+  back exit `0` with a winning portfolio -- geomean instructions 0.9828, wall
+  0.9702, every lane ceiling under in all six layouts -- but **one reject
+  survives**: that case is a deterministic +3.5% instructions on x86
+  (`min == median` in all six layouts) and over the wall band in all six. The
+  mechanism is an ABI one, not a logic one: the non-mono named read is now
+  called with eight arguments, so x86-64 SysV spills the seventh and eighth to
+  the stack while AArch64 passes all eight in registers -- which is why the
+  local arm64 count said 1.0009 and the acceptance host says 1.0352. **For
+  this case an arm64 instruction count is not a pass signal.** Stage Lex is
+  innocent (A1->C is 1.0000) and A1 alone is still a win on x86 (0.992 /
+  0.978), so this is a repair, not a revert. Round 3 is delegated to the peer
+  on `agent/t082-a1-lex/agy` with a hard gate: zero stack arguments at that
+  call site, `drop_erased_header <= 2`, size `< 14,880 B`, `subq <= 152`,
+  `(%rbp) <= 230`. Then one targeted x86 single-case measurement before
+  spending another full screen, then the formal 30-block plus held-out panel
+  at four workers, then merge; then attribute and freeze **Stage Iter**
+  (decision 4). Verdicts, the ABI mechanism, the D numbers and the ruled-out
+  hypothesis: [A1+Lex evidence](diagnostics/T082-a1-lex/README.md).
 
 ## Goal
 
