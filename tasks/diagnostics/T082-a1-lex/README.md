@@ -677,3 +677,112 @@ case under band here is not a pass. `screen.py` also hardcodes
 `decision_evidence: false` and runs serially, while v7 binds
 `case-shards-v1` with four workers, so `layout_rule.evaluate` refuses a
 screen packet outright.
+
+## Correction: the `subq <= 152` pre-gate figure was a parsing artifact
+
+Every `subq <= 152` reading earlier in this record is wrong. Re-measured on the
+same four x86_64 cross-builds with a parser that strips the address-and-bytes
+prefix by regex, `run_frame_dispatch::<false>` contains **12** `subq`
+instructions at A and **11** at r4, confirmed independently with
+`llvm-objdump | grep -c $'\tsubq'`. No plain metric on that function yields 152:
+at A, `%rsp` references are 22, `pushq` 72, `popq` 11. Treat 152 as noise from
+the same tab-splitting bug that once reported `subq=0 callq=0`, and do not
+reuse it as a bound.
+
+The other three bounds do reproduce and still hold, so only this row changes:
+
+| bound | A | D | E | r4 | limit |
+|---|---|---|---|---|---|
+| `run_frame_dispatch::<false>` size | 14,872 | 13,982 | 14,574 | **13,950** | `< 14,880` |
+| `subq` | 12 | 12 | 12 | **11** | `<= 12` (was mis-stated as 152) |
+| `(%rbp)` refs | 230 | 184 | 150 | **191** | `<= 230` |
+| `drop_erased_header` calls | 27 | 2 | 2 | **2** | `<= 2` |
+| `%rbx`/`%r12` loop-pointer writes | 2/3 | 2/3 | 2/3 | **2/3** | preserved |
+| `pushq` at the `get_slow_into` call | 0 | n/a | 0 | **0** | `0` |
+| `pushq` at the `try_fast_get_index` call | 5 | 5 | 5 | **0** | `0` |
+| `subq $N, %rsp` at that call | 1 | 1 | 1 | **0** | `0` |
+| `Vm::dispatch::<false>` size | 4,380 | 4,380 | 4,380 | **4,380** | unchanged |
+
+D has no `get_slow_into` call site because its slow read went through
+`get_slow_into_inline`; that is where its two stack arguments were.
+
+Supporting stack metrics at r4, all moving the right way: `pushq` 72 -> 62,
+`popq` 11 -> 6, `%rsp` references 22 -> 20.
+
+The runner is `/tmp/pregate2.py`, which is not durable evidence. What matters is
+the method: match a symbol with `^[0-9a-f]+ <(.*)>:$` (splitting on `<` truncates
+`::<false>` and silently matches nothing), strip each line's prefix with
+`re.sub(r'^\s*[0-9a-f]+:\s*(?:[0-9a-f]{2} )+\s*','',line)`, and count outgoing
+stack arguments only between the preceding `callq`/`jmpq`/`retq` and the call
+under test.
+
+## Round 4: the index-read ABI repair (`a79d2f06`)
+
+One commit on `agent/t082-a1-lex-r4/agy`, based on the merge point `2c1beb28`,
+four files, `+523/-476`. `try_fast_get_index` now takes
+`(&mut RegWindow, &ActiveFrameCache, OpInst<{RegOp::GetPropIndex}>)` -- three
+pointer arguments -- and the dispatch arm stops unpacking
+`raw.{a,b,c,imm,flags}` and stops loading `frame.tables()`.
+
+Lead review, the four places this could have gone wrong:
+
+1. **Tightening the `OpSpec` is sound.** `GetPropIndex` moves from the
+   conservative `OpSpec::OTHER` to `(Reg, OptReg, RegIfBIsNoReg, Other)`. The
+   producer-side `reg_lower/verify.rs` already constrains it exactly as it
+   constrains `GetPropNamed`: `a` is a written register (`check_local_128` under
+   `FLAG_DST_ASSIGN_LOCAL`, else `check_temp_dst`), `b == NO_REG` implies
+   `check_local(c)`, otherwise `check_reg(b)` and `c == NO_REG` is asserted, and
+   there is no site-table assertion on `imm` (hence `ImmKind::Other`). So the
+   new spec only states what the producer already guarantees. `SetPropIndex`
+   stays `OTHER`. The new `index_target()` carries a `const` assert that it can
+   only be used where `SPEC.b` is `OptReg` and `SPEC.c` is `RegIfBIsNoReg`, and
+   its `b == NO_REG` test is equivalent to the old `c != NO_REG` test under that
+   same verified invariant.
+2. **The dense-read fallback chain is value-equivalent.**
+   `direct_dense_index_fast` returns `Some` only when `cold.get().is_none()`,
+   and both disqualifiers consult `cold`: `has_hole` is
+   `cold_if_present().is_some_and(..)` and `has_property_at_index` goes through
+   `materialized_named()`, which is `cold.get()?.named.get()`. So a `fast` hit
+   implies `direct_dense_index_value` would return the same element, and the
+   fallback preserves the old behaviour whenever `fast` declines. This is also
+   the reader the computed-index sibling `try_fast_get_prop_dense_hot` already
+   uses, so `a[0]` and `a[i]` now share it.
+3. **Honouring `FLAG_GET_NAMED_STATIC` is not a new assumption.**
+   `reg_lower/static_locals.rs` already sets that flag on `GetPropIndex` in the
+   *same match arm* as `GetPropNamed`, and only after `check_assign(a)` and
+   `check_read(c)` succeed -- precisely the two facts the fast path used to
+   re-establish dynamically. The old `try_fast_get_index` simply never read the
+   flag and paid the dynamic check every time. Debug builds assert the strict
+   per-slot authority through `debug_fast_assign_slot` / `debug_fast_read_slot`,
+   which use the exact `slot < 128 && u128 bit` test.
+4. **The shared `*_hot` helpers behave differently, in the safe direction.**
+   `fast_read_slot_hot` / `fast_assign_slot_hot` test `slot < 64` against a u64
+   mask, where the old inline code tested `slot >= 128` against a u128 mask.
+   For slots 64..127 without the blanket flag the new code is *more*
+   conservative and falls to the generic op, which is always safe. With
+   `ALL_LOCALS_FAST_READ` set it accepts slots the old code rejected, which is
+   correct by that flag's documented meaning -- every local in `0..num_locals`
+   is authoritative and initialised. Watch `broad/many_locals_call`,
+   `broad/local_read` and `broad/property_read` for the conservative direction.
+
+The `unchecked/spec.rs` split was forced, not optional: `unchecked/mod.rs` was
+at 1,999 lines against the 2,000-line guard, so the new accessors did not fit.
+Extracting the pure `const` opcode specification is a clean semantic boundary
+and the invariant owner stays `unchecked`. One nit, not a blocker: the moved
+types are declared `pub(in crate::bytecode::vm)` where
+`pub(in crate::bytecode::vm::unchecked)` would be tighter.
+
+Lead verification at `a79d2f06`: branch scope ok (4 files, all under
+`crates/qjs-runtime`), `./scripts/check.sh` exit `0` with 5,176 Test262 subset
+cases and `./scripts/compare-qjs.sh` exit `0`, both run by the lead in a
+checkout that has submodules. Pre-gate values are in the correction table
+above; the headline is `try_fast_get_index`'s call site going from five `pushq`
+plus a `subq` to **zero of each**, with `run_frame_dispatch::<false>` at 13,950
+bytes, smaller than every other revision in the chain.
+
+`a79d2f06` is a direct descendant of `2c1beb28`, so taking it is a
+fast-forward and the measurement target is that commit itself, not a new merge.
+
+Queued the corrected cheap tier as `20261212T052543Z-t082-a1lex-cheap86`
+(A `f569ef18` -> `a79d2f06`, all 86 cases, natural layout, five pairs) before
+spending a six-layout acceptance.
