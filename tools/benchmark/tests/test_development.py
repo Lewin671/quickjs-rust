@@ -66,6 +66,7 @@ from tools.benchmark.process import ProcessResult
 EXPECTED_IDS = frozenset(
     {
         "development/big.js/arith",
+        "development/d3-delaunay/tessellate",
         "development/diff/compare",
         "development/graphlib/paths",
         "development/immutable/persistent",
@@ -108,8 +109,8 @@ class DevelopmentManifestTests(unittest.TestCase):
         self.assertEqual(manifest.preview_id, "quickjs-development-preview-v2")
         self.assertFalse(self.data["claim_eligible"])
         self.assertEqual(manifest.role, "development")
-        self.assertEqual(len(manifest.suites), 10)
-        self.assertEqual(sum(len(suite.cases) for suite in manifest.suites), 10)
+        self.assertEqual(len(manifest.suites), 11)
+        self.assertEqual(sum(len(suite.cases) for suite in manifest.suites), 11)
         self.assertTrue(
             all(case.role == "development" for suite in manifest.suites for case in suite.cases)
         )

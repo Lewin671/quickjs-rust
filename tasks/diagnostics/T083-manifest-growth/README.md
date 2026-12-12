@@ -104,15 +104,24 @@ against a temporary eleven-suite manifest: the archived-policy and publisher
 failures disappear. `./scripts/check.sh` exit 0.
 
 **Operational fact worth keeping.** `benchmarks/performance-policy.json` binds
-an `aggregate_sha256` over **72** hosted implementation files, and both
-`layout_policy.py` and `layout_development_qualification.py` are among them, as
-is `benchmarks/development-preview.json`. So *any* commit touching those files
-must re-pin the aggregate with
-`_implementation_sha256(ROOT, PREVIEW_IMPLEMENTATION_FILES)`; there is no
-one-line change to this tooling. This commit moves it from
-`cbe5d517...` to `f94d96f8...`, and the suite-entry commit will move it again.
+an `aggregate_sha256` over **72** hosted implementation files -- almost all of
+`tools/benchmark/*.py`, plus `benchmarks/external-corpora.json` and
+`benchmarks/external-preview.json`. `layout_policy.py` and
+`layout_development_qualification.py` are among them, so *any* commit touching
+those files must re-pin the aggregate with
+`_implementation_sha256(ROOT, PREVIEW_IMPLEMENTATION_FILES)`. There is no
+one-line change to this tooling. This commit moves it from `cbe5d517...` to
+`f94d96f8...`.
 
-What the suite-entry commit still owes, now separated from the above: the
-manifest content guards in `test_development.py`
-(`len(manifest.suites) == 10`, the case count, and `EXPECTED_IDS`), and another
-aggregate re-pin.
+**Correction, recorded because the commit message got it wrong and is already
+pushed.** `benchmarks/development-preview.json` is **not** among the 72, and
+the suite-entry commit therefore owes no aggregate re-pin. The first run
+against an eleven-suite manifest reported `655a6300... != cbe5d517...`, and
+that value came from the *source* edits in this change, not from the manifest;
+both were present at once and the two causes were conflated. Re-pinning with
+the eleventh suite in place leaves the aggregate at `f94d96f8...`, unchanged,
+which is the check that settles it.
+
+So the suite-entry commit owes exactly one thing beyond the entry: the three
+manifest content guards in `test_development.py` -- the suite count, the case
+count, and `EXPECTED_IDS`.

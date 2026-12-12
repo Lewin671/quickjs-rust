@@ -12,6 +12,10 @@
           "reference_median_ns": 818999276.5,
           "timeout_seconds": 60
         },
+        "d3-delaunay/tessellate": {
+          "reference_median_ns": 850000000.0,
+          "timeout_seconds": 60
+        },
         "diff/compare": {
           "reference_median_ns": 1756392327.0,
           "timeout_seconds": 60
@@ -475,6 +479,47 @@
         "sha256": "a0fce2b8ccde6bb23b622242f70444972da50d5a629dacb374a1c34c00d43f48",
         "tarball_url": "https://registry.npmjs.org/@dagrejs/graphlib/-/graphlib-4.0.5.tgz",
         "version": "4.0.5"
+      },
+      "reporting_rule": "Development lane: may be profiled and may rank in the opportunity queue; never a leaderboard score and never an official benchmark result."
+    },
+    {
+      "cases": [
+        {
+          "driver": {
+            "path": "benchmarks/development/d3-delaunay.js",
+            "sha256": "09cab7fec33f417477c7f42b73827abe836dc907b57d4a1074f12ba9956d2100"
+          },
+          "expected_checksum": "edf5e468",
+          "files": [
+            {
+              "path": "dist/d3-delaunay.js",
+              "sha256": "8a77df6ab77345f39106bdf019cb6a2d65209d6bc2cd5d86af79a312806da1b6"
+            }
+          ],
+          "id": "tessellate",
+          "role": "development"
+        }
+      ],
+      "id": "d3-delaunay",
+      "license_review": {
+        "evidence_urls": [
+          "https://www.npmjs.com/package/d3-delaunay/v/6.0.6"
+        ],
+        "redistribute_source_in_artifact": false,
+        "status": "execution-only"
+      },
+      "name": "d3-delaunay",
+      "package": {
+        "integrity": "sha512-DMQIEvSJhZCB6pwedcXaAlQ+MeKU5LlM2XakKtc73b/VM+RBiI1SRXycOEOKg2jsKj4zZ9F0KGYG6nCGwwWu/g==",
+        "license": "ISC",
+        "license_evidence_urls": [
+          "https://www.npmjs.com/package/d3-delaunay/v/6.0.6"
+        ],
+        "name": "d3-delaunay",
+        "registry": "npm",
+        "sha256": "642eef95edb32cba9b7c7d2d6dc0c201fad3f7ce4f9a45c5c13c0f253b8621d1",
+        "tarball_url": "https://registry.npmjs.org/d3-delaunay/-/d3-delaunay-6.0.6.tgz",
+        "version": "6.0.6"
       },
       "reporting_rule": "Development lane: may be profiled and may rank in the opportunity queue; never a leaderboard score and never an official benchmark result."
     }
