@@ -161,13 +161,12 @@ pub(super) fn try_mul<'s, 'c, const SLOW: bool>(
 
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn try_add_const<'s, const SLOW: bool>(
+pub(super) fn try_add_const<'s, 'c, const SLOW: bool>(
     regs: &mut RegWindow<'s, '_>,
-    tables: &VerifiedTables<'s, '_>,
+    tables: &VerifiedTables<'s, 'c>,
+    frame: FrameRef<'s, 'c>,
     active: &ActiveFrameCache,
-    meta: FrameMeta<'_>,
-    constants: &[Value],
-    inst: OpInst<'s, '_, { RegOp::AddConst as u8 }>,
+    inst: OpInst<'s, 'c, { RegOp::AddConst as u8 }>,
 ) -> bool {
     let flags = inst.flags();
     let dst = inst.reg_a();
@@ -197,24 +196,17 @@ pub(super) fn try_add_const<'s, const SLOW: bool>(
         }
         return true;
     }
-    inline_data::try_binary_const_miss(
-        regs.as_slice_mut(tables),
-        active,
-        meta,
-        constants,
-        inst.raw(),
-    )
+    inline_data::try_binary_const_miss(regs.reborrow(), frame, inst.as_non_term())
 }
 
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn try_strict_eq_const<'s, const SLOW: bool>(
+pub(super) fn try_strict_eq_const<'s, 'c, const SLOW: bool>(
     regs: &mut RegWindow<'s, '_>,
-    tables: &VerifiedTables<'s, '_>,
+    tables: &VerifiedTables<'s, 'c>,
+    frame: FrameRef<'s, 'c>,
     active: &ActiveFrameCache,
-    meta: FrameMeta<'_>,
-    constants: &[Value],
-    inst: OpInst<'s, '_, { RegOp::StrictEqConst as u8 }>,
+    inst: OpInst<'s, 'c, { RegOp::StrictEqConst as u8 }>,
 ) -> bool {
     let flags = inst.flags();
     let dst = inst.reg_a();
@@ -243,13 +235,7 @@ pub(super) fn try_strict_eq_const<'s, const SLOW: bool>(
         store_bool_slot(regs.get_mut(dst), eq);
         return true;
     }
-    inline_data::try_binary_const_miss(
-        regs.as_slice_mut(tables),
-        active,
-        meta,
-        constants,
-        inst.raw(),
-    )
+    inline_data::try_binary_const_miss(regs.reborrow(), frame, inst.as_non_term())
 }
 
 #[cfg_attr(debug_assertions, inline(never))]

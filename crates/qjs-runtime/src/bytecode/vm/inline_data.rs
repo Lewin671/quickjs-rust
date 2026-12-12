@@ -74,6 +74,16 @@ fn init_authoritative_local_under_128(
             meta.bytecode().locals.len(),
             meta.direct_eval_with_stack(),
         );
+        if (meta.header_flags() & crate::bytecode::frame_bank::PROMOTED_RO_UPVALUES) != 0
+            && let Some(tpl) = meta.bytecode().direct_leaf_template()
+        {
+            expected.fast_read_locals |= active_mut.fast_read_locals & tpl.received_upvalue_mask;
+            expected.fast_local_flags = super::frame_access::compute_fast_local_flags(
+                tpl.all_locals_mask,
+                expected.fast_read_locals,
+                expected.fast_assign_locals,
+            );
+        }
         debug_assert_eq!(active_mut.fast_store_locals, expected.fast_store_locals);
         debug_assert_eq!(active_mut.fast_read_locals, expected.fast_read_locals);
         debug_assert_eq!(active_mut.fast_assign_locals, expected.fast_assign_locals);
@@ -1023,76 +1033,86 @@ fn try_binary_miss_cold<'s, 'c>(
     }
 }
 
-/// Shared out-of-line miss handler for specialized `AddConst`/`StrictEqConst`
-/// ops: handles in-place `AddConst` on `FAST_CAPTURED_CELLS` upvalues inline
-/// with a single lock-free `BindingCell` update, delegating everything else to
+/// Shared 3-pointer out-of-line miss handler for specialized
+/// `AddConst`/`StrictEqConst` ops: handles in-place `AddConst` on
+/// `FAST_CAPTURED_CELLS` upvalues inline with a single lock-free `BindingCell`
+/// update and zero stack-argument spills, delegating everything else to
 /// `try_binary_const_miss_cold`.
 #[inline(never)]
-pub(super) fn try_binary_const_miss(
-    regs: &mut [Value],
-    active: &ActiveFrameCache,
-    meta: FrameMeta<'_>,
-    constants: &[Value],
-    inst: &RegInst,
+pub(super) fn try_binary_const_miss<'s, 'c>(
+    regs: RegWindow<'s, '_>,
+    frame: FrameRef<'s, 'c>,
+    inst: NonTermInst<'s, 'c>,
 ) -> bool {
-    let flags = inst.flags & !FLAG_SPEC_BIN_STATIC;
+    let raw = inst.raw();
+    let flags = raw.flags & !FLAG_SPEC_BIN_STATIC;
     let lhs_local = (flags & FLAG_BIN_LHS_LOCAL) != 0;
     let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
-    let hf = meta.header_flags();
-    if inst.op == RegOp::AddConst
+    let hf = frame.header_flags();
+    if raw.op == RegOp::AddConst
         && assign_dst
         && lhs_local
-        && inst.a == inst.b
+        && raw.a == raw.b
         && (hf & FAST_CAPTURED_CELLS) != 0
-        && (inst.a as usize) < FAST_RECEIVED_INDEX_BITS
-        && let Some(right) = constants.get(inst.c as usize).and_then(Value::as_number)
-        && let Some(owner) = meta.callee_fn()
+        && (raw.a as usize) < FAST_RECEIVED_INDEX_BITS
+        && let Some(right) = frame
+            .tables()
+            .constants()
+            .get(raw.c as usize)
+            .and_then(Value::as_number)
+        && let Some(owner) = frame.meta().callee_fn()
     {
-        let slot = inst.a as usize;
-        let idx = meta.bytecode().fast_received_index[slot];
+        let slot = raw.a as usize;
+        let bc = frame.bytecode();
+        let idx = bc.fast_received_index[slot];
         if idx != u8::MAX
             && let Some(cell) = owner.upvalues.get(usize::from(idx))
         {
+            let active = frame.active_ref().get();
             if has_realm_slot_bit(active.initialized_mutable_slots, slot) {
                 if cell.try_update_initialized_mutable_number(right) {
                     return true;
                 }
             } else if (hf & HAS_MODULE_IMPORTS) == 0
-                && !meta.bytecode().is_direct_eval_code()
+                && !bc.is_direct_eval_code()
                 && cell.try_update_lexical_number(right)
             {
                 return true;
             }
         }
     }
-    try_binary_const_miss_cold(regs, active, meta, constants, inst, flags)
+    try_binary_const_miss_cold(regs, frame, inst, flags)
 }
 
 #[cold]
 #[inline(never)]
-fn try_binary_const_miss_cold(
-    regs: &mut [Value],
-    active: &ActiveFrameCache,
-    meta: FrameMeta<'_>,
-    constants: &[Value],
-    inst: &RegInst,
+fn try_binary_const_miss_cold<'s, 'c>(
+    mut regs: RegWindow<'s, '_>,
+    frame: FrameRef<'s, 'c>,
+    inst: NonTermInst<'s, 'c>,
     flags: u8,
 ) -> bool {
+    let raw = inst.raw();
+    let tables = frame.tables();
+    let constants = tables.constants();
+    let regs = regs.as_slice_mut(&tables);
+    let active = frame.active_ref().get();
+    let meta = frame.meta();
     let lhs_local = (flags & FLAG_BIN_LHS_LOCAL) != 0;
     let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
-    let fast_ok = (!lhs_local || active.fast_read_slot_hot(inst.b as usize))
-        && (!assign_dst || active.fast_assign_slot_hot(inst.a as usize));
+    let fast_ok = (!lhs_local || active.fast_read_slot_hot(raw.b as usize))
+        && (!assign_dst || active.fast_assign_slot_hot(raw.a as usize));
     if fast_ok {
-        try_binary_const_non_number(regs, constants, inst.a, inst.b, inst.c as usize, flags)
+        try_binary_const_non_number(regs, constants, raw.a, raw.b, raw.c as usize, flags)
     } else {
         try_binary_const_slow_inline(
             regs,
             active,
             meta,
             constants,
-            inst.a,
-            inst.b,
-            inst.c as usize,
+            raw.a,
+            raw.b,
+            raw.c as usize,
             flags,
         )
     }
@@ -1491,9 +1511,7 @@ pub(super) fn try_compare_global_const_numbers(
     if !meta.can_fast_read_global(active, cache) {
         return None;
     }
-    if (meta.header_flags() & crate::bytecode::frame_bank::PROMOTED_GLOBALS) != 0
-        && cache.mirror_slot != NO_REG
-    {
+    if (meta.header_flags() & crate::bytecode::frame_bank::PROMOTED_GLOBALS) != 0 {
         return None;
     }
     let right = constants.get(const_idx).and_then(crate::Value::as_number)?;

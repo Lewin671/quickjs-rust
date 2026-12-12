@@ -37,6 +37,15 @@ pub(in crate::bytecode) const CLEAN_GLOBAL_SCRIPT: u32 = 1 << 17;
 /// cleared and flushed back to `globalThis` + `cold.local_upvalues` immediately
 /// after `enter_fast_segment` returns.
 pub(in crate::bytecode) const PROMOTED_GLOBALS: u32 = 1 << 18;
+/// Active only for the duration of a single `enter_fast_segment` call on a
+/// `CLEAN_SIMPLE | READONLY_UPVALUES` frame whose received upvalues `< 64`
+/// are temporarily cached in `regs[slot]` (and added to `fast_read_locals`).
+/// Unconditionally cleared on return or segment exit before any aliasing op.
+pub(in crate::bytecode) const PROMOTED_RO_UPVALUES: u32 = 1 << 19;
+/// Sticky per-activation flag set when a `PROMOTED_RO_UPVALUES` frame exits
+/// via `SegmentTag::Miss` so depth-0 `Vm::dispatch` never re-promotes it
+/// after a miss (preventing thrashing on loops with non-isolated calls).
+pub(in crate::bytecode) const RO_UPVALUES_DEMOTED: u32 = 1 << 20;
 /// Structural capability encoding the `try_captured_cell_load` fast-path
 /// invariant in release builds: set only on frames with
 /// `(READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)` and guaranteed to have no

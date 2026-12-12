@@ -610,6 +610,12 @@ pub(super) struct DirectLeafTemplate {
     pub(super) can_skip_references: bool,
     pub(super) full_frame_direct_mutable_eligible: bool,
     pub(super) is_global_isolated: bool,
+    /// True when this direct-leaf function has 1..=8 received upvalues all
+    /// `< 64`, contains a backward-branch loop whose span reads at least one
+    /// received upvalue, and that loop span performs no global-binding writes.
+    /// Admits segment-scoped `PROMOTED_RO_UPVALUES` promotion when classified
+    /// `FAST_CALL_READONLY_UPVALUES`.
+    pub(super) promote_ro_upvalues: bool,
     pub(super) clean_active: super::vm::ActiveFrameCache,
 }
 
@@ -1157,53 +1163,18 @@ impl Bytecode {
             && self.binding_plan.arguments_slot.is_none()
             && self.binding_plan.sloppy_global_slots.is_empty()
             && self.has_direct_local_upvalue_routes();
-        let is_global_isolated = {
-            use super::reg_code::RegOp;
-            !self.cached_uses_lexical_this
-                && !creates_closures
-                && !reads_new_target
-                && !self.cached_contains_direct_eval
-                && !self.binding_plan.dynamic_scope_tree
-                && !self.direct_eval_code
-                && self.reg_code.insts.iter().all(|inst| {
-                    matches!(
-                        inst.op,
-                        RegOp::LoadConst
-                            | RegOp::Dup
-                            | RegOp::ClearReg
-                            | RegOp::LoadLocal
-                            | RegOp::LoadLocalOrUndefined
-                            | RegOp::StoreLocal
-                            | RegOp::AssignLocal
-                            | RegOp::StoreConstLocal
-                            | RegOp::ClearLocal
-                            | RegOp::Typeof
-                            | RegOp::ToNumeric
-                            | RegOp::Unary
-                            | RegOp::Update
-                            | RegOp::UpdateLocal
-                            | RegOp::Binary
-                            | RegOp::Add
-                            | RegOp::Sub
-                            | RegOp::Mul
-                            | RegOp::BinaryConst
-                            | RegOp::AddConst
-                            | RegOp::StrictEqConst
-                            | RegOp::Jump
-                            | RegOp::JumpIfFalse
-                            | RegOp::JumpIfTrue
-                            | RegOp::JumpIfNotNullish
-                            | RegOp::CompareJumpFalse
-                            | RegOp::CmpLtJumpFalse
-                            | RegOp::CompareConstJumpFalse
-                            | RegOp::CmpConstStrictEqJumpFalse
-                            | RegOp::Return
-                            | RegOp::RequireObjectCoercible
-                            | RegOp::RequireCallable
-                            | RegOp::Unreachable
-                    )
-                })
-        };
+        let is_global_isolated = !self.cached_uses_lexical_this
+            && !creates_closures
+            && !reads_new_target
+            && !self.cached_contains_direct_eval
+            && !self.binding_plan.dynamic_scope_tree
+            && !self.direct_eval_code
+            && slot_access::is_reg_code_global_isolated(&self.reg_code.insts);
+        let promote_ro_upvalues = slot_access::compute_promote_ro_upvalues(
+            &self.reg_code.insts,
+            received_upvalues.len(),
+            received_upvalue_mask,
+        );
         Some(Box::new(DirectLeafTemplate {
             num_registers: self.reg_code.num_registers,
             uses_this: self.cached_uses_lexical_this,
@@ -1231,6 +1202,7 @@ impl Bytecode {
             can_skip_references,
             full_frame_direct_mutable_eligible,
             is_global_isolated,
+            promote_ro_upvalues,
             clean_active,
         }))
     }

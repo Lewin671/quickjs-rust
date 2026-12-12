@@ -11,6 +11,171 @@
 //! For that guarantee to hold, no arm may use `{ .. }`: every variant with
 //! fields destructures them, binding the ones it ignores to `_` by name.
 
+pub(super) fn is_reg_code_global_isolated(insts: &[crate::bytecode::reg_code::RegInst]) -> bool {
+    use crate::bytecode::reg_code::RegOp;
+    insts.iter().all(|inst| {
+        matches!(
+            inst.op,
+            RegOp::LoadConst
+                | RegOp::Dup
+                | RegOp::ClearReg
+                | RegOp::LoadLocal
+                | RegOp::LoadLocalOrUndefined
+                | RegOp::StoreLocal
+                | RegOp::AssignLocal
+                | RegOp::StoreConstLocal
+                | RegOp::ClearLocal
+                | RegOp::Typeof
+                | RegOp::ToNumeric
+                | RegOp::Unary
+                | RegOp::Update
+                | RegOp::UpdateLocal
+                | RegOp::Binary
+                | RegOp::Add
+                | RegOp::Sub
+                | RegOp::Mul
+                | RegOp::BinaryConst
+                | RegOp::AddConst
+                | RegOp::StrictEqConst
+                | RegOp::Jump
+                | RegOp::JumpIfFalse
+                | RegOp::JumpIfTrue
+                | RegOp::JumpIfNotNullish
+                | RegOp::CompareJumpFalse
+                | RegOp::CmpLtJumpFalse
+                | RegOp::CompareConstJumpFalse
+                | RegOp::CmpConstStrictEqJumpFalse
+                | RegOp::Return
+                | RegOp::RequireObjectCoercible
+                | RegOp::RequireCallable
+                | RegOp::Unreachable
+        )
+    })
+}
+
+pub(super) fn compute_promote_ro_upvalues(
+    insts: &[crate::bytecode::reg_code::RegInst],
+    received_upvalues_len: usize,
+    received_upvalue_mask: u128,
+) -> bool {
+    use crate::bytecode::reg_code::{
+        FLAG_BIN_LHS_LOCAL, FLAG_BIN_RHS_LOCAL, FLAG_CMP_LHS_LOCAL, FLAG_CMP_RHS_LOCAL,
+        FLAG_GET_KEY_LOCAL, FLAG_GET_OBJ_LOCAL, FLAG_SET_NAMED_OBJ_LOCAL, FLAG_SET_NAMED_VAL_LOCAL,
+        FLAG_SRC_LOCAL, FLAG_UNARY_SRC_LOCAL, NO_REG, RegOp,
+    };
+    if received_upvalues_len == 0 || received_upvalues_len > 8 || (received_upvalue_mask >> 64) != 0
+    {
+        return false;
+    }
+    let mut min_loop = usize::MAX;
+    let mut max_loop = 0_usize;
+    for (pc, inst) in insts.iter().enumerate() {
+        let is_branch = matches!(
+            inst.op,
+            RegOp::Jump
+                | RegOp::JumpIfFalse
+                | RegOp::JumpIfTrue
+                | RegOp::JumpIfNotNullish
+                | RegOp::CompareJumpFalse
+                | RegOp::CmpLtJumpFalse
+                | RegOp::CompareConstJumpFalse
+                | RegOp::CmpConstStrictEqJumpFalse
+                | RegOp::CompareGlobalConstJumpFalse
+        );
+        if is_branch {
+            let target = inst.imm as usize;
+            if target <= pc {
+                min_loop = min_loop.min(target);
+                max_loop = max_loop.max(pc);
+            }
+        }
+    }
+    if min_loop > max_loop {
+        return false;
+    }
+    let ro_mask = received_upvalue_mask as u64;
+    let has_ro = |slot: u16| slot < 64 && (ro_mask & (1_u64 << slot)) != 0;
+    let mut reads_ro = false;
+    for inst in &insts[min_loop..=max_loop] {
+        match inst.op {
+            RegOp::StoreGlobalStrict
+            | RegOp::StoreGlobalSloppy
+            | RegOp::StoreLocalOrGlobalSloppy
+            | RegOp::UpdateGlobal => return false,
+            RegOp::BinaryGlobal => {
+                if inst.imm >= 2 {
+                    return false;
+                }
+                let rhs_kind = inst.flags >> 5;
+                if (rhs_kind == 1 && has_ro(inst.c)) || (rhs_kind == 3 && has_ro(inst.b)) {
+                    reads_ro = true;
+                }
+            }
+            RegOp::LoadLocal | RegOp::LoadLocalOrUndefined if has_ro(inst.b) => {
+                reads_ro = true;
+            }
+            RegOp::CallLocal => {
+                let argc = inst.flags & 0x03;
+                if has_ro(inst.b)
+                    || (argc >= 1 && has_ro(inst.c))
+                    || (argc >= 2 && inst.imm < 64 && has_ro(inst.imm as u16))
+                {
+                    reads_ro = true;
+                }
+            }
+            RegOp::Add | RegOp::Sub | RegOp::Mul | RegOp::Binary
+                if ((inst.flags & FLAG_BIN_LHS_LOCAL) != 0 && has_ro(inst.b))
+                    || ((inst.flags & FLAG_BIN_RHS_LOCAL) != 0 && has_ro(inst.c)) =>
+            {
+                reads_ro = true;
+            }
+            RegOp::AddConst | RegOp::StrictEqConst | RegOp::BinaryConst
+                if (inst.flags & FLAG_BIN_LHS_LOCAL) != 0 && has_ro(inst.b) =>
+            {
+                reads_ro = true;
+            }
+            RegOp::CompareJumpFalse | RegOp::CmpLtJumpFalse
+                if ((inst.flags & FLAG_CMP_LHS_LOCAL) != 0 && has_ro(inst.b))
+                    || ((inst.flags & FLAG_CMP_RHS_LOCAL) != 0 && has_ro(inst.c)) =>
+            {
+                reads_ro = true;
+            }
+            RegOp::CompareConstJumpFalse | RegOp::CmpConstStrictEqJumpFalse
+                if (inst.flags & FLAG_CMP_LHS_LOCAL) != 0 && has_ro(inst.b) =>
+            {
+                reads_ro = true;
+            }
+            RegOp::GetPropNamed | RegOp::GetMethodNamed | RegOp::GetPropIndex
+                if inst.b == NO_REG && has_ro(inst.c) =>
+            {
+                reads_ro = true;
+            }
+            RegOp::SetPropNamed | RegOp::SetPropIndex
+                if ((inst.flags & FLAG_SET_NAMED_OBJ_LOCAL) != 0 && has_ro(inst.b))
+                    || ((inst.flags & FLAG_SET_NAMED_VAL_LOCAL) != 0 && has_ro(inst.c)) =>
+            {
+                reads_ro = true;
+            }
+            RegOp::GetProp
+                if ((inst.flags & FLAG_GET_OBJ_LOCAL) != 0 && has_ro(inst.b))
+                    || ((inst.flags & FLAG_GET_KEY_LOCAL) != 0 && has_ro(inst.c)) =>
+            {
+                reads_ro = true;
+            }
+            RegOp::Unary if (inst.flags & FLAG_UNARY_SRC_LOCAL) != 0 && has_ro(inst.b) => {
+                reads_ro = true;
+            }
+            RegOp::JumpIfFalse | RegOp::JumpIfTrue | RegOp::JumpIfNotNullish | RegOp::Return
+                if (inst.flags & FLAG_SRC_LOCAL) != 0 && has_ro(inst.a) =>
+            {
+                reads_ro = true;
+            }
+            _ => {}
+        }
+    }
+    reads_ro
+}
+
 use super::{CatchScope, ObjectRestExclusion, Op, decode_index_receiver};
 
 /// Classification of a direct frame-local slot reference on a stack-IR [`Op`].

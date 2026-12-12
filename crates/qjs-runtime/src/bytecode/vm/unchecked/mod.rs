@@ -1675,11 +1675,13 @@ pub(super) fn enter_segment<
 
 mod fast_frame;
 mod generator_fast;
+mod materialize;
+pub(in crate::bytecode) use fast_frame::FastFrame;
 pub(super) use fast_frame::{
     ActiveAccess, ActiveRef, FastCtx, FastSegmentRunner, FrameRef, enter_fast_segment,
 };
-pub(in crate::bytecode) use fast_frame::{FastFrame, materialize_fast_frames};
 pub(super) use generator_fast::resume_fast_generator_segment;
+pub(in crate::bytecode) use materialize::materialize_fast_frames;
 
 #[cfg(test)]
 #[path = "../unchecked_tests.rs"]

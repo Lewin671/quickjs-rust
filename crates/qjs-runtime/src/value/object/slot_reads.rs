@@ -455,12 +455,31 @@ impl ObjectRef {
         }
     }
 
-    /// Loads promoted own data slots into `regs` under a single `RefCell`
-    /// borrow after verifying `expected_layout_id` and `!has_prototype_mode()`.
+    /// Probes an own writable data property slot on this object by UTF-8 name,
+    /// also returning whether its current value is a `Number`.
+    pub(crate) fn probe_writable_own_data_slot_and_is_number(
+        &self,
+        name: &str,
+    ) -> Option<(u32, bool)> {
+        let store = self.0.properties.borrow();
+        let key = store.domain().find(name)?;
+        match store.probe_slot(&key) {
+            crate::value::named::Probe::Data {
+                slot,
+                writable: true,
+            } => Some((slot, store.load_guarded_number(slot as usize).is_some())),
+            _ => None,
+        }
+    }
+
+    /// Loads promoted own data slots into `regs` (and optional extra numeric
+    /// global slots into `extra_slots`) under a single `RefCell` borrow after
+    /// verifying `expected_layout_id` and `!has_prototype_mode()`.
     pub(crate) fn load_promoted_slots(
         &self,
         expected_layout_id: u64,
         pairs: &[(u16, u32)],
+        extra_slots: &[(u32, &std::cell::Cell<u64>)],
         regs: &mut [Value],
     ) -> bool {
         if self.named_kind() != Some(0) {
@@ -473,6 +492,12 @@ impl ObjectRef {
         {
             return false;
         }
+        for &(prop_slot, cell_bits) in extra_slots {
+            let Some(n) = store.load_guarded_number(prop_slot as usize) else {
+                return false;
+            };
+            cell_bits.set(n.to_bits());
+        }
         for &(local_slot, prop_slot) in pairs {
             let Some(val) = store.load_guarded_data(prop_slot as usize) else {
                 return false;
@@ -482,14 +507,19 @@ impl ObjectRef {
         true
     }
 
-    /// Flushes promoted register values back into this object's own writable
-    /// data slots (and corresponding `ObjectStorage` realm `BindingCell`s)
-    /// under a single `RefCell` mutable borrow, clearing each register slot to
-    /// `Value::undefined()`.
+    /// Flushes promoted register values (and optional extra numeric global
+    /// slots) back into this object's own writable data slots and corresponding
+    /// `ObjectStorage` realm `BindingCell`s under a single `RefCell` mutable
+    /// borrow, clearing each register slot to `Value::undefined()`.
     pub(crate) fn flush_promoted_slots(
         &self,
         expected_layout_id: u64,
         pairs: &[(u16, u32)],
+        extra_slots: &[(
+            u32,
+            &std::cell::Cell<u64>,
+            Option<&crate::binding::BindingCell>,
+        )],
         regs: &mut [Value],
         upvalues: Option<&[Option<crate::binding::BindingCell>]>,
     ) {
@@ -502,6 +532,14 @@ impl ObjectRef {
                 expected_layout_id,
                 "promoted globalThis layout must remain invariant during segment"
             );
+            for &(prop_slot, cell_bits, realm_cell) in extra_slots {
+                let n = f64::from_bits(cell_bits.get());
+                let ok = store.overwrite_guarded_number(prop_slot as usize, n);
+                debug_assert!(ok, "promoted extra global slot must exist");
+                if let Some(cell) = realm_cell {
+                    cell.publish_object_number_unchecked(n);
+                }
+            }
             for &(local_slot, prop_slot) in pairs {
                 let lslot = local_slot as usize;
                 let pslot = prop_slot as usize;

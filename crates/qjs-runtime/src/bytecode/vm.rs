@@ -10,7 +10,10 @@
 //! `storage.frames.last()`.
 
 use super::DirectCallSlots;
-use super::frame_bank::{CLEAN_GLOBAL_SCRIPT, DIRECT_EVAL_WITH_STACK, PREFIX};
+use super::frame_bank::{
+    CLEAN_GLOBAL_SCRIPT, CLEAN_SIMPLE, DIRECT_EVAL_WITH_STACK, PREFIX, READONLY_UPVALUES,
+    RO_UPVALUES_DEMOTED,
+};
 use super::frame_program::{FrameBytecode, FrameProgramView};
 use super::frame_stack::FrameExit;
 use super::ir::{Bytecode, NamedPropertyCache};
@@ -448,8 +451,14 @@ impl Vm<'_, '_> {
                 && !self.active.has_binding_scope()
                 && self.active.active_reference_count == 0
             {
-                let entry_pc = self.runtime.active_storage.frames[top_idx].pc;
-                self.try_promote_clean_global_slots(top_idx, entry_pc)
+                self.try_promote_clean_global_slots(top_idx)
+                    .map(promoted_globals::SegmentPromotionGuard::Globals)
+            } else if !SLOW
+                && (flags & (CLEAN_SIMPLE | READONLY_UPVALUES | RO_UPVALUES_DEMOTED))
+                    == (CLEAN_SIMPLE | READONLY_UPVALUES)
+            {
+                self.try_promote_ro_upvalues_depth0(top_idx)
+                    .map(promoted_globals::SegmentPromotionGuard::RoUpvalues)
             } else {
                 None
             };
@@ -474,11 +483,11 @@ impl Vm<'_, '_> {
                 DispatchSegment::<SLOW>,
             );
 
-            // Unconditionally clear `GLOBAL_PROMOTED` / `PROMOTED_GLOBALS` and
-            // restore depth-0 `ActiveFrameCache` BEFORE `materialize_fast_frames`
-            // flushes `self.active` to `frames[top_idx].cold`.
+            // Unconditionally clear promotion flags and restore depth-0
+            // `ActiveFrameCache` BEFORE `materialize_fast_frames` flushes
+            // `self.active` to `frames[top_idx].cold`.
             if let Some(ref guard) = promoted_guard {
-                self.restore_promoted_globals_state(top_idx, guard);
+                self.restore_segment_promotion_state(top_idx, guard);
             }
 
             // Outside `'segment`: `regs` borrow is ended; materialize any
@@ -495,6 +504,12 @@ impl Vm<'_, '_> {
                     pc,
                     &mut self.active,
                 );
+                if exit_tag == unchecked::SegmentTag::Miss
+                    && let Some(top) = self.runtime.active_storage.frames.last_mut()
+                    && (top.flags & READONLY_UPVALUES) != 0
+                {
+                    top.flags |= RO_UPVALUES_DEMOTED;
+                }
                 // Invariant 7: grow `fast_frames` strictly outside `enter_fast_segment`
                 // so no live `FrameRef` can dangle across reallocation.
                 let cur_ff_len = self.runtime.active_storage.fast_frames.len();
@@ -512,12 +527,11 @@ impl Vm<'_, '_> {
                 }
                 self.active.authoritative_slots
             };
-            // Flush promoted depth-0 register slots back to `globalThis` and
-            // `cold.local_upvalues` AFTER `materialize_fast_frames` (so any
-            // `FAST_BORROWED_CALLEE` clone reads live callee registers) and
-            // BEFORE handling any `OutOfBounds`, `Interrupt`, or `Miss`.
+            // Flush/clear promoted depth-0 register slots AFTER
+            // `materialize_fast_frames` (so any `FAST_BORROWED_CALLEE` clone
+            // reads live callee registers) and BEFORE handling any exit.
             if let Some(guard) = promoted_guard {
-                self.flush_promoted_globals_slots(top_idx, guard, pc, exit_tag, fast_depth);
+                self.finish_segment_promotion(top_idx, guard, exit_tag, fast_depth);
             }
             match exit_tag {
                 unchecked::SegmentTag::OutOfBounds => {

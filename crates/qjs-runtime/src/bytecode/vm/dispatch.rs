@@ -714,12 +714,7 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                 crate::diagnostics::count!(dispatched_numeric_ops);
                                 let tables = frame.tables();
                                 if inline_specialized::try_add_const::<SLOW>(
-                                    &mut regs,
-                                    &tables,
-                                    active,
-                                    frame.meta(),
-                                    tables.constants(),
-                                    inst,
+                                    &mut regs, &tables, frame, active, inst,
                                 ) {
                                     break 'seq inst.step();
                                 }
@@ -730,12 +725,7 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                 crate::diagnostics::count!(dispatched_numeric_ops);
                                 let tables = frame.tables();
                                 if inline_specialized::try_strict_eq_const::<SLOW>(
-                                    &mut regs,
-                                    &tables,
-                                    active,
-                                    frame.meta(),
-                                    tables.constants(),
-                                    inst,
+                                    &mut regs, &tables, frame, active, inst,
                                 ) {
                                     break 'seq inst.step();
                                 }

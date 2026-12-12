@@ -428,7 +428,11 @@ pub(in crate::bytecode) fn try_fast_iterator_step_in_regs(
     let outcome = match native_kind {
         NativeFunction::ArrayIteratorPrototypeNext => step_array_iterator(iter_obj, realm),
         NativeFunction::GeneratorPrototypeNext => {
-            if (header_flags & crate::bytecode::frame_bank::PROMOTED_GLOBALS) != 0 {
+            if (header_flags
+                & (crate::bytecode::frame_bank::PROMOTED_GLOBALS
+                    | crate::bytecode::frame_bank::PROMOTED_RO_UPVALUES))
+                != 0
+            {
                 return false;
             }
             super::vm_generator::try_fast_resume_generator_next(iter_obj)

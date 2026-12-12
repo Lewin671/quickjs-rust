@@ -7,7 +7,8 @@ use super::{
 };
 use crate::Value;
 use crate::bytecode::frame_bank::{
-    CLEAN_GLOBAL_SCRIPT, HAS_GLOBAL_ROOT, PROMOTED_GLOBALS, copy_reg_slot_fast, store_slot,
+    CLEAN_GLOBAL_SCRIPT, HAS_GLOBAL_ROOT, PROMOTED_GLOBALS, PROMOTED_RO_UPVALUES,
+    copy_reg_slot_fast, store_slot,
 };
 use crate::bytecode::reference_admission::AdmissionContext;
 use crate::bytecode::reg_code::{NO_REG, RegInst, RegOp, decode_binary_op, decode_update_op};
@@ -82,20 +83,39 @@ fn try_elide_binding_boundary_cold<'s, 'c>(
 /// Takes 3 pointer-sized arguments by value (`regs`, `frame`, `inst`) so x86_64
 /// SysV emits zero stack spills and never takes `&mut regs` in `run_frame_dispatch`.
 ///
-/// When `PROMOTED_GLOBALS` is active on a `CLEAN_GLOBAL_SCRIPT` frame, hot
-/// `StoreGlobalSloppy` and `UpdateGlobal` execute directly against `regs[slot]`
-/// with zero `RefCell` or `BindingCell` traffic; unpromoted frames tail-jump to
+/// Kept as a zero-push 2-instruction trampoline (`testl` + `jne`/`jmp`) so
+/// unpromoted frames pay zero callee-save overhead before reaching
 /// `try_fast_global_op_unpromoted`.
 #[inline(never)]
 pub(in crate::bytecode::vm) fn try_fast_global_op<'s, 'c>(
+    regs: RegWindow<'s, '_>,
+    frame: FrameRef<'s, 'c>,
+    inst: NonTermInst<'s, 'c>,
+) -> bool {
+    if (frame.header_flags() & (PROMOTED_GLOBALS | PROMOTED_RO_UPVALUES)) != 0 {
+        return try_fast_global_op_promoted(regs, frame, inst);
+    }
+    try_fast_global_op_unpromoted(regs, frame, inst)
+}
+
+#[inline(never)]
+fn try_fast_global_op_promoted<'s, 'c>(
     mut regs: RegWindow<'s, '_>,
     frame: FrameRef<'s, 'c>,
     inst: NonTermInst<'s, 'c>,
 ) -> bool {
-    if (frame.header_flags() & PROMOTED_GLOBALS) == 0 {
-        return try_fast_global_op_unpromoted(regs, frame, inst);
-    }
     let raw = inst.raw();
+    if (frame.header_flags() & PROMOTED_GLOBALS) == 0 {
+        // `PROMOTED_RO_UPVALUES`: reads cannot mutate any upvalue cell, so
+        // forward pure global reads to `try_fast_global_op_unpromoted`; global
+        // writes must exit the segment so RO upvalues are demoted before
+        // `globalThis` is mutated.
+        return match raw.op {
+            RegOp::LoadGlobal => try_fast_global_op_unpromoted(regs, frame, inst),
+            RegOp::BinaryGlobal if raw.imm < 2 => try_fast_global_op_unpromoted(regs, frame, inst),
+            _ => false,
+        };
+    }
     let active = frame.active_ref().get();
     let promoted_mask = promoted_slots_mask(active);
     let tables = frame.tables();
@@ -115,6 +135,16 @@ pub(in crate::bytecode::vm) fn try_fast_global_op<'s, 'c>(
                     let val = std::mem::replace(&mut regs_slice[src], Value::undefined());
                     store_slot(&mut regs_slice[slot], val);
                 }
+                return true;
+            }
+            if let Some(cell_bits) = frame
+                .header()
+                .and_then(|h| h.cold.as_deref())
+                .and_then(|c| c.promoted_globals.as_deref())
+                .and_then(|p| p.extra_slot(raw.imm as usize))
+                && let Some(n) = regs_slice[usize::from(raw.a)].as_number()
+            {
+                cell_bits.set(n.to_bits());
                 return true;
             }
             false
@@ -137,6 +167,19 @@ pub(in crate::bytecode::vm) fn try_fast_global_op<'s, 'c>(
                     qjs_ast::UpdateOp::Decrement => -1.0,
                 };
                 regs_slice[slot].overwrite_if_number(cur + delta);
+                return true;
+            }
+            if let Some(cell_bits) = frame
+                .header()
+                .and_then(|h| h.cold.as_deref())
+                .and_then(|c| c.promoted_globals.as_deref())
+                .and_then(|p| p.extra_slot(raw.imm as usize))
+            {
+                let delta = match decode_update_op(raw.flags & 0x03) {
+                    qjs_ast::UpdateOp::Increment => 1.0,
+                    qjs_ast::UpdateOp::Decrement => -1.0,
+                };
+                cell_bits.set((f64::from_bits(cell_bits.get()) + delta).to_bits());
                 return true;
             }
             false
@@ -167,6 +210,16 @@ pub(in crate::bytecode::vm) fn try_fast_global_op<'s, 'c>(
                 }
                 return true;
             }
+            if let Some(cell_bits) = frame
+                .header()
+                .and_then(|h| h.cold.as_deref())
+                .and_then(|c| c.promoted_globals.as_deref())
+                .and_then(|p| p.extra_slot(raw.imm as usize))
+                && let Some(n) = regs_slice[usize::from(raw.a)].as_number()
+            {
+                cell_bits.set(n.to_bits());
+                return true;
+            }
             false
         }
         RegOp::LoadGlobal => {
@@ -174,6 +227,19 @@ pub(in crate::bytecode::vm) fn try_fast_global_op<'s, 'c>(
             let slot = usize::from(cache.mirror_slot);
             if slot < 64 && (promoted_mask & (1_u64 << slot)) != 0 {
                 copy_reg_slot_fast(regs_slice, usize::from(raw.a), slot);
+                return true;
+            }
+            if let Some(cell_bits) = frame
+                .header()
+                .and_then(|h| h.cold.as_deref())
+                .and_then(|c| c.promoted_globals.as_deref())
+                .and_then(|p| p.extra_slot(raw.imm as usize))
+            {
+                let n = f64::from_bits(cell_bits.get());
+                let dst = usize::from(raw.a);
+                if !regs_slice[dst].overwrite_if_number(n) {
+                    store_slot(&mut regs_slice[dst], Value::number(n));
+                }
                 return true;
             }
             cache.try_load_into(frame.realm(), &mut regs_slice[usize::from(raw.a)])
@@ -195,6 +261,10 @@ fn try_binary_global_promoted<'s, 'c>(
     let rhs_kind = raw.flags >> 5;
     let reg_code = &frame.bytecode().reg_code;
     let realm = frame.realm();
+    let promoted_cache = frame
+        .header()
+        .and_then(|h| h.cold.as_deref())
+        .and_then(|c| c.promoted_globals.as_deref());
     if raw.imm >= 2 {
         let store_mode = raw.imm as u8;
         let slot = match store_mode {
@@ -202,10 +272,14 @@ fn try_binary_global_promoted<'s, 'c>(
             2 => usize::from(reg_code.global_caches()[raw.b as usize].mirror_slot),
             _ => return false,
         };
-        if slot >= 64 || (promoted_mask & (1_u64 << slot)) == 0 {
-            return false;
-        }
-        let Some(left) = regs[slot].as_number() else {
+        let (left, extra_dst) = if slot < 64 && (promoted_mask & (1_u64 << slot)) != 0 {
+            let Some(n) = regs[slot].as_number() else {
+                return false;
+            };
+            (n, None)
+        } else if let Some(cell_bits) = promoted_cache.and_then(|p| p.extra_slot(raw.b as usize)) {
+            (f64::from_bits(cell_bits.get()), Some(cell_bits))
+        } else {
             return false;
         };
         let rhs_idx = usize::from(raw.c);
@@ -233,6 +307,8 @@ fn try_binary_global_promoted<'s, 'c>(
                         return false;
                     };
                     n
+                } else if let Some(cell_bits) = promoted_cache.and_then(|p| p.extra_slot(rhs_idx)) {
+                    f64::from_bits(cell_bits.get())
                 } else {
                     let Some(n) = rhs_cache.try_load_number(realm) else {
                         return false;
@@ -258,7 +334,21 @@ fn try_binary_global_promoted<'s, 'c>(
             _ => None,
         };
         if let Some(n) = out_num {
-            regs[slot].overwrite_if_number(n);
+            if let Some(cell_bits) = extra_dst {
+                cell_bits.set(n.to_bits());
+            } else {
+                regs[slot].overwrite_if_number(n);
+            }
+            return true;
+        }
+        if let Some(cell_bits) = extra_dst {
+            let Some(val) = eval_binary_global_value_cold(op, left, right) else {
+                return false;
+            };
+            let Some(n) = val.as_number() else {
+                return false;
+            };
+            cell_bits.set(n.to_bits());
             return true;
         }
         let Some(val) = eval_binary_global_value_cold(op, left, right) else {
@@ -269,12 +359,14 @@ fn try_binary_global_promoted<'s, 'c>(
     }
 
     // Non-in-place `BinaryGlobal` while promoted: read any promoted operand
-    // from `regs[mirror_slot]` so it never observes stale `globalThis`.
+    // from `regs[mirror_slot]` / `extra_slots` so it never observes stale `globalThis`.
     let read_global = |idx: usize| -> Option<f64> {
         let cache = &reg_code.global_caches()[idx];
         let slot = usize::from(cache.mirror_slot);
         if slot < 64 && (promoted_mask & (1_u64 << slot)) != 0 {
             regs[slot].as_number()
+        } else if let Some(cell_bits) = promoted_cache.and_then(|p| p.extra_slot(idx)) {
+            Some(f64::from_bits(cell_bits.get()))
         } else {
             cache.try_load_number(realm)
         }
