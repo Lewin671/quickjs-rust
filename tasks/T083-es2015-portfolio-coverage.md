@@ -13,10 +13,23 @@
   §"portfolio coverage"; the selection record and measurements below.
 - Unresolved: whether held-out also needs an ES2015+ case; the v8
   qualification chain has not been run.
-- Next action: run the policy **v8** qualification chain on the iMac
-  (below), then commit the manifest entry and v8 together. Must not start
-  until [T082](T082-structural-ng-gap.md)'s Stage A1 and Stage Lex are
-  measured and merged under v7.
+- Next action: **unblocked** -- T082's Stage A1 and Stage Lex were measured
+  and merged under v7 on 2026-12-12 (`87245c1e`). First concrete step is
+  local and free: on a branch, add the eleventh `d3-delaunay` suite to
+  `benchmarks/development-preview.json` (pinned package integrity, license
+  review, driver sha256, `expected_checksum` `edf5e468`, and the library
+  `files` hashes), and prove it loads with
+  `python3 -m tools.benchmark --dry-run`. Only then book phase 1; the chain is
+  five serialized `--timing` jobs and roughly a day of host time, so do not
+  start it while a shorter job on the critical path is waiting.
+  **Consequence to plan around:** `layout_policy.py` binds
+  `development_manifest_sha256` to `digest(development-preview.json)` and
+  requires the policy's `development/*` set to equal `opportunity_ids()`, so
+  the moment that eleventh suite exists on a branch, **v7 cannot load from
+  that branch**. Every v7-gated measurement -- screens, panels, acceptance --
+  must therefore be booked from `main` or another branch without the entry,
+  and only the qualification chain itself runs from the v8 branch. Commit the
+  manifest entry and v8 together.
 
 ## Goal
 
