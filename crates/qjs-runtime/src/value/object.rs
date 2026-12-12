@@ -720,8 +720,18 @@ impl ObjectRef {
 
     /// The generator [[GeneratorState]] cell for this object. Non-generator
     /// objects hold `None`; generator objects store their resumable state here.
+    #[inline(always)]
     pub(crate) fn generator_state(&self) -> &RefCell<Option<crate::bytecode::GeneratorState>> {
         &self.0.cold().generator_state
+    }
+
+    /// Returns the generator [[GeneratorState]] cell without lazily allocating
+    /// cold storage for non-generator objects.
+    #[inline(always)]
+    pub(crate) fn try_generator_state(
+        &self,
+    ) -> Option<&RefCell<Option<crate::bytecode::GeneratorState>>> {
+        self.0.cold_if_present().map(|cold| &cold.generator_state)
     }
 
     /// The async-generator internal-state cell for this object. Ordinary objects

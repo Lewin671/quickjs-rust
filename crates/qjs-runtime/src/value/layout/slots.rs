@@ -97,15 +97,12 @@ impl NamedStore {
     }
     #[inline(always)]
     pub(crate) fn overwrite_guarded_number(&mut self, slot: usize, number: f64) -> bool {
-        if self.values.get(slot).is_none() {
+        if slot >= self.values.len() {
             return false;
         }
         self.before_value_write(true);
-        let Some(target) = self.values.get_mut(slot) else {
-            return false;
-        };
-        if target.overwrite_if_number(number) {
-        } else {
+        let target = &mut self.values[slot];
+        if !target.overwrite_if_number(number) {
             *target = Value::number(number);
         }
         self.verify_slot(slot);

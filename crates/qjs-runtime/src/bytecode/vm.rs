@@ -885,7 +885,7 @@ impl Vm<'_, '_> {
                     inst.c as usize,
                     rhs_kind,
                     op,
-                    inst.imm != 0,
+                    inst.imm as u8,
                 )?;
                 return Ok(None);
             }

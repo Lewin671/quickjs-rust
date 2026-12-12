@@ -7,7 +7,7 @@
 
 use super::super::super::frame_bank::{
     DIRECT_EVAL_WITH_STACK, DIRECT_MUTABLE_UPVALUES, HAS_GLOBAL_ROOT, HAS_MODULE_IMPORTS,
-    HAS_REALM_LEXICALS, READONLY_UPVALUES,
+    HAS_REALM_LEXICALS, READONLY_UPVALUES, store_slot,
 };
 use super::super::super::ir::Bytecode;
 use super::super::ActiveFrameCache;
@@ -107,6 +107,139 @@ pub(super) fn can_write_lexical_cell_raw(bytecode: &Bytecode, flags: u32, slot: 
         && (flags & HAS_MODULE_IMPORTS) == 0
         && !bytecode.contains_direct_eval()
         && !bytecode.is_direct_eval_code()
+}
+
+#[inline(never)]
+pub(super) fn try_store_local_global_cache(
+    regs: &mut [Value],
+    active: &ActiveFrameCache,
+    meta: FrameMeta<'_>,
+    slot: usize,
+    src: u16,
+) -> bool {
+    if meta.has_global_binding_root()
+        && meta.fast_global_guards(active)
+        && meta
+            .bytecode()
+            .reg_code
+            .local_global_caches
+            .get(slot)
+            .is_some_and(Option::is_some)
+    {
+        let value = std::mem::replace(&mut regs[src as usize], Value::undefined());
+        let cache = meta.bytecode().reg_code.local_global_caches[slot]
+            .as_ref()
+            .expect("verified local global cache");
+        match cache.try_store_in_realm(meta.realm(), value) {
+            Ok(()) => return true,
+            Err(restored) => {
+                regs[src as usize] = restored;
+            }
+        }
+    }
+    false
+}
+
+#[cold]
+#[inline(never)]
+pub(super) fn try_captured_cell_assign_slow(
+    regs: &mut [Value],
+    active: &ActiveFrameCache,
+    meta: FrameMeta<'_>,
+    slot: usize,
+    src: u16,
+    hf: u32,
+) -> bool {
+    let bit = 1_u128 << slot;
+    if (active.fast_assign_locals & bit) != 0 {
+        let value = std::mem::replace(&mut regs[src as usize], Value::undefined());
+        store_slot(&mut regs[slot], value);
+        crate::diagnostics::count!(authoritative_assign_local_hits);
+        return true;
+    }
+    if (hf & HAS_GLOBAL_ROOT) != 0 && try_store_local_global_cache(regs, active, meta, slot, src) {
+        return true;
+    }
+    if !meta.direct_eval_with_stack() && !active.has_binding_scope() && meta.scope_cursor_is_none()
+    {
+        if (active.initialized_mutable_slots & bit) != 0 {
+            let value = std::mem::replace(&mut regs[src as usize], Value::undefined());
+            if let Some(cell) = meta.local_upvalue_cell(slot) {
+                cell.replace_initialized_mutable(value);
+                return true;
+            }
+            regs[src as usize] = value;
+        } else if can_write_lexical_cell_raw(meta.bytecode(), hf, slot) {
+            let value = std::mem::replace(&mut regs[src as usize], Value::undefined());
+            if let Some(cell) = meta.local_upvalue_cell(slot) {
+                match cell.try_replace_initialized_lexical(value) {
+                    Ok(()) => return true,
+                    Err(restored) => {
+                        regs[src as usize] = restored;
+                    }
+                }
+            } else {
+                regs[src as usize] = value;
+            }
+        }
+    }
+    false
+}
+
+#[inline(never)]
+pub(super) fn try_store_const_local_global_cache(
+    active: &ActiveFrameCache,
+    meta: FrameMeta<'_>,
+    constants: &[Value],
+    slot: usize,
+    const_idx: usize,
+) -> bool {
+    if meta.has_global_binding_root()
+        && meta.fast_global_guards(active)
+        && let Some(Some(cache)) = meta.bytecode().reg_code.local_global_caches.get(slot)
+        && let Some(constant) = constants.get(const_idx)
+    {
+        let value = crate::bytecode::vm_bindings::clone_local_value(constant);
+        return cache.try_store_in_realm(meta.realm(), value).is_ok();
+    }
+    false
+}
+
+#[inline(never)]
+pub(super) fn try_store_const_captured_cell(
+    active: &ActiveFrameCache,
+    meta: FrameMeta<'_>,
+    constants: &[Value],
+    slot: usize,
+    const_idx: usize,
+) -> bool {
+    if (meta.header_flags() & HAS_GLOBAL_ROOT) != 0
+        && try_store_const_local_global_cache(active, meta, constants, slot, const_idx)
+    {
+        return true;
+    }
+    let bit = 1_u128 << slot;
+    if !meta.direct_eval_with_stack()
+        && !active.has_binding_scope()
+        && meta.scope_cursor_is_none()
+        && let Some(constant) = constants.get(const_idx)
+    {
+        if (active.initialized_mutable_slots & bit) != 0 {
+            if let Some(cell) = meta.local_upvalue_cell(slot) {
+                let value = crate::bytecode::vm_bindings::clone_local_value(constant);
+                cell.replace_initialized_mutable(value);
+                return true;
+            }
+        } else if can_write_lexical_cell_raw(meta.bytecode(), meta.header_flags(), slot)
+            && let Some(cell) = meta.local_upvalue_cell(slot)
+        {
+            let value = crate::bytecode::vm_bindings::clone_local_value(constant);
+            if cell.try_replace_initialized_lexical(value).is_ok() {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 #[inline(never)]

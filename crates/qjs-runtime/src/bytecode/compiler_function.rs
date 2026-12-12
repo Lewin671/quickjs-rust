@@ -18,6 +18,7 @@ fn compile_with_captured_lexicals(
     source: &std::rc::Rc<str>,
     source_is_wtf16: bool,
     arguments_owner: bool,
+    enclosing_dynamic_scope: bool,
 ) -> Result<Bytecode, RuntimeError> {
     let mut compiler = Compiler::function_compiler_with_base_with_depth(
         is_strict,
@@ -28,6 +29,7 @@ fn compile_with_captured_lexicals(
     compiler.arguments_owner = arguments_owner;
     compiler.source = source.clone();
     compiler.source_is_wtf16 = source_is_wtf16;
+    compiler.enclosing_dynamic_scope = enclosing_dynamic_scope;
     for (name, storage_name, mutable) in captured_lexicals {
         compiler.declare_captured_lexical_slot_with_storage_name(name, storage_name, *mutable);
     }
@@ -60,6 +62,24 @@ impl Compiler {
         }
     }
 
+    /// Conservative proof matching `Vm::closure_scope_cursor`: returns `true`
+    /// whenever a nested function compiled inside `self` might receive a
+    /// runtime `ScopeCursor` from an enclosing `with`, direct `eval`, or
+    /// dynamic ancestor.
+    fn child_enclosing_dynamic_scope(&self) -> bool {
+        if self.enclosing_dynamic_scope || self.inside_with() {
+            return true;
+        }
+        if self.global_scope {
+            return false;
+        }
+        // Outside `global_scope`, direct `eval` anywhere in this function's
+        // body attaches a `ScopeCursor` to nested closures. An identifier
+        // spelled `eval` in ECMAScript source must contain either the ASCII
+        // bytes `"eval"` or a Unicode escape `"\\u"`.
+        self.source.is_empty() || self.source.contains("eval") || self.source.contains("\\u")
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn compile_nested_function_body(
         &mut self,
@@ -72,6 +92,9 @@ impl Compiler {
         arguments_owner: bool,
         self_name: Option<&str>,
     ) -> Result<(Bytecode, Vec<(String, usize)>), RuntimeError> {
+        // A named function expression may attach `ScopeCursor::with_function_name`
+        // (and propagate that cursor to nested closures), so mark it conservatively.
+        let child_enclosing_dynamic = self.child_enclosing_dynamic_scope() || self_name.is_some();
         let mut bytecode = {
             // Inner functions are compiled by a fresh compiler; carry the source
             // text so their own nested functions can still slice it for
@@ -89,6 +112,7 @@ impl Compiler {
             compiler.arguments_owner = arguments_owner;
             compiler.source = self.source.clone();
             compiler.source_is_wtf16 = self.source_is_wtf16;
+            compiler.enclosing_dynamic_scope = child_enclosing_dynamic;
             compiler.compile_function(params, body)?
         };
         // An arrow inherits arguments only if its compiled operations can reach
@@ -123,6 +147,7 @@ impl Compiler {
                 &self.source,
                 self.source_is_wtf16,
                 arguments_owner,
+                child_enclosing_dynamic,
             )?;
             lexical_captures = self.active_lexical_captures(&bytecode, local_names, self_name);
         }

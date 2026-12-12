@@ -1339,6 +1339,19 @@ pub(in crate::bytecode::vm) fn pin_dispatch_regs<'s, 'r>(regs: &RegWindow<'s, 'r
 }
 
 impl<'s, 'r> RegWindow<'s, 'r> {
+    /// Reborrows this register window by value (a single pointer in release
+    /// builds) so `#[inline(never)]` helpers receive `regs` in a register
+    /// instead of taking `&mut regs` and spilling `regs` to the stack.
+    #[inline(always)]
+    pub(in crate::bytecode::vm) fn reborrow(&mut self) -> RegWindow<'s, '_> {
+        RegWindow {
+            base: self.base,
+            #[cfg(debug_assertions)]
+            len: self.len,
+            _marker: PhantomData,
+        }
+    }
+
     #[inline(always)]
     pub(in crate::bytecode) fn get(&self, reg: Reg<'s>) -> &Value {
         #[cfg(debug_assertions)]
@@ -1610,10 +1623,12 @@ pub(super) fn enter_segment<
 }
 
 mod fast_frame;
+mod generator_fast;
 pub(super) use fast_frame::{
-    ActiveAccess, ActiveRef, FastSegmentRunner, FrameRef, enter_fast_segment,
+    ActiveAccess, ActiveRef, FastCtx, FastSegmentRunner, FrameRef, enter_fast_segment,
 };
-pub(in crate::bytecode) use fast_frame::{FastCtx, FastFrame, materialize_fast_frames};
+pub(in crate::bytecode) use fast_frame::{FastFrame, materialize_fast_frames};
+pub(super) use generator_fast::resume_fast_generator_segment;
 
 #[cfg(test)]
 #[path = "../unchecked_tests.rs"]

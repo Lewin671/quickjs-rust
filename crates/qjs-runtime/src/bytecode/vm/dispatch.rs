@@ -13,28 +13,16 @@ use crate::bytecode::{vm_call, vm_fast_native};
 pub(super) struct DispatchSegment<const SLOW: bool>;
 
 /// Executes one fast (`SLOW = false`) dispatch segment directly on a suspended
-/// generator's own `FrameStorage` without exposing `FastSegmentRunner` or
-/// `vm::unchecked`'s branded types outside `bytecode::vm`.
+/// generator's own `FrameStorage` using the enclosing segment's active
+/// `FastCtx`, without exposing `FastSegmentRunner` or `vm::unchecked`'s
+/// branded types outside `bytecode::vm`.
 #[inline(always)]
 pub(in crate::bytecode) fn run_fast_generator_segment(
     storage: &mut frame_bank::FrameStorage,
     active: &mut ActiveFrameCache,
-    root_env: Option<&crate::context::ActivationContext>,
-    ctx: &unchecked::FastCtx<'_>,
-) -> (usize, unchecked::SegmentTag, RegInst, usize) {
-    unchecked::enter_fast_segment(
-        storage,
-        0,
-        active,
-        None,
-        root_env,
-        true,
-        ctx.js_frames(),
-        ctx.max_js_frames(),
-        ctx.interrupt_state(),
-        ctx.allow_fast_calls(),
-        DispatchSegment::<false>,
-    )
+    root_env: &crate::context::ActivationContext,
+) -> Option<(usize, unchecked::SegmentTag, RegInst, usize)> {
+    unchecked::resume_fast_generator_segment(storage, active, root_env, DispatchSegment::<false>)
 }
 
 impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for DispatchSegment<SLOW> {
@@ -296,7 +284,7 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                         crate::diagnostics::count!(dispatched_numeric_ops);
                                     }
                                 }
-                                if inline_data::try_fast_global_op(&mut regs, frame, inst) {
+                                if inline_data::try_fast_global_op(regs.reborrow(), frame, inst) {
                                     break 'seq inst.step();
                                 }
                                 break 'dispatch;
@@ -1141,7 +1129,8 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                             | RegOp::IteratorStep => {
                                 crate::diagnostics::count!(dispatched_general_ops);
                                 let inst = fetched.narrow_inline_general();
-                                if inline_data::try_inline_general_op(ctx, &mut regs, frame, inst) {
+                                if inline_data::try_inline_general_op(regs.reborrow(), frame, inst)
+                                {
                                     break 'seq inst.step();
                                 }
                                 break 'dispatch;

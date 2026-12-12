@@ -637,35 +637,30 @@ pub(crate) fn throw_completion(value: Value) -> RuntimeError {
 }
 
 /// Resumes a suspended plain generator for `next(undefined)` directly inside
-/// the caller's fast dispatch segment, executing `enter_fast_segment` on the
-/// generator's own `FrameStorage` without moving `FrameStorage`, pushing
+/// the caller's fast dispatch segment, executing `resume_fast_generator_segment`
+/// on the generator's own `FrameStorage` without moving `FrameStorage`, pushing
 /// `SavedActiveStorage`, or allocating a `{ value, done }` result object.
 ///
 /// Any slow opcode, `Return`, `Throw`, `yield*`, interrupt, or nested-frame
-/// miss records `SuspensionKind::ResumedMidSegment` and returns `Fallback` so
+/// miss records `SuspensionKind::ResumedMidSegment` and returns `false` so
 /// `Vm::iterator_step` finishes the step via `run_from_yield` with exact
 /// ES2025 semantics.
 #[inline(never)]
 pub(crate) fn try_fast_resume_generator_next(
     generator: &ObjectRef,
-    ctx: &super::vm::unchecked::FastCtx<'_>,
 ) -> super::vm_iter_fast::FastStepOutcome {
-    use super::frame_bank::{CLEAN_SIMPLE, DIRECT_EVAL_WITH_STACK, ROOT_FULL_ENV, clear_slot};
+    use super::frame_bank::{DIRECT_EVAL_WITH_STACK, ROOT_FULL_ENV, clear_slot};
     use super::reg_code::RegOp;
     use super::vm::dispatch::run_fast_generator_segment;
-    use super::vm::unchecked::{SegmentTag, materialize_fast_frames};
+    use super::vm::unchecked::SegmentTag;
     use super::vm_iter_fast::FastStepOutcome;
 
-    if !ctx.allow_fast_calls() || ctx.interrupt_state().get() != 0 {
+    let Some(state_cell) = generator.try_generator_state() else {
         return FastStepOutcome::Fallback;
-    }
-    let prev_js_frames = ctx.js_frames().get();
-    if prev_js_frames >= ctx.max_js_frames() {
-        return FastStepOutcome::Fallback;
-    }
+    };
 
     let mut record = {
-        let mut slot = generator.generator_state().borrow_mut();
+        let mut slot = state_cell.borrow_mut();
         match slot.as_ref() {
             Some(GeneratorState::Completed) => return FastStepOutcome::Done,
             Some(GeneratorState::SuspendedYield(rec))
@@ -708,7 +703,10 @@ pub(crate) fn try_fast_resume_generator_next(
     let data = &mut *record.0;
     let base = data.storage.frames[0].service.base as usize;
     let resume_dst = data.resume_dst.expect("verified resume_dst above") as usize;
-    clear_slot(&mut data.storage.registers[base + resume_dst]);
+    let resume_reg = &mut data.storage.registers[base + resume_dst];
+    if !resume_reg.is_undefined() {
+        clear_slot(resume_reg);
+    }
     let cached_active = data
         .cached_active
         .as_mut()
@@ -718,15 +716,14 @@ pub(crate) fn try_fast_resume_generator_next(
     {
         cached_active.authority_changed_in_segment = false;
     }
+    let root_env = data.root_env.as_deref().expect("verified root_env above");
 
-    ctx.js_frames().set(prev_js_frames + 1);
-    let (exit_pc, exit_tag, exit_inst, fast_depth) = run_fast_generator_segment(
-        &mut data.storage,
-        cached_active,
-        data.root_env.as_deref(),
-        ctx,
-    );
-    ctx.js_frames().set(prev_js_frames);
+    let Some((exit_pc, exit_tag, exit_inst, fast_depth)) =
+        run_fast_generator_segment(&mut data.storage, cached_active, root_env)
+    else {
+        *state_cell.borrow_mut() = Some(GeneratorState::SuspendedYield(record));
+        return FastStepOutcome::Fallback;
+    };
 
     if matches!(exit_tag, SegmentTag::Miss) && fast_depth == 0 && exit_inst.op == RegOp::Yield {
         let header = &mut data.storage.frames[0];
@@ -737,10 +734,27 @@ pub(crate) fn try_fast_resume_generator_next(
             &mut data.storage.registers[yield_base + exit_inst.a as usize],
             Value::undefined(),
         );
-        *generator.generator_state().borrow_mut() = Some(GeneratorState::SuspendedYield(record));
+        *state_cell.borrow_mut() = Some(GeneratorState::SuspendedYield(record));
         return FastStepOutcome::Value(yielded);
     }
 
+    finish_generator_non_yield(state_cell, record, exit_pc, exit_tag, fast_depth);
+    FastStepOutcome::Fallback
+}
+
+#[cold]
+#[inline(never)]
+fn finish_generator_non_yield(
+    state_cell: &std::cell::RefCell<Option<GeneratorState>>,
+    mut record: SuspendedActivation,
+    exit_pc: usize,
+    exit_tag: super::vm::unchecked::SegmentTag,
+    fast_depth: usize,
+) {
+    use super::frame_bank::CLEAN_SIMPLE;
+    use super::vm::unchecked::{SegmentTag, materialize_fast_frames};
+
+    let data = &mut *record.0;
     if fast_depth == 0 {
         let resume_pc = if matches!(exit_tag, SegmentTag::Miss) {
             exit_pc.saturating_sub(1)
@@ -749,6 +763,10 @@ pub(crate) fn try_fast_resume_generator_next(
         };
         data.storage.frames[0].pc = resume_pc as u32;
     } else {
+        let cached_active = data
+            .cached_active
+            .as_mut()
+            .expect("verified cached_active above");
         let header = &mut data.storage.frames[0];
         if (header.flags & CLEAN_SIMPLE) != 0 {
             header.written = cached_active.local_init_mask as u32;
@@ -770,8 +788,7 @@ pub(crate) fn try_fast_resume_generator_next(
         data.cached_active = None;
     }
     data.suspension = SuspensionKind::ResumedMidSegment;
-    *generator.generator_state().borrow_mut() = Some(GeneratorState::SuspendedYield(record));
-    FastStepOutcome::Fallback
+    *state_cell.borrow_mut() = Some(GeneratorState::SuspendedYield(record));
 }
 
 #[cfg(test)]

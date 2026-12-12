@@ -643,20 +643,16 @@ impl GlobalBindingCache {
                         cell.publish_object_number_unchecked(n);
                         return true;
                     }
-                } else if mirror_slot == NO_REG || (header_flags & HAS_GLOBAL_ROOT) != 0 {
-                    let state = self.state.borrow();
-                    if let GlobalStoreEntry::ObjectData { cell, .. } = &state.store
-                        && !cell.object_route_is_invalidated()
-                        && global_this.write_shared_number_by_id(
-                            realm.atoms(),
-                            expected_id,
-                            (slot_flags & FAST_GLOBAL_SLOT_MASK) as usize,
-                            n,
-                        )
-                    {
-                        cell.publish_object_number_unchecked(n);
-                        return true;
-                    }
+                } else if (mirror_slot == NO_REG || (header_flags & HAS_GLOBAL_ROOT) != 0)
+                    && self.try_store_number_via_state(
+                        realm,
+                        global_this,
+                        expected_id,
+                        (slot_flags & FAST_GLOBAL_SLOT_MASK) as usize,
+                        n,
+                    )
+                {
+                    return true;
                 }
             }
         }
@@ -669,6 +665,26 @@ impl GlobalBindingCache {
             src_reg,
             mirror_slot,
         )
+    }
+
+    #[inline(never)]
+    fn try_store_number_via_state(
+        &self,
+        realm: &Realm,
+        global_this: &crate::ObjectRef,
+        expected_id: u64,
+        slot: usize,
+        n: f64,
+    ) -> bool {
+        let state = self.state.borrow();
+        if let GlobalStoreEntry::ObjectData { cell, .. } = &state.store
+            && !cell.object_route_is_invalidated()
+            && global_this.write_shared_number_by_id(realm.atoms(), expected_id, slot, n)
+        {
+            cell.publish_object_number_unchecked(n);
+            return true;
+        }
+        false
     }
 
     #[cold]
@@ -895,6 +911,100 @@ impl GlobalBindingCache {
             Self::clear_mirror_slot_if_needed(regs, active, header_flags, bytecode, mirror_slot);
         }
         ok
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn eval_binary_number_cold(op: qjs_ast::BinaryOp, left: f64, right: f64) -> Option<f64> {
+        super::vm_props::fast_number_binary_numbers(left, op, right).and_then(|v| v.as_number())
+    }
+
+    #[inline(always)]
+    fn eval_binary_number_hot(op: qjs_ast::BinaryOp, left: f64, right: f64) -> Option<f64> {
+        match op {
+            qjs_ast::BinaryOp::Add => Some(left + right),
+            qjs_ast::BinaryOp::Sub => Some(left - right),
+            qjs_ast::BinaryOp::Mul => Some(left * right),
+            qjs_ast::BinaryOp::BitwiseAnd => Some(f64::from(
+                crate::to_int32_number(left) & crate::to_int32_number(right),
+            )),
+            qjs_ast::BinaryOp::BitwiseOr => Some(f64::from(
+                crate::to_int32_number(left) | crate::to_int32_number(right),
+            )),
+            qjs_ast::BinaryOp::BitwiseXor => Some(f64::from(
+                crate::to_int32_number(left) ^ crate::to_int32_number(right),
+            )),
+            _ => Self::eval_binary_number_cold(op, left, right),
+        }
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn try_modify_number_inplace_via_state(
+        &self,
+        realm: &Realm,
+        global_this: &crate::ObjectRef,
+        expected_id: u64,
+        slot: usize,
+        op: qjs_ast::BinaryOp,
+        right: f64,
+    ) -> bool {
+        let state = self.state.borrow();
+        if let GlobalStoreEntry::ObjectData { cell, .. } = &state.store
+            && let Some(cur) = cell.number_if_active_object_route()
+            && let Some(next) = Self::eval_binary_number_hot(op, cur, right)
+            && global_this.write_shared_number_by_id(realm.atoms(), expected_id, slot, next)
+        {
+            cell.publish_object_number_unchecked(next);
+            return true;
+        }
+        false
+    }
+
+    /// Single-write read-modify-write for fused in-place numeric global ops
+    /// (`x = x op y` / `x op= y`) when `x` is an own writable shared `globalThis`
+    /// data slot paired with an active `ObjectStorage` realm cell.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(always)]
+    pub(super) fn try_modify_number_inplace(
+        &self,
+        header_flags: u32,
+        realm: &Realm,
+        realm_gen: u64,
+        mirror_slot: u16,
+        realm_cell: Option<&BindingCell>,
+        op: qjs_ast::BinaryOp,
+        right: f64,
+    ) -> bool {
+        let expected_id = self.fast_layout_id.get();
+        let slot_flags = self.fast_slot_flags.get();
+        if expected_id != 0
+            && (slot_flags & FAST_STORE_WRITABLE_BIT) != 0
+            && self.fast_realm_addr.get() == Rc::as_ptr(realm) as usize
+            && self.fast_realm_gen.get() == realm_gen
+            && let Some(global_this) = realm.global_object()
+        {
+            let slot = (slot_flags & FAST_GLOBAL_SLOT_MASK) as usize;
+            if let Some(cell) = realm_cell {
+                if let Some(cur) = cell.number_if_active_object_route()
+                    && let Some(next) = Self::eval_binary_number_hot(op, cur, right)
+                    && global_this.write_shared_number_by_id(realm.atoms(), expected_id, slot, next)
+                {
+                    cell.publish_object_number_unchecked(next);
+                    return true;
+                }
+            } else if mirror_slot == NO_REG || (header_flags & HAS_GLOBAL_ROOT) != 0 {
+                return self.try_modify_number_inplace_via_state(
+                    realm,
+                    global_this,
+                    expected_id,
+                    slot,
+                    op,
+                    right,
+                );
+            }
+        }
+        false
     }
 
     #[allow(clippy::too_many_arguments)]

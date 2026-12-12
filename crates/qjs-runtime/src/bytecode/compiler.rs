@@ -121,6 +121,10 @@ pub(super) struct Compiler {
     pub(super) source: std::rc::Rc<str>,
     /// Mirrors `Script::source_is_wtf16` for nested source-text slices.
     pub(super) source_is_wtf16: bool,
+    /// Conservative static upper bound: `false` only when no lexically
+    /// enclosing scope can attach a runtime `ScopeCursor` (`with`, direct
+    /// `eval` source, or an enclosing non-global function with direct `eval`).
+    pub(super) enclosing_dynamic_scope: bool,
 }
 
 /// A break/continue target: an iteration, a `switch`, or a labelled
@@ -186,12 +190,16 @@ impl Default for Compiler {
             disposable_scope_depth: 0,
             source: std::rc::Rc::from(""),
             source_is_wtf16: true,
+            enclosing_dynamic_scope: true,
         }
     }
 }
 
 pub(super) fn compile_script(script: &Script) -> Result<Bytecode, super::CompileError> {
-    let mut compiler = Compiler::default();
+    let mut compiler = Compiler {
+        enclosing_dynamic_scope: false,
+        ..Compiler::default()
+    };
     let result = compiler.compile_into(script);
     let parse_stage = compiler.regexp_literal_error;
     result.map_err(|error| super::CompileError { error, parse_stage })
@@ -223,6 +231,7 @@ pub(super) fn compile_module(script: &Script) -> Result<Bytecode, RuntimeError> 
         strict: true,
         global_scope: false,
         arguments_owner: false,
+        enclosing_dynamic_scope: false,
         ..Compiler::default()
     };
     compiler.compile_into_with_hoists(script, false)
@@ -233,6 +242,7 @@ pub(super) fn compile_module_function_hoists(script: &Script) -> Result<Bytecode
         strict: true,
         global_scope: false,
         arguments_owner: false,
+        enclosing_dynamic_scope: false,
         ..Compiler::default()
     };
     compiler.source = script.source.clone();

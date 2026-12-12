@@ -19,9 +19,10 @@ use crate::{
 };
 
 use super::super::frame_bank::{
-    CLEAN_SIMPLE, DIRECT_EVAL_WITH_STACK, DIRECT_MUTABLE_UPVALUES, FAST_CAPTURED_CELLS,
-    FAST_RECEIVED_INDEX_BITS, FrameHeader, HAS_GLOBAL_ROOT, HAS_MODULE_IMPORTS, PREFIX,
-    READONLY_UPVALUES, REFERENCE_HOOKS, ROOT_FULL_ENV, STOP_AT_PROLOGUE, STRICT, store_slot,
+    CLEAN_GLOBAL_SCRIPT, CLEAN_SIMPLE, DIRECT_EVAL_WITH_STACK, DIRECT_MUTABLE_UPVALUES,
+    FAST_CAPTURED_CELLS, FAST_RECEIVED_INDEX_BITS, FrameHeader, HAS_GLOBAL_ROOT,
+    HAS_MODULE_IMPORTS, PREFIX, READONLY_UPVALUES, REFERENCE_HOOKS, ROOT_FULL_ENV,
+    STOP_AT_PROLOGUE, STRICT, store_slot,
 };
 use super::super::frame_program::FrameBytecode;
 use super::super::reference_admission::AdmissionContext;
@@ -804,7 +805,8 @@ impl<'a> Vm<'a, '_> {
         }
         let flags = &mut self.top_header_mut().flags;
         if value {
-            *flags = (*flags | DIRECT_EVAL_WITH_STACK) & !FAST_CAPTURED_CELLS;
+            *flags =
+                (*flags | DIRECT_EVAL_WITH_STACK) & !(FAST_CAPTURED_CELLS | CLEAN_GLOBAL_SCRIPT);
             #[cfg(debug_assertions)]
             {
                 self.active.authority_changed_in_segment = true;

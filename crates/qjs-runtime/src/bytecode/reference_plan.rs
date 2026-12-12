@@ -74,6 +74,9 @@ pub(super) struct ReferencePlan {
     pub(super) dynamic: bool,
     /// Whether any site is `checked`.
     pub(super) has_checked: bool,
+    /// Statically proven `!has_scope_cursor && !sloppy_eval` (no enclosing or
+    /// inner dynamic scope can attach a `ScopeCursor`).
+    pub(super) static_simple_context: bool,
     /// Lock-free `Cell` mirrors of `AdmissionCache` for import-free realms
     /// (`fast_flags`: bit 0 = `all_bound`, bit 1 = `skip`). Keyed by monotonic
     /// `RealmState::uid()` so dropped/recreated realms never alias.
@@ -96,6 +99,7 @@ impl Clone for ReferencePlan {
             global_code: self.global_code,
             dynamic: self.dynamic,
             has_checked: self.has_checked,
+            static_simple_context: self.static_simple_context,
             fast_realm_uid: std::cell::Cell::new(0),
             fast_realm_gen: std::cell::Cell::new(0),
             fast_layout_id: std::cell::Cell::new(0),
@@ -106,21 +110,30 @@ impl Clone for ReferencePlan {
 }
 
 impl ReferencePlan {
-    pub(super) fn compile(bytecode: &Bytecode, code: &[Op], drafts: Vec<ReferenceDraft>) -> Self {
+    pub(super) fn compile(
+        bytecode: &Bytecode,
+        code: &[Op],
+        drafts: Vec<ReferenceDraft>,
+        enclosing_dynamic_scope: bool,
+    ) -> Self {
+        let sloppy_eval = code.iter().any(|op| {
+            matches!(
+                op,
+                Op::CallDirectEval {
+                    is_strict: false,
+                    ..
+                } | Op::CallDirectEvalSpread {
+                    is_strict: false,
+                    ..
+                }
+            )
+        });
+        let static_simple_context =
+            !enclosing_dynamic_scope && !bytecode.binding_plan.dynamic_scope_tree && !sloppy_eval;
         let mut plan = Self {
-            sloppy_eval: code.iter().any(|op| {
-                matches!(
-                    op,
-                    Op::CallDirectEval {
-                        is_strict: false,
-                        ..
-                    } | Op::CallDirectEvalSpread {
-                        is_strict: false,
-                        ..
-                    }
-                )
-            }),
+            sloppy_eval,
             global_code: bytecode.global_scope,
+            static_simple_context,
             ..Self::default()
         };
         let mut events = std::collections::BTreeMap::<usize, ReferenceEvent>::new();
@@ -129,14 +142,25 @@ impl ReferencePlan {
             let Some(target) = target_kind(bytecode, code, &draft, store) else {
                 continue;
             };
-            let checked = target == ReferenceTarget::Name && draft.read != Some(draft.start);
-            // In top-level Script/Module bodies, `simple_context` is statically
-            // true (`has_scope_cursor` is always false and `global_code` is
-            // true). An unchecked `Name` site (`draft.read == Some(draft.start)`)
-            // reads at its own start (throwing ReferenceError before any RHS
-            // effect) and stores via `set_bound_global` matching ES2025
-            // `SetMutableBinding`, so `start_elidable` is statically true.
-            if bytecode.global_scope && target == ReferenceTarget::Name && !checked {
+            // A global Name site that reads the exact same name at its own
+            // start (either compound/update `draft.read == Some(draft.start)`
+            // or an immediate `Op::LoadGlobal(name)` on the RHS such as
+            // `x = x & i`) throws ReferenceError at `draft.start` before any
+            // RHS effect when unresolvable, so it never needs a start check.
+            let reads_same_at_start = draft.read == Some(draft.start)
+                || matches!(code.get(draft.start), Some(Op::LoadGlobal(n)) if n == &draft.name);
+            let checked = target == ReferenceTarget::Name && !reads_same_at_start;
+            // When `simple_context` is statically true (top-level Script/Module
+            // or a function with no enclosing or inner `with`/direct `eval`),
+            // every `Received` site and every unchecked `Name` site is always
+            // `start_elidable` and needs no runtime `BindingBoundary`.
+            if (static_simple_context || bytecode.global_scope)
+                && target == ReferenceTarget::Name
+                && !checked
+            {
+                continue;
+            }
+            if static_simple_context && target == ReferenceTarget::Received {
                 continue;
             }
             let index = plan.sites.len();

@@ -15,6 +15,7 @@ impl Bytecode {
             || !compiler.arguments_owner
             || compiler.direct_eval_source;
         let references = compiler.references;
+        let enclosing_dynamic_scope = compiler.enclosing_dynamic_scope;
         let (slots, params) = match parameters {
             Some((slots, params)) => (Some(slots), Some(params)),
             None => (None, None),
@@ -44,8 +45,12 @@ impl Bytecode {
                     bytecode.binding_plan.parameters =
                         super::binding_plan::ParameterInfo::compile(bytecode, params);
                 }
-                bytecode.binding_plan.references =
-                    super::reference_plan::ReferencePlan::compile(bytecode, code, references);
+                bytecode.binding_plan.references = super::reference_plan::ReferencePlan::compile(
+                    bytecode,
+                    code,
+                    references,
+                    enclosing_dynamic_scope,
+                );
                 if !bytecode.global_scope && !bytecode.is_direct_eval_code() {
                     use crate::binding::BindingKind;
                     let allow_params = !bytecode.binding_plan.dynamic_scope_tree;

@@ -6,9 +6,7 @@ use super::{
     FrameMeta, has_realm_slot_bit, read_captured_number_inline, try_assign_captured_value,
 };
 use crate::Value;
-use crate::bytecode::frame_bank::{
-    DIRECT_EVAL_WITH_STACK, HAS_GLOBAL_ROOT, HAS_MODULE_IMPORTS, store_slot,
-};
+use crate::bytecode::frame_bank::{CLEAN_GLOBAL_SCRIPT, HAS_GLOBAL_ROOT, store_slot};
 use crate::bytecode::reference_admission::AdmissionContext;
 use crate::bytecode::reg_code::{NO_REG, RegInst, RegOp, decode_binary_op, decode_update_op};
 use crate::bytecode::vm::ActiveFrameCache;
@@ -33,8 +31,7 @@ pub(in crate::bytecode::vm) fn try_elide_binding_boundary<'s, 'c>(
     }
     let hf = frame.header_flags();
     let event_idx = inst.raw().imm as usize;
-    if (hf & (HAS_GLOBAL_ROOT | HAS_MODULE_IMPORTS | DIRECT_EVAL_WITH_STACK)) == HAS_GLOBAL_ROOT
-        && frame.meta().scope_cursor_is_none()
+    if (hf & CLEAN_GLOBAL_SCRIPT) != 0
         && frame
             .bytecode()
             .binding_plan
@@ -43,6 +40,16 @@ pub(in crate::bytecode::vm) fn try_elide_binding_boundary<'s, 'c>(
     {
         return true;
     }
+    try_elide_binding_boundary_cold(frame, hf, event_idx)
+}
+
+#[cold]
+#[inline(never)]
+fn try_elide_binding_boundary_cold<'s, 'c>(
+    frame: FrameRef<'s, 'c>,
+    hf: u32,
+    event_idx: usize,
+) -> bool {
     let Some(header) = frame.header() else {
         return false;
     };
@@ -69,11 +76,11 @@ pub(in crate::bytecode::vm) fn try_elide_binding_boundary<'s, 'c>(
 /// Tier B out-of-line handler for all callback-free global binding cache ops
 /// (`LoadGlobal`, `StoreGlobalStrict`, `StoreGlobalSloppy`,
 /// `StoreLocalOrGlobalSloppy`, `UpdateGlobal`, `BinaryGlobal`).
-/// Takes 3 pointer-sized arguments (`regs`, `frame`, `inst`) so x86_64 SysV
-/// emits zero stack spills in `run_frame_dispatch`.
+/// Takes 3 pointer-sized arguments by value (`regs`, `frame`, `inst`) so x86_64
+/// SysV emits zero stack spills and never takes `&mut regs` in `run_frame_dispatch`.
 #[inline(never)]
 pub(in crate::bytecode::vm) fn try_fast_global_op<'s, 'c>(
-    regs: &mut RegWindow<'s, '_>,
+    mut regs: RegWindow<'s, '_>,
     frame: FrameRef<'s, 'c>,
     inst: NonTermInst<'s, 'c>,
 ) -> bool {
@@ -84,6 +91,16 @@ pub(in crate::bytecode::vm) fn try_fast_global_op<'s, 'c>(
     let raw = inst.raw();
     let reg_code = &frame.bytecode().reg_code;
     if raw.op == RegOp::BinaryGlobal {
+        if raw.imm >= 2 {
+            return try_binary_global_inplace(
+                regs,
+                active.get(),
+                meta,
+                reg_code,
+                tables.constants(),
+                raw,
+            );
+        }
         return try_binary_global_op(regs, active.get(), meta, reg_code, tables.constants(), raw);
     }
     match raw.op {
@@ -116,11 +133,10 @@ pub(in crate::bytecode::vm) fn try_fast_global_op<'s, 'c>(
             let realm = meta.realm();
             let realm_gen = realm.binding_cells().generation();
             let active_ref = active.get();
-            let realm_cell = if (hf & HAS_GLOBAL_ROOT) != 0
+            let realm_cell = if (hf & CLEAN_GLOBAL_SCRIPT) != 0
                 && mirror_slot != NO_REG
                 && active_ref.realm_binding_generation == realm_gen
                 && has_realm_slot_bit(active_ref.realm_binding_slots, mirror_slot as usize)
-                && !meta.bytecode().contains_direct_eval()
             {
                 meta.cold_local_upvalues()
                     .and_then(|u| u.get(mirror_slot as usize))
@@ -174,11 +190,10 @@ pub(in crate::bytecode::vm) fn try_fast_global_op<'s, 'c>(
             let realm = meta.realm();
             let realm_gen = realm.binding_cells().generation();
             let active_ref = active.get();
-            let realm_cell = if (hf & HAS_GLOBAL_ROOT) != 0
+            let realm_cell = if (hf & CLEAN_GLOBAL_SCRIPT) != 0
                 && mirror_slot != NO_REG
                 && active_ref.realm_binding_generation == realm_gen
                 && has_realm_slot_bit(active_ref.realm_binding_slots, mirror_slot as usize)
-                && !meta.bytecode().contains_direct_eval()
             {
                 meta.cold_local_upvalues()
                     .and_then(|u| u.get(mirror_slot as usize))
@@ -202,6 +217,111 @@ pub(in crate::bytecode::vm) fn try_fast_global_op<'s, 'c>(
     }
 }
 
+#[cold]
+#[inline(never)]
+fn read_captured_number_slow(
+    active: &ActiveFrameCache,
+    meta: FrameMeta<'_>,
+    slot: usize,
+) -> Option<f64> {
+    read_captured_number_inline(active, meta, slot)
+}
+
+#[cold]
+#[inline(never)]
+fn eval_binary_global_value_cold(op: qjs_ast::BinaryOp, left: f64, right: f64) -> Option<Value> {
+    crate::bytecode::vm_props::fast_number_binary_numbers(left, op, right)
+}
+
+#[inline(never)]
+fn try_binary_global_inplace(
+    regs: &[Value],
+    active: &ActiveFrameCache,
+    meta: FrameMeta<'_>,
+    reg_code: &crate::bytecode::reg_code::RegCode,
+    constants: &[Value],
+    raw: &RegInst,
+) -> bool {
+    let op = decode_binary_op(raw.flags & 0x1f);
+    let rhs_kind = raw.flags >> 5;
+    let store_mode = raw.imm as u8;
+    let lhs_cache = &reg_code.global_caches()[raw.b as usize];
+    if !meta.can_fast_read_global(active, lhs_cache) {
+        return false;
+    }
+    let mirror_slot = match store_mode {
+        2 => lhs_cache.mirror_slot,
+        3 => raw.a,
+        _ => {
+            let slot = raw.a;
+            if lhs_cache.sloppy_fallback_slot != slot
+                || meta.is_local_initialized(active, slot as usize)
+            {
+                return false;
+            }
+            NO_REG
+        }
+    };
+    let hf = meta.header_flags();
+    let realm = meta.realm();
+    let realm_gen = realm.binding_cells().generation();
+    let rhs_idx = raw.c as usize;
+    let right = match rhs_kind {
+        0 => {
+            let rhs_cache = &reg_code.global_caches()[rhs_idx];
+            if !meta.can_fast_read_global(active, rhs_cache) {
+                return false;
+            }
+            let Some(n) = rhs_cache.try_load_number(realm) else {
+                return false;
+            };
+            n
+        }
+        1 => {
+            if active.fast_read_slot_hot(rhs_idx) {
+                let Some(n) = regs[rhs_idx].as_number() else {
+                    return false;
+                };
+                n
+            } else if (hf & CLEAN_GLOBAL_SCRIPT) != 0
+                && !active.has_binding_scope()
+                && active.realm_binding_generation == realm_gen
+                && has_realm_slot_bit(active.realm_binding_slots, rhs_idx)
+                && let Some(n) = meta
+                    .cold_local_upvalues()
+                    .and_then(|u| u.get(rhs_idx))
+                    .and_then(Option::as_ref)
+                    .and_then(crate::binding::BindingCell::number_if_active_object_route)
+            {
+                n
+            } else {
+                let Some(n) = read_captured_number_slow(active, meta, rhs_idx) else {
+                    return false;
+                };
+                n
+            }
+        }
+        _ => {
+            let Some(n) = constants.get(rhs_idx).and_then(crate::Value::as_number) else {
+                return false;
+            };
+            n
+        }
+    };
+    let realm_cell = if (hf & CLEAN_GLOBAL_SCRIPT) != 0
+        && mirror_slot != NO_REG
+        && active.realm_binding_generation == realm_gen
+        && has_realm_slot_bit(active.realm_binding_slots, mirror_slot as usize)
+    {
+        meta.cold_local_upvalues()
+            .and_then(|u| u.get(mirror_slot as usize))
+            .and_then(Option::as_ref)
+    } else {
+        None
+    };
+    lhs_cache.try_modify_number_inplace(hf, realm, realm_gen, mirror_slot, realm_cell, op, right)
+}
+
 #[inline(never)]
 fn try_binary_global_op(
     regs: &mut [Value],
@@ -221,7 +341,7 @@ fn try_binary_global_op(
             };
             n
         } else {
-            let Some(n) = read_captured_number_inline(active, meta, lhs_idx) else {
+            let Some(n) = read_captured_number_slow(active, meta, lhs_idx) else {
                 return false;
             };
             n
@@ -261,7 +381,7 @@ fn try_binary_global_op(
                     };
                     n
                 } else {
-                    let Some(n) = read_captured_number_inline(active, meta, rhs_idx) else {
+                    let Some(n) = read_captured_number_slow(active, meta, rhs_idx) else {
                         return false;
                     };
                     n
@@ -290,8 +410,7 @@ fn try_binary_global_op(
             crate::to_int32_number(left) ^ crate::to_int32_number(right),
         )),
         _ => {
-            let Some(v) = crate::bytecode::vm_props::fast_number_binary_numbers(left, op, right)
-            else {
+            let Some(v) = eval_binary_global_value_cold(op, left, right) else {
                 return false;
             };
             v

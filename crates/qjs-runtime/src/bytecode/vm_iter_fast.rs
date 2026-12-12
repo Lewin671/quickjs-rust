@@ -399,29 +399,33 @@ pub(in crate::bytecode) fn try_fast_iterator_step_in_regs(
     active: &super::vm::ActiveFrameCache,
     realm: &Realm,
     raw: &RegInst,
-    ctx: &super::vm::unchecked::FastCtx<'_>,
 ) -> bool {
     let done_slot = raw.imm as usize;
     let iter_slot = raw.b as usize;
     let next_slot = raw.c as usize;
-    if !active.fast_assign_slot_hot(done_slot)
-        || !active.fast_read_slot_hot(iter_slot)
-        || !active.fast_read_slot_hot(next_slot)
-    {
+    let hot_ok = if (done_slot | iter_slot | next_slot) < 64 {
+        let read_mask = (1_u64 << iter_slot) | (1_u64 << next_slot);
+        ((active.fast_read_locals as u64) & read_mask) == read_mask
+            && ((active.fast_assign_locals as u64) & (1_u64 << done_slot)) != 0
+    } else {
+        active.fast_assign_slot_hot(done_slot)
+            && active.fast_read_slot_hot(iter_slot)
+            && active.fast_read_slot_hot(next_slot)
+    };
+    if !hot_ok {
         return false;
     }
     let dst = raw.a as usize;
-    let outcome = match regs_slice[next_slot]
+    let outcome = if let Some(NativeFunction::GeneratorPrototypeNext) = regs_slice[next_slot]
         .as_function()
         .and_then(|f| f.native_kind())
     {
-        Some(NativeFunction::GeneratorPrototypeNext) => match regs_slice[iter_slot].view() {
-            ValueView::Object(iter_obj) => {
-                super::vm_generator::try_fast_resume_generator_next(iter_obj, ctx)
-            }
-            _ => FastStepOutcome::Fallback,
-        },
-        _ => try_step_builtin_iterator(&regs_slice[iter_slot], &regs_slice[next_slot], realm),
+        match regs_slice[iter_slot].as_object() {
+            Some(iter_obj) => super::vm_generator::try_fast_resume_generator_next(iter_obj),
+            None => FastStepOutcome::Fallback,
+        }
+    } else {
+        try_step_builtin_iterator(&regs_slice[iter_slot], &regs_slice[next_slot], realm)
     };
     match outcome {
         FastStepOutcome::Value(val) => {

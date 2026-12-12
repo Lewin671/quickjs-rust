@@ -169,7 +169,8 @@ impl<'r> FrameMeta<'r> {
 
     #[inline(always)]
     pub(super) fn fast_global_guards(&self, active: &ActiveFrameCache) -> bool {
-        if (self.header_flags() & crate::bytecode::frame_bank::CLEAN_SIMPLE) != 0 {
+        let hf = self.header_flags();
+        if (hf & crate::bytecode::frame_bank::CLEAN_SIMPLE) != 0 {
             debug_assert!(
                 !active.has_binding_scope()
                     && active.active_reference_count == 0
@@ -178,6 +179,14 @@ impl<'r> FrameMeta<'r> {
                     && !self.has_module_imports()
             );
             return true;
+        }
+        if (hf & crate::bytecode::frame_bank::CLEAN_GLOBAL_SCRIPT) != 0 {
+            debug_assert!(
+                !self.direct_eval_with_stack()
+                    && self.scope_cursor_is_none()
+                    && !self.has_module_imports()
+            );
+            return !active.has_binding_scope() && active.active_reference_count == 0;
         }
         !active.has_binding_scope()
             && active.active_reference_count == 0

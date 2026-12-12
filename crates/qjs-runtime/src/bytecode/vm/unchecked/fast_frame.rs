@@ -41,9 +41,10 @@ use std::ptr::NonNull;
 
 use super::{AfterPc, Brand, CodeRef, Pc, RegWindow, SegmentTag, VerifiedInsts, VerifiedTables};
 use crate::bytecode::frame_bank::{
-    CLEAN_SIMPLE, DIRECT_EVAL_WITH_STACK, DIRECT_MUTABLE_UPVALUES, FAST_CAPTURED_CELLS,
-    FAST_RECEIVED_INDEX_BITS, FrameHeader, FrameStorage, HAS_GLOBAL_ROOT, LEXICAL_THIS, PREFIX,
-    READONLY_UPVALUES, RECEIVER, STRICT, TARGET, clear_slot, store_into_undefined_slot, store_slot,
+    CLEAN_GLOBAL_SCRIPT, CLEAN_SIMPLE, DIRECT_EVAL_WITH_STACK, DIRECT_MUTABLE_UPVALUES,
+    FAST_CAPTURED_CELLS, FAST_RECEIVED_INDEX_BITS, FrameHeader, FrameStorage, HAS_GLOBAL_ROOT,
+    LEXICAL_THIS, PREFIX, READONLY_UPVALUES, RECEIVER, STRICT, TARGET, clear_slot,
+    store_into_undefined_slot, store_slot,
 };
 use crate::bytecode::ir::{Bytecode, DirectLeafTemplate};
 use crate::bytecode::reg_code::{FLAG_SRC_LOCAL, NO_REG, RegInst, RegOp};
@@ -374,8 +375,8 @@ impl<'a> ActiveAccess<'a> {
 /// Safe branded read-only handle to the active [`ActiveFrameCache`].
 #[derive(Clone, Copy)]
 pub(in crate::bytecode::vm) struct ActiveRef<'s, 'c> {
-    ptr: NonNull<ActiveFrameCache>,
-    _marker: PhantomData<(Brand<'s>, &'c ActiveFrameCache)>,
+    pub(super) ptr: NonNull<ActiveFrameCache>,
+    pub(super) _marker: PhantomData<(Brand<'s>, &'c ActiveFrameCache)>,
 }
 
 impl<'s, 'c> ActiveRef<'s, 'c> {
@@ -397,7 +398,7 @@ pub(in crate::bytecode::vm) struct FrameRef<'s, 'c> {
 
 impl<'s, 'c> FrameRef<'s, 'c> {
     #[inline(always)]
-    fn from_ptr(ptr: *mut FastFrame) -> Self {
+    pub(super) fn from_ptr(ptr: *mut FastFrame) -> Self {
         debug_assert!(!ptr.is_null());
         Self {
             // SAFETY: Every `FastFrame` pointer inside `storage.fast_frames` is non-null.
@@ -518,35 +519,25 @@ impl<'s, 'c> FrameRef<'s, 'c> {
 }
 
 /// Segment-scoped fast-call context passed into `Vm::dispatch`.
-pub(in crate::bytecode) struct FastCtx<'c> {
-    frame_base: *mut FastFrame,
-    frame_limit: *mut FastFrame,
-    fast_actives_base: *mut ActiveFrameCache,
-    regs_end: *mut Value,
-    js_frames: &'c Cell<usize>,
-    max_js_frames: usize,
-    interrupt_state: &'c Cell<u8>,
-    allow_fast_calls: bool,
+pub(in crate::bytecode::vm) struct FastCtx<'c> {
+    pub(super) frame_base: *mut FastFrame,
+    pub(super) frame_limit: *mut FastFrame,
+    pub(super) fast_actives_base: *mut ActiveFrameCache,
+    pub(super) regs_end: *mut Value,
+    pub(super) js_frames: &'c Cell<usize>,
+    pub(super) max_js_frames: usize,
+    pub(super) interrupt_state: &'c Cell<u8>,
+    pub(super) allow_fast_calls: bool,
 }
 
 impl<'c> FastCtx<'c> {
     #[inline(always)]
-    pub(in crate::bytecode) fn interrupt_state(&self) -> &'c Cell<u8> {
+    pub(in crate::bytecode::vm) fn interrupt_state(&self) -> &'c Cell<u8> {
         self.interrupt_state
     }
 
     #[inline(always)]
-    pub(in crate::bytecode) fn js_frames(&self) -> &'c Cell<usize> {
-        self.js_frames
-    }
-
-    #[inline(always)]
-    pub(in crate::bytecode) fn max_js_frames(&self) -> usize {
-        self.max_js_frames
-    }
-
-    #[inline(always)]
-    pub(in crate::bytecode) fn allow_fast_calls(&self) -> bool {
+    pub(in crate::bytecode::vm) fn allow_fast_calls(&self) -> bool {
         self.allow_fast_calls
     }
 
@@ -965,129 +956,117 @@ impl<'c> FastCtx<'c> {
         unsafe {
             let cur = &*frame_ptr;
             let active_ref = &*cur.active_ptr;
-            // Direct `HAS_GLOBAL_ROOT` top-level `function`/`var` call fast path:
-            // checks global guards once, resolves callee + args directly from
-            // `cold.local_upvalues` / `regs` into `callee_regs_ptr` without
-            // `load_local_value_for_call`, `[Value; 2]` staging, or
-            // `push_owned_values_frame`.
+            // Direct `CLEAN_GLOBAL_SCRIPT` top-level `function`/`var` call fast path:
+            // checks global guards via single flag, resolves callee + args directly
+            // from `cold.local_upvalues` / `regs` into `callee_regs_ptr`.
             let rslots = active_ref.realm_binding_slots;
-            if (cur.header_flags & HAS_GLOBAL_ROOT) != 0 && bit_in_u128(rslots, callee_slot) {
-                let meta = cur.meta();
-                if !meta.fast_global_guards(active_ref) {
-                    return None;
-                }
-                if !meta.bytecode().contains_direct_eval()
-                    && cur.realm().binding_cells().generation()
-                        == active_ref.realm_binding_generation
-                    && let Some(upvalues) = meta.cold_local_upvalues()
-                    && let Some(cell) = upvalues.get(callee_slot).and_then(Option::as_ref)
-                {
-                    let maybe_func = {
-                        let guard = cell.borrow_state();
-                        if let crate::binding::BindingState::Initialized(val) = &*guard
-                            && let Some(f) = val.as_function()
-                        {
-                            let rk = f.fast_call_kind.get();
-                            plain_call_admits_in_dispatch(f, rk).then(|| (f.clone(), rk))
-                        } else {
-                            None
-                        }
-                    };
-                    if let Some((func, raw_kind)) = maybe_func
-                        && let Some(bc) = func.bytecode.as_deref()
-                        && let Some(tpl) = bc.direct_leaf_template()
+            if (cur.header_flags & CLEAN_GLOBAL_SCRIPT) != 0
+                && !active_ref.has_binding_scope()
+                && active_ref.active_reference_count == 0
+                && bit_in_u128(rslots, callee_slot)
+                && cur.realm().binding_cells().generation() == active_ref.realm_binding_generation
+                && let Some(upvalues) = cur.meta().cold_local_upvalues()
+                && let Some(cell) = upvalues.get(callee_slot).and_then(Option::as_ref)
+            {
+                let maybe_func = {
+                    let guard = cell.borrow_state();
+                    if let crate::binding::BindingState::Initialized(val) = &*guard
+                        && let Some(f) = val.as_function()
                     {
-                        let cur_mut = &mut *frame_ptr;
-                        let cur_width = usize::from(cur_mut.width);
-                        let regs_base = cur_mut.regs_ptr;
-                        let callee_width = usize::from(tpl.num_registers);
-                        let avail_slots = self.regs_end.offset_from(regs_base) as usize;
-                        if cur_width + PREFIX + callee_width <= avail_slots {
-                            let callee_regs_ptr = regs_base.add(cur_width + PREFIX);
-                            let param_base = usize::from(tpl.contiguous_param_base);
-                            let copy_count = argc.min(usize::from(tpl.param_count));
-                            let mut args_ok = true;
-                            let mut wrote = 0usize;
-                            let all_fast =
-                                (active_ref.fast_local_flags & ALL_LOCALS_FAST_READ) != 0;
-                            for (k, arg_slot) in [(0usize, arg0), (1usize, arg1)] {
-                                if k >= argc {
-                                    break;
-                                }
-                                if all_fast || fast_read_slot_128(active_ref, arg_slot) {
-                                    if k < copy_count {
-                                        store_into_undefined_slot(
-                                            &mut *callee_regs_ptr.add(param_base + k),
-                                            clone_local_value(&*regs_base.add(arg_slot)),
-                                        );
-                                        wrote += 1;
-                                    }
-                                } else if bit_in_u128(rslots, arg_slot)
-                                    && let Some(arg_cell) =
-                                        upvalues.get(arg_slot).and_then(Option::as_ref)
-                                {
-                                    if k < copy_count {
-                                        if !arg_cell.copy_value_into(
-                                            &mut *callee_regs_ptr.add(param_base + k),
-                                        ) {
-                                            args_ok = false;
-                                            break;
-                                        }
-                                        wrote += 1;
-                                    } else if !arg_cell.is_initialized() {
-                                        args_ok = false;
-                                        break;
-                                    }
-                                } else {
-                                    args_ok = false;
-                                    break;
-                                }
-                            }
-                            if args_ok {
-                                let next_ptr = frame_ptr.add(1);
-                                let (callee_flags, callee_active_ptr, active_flag) = self
-                                    .install_callee_active_and_flags(
-                                        next_ptr, &func, tpl, raw_kind,
+                        let rk = f.fast_call_kind.get();
+                        plain_call_admits_in_dispatch(f, rk).then(|| (f.clone(), rk))
+                    } else {
+                        None
+                    }
+                };
+                if let Some((func, raw_kind)) = maybe_func
+                    && let Some(bc) = func.bytecode.as_deref()
+                    && let Some(tpl) = bc.direct_leaf_template()
+                {
+                    let cur_mut = &mut *frame_ptr;
+                    let cur_width = usize::from(cur_mut.width);
+                    let regs_base = cur_mut.regs_ptr;
+                    let callee_width = usize::from(tpl.num_registers);
+                    let avail_slots = self.regs_end.offset_from(regs_base) as usize;
+                    if cur_width + PREFIX + callee_width <= avail_slots {
+                        let callee_regs_ptr = regs_base.add(cur_width + PREFIX);
+                        let param_base = usize::from(tpl.contiguous_param_base);
+                        let copy_count = argc.min(usize::from(tpl.param_count));
+                        let all_fast = (active_ref.fast_local_flags & ALL_LOCALS_FAST_READ) != 0;
+                        let copy_one = |k: usize, arg_slot: usize| -> bool {
+                            if all_fast || fast_read_slot_128(active_ref, arg_slot) {
+                                if k < copy_count {
+                                    store_into_undefined_slot(
+                                        &mut *callee_regs_ptr.add(param_base + k),
+                                        clone_local_value(&*regs_base.add(arg_slot)),
                                     );
-                                let callee_code_base = bc.reg_code.insts.as_ptr();
-                                let callee_bc_ptr = bc as *const Bytecode;
-                                let callee_realm_ptr = func.creation_realm() as *const Realm;
-                                let written_ranges = tpl.written_ranges_inline;
-                                let written_range_count = tpl.written_range_count;
-                                cur_mut.resume_pc = after_pc.0;
-                                let prefix0_ptr = callee_regs_ptr.sub(PREFIX);
-                                store_into_undefined_slot(&mut *prefix0_ptr, Value::function(func));
-                                let callee_base_idx =
-                                    cur_mut.regs_base_idx + cur_mut.width as u32 + PREFIX as u32;
-                                *next_ptr = FastFrame {
-                                    regs_ptr: callee_regs_ptr,
-                                    active_ptr: callee_active_ptr,
-                                    resume_pc: callee_code_base,
-                                    bytecode: callee_bc_ptr,
-                                    realm: callee_realm_ptr,
-                                    header: std::ptr::null(),
-                                    root_env: std::ptr::null(),
-                                    callee_val_ptr: prefix0_ptr,
-                                    regs_base_idx: callee_base_idx,
-                                    callee_source_slot: callee_base_idx - PREFIX as u32,
-                                    header_flags: callee_flags,
-                                    argc: argc as u32,
-                                    written_ranges,
-                                    width: callee_width as u16,
-                                    dst,
-                                    written_range_count,
-                                    fast_flags: active_flag,
-                                };
-                                self.js_frames.set(self.js_frames.get() + 1);
-                                crate::diagnostics::count!(ordinary_call_attempts);
-                                crate::diagnostics::count!(direct_leaf_frames);
-                                crate::diagnostics::count!(same_vm_frame_entries);
-                                crate::diagnostics::count!(in_dispatch_fast_calls);
-                                return Some(FrameRef::from_ptr(next_ptr));
+                                }
+                                true
+                            } else if bit_in_u128(rslots, arg_slot)
+                                && let Some(arg_cell) =
+                                    upvalues.get(arg_slot).and_then(Option::as_ref)
+                            {
+                                if k < copy_count {
+                                    arg_cell
+                                        .copy_value_into(&mut *callee_regs_ptr.add(param_base + k))
+                                } else {
+                                    arg_cell.is_initialized()
+                                }
+                            } else {
+                                false
                             }
-                            for k in 0..wrote {
-                                clear_slot(&mut *callee_regs_ptr.add(param_base + k));
+                        };
+                        let args_ok = if argc == 0 {
+                            true
+                        } else if !copy_one(0, arg0) {
+                            false
+                        } else if argc == 1 || copy_one(1, arg1) {
+                            true
+                        } else {
+                            if copy_count >= 1 {
+                                clear_slot(&mut *callee_regs_ptr.add(param_base));
                             }
+                            false
+                        };
+                        if args_ok {
+                            let next_ptr = frame_ptr.add(1);
+                            let (callee_flags, callee_active_ptr, active_flag) = self
+                                .install_callee_active_and_flags(next_ptr, &func, tpl, raw_kind);
+                            let callee_code_base = bc.reg_code.insts.as_ptr();
+                            let callee_bc_ptr = bc as *const Bytecode;
+                            let callee_realm_ptr = func.creation_realm() as *const Realm;
+                            let written_ranges = tpl.written_ranges_inline;
+                            let written_range_count = tpl.written_range_count;
+                            cur_mut.resume_pc = after_pc.0;
+                            let prefix0_ptr = callee_regs_ptr.sub(PREFIX);
+                            store_into_undefined_slot(&mut *prefix0_ptr, Value::function(func));
+                            let callee_base_idx =
+                                cur_mut.regs_base_idx + cur_mut.width as u32 + PREFIX as u32;
+                            *next_ptr = FastFrame {
+                                regs_ptr: callee_regs_ptr,
+                                active_ptr: callee_active_ptr,
+                                resume_pc: callee_code_base,
+                                bytecode: callee_bc_ptr,
+                                realm: callee_realm_ptr,
+                                header: std::ptr::null(),
+                                root_env: std::ptr::null(),
+                                callee_val_ptr: prefix0_ptr,
+                                regs_base_idx: callee_base_idx,
+                                callee_source_slot: callee_base_idx - PREFIX as u32,
+                                header_flags: callee_flags,
+                                argc: argc as u32,
+                                written_ranges,
+                                width: callee_width as u16,
+                                dst,
+                                written_range_count,
+                                fast_flags: active_flag,
+                            };
+                            self.js_frames.set(self.js_frames.get() + 1);
+                            crate::diagnostics::count!(ordinary_call_attempts);
+                            crate::diagnostics::count!(direct_leaf_frames);
+                            crate::diagnostics::count!(same_vm_frame_entries);
+                            crate::diagnostics::count!(in_dispatch_fast_calls);
+                            return Some(FrameRef::from_ptr(next_ptr));
                         }
                     }
                 }
@@ -1857,6 +1836,7 @@ pub(in crate::bytecode::vm) fn enter_fast_segment<
         interrupt_state,
         allow_fast_calls,
     };
+    let _ctx_guard = super::generator_fast::ActiveFastCtxGuard::install(&ctx);
     // SAFETY: `entry_pc < insts_len` was verified above.
     let entry_ptr = unsafe { code_base.add(entry_pc) };
     let out = runner.run(
@@ -1870,6 +1850,7 @@ pub(in crate::bytecode::vm) fn enter_fast_segment<
         },
         Pc(entry_ptr, brand),
     );
+    drop(_ctx_guard);
     // Invariant 7: none of `storage.fast_frames`, `storage.fast_actives`, or
     // `storage.registers` may grow or reallocate while `FrameRef` / `RegWindow` are live.
     debug_assert_eq!(

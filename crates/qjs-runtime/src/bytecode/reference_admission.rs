@@ -109,6 +109,10 @@ impl ReferencePlan {
     /// Whether the whole activation may run without any reference event.
     pub(super) fn can_skip<'a>(&self, ctx: impl Into<AdmissionContext<'a>>) -> bool {
         let ctx = ctx.into();
+        debug_assert!(
+            !self.static_simple_context || !ctx.has_scope_cursor,
+            "static_simple_context bytecode executed with a runtime scope_cursor"
+        );
         if self.needs_dynamic_resolution(ctx) {
             crate::diagnostics::count!(reference_admission_dynamic);
             return false;

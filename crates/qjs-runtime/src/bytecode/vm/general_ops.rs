@@ -1448,7 +1448,7 @@ impl Vm<'_, '_> {
         rhs_idx: usize,
         rhs_kind: u8,
         op: BinaryOp,
-        assign_dst: bool,
+        store_mode: u8,
     ) -> Result<(), RuntimeError> {
         let (left, right) = if rhs_kind == 3 {
             let res = self.eval_load_local_op(lhs_idx);
@@ -1497,6 +1497,7 @@ impl Vm<'_, '_> {
             };
             (left, right)
         };
+        let assign_dst = store_mode == 1;
         let result = (|| {
             let value = self.eval_binary_values_with_fused_target(
                 left,
@@ -1504,17 +1505,56 @@ impl Vm<'_, '_> {
                 right,
                 assign_dst.then_some(dst as usize),
             )?;
-            if assign_dst {
-                let slot = dst as usize;
-                self.eval_assign_local_op(slot, value)?;
-                self.populate_local_global_store_cache(slot);
-                Ok(None)
-            } else {
-                Ok(Some(value))
+            match store_mode {
+                0 => Ok(Some(value)),
+                1 => {
+                    let slot = dst as usize;
+                    self.eval_assign_local_op(slot, value)?;
+                    self.populate_local_global_store_cache(slot);
+                    Ok(None)
+                }
+                2 => {
+                    let name = &strings[lhs_idx];
+                    if self.direct_eval_with_stack() {
+                        self.store_ident_with(name, None, true, value)?;
+                    } else {
+                        self.store_global_strict(name, value)?;
+                    }
+                    Ok(None)
+                }
+                3 => {
+                    let name = &strings[lhs_idx];
+                    if self.direct_eval_with_stack() {
+                        self.store_ident_with(name, None, false, value)?;
+                    } else {
+                        self.store_global_sloppy_at_slot(dst as usize, name, value)?;
+                    }
+                    Ok(None)
+                }
+                _ => {
+                    let name = &strings[lhs_idx];
+                    self.store_local_or_global_sloppy(dst as usize, name, value)?;
+                    Ok(None)
+                }
             }
         })();
-        if let Some(Some(value)) = self.handle_runtime_result(result)? {
-            self.write_reg(dst, value);
+        if let Some(maybe_val) = self.handle_runtime_result(result)? {
+            if let Some(value) = maybe_val {
+                self.write_reg(dst, value);
+            } else if store_mode >= 2
+                && self.can_populate_global_cache()
+                && (store_mode != 4
+                    || (global_caches[lhs_idx].sloppy_fallback_slot == dst
+                        && !self.is_local_initialized(dst as usize)))
+            {
+                global_caches[lhs_idx].populate_store(self.realm(), &strings[lhs_idx]);
+                if self.has_global_binding_root()
+                    && self.active.realm_binding_generation
+                        != self.realm().binding_cells().generation()
+                {
+                    self.refresh_authoritative_slots();
+                }
+            }
         }
         Ok(())
     }

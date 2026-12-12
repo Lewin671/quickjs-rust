@@ -5,9 +5,10 @@ use std::rc::Rc;
 
 use super::DirectCallSlots;
 use super::frame_bank::{
-    CLEAN_SIMPLE, CONSTRUCT, CONSTRUCT_DERIVED, DIRECT_EVAL_WITH_STACK, DIRECT_MUTABLE_UPVALUES,
-    FAST_CAPTURED_CELLS, HAS_GLOBAL_ROOT, HAS_MODULE_IMPORTS, HAS_REALM_LEXICALS, PREFIX,
-    READONLY_UPVALUES, RECEIVER, REFERENCE_HOOKS, ROOT_FULL_ENV, STRICT, store_slot,
+    CLEAN_GLOBAL_SCRIPT, CLEAN_SIMPLE, CONSTRUCT, CONSTRUCT_DERIVED, DIRECT_EVAL_WITH_STACK,
+    DIRECT_MUTABLE_UPVALUES, FAST_CAPTURED_CELLS, HAS_GLOBAL_ROOT, HAS_MODULE_IMPORTS,
+    HAS_REALM_LEXICALS, PREFIX, READONLY_UPVALUES, RECEIVER, REFERENCE_HOOKS, ROOT_FULL_ENV,
+    STRICT, store_slot,
 };
 use super::frame_program::FrameBytecode;
 use super::ir::Bytecode;
@@ -131,6 +132,14 @@ fn prepare_full_frame_into_storage(
 
     if env.has_global_binding_root() {
         extra_flags |= HAS_GLOBAL_ROOT;
+        if !env.has_module_imports()
+            && !bytecode.contains_direct_eval()
+            && !bytecode.has_dynamic_scope_tree()
+            && env.scope_cursor().is_none()
+            && with_stack.is_empty()
+        {
+            extra_flags |= CLEAN_GLOBAL_SCRIPT;
+        }
     }
     if env.has_module_imports() {
         extra_flags |= HAS_MODULE_IMPORTS;

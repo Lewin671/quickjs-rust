@@ -897,7 +897,6 @@ pub(super) fn compute_written_ranges(
             | RegOp::Update
             | RegOp::Binary
             | RegOp::BinaryConst
-            | RegOp::BinaryGlobal
             | RegOp::CompareJumpFalse
             | RegOp::CompareConstJumpFalse
             | RegOp::CompareGlobalConstJumpFalse
@@ -906,6 +905,11 @@ pub(super) fn compute_written_ranges(
             | RegOp::ImportCall
             | RegOp::ImportMeta => {
                 mark(inst.a);
+            }
+            RegOp::BinaryGlobal => {
+                if inst.imm < 2 {
+                    mark(inst.a);
+                }
             }
             RegOp::Add
             | RegOp::Sub

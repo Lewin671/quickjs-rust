@@ -6,15 +6,16 @@
 
 use std::rc::Rc;
 
-use qjs_ast::UnaryOp;
+use qjs_ast::{BinaryOp, UnaryOp};
 
 use crate::binding::ScopeId;
-use crate::bytecode::ir::{NamedPropertyCache, PropertyNameId, decode_index_receiver};
+use crate::bytecode::ir::{NamedPropertyCache, Op, PropertyNameId, decode_index_receiver};
 use crate::bytecode::reg_code::{
     FLAG_DST_ASSIGN_LOCAL, FLAG_GET_ASSIGN_DST, FLAG_GET_KEY_LOCAL, FLAG_GET_OBJ_LOCAL,
     FLAG_SET_DISCARD, FLAG_SET_KEY_LOCAL, FLAG_SET_NAMED_OBJ_LOCAL, FLAG_SET_NAMED_OBJ_THIS,
     FLAG_SET_NAMED_VAL_LOCAL, FLAG_SET_OBJ_LOCAL, FLAG_SET_STRICT, FLAG_SET_VAL_LOCAL,
-    FLAG_SRC_LOCAL, FLAG_UNARY_SRC_LOCAL, NO_REG, RegInst, RegOp, encode_unary_op,
+    FLAG_SRC_LOCAL, FLAG_UNARY_SRC_LOCAL, NO_REG, RegInst, RegOp, encode_binary_op,
+    encode_unary_op,
 };
 
 use super::operand_resolve::{CtmpAlias, DstTarget, Lowerer, VirtualOp};
@@ -784,5 +785,161 @@ impl Lowerer<'_> {
             }
         }
         self.finish_dst_target(dst, dst_target);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn try_lower_binary_global(
+        &mut self,
+        binop: BinaryOp,
+        lhs: VirtualOp,
+        rhs: VirtualOp,
+        base_d: usize,
+        pc: usize,
+        is_ref: bool,
+        code_slots: &[Option<Op>],
+        pinned: &[bool],
+        hard_barrier: &[bool],
+        has_reference_event: &[bool],
+        dst_target_fn: impl FnOnce(&Self) -> Option<DstTarget>,
+        scope: ScopeId,
+    ) -> Result<usize, (VirtualOp, VirtualOp)> {
+        if !self.can_short_string_idx {
+            return Err((lhs, rhs));
+        }
+        let global_form = match (&lhs, &rhs) {
+            (VirtualOp::Global { .. }, VirtualOp::Global { .. }) => Some(0_u8),
+            (
+                VirtualOp::Global { .. },
+                VirtualOp::Local {
+                    non_sloppy: true, ..
+                },
+            ) => Some(1_u8),
+            (VirtualOp::Global { .. }, VirtualOp::Const { const_idx })
+                if *const_idx <= u32::from(u16::MAX) =>
+            {
+                Some(2_u8)
+            }
+            (
+                VirtualOp::Local {
+                    non_sloppy: true, ..
+                },
+                VirtualOp::Global { .. },
+            ) => Some(3_u8),
+            _ => None,
+        };
+        let Some(rhs_kind) = global_form else {
+            return Err((lhs, rhs));
+        };
+        // Check in-place global write-back: `Global(name) op rhs; StoreGlobal*(name)`.
+        let global_store = if rhs_kind != 3
+            && !is_ref
+            && pc + 1 < code_slots.len()
+            && !pinned[pc + 1]
+            && !hard_barrier[pc + 1]
+            && !has_reference_event[pc + 1]
+            && let VirtualOp::Global { name: lhs_name } = &lhs
+        {
+            match code_slots[pc + 1].as_ref() {
+                Some(Op::StoreGlobalStrict(store_name)) if store_name == lhs_name => {
+                    Some((2_u32, NO_REG))
+                }
+                Some(Op::StoreGlobalSloppy { slot, name })
+                    if name == lhs_name && *slot <= u16::MAX as usize =>
+                {
+                    Some((3_u32, *slot as u16))
+                }
+                Some(Op::StoreLocalOrGlobalSloppy { slot, name })
+                    if name == lhs_name && *slot <= u16::MAX as usize =>
+                {
+                    Some((4_u32, *slot as u16))
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let dst_target = if global_store.is_none() {
+            dst_target_fn(self)
+        } else {
+            None
+        };
+        if let Some((mode, slot)) = global_store {
+            if mode >= 3 && slot != NO_REG {
+                self.materialize_local_slot(slot, base_d, scope);
+            }
+        } else if let Some(target) = dst_target {
+            self.materialize_local_slot(target.slot, base_d, scope);
+        }
+        self.prepare_effect_below(base_d, scope);
+        let (b_val, c_val) = match rhs_kind {
+            0 => {
+                let VirtualOp::Global { name: lhs_name } = lhs else {
+                    unreachable!();
+                };
+                let VirtualOp::Global { name: rhs_name } = rhs else {
+                    unreachable!();
+                };
+                let lhs_str =
+                    u16::try_from(self.tables.intern_string(lhs_name)).expect("global lhs str u16");
+                let rhs_str =
+                    u16::try_from(self.tables.intern_string(rhs_name)).expect("global rhs str u16");
+                (lhs_str, rhs_str)
+            }
+            1 => {
+                let VirtualOp::Global { name: lhs_name } = lhs else {
+                    unreachable!();
+                };
+                let VirtualOp::Local { slot, .. } = rhs else {
+                    unreachable!();
+                };
+                let lhs_str =
+                    u16::try_from(self.tables.intern_string(lhs_name)).expect("global lhs str u16");
+                (lhs_str, slot)
+            }
+            2 => {
+                let VirtualOp::Global { name: lhs_name } = lhs else {
+                    unreachable!();
+                };
+                let VirtualOp::Const { const_idx } = rhs else {
+                    unreachable!();
+                };
+                let lhs_str =
+                    u16::try_from(self.tables.intern_string(lhs_name)).expect("global lhs str u16");
+                (lhs_str, const_idx as u16)
+            }
+            _ => {
+                let VirtualOp::Local { slot, .. } = lhs else {
+                    unreachable!();
+                };
+                let VirtualOp::Global { name: rhs_name } = rhs else {
+                    unreachable!();
+                };
+                let rhs_str =
+                    u16::try_from(self.tables.intern_string(rhs_name)).expect("global rhs str u16");
+                (slot, rhs_str)
+            }
+        };
+        let (dst, imm, extra) = if let Some((mode, slot)) = global_store {
+            (slot, mode, 1_usize)
+        } else {
+            let dst = dst_target.map_or_else(|| self.temp(base_d), |t| t.slot);
+            let extra = dst_target.map_or(0, |t| t.extra_ops);
+            (dst, u32::from(dst_target.is_some()), extra)
+        };
+        self.emit(
+            RegInst::full(
+                RegOp::BinaryGlobal,
+                encode_binary_op(binop) | (rhs_kind << 5),
+                dst,
+                b_val,
+                c_val,
+                imm,
+            ),
+            scope,
+        );
+        if global_store.is_none() {
+            self.finish_dst_target(dst, dst_target);
+        }
+        Ok(extra)
     }
 }

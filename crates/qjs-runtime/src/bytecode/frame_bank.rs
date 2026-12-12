@@ -25,6 +25,12 @@ pub(in crate::bytecode) const HAS_MODULE_IMPORTS: u32 = 1 << 12;
 pub(in crate::bytecode) const STRICT: u32 = 1 << 13;
 pub(in crate::bytecode) const LEXICAL_THIS: u32 = 1 << 15;
 pub(in crate::bytecode) const HAS_REALM_LEXICALS: u32 = 1 << 16;
+/// Structural capability for clean top-level global-root script frames:
+/// guarantees `HAS_GLOBAL_ROOT`, `!DIRECT_EVAL_WITH_STACK`,
+/// `!HAS_MODULE_IMPORTS`, `!bytecode.contains_direct_eval()`,
+/// `!bytecode.has_dynamic_scope_tree()`, and `scope_cursor().is_none()`.
+/// Cleared if `set_direct_eval_with_stack(true)` ever runs.
+pub(in crate::bytecode) const CLEAN_GLOBAL_SCRIPT: u32 = 1 << 17;
 /// Structural capability encoding the `try_captured_cell_load` fast-path
 /// invariant in release builds: set only on frames with
 /// `(READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)` and guaranteed to have no

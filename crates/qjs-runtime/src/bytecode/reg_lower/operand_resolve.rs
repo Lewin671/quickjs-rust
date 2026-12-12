@@ -1207,6 +1207,48 @@ pub(super) fn lower_with_operand_resolution(
                         pc += 3;
                         continue;
                     }
+                    // Check global-hoisted `Local(slot); ToNumeric; Update(uop); StoreGlobalSloppy { slot, name }`.
+                    if global_scope
+                        && let (
+                            Some(VirtualOp::Local {
+                                slot,
+                                non_sloppy: true,
+                                ..
+                            }),
+                            Some(Op::StoreGlobalSloppy {
+                                slot: store_slot,
+                                name,
+                            }),
+                        ) = (lowerer.vstack.last(), code_slots[pc + 2].as_ref())
+                        && usize::from(*slot) == *store_slot
+                        && !has_reference_event[pc + 2]
+                        && lowerer
+                            .locals
+                            .get(usize::from(*slot))
+                            .is_some_and(|l| l.hoisted && !l.compiler_temporary && l.name == *name)
+                    {
+                        let slot = *slot;
+                        let name = name.clone();
+                        lowerer.vstack.pop();
+                        lowerer.materialize_local_slot(slot, lowerer.vstack.len(), scope);
+                        lowerer.prepare_effect_below(lowerer.vstack.len(), scope);
+                        let sidx = lowerer.tables.intern_string(name);
+                        lowerer.emit(
+                            RegInst::full(
+                                RegOp::UpdateGlobal,
+                                encode_update_op(uop) | (1 << 2),
+                                0,
+                                slot,
+                                0,
+                                sidx,
+                            ),
+                            scope,
+                        );
+                        pc_start[pc + 1] = lowerer.insts.len();
+                        pc_start[pc + 2] = lowerer.insts.len();
+                        pc += 3;
+                        continue;
+                    }
                     // Check `Global(name); ToNumeric; Update(uop); StoreGlobal*(name)`.
                     if let Some(VirtualOp::Global { name: load_name }) = lowerer.vstack.last() {
                         let store_match = match code_slots[pc + 2].as_ref() {
@@ -1428,104 +1470,31 @@ pub(super) fn lower_with_operand_resolution(
                 }
 
                 // 2. BinaryGlobal (`Global op (Global | Local | Const)` or `Local op Global`),
-                //    optionally fused with `AssignLocal` / `StoreLocal(stable mutable)` via `imm = 1`.
-                if lowerer.can_short_string_idx {
-                    let global_form = match (&lhs, &rhs) {
-                        (VirtualOp::Global { .. }, VirtualOp::Global { .. }) => Some(0_u8),
-                        (
-                            VirtualOp::Global { .. },
-                            VirtualOp::Local {
-                                non_sloppy: true, ..
-                            },
-                        ) => Some(1_u8),
-                        (VirtualOp::Global { .. }, VirtualOp::Const { const_idx })
-                            if *const_idx <= u32::from(u16::MAX) =>
-                        {
-                            Some(2_u8)
-                        }
-                        (
-                            VirtualOp::Local {
-                                non_sloppy: true, ..
-                            },
-                            VirtualOp::Global { .. },
-                        ) => Some(3_u8),
-                        _ => None,
-                    };
-                    if let Some(rhs_kind) = global_form {
-                        let dst_target = find_dst_target(&lowerer, &code_slots, pc, false);
-                        if let Some(target) = dst_target {
-                            lowerer.materialize_local_slot(target.slot, base_d, scope);
-                        }
-                        lowerer.prepare_effect_below(base_d, scope);
-                        let (b_val, c_val) = match rhs_kind {
-                            0 => {
-                                let VirtualOp::Global { name: lhs_name } = lhs else {
-                                    unreachable!();
-                                };
-                                let VirtualOp::Global { name: rhs_name } = rhs else {
-                                    unreachable!();
-                                };
-                                let lhs_str = u16::try_from(lowerer.tables.intern_string(lhs_name))
-                                    .expect("global lhs str u16");
-                                let rhs_str = u16::try_from(lowerer.tables.intern_string(rhs_name))
-                                    .expect("global rhs str u16");
-                                (lhs_str, rhs_str)
-                            }
-                            1 => {
-                                let VirtualOp::Global { name: lhs_name } = lhs else {
-                                    unreachable!();
-                                };
-                                let VirtualOp::Local { slot, .. } = rhs else {
-                                    unreachable!();
-                                };
-                                let lhs_str = u16::try_from(lowerer.tables.intern_string(lhs_name))
-                                    .expect("global lhs str u16");
-                                (lhs_str, slot)
-                            }
-                            2 => {
-                                let VirtualOp::Global { name: lhs_name } = lhs else {
-                                    unreachable!();
-                                };
-                                let VirtualOp::Const { const_idx } = rhs else {
-                                    unreachable!();
-                                };
-                                let lhs_str = u16::try_from(lowerer.tables.intern_string(lhs_name))
-                                    .expect("global lhs str u16");
-                                (lhs_str, const_idx as u16)
-                            }
-                            _ => {
-                                let VirtualOp::Local { slot, .. } = lhs else {
-                                    unreachable!();
-                                };
-                                let VirtualOp::Global { name: rhs_name } = rhs else {
-                                    unreachable!();
-                                };
-                                let rhs_str = u16::try_from(lowerer.tables.intern_string(rhs_name))
-                                    .expect("global rhs str u16");
-                                (slot, rhs_str)
-                            }
-                        };
-                        let dst = dst_target.map_or_else(|| lowerer.temp(base_d), |t| t.slot);
-                        lowerer.emit(
-                            RegInst::full(
-                                RegOp::BinaryGlobal,
-                                encode_binary_op(binop) | (rhs_kind << 5),
-                                dst,
-                                b_val,
-                                c_val,
-                                u32::from(dst_target.is_some()),
-                            ),
-                            scope,
-                        );
-                        lowerer.finish_dst_target(dst, dst_target);
-                        let extra = dst_target.map_or(0, |t| t.extra_ops);
+                //    optionally fused with `AssignLocal` / `StoreLocal` (`imm = 1`) or
+                //    in-place `StoreGlobal*` (`imm = 2..=4`).
+                let (lhs, rhs) = match lowerer.try_lower_binary_global(
+                    binop,
+                    lhs,
+                    rhs,
+                    base_d,
+                    pc,
+                    is_ref,
+                    &code_slots,
+                    pinned,
+                    &hard_barrier,
+                    has_reference_event,
+                    |l| find_dst_target(l, &code_slots, pc, false),
+                    scope,
+                ) {
+                    Ok(extra) => {
                         for off in 1..=extra {
                             pc_start[pc + off] = lowerer.insts.len();
                         }
                         pc += 1 + extra;
                         continue;
                     }
-                }
+                    Err(pair) => pair,
+                };
 
                 // 3. Check fused `AssignLocal` / `StoreLocal(stable mutable)` / `Dup; AssignLocal`.
                 let dst_target = find_dst_target(&lowerer, &code_slots, pc, false);

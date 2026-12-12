@@ -88,6 +88,20 @@ impl Vm<'_, '_> {
                     "FAST_CAPTURED_CELLS invariant violated"
                 );
             }
+            if (self.top_header().flags & super::frame_bank::CLEAN_GLOBAL_SCRIPT) != 0 {
+                let flags = self.top_header().flags;
+                debug_assert!(
+                    (flags & super::frame_bank::HAS_GLOBAL_ROOT) != 0
+                        && (flags
+                            & (super::frame_bank::DIRECT_EVAL_WITH_STACK
+                                | super::frame_bank::HAS_MODULE_IMPORTS))
+                            == 0
+                        && !bc.contains_direct_eval()
+                        && !bc.has_dynamic_scope_tree()
+                        && self.scope_cursor().is_none(),
+                    "CLEAN_GLOBAL_SCRIPT invariant violated"
+                );
+            }
         }
         if !self.runtime.binding_debug.verifying() {
             return;
