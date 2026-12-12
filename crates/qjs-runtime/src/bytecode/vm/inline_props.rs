@@ -5,7 +5,9 @@
 //! read-only `&FrameMeta` so `regs` and `code` never escape into a stack struct.
 
 use super::inline_data::{FrameMeta, with_captured_local_ref};
-use super::unchecked::{GetNamedInst, GetNamedTarget, OpInst, Reg, RegWindow, VerifiedTables};
+use super::unchecked::{
+    GetIndexTarget, GetNamedInst, GetNamedTarget, OpInst, Reg, RegWindow, VerifiedTables,
+};
 use super::*;
 use crate::bytecode::frame_bank::{
     clear_slot, clear_slot_cold, copy_value_into_slot, store_number_slot, store_slot,
@@ -1375,29 +1377,56 @@ fn try_fast_set_typed_array_prop(
 }
 
 #[inline(never)]
-pub(super) fn try_fast_get_index(
-    regs: &mut [Value],
+pub(super) fn try_fast_get_index<'s, const SLOW: bool>(
+    regs: &mut RegWindow<'s, '_>,
     active: &ActiveFrameCache,
-    dst: u16,
-    obj_reg: u16,
-    local_slot_reg: u16,
-    index: usize,
-    flags: u8,
+    inst: OpInst<'s, '_, { RegOp::GetPropIndex as u8 }>,
 ) -> bool {
+    let index = inst.imm_usize();
     if index >= crate::value::MAX_DENSE_STORAGE_LENGTH {
         return false;
     }
+    let dst = inst.reg_a();
+    let flags = inst.flags();
     let assign_dst = (flags & FLAG_DST_ASSIGN_LOCAL) != 0;
-    if assign_dst && (dst >= 128 || (active.fast_assign_locals & (1_u128 << dst)) == 0) {
-        return false;
-    }
-    if local_slot_reg != NO_REG {
-        let slot = local_slot_reg as usize;
-        if slot >= 128 || (active.fast_read_locals & (1_u128 << slot)) == 0 {
+    let is_static = !SLOW && (flags & FLAG_GET_NAMED_STATIC) != 0;
+    if is_static {
+        #[cfg(debug_assertions)]
+        active.debug_assert_segment_authority_intact();
+        if assign_dst {
+            debug_assert!(active.debug_fast_assign_slot(dst.idx()));
+        }
+    } else if assign_dst {
+        cold_if_fast::<SLOW>();
+        if !active.fast_assign_slot_hot(dst.idx()) {
             return false;
         }
-        let value = match (regs[slot]).view() {
-            crate::ValueView::Array(elements) => elements.direct_dense_index_value(index),
+    }
+    let (obj_ref, clear_reg) = match inst.index_target() {
+        GetIndexTarget::Local(slot) => {
+            if is_static {
+                debug_assert!(active.debug_fast_read_slot(slot.idx()));
+            } else {
+                cold_if_fast::<SLOW>();
+                if !active.fast_read_slot_hot(slot.idx()) {
+                    return false;
+                }
+            }
+            (regs.get(slot), None)
+        }
+        GetIndexTarget::Obj(obj_reg) => {
+            let clear_reg = (obj_reg != dst).then_some(obj_reg);
+            (regs.get(obj_reg), clear_reg)
+        }
+    };
+    let value = if let Some(elements) = obj_ref.as_array() {
+        if let Some(value) = elements.direct_dense_index_fast(index) {
+            Some(value)
+        } else {
+            elements.direct_dense_index_value(index)
+        }
+    } else {
+        match obj_ref.view() {
             crate::ValueView::Object(object)
                 if crate::typed_array::is_typed_array_object(object) =>
             {
@@ -1407,37 +1436,19 @@ pub(super) fn try_fast_get_index(
                 .unit_at(index)
                 .map(|u| Value::string(crate::JsString::from_code_unit(u))),
             _ => None,
-        };
-        if let Some(value) = value {
-            if assign_dst {
-                crate::diagnostics::count!(authoritative_assign_local_hits);
-            }
-            store_slot(&mut regs[dst as usize], value);
-            return true;
         }
-        return false;
-    }
-    let value = match (regs[obj_reg as usize]).view() {
-        crate::ValueView::Array(elements) => elements.direct_dense_index_value(index),
-        crate::ValueView::Object(object) if crate::typed_array::is_typed_array_object(object) => {
-            Some(crate::typed_array::integer_indexed_value(object, index))
-        }
-        crate::ValueView::String(text) => text
-            .unit_at(index)
-            .map(|u| Value::string(crate::JsString::from_code_unit(u))),
-        _ => None,
     };
-    if let Some(value) = value {
-        if dst != obj_reg {
-            clear_slot(&mut regs[obj_reg as usize]);
-        }
-        if assign_dst {
-            crate::diagnostics::count!(authoritative_assign_local_hits);
-        }
-        store_slot(&mut regs[dst as usize], value);
-        return true;
+    let Some(value) = value else {
+        return false;
+    };
+    if let Some(clear_reg) = clear_reg {
+        clear_slot(regs.get_mut(clear_reg));
     }
-    false
+    if assign_dst {
+        crate::diagnostics::count!(authoritative_assign_local_hits);
+    }
+    store_slot(regs.get_mut(dst), value);
+    true
 }
 
 #[inline(always)]
