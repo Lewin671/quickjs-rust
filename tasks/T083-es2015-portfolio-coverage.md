@@ -30,11 +30,14 @@
   **Consequence to plan around:** `layout_policy.py` binds
   `development_manifest_sha256` to `digest(development-preview.json)` and
   requires the policy's `development/*` set to equal `opportunity_ids()`, so
-  the moment that eleventh suite exists on a branch, **v7 cannot load from
-  that branch**. Every v7-gated measurement -- screens, panels, acceptance --
-  must therefore be booked from `main` or another branch without the entry,
-  and only the qualification chain itself runs from the v8 branch. Commit the
-  manifest entry and v8 together.
+  once that eleventh suite exists on a branch, **a job that loads v7 from that
+  branch fails**. Scope of the hazard, checked 2026-12-12: nothing in
+  `tools/benchmark/tests/` or `scripts/` pins the committed v7 bytes (the only
+  committed policy a test loads is `fat16-layout-v2`, which has no development
+  lane), and no committed `tasks/performance-units/*.json` references v7, so
+  `check.sh` is unaffected. Only ad-hoc measurement jobs that pass the v7 path
+  explicitly -- screens, panels, acceptance -- must be booked from `main` or
+  another branch without the entry. Commit the manifest entry and v8 together.
 
 ## Goal
 
