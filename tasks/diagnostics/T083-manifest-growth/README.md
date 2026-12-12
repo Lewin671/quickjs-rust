@@ -68,12 +68,15 @@ additive path is not expressible as written.
    match the manifest on disk.
 3. `layout_formal.evaluate` keeps today's behaviour exactly. Adjudication is
    not relaxed.
-4. `layout_development_qualification` loads its parent in the new mode and, in
-   exchange, asserts the successor relationship it actually needs: the parent's
-   `development/*` case set is a **strict subset** of `opportunity_ids()`, and
-   every retained case's bands are copied unchanged. That is a stronger
-   statement than "identical to the file on disk" for this purpose, and it is
-   the invariant T083's chain already requires of v8.
+4. `layout_development_qualification` loads its parent in the new mode. The
+   successor relation it needs in exchange **already exists** in `qualify()`
+   and did not have to be added: `set(seed['cases']) != set(parent['cases']) |
+   ids` rejects anything that is not the parent's inventory unioned with the
+   live one, and `seed['cases'][n] != v for n, v in parent['cases'].items()`
+   rejects any retained band that was not copied unchanged. For this purpose
+   that is a stronger statement than "identical to the file on disk", and it is
+   exactly the invariant T083's chain requires of v8. Finding this is why the
+   change is six small edits rather than a redesign.
 5. The archived-policy tests load in the new mode, since cross-checking a
    historical policy against today's manifest is incoherent.
 6. Recording `development-preview.json` in `host.manifests` is the better
@@ -86,3 +89,30 @@ additive path is not expressible as written.
 The tooling change lands **before** the eleventh suite, as its own reviewable
 unit with its own tests, so `check.sh` is green at every commit. Then the
 suite entry, then the five-phase chain, then the entry and v8 together.
+
+## Implemented 2026-12-12
+
+`load_policy(..., live_development=True)` added; pass False only where the
+inventory is expected to differ. Relaxed at four sites, two of them production
+code rather than tests: the publisher's parent load,
+`layout_policy.with_held_out_successor` (which loads the archived v4 successor
+and takes only its held-out bands, ceiling and rule, having already
+cross-checked host, host node, held-out inventory and `case_schedule`),
+`quick_triage` (pinned to the archived v5), and the tests that load the
+committed bytes of v3 to v6. Verified by running the 775-test benchmark suite
+against a temporary eleven-suite manifest: the archived-policy and publisher
+failures disappear. `./scripts/check.sh` exit 0.
+
+**Operational fact worth keeping.** `benchmarks/performance-policy.json` binds
+an `aggregate_sha256` over **72** hosted implementation files, and both
+`layout_policy.py` and `layout_development_qualification.py` are among them, as
+is `benchmarks/development-preview.json`. So *any* commit touching those files
+must re-pin the aggregate with
+`_implementation_sha256(ROOT, PREVIEW_IMPLEMENTATION_FILES)`; there is no
+one-line change to this tooling. This commit moves it from
+`cbe5d517...` to `f94d96f8...`, and the suite-entry commit will move it again.
+
+What the suite-entry commit still owes, now separated from the above: the
+manifest content guards in `test_development.py`
+(`len(manifest.suites) == 10`, the case count, and `EXPECTED_IDS`), and another
+aggregate re-pin.

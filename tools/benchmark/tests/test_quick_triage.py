@@ -15,7 +15,8 @@ from tools.benchmark.layout_policy import load_policy
 class TriageTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.policy = load_policy(ROOT / triage.POLICY, triage.POLICY_SHA, live=False)
+        cls.policy = load_policy(ROOT / triage.POLICY, triage.POLICY_SHA, live=False,
+                                 live_development=False)
 
     def summary(self, wall, instructions, control_wall=1.0):
         def row(name, w, i):

@@ -91,7 +91,24 @@ def analyze(ratios, draws=20000):
             'relative_half_width': width, 'blocks': n, 'precise': n >= 30 and width <= .03}
 
 
-def load_policy(path: Path, sha256: str, *, live=True):
+def load_policy(path: Path, sha256: str, *, live=True, live_development=True):
+    """Load and validate a qualified layout policy.
+
+    `live` gates the checks that only hold where a measurement is being taken:
+    the declared offsets and the host/recipe identity.
+
+    `live_development` gates the two cross-checks that compare the policy's
+    development inventory against `benchmarks/development-preview.json` as it
+    is on disk. Pass False only where the policy's inventory is *expected* to
+    differ from that file: an archived policy, whose inventory is a historical
+    fact, or a parent being extended by an additive successor, where the file
+    already carries the case the successor adds. Nothing else is relaxed, and
+    the lane inventory still has to include `development`. The successor
+    relation itself is checked where it belongs, by
+    `layout_development_qualification.qualify`, which requires the new case set
+    to be the parent's unioned with the live inventory and every retained
+    band to be copied unchanged.
+    """
     if digest(path) != sha256:
         raise ValueError('layout policy hash mismatch')
     policy = json.loads(path.read_text())
@@ -118,10 +135,11 @@ def load_policy(path: Path, sha256: str, *, live=True):
     expected_lanes = {'broad', 'sentinel', 'external', 'portfolio', 'held-out'}
     if 'development_manifest_sha256' in policy:
         from .development import MANIFEST_PATH, opportunity_ids
-        if policy['development_manifest_sha256'] != digest(MANIFEST_PATH):
-            raise ValueError('layout policy development manifest mismatch')
-        if {n for n in policy['cases'] if n.startswith('development/')} != opportunity_ids():
-            raise ValueError('layout policy development inventory mismatch')
+        if live_development:
+            if policy['development_manifest_sha256'] != digest(MANIFEST_PATH):
+                raise ValueError('layout policy development manifest mismatch')
+            if {n for n in policy['cases'] if n.startswith('development/')} != opportunity_ids():
+                raise ValueError('layout policy development inventory mismatch')
         expected_lanes.add('development')
     if set(policy['lanes']) != expected_lanes:
         raise ValueError('invalid layout lane inventory')
@@ -142,7 +160,11 @@ def with_held_out_successor(policy, sha256, successor=None):
     if successor is None or 'held_out_rule' in policy or sha256 not in successor['parents']:
         return policy, None
     from .layout_identity import ROOT
-    value = load_policy(ROOT / successor['path'], successor['sha256'], live=False)
+    # The successor is an archived policy: its development inventory is a
+    # historical fact, and only its held-out bands/ceiling/rule are taken
+    # below, so the policy-versus-disk development cross-check cannot apply.
+    value = load_policy(ROOT / successor['path'], successor['sha256'], live=False,
+                        live_development=False)
     if (value.get('held_out_rule') != HELD_OUT_RULE or value['host'] != policy['host']
             or not same_node(value.get('host_node'), policy.get('host_node')) or set(value['held_out']) != set(policy['held_out'])):
         raise ValueError('held-out successor policy does not match the frozen parent host/inventory')

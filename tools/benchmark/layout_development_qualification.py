@@ -102,7 +102,11 @@ def main():
     parser.add_argument('--formal-continuation', type=Path, action='append', default=[])
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
-    parent = load_policy(args.parent_policy, args.parent_sha256)
+    # The manifest on disk already carries the case this successor adds, so the
+    # parent's recorded development digest cannot match it. qualify() below
+    # checks the successor relation instead: the new case set must be the
+    # parent's unioned with the live inventory, with retained bands unchanged.
+    parent = load_policy(args.parent_policy, args.parent_sha256, live_development=False)
     seed = json.loads(args.seed.read_text())
     from .layout_development_a2 import replay, bands
     a2, raw = replay(args.a2, seed['calibration_binary_sha256'])

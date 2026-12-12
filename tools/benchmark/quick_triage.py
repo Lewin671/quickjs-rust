@@ -110,7 +110,9 @@ def run(args):
     # includes quieting even when prolonged; queued waiting is separately visible.
     queue_start = monitor.path.with_name('status').stat().st_mtime
     started = time.monotonic()
-    policy = load_policy(ROOT / POLICY, POLICY_SHA)
+    # POLICY is an archived policy, so its development inventory is a historical
+    # fact and cannot be expected to match the manifest on disk.
+    policy = load_policy(ROOT / POLICY, POLICY_SHA, live_development=False)
     require_same(policy, {'measurement_schedule': binding(4)})
     ids = inventory(args.target, policy)
     revisions = {r: command(['git', 'rev-parse', '--verify', ref + '^{commit}'])

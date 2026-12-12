@@ -38,7 +38,7 @@ class PrecisionTests(unittest.TestCase):
         folder = ROOT / 'benchmarks/policies'
         old = json.loads((folder/'imac-x86_64-rust1.95-fat16-layout-v5.json').read_text())
         path = folder/'imac-x86_64-rust1.95-fat16-layout-v6.json'
-        new = load_policy(path, digest(path), live=False)
+        new = load_policy(path, digest(path), live=False, live_development=False)
         self.assertFalse(fp.enabled(old))
         self.assertTrue(fp.enabled(new))
         for key in ('cases', 'held_out', 'lanes', 'precision', 'measurement_schedule', 'qualification'):
