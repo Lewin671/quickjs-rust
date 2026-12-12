@@ -358,6 +358,13 @@ impl Value {
         self.0.as_js_string_mut()
     }
 
+    /// Returns `true` when this value owns a heap allocation that requires
+    /// refcount decrement on drop (as opposed to a primitive immediate/number).
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(crate) fn is_heap_value(&self) -> bool {
+        !self.0.is_primitive()
+    }
+
     /// Overwrites this slot in place if it currently holds a Number, returning
     /// `true` on hit and leaving the slot untouched on miss.
     #[cfg_attr(not(debug_assertions), inline(always))]

@@ -1496,3 +1496,45 @@ fn mono_missing_shared_poly_write_and_same_reg_get_preserve_invalidation_semanti
     );
     assert_eq!(result, Ok(Value::boolean(true)));
 }
+
+#[test]
+fn polymorphic_named_reads_same_reg_this_and_non_object() {
+    let result = crate::eval_test262(
+        r#"
+        function readLocal(o) { return o.x; }
+        function readTemp(i) { return (i % 3 === 0 ? { x: 1, a: 0 } : i % 3 === 1 ? { b: 0, x: 2 } : { c: 0, d: 0, x: 3 }).x; }
+        function readSameReg(x) { x = x.next; return x; }
+        function readThis() { return this.x; }
+
+        const s0 = { x: 10, a: 1 };
+        const s1 = { b: 2, x: 20 };
+        const s2 = { c: 3, d: 4, x: 30 };
+        const shapes = [s0, s1, s2];
+        const chain0 = { next: 100, a: 1 };
+        const chain1 = { b: 1, next: 200 };
+        const chain2 = { c: 1, d: 2, next: 300 };
+        const chains = [chain0, chain1, chain2];
+        const arr = [1, 2];
+        arr.tag = "arr";
+        function fnObj() {}
+        fnObj.tag = "fn";
+        const plain = { tag: "obj" };
+        function readTag(x) { x = x.tag; return x; }
+
+        let sum = 0;
+        for (let i = 0; i < 30; i++) {
+            const idx = i % 3;
+            sum += readLocal(shapes[idx]);
+            sum += readTemp(i);
+            sum += readSameReg(chains[idx]);
+            sum += readThis.call(shapes[idx]);
+            if (readTag(plain) !== "obj" || readTag(arr) !== "arr" || readTag(fnObj) !== "fn") {
+                throw new Error("non-object-tag");
+            }
+        }
+        // Per 3 iterations: readLocal=60, readTemp=6, readSameReg=600, readThis=60 => 726 * 10 = 7260.
+        sum === 7260;
+        "#,
+    );
+    assert_eq!(result, Ok(Value::boolean(true)));
+}

@@ -103,6 +103,9 @@ impl Bytecode {
                 let meta = &self.binding_plan.bindings[id.0];
                 if meta.kind == crate::binding::BindingKind::Lexical {
                     self.binding_plan.realm_lexical_slots[meta.slot.0] = true;
+                    if meta.slot.0 < u128::BITS as usize {
+                        self.binding_plan.realm_lexical_mask |= 1_u128 << meta.slot.0;
+                    }
                     self.binding_plan.has_realm_lexicals = true;
                 }
             }
@@ -177,6 +180,9 @@ impl Bytecode {
                 let descriptor = &mut builder.scopes[scope.0];
                 if self.global_scope && scope.0 == 0 && kind == BindingKind::Lexical {
                     self.binding_plan.realm_lexical_slots[slot] = true;
+                    if slot < u128::BITS as usize {
+                        self.binding_plan.realm_lexical_mask |= 1_u128 << slot;
+                    }
                     self.binding_plan.has_realm_lexicals = true;
                 }
                 declarations[scope.0].push(id);

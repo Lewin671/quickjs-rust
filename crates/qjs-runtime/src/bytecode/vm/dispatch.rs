@@ -384,17 +384,8 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                 let inst = fetched.narrow::<{ RegOp::GetPropIndex as u8 }>();
                                 crate::diagnostics::count!(dispatched_computed_property_ops);
                                 crate::diagnostics::count!(computed_property_reads);
-                                let raw = inst.raw();
-                                let tables = frame.tables();
-                                if inline_props::try_fast_get_index(
-                                    regs.as_slice_mut(&tables),
-                                    active,
-                                    raw.a,
-                                    raw.b,
-                                    raw.c,
-                                    raw.imm as usize,
-                                    raw.flags,
-                                ) {
+                                if inline_props::try_fast_get_index::<SLOW>(&mut regs, active, inst)
+                                {
                                     break 'seq inst.step();
                                 }
                                 break 'dispatch;

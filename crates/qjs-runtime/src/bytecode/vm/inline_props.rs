@@ -5,10 +5,12 @@
 //! read-only `&FrameMeta` so `regs` and `code` never escape into a stack struct.
 
 use super::inline_data::{FrameMeta, with_captured_local_ref};
-use super::unchecked::{GetNamedInst, GetNamedTarget, OpInst, Reg, RegWindow, VerifiedTables};
+use super::unchecked::{
+    GetIndexTarget, GetNamedInst, GetNamedTarget, OpInst, Reg, RegWindow, VerifiedTables,
+};
 use super::*;
 use crate::bytecode::frame_bank::{
-    clear_slot, copy_value_into_slot, store_number_slot, store_slot,
+    clear_slot, clear_slot_cold, copy_value_into_slot, store_number_slot, store_slot,
 };
 use crate::bytecode::reg_code::{
     FLAG_DST_ASSIGN_LOCAL, FLAG_GET_NAMED_STATIC, FLAG_GET_PROP_STATIC, FLAG_SET_DISCARD,
@@ -61,20 +63,14 @@ fn try_fast_get_named_same_reg_slow(
     false
 }
 
-/// Cold helper for `dst == obj_reg` (e.g. `x = x.next` or in-place temp reuse)
-/// so the common `dst != obj_reg` fast path writes directly into `&mut regs[dst]`
-/// with zero intermediate `Value` moves. Checks monomorphic own-shared object
-/// hits first with a single `regs[reg]` bounds check (skipping `site.is_length`
-/// on the 89.6% own-shared object hits) and outlines `.length` / non-object /
-/// slow IC states.
+/// Outlined helper for `dst == obj_reg` (e.g. `x = x.next` or in-place temp
+/// reuse) so the common `dst != obj_reg` fast path resolves `(&Value, &mut Value)`
+/// directly and passes `&mut Value` to non-monomorphic IC lookups without
+/// intermediate `Value` moves. Checks monomorphic own-shared object hits first
+/// (skipping `site.is_length` on own-shared object hits) and outlines `.length`
+/// / non-object / slow IC states.
 #[inline(never)]
-fn try_fast_get_named_same_reg(
-    regs: &mut [Value],
-    meta: FrameMeta<'_>,
-    reg: usize,
-    site: &NamedGetSite,
-) -> bool {
-    let slot = &mut regs[reg];
+fn try_fast_get_named_same_reg(slot: &mut Value, meta: FrameMeta<'_>, site: &NamedGetSite) -> bool {
     if let crate::ValueView::Object(receiver) = slot.view()
         && !receiver.is_typed_array_exotic()
         && !crate::symbol::is_symbol_primitive(receiver)
@@ -108,7 +104,7 @@ fn try_fast_get_named_captured_local(
 ) -> bool {
     if (64..128).contains(&slot) && (active.fast_read_locals & (1_u128 << slot)) != 0 {
         let hit = if slot == dst {
-            try_fast_get_named_same_reg(regs, meta, dst, site)
+            try_fast_get_named_same_reg(&mut regs[dst], meta, site)
         } else {
             let (obj_ref, dst_slot) = regs_src_dst_mut(regs, slot, dst);
             let mut hit = false;
@@ -170,9 +166,12 @@ fn try_fast_get_named_captured_local(
 }
 
 /// Single shared inline named-read fast path used by `GetPropNamed` and
-/// `GetThisPropNamed`. Keeps only `.length` and monomorphic own-shared
-/// `ObjectRef` slot hits inline, writing directly into `&mut regs[dst]`
-/// without closure calls or `Option<Value>` `sret` copies.
+/// `GetThisPropNamed`. Resolves `(obj_ref, dst_slot)` in the caller (outlining
+/// `src == dst` to `try_fast_get_named_same_reg`), keeps `.length` and
+/// monomorphic own-shared `ObjectRef` hits inline with a tail-merged
+/// `store_slot`, and calls `CacheData::get_slow_into` /
+/// `fast_get_named_non_object_into` directly with at most 6 register arguments
+/// and zero stack spills.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn try_fast_get_named_op<'s, const SLOW: bool>(
@@ -184,6 +183,8 @@ pub(super) fn try_fast_get_named_op<'s, const SLOW: bool>(
     inst: GetNamedInst<'s, '_>,
     site: &NamedGetSite,
 ) -> bool {
+    use crate::bytecode::named_property_cache::MonoOwnSharedGet;
+
     let dst = inst.reg_a();
     let flags = inst.flags();
     let assign_dst = (flags & FLAG_DST_ASSIGN_LOCAL) != 0;
@@ -201,96 +202,112 @@ pub(super) fn try_fast_get_named_op<'s, const SLOW: bool>(
         }
     }
     let clear_reg: Option<Reg<'s>>;
-    let hit = {
-        let (obj_ref, dst_slot): (&Value, &mut Value) = match inst.target() {
-            GetNamedTarget::Local(slot) => {
-                if is_static {
-                    debug_assert!(active.debug_fast_read_slot(slot.idx()));
-                } else {
-                    cold_if_fast::<SLOW>();
-                    if !active.fast_read_slot_hot(slot.idx()) {
-                        return try_fast_get_named_captured_local(
-                            regs.as_slice_mut(tables),
-                            active,
-                            meta,
-                            dst.idx(),
-                            slot.idx(),
-                            assign_dst,
-                            site,
-                        );
-                    }
-                }
-                let Some(pair) = regs.get_src_dst_mut(slot, dst) else {
-                    let hit = try_fast_get_named_same_reg(
-                        regs.as_slice_mut(tables),
-                        meta,
-                        dst.idx(),
-                        site,
-                    );
-                    if hit && assign_dst {
-                        crate::diagnostics::count!(authoritative_assign_local_hits);
-                    }
-                    return hit;
-                };
-                clear_reg = None;
-                pair
-            }
-            GetNamedTarget::Obj(obj_reg) => {
-                let Some(pair) = regs.get_src_dst_mut(obj_reg, dst) else {
-                    let hit = try_fast_get_named_same_reg(
-                        regs.as_slice_mut(tables),
-                        meta,
-                        dst.idx(),
-                        site,
-                    );
-                    if hit && assign_dst {
-                        crate::diagnostics::count!(authoritative_assign_local_hits);
-                    }
-                    return hit;
-                };
-                clear_reg = Some(obj_reg);
-                pair
-            }
-            GetNamedTarget::This => {
-                if (meta.header_flags() & DIRECT_EVAL_WITH_STACK) != 0 {
-                    return false;
-                }
-                let Some(receiver) = meta.initialized_receiver() else {
-                    return false;
-                };
-                clear_reg = None;
-                (receiver, regs.get_mut(dst))
-            }
-        };
-        let mut hit = false;
-        if site.is_length {
-            let len = if let Some(array) = obj_ref.as_array() {
-                Some(array.len())
+    let (obj_ref, dst_slot): (&Value, &mut Value) = match inst.target() {
+        GetNamedTarget::Local(slot) => {
+            if is_static {
+                debug_assert!(active.debug_fast_read_slot(slot.idx()));
             } else {
-                obj_ref.as_js_string().map(crate::JsString::len_units)
-            };
-            if let Some(len) = len {
-                store_number_slot(dst_slot, len as f64);
-                hit = true;
+                cold_if_fast::<SLOW>();
+                if !active.fast_read_slot_hot(slot.idx()) {
+                    return try_fast_get_named_captured_local(
+                        regs.as_slice_mut(tables),
+                        active,
+                        meta,
+                        dst.idx(),
+                        slot.idx(),
+                        assign_dst,
+                        site,
+                    );
+                }
             }
+            let Some(pair) = regs.get_src_dst_mut(slot, dst) else {
+                let hit = try_fast_get_named_same_reg(regs.get_mut(dst), meta, site);
+                if hit && assign_dst {
+                    crate::diagnostics::count!(authoritative_assign_local_hits);
+                }
+                return hit;
+            };
+            clear_reg = None;
+            pair
         }
-        if !hit {
-            hit = fast_get_named_hot_into(
-                meta.realm(),
-                domain,
-                meta.bytecode(),
-                obj_ref,
-                site,
-                dst_slot,
-            );
+        GetNamedTarget::Obj(obj_reg) => {
+            let Some(pair) = regs.get_src_dst_mut(obj_reg, dst) else {
+                let hit = try_fast_get_named_same_reg(regs.get_mut(dst), meta, site);
+                if hit && assign_dst {
+                    crate::diagnostics::count!(authoritative_assign_local_hits);
+                }
+                return hit;
+            };
+            clear_reg = Some(obj_reg);
+            pair
         }
-        hit
+        GetNamedTarget::This => {
+            if (meta.header_flags() & DIRECT_EVAL_WITH_STACK) != 0 {
+                return false;
+            }
+            let Some(receiver) = meta.initialized_receiver() else {
+                return false;
+            };
+            clear_reg = None;
+            (receiver, regs.get_mut(dst))
+        }
     };
-    if !hit {
+    let written = 'written: {
+        let out = 'hit: {
+            if site.is_length {
+                if let Some(array) = obj_ref.as_array() {
+                    break 'hit Value::number(array.len() as f64);
+                }
+                if let Some(text) = obj_ref.as_js_string() {
+                    break 'hit Value::number(text.len_units() as f64);
+                }
+            }
+            if let Some(receiver) = obj_ref.as_object() {
+                if !receiver.is_typed_array_exotic()
+                    && !crate::symbol::is_symbol_primitive(receiver)
+                {
+                    match site.cache.get_mono_own_shared(domain, receiver) {
+                        MonoOwnSharedGet::Hit(v) => break 'hit v,
+                        MonoOwnSharedGet::MonoMiss => return false,
+                        MonoOwnSharedGet::NonMono => {
+                            break 'written site.cache.get_slow_into(
+                                domain,
+                                Some(meta.bytecode()),
+                                Some(site.name),
+                                receiver,
+                                dst_slot,
+                            );
+                        }
+                    }
+                }
+                return false;
+            }
+            if obj_ref.is_heap_value() {
+                break 'written fast_get_named_non_object_into(
+                    meta.realm(),
+                    domain,
+                    meta.bytecode(),
+                    obj_ref,
+                    site,
+                    dst_slot,
+                );
+            }
+            return false;
+        };
+        if let Some(clear_reg) = clear_reg {
+            clear_slot_cold(regs.get_mut(clear_reg));
+        }
+        if assign_dst {
+            crate::diagnostics::count!(authoritative_assign_local_hits);
+        }
+        store_slot(regs.get_mut(dst), out);
+        return true;
+    };
+    if !written {
         return false;
     }
     if let Some(clear_reg) = clear_reg {
-        clear_slot(regs.get_mut(clear_reg));
+        clear_slot_cold(regs.get_mut(clear_reg));
     }
     if assign_dst {
         crate::diagnostics::count!(authoritative_assign_local_hits);
@@ -337,7 +354,7 @@ pub(super) fn try_fast_get_prop_dense_hot<'s, const SLOW: bool>(
         && let Some(read) = elements.direct_dense_index_fast(index)
     {
         if !obj_is_local && dst != obj_reg {
-            clear_slot(regs.get_mut(obj_reg));
+            clear_slot_cold(regs.get_mut(obj_reg));
         }
         if assign_dst {
             crate::diagnostics::count!(authoritative_assign_local_hits);
@@ -394,10 +411,10 @@ pub(super) fn try_fast_set_prop_dense_hot<'s, const SLOW: bool>(
             && elements.try_overwrite_dense_index_fast(index, regs.get(val_reg))
         {
             if !val_is_local {
-                clear_slot(regs.get_mut(val_reg));
+                clear_slot_cold(regs.get_mut(val_reg));
             }
             if !obj_is_local {
-                clear_slot(regs.get_mut(obj_reg));
+                clear_slot_cold(regs.get_mut(obj_reg));
             }
             return true;
         }
@@ -1360,29 +1377,56 @@ fn try_fast_set_typed_array_prop(
 }
 
 #[inline(never)]
-pub(super) fn try_fast_get_index(
-    regs: &mut [Value],
+pub(super) fn try_fast_get_index<'s, const SLOW: bool>(
+    regs: &mut RegWindow<'s, '_>,
     active: &ActiveFrameCache,
-    dst: u16,
-    obj_reg: u16,
-    local_slot_reg: u16,
-    index: usize,
-    flags: u8,
+    inst: OpInst<'s, '_, { RegOp::GetPropIndex as u8 }>,
 ) -> bool {
+    let index = inst.imm_usize();
     if index >= crate::value::MAX_DENSE_STORAGE_LENGTH {
         return false;
     }
+    let dst = inst.reg_a();
+    let flags = inst.flags();
     let assign_dst = (flags & FLAG_DST_ASSIGN_LOCAL) != 0;
-    if assign_dst && (dst >= 128 || (active.fast_assign_locals & (1_u128 << dst)) == 0) {
-        return false;
-    }
-    if local_slot_reg != NO_REG {
-        let slot = local_slot_reg as usize;
-        if slot >= 128 || (active.fast_read_locals & (1_u128 << slot)) == 0 {
+    let is_static = !SLOW && (flags & FLAG_GET_NAMED_STATIC) != 0;
+    if is_static {
+        #[cfg(debug_assertions)]
+        active.debug_assert_segment_authority_intact();
+        if assign_dst {
+            debug_assert!(active.debug_fast_assign_slot(dst.idx()));
+        }
+    } else if assign_dst {
+        cold_if_fast::<SLOW>();
+        if !active.fast_assign_slot_hot(dst.idx()) {
             return false;
         }
-        let value = match (regs[slot]).view() {
-            crate::ValueView::Array(elements) => elements.direct_dense_index_value(index),
+    }
+    let (obj_ref, clear_reg) = match inst.index_target() {
+        GetIndexTarget::Local(slot) => {
+            if is_static {
+                debug_assert!(active.debug_fast_read_slot(slot.idx()));
+            } else {
+                cold_if_fast::<SLOW>();
+                if !active.fast_read_slot_hot(slot.idx()) {
+                    return false;
+                }
+            }
+            (regs.get(slot), None)
+        }
+        GetIndexTarget::Obj(obj_reg) => {
+            let clear_reg = (obj_reg != dst).then_some(obj_reg);
+            (regs.get(obj_reg), clear_reg)
+        }
+    };
+    let value = if let Some(elements) = obj_ref.as_array() {
+        if let Some(value) = elements.direct_dense_index_fast(index) {
+            Some(value)
+        } else {
+            elements.direct_dense_index_value(index)
+        }
+    } else {
+        match obj_ref.view() {
             crate::ValueView::Object(object)
                 if crate::typed_array::is_typed_array_object(object) =>
             {
@@ -1392,37 +1436,19 @@ pub(super) fn try_fast_get_index(
                 .unit_at(index)
                 .map(|u| Value::string(crate::JsString::from_code_unit(u))),
             _ => None,
-        };
-        if let Some(value) = value {
-            if assign_dst {
-                crate::diagnostics::count!(authoritative_assign_local_hits);
-            }
-            store_slot(&mut regs[dst as usize], value);
-            return true;
         }
-        return false;
-    }
-    let value = match (regs[obj_reg as usize]).view() {
-        crate::ValueView::Array(elements) => elements.direct_dense_index_value(index),
-        crate::ValueView::Object(object) if crate::typed_array::is_typed_array_object(object) => {
-            Some(crate::typed_array::integer_indexed_value(object, index))
-        }
-        crate::ValueView::String(text) => text
-            .unit_at(index)
-            .map(|u| Value::string(crate::JsString::from_code_unit(u))),
-        _ => None,
     };
-    if let Some(value) = value {
-        if dst != obj_reg {
-            clear_slot(&mut regs[obj_reg as usize]);
-        }
-        if assign_dst {
-            crate::diagnostics::count!(authoritative_assign_local_hits);
-        }
-        store_slot(&mut regs[dst as usize], value);
-        return true;
+    let Some(value) = value else {
+        return false;
+    };
+    if let Some(clear_reg) = clear_reg {
+        clear_slot(regs.get_mut(clear_reg));
     }
-    false
+    if assign_dst {
+        crate::diagnostics::count!(authoritative_assign_local_hits);
+    }
+    store_slot(regs.get_mut(dst), value);
+    true
 }
 
 #[inline(always)]

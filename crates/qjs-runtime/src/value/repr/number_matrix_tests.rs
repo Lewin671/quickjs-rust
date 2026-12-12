@@ -369,3 +369,50 @@ fn packed_encoded_number_tripwire_rejects_every_non_canonical_nan_and_tag() {
     assert!(!is_valid_encoded_number(0xfffa_0000_0000_0000)); // x86_64 -QNaN
     assert!(!is_valid_encoded_number(0xffff_ffff_ffff_ffff)); // max negative NaN
 }
+
+#[test]
+fn in_place_primitive_overwrites_and_cold_drops() {
+    use crate::bytecode::frame_bank::{
+        clear_slot, clear_slot_cold, copy_value_into_slot, store_bool_slot, store_number_slot,
+        store_slot,
+    };
+
+    let mut num = Value::number(1.5);
+    assert!(num.overwrite_if_number(f64::from_bits(0x7ff8_0000_0000_1234)));
+    assert_eq!(
+        num.as_number().map(f64::to_bits),
+        Some(0x7ff8_0000_0000_0000)
+    );
+    assert!(num.overwrite_if_number(4.0));
+    assert!(num.add_if_number(2.5));
+    assert_eq!(num.as_number(), Some(6.5));
+    assert!(!num.overwrite_if_boolean(true));
+
+    let mut flag = Value::boolean(false);
+    assert!(!flag.overwrite_if_number(1.0));
+    assert!(!flag.add_if_number(1.0));
+    assert!(flag.overwrite_if_boolean(true));
+    assert_eq!(flag.as_boolean(), Some(true));
+
+    let mut slot = Value::string_from_utf8("heap-owner");
+    assert!(slot.is_heap_value());
+    store_number_slot(&mut slot, 42.0);
+    assert!(!slot.is_heap_value());
+    assert_eq!(slot.as_number(), Some(42.0));
+
+    let shared = Value::string_from_utf8("shared-heap");
+    copy_value_into_slot(&mut slot, &shared);
+    assert!(slot.is_heap_value());
+    clear_slot_cold(&mut slot);
+    assert!(slot.is_undefined());
+    assert_eq!(
+        shared.string_to_utf8_lossy().as_deref(),
+        Some("shared-heap")
+    );
+
+    store_slot(&mut slot, shared);
+    store_bool_slot(&mut slot, false);
+    assert_eq!(slot.as_boolean(), Some(false));
+    clear_slot(&mut slot);
+    assert!(slot.is_undefined());
+}

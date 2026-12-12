@@ -24,6 +24,7 @@ pub(in crate::bytecode) const HAS_GLOBAL_ROOT: u32 = 1 << 11;
 pub(in crate::bytecode) const HAS_MODULE_IMPORTS: u32 = 1 << 12;
 pub(in crate::bytecode) const STRICT: u32 = 1 << 13;
 pub(in crate::bytecode) const LEXICAL_THIS: u32 = 1 << 15;
+pub(in crate::bytecode) const HAS_REALM_LEXICALS: u32 = 1 << 16;
 /// Structural capability encoding the `try_captured_cell_load` fast-path
 /// invariant in release builds: set only on frames with
 /// `(READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)` and guaranteed to have no
@@ -531,41 +532,82 @@ pub(crate) fn drop_value_fast(value: Value) {
     drop(value);
 }
 
-/// Overwrites `dst` with `value`, dropping any replaced heap value inline.
+/// Overwrites `dst` with `value`, writing `value` first so `dst`/`value` are
+/// dead before any replaced heap value drops.
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn store_slot(dst: &mut Value, value: Value) {
-    *dst = value;
+    let old = std::mem::replace(dst, value);
+    drop(old);
 }
 
-/// Writes an `f64` into `dst`, dropping any replaced heap value inline.
+/// Writes an `f64` into `dst`, writing the number first before dropping any
+/// replaced heap value.
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn store_number_slot(dst: &mut Value, number: f64) {
-    *dst = Value::number(number);
+    let old = std::mem::replace(dst, Value::number(number));
+    drop(old);
 }
 
-/// Writes a `bool` into `dst`, dropping any replaced heap value inline.
+/// Writes a `bool` into `dst`, writing the boolean first before dropping any
+/// replaced heap value.
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn store_bool_slot(dst: &mut Value, value: bool) {
-    *dst = Value::boolean(value);
+    let old = std::mem::replace(dst, Value::boolean(value));
+    drop(old);
 }
 
 /// Copies a source value into `dst` directly on the 8-byte word without
 /// unboxing/reboxing numbers or calling out-of-line tag switches.
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn copy_value_into_slot(dst: &mut Value, src: &Value) {
-    *dst = src.clone();
+    let old = std::mem::replace(dst, src.clone());
+    drop(old);
 }
 
 /// Copies `regs[src]` into `regs[dst]` directly on the 8-byte word.
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn copy_reg_slot_fast(regs: &mut [Value], dst: usize, src: usize) {
-    regs[dst] = regs[src].clone();
+    let cloned = regs[src].clone();
+    let old = std::mem::replace(&mut regs[dst], cloned);
+    drop(old);
 }
 
-/// Resets `dst` to `undefined`, dropping any replaced heap value inline.
+/// Single-argument cold drop sink for non-tail slot clears/overwrites in
+/// `run_frame_dispatch` when a replaced slot holds a heap value, keeping
+/// secondary drops from duplicating `drop_erased_header` expansions or
+/// spilling live arm temporaries.
+#[cold]
+#[inline(never)]
+pub(crate) fn drop_heap_value_cold(old: Value) {
+    drop(old);
+}
+
+/// Drops `old` out of line via [`drop_heap_value_cold`] only when it owns a
+/// heap allocation; non-heap primitives/numbers fold to a no-op with zero call.
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(crate) fn drop_value_cold_if_heap(old: Value) {
+    if old.is_heap_value() {
+        drop_heap_value_cold(old);
+    } else {
+        std::mem::forget(old);
+    }
+}
+
+/// Resets `dst` to `undefined`, routing any replaced heap value through
+/// [`drop_heap_value_cold`] so non-tail clears inside `run_frame_dispatch` do
+/// not emit separate `drop_erased_header` call sites.
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(crate) fn clear_slot_cold(dst: &mut Value) {
+    let old = std::mem::replace(dst, Value::undefined());
+    drop_value_cold_if_heap(old);
+}
+
+/// Resets `dst` to `undefined`, writing `undefined` first before dropping any
+/// replaced heap value.
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(crate) fn clear_slot(dst: &mut Value) {
-    *dst = Value::undefined();
+    let old = std::mem::replace(dst, Value::undefined());
+    drop(old);
 }
 
 /// Stores `value` into a register slot guaranteed to hold `Value::Undefined`,

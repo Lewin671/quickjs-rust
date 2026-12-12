@@ -416,6 +416,17 @@ impl Entries {
     }
 }
 
+/// Outcome of the inline monomorphic own-shared read check in [`CacheData::get_mono_own_shared`].
+pub(super) enum MonoOwnSharedGet {
+    /// Monomorphic own-shared slot hit, returning the cloned property value in registers.
+    Hit(Value),
+    /// Active monomorphic site missed this object's layout (do not enter `get_slow_into`).
+    MonoMiss,
+    /// Site is not a monomorphic own-shared entry (empty, polymorphic, prototype, megamorphic);
+    /// caller should route to [`CacheData::get_slow_into`].
+    NonMono,
+}
+
 impl CacheData {
     /// Fresh metadata owned directly by one compiled program site.
     pub(super) fn local_site() -> Self {
@@ -913,10 +924,40 @@ impl CacheData {
     }
 
     /// Minimal inline monomorphic own-shared data read for `Vm::dispatch`.
-    /// Keyed by never-reused `LayoutId` + live `AtomDomain`; writes directly
-    /// into `dst` without closure calls or `Option<Value>` `sret` copies.
-    /// All other IC states (versioned own, prototype constant, first-holder
-    /// prototype, polymorphic, megamorphic) route to [`Self::get_slow_into`].
+    /// Keyed by never-reused `LayoutId` + live `AtomDomain`, returning the
+    /// hit value by register so the caller can tail-merge the destination
+    /// overwrite drop. Non-monomorphic IC states (versioned own, prototype
+    /// constant, first-holder prototype, polymorphic, megamorphic) return
+    /// [`MonoOwnSharedGet::NonMono`] so the caller calls [`Self::get_slow_into`]
+    /// directly with the already-resolved receiver and destination slot.
+    #[cfg_attr(debug_assertions, inline(never))]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(super) fn get_mono_own_shared(
+        &self,
+        domain: &AtomDomain,
+        object: &ObjectRef,
+    ) -> MonoOwnSharedGet {
+        let expected_id = self.mono_layout_id.get();
+        if expected_id != 0 {
+            let raw = self.mono_slot_flags.get();
+            if (raw as i32) >= 0 {
+                let slot = (raw & MONO_SLOT_MASK) as usize;
+                if let Some(value) = object.load_shared_slot_by_id(domain, expected_id, slot) {
+                    #[cfg(debug_assertions)]
+                    if (raw & MONO_VERIFY_BIT) != 0 {
+                        self.verify_mono(NamedTarget::Object(object));
+                    }
+                    count_event(NamedTarget::Object(object), Event::Hit);
+                    return MonoOwnSharedGet::Hit(value);
+                }
+                crate::diagnostics::count!(ic_misses_mono_site);
+                count_event(NamedTarget::Object(object), Event::Miss);
+                return MonoOwnSharedGet::MonoMiss;
+            }
+        }
+        MonoOwnSharedGet::NonMono
+    }
+
     #[cfg_attr(debug_assertions, inline(never))]
     #[cfg_attr(not(debug_assertions), inline(always))]
     pub(super) fn get_hot_own_shared_into(
@@ -1100,7 +1141,7 @@ impl CacheData {
     }
 
     #[inline(never)]
-    fn get_slow_into(
+    pub(super) fn get_slow_into(
         &self,
         domain: &AtomDomain,
         bytecode: Option<&crate::Bytecode>,
