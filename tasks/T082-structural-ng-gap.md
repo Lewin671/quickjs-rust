@@ -25,27 +25,24 @@
   `8a536148`, so not caused by Stage Lex; it also likely keeps
   `FreshIterationScope` alive for top-level `for (let ...)`. Gets its own task
   if Stage Lex closes without it.
-- Next action: land the round-3 repair of
-  `sentinel/heterogeneous_property_read`, then re-verify. The rescreen
-  `20261211T234816Z-t082-a1lex-rescreen` (A `f569ef18` -> D `c80b8170`) came
-  back exit `0` with a winning portfolio -- geomean instructions 0.9828, wall
-  0.9702, every lane ceiling under in all six layouts -- but **one reject
-  survives**: that case is a deterministic +3.5% instructions on x86
-  (`min == median` in all six layouts) and over the wall band in all six. The
-  mechanism is an ABI one, not a logic one: the non-mono named read is now
-  called with eight arguments, so x86-64 SysV spills the seventh and eighth to
-  the stack while AArch64 passes all eight in registers -- which is why the
-  local arm64 count said 1.0009 and the acceptance host says 1.0352. **For
-  this case an arm64 instruction count is not a pass signal.** Stage Lex is
-  innocent (A1->C is 1.0000) and A1 alone is still a win on x86 (0.992 /
-  0.978), so this is a repair, not a revert. Round 3 is delegated to the peer
-  on `agent/t082-a1-lex/agy` with a hard gate: zero stack arguments at that
-  call site, `drop_erased_header <= 2`, size `< 14,880 B`, `subq <= 152`,
-  `(%rbp) <= 230`. Then one targeted x86 single-case measurement before
-  spending another full screen, then the formal 30-block plus held-out panel
-  at four workers, then merge; then attribute and freeze **Stage Iter**
-  (decision 4). Verdicts, the ABI mechanism, the D numbers and the ruled-out
-  hypothesis: [A1+Lex evidence](diagnostics/T082-a1-lex/README.md).
+- Next action: adjudicate iMac acceptance
+  `20261212T015052Z-t082-a1lex-accept` (A `f569ef18` -> E `2c1beb28` on
+  `lead/t082-a1-lex-integrate`), one booking for four steps -- the two
+  six-variant matrices, the six-layout public screen at five pairs, the formal
+  30-block three-engine comparison at four workers, and the held-out
+  six-layout panel at thirty pairs -- then merge to `main`; then attribute and
+  freeze **Stage Iter** (decision 4). The round-3 arity repair is in and
+  lead-verified: the non-mono named read reaches `CacheData::get_slow_into`
+  with five register-only setup instructions and **zero stack arguments**, all
+  four ASM hard bounds hold with `(%rbp)` at 150 -- lower than anywhere else
+  in the chain -- `Vm::dispatch::<false>` unmoved at 4,384 B, `check.sh` and
+  `compare-qjs.sh` exit `0` at the merge point, and a 268-second targeted x86
+  probe puts the case that rejected at **0.9557** instructions / 0.9164 wall
+  against base A, with all seven probed cases under 1.0. Removing the ABI tax
+  did more than erase the 3.5%: A1's own structural win on that case had been
+  masked by it. Full chain, the ABI mechanism, the measurement trap that made
+  an arm64 count look like a pass, and the pre-gate tables:
+  [A1+Lex evidence](diagnostics/T082-a1-lex/README.md).
 
 ## Goal
 

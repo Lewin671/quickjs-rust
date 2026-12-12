@@ -403,3 +403,90 @@ into the caller (A 230 at the ceiling, D 184); size `< 14,880 B` and
 The source shape is the implementer's call; the gate is the disassembly, and
 the one thing that must not appear is a seventh argument. Brief:
 `tmp/qjs-ng-gap/feedback-a1-lex-r3.md` (outside the repo).
+
+## Round 3: the arity repair, verified at the merge point
+
+Owner commit `f576492f` on `agent/t082-a1-lex/agy` (`+86 / -237` lines, two
+files), merged to `lead/t082-a1-lex-integrate` as `2c1beb28`.
+
+The shape: `(obj_ref, dst_slot)` is resolved in the caller again, `src == dst`
+is outlined to a three-argument `try_fast_get_named_same_reg(slot, meta,
+site)`, and `MonoOwnSharedGet::NonMono` calls
+`CacheData::get_slow_into(domain, Some(meta.bytecode()), Some(site.name),
+receiver, dst_slot)` directly -- base A's shape. Non-object heap receivers go
+straight to `fast_get_named_non_object_into`. `.length` and
+`MonoOwnSharedGet::Hit` stay inline in registers with a tail-merged
+`store_slot`, so `a6fc0ac0`'s drop collapse survives. Deleted:
+`try_fast_get_named_non_mono_reg`, `try_fast_get_named_non_mono_same_reg`,
+`try_fast_get_named_other_op`, `CacheData::get_slow_into_inline` and the lazy
+`cold_site` closure -- `get_slow_into` is back to its A signature.
+
+**Lead's own pre-gate**, one tool over all four x86_64 cross-builds:
+
+| `run_frame_dispatch::<false>` | A | A1 | D | **r3 `f576492f`** | bound |
+|---|---:|---:|---:|---:|---|
+| size | 14,876 | 14,722 | 13,986 | **14,578** | `< 14,880` |
+| `subq` | 152 | 152 | 152 | **152** | `<= 152` |
+| `(%rbp)` | 230 | 160 | 184 | **150** | `<= 230` |
+| `drop_erased_header` | 27 | 2 | 2 | **2** | `<= 2` |
+| `->rbx` / `->r12` | 2/3 | 2/3 | 2/3 | **2/3** | preserved |
+| `pushq` at the slow-read call | 0 | 0 | **2** | **0** | 0 |
+
+`(%rbp)` is lower than at any earlier point in the chain, so the repair buys
+*less* layout sensitivity, not more. `Vm::dispatch::<false>` stays 4,384 B at
+all four revisions. The call site is A's again:
+
+```asm
+movl %r11d, %r14d ; addq $0x10, %rdi ; movl 0x10(%rax), %ecx
+movq -0x60(%rbp), %rax ; movq 0x28(%rax), %rsi
+callq <CacheData::get_slow_into>      ; five setup instructions, zero pushq
+```
+
+Borrow and semantic review: `RegWindow::get_src_dst_mut` returns `None` only
+when `src == dst`, so the new unconditional `clear_reg = Some(obj_reg)` in the
+`Some` arm is exactly the old `clear_src = obj_reg != dst`; `This` takes its
+receiver from `meta`, not `regs`, so there is no split borrow; and the
+same-register path is A's, which is why it cannot regress against the baseline
+the policy compares to (a polymorphic `x = x.foo` falls back to the general op
+there, as in A).
+
+**Targeted x86 probe** `20261212T013947Z-t082-a1lex-probe3`, exit `0` after
+**268 s** -- natural layout, five pairs, seven cases, built with the v7 recipe
+from `git archive` of each revision. A -> `2c1beb28`:
+
+| case | instructions | wall |
+|---|---:|---:|
+| `sentinel/heterogeneous_property_read` | **0.9557** | 0.9164 |
+| `broad/property_read` | 0.9333 | 0.8737 |
+| `broad/property_dynamic_read` | 0.9873 | 0.9946 |
+| `broad/method_call` | 0.9824 | 0.9455 |
+| `sentinel/prototype_method_call` | 0.9795 | 0.9624 |
+| `sentinel/polymorphic_call_site` | 0.9867 | 0.9555 |
+| `sentinel/string_key_map_churn` | 0.9904 | 0.9689 |
+
+geomean instructions 0.9734, wall 0.9446; every case under 1.0. The rejecting
+case went 1.0352 -> 0.9557, so removing the ABI tax did more than erase the
+3.5%: A1's own structural win on that case was being masked by it. The probe
+is a probe, not a verdict -- `screen.py` is serial-only and v7 binds
+`case-shards-v1/4` -- so it clears the way to spend acceptance time, nothing
+more. Four minutes of host time against seventy-five for a six-layout screen
+is the reason to run one first.
+
+Gates at the merge point `2c1beb28`: `./scripts/check.sh` exit `0` (5,176
+Test262 subset cases), `./scripts/compare-qjs.sh` exit `0`.
+
+Operational note: a freshly created worktree has no submodules, so `check.sh`
+fails there on missing `third_party/test262` allowlist entries and
+`compare-qjs.sh` on a missing `third_party/quickjs-ng` Makefile. Those gates
+must run in a checkout that has them. Also note the merge point is *not*
+content-equal to the owner commit -- the integration branch carries main's
+Stage 19 work that the owner branch (based on `8a536148`) does not -- so the
+owner's own gate run does not substitute for one at the merge point.
+
+Acceptance submitted as `20261212T015052Z-t082-a1lex-accept`, one booking for
+four steps because the twelve layout-variant builds are the expensive part and
+the screen gate and the held-out panel share them: the two six-variant
+matrices, the six-layout public screen at five pairs (the gate that caught
+round 2), the formal 30-block three-engine comparison at four workers, and the
+held-out six-layout panel at thirty pairs. Remote `command.sh` verified at
+7,638 bytes with both full shas and all 86 cases.
