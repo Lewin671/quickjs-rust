@@ -405,6 +405,6 @@
   "schema_version": 4,
   "series": {
     "id": "iter-attribution-v1",
-    "suite_id": "attribution-only: T082 Stage Iter attribution manifest \u2014 never a portfolio case, never cited by a policy, never a gate (quickjs-ng@f7830186)"
+    "suite_id": "quickjs-rust-iter-attribution@quickjs-ng-f7830186-v1"
   }
 }
