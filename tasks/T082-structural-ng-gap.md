@@ -1,54 +1,44 @@
 # T082: Structural QuickJS-NG gap closure
 
 - Status: active.
-- Implementation: none. Phase 0 is inventory, attribution and a staged plan;
-  no runtime code has changed.
-- Verified at: `64bb7ac5` (plan and evidence merged to `main` after four lead
-  review rounds and one independent review by a different model).
-  `./scripts/check-context.py` ok; docs-only, so no Rust gates applied. The
-  campaign's NG standing below was re-measured at the Stage 19 head
-  (`f3ffb695`) on the acceptance host, replacing the Stage 17 figure.
+- Implementation: Stage A1 and Stage Lex are on `main` (merge `87245c1e`,
+  owner work `a79d2f06`); Stage Iter and the remaining stages are not started.
+- Verified at: `87245c1e` (Stage A1 + Lex merged to `main`). Accepted as iMac
+  `20261212T054240Z-t082-a1lex-accept4` (A `f569ef18` -> `a79d2f06`): six
+  layout variants at 86 cases with zero rejects and zero control events, every
+  lane 0/6 over ceiling, portfolio wall 0.9560-0.9673 against 1.0149,
+  instruction geomean 0.9718-0.9721, the thirty-pair held-out panel **PASS**,
+  and the formal 30-block comparison `success` with all 25 broad and 6 sentinel
+  cases at or below 1.0 against base. Post-integration `check.sh` exit `0`
+  (5,176 Test262 subset cases), `compare-qjs.sh` exit `0`, `check-context.py`
+  ok. The NG standing below was re-measured at the Stage 19 head (`f3ffb695`).
 - Evidence: [staged plan](proposals/T077-structural-ng-gap.md),
-  [attribution and ASM](diagnostics/T077-structural-ng-gap/README.md).
-  Lead-side reproductions are in `tmp/qjs-ng-gap/` in the workspace (local
-  arm64, directional only).
+  [attribution and ASM](diagnostics/T077-structural-ng-gap/README.md),
+  [A1+Lex](diagnostics/T082-a1-lex/README.md). Lead-side reproductions are in
+  `tmp/qjs-ng-gap/` in the workspace (local arm64, directional only).
 - Unresolved: the portfolio cannot see gap 2 or gap 3 below; each stage still
-  needs its own frozen performance unit before runtime code is written; the
-  plan document itself still shows the two-gap framing and the pre-`Iter`
-  stage order; the two Stage Lex blockers below are in repair; and one
-  **pre-existing** divergence the review surfaced is still open -- at script
-  top level `for (let x...)`, `for-of` heads and `switch(){case: let x}` are
-  registered as *global lexical* declarations, so after a prior `let x = 1`,
-  `$262.evalScript("for (let x=0;x<2;x++){}")` throws
-  `SyntaxError: global lexical declaration x conflicts...` where it is legal
-  (a loop scope is not the global lexical environment). Identical at
-  `8a536148`, so not caused by Stage Lex; it also likely keeps
-  `FreshIterationScope` alive for top-level `for (let ...)`. Gets its own task
-  if Stage Lex closes without it.
-- Next action: verify agy's round-4 repair on branch `agent/t082-a1-lex-r4/agy`
-  (based on the merge point `2c1beb28`), book one iMac acceptance for it, and
-  merge `lead/t082-a1-lex-integrate` to `main` only once `broad/array_read` is
-  inside its band; then attribute and freeze **Stage Iter** (decision 4).
-  Acceptance `20261212T015052Z-t082-a1lex-accept` (A `f569ef18` -> E, exit 0
-  after 9,350 s) cleared everything round 3 targeted -- both earlier rejects,
-  instruction geomean 0.9813-0.9817 per layout, every lane 0/6 over ceiling,
-  held-out panel **PASS**, formal 30-block `success`. `broad/array_read` runs
-  1.2% **fewer** instructions and 8% longer, 1.0706-1.1098 in all six layouts
-  against a 1.02677 band, confirmed at 1.0784 [1.0756, 1.0834] by the 30-block
-  run. Round 3 moved it: D -> E touches nine symbols, and deleting three
-  `#[inline(never)]` helpers let the `inline(always)` named-read body inline at
-  each dispatch call site, growing `run_frame_dispatch::<false>` by 592 B and
-  shifting every later block by +107..+712 B. Size is not the lever. Round 4's
-  lever is instead a pre-existing ABI defect on that case's own handler:
-  `try_fast_get_index` takes eight argument slots and is called with five
-  `pushq` plus a `subq` in **every** revision, so it gets the three-parameter
-  `try_fast_get_prop_dense_hot` shape; D's out-of-line boundary is the
-  fallback. Per
-  [T077 Stage 15](proposals/T077-exec-core-stage15.md) a repair may change
-  placement but never add alignment padding or a benchmark-specific path, and a
-  case still over band is reported, never waived. Also corrected: the cheap
-  pre-acceptance tier must be all 86 cases at the natural layout, where this
-  reject reads 1.0915. [evidence](diagnostics/T082-a1-lex/README.md).
+  needs its own frozen performance unit before runtime code is written; and the
+  plan document itself still shows the two-gap framing and the pre-`Iter` stage
+  order. The pre-existing top-level `for (let ...)` global-lexical divergence
+  the Stage Lex review surfaced is now
+  [T084](T084-top-level-for-let-global-lexical-conflict.md).
+- Next action: attribute and freeze **Stage Iter** (lead decision 4) before any
+  runtime code, then hand it to the owner. Four repair rounds closed two
+  instruction-attributable rejects and one intra-function placement reject; the
+  last gave `try_fast_get_index` the `RegWindow` + `OpInst` ABI, removing five
+  stack arguments from every constant-index array read and turning the previous
+  reject `broad/array_read` from 1.0784 into 0.8524 wall / 0.7374 instructions.
+  Two standing lessons: a pre-acceptance screen must cover all 86 cases at the
+  natural layout, because a change inside `run_frame_dispatch` reshuffles its
+  whole interior and which case lands badly is unpredictable from the diff; and
+  the six layout variants shift text uniformly, so they cannot see an
+  intra-function placement hazard -- per
+  [T077 Stage 15](proposals/T077-exec-core-stage15.md) such a case gets one
+  repair round that may change placement but never alignment padding or a
+  benchmark-specific path, and is reported rather than waived if it persists.
+  Furthest from "better than NG on every lane": SunSpider (0.961x overall but
+  12/14 resolved wins) and `immutable`/`lodash`/`meriyah`/`moment` at
+  1.38-1.70x. [evidence](diagnostics/T082-a1-lex/README.md).
 
 ## Goal
 

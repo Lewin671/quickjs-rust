@@ -833,3 +833,42 @@ acceptance queued as `20261212T054240Z-t082-a1lex-accept4` (remote
 arguments). Note for whoever adapts `accept3.sh` again: relabelling `E` to `F`
 must also reach the `sets['E']` references inside the heredoc guard, which
 would otherwise `KeyError` only *after* the twelve expensive variant builds.
+
+## Round 4 acceptance: clean (A `f569ef18` -> F `a79d2f06`)
+
+`20261212T054240Z-t082-a1lex-accept4`, exit 0 after 9,237 s, and this run was
+quiet -- light background activity in 6 samples, below the disturbance
+threshold, where the round-3 acceptance carried a `DISTURBED` warning.
+
+Six-layout public screen, 86 cases at five pairs, v7 arithmetic applied
+descriptively: **zero rejects, zero instruction control events, zero
+natural-layout wall events.**
+
+| lane | per-layout wall geomean | ceiling | over |
+|---|---|---:|---:|
+| broad | 0.9428 0.9548 0.9420 0.9639 0.9424 0.9589 | 1.0276 | 0/6 |
+| development | 0.9527 0.9463 0.9515 0.9461 0.9495 0.9509 | 1.0062 | 0/6 |
+| external | 0.9651 0.9669 0.9709 0.9712 0.9639 0.9735 | 1.0097 | 0/6 |
+| sentinel | 0.9696 0.9803 0.9724 0.9878 0.9642 0.9800 | 1.0167 | 0/6 |
+| portfolio | 0.9574 0.9619 0.9603 0.9673 0.9560 0.9670 | 1.0149 | 0/6 |
+
+Instruction geomean per layout: 0.9720 0.9721 0.9718 0.9719 0.9720 0.9719.
+
+Held-out six-layout panel, 9 programs at 30 pairs: **zero rejects, PASS**
+(verdict only).
+
+Formal 30-block three-engine comparison: `state: success`,
+`ready_for_unit_gates`. **Every one of the 25 broad cases and all 6 sentinels
+is at or below 1.0 against base** -- the four that were above it at E
+(`array_read` 1.0784, `array_allocation` 1.0138, `array_index_of` 1.0041,
+`closure_allocation_call` 1.0024) are now 0.8524, 0.9793, 0.9609 and 0.9965.
+`array_write` is 0.8139. Against QuickJS-NG: JetStream-3 subset 0.934x with
+3/1 resolved wins, Kraken 1.1 0.678x with 13/0, SunSpider 1.0 0.961x with
+12/14; development lane `diff` 0.894x, `big.js` 0.810x, `matter-js` 0.922x,
+`papaparse` 0.983x.
+
+The NG losses that remain are the pre-existing campaign targets, not
+regressions from this work: `top_level_function_call` 3.03x, `global_read`
+1.47x, `recursive_call_tree` 1.33x, `captured_write` 1.27x, and the four
+development libraries at 1.38-1.70x (`immutable`, `lodash`, `meriyah`,
+`moment`).
