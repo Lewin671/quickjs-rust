@@ -59,12 +59,18 @@ struct SuspendedActivationData {
     storage: FrameStorage,
     root_env: Option<Box<crate::context::ActivationContext>>,
     suspension: SuspensionKind,
+    resume_dst: Option<u16>,
     cached_active: Option<super::vm::ActiveFrameCache>,
 }
 
 #[derive(Clone, Copy)]
 enum SuspensionKind {
     Ordinary,
+    /// Transient handoff from `try_fast_resume_generator_next`: the resume
+    /// value was already delivered into `resume_dst` and fast-segment execution
+    /// ran up to a slow opcode/interrupt, so `run_from_yield` must continue
+    /// directly via `vm.run_completion()` without rewriting `resume_dst`.
+    ResumedMidSegment,
     DelegateYield,
     DelegateYieldAsync,
     DelegateYieldReturnAwait,
@@ -131,6 +137,13 @@ impl Vm<'static, '_> {
     ) -> SuspendedActivation {
         debug_assert_eq!(self.runtime.active_storage.frames.len(), 1);
         let cached_active = Some(self.active);
+        let resume_dst = self
+            .runtime
+            .active_storage
+            .frames
+            .first()
+            .and_then(|h| h.cold.as_deref())
+            .map(|c| c.resume_dst);
         let storage = std::mem::take(&mut self.runtime.active_storage);
         let root_env = self.root_env.take();
         match slot {
@@ -138,6 +151,7 @@ impl Vm<'static, '_> {
                 boxed.storage = storage;
                 boxed.root_env = root_env;
                 boxed.suspension = suspension;
+                boxed.resume_dst = resume_dst;
                 boxed.cached_active = cached_active;
                 SuspendedActivation(boxed)
             }
@@ -145,6 +159,7 @@ impl Vm<'static, '_> {
                 storage,
                 root_env,
                 suspension,
+                resume_dst,
                 cached_active,
             })),
         }
@@ -322,6 +337,10 @@ fn run_from_yield(
     // drive (next/return/throw) the inner iterator and whether the outer body
     // continues, suspends again, or completes.
     match suspension {
+        SuspensionKind::ResumedMidSegment => {
+            let result = vm.run_completion();
+            return drive(result, &mut vm, slot);
+        }
         SuspensionKind::DelegateYield | SuspensionKind::DelegateYieldAsync => {
             vm.cold_mut().resume_mode = Some(match resume {
                 Resume::Next(value) => super::vm_result::ResumeMode::Next(value),
@@ -398,9 +417,10 @@ fn run_from_yield(
     let started = match resume {
         // The yield expression evaluates to the resume value.
         Resume::Next(value) => {
-            let dst = vm
-                .cold()
-                .map_or(vm.num_locals() as u16, |cold| cold.resume_dst);
+            let dst = slot.resume_dst.unwrap_or_else(|| {
+                vm.cold()
+                    .map_or(vm.num_locals() as u16, |cold| cold.resume_dst)
+            });
             vm.write_reg(dst, value);
             Ok(())
         }
@@ -614,6 +634,145 @@ pub(crate) fn throw_completion(value: Value) -> RuntimeError {
         thrown: Some(Box::new(value.clone())),
         message: format!("throw statement executed: {}", crate::error_value(value)),
     }
+}
+
+/// Resumes a suspended plain generator for `next(undefined)` directly inside
+/// the caller's fast dispatch segment, executing `enter_fast_segment` on the
+/// generator's own `FrameStorage` without moving `FrameStorage`, pushing
+/// `SavedActiveStorage`, or allocating a `{ value, done }` result object.
+///
+/// Any slow opcode, `Return`, `Throw`, `yield*`, interrupt, or nested-frame
+/// miss records `SuspensionKind::ResumedMidSegment` and returns `Fallback` so
+/// `Vm::iterator_step` finishes the step via `run_from_yield` with exact
+/// ES2025 semantics.
+#[inline(never)]
+pub(crate) fn try_fast_resume_generator_next(
+    generator: &ObjectRef,
+    ctx: &super::vm::unchecked::FastCtx<'_>,
+) -> super::vm_iter_fast::FastStepOutcome {
+    use super::frame_bank::{
+        CLEAN_SIMPLE, DIRECT_EVAL_WITH_STACK, REFERENCE_HOOKS, ROOT_FULL_ENV, clear_slot,
+    };
+    use super::reg_code::RegOp;
+    use super::vm::dispatch::run_fast_generator_segment;
+    use super::vm::unchecked::{SegmentTag, materialize_fast_frames};
+    use super::vm_iter_fast::FastStepOutcome;
+
+    if !ctx.allow_fast_calls() || ctx.interrupt_state().get() != 0 {
+        return FastStepOutcome::Fallback;
+    }
+    let prev_js_frames = ctx.js_frames().get();
+    if prev_js_frames >= ctx.max_js_frames() {
+        return FastStepOutcome::Fallback;
+    }
+
+    let mut record = {
+        let mut slot = generator.generator_state().borrow_mut();
+        match slot.as_ref() {
+            Some(GeneratorState::Completed) => return FastStepOutcome::Done,
+            Some(GeneratorState::SuspendedYield(rec))
+                if matches!(rec.0.suspension, SuspensionKind::Ordinary)
+                    && rec.0.storage.frames.len() == 1
+                    && !rec.0.storage.poison =>
+            {
+                let Some(active) = rec.0.cached_active.as_ref() else {
+                    return FastStepOutcome::Fallback;
+                };
+                let header = &rec.0.storage.frames[0];
+                if active.has_binding_scope()
+                    || (header.flags & (REFERENCE_HOOKS | DIRECT_EVAL_WITH_STACK)) != 0
+                    || (header.flags & ROOT_FULL_ENV) == 0
+                    || header.program.is_none()
+                {
+                    return FastStepOutcome::Fallback;
+                }
+                let Some(root_env) = rec.0.root_env.as_deref() else {
+                    return FastStepOutcome::Fallback;
+                };
+                if rec.0.resume_dst.is_none()
+                    || active.realm_binding_generation
+                        != root_env.realm().binding_cells().generation()
+                {
+                    return FastStepOutcome::Fallback;
+                }
+                let Some(GeneratorState::SuspendedYield(rec)) =
+                    slot.replace(GeneratorState::Executing)
+                else {
+                    unreachable!("matched SuspendedYield above")
+                };
+                rec
+            }
+            _ => return FastStepOutcome::Fallback,
+        }
+    };
+
+    let data = &mut *record.0;
+    let base = data.storage.frames[0].service.base as usize;
+    let resume_dst = data.resume_dst.expect("verified resume_dst above") as usize;
+    clear_slot(&mut data.storage.registers[base + resume_dst]);
+    let cached_active = data
+        .cached_active
+        .as_mut()
+        .expect("verified cached_active above");
+    cached_active.slow_flags = 0;
+    #[cfg(debug_assertions)]
+    {
+        cached_active.authority_changed_in_segment = false;
+    }
+
+    ctx.js_frames().set(prev_js_frames + 1);
+    let (exit_pc, exit_tag, exit_inst, fast_depth) = run_fast_generator_segment(
+        &mut data.storage,
+        cached_active,
+        data.root_env.as_deref(),
+        ctx,
+    );
+    ctx.js_frames().set(prev_js_frames);
+
+    if matches!(exit_tag, SegmentTag::Miss) && fast_depth == 0 && exit_inst.op == RegOp::Yield {
+        let header = &mut data.storage.frames[0];
+        let yield_base = header.service.base as usize;
+        header.pc = exit_pc as u32;
+        data.resume_dst = Some(exit_inst.a);
+        let yielded = std::mem::replace(
+            &mut data.storage.registers[yield_base + exit_inst.a as usize],
+            Value::undefined(),
+        );
+        *generator.generator_state().borrow_mut() = Some(GeneratorState::SuspendedYield(record));
+        return FastStepOutcome::Value(yielded);
+    }
+
+    if fast_depth == 0 {
+        let resume_pc = if matches!(exit_tag, SegmentTag::Miss) {
+            exit_pc.saturating_sub(1)
+        } else {
+            exit_pc
+        };
+        data.storage.frames[0].pc = resume_pc as u32;
+    } else {
+        let header = &mut data.storage.frames[0];
+        if (header.flags & CLEAN_SIMPLE) != 0 {
+            header.written = cached_active.local_init_mask as u32;
+        } else if let Some(cold) = header.cold.as_deref_mut() {
+            cold.local_init_mask = cached_active.local_init_mask;
+            cold.authoritative_slots = cached_active.authoritative_slots;
+            cold.initialized_mutable_slots = cached_active.initialized_mutable_slots;
+            cold.realm_binding_slots = cached_active.realm_binding_slots;
+            cold.realm_binding_generation = cached_active.realm_binding_generation;
+            cold.active_reference_count = cached_active.active_reference_count;
+            cold.binding_scope_raw = cached_active.binding_scope_raw;
+        }
+        materialize_fast_frames(&mut data.storage, 0, fast_depth, exit_pc, cached_active);
+        if matches!(exit_tag, SegmentTag::Miss)
+            && let Some(top) = data.storage.frames.last_mut()
+        {
+            top.pc = top.pc.saturating_sub(1);
+        }
+        data.cached_active = None;
+    }
+    data.suspension = SuspensionKind::ResumedMidSegment;
+    *generator.generator_state().borrow_mut() = Some(GeneratorState::SuspendedYield(record));
+    FastStepOutcome::Fallback
 }
 
 #[cfg(test)]

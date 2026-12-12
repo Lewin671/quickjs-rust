@@ -501,7 +501,7 @@ impl<'s, 'c> FrameRef<'s, 'c> {
 }
 
 /// Segment-scoped fast-call context passed into `Vm::dispatch`.
-pub(in crate::bytecode::vm) struct FastCtx<'c> {
+pub(in crate::bytecode) struct FastCtx<'c> {
     frame_base: *mut FastFrame,
     frame_limit: *mut FastFrame,
     fast_actives_base: *mut ActiveFrameCache,
@@ -514,12 +514,22 @@ pub(in crate::bytecode::vm) struct FastCtx<'c> {
 
 impl<'c> FastCtx<'c> {
     #[inline(always)]
-    pub(in crate::bytecode::vm) fn interrupt_state(&self) -> &'c Cell<u8> {
+    pub(in crate::bytecode) fn interrupt_state(&self) -> &'c Cell<u8> {
         self.interrupt_state
     }
 
     #[inline(always)]
-    pub(in crate::bytecode::vm) fn allow_fast_calls(&self) -> bool {
+    pub(in crate::bytecode) fn js_frames(&self) -> &'c Cell<usize> {
+        self.js_frames
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn max_js_frames(&self) -> usize {
+        self.max_js_frames
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn allow_fast_calls(&self) -> bool {
         self.allow_fast_calls
     }
 
@@ -1734,7 +1744,7 @@ pub(in crate::bytecode::vm) fn enter_fast_segment<
 /// when a nested fast frame exits `'dispatch` via `Miss` or `Interrupt`.
 #[cold]
 #[inline(never)]
-pub(in crate::bytecode::vm) fn materialize_fast_frames(
+pub(in crate::bytecode) fn materialize_fast_frames(
     storage: &mut FrameStorage,
     base_top_idx: usize,
     fast_depth: usize,

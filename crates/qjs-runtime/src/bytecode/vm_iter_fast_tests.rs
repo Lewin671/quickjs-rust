@@ -398,3 +398,70 @@ fn spread_call_and_apply_preserve_aliased_arrays() {
         "10|20|10|100,2,3,4|1,2,3,4"
     );
 }
+
+#[test]
+fn in_dispatch_generator_resume_nested_helpers_throw_and_reentrant_forof() {
+    assert_eq!(
+        eval_str(
+            r#"
+            // 1. Nested in-dispatch generators with fast helper calls inside generator body.
+            function mul2(v) { return v * 2; }
+            function* inner(n) {
+                for (let i = 0; i < n; i++) {
+                    yield mul2(i);
+                }
+            }
+            function* outer(n) {
+                for (const x of inner(n)) {
+                    yield x + 1;
+                }
+            }
+            let sum = 0;
+            for (const v of outer(10)) sum += v;
+
+            // 2. Fast leaf helper throwing mid-segment inside generator triggers ResumedMidSegment unwind.
+            function maybeThrow(i) {
+                if (i === 3) throw new RangeError('boom:' + i);
+                return i * 10;
+            }
+            const log = [];
+            function* genHelperThrow() {
+                try {
+                    for (let i = 0; i < 5; i++) {
+                        yield maybeThrow(i);
+                    }
+                } catch (e) {
+                    log.push('caught:' + e.name + ':' + e.message);
+                    yield -1;
+                } finally {
+                    log.push('fin');
+                }
+            }
+            for (const v of genHelperThrow()) log.push('v:' + v);
+
+            // 3. Self-reentrant `for-of` on the currently executing generator throws TypeError.
+            let selfErr = '';
+            let selfGen;
+            function* selfReentrant() {
+                yield 1;
+                for (const _ of selfGen) {}
+                yield 2;
+            }
+            selfGen = selfReentrant();
+            const selfVals = [];
+            try {
+                for (const v of selfGen) selfVals.push(v);
+            } catch (e) {
+                selfErr = e.name;
+            }
+
+            // 4. Exhausted generator returns immediately on subsequent for-of.
+            let afterCount = 0;
+            for (const _ of selfGen) afterCount++;
+
+            [sum, log.join(','), selfVals.join(','), selfErr, afterCount].join('|');
+            "#
+        ),
+        "100|v:0,v:10,v:20,caught:RangeError:boom:3,v:-1,fin|1|TypeError|0"
+    );
+}

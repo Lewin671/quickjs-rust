@@ -32,7 +32,7 @@ use crate::{
     value::OwnDataPropertyWrite,
 };
 
-mod dispatch;
+pub(super) mod dispatch;
 pub(super) mod frame_access;
 mod frame_meta;
 mod general_ops;

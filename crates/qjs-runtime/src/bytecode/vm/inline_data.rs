@@ -14,7 +14,8 @@ use super::inline_compare::{
     eval_primitive_compare_fast,
 };
 use super::unchecked::{
-    ActiveAccess, ActiveRef, ConstIdx, FrameRef, OpInst, Reg, RegWindow, VerifiedTables,
+    ActiveAccess, ActiveRef, ConstIdx, FrameRef, NonTermInst, OpInst, Reg, RegWindow,
+    VerifiedTables,
 };
 use super::*;
 use crate::bytecode::frame_bank::{
@@ -1573,35 +1574,33 @@ pub(super) fn try_fast_to_property_key_for_access<'s>(
     false
 }
 
-/// Out-of-line in-dispatch handler for `RegOp::IteratorStep`.
-/// Takes 3 pointer-sized arguments (`regs`, `frame`, `inst`) so x86_64 SysV
-/// emits zero stack arguments and keeps `run_frame_dispatch` compact.
+/// Runs pure in-segment general opcodes (`IteratorStep`, `Typeof`, dense
+/// `NewArray`, `NewConstArray`, `NewObjectLiteral`, `NewObjectDataLiteral`,
+/// `ForInKeyIsEnumerable`, `GetIterator`, and `IteratorClose`) directly over
+/// `regs` without exiting `'segment` or cloning `Rc<Bytecode>`.
+/// Takes 4 pointer-sized arguments (`ctx`, `regs`, `frame`, `inst`) so x86_64
+/// SysV emits zero stack arguments and keeps `run_frame_dispatch` compact.
 #[inline(never)]
-pub(super) fn try_fast_iterator_step<'s, 'c>(
+pub(super) fn try_inline_general_op<'s, 'c>(
+    ctx: &super::unchecked::FastCtx<'c>,
     regs: &mut RegWindow<'s, '_>,
     frame: FrameRef<'s, 'c>,
-    inst: OpInst<{ RegOp::IteratorStep as u8 }>,
+    inst: NonTermInst<'s, 'c>,
 ) -> bool {
     let tables = frame.tables();
-    crate::bytecode::vm_iter_fast::try_fast_iterator_step_in_regs(
-        regs.as_slice_mut(&tables),
-        frame.active_ref().get(),
-        frame.realm(),
-        inst.raw(),
-    )
-}
-
-/// Runs pure in-segment general opcodes (`Typeof`, dense `NewArray`,
-/// `NewConstArray`, `NewObjectLiteral`, `NewObjectDataLiteral`, and
-/// ordinary `ForInKeyIsEnumerable`) directly over `regs` without exiting
-/// `'segment` or cloning `Rc<Bytecode>`.
-#[inline(never)]
-pub(super) fn try_inline_general_op(
-    regs: &mut [Value],
-    realm: &Realm,
-    inst: &RegInst,
-    reg_code: &RegCode,
-) -> bool {
+    let regs = regs.as_slice_mut(&tables);
+    let realm = frame.realm();
+    let inst = inst.raw();
+    if inst.op == RegOp::IteratorStep {
+        return crate::bytecode::vm_iter_fast::try_fast_iterator_step_in_regs(
+            regs,
+            frame.active_ref().get(),
+            realm,
+            inst,
+            ctx,
+        );
+    }
+    let reg_code = &frame.bytecode().reg_code;
     match inst.op {
         RegOp::Typeof => {
             let value = std::mem::replace(&mut regs[inst.b as usize], Value::undefined());

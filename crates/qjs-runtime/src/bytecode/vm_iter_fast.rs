@@ -389,15 +389,17 @@ fn step_string_iterator(iter_obj: &ObjectRef) -> FastStepOutcome {
         .unwrap_or(FastStepOutcome::Fallback)
 }
 
-/// Executes `RegOp::IteratorStep` over `regs_slice` for built-in iterators,
-/// reading `iterator_slot` (`raw.b`) and `next_slot` (`raw.c`) directly in
-/// place without copying or clearing either local slot.
+/// Executes `RegOp::IteratorStep` over `regs_slice` for built-in iterators and
+/// suspended plain generators, reading `iterator_slot` (`raw.b`) and
+/// `next_slot` (`raw.c`) directly in place without copying or clearing either
+/// local slot.
 #[inline(always)]
 pub(in crate::bytecode) fn try_fast_iterator_step_in_regs(
     regs_slice: &mut [Value],
     active: &super::vm::ActiveFrameCache,
     realm: &Realm,
     raw: &RegInst,
+    ctx: &super::vm::unchecked::FastCtx<'_>,
 ) -> bool {
     let done_slot = raw.imm as usize;
     let iter_slot = raw.b as usize;
@@ -409,7 +411,19 @@ pub(in crate::bytecode) fn try_fast_iterator_step_in_regs(
         return false;
     }
     let dst = raw.a as usize;
-    match try_step_builtin_iterator(&regs_slice[iter_slot], &regs_slice[next_slot], realm) {
+    let outcome = match regs_slice[next_slot]
+        .as_function()
+        .and_then(|f| f.native_kind())
+    {
+        Some(NativeFunction::GeneratorPrototypeNext) => match regs_slice[iter_slot].view() {
+            ValueView::Object(iter_obj) => {
+                super::vm_generator::try_fast_resume_generator_next(iter_obj, ctx)
+            }
+            _ => FastStepOutcome::Fallback,
+        },
+        _ => try_step_builtin_iterator(&regs_slice[iter_slot], &regs_slice[next_slot], realm),
+    };
+    match outcome {
         FastStepOutcome::Value(val) => {
             store_bool_slot(&mut regs_slice[done_slot], false);
             store_slot(&mut regs_slice[dst], val);

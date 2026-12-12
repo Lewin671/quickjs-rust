@@ -448,7 +448,7 @@ pub(in crate::bytecode) fn resolve_frame_bytecode_and_realm<'a>(
         );
     }
     if is_root
-        && let (Some(bc), Some(env)) = (root_bytecode, root_env)
+        && let (Some(bc), Some(env)) = (root_bytecode.or(header.program.as_deref()), root_env)
         && (header.flags & ROOT_FULL_ENV) != 0
     {
         return (bc, env.realm());

@@ -1158,6 +1158,7 @@ impl<'s, 'c> FetchedInst<'s, 'c> {
             assert!(!op_spec(RegOp::ForInKeyIsEnumerable).terminator);
             assert!(!op_spec(RegOp::GetIterator).terminator);
             assert!(!op_spec(RegOp::IteratorClose).terminator);
+            assert!(!op_spec(RegOp::IteratorStep).terminator);
         }
         assert!(
             matches!(
@@ -1170,6 +1171,7 @@ impl<'s, 'c> FetchedInst<'s, 'c> {
                     | RegOp::ForInKeyIsEnumerable
                     | RegOp::GetIterator
                     | RegOp::IteratorClose
+                    | RegOp::IteratorStep
             ),
             "narrow_inline_general opcode mismatch"
         );
@@ -1534,7 +1536,7 @@ impl<'s, 'c> VerifiedTables<'s, 'c> {
 /// copies on every call and return).
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum SegmentTag {
+pub(in crate::bytecode) enum SegmentTag {
     Miss = 0,
     Interrupt = 1,
     OutOfBounds = 2,
@@ -1608,11 +1610,10 @@ pub(super) fn enter_segment<
 }
 
 mod fast_frame;
-pub(in crate::bytecode) use fast_frame::FastFrame;
 pub(super) use fast_frame::{
-    ActiveAccess, ActiveRef, FastCtx, FastSegmentRunner, FrameRef, enter_fast_segment,
-    materialize_fast_frames,
+    ActiveAccess, ActiveRef, FastSegmentRunner, FrameRef, enter_fast_segment,
 };
+pub(in crate::bytecode) use fast_frame::{FastCtx, FastFrame, materialize_fast_frames};
 
 #[cfg(test)]
 #[path = "../unchecked_tests.rs"]
