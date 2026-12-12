@@ -298,16 +298,7 @@ pub(super) fn try_cmp_lt_jump_false<'s, const SLOW: bool>(
         }
         return Some(true);
     }
-    let raw = inst.raw();
-    inline_data::try_compare_jump_false_general(
-        regs.as_slice_mut(tables),
-        active,
-        meta,
-        raw.a,
-        raw.b,
-        raw.c,
-        flags & !FLAG_SPEC_CMP_STATIC,
-    )
+    inline_data::try_compare_jump_false_general(regs.as_slice_mut(tables), active, meta, inst.raw())
 }
 
 #[cfg_attr(debug_assertions, inline(never))]

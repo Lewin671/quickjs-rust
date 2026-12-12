@@ -34,7 +34,12 @@ struct RealmFunctionIntrinsics {
     intrinsic_constructors: [Option<Function>; super::IntrinsicConstructor::COUNT],
 }
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_REALM_UID: AtomicU64 = AtomicU64::new(1);
+
 pub(crate) struct RealmState {
+    uid: u64,
     bindings: DynamicBindings,
     group: super::RuntimeGroup,
     root_creation: RefCell<std::rc::Weak<crate::context::CreationContext>>,
@@ -84,6 +89,10 @@ pub(crate) struct RealmState {
 }
 
 impl RealmState {
+    pub(crate) fn uid(&self) -> u64 {
+        self.uid
+    }
+
     /// Canonical realm cell table; callers never copy its values into frames.
     pub(crate) fn group(&self) -> &super::RuntimeGroup {
         &self.group
@@ -150,6 +159,7 @@ impl RealmState {
         };
         let global_object_addr = global_this.as_ref().map_or(0, ObjectRef::address);
         Self {
+            uid: NEXT_REALM_UID.fetch_add(1, Ordering::Relaxed),
             bindings: DynamicBindings::from_values(bindings),
             group: super::RuntimeGroup::for_atoms(&atoms),
             root_creation: RefCell::default(),

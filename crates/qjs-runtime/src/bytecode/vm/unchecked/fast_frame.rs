@@ -69,14 +69,19 @@ fn plain_call_admits_in_dispatch(func: &Function, raw_kind: u8) -> bool {
 }
 
 #[inline(always)]
-fn fast_read_slot_128(active: &ActiveFrameCache, slot: usize) -> bool {
+fn bit_in_u128(mask: u128, slot: usize) -> bool {
     if slot < 64 {
-        ((active.fast_read_locals as u64) & (1_u64 << slot)) != 0
+        ((mask as u64) & (1_u64 << slot)) != 0
     } else if slot < 128 {
-        (((active.fast_read_locals >> 64) as u64) & (1_u64 << (slot - 64))) != 0
+        (((mask >> 64) as u64) & (1_u64 << (slot - 64))) != 0
     } else {
         false
     }
+}
+
+#[inline(always)]
+fn fast_read_slot_128(active: &ActiveFrameCache, slot: usize) -> bool {
+    bit_in_u128(active.fast_read_locals, slot)
 }
 
 /// Cold teardown for returning fast frames with more than two disjoint written
@@ -129,6 +134,18 @@ unsafe fn load_local_value_for_call(
     let flags = cur.header_flags;
     if (flags & HAS_GLOBAL_ROOT) != 0 {
         let meta = cur.meta();
+        if slot < 128
+            && (flags & DIRECT_EVAL_WITH_STACK) == 0
+            && (active.realm_binding_slots & (1_u128 << slot)) != 0
+            && !active.has_binding_scope()
+            && !meta.bytecode().contains_direct_eval()
+            && meta.scope_cursor_is_none()
+            && cur.realm().binding_cells().generation() == active.realm_binding_generation
+            && let Some(cell) = meta.local_upvalue_cell(slot)
+            && cell.copy_value_into(dst)
+        {
+            return true;
+        }
         if meta.fast_global_guards(active)
             && let Some(Some(cache)) = meta.bytecode().reg_code.local_global_caches.get(slot)
         {
@@ -948,6 +965,154 @@ impl<'c> FastCtx<'c> {
         unsafe {
             let cur = &*frame_ptr;
             let active_ref = &*cur.active_ptr;
+            // Direct `HAS_GLOBAL_ROOT` top-level `function`/`var` call fast path:
+            // checks global guards once, resolves callee + args directly from
+            // `cold.local_upvalues` / `regs` into `callee_regs_ptr` without
+            // `load_local_value_for_call`, `[Value; 2]` staging, or
+            // `push_owned_values_frame`.
+            let rslots = active_ref.realm_binding_slots;
+            if (cur.header_flags & HAS_GLOBAL_ROOT) != 0 && bit_in_u128(rslots, callee_slot) {
+                let meta = cur.meta();
+                if !meta.fast_global_guards(active_ref) {
+                    return None;
+                }
+                if !meta.bytecode().contains_direct_eval()
+                    && cur.realm().binding_cells().generation()
+                        == active_ref.realm_binding_generation
+                    && let Some(upvalues) = meta.cold_local_upvalues()
+                    && let Some(cell) = upvalues.get(callee_slot).and_then(Option::as_ref)
+                {
+                    let maybe_func = {
+                        let guard = cell.borrow_state();
+                        if let crate::binding::BindingState::Initialized(val) = &*guard
+                            && let Some(f) = val.as_function()
+                        {
+                            let rk = f.fast_call_kind.get();
+                            plain_call_admits_in_dispatch(f, rk).then(|| (f.clone(), rk))
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some((func, raw_kind)) = maybe_func
+                        && let Some(bc) = func.bytecode.as_deref()
+                        && let Some(tpl) = bc.direct_leaf_template()
+                    {
+                        let cur_mut = &mut *frame_ptr;
+                        let cur_width = usize::from(cur_mut.width);
+                        let regs_base = cur_mut.regs_ptr;
+                        let callee_width = usize::from(tpl.num_registers);
+                        let avail_slots = self.regs_end.offset_from(regs_base) as usize;
+                        if cur_width + PREFIX + callee_width <= avail_slots {
+                            let callee_regs_ptr = regs_base.add(cur_width + PREFIX);
+                            let param_base = usize::from(tpl.contiguous_param_base);
+                            let copy_count = argc.min(usize::from(tpl.param_count));
+                            let mut args_ok = true;
+                            let mut wrote = 0usize;
+                            let all_fast =
+                                (active_ref.fast_local_flags & ALL_LOCALS_FAST_READ) != 0;
+                            for (k, arg_slot) in [(0usize, arg0), (1usize, arg1)] {
+                                if k >= argc {
+                                    break;
+                                }
+                                if all_fast || fast_read_slot_128(active_ref, arg_slot) {
+                                    if k < copy_count {
+                                        store_into_undefined_slot(
+                                            &mut *callee_regs_ptr.add(param_base + k),
+                                            clone_local_value(&*regs_base.add(arg_slot)),
+                                        );
+                                        wrote += 1;
+                                    }
+                                } else if bit_in_u128(rslots, arg_slot)
+                                    && let Some(arg_cell) =
+                                        upvalues.get(arg_slot).and_then(Option::as_ref)
+                                {
+                                    if k < copy_count {
+                                        if !arg_cell.copy_value_into(
+                                            &mut *callee_regs_ptr.add(param_base + k),
+                                        ) {
+                                            args_ok = false;
+                                            break;
+                                        }
+                                        wrote += 1;
+                                    } else if !arg_cell.is_initialized() {
+                                        args_ok = false;
+                                        break;
+                                    }
+                                } else {
+                                    args_ok = false;
+                                    break;
+                                }
+                            }
+                            if args_ok {
+                                let next_ptr = frame_ptr.add(1);
+                                let (callee_flags, callee_active_ptr, active_flag) = self
+                                    .install_callee_active_and_flags(
+                                        next_ptr, &func, tpl, raw_kind,
+                                    );
+                                let callee_code_base = bc.reg_code.insts.as_ptr();
+                                let callee_bc_ptr = bc as *const Bytecode;
+                                let callee_realm_ptr = func.creation_realm() as *const Realm;
+                                let written_ranges = tpl.written_ranges_inline;
+                                let written_range_count = tpl.written_range_count;
+                                cur_mut.resume_pc = after_pc.0;
+                                let prefix0_ptr = callee_regs_ptr.sub(PREFIX);
+                                store_into_undefined_slot(&mut *prefix0_ptr, Value::function(func));
+                                let callee_base_idx =
+                                    cur_mut.regs_base_idx + cur_mut.width as u32 + PREFIX as u32;
+                                *next_ptr = FastFrame {
+                                    regs_ptr: callee_regs_ptr,
+                                    active_ptr: callee_active_ptr,
+                                    resume_pc: callee_code_base,
+                                    bytecode: callee_bc_ptr,
+                                    realm: callee_realm_ptr,
+                                    header: std::ptr::null(),
+                                    root_env: std::ptr::null(),
+                                    callee_val_ptr: prefix0_ptr,
+                                    regs_base_idx: callee_base_idx,
+                                    callee_source_slot: callee_base_idx - PREFIX as u32,
+                                    header_flags: callee_flags,
+                                    argc: argc as u32,
+                                    written_ranges,
+                                    width: callee_width as u16,
+                                    dst,
+                                    written_range_count,
+                                    fast_flags: active_flag,
+                                };
+                                self.js_frames.set(self.js_frames.get() + 1);
+                                crate::diagnostics::count!(ordinary_call_attempts);
+                                crate::diagnostics::count!(direct_leaf_frames);
+                                crate::diagnostics::count!(same_vm_frame_entries);
+                                crate::diagnostics::count!(in_dispatch_fast_calls);
+                                return Some(FrameRef::from_ptr(next_ptr));
+                            }
+                            for k in 0..wrote {
+                                clear_slot(&mut *callee_regs_ptr.add(param_base + k));
+                            }
+                        }
+                    }
+                }
+            }
+            self.try_fast_call_local_cold(frame_ptr, after_pc, callee_slot, arg0, arg1, argc, dst)
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn try_fast_call_local_cold<'s>(
+        &self,
+        frame_ptr: *mut FastFrame,
+        after_pc: AfterPc<'s>,
+        callee_slot: usize,
+        arg0: usize,
+        arg1: usize,
+        argc: usize,
+        dst: u16,
+    ) -> Option<FrameRef<'s, 'c>> {
+        // SAFETY: Preconditions established by `try_fast_call_local`.
+        unsafe {
+            let cur = &*frame_ptr;
+            let active_ref = &*cur.active_ptr;
             let action = if (active_ref.fast_local_flags & ALL_LOCALS_FAST_READ) != 0
                 || fast_read_slot_128(active_ref, callee_slot)
             {
@@ -957,14 +1122,7 @@ impl<'c> FastCtx<'c> {
                 if !meta.fast_global_guards(active_ref) {
                     return None;
                 }
-                if let Some(Some(cache)) = meta
-                    .bytecode()
-                    .reg_code
-                    .local_global_caches
-                    .get(callee_slot)
-                {
-                    cache.load_borrowed_callee(cur.realm())?
-                } else if callee_slot < 128
+                if callee_slot < 128
                     && !meta.bytecode().contains_direct_eval()
                     && (active_ref.realm_binding_slots & (1_u128 << callee_slot)) != 0
                     && cur.realm().binding_cells().generation()
@@ -977,6 +1135,13 @@ impl<'c> FastCtx<'c> {
                     } else {
                         return None;
                     }
+                } else if let Some(Some(cache)) = meta
+                    .bytecode()
+                    .reg_code
+                    .local_global_caches
+                    .get(callee_slot)
+                {
+                    cache.load_borrowed_callee(cur.realm())?
                 } else {
                     return None;
                 }

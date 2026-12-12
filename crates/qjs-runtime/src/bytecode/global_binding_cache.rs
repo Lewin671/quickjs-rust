@@ -77,6 +77,11 @@ impl Default for GlobalCacheState {
 }
 
 const FAST_GLOBAL_SLOT_MASK: u32 = crate::value::layout::MAX_LAYOUT_SLOT;
+/// Flag bit in `GlobalBindingCache::fast_slot_flags` indicating that the
+/// cached own-shared `globalThis` slot is a writable data property paired with
+/// an active `BindingKind::ObjectStorage` realm cell (verified by
+/// `populate_store` or `populate_load`).
+const FAST_STORE_WRITABLE_BIT: u32 = 1 << 30;
 
 #[derive(Debug)]
 pub(super) struct GlobalBindingCache {
@@ -203,6 +208,12 @@ impl GlobalBindingCache {
         if self.try_load_fast_fields_into(realm, dst) {
             return true;
         }
+        self.try_load_slow(realm, dst)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn try_load_slow(&self, realm: &Realm, dst: &mut Value) -> bool {
         let state = self.state.borrow();
         let realm_addr = Rc::as_ptr(realm) as usize;
         let realm_generation = realm.binding_cells().generation();
@@ -260,6 +271,12 @@ impl GlobalBindingCache {
                 return Some(n);
             }
         }
+        self.try_load_number_slow(realm)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn try_load_number_slow(&self, realm: &Realm) -> Option<f64> {
         let state = self.state.borrow();
         let realm_addr = Rc::as_ptr(realm) as usize;
         let realm_generation = realm.binding_cells().generation();
@@ -364,7 +381,7 @@ impl GlobalBindingCache {
         self.fast_realm_addr.set(0);
         self.fast_realm_gen.set(0);
         self.fast_slot_flags.set(0);
-        let try_sync_fast_global_slot = |global_this: &crate::ObjectRef| {
+        let try_sync_fast_global_slot = |global_this: &crate::ObjectRef, allow_store_bit: bool| {
             if !realm.atoms().ic_policy().enabled
                 || global_this.named_kind() != Some(0)
                 || self.key.eq_str("globalThis")
@@ -377,16 +394,22 @@ impl GlobalBindingCache {
                 let id = version.shared_ordinary_layout_id_in(realm.atoms())?;
                 let key = self.key.property_key_lease(store.domain())?;
                 match store.probe_slot(&key) {
-                    crate::value::named::Probe::Data { slot, .. }
+                    crate::value::named::Probe::Data { slot, writable }
                         if slot <= FAST_GLOBAL_SLOT_MASK =>
                     {
-                        Some((id.get(), slot))
+                        Some((id.get(), slot, writable))
                     }
                     _ => None,
                 }
             });
-            if let Some((lid, slot)) = resolved {
-                self.fast_slot_flags.set(slot & FAST_GLOBAL_SLOT_MASK);
+            if let Some((lid, slot, writable)) = resolved {
+                let flags = (slot & FAST_GLOBAL_SLOT_MASK)
+                    | if allow_store_bit && writable {
+                        FAST_STORE_WRITABLE_BIT
+                    } else {
+                        0
+                    };
+                self.fast_slot_flags.set(flags);
                 self.fast_realm_addr.set(realm_addr);
                 self.fast_realm_gen.set(realm_generation);
                 self.fast_layout_id.set(lid);
@@ -395,6 +418,12 @@ impl GlobalBindingCache {
         let new_entry = if let Some(cell) = realm.cell(name) {
             if !cell.is_initialized() {
                 return;
+            }
+            if cell.metadata().kind == BindingKind::ObjectStorage
+                && !cell.object_route_is_invalidated()
+                && let Some(global_this) = realm.global_object()
+            {
+                try_sync_fast_global_slot(global_this, true);
             }
             GlobalLoadEntry::RealmCell {
                 realm_addr,
@@ -412,7 +441,7 @@ impl GlobalBindingCache {
             if !prop_cache.record_existing_data(global_this, &self.key, Some(realm.atoms())) {
                 return;
             }
-            try_sync_fast_global_slot(global_this);
+            try_sync_fast_global_slot(global_this, false);
             GlobalLoadEntry::GlobalObjectProp {
                 realm_addr,
                 realm_generation,
@@ -506,34 +535,51 @@ impl GlobalBindingCache {
                 let Some(global_this) = realm.global_object() else {
                     return false;
                 };
-                if global_this.named_kind() != Some(0) {
-                    return false;
-                }
-                let wrote = if *layout_id != 0 {
-                    global_this.write_shared_slot_by_id_ref(
-                        realm.atoms(),
-                        *layout_id,
-                        *slot as usize,
-                        &regs[src_reg as usize],
-                    )
+                if let Some(n) = regs[src_reg as usize].as_number() {
+                    let wrote = if *layout_id != 0 {
+                        global_this.write_shared_number_by_id(
+                            realm.atoms(),
+                            *layout_id,
+                            *slot as usize,
+                            n,
+                        )
+                    } else if global_this.named_kind() == Some(0) {
+                        global_this.with_named_mut(|store| {
+                            store.matches_own_version(version)
+                                && store.overwrite_guarded_number(*slot as usize, n)
+                        })
+                    } else {
+                        false
+                    };
+                    if !wrote {
+                        return false;
+                    }
+                    cell.publish_object_number_unchecked(n);
                 } else {
-                    let prop_copy = clone_local_value(&regs[src_reg as usize]);
-                    global_this.with_named_mut(|store| {
-                        store.matches_own_version(version)
-                            && store.overwrite_guarded_data(*slot as usize, prop_copy)
-                    })
-                };
-                if !wrote {
-                    return false;
-                }
-                let published = if let Some(n) = regs[src_reg as usize].as_number() {
-                    cell.publish_object_number(n)
-                } else {
+                    let wrote = if *layout_id != 0 {
+                        global_this.write_shared_slot_by_id_ref(
+                            realm.atoms(),
+                            *layout_id,
+                            *slot as usize,
+                            &regs[src_reg as usize],
+                        )
+                    } else if global_this.named_kind() == Some(0) {
+                        let prop_copy = clone_local_value(&regs[src_reg as usize]);
+                        global_this.with_named_mut(|store| {
+                            store.matches_own_version(version)
+                                && store.overwrite_guarded_data(*slot as usize, prop_copy)
+                        })
+                    } else {
+                        false
+                    };
+                    if !wrote {
+                        return false;
+                    }
                     let cell_value =
                         std::mem::replace(&mut regs[src_reg as usize], Value::undefined());
-                    cell.publish_object_value(cell_value)
-                };
-                debug_assert!(published, "guarded ObjectStorage cell must accept write");
+                    let published = cell.publish_object_value(cell_value);
+                    debug_assert!(published, "guarded ObjectStorage cell must accept write");
+                }
                 Self::clear_mirror_slot_if_needed(
                     regs,
                     active,
@@ -565,6 +611,70 @@ impl GlobalBindingCache {
     #[allow(clippy::too_many_arguments)]
     #[inline(always)]
     pub(super) fn try_store(
+        &self,
+        regs: &mut [Value],
+        active: Option<&mut ActiveFrameCache>,
+        header_flags: u32,
+        bytecode: &Bytecode,
+        realm: &Realm,
+        realm_gen: u64,
+        src_reg: u16,
+        mirror_slot: u16,
+        realm_cell: Option<&BindingCell>,
+    ) -> bool {
+        if let Some(n) = regs[src_reg as usize].as_number() {
+            let expected_id = self.fast_layout_id.get();
+            let slot_flags = self.fast_slot_flags.get();
+            if expected_id != 0
+                && (slot_flags & FAST_STORE_WRITABLE_BIT) != 0
+                && self.fast_realm_addr.get() == Rc::as_ptr(realm) as usize
+                && self.fast_realm_gen.get() == realm_gen
+                && let Some(global_this) = realm.global_object()
+            {
+                if let Some(cell) = realm_cell {
+                    if !cell.object_route_is_invalidated()
+                        && global_this.write_shared_number_by_id(
+                            realm.atoms(),
+                            expected_id,
+                            (slot_flags & FAST_GLOBAL_SLOT_MASK) as usize,
+                            n,
+                        )
+                    {
+                        cell.publish_object_number_unchecked(n);
+                        return true;
+                    }
+                } else if mirror_slot == NO_REG || (header_flags & HAS_GLOBAL_ROOT) != 0 {
+                    let state = self.state.borrow();
+                    if let GlobalStoreEntry::ObjectData { cell, .. } = &state.store
+                        && !cell.object_route_is_invalidated()
+                        && global_this.write_shared_number_by_id(
+                            realm.atoms(),
+                            expected_id,
+                            (slot_flags & FAST_GLOBAL_SLOT_MASK) as usize,
+                            n,
+                        )
+                    {
+                        cell.publish_object_number_unchecked(n);
+                        return true;
+                    }
+                }
+            }
+        }
+        self.try_store_cold(
+            regs,
+            active,
+            header_flags,
+            bytecode,
+            realm,
+            src_reg,
+            mirror_slot,
+        )
+    }
+
+    #[cold]
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn try_store_cold(
         &self,
         regs: &mut [Value],
         mut active: Option<&mut ActiveFrameCache>,
@@ -625,8 +735,27 @@ impl GlobalBindingCache {
                 let Some(global_this) = realm.global_object() else {
                     return Err(value);
                 };
-                if global_this.named_kind() != Some(0) {
-                    return Err(value);
+                if let Some(n) = value.as_number() {
+                    let wrote = if *layout_id != 0 {
+                        global_this.write_shared_number_by_id(
+                            realm.atoms(),
+                            *layout_id,
+                            *slot as usize,
+                            n,
+                        )
+                    } else if global_this.named_kind() == Some(0) {
+                        global_this.with_named_mut(|store| {
+                            store.matches_own_version(version)
+                                && store.overwrite_guarded_number(*slot as usize, n)
+                        })
+                    } else {
+                        false
+                    };
+                    if !wrote {
+                        return Err(value);
+                    }
+                    cell.publish_object_number_unchecked(n);
+                    return Ok(());
                 }
                 let wrote = if *layout_id != 0 {
                     global_this.write_shared_slot_by_id_ref(
@@ -635,21 +764,19 @@ impl GlobalBindingCache {
                         *slot as usize,
                         &value,
                     )
-                } else {
+                } else if global_this.named_kind() == Some(0) {
                     let prop_copy = clone_local_value(&value);
                     global_this.with_named_mut(|store| {
                         store.matches_own_version(version)
                             && store.overwrite_guarded_data(*slot as usize, prop_copy)
                     })
+                } else {
+                    false
                 };
                 if !wrote {
                     return Err(value);
                 }
-                let published = if let Some(n) = value.as_number() {
-                    cell.publish_object_number(n)
-                } else {
-                    cell.publish_object_value(value)
-                };
+                let published = cell.publish_object_value(value);
                 debug_assert!(published, "guarded ObjectStorage cell must accept write");
                 Ok(())
             }
@@ -703,28 +830,26 @@ impl GlobalBindingCache {
                 let Some(global_this) = realm.global_object() else {
                     return false;
                 };
-                if global_this.named_kind() != Some(0) {
-                    return false;
-                }
                 let next = cur + delta;
                 let wrote = if *layout_id != 0 {
-                    global_this.write_shared_slot_by_id_ref(
+                    global_this.write_shared_number_by_id(
                         realm.atoms(),
                         *layout_id,
                         *slot as usize,
-                        &Value::number(next),
+                        next,
                     )
-                } else {
+                } else if global_this.named_kind() == Some(0) {
                     global_this.with_named_mut(|store| {
                         store.matches_own_version(version)
-                            && store.overwrite_guarded_data(*slot as usize, Value::number(next))
+                            && store.overwrite_guarded_number(*slot as usize, next)
                     })
+                } else {
+                    false
                 };
                 if !wrote {
                     return false;
                 }
-                let published = cell.publish_object_number(next);
-                debug_assert!(published, "guarded ObjectStorage cell must accept write");
+                cell.publish_object_number_unchecked(next);
                 true
             }
             GlobalStoreEntry::Lexical {
@@ -777,20 +902,69 @@ impl GlobalBindingCache {
     pub(super) fn try_update_number(
         &self,
         regs: &mut [Value],
+        active: Option<&mut ActiveFrameCache>,
+        header_flags: u32,
+        bytecode: &Bytecode,
+        realm: &Realm,
+        realm_gen: u64,
+        op: qjs_ast::UpdateOp,
+        mirror_slot: u16,
+        realm_cell: Option<&BindingCell>,
+    ) -> bool {
+        let delta = match op {
+            qjs_ast::UpdateOp::Increment => 1.0,
+            qjs_ast::UpdateOp::Decrement => -1.0,
+        };
+        if let Some(cell) = realm_cell
+            && let Some(cur) = cell.number_if_active_object_route()
+        {
+            let expected_id = self.fast_layout_id.get();
+            let slot_flags = self.fast_slot_flags.get();
+            if expected_id != 0
+                && (slot_flags & FAST_STORE_WRITABLE_BIT) != 0
+                && self.fast_realm_addr.get() == Rc::as_ptr(realm) as usize
+                && self.fast_realm_gen.get() == realm_gen
+                && let Some(global_this) = realm.global_object()
+            {
+                let next = cur + delta;
+                if global_this.write_shared_number_by_id(
+                    realm.atoms(),
+                    expected_id,
+                    (slot_flags & FAST_GLOBAL_SLOT_MASK) as usize,
+                    next,
+                ) {
+                    cell.publish_object_number_unchecked(next);
+                    return true;
+                }
+            }
+        }
+        self.try_update_number_cold(
+            regs,
+            active,
+            header_flags,
+            bytecode,
+            realm,
+            delta,
+            mirror_slot,
+        )
+    }
+
+    #[cold]
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn try_update_number_cold(
+        &self,
+        regs: &mut [Value],
         mut active: Option<&mut ActiveFrameCache>,
         header_flags: u32,
         bytecode: &Bytecode,
         realm: &Realm,
-        op: qjs_ast::UpdateOp,
+        delta: f64,
         mirror_slot: u16,
     ) -> bool {
         if mirror_slot != NO_REG && (mirror_slot >= 128 || active.is_none()) {
             return false;
         }
-        let delta = match op {
-            qjs_ast::UpdateOp::Increment => 1.0,
-            qjs_ast::UpdateOp::Decrement => -1.0,
-        };
         let state = self.state.borrow();
         let ok = match &state.store {
             GlobalStoreEntry::Empty => return false,
@@ -864,6 +1038,13 @@ impl GlobalBindingCache {
                 }) else {
                     return;
                 };
+                if layout_id != 0 && slot <= FAST_GLOBAL_SLOT_MASK {
+                    self.fast_slot_flags
+                        .set((slot & FAST_GLOBAL_SLOT_MASK) | FAST_STORE_WRITABLE_BIT);
+                    self.fast_realm_addr.set(realm_addr);
+                    self.fast_realm_gen.set(realm_generation);
+                    self.fast_layout_id.set(layout_id);
+                }
                 GlobalStoreEntry::ObjectData {
                     realm_addr,
                     realm_generation,
@@ -968,9 +1149,10 @@ mod tests {
             Ok(Value::string("15:true".into()))
         );
 
-        // Configurable undeclared sloppy globals stay in `SLOW == true` (`reference_hooks`),
-        // hit the inline global IC while bound, and preserve ES2025 9.1.1.4.5 Reference
-        // semantics when deleted or created mid-assignment.
+        // Configurable undeclared sloppy globals stay in `SLOW == false` while
+        // bound (`active_reference_count == 0`), hit the inline global IC, and
+        // switch to `SLOW == true` when a reference must be saved, preserving
+        // ES2025 9.1.1.4.5 Reference semantics when deleted or created mid-RHS.
         let rt3 = Runtime::new();
         let realm3 = rt3.main_realm();
         assert_eq!(
@@ -1192,5 +1374,128 @@ mod tests {
         assert!(cache.try_load_into(inner, &mut dict_dst));
         assert_eq!(dict_dst, Value::number(99.0));
         assert_eq!(cache.try_load_number(inner), Some(99.0));
+    }
+
+    #[test]
+    fn binary_global_local_lhs_and_reference_hooks_fast_mode_preserve_semantics() {
+        let rt = Runtime::new();
+        let realm = rt.main_realm();
+        // 1. `local += global` (`BinaryGlobal` rhs_kind=3 with assign_dst=1)
+        //    must evaluate `local` BEFORE `global` getter side effects.
+        assert_eq!(
+            realm.eval(
+                r#"
+                var gData = 3;
+                function sumLocalPlusGlobal(n) {
+                    var acc = 0;
+                    for (var i = 0; i < n; i++) acc += gData;
+                    return acc;
+                }
+                var fastSum = sumLocalPlusGlobal(100);
+                var getterRes = (function() {
+                    let x = 10;
+                    Object.defineProperty(globalThis, 'mutatingG', {
+                        configurable: true,
+                        get() { x = 500; return 7; }
+                    });
+                    x += mutatingG;
+                    delete globalThis.mutatingG;
+                    return x;
+                })();
+                // Non-numeric global (string) must fall back cleanly to string concat.
+                var gStr = '!';
+                var strRes = (function() {
+                    let s = 'hi';
+                    s += gStr;
+                    return s;
+                })();
+                // Const / TDZ destination must throw TypeError / ReferenceError.
+                var constThrew = false;
+                try {
+                    (function() { const c = 1; c += gData; })();
+                } catch (e) { constThrew = e instanceof TypeError; }
+                var tdzThrew = false;
+                try {
+                    (function() { x += gData; let x = 1; })();
+                } catch (e) { tdzThrew = e instanceof ReferenceError; }
+                [fastSum, getterRes, strRes, constThrew, tdzThrew].join('|');
+                "#
+            ),
+            Ok(Value::string("300|17|hi!|true|true".into()))
+        );
+
+        // 2. `BindingCell::cached_number` tracks NaN, -0, Infinity, and
+        //    number <-> object/string/undefined transitions accurately.
+        assert_eq!(
+            realm.eval(
+                r#"
+                var cellVal = -0;
+                function readCell() { return cellVal; }
+                var negZero = Object.is(readCell(), -0);
+                cellVal = NaN;
+                var isNan = Number.isNaN(readCell());
+                cellVal = { v: 9 };
+                var isObj = readCell().v === 9;
+                cellVal = 42;
+                var backNum = readCell() + 1;
+                let lexVal = 10;
+                function bumpLex() { lexVal++; return lexVal; }
+                var lex1 = bumpLex();
+                lexVal = 'str';
+                var lex2 = lexVal;
+                lexVal = -0;
+                var lexNeg0 = Object.is(lexVal, -0);
+                [negZero, isNan, isObj, backNum, lex1, lex2, lexNeg0].join('|');
+                "#
+            ),
+            Ok(Value::string("true|true|true|43|11|str|true".into()))
+        );
+
+        // 3. Top-level script with `REFERENCE_HOOKS` (`undeclared` write) calling
+        //    hot direct-leaf functions stays fast while bound and switches to
+        //    SLOW mode accurately when an undeclared binding is deleted/created mid-RHS.
+        assert_eq!(
+            realm.eval(
+                r#"
+                function addOne(x) { return x + 1; }
+                dynTop = 0;
+                for (var k = 0; k < 200; k++) {
+                    dynTop = addOne(dynTop);
+                }
+                var strictMiss = false;
+                try {
+                    (function() {
+                        'use strict';
+                        dynTop = (delete globalThis.dynTop, 123);
+                    })();
+                } catch (e) {
+                    strictMiss = e instanceof ReferenceError;
+                }
+                var recreated = ('dynTop' in globalThis);
+                // Re-bind in sloppy mode and verify subsequent writes work.
+                dynTop = (globalThis.dynTop = 5, 7);
+                [k, strictMiss, recreated, dynTop].join('|');
+                "#
+            ),
+            Ok(Value::string("200|true|false|7".into()))
+        );
+
+        // 4. `ReferencePlan` fast_realm_uid must never alias across dropped/recreated realms.
+        let src = "'use strict'; probeUndef = (globalThis.probeUndef = 1, 2);";
+        for round in 0..6 {
+            let r = rt.create_realm();
+            if round % 2 == 0 {
+                // Bound before execution -> must succeed and set probeUndef = 2.
+                assert_eq!(r.eval("globalThis.probeUndef = 0;"), Ok(Value::number(0.0)));
+                assert_eq!(r.eval(src), Ok(Value::number(2.0)));
+            } else {
+                // Unbound at LHS selection -> strict assignment MUST throw ReferenceError.
+                assert!(
+                    r.eval(src).is_err(),
+                    "dropped/recreated realm round {round} must not elide unbound reference"
+                );
+            }
+            drop(r);
+        }
     }
 }

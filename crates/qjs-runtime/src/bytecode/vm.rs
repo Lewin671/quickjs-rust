@@ -10,11 +10,10 @@
 //! `storage.frames.last()`.
 
 use super::DirectCallSlots;
-use super::frame_bank::{DIRECT_EVAL_WITH_STACK, HAS_GLOBAL_ROOT, PREFIX, REFERENCE_HOOKS};
+use super::frame_bank::{DIRECT_EVAL_WITH_STACK, PREFIX};
 use super::frame_program::{FrameBytecode, FrameProgramView};
 use super::frame_stack::FrameExit;
 use super::ir::{Bytecode, NamedPropertyCache};
-use super::reference_admission::AdmissionContext;
 use super::reg_code::{
     FLAG_BIN_ASSIGN_DST, FLAG_BIN_LHS_LOCAL, FLAG_BIN_OP_MASK, FLAG_BIN_RHS_LOCAL,
     FLAG_SPEC_BIN_STATIC, FLAG_SPEC_CMP_STATIC, FLAG_SRC_LOCAL, FLAG_STORE_CONST_ASSIGN, NO_REG,
@@ -46,7 +45,6 @@ pub(super) mod unchecked;
 
 use dispatch::DispatchSegment;
 pub(in crate::bytecode) use frame_access::{ActiveFrameCache, ColdFrame};
-use frame_access::{resolve_frame_creation, resolve_frame_scope_cursor};
 use unchecked::{Pc, Reg};
 
 #[cold]
@@ -390,10 +388,12 @@ impl Vm<'_, '_> {
         }
         // Note: `binding_debug.forcing()` is debug-only (`cfg!(debug_assertions)`
         // in `binding/debug.rs`), so in release builds `SLOW` reduces to
-        // `has_binding_scope() || reference_hooks() || direct_eval_with_stack()`
-        // (i.e. `has_binding_scope() || REFERENCE_HOOKS` on non-eval/`with` frames).
+        // `has_binding_scope() || active_reference_count != 0 || direct_eval_with_stack()`.
+        // Frames with `REFERENCE_HOOKS` stay in `SLOW = false` while no saved
+        // reference is live, eliding `BindingBoundary` inline and switching to
+        // `SLOW = true` only when a reference is actually saved.
         if self.active.has_binding_scope()
-            || self.reference_hooks()
+            || self.active.active_reference_count != 0
             || self.direct_eval_with_stack()
             || self.runtime.binding_debug.forcing()
         {
@@ -427,11 +427,11 @@ impl Vm<'_, '_> {
             let top_idx = self.runtime.active_storage.frames.len() - 1;
             let flags = self.runtime.active_storage.frames[top_idx].flags;
             // In release builds `binding_debug.forcing()` folds to `false`, so
-            // `must_slow` reduces to `has_binding_scope() || REFERENCE_HOOKS ||
-            // DIRECT_EVAL_WITH_STACK` (and `has_binding_scope() || REFERENCE_HOOKS`
-            // on non-eval/`with` frames).
+            // `must_slow` reduces to `has_binding_scope() || active_reference_count != 0 ||
+            // DIRECT_EVAL_WITH_STACK`.
             let must_slow = self.active.has_binding_scope()
-                || (flags & (REFERENCE_HOOKS | DIRECT_EVAL_WITH_STACK)) != 0
+                || self.active.active_reference_count != 0
+                || (flags & DIRECT_EVAL_WITH_STACK) != 0
                 || self.runtime.binding_debug.forcing();
             if must_slow != SLOW {
                 return Ok(FrameExit::SwitchMode);
@@ -885,6 +885,7 @@ impl Vm<'_, '_> {
                     inst.c as usize,
                     rhs_kind,
                     op,
+                    inst.imm != 0,
                 )?;
                 return Ok(None);
             }

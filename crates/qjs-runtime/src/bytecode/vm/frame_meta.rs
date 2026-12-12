@@ -108,6 +108,14 @@ impl<'r> FrameMeta<'r> {
     }
 
     #[inline(always)]
+    pub(super) fn cold_local_upvalues(&self) -> Option<&'r [Option<BindingCell>]> {
+        self.header()?
+            .cold
+            .as_deref()
+            .map(|cold| cold.local_upvalues.as_slice())
+    }
+
+    #[inline(always)]
     pub(super) fn local_upvalue_cell(&self, slot: usize) -> Option<&'r BindingCell> {
         if (self.header_flags() & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0
             && let Some(owner) = self.callee_fn()
@@ -161,6 +169,16 @@ impl<'r> FrameMeta<'r> {
 
     #[inline(always)]
     pub(super) fn fast_global_guards(&self, active: &ActiveFrameCache) -> bool {
+        if (self.header_flags() & crate::bytecode::frame_bank::CLEAN_SIMPLE) != 0 {
+            debug_assert!(
+                !active.has_binding_scope()
+                    && active.active_reference_count == 0
+                    && !self.direct_eval_with_stack()
+                    && self.scope_cursor_is_none()
+                    && !self.has_module_imports()
+            );
+            return true;
+        }
         !active.has_binding_scope()
             && active.active_reference_count == 0
             && !self.direct_eval_with_stack()

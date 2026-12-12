@@ -650,9 +650,7 @@ pub(crate) fn try_fast_resume_generator_next(
     generator: &ObjectRef,
     ctx: &super::vm::unchecked::FastCtx<'_>,
 ) -> super::vm_iter_fast::FastStepOutcome {
-    use super::frame_bank::{
-        CLEAN_SIMPLE, DIRECT_EVAL_WITH_STACK, REFERENCE_HOOKS, ROOT_FULL_ENV, clear_slot,
-    };
+    use super::frame_bank::{CLEAN_SIMPLE, DIRECT_EVAL_WITH_STACK, ROOT_FULL_ENV, clear_slot};
     use super::reg_code::RegOp;
     use super::vm::dispatch::run_fast_generator_segment;
     use super::vm::unchecked::{SegmentTag, materialize_fast_frames};
@@ -680,7 +678,8 @@ pub(crate) fn try_fast_resume_generator_next(
                 };
                 let header = &rec.0.storage.frames[0];
                 if active.has_binding_scope()
-                    || (header.flags & (REFERENCE_HOOKS | DIRECT_EVAL_WITH_STACK)) != 0
+                    || active.active_reference_count != 0
+                    || (header.flags & DIRECT_EVAL_WITH_STACK) != 0
                     || (header.flags & ROOT_FULL_ENV) == 0
                     || header.program.is_none()
                 {

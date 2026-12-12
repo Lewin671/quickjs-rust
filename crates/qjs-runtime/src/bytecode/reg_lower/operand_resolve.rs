@@ -1427,50 +1427,102 @@ pub(super) fn lower_with_operand_resolution(
                     continue;
                 }
 
-                // 2. BinaryGlobal (`LoadGlobal` + `Global | Local | Const`).
-                if lowerer.can_short_string_idx
-                    && let VirtualOp::Global { name: lhs_name } = &lhs
-                {
-                    let rhs_kind_idx = match &rhs {
-                        VirtualOp::Global { .. } => Some((0_u8, 0_u16)),
-                        VirtualOp::Local {
-                            slot,
-                            non_sloppy: true,
-                            ..
-                        } => Some((1_u8, *slot)),
-                        VirtualOp::Const { const_idx } if *const_idx <= u32::from(u16::MAX) => {
-                            Some((2_u8, *const_idx as u16))
+                // 2. BinaryGlobal (`Global op (Global | Local | Const)` or `Local op Global`),
+                //    optionally fused with `AssignLocal` / `StoreLocal(stable mutable)` via `imm = 1`.
+                if lowerer.can_short_string_idx {
+                    let global_form = match (&lhs, &rhs) {
+                        (VirtualOp::Global { .. }, VirtualOp::Global { .. }) => Some(0_u8),
+                        (
+                            VirtualOp::Global { .. },
+                            VirtualOp::Local {
+                                non_sloppy: true, ..
+                            },
+                        ) => Some(1_u8),
+                        (VirtualOp::Global { .. }, VirtualOp::Const { const_idx })
+                            if *const_idx <= u32::from(u16::MAX) =>
+                        {
+                            Some(2_u8)
                         }
+                        (
+                            VirtualOp::Local {
+                                non_sloppy: true, ..
+                            },
+                            VirtualOp::Global { .. },
+                        ) => Some(3_u8),
                         _ => None,
                     };
-                    if let Some((rhs_kind, rhs_idx)) = rhs_kind_idx {
-                        let lhs_name = lhs_name.clone();
+                    if let Some(rhs_kind) = global_form {
+                        let dst_target = find_dst_target(&lowerer, &code_slots, pc, false);
+                        if let Some(target) = dst_target {
+                            lowerer.materialize_local_slot(target.slot, base_d, scope);
+                        }
                         lowerer.prepare_effect_below(base_d, scope);
-                        let lhs_str = u16::try_from(lowerer.tables.intern_string(lhs_name))
-                            .expect("global lhs str u16");
-                        let c_val = if rhs_kind == 0 {
-                            let VirtualOp::Global { name: rhs_name } = rhs else {
-                                unreachable!();
-                            };
-                            u16::try_from(lowerer.tables.intern_string(rhs_name))
-                                .expect("global rhs str u16")
-                        } else {
-                            rhs_idx
+                        let (b_val, c_val) = match rhs_kind {
+                            0 => {
+                                let VirtualOp::Global { name: lhs_name } = lhs else {
+                                    unreachable!();
+                                };
+                                let VirtualOp::Global { name: rhs_name } = rhs else {
+                                    unreachable!();
+                                };
+                                let lhs_str = u16::try_from(lowerer.tables.intern_string(lhs_name))
+                                    .expect("global lhs str u16");
+                                let rhs_str = u16::try_from(lowerer.tables.intern_string(rhs_name))
+                                    .expect("global rhs str u16");
+                                (lhs_str, rhs_str)
+                            }
+                            1 => {
+                                let VirtualOp::Global { name: lhs_name } = lhs else {
+                                    unreachable!();
+                                };
+                                let VirtualOp::Local { slot, .. } = rhs else {
+                                    unreachable!();
+                                };
+                                let lhs_str = u16::try_from(lowerer.tables.intern_string(lhs_name))
+                                    .expect("global lhs str u16");
+                                (lhs_str, slot)
+                            }
+                            2 => {
+                                let VirtualOp::Global { name: lhs_name } = lhs else {
+                                    unreachable!();
+                                };
+                                let VirtualOp::Const { const_idx } = rhs else {
+                                    unreachable!();
+                                };
+                                let lhs_str = u16::try_from(lowerer.tables.intern_string(lhs_name))
+                                    .expect("global lhs str u16");
+                                (lhs_str, const_idx as u16)
+                            }
+                            _ => {
+                                let VirtualOp::Local { slot, .. } = lhs else {
+                                    unreachable!();
+                                };
+                                let VirtualOp::Global { name: rhs_name } = rhs else {
+                                    unreachable!();
+                                };
+                                let rhs_str = u16::try_from(lowerer.tables.intern_string(rhs_name))
+                                    .expect("global rhs str u16");
+                                (slot, rhs_str)
+                            }
                         };
-                        let dst = lowerer.temp(base_d);
+                        let dst = dst_target.map_or_else(|| lowerer.temp(base_d), |t| t.slot);
                         lowerer.emit(
                             RegInst::full(
                                 RegOp::BinaryGlobal,
                                 encode_binary_op(binop) | (rhs_kind << 5),
                                 dst,
-                                lhs_str,
+                                b_val,
                                 c_val,
-                                0,
+                                u32::from(dst_target.is_some()),
                             ),
                             scope,
                         );
-                        lowerer.vstack.push(VirtualOp::Reg { reg: dst });
-                        pc += 1;
+                        lowerer.finish_dst_target(dst, dst_target);
+                        let extra = dst_target.map_or(0, |t| t.extra_ops);
+                        for off in 1..=extra {
+                            pc_start[pc + off] = lowerer.insts.len();
+                        }
+                        pc += 1 + extra;
                         continue;
                     }
                 }
@@ -1866,7 +1918,13 @@ pub(super) fn lower_with_operand_resolution(
 
                 let n_loc = lowerer.num_locals;
                 let t = |idx: usize| -> u16 { (n_loc + idx) as u16 };
-                let inst = lower_single_op(op, d, &t, &identity_pc, &mut lowerer.tables);
+                let mut inst = lower_single_op(op, d, &t, &identity_pc, &mut lowerer.tables);
+                if inst.op == RegOp::BindingBoundary
+                    && (inst.flags & 2) != 0
+                    && !plan.references.events[inst.imm as usize].starts.is_empty()
+                {
+                    inst.flags |= crate::bytecode::reg_code::FLAG_BOUNDARY_HAS_STARTS;
+                }
                 lowerer.emit_maybe_replace_clear(inst, scope, allow_replace, overwrites);
 
                 let after = d - effect.pops + effect.pushes;

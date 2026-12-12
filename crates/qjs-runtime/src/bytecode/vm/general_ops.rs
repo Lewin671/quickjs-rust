@@ -534,6 +534,11 @@ impl Vm<'_, '_> {
         };
         if self.handle_runtime_result(result)?.is_some() && self.can_populate_global_cache() {
             cache.populate_store(self.realm(), name);
+            if self.has_global_binding_root()
+                && self.active.realm_binding_generation != self.realm().binding_cells().generation()
+            {
+                self.refresh_authoritative_slots();
+            }
         }
         Ok(())
     }
@@ -554,6 +559,11 @@ impl Vm<'_, '_> {
         };
         if self.handle_runtime_result(result)?.is_some() && self.can_populate_global_cache() {
             cache.populate_store(self.realm(), name);
+            if self.has_global_binding_root()
+                && self.active.realm_binding_generation != self.realm().binding_cells().generation()
+            {
+                self.refresh_authoritative_slots();
+            }
         }
         Ok(())
     }
@@ -574,6 +584,11 @@ impl Vm<'_, '_> {
             && self.can_populate_global_cache()
         {
             cache.populate_store(self.realm(), name);
+            if self.has_global_binding_root()
+                && self.active.realm_binding_generation != self.realm().binding_cells().generation()
+            {
+                self.refresh_authoritative_slots();
+            }
         }
         Ok(())
     }
@@ -621,6 +636,11 @@ impl Vm<'_, '_> {
                     && !self.is_local_initialized(slot)))
         {
             cache.populate_store(self.realm(), name);
+            if self.has_global_binding_root()
+                && self.active.realm_binding_generation != self.realm().binding_cells().generation()
+            {
+                self.refresh_authoritative_slots();
+            }
         }
         Ok(())
     }
@@ -1428,40 +1448,72 @@ impl Vm<'_, '_> {
         rhs_idx: usize,
         rhs_kind: u8,
         op: BinaryOp,
+        assign_dst: bool,
     ) -> Result<(), RuntimeError> {
-        let Some(left) = self.eval_load_global_value(&strings[lhs_idx], &global_caches[lhs_idx])?
-        else {
-            return Ok(());
+        let (left, right) = if rhs_kind == 3 {
+            let res = self.eval_load_local_op(lhs_idx);
+            let Some(left) = self.handle_runtime_result(res)? else {
+                return Ok(());
+            };
+            self.populate_local_global_load_cache(lhs_idx);
+            let Some(right) =
+                self.eval_load_global_value(&strings[rhs_idx], &global_caches[rhs_idx])?
+            else {
+                return Ok(());
+            };
+            (left, right)
+        } else {
+            let Some(left) =
+                self.eval_load_global_value(&strings[lhs_idx], &global_caches[lhs_idx])?
+            else {
+                return Ok(());
+            };
+            let right = match rhs_kind {
+                0 => {
+                    let Some(val) =
+                        self.eval_load_global_value(&strings[rhs_idx], &global_caches[rhs_idx])?
+                    else {
+                        return Ok(());
+                    };
+                    val
+                }
+                1 => {
+                    let res = self.eval_load_local_op(rhs_idx);
+                    let Some(val) = self.handle_runtime_result(res)? else {
+                        return Ok(());
+                    };
+                    self.populate_local_global_load_cache(rhs_idx);
+                    val
+                }
+                _ => {
+                    let Some(val) = constants.get(rhs_idx).cloned() else {
+                        return Err(RuntimeError {
+                            thrown: None,
+                            message: "bytecode constant index out of bounds".to_owned(),
+                        });
+                    };
+                    val
+                }
+            };
+            (left, right)
         };
-        let right = match rhs_kind {
-            0 => {
-                let Some(val) =
-                    self.eval_load_global_value(&strings[rhs_idx], &global_caches[rhs_idx])?
-                else {
-                    return Ok(());
-                };
-                val
+        let result = (|| {
+            let value = self.eval_binary_values_with_fused_target(
+                left,
+                op,
+                right,
+                assign_dst.then_some(dst as usize),
+            )?;
+            if assign_dst {
+                let slot = dst as usize;
+                self.eval_assign_local_op(slot, value)?;
+                self.populate_local_global_store_cache(slot);
+                Ok(None)
+            } else {
+                Ok(Some(value))
             }
-            1 => {
-                let res = self.eval_load_local_op(rhs_idx);
-                let Some(val) = self.handle_runtime_result(res)? else {
-                    return Ok(());
-                };
-                self.populate_local_global_load_cache(rhs_idx);
-                val
-            }
-            _ => {
-                let Some(val) = constants.get(rhs_idx).cloned() else {
-                    return Err(RuntimeError {
-                        thrown: None,
-                        message: "bytecode constant index out of bounds".to_owned(),
-                    });
-                };
-                val
-            }
-        };
-        let bin_res = self.eval_binary_values(left, op, right);
-        if let Some(value) = self.handle_runtime_result(bin_res)? {
+        })();
+        if let Some(Some(value)) = self.handle_runtime_result(result)? {
             self.write_reg(dst, value);
         }
         Ok(())

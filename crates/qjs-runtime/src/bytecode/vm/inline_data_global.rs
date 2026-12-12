@@ -1,0 +1,312 @@
+//! Out-of-line Tier-B handlers for global binding cache operations
+//! (`try_fast_global_op`) and `RegOp::BindingBoundary` elision
+//! (`try_elide_binding_boundary`).
+
+use super::{
+    FrameMeta, has_realm_slot_bit, read_captured_number_inline, try_assign_captured_value,
+};
+use crate::Value;
+use crate::bytecode::frame_bank::{
+    DIRECT_EVAL_WITH_STACK, HAS_GLOBAL_ROOT, HAS_MODULE_IMPORTS, store_slot,
+};
+use crate::bytecode::reference_admission::AdmissionContext;
+use crate::bytecode::reg_code::{NO_REG, RegInst, RegOp, decode_binary_op, decode_update_op};
+use crate::bytecode::vm::ActiveFrameCache;
+use crate::bytecode::vm::frame_access::{resolve_frame_creation, resolve_frame_scope_cursor};
+use crate::bytecode::vm::unchecked::{FrameRef, NonTermInst, OpInst, RegWindow};
+
+/// Out-of-line 3-pointer handler for `RegOp::BindingBoundary` elision when
+/// `SLOW || (header_flags & REFERENCE_HOOKS) != 0`. Keeps x86_64 SysV ABI at
+/// zero stack arguments and lets `REFERENCE_HOOKS` frames stay in `SLOW = false`
+/// whenever no saved reference is active.
+#[inline(never)]
+pub(in crate::bytecode::vm) fn try_elide_binding_boundary<'s, 'c>(
+    frame: FrameRef<'s, 'c>,
+    active: &ActiveFrameCache,
+    inst: OpInst<{ RegOp::BindingBoundary as u8 }>,
+) -> bool {
+    if active.has_binding_scope() || active.active_reference_count != 0 {
+        return false;
+    }
+    if (inst.flags() & 2) == 0 {
+        return true;
+    }
+    let hf = frame.header_flags();
+    let event_idx = inst.raw().imm as usize;
+    if (hf & (HAS_GLOBAL_ROOT | HAS_MODULE_IMPORTS | DIRECT_EVAL_WITH_STACK)) == HAS_GLOBAL_ROOT
+        && frame.meta().scope_cursor_is_none()
+        && frame
+            .bytecode()
+            .binding_plan
+            .references
+            .try_elide_global_start_fast(event_idx, frame.realm())
+    {
+        return true;
+    }
+    let Some(header) = frame.header() else {
+        return false;
+    };
+    let is_root = frame.is_root();
+    let root_env = frame.root_env();
+    let admission = AdmissionContext {
+        creation: resolve_frame_creation(
+            is_root,
+            hf,
+            root_env,
+            frame.prefix(),
+            header.service.owner.get().map(|b| &**b),
+        ),
+        has_scope_cursor: resolve_frame_scope_cursor(is_root, hf, root_env, header).is_some(),
+        has_global_root: (hf & HAS_GLOBAL_ROOT) != 0,
+    };
+    frame
+        .bytecode()
+        .binding_plan
+        .references
+        .try_elide_event_inline(event_idx, admission)
+}
+
+/// Tier B out-of-line handler for all callback-free global binding cache ops
+/// (`LoadGlobal`, `StoreGlobalStrict`, `StoreGlobalSloppy`,
+/// `StoreLocalOrGlobalSloppy`, `UpdateGlobal`, `BinaryGlobal`).
+/// Takes 3 pointer-sized arguments (`regs`, `frame`, `inst`) so x86_64 SysV
+/// emits zero stack spills in `run_frame_dispatch`.
+#[inline(never)]
+pub(in crate::bytecode::vm) fn try_fast_global_op<'s, 'c>(
+    regs: &mut RegWindow<'s, '_>,
+    frame: FrameRef<'s, 'c>,
+    inst: NonTermInst<'s, 'c>,
+) -> bool {
+    let tables = frame.tables();
+    let regs = regs.as_slice_mut(&tables);
+    let mut active = frame.active_access();
+    let meta = frame.meta();
+    let raw = inst.raw();
+    let reg_code = &frame.bytecode().reg_code;
+    if raw.op == RegOp::BinaryGlobal {
+        return try_binary_global_op(regs, active.get(), meta, reg_code, tables.constants(), raw);
+    }
+    match raw.op {
+        RegOp::LoadGlobal => {
+            let cache = &reg_code.global_caches()[raw.imm as usize];
+            if !meta.can_fast_read_global(active.get(), cache) {
+                return false;
+            }
+            cache.try_load_into(meta.realm(), &mut regs[raw.a as usize])
+        }
+        RegOp::StoreGlobalStrict | RegOp::StoreGlobalSloppy | RegOp::StoreLocalOrGlobalSloppy => {
+            let cache = &reg_code.global_caches()[raw.imm as usize];
+            if !meta.fast_global_guards(active.get()) {
+                return false;
+            }
+            let mirror_slot = match raw.op {
+                RegOp::StoreGlobalStrict => cache.mirror_slot,
+                RegOp::StoreGlobalSloppy => raw.b,
+                _ => {
+                    let slot = raw.b;
+                    if cache.sloppy_fallback_slot != slot
+                        || meta.is_local_initialized(active.get(), slot as usize)
+                    {
+                        return false;
+                    }
+                    NO_REG
+                }
+            };
+            let hf = meta.header_flags();
+            let realm = meta.realm();
+            let realm_gen = realm.binding_cells().generation();
+            let active_ref = active.get();
+            let realm_cell = if (hf & HAS_GLOBAL_ROOT) != 0
+                && mirror_slot != NO_REG
+                && active_ref.realm_binding_generation == realm_gen
+                && has_realm_slot_bit(active_ref.realm_binding_slots, mirror_slot as usize)
+                && !meta.bytecode().contains_direct_eval()
+            {
+                meta.cold_local_upvalues()
+                    .and_then(|u| u.get(mirror_slot as usize))
+                    .and_then(Option::as_ref)
+            } else {
+                None
+            };
+            cache.try_store(
+                regs,
+                active.get_mut(),
+                hf,
+                meta.bytecode(),
+                realm,
+                realm_gen,
+                raw.a,
+                mirror_slot,
+                realm_cell,
+            )
+        }
+        RegOp::UpdateGlobal => {
+            let cache = &reg_code.global_caches()[raw.imm as usize];
+            if !meta.fast_global_guards(active.get()) {
+                return false;
+            }
+            if !meta.has_global_binding_root() {
+                if cache.sloppy_fallback_slot != NO_REG
+                    && meta.is_local_initialized(active.get(), cache.sloppy_fallback_slot as usize)
+                {
+                    return false;
+                }
+                if cache.has_global_hoist_slot {
+                    return false;
+                }
+            }
+            let op = decode_update_op(raw.flags & 0x03);
+            let kind = raw.flags >> 2;
+            let slot = raw.b;
+            let mirror_slot = match kind {
+                0 => cache.mirror_slot,
+                1 => slot,
+                _ => {
+                    if cache.sloppy_fallback_slot != slot
+                        || meta.is_local_initialized(active.get(), slot as usize)
+                    {
+                        return false;
+                    }
+                    NO_REG
+                }
+            };
+            let hf = meta.header_flags();
+            let realm = meta.realm();
+            let realm_gen = realm.binding_cells().generation();
+            let active_ref = active.get();
+            let realm_cell = if (hf & HAS_GLOBAL_ROOT) != 0
+                && mirror_slot != NO_REG
+                && active_ref.realm_binding_generation == realm_gen
+                && has_realm_slot_bit(active_ref.realm_binding_slots, mirror_slot as usize)
+                && !meta.bytecode().contains_direct_eval()
+            {
+                meta.cold_local_upvalues()
+                    .and_then(|u| u.get(mirror_slot as usize))
+                    .and_then(Option::as_ref)
+            } else {
+                None
+            };
+            cache.try_update_number(
+                regs,
+                active.get_mut(),
+                hf,
+                meta.bytecode(),
+                realm,
+                realm_gen,
+                op,
+                mirror_slot,
+                realm_cell,
+            )
+        }
+        _ => false,
+    }
+}
+
+#[inline(never)]
+fn try_binary_global_op(
+    regs: &mut [Value],
+    active: &ActiveFrameCache,
+    meta: FrameMeta<'_>,
+    reg_code: &crate::bytecode::reg_code::RegCode,
+    constants: &[Value],
+    raw: &RegInst,
+) -> bool {
+    let op = decode_binary_op(raw.flags & 0x1f);
+    let rhs_kind = raw.flags >> 5;
+    let (left, right) = if rhs_kind == 3 {
+        let lhs_idx = raw.b as usize;
+        let left = if (active.fast_read_locals & (1_u128 << lhs_idx)) != 0 {
+            let Some(n) = regs[lhs_idx].as_number() else {
+                return false;
+            };
+            n
+        } else {
+            let Some(n) = read_captured_number_inline(active, meta, lhs_idx) else {
+                return false;
+            };
+            n
+        };
+        let rhs_cache = &reg_code.global_caches()[raw.c as usize];
+        if !meta.can_fast_read_global(active, rhs_cache) {
+            return false;
+        }
+        let Some(right) = rhs_cache.try_load_number(meta.realm()) else {
+            return false;
+        };
+        (left, right)
+    } else {
+        let lhs_cache = &reg_code.global_caches()[raw.b as usize];
+        if !meta.can_fast_read_global(active, lhs_cache) {
+            return false;
+        }
+        let Some(left) = lhs_cache.try_load_number(meta.realm()) else {
+            return false;
+        };
+        let rhs_idx = raw.c as usize;
+        let right = match rhs_kind {
+            0 => {
+                let rhs_cache = &reg_code.global_caches()[rhs_idx];
+                if !meta.can_fast_read_global(active, rhs_cache) {
+                    return false;
+                }
+                let Some(n) = rhs_cache.try_load_number(meta.realm()) else {
+                    return false;
+                };
+                n
+            }
+            1 => {
+                if (active.fast_read_locals & (1_u128 << rhs_idx)) != 0 {
+                    let Some(n) = regs[rhs_idx].as_number() else {
+                        return false;
+                    };
+                    n
+                } else {
+                    let Some(n) = read_captured_number_inline(active, meta, rhs_idx) else {
+                        return false;
+                    };
+                    n
+                }
+            }
+            _ => {
+                let Some(n) = constants.get(rhs_idx).and_then(crate::Value::as_number) else {
+                    return false;
+                };
+                n
+            }
+        };
+        (left, right)
+    };
+    let value = match op {
+        qjs_ast::BinaryOp::Add => Value::number(left + right),
+        qjs_ast::BinaryOp::Sub => Value::number(left - right),
+        qjs_ast::BinaryOp::Mul => Value::number(left * right),
+        qjs_ast::BinaryOp::BitwiseAnd => Value::number(f64::from(
+            crate::to_int32_number(left) & crate::to_int32_number(right),
+        )),
+        qjs_ast::BinaryOp::BitwiseOr => Value::number(f64::from(
+            crate::to_int32_number(left) | crate::to_int32_number(right),
+        )),
+        qjs_ast::BinaryOp::BitwiseXor => Value::number(f64::from(
+            crate::to_int32_number(left) ^ crate::to_int32_number(right),
+        )),
+        _ => {
+            let Some(v) = crate::bytecode::vm_props::fast_number_binary_numbers(left, op, right)
+            else {
+                return false;
+            };
+            v
+        }
+    };
+    let dst = raw.a as usize;
+    if raw.imm != 0 {
+        if dst < 128 && (active.fast_assign_locals & (1_u128 << dst)) != 0 {
+            store_slot(&mut regs[dst], value);
+            true
+        } else {
+            try_assign_captured_value(active, meta, dst, value)
+        }
+    } else {
+        store_slot(&mut regs[dst], value);
+        true
+    }
+}

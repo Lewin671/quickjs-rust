@@ -9,18 +9,52 @@ use super::{
     WritePolicy,
 };
 use crate::{RuntimeError, Value};
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
+
+/// Non-canonical NaN bit pattern signaling that `CellStorage::cached_number`
+/// does not currently mirror an initialized JS `Number` value.
+/// Safe because `Value::number` canonicalizes every NaN to `f64::NAN.to_bits()`
+/// (`0x7ff8_0000_0000_0000`).
+const NO_CACHED_NUMBER: u64 = 0x7ff8_0000_0000_0001;
+
+#[inline(always)]
+fn canonical_number_bits(n: f64) -> u64 {
+    if n.is_nan() {
+        f64::NAN.to_bits()
+    } else {
+        n.to_bits()
+    }
+}
+
+#[inline(always)]
+fn state_and_bits(value: Value) -> (BindingState, u64) {
+    if let Some(n) = value.as_number() {
+        (BindingState::CachedNumber, canonical_number_bits(n))
+    } else {
+        (BindingState::Initialized(value), NO_CACHED_NUMBER)
+    }
+}
 
 #[derive(Clone, Debug)]
 pub(crate) enum BindingState {
     Uninitialized,
     InvalidatedObjectRoute,
+    /// Initialized JS `Number` whose authoritative IEEE-754 bits live in
+    /// `CellStorage::cached_number` (invariant: `cached_number != NO_CACHED_NUMBER`
+    /// iff `state` is `CachedNumber`). Allows lock-free numeric reads, writes,
+    /// and updates without borrowing `state`.
+    CachedNumber,
     Initialized(Value),
     LazyArguments(Rc<crate::function::LazyArguments>),
 }
 
 struct CellStorage {
     meta: BindingMetaRef,
+    cached_number: Cell<u64>,
+    invalidated: Cell<bool>,
     state: RefCell<BindingState>,
 }
 
@@ -81,9 +115,14 @@ impl BindingCell {
 
     pub(crate) fn with_metadata(meta: BindingMetaRef, value: Option<Value>) -> Self {
         crate::diagnostics::count!(binding_cell_allocations);
-        let state = value.map_or(BindingState::Uninitialized, BindingState::Initialized);
+        let (state, cached) = match value {
+            Some(v) => state_and_bits(v),
+            None => (BindingState::Uninitialized, NO_CACHED_NUMBER),
+        };
         Self(Rc::new(CellStorage {
             meta,
+            cached_number: Cell::new(cached),
+            invalidated: Cell::new(false),
             state: RefCell::new(state),
         }))
     }
@@ -97,30 +136,46 @@ impl BindingCell {
             && meta.name == name
             && meta.mutable
             && matches!(meta.kind, BindingKind::Var | BindingKind::Parameter)
-            && matches!(*self.0.state.borrow(), BindingState::Initialized(_))
+            && matches!(
+                *self.0.state.borrow(),
+                BindingState::CachedNumber | BindingState::Initialized(_)
+            )
     }
 
     /// Only a statically selected, link-validated capture may call this operation.
-    /// A single safe borrow publishes the replacement; no policy/TDZ lookup runs
-    /// in release. Scalar ownership is tested solely to avoid generic drop glue.
+    /// When the cell already holds a `CachedNumber` and `value` is a number, the
+    /// write completes lock-free via `Cell::set` without borrowing `state`.
     #[inline(always)]
     pub(crate) fn replace_initialized_mutable(&self, value: Value) {
         debug_assert!(self.validates_initialized_mutable(&self.metadata().name));
+        if let Some(n) = value.as_number()
+            && self.0.cached_number.get() != NO_CACHED_NUMBER
+        {
+            debug_assert!(matches!(*self.0.state.borrow(), BindingState::CachedNumber));
+            self.0.cached_number.set(canonical_number_bits(n));
+            crate::diagnostics::count!(initialized_mutable_writes);
+            return;
+        }
+        let (next_state, next_bits) = state_and_bits(value);
+        self.0.cached_number.set(next_bits);
         let mut state = self.0.state.borrow_mut();
-        if matches!(&*state, BindingState::Initialized(v) if v.is_primitive()) {
-            let old = std::mem::replace(&mut *state, BindingState::Initialized(value));
+        if matches!(&*state, BindingState::CachedNumber)
+            || matches!(&*state, BindingState::Initialized(v) if v.is_primitive())
+        {
+            let old = std::mem::replace(&mut *state, next_state);
             std::mem::forget(old);
         } else {
-            let old = std::mem::replace(&mut *state, BindingState::Initialized(value));
+            let old = std::mem::replace(&mut *state, next_state);
             drop(state);
             drop_owned_state(old);
         }
         crate::diagnostics::count!(initialized_mutable_writes);
     }
 
-    /// Fast single-borrow write for an already-initialized mutable `let` capture.
-    /// Declines without mutating state when in TDZ, `const`, or non-lexical so
-    /// the caller falls back to the checked diagnostic error path.
+    /// Fast write for an already-initialized mutable `let` capture.
+    /// Lock-free when both old and new values are numbers; declines without
+    /// mutating state when in TDZ, `const`, or non-lexical so the caller falls
+    /// back to the checked diagnostic error path.
     #[inline]
     pub(crate) fn try_replace_initialized_lexical(&self, value: Value) -> Result<(), Value> {
         let meta = self.metadata();
@@ -131,15 +186,33 @@ impl BindingCell {
         {
             return Err(value);
         }
+        if let Some(n) = value.as_number()
+            && self.0.cached_number.get() != NO_CACHED_NUMBER
+        {
+            debug_assert!(matches!(*self.0.state.borrow(), BindingState::CachedNumber));
+            self.0.cached_number.set(canonical_number_bits(n));
+            return Ok(());
+        }
         let mut state = self.0.state.borrow_mut();
         match &*state {
+            BindingState::CachedNumber => {
+                let (next_state, next_bits) = state_and_bits(value);
+                self.0.cached_number.set(next_bits);
+                let old = std::mem::replace(&mut *state, next_state);
+                std::mem::forget(old);
+                Ok(())
+            }
             BindingState::Initialized(v) if v.is_primitive() => {
-                let old = std::mem::replace(&mut *state, BindingState::Initialized(value));
+                let (next_state, next_bits) = state_and_bits(value);
+                self.0.cached_number.set(next_bits);
+                let old = std::mem::replace(&mut *state, next_state);
                 std::mem::forget(old);
                 Ok(())
             }
             BindingState::Initialized(_) => {
-                let old = std::mem::replace(&mut *state, BindingState::Initialized(value));
+                let (next_state, next_bits) = state_and_bits(value);
+                self.0.cached_number.set(next_bits);
+                let old = std::mem::replace(&mut *state, next_state);
                 drop(state);
                 drop_owned_state(old);
                 Ok(())
@@ -155,6 +228,8 @@ impl BindingCell {
         crate::diagnostics::count!(binding_cell_allocations);
         Self(Rc::new(CellStorage {
             meta: self.0.meta.clone(),
+            cached_number: Cell::new(self.0.cached_number.get()),
+            invalidated: Cell::new(self.0.invalidated.get()),
             state: RefCell::new(self.0.state.borrow().clone()),
         }))
     }
@@ -163,17 +238,25 @@ impl BindingCell {
         &self.0.meta
     }
 
+    #[inline(always)]
     pub(crate) fn is_initialized(&self) -> bool {
-        matches!(
-            *self.0.state.borrow(),
-            BindingState::Initialized(_) | BindingState::LazyArguments(_)
-        )
+        self.0.cached_number.get() != NO_CACHED_NUMBER
+            || matches!(
+                *self.0.state.borrow(),
+                BindingState::Initialized(_) | BindingState::LazyArguments(_)
+            )
     }
 
     pub(crate) fn read(&self) -> Result<Value, RuntimeError> {
+        let bits = self.0.cached_number.get();
+        if bits != NO_CACHED_NUMBER {
+            debug_assert!(matches!(*self.0.state.borrow(), BindingState::CachedNumber));
+            return Ok(Value::number(f64::from_bits(bits)));
+        }
         let state = self.0.state.borrow();
         match &*state {
             BindingState::Initialized(value) => Ok(value.clone()),
+            BindingState::CachedNumber => unreachable!("cached_number invariant"),
             BindingState::Uninitialized | BindingState::InvalidatedObjectRoute => {
                 Err(self.tdz_error())
             }
@@ -204,10 +287,14 @@ impl BindingCell {
     /// identity is shared while the target binding remains independently mutable.
     pub(crate) fn copy_initialized_from(&self, source: &Self) -> Result<(), RuntimeError> {
         self.check_assignment(false)?;
+        let source_cached = source.0.cached_number.get();
+        let source_invalidated = source.0.invalidated.get();
         let source = source.0.state.borrow().clone();
         if matches!(source, BindingState::Uninitialized) {
             return Err(self.tdz_error());
         }
+        self.0.cached_number.set(source_cached);
+        self.0.invalidated.set(source_invalidated);
         *self.0.state.borrow_mut() = source;
         Ok(())
     }
@@ -228,7 +315,9 @@ impl BindingCell {
         // The factory reads only captured intrinsics/cells and installs own
         // descriptors. It performs no coercion, getter, trap, or JS callback.
         let value = recipe.value();
-        *self.0.state.borrow_mut() = BindingState::Initialized(value);
+        let (next_state, next_bits) = state_and_bits(value);
+        self.0.cached_number.set(next_bits);
+        *self.0.state.borrow_mut() = next_state;
     }
 
     pub(crate) fn initialize(&self, value: Value) -> Result<(), RuntimeError> {
@@ -239,7 +328,9 @@ impl BindingCell {
                 message: "TypeError: binding already initialized".to_owned(),
             });
         }
-        *state = BindingState::Initialized(value);
+        let (next_state, next_bits) = state_and_bits(value);
+        self.0.cached_number.set(next_bits);
+        *state = next_state;
         Ok(())
     }
 
@@ -259,12 +350,30 @@ impl BindingCell {
     }
 
     /// SetMutableBinding: the dead-zone check, then the write policy, then
-    /// the write, under one state borrow and one metadata lookup.
+    /// the write, lock-free when both existing and new values are numbers.
     pub(crate) fn assign(&self, value: Value, strict: bool) -> Result<(), RuntimeError> {
+        if let Some(n) = value.as_number()
+            && self.0.cached_number.get() != NO_CACHED_NUMBER
+        {
+            debug_assert!(matches!(*self.0.state.borrow(), BindingState::CachedNumber));
+            return match self.metadata().strict_write {
+                WritePolicy::Mutable | WritePolicy::InitializedMutable => {
+                    self.0.cached_number.set(canonical_number_bits(n));
+                    Ok(())
+                }
+                WritePolicy::IgnoreSloppy if !strict => Ok(()),
+                WritePolicy::Throw | WritePolicy::IgnoreSloppy => Err(RuntimeError {
+                    thrown: None,
+                    message: "TypeError: assignment to constant variable".to_owned(),
+                }),
+            };
+        }
         let mut state = self.0.state.borrow_mut();
         if !matches!(
             *state,
-            BindingState::Initialized(_) | BindingState::LazyArguments(_)
+            BindingState::CachedNumber
+                | BindingState::Initialized(_)
+                | BindingState::LazyArguments(_)
         ) {
             drop(state);
             return Err(self.tdz_error());
@@ -274,7 +383,9 @@ impl BindingCell {
             WritePolicy::IgnoreSloppy if strict => {}
             WritePolicy::IgnoreSloppy => return Ok(()),
             WritePolicy::Mutable | WritePolicy::InitializedMutable => {
-                *state = BindingState::Initialized(value);
+                let (next_state, next_bits) = state_and_bits(value);
+                self.0.cached_number.set(next_bits);
+                *state = next_state;
                 return Ok(());
             }
         }
@@ -321,6 +432,12 @@ impl BindingCell {
     /// `RefCell` borrow before dropping any overwritten value in `dst`.
     #[inline(always)]
     pub(crate) fn copy_value_into(&self, dst: &mut Value) -> bool {
+        let bits = self.0.cached_number.get();
+        if bits != NO_CACHED_NUMBER {
+            debug_assert!(matches!(*self.0.state.borrow(), BindingState::CachedNumber));
+            crate::bytecode::frame_bank::store_number_slot(dst, f64::from_bits(bits));
+            return true;
+        }
         let state = self.0.state.borrow();
         match &*state {
             BindingState::Initialized(value) => {
@@ -329,6 +446,7 @@ impl BindingCell {
                 crate::bytecode::frame_bank::store_slot(dst, cloned);
                 true
             }
+            BindingState::CachedNumber => unreachable!("cached_number invariant"),
             BindingState::Uninitialized | BindingState::InvalidatedObjectRoute => false,
             BindingState::LazyArguments(_) => {
                 drop(state);
@@ -356,6 +474,12 @@ impl BindingCell {
     #[cfg_attr(debug_assertions, inline(never))]
     #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn with_value<R>(&self, read: impl FnOnce(&Value) -> R) -> Option<R> {
+        let bits = self.0.cached_number.get();
+        if bits != NO_CACHED_NUMBER {
+            debug_assert!(matches!(*self.0.state.borrow(), BindingState::CachedNumber));
+            let value = Value::number(f64::from_bits(bits));
+            return Some(read(&value));
+        }
         let state = self.0.state.borrow();
         match &*state {
             BindingState::Initialized(value) => Some(read(value)),
@@ -381,8 +505,20 @@ impl BindingCell {
         if self.metadata().kind != BindingKind::ObjectStorage {
             return false;
         }
+        if let Some(n) = value.as_number() {
+            self.publish_object_number_unchecked(n);
+            return true;
+        }
+        self.0.cached_number.set(NO_CACHED_NUMBER);
+        self.0.invalidated.set(false);
         let mut state = self.0.state.borrow_mut();
-        if matches!(&*state, BindingState::Initialized(v) if v.is_primitive()) {
+        if matches!(
+            &*state,
+            BindingState::CachedNumber
+                | BindingState::Uninitialized
+                | BindingState::InvalidatedObjectRoute
+        ) || matches!(&*state, BindingState::Initialized(v) if v.is_primitive())
+        {
             let old = std::mem::replace(&mut *state, BindingState::Initialized(value));
             std::mem::forget(old);
         } else {
@@ -393,35 +529,64 @@ impl BindingCell {
         true
     }
 
-    #[inline(always)]
-    pub(crate) fn publish_object_number(&self, number: f64) -> bool {
-        if self.metadata().kind != BindingKind::ObjectStorage {
-            return false;
-        }
+    #[cold]
+    #[inline(never)]
+    fn publish_object_number_cold(&self, number: f64) {
+        self.0.cached_number.set(canonical_number_bits(number));
+        self.0.invalidated.set(false);
         let mut state = self.0.state.borrow_mut();
-        if let BindingState::Initialized(slot) = &mut *state
-            && slot.overwrite_if_number(number)
+        if matches!(
+            &*state,
+            BindingState::CachedNumber
+                | BindingState::Uninitialized
+                | BindingState::InvalidatedObjectRoute
+        ) || matches!(&*state, BindingState::Initialized(v) if v.is_primitive())
         {
-            return true;
+            let old = std::mem::replace(&mut *state, BindingState::CachedNumber);
+            std::mem::forget(old);
+        } else {
+            let old = std::mem::replace(&mut *state, BindingState::CachedNumber);
+            drop(state);
+            drop_owned_state(old);
         }
-        drop(state);
-        self.publish_object_value(Value::number(number))
+    }
+
+    /// Fast publish for sites that already proved `BindingKind::ObjectStorage`
+    /// at IC population time. Lock-free when the cell already holds a number.
+    #[inline(always)]
+    pub(crate) fn publish_object_number_unchecked(&self, number: f64) {
+        debug_assert_eq!(self.metadata().kind, BindingKind::ObjectStorage);
+        if self.0.cached_number.get() != NO_CACHED_NUMBER {
+            debug_assert!(!self.0.invalidated.get());
+            debug_assert!(matches!(*self.0.state.borrow(), BindingState::CachedNumber));
+            self.0.cached_number.set(canonical_number_bits(number));
+            return;
+        }
+        self.publish_object_number_cold(number);
     }
 
     #[inline(always)]
     pub(crate) fn number_if_active_object_route(&self) -> Option<f64> {
-        match &*self.0.state.borrow() {
-            BindingState::Initialized(v) => v.as_number(),
-            _ => None,
+        let bits = self.0.cached_number.get();
+        if bits != NO_CACHED_NUMBER {
+            debug_assert!(matches!(*self.0.state.borrow(), BindingState::CachedNumber));
+            Some(f64::from_bits(bits))
+        } else {
+            debug_assert!(!matches!(
+                *self.0.state.borrow(),
+                BindingState::CachedNumber
+            ));
+            None
         }
     }
 
     #[inline(always)]
     pub(crate) fn try_update_initialized_mutable_number(&self, delta: f64) -> bool {
-        let mut state = self.0.state.borrow_mut();
-        if let BindingState::Initialized(slot) = &mut *state
-            && slot.add_if_number(delta)
-        {
+        let bits = self.0.cached_number.get();
+        if bits != NO_CACHED_NUMBER {
+            debug_assert!(matches!(*self.0.state.borrow(), BindingState::CachedNumber));
+            let next = f64::from_bits(bits) + delta;
+            self.0.cached_number.set(canonical_number_bits(next));
             crate::diagnostics::count!(initialized_mutable_writes);
             true
         } else {
@@ -439,10 +604,11 @@ impl BindingCell {
         {
             return false;
         }
-        let mut state = self.0.state.borrow_mut();
-        if let BindingState::Initialized(slot) = &mut *state
-            && slot.add_if_number(delta)
-        {
+        let bits = self.0.cached_number.get();
+        if bits != NO_CACHED_NUMBER {
+            debug_assert!(matches!(*self.0.state.borrow(), BindingState::CachedNumber));
+            let next = f64::from_bits(bits) + delta;
+            self.0.cached_number.set(canonical_number_bits(next));
             true
         } else {
             false
@@ -451,13 +617,20 @@ impl BindingCell {
 
     pub(crate) fn invalidate_object_route(&self) {
         if self.metadata().kind == BindingKind::ObjectStorage {
+            self.0.cached_number.set(NO_CACHED_NUMBER);
+            self.0.invalidated.set(true);
             *self.0.state.borrow_mut() = BindingState::InvalidatedObjectRoute;
         }
     }
 
     #[inline(always)]
     pub(crate) fn object_route_is_invalidated(&self) -> bool {
-        matches!(*self.0.state.borrow(), BindingState::InvalidatedObjectRoute)
+        let inv = self.0.invalidated.get();
+        debug_assert_eq!(
+            inv,
+            matches!(*self.0.state.borrow(), BindingState::InvalidatedObjectRoute)
+        );
+        inv
     }
 
     /// Performs callback-free mutations admitted by the initialized value.
@@ -467,6 +640,22 @@ impl BindingCell {
         admits: impl FnOnce(&Value) -> bool,
         mutate: impl FnOnce(&mut Value) -> R,
     ) -> Result<Option<R>, RuntimeError> {
+        let bits = self.0.cached_number.get();
+        if bits != NO_CACHED_NUMBER {
+            let mut val = Value::number(f64::from_bits(bits));
+            if !admits(&val) || self.metadata().strict_write == WritePolicy::IgnoreSloppy && !strict
+            {
+                return Ok(None);
+            }
+            self.check_assignment(strict)?;
+            let out = mutate(&mut val);
+            let (next_state, next_bits) = state_and_bits(val);
+            self.0.cached_number.set(next_bits);
+            if !matches!(next_state, BindingState::CachedNumber) {
+                *self.0.state.borrow_mut() = next_state;
+            }
+            return Ok(Some(out));
+        }
         let admitted = matches!(&*self.0.state.borrow(),
             BindingState::Initialized(value) if admits(value));
         if !admitted || self.metadata().strict_write == WritePolicy::IgnoreSloppy && !strict {
@@ -477,7 +666,12 @@ impl BindingCell {
         let BindingState::Initialized(value) = &mut *state else {
             unreachable!("callback-free mutation preserves initialized state")
         };
-        Ok(Some(mutate(value)))
+        let out = mutate(value);
+        if let Some(n) = value.as_number() {
+            self.0.cached_number.set(canonical_number_bits(n));
+            *state = BindingState::CachedNumber;
+        }
+        Ok(Some(out))
     }
 
     pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
@@ -497,13 +691,17 @@ impl BindingCell {
             match &*state {
                 BindingState::Initialized(value) => visitor.visit_value(value),
                 BindingState::LazyArguments(lazy) => visitor.visit_lazy_arguments(lazy),
-                BindingState::Uninitialized | BindingState::InvalidatedObjectRoute => {}
+                BindingState::Uninitialized
+                | BindingState::InvalidatedObjectRoute
+                | BindingState::CachedNumber => {}
             }
         }
     }
 
     pub(crate) fn clear_cycle_edges(&self, pending: &mut Vec<Value>) {
         if let Ok(mut state) = self.0.state.try_borrow_mut() {
+            self.0.cached_number.set(NO_CACHED_NUMBER);
+            self.0.invalidated.set(false);
             let old = std::mem::replace(&mut *state, BindingState::Uninitialized);
             if let BindingState::Initialized(mut value) = old {
                 crate::value::teardown::defer_if_last(&mut value, pending);
@@ -789,6 +987,8 @@ fn drop_owned_state(state: BindingState) {
             crate::ValueOwned::Set(v) => drop(v),
         },
         BindingState::LazyArguments(v) => drop(v),
-        BindingState::Uninitialized | BindingState::InvalidatedObjectRoute => {}
+        BindingState::Uninitialized
+        | BindingState::InvalidatedObjectRoute
+        | BindingState::CachedNumber => {}
     }
 }

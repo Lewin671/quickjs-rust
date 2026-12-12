@@ -61,7 +61,7 @@ pub(super) struct ReferenceEvent {
     pub(super) store: Option<usize>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub(super) struct ReferencePlan {
     pub(super) sites: Vec<ReferenceSite>,
     pub(super) lifetimes: Vec<ReferenceLifetime>,
@@ -74,8 +74,35 @@ pub(super) struct ReferencePlan {
     pub(super) dynamic: bool,
     /// Whether any site is `checked`.
     pub(super) has_checked: bool,
+    /// Lock-free `Cell` mirrors of `AdmissionCache` for import-free realms
+    /// (`fast_flags`: bit 0 = `all_bound`, bit 1 = `skip`). Keyed by monotonic
+    /// `RealmState::uid()` so dropped/recreated realms never alias.
+    pub(super) fast_realm_uid: std::cell::Cell<u64>,
+    pub(super) fast_realm_gen: std::cell::Cell<u64>,
+    pub(super) fast_layout_id: std::cell::Cell<u64>,
+    pub(super) fast_flags: std::cell::Cell<u8>,
     /// Structural admission proofs (`reference_admission`); never values.
     pub(super) admission: std::cell::RefCell<Option<super::reference_admission::AdmissionCache>>,
+}
+
+impl Clone for ReferencePlan {
+    fn clone(&self) -> Self {
+        Self {
+            sites: self.sites.clone(),
+            lifetimes: self.lifetimes.clone(),
+            explicit: self.explicit.clone(),
+            events: self.events.clone(),
+            sloppy_eval: self.sloppy_eval,
+            global_code: self.global_code,
+            dynamic: self.dynamic,
+            has_checked: self.has_checked,
+            fast_realm_uid: std::cell::Cell::new(0),
+            fast_realm_gen: std::cell::Cell::new(0),
+            fast_layout_id: std::cell::Cell::new(0),
+            fast_flags: std::cell::Cell::new(0),
+            admission: std::cell::RefCell::new(None),
+        }
+    }
 }
 
 impl ReferencePlan {

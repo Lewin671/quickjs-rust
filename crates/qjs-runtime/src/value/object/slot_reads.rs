@@ -388,6 +388,23 @@ impl ObjectRef {
         drop(old);
         true
     }
+
+    /// Direct monomorphic own-shared numeric slot overwrite keyed by `LayoutId`
+    /// plus `AtomDomain` identity, avoiding `Value::clone` and drop glue.
+    #[inline(always)]
+    pub(crate) fn write_shared_number_by_id(
+        &self,
+        domain: &AtomDomain,
+        expected_id: u64,
+        slot: usize,
+        number: f64,
+    ) -> bool {
+        let mut store = self.0.properties.borrow_mut();
+        if store.layout_id().get() != expected_id || !store.domain().ptr_eq(domain) {
+            return false;
+        }
+        store.overwrite_guarded_number(slot, number)
+    }
 }
 
 impl ObjectRef {

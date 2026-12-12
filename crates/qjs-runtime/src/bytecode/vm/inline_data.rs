@@ -29,7 +29,7 @@ use crate::bytecode::reg_code::{
     FLAG_BIN_ASSIGN_DST, FLAG_BIN_LHS_LOCAL, FLAG_BIN_RHS_LOCAL, FLAG_CMP_LHS_LOCAL,
     FLAG_CMP_OP_MASK, FLAG_CMP_POP_FALLTHROUGH, FLAG_CMP_RHS_LOCAL, FLAG_DST_ASSIGN_LOCAL,
     FLAG_LOCAL_OP_STATIC, FLAG_SPEC_BIN_STATIC, FLAG_SRC_LOCAL, FLAG_UNARY_OP_MASK,
-    FLAG_UNARY_SRC_LOCAL, FLAG_UPDATE_OP_MASK, FLAG_UPDATE_POSTFIX, FLAG_UPDATE_STATIC, RegCode,
+    FLAG_UNARY_SRC_LOCAL, FLAG_UPDATE_OP_MASK, FLAG_UPDATE_POSTFIX, FLAG_UPDATE_STATIC,
     decode_unary_op,
 };
 
@@ -102,169 +102,10 @@ fn set_local_under_128(
     true
 }
 
-/// Tier B out-of-line handler for all callback-free global binding cache ops
-/// (`LoadGlobal`, `StoreGlobalStrict`, `StoreGlobalSloppy`,
-/// `StoreLocalOrGlobalSloppy`, `UpdateGlobal`, `BinaryGlobal`).
-#[inline(never)]
-pub(super) fn try_fast_global_op(
-    regs: &mut [Value],
-    mut active: ActiveAccess<'_>,
-    meta: FrameMeta<'_>,
-    inst: &RegInst,
-    reg_code: &RegCode,
-    constants: &[Value],
-) -> bool {
-    match inst.op {
-        RegOp::LoadGlobal => {
-            let cache = &reg_code.global_caches()[inst.imm as usize];
-            if !meta.can_fast_read_global(active.get(), cache) {
-                return false;
-            }
-            cache.try_load_into(meta.realm(), &mut regs[inst.a as usize])
-        }
-        RegOp::StoreGlobalStrict => {
-            let cache = &reg_code.global_caches()[inst.imm as usize];
-            if !meta.fast_global_guards(active.get()) {
-                return false;
-            }
-            cache.try_store(
-                regs,
-                active.get_mut(),
-                meta.header_flags(),
-                meta.bytecode(),
-                meta.realm(),
-                inst.a,
-                cache.mirror_slot,
-            )
-        }
-        RegOp::StoreGlobalSloppy => {
-            let cache = &reg_code.global_caches()[inst.imm as usize];
-            if !meta.fast_global_guards(active.get()) {
-                return false;
-            }
-            cache.try_store(
-                regs,
-                active.get_mut(),
-                meta.header_flags(),
-                meta.bytecode(),
-                meta.realm(),
-                inst.a,
-                inst.b,
-            )
-        }
-        RegOp::StoreLocalOrGlobalSloppy => {
-            let cache = &reg_code.global_caches()[inst.imm as usize];
-            let slot = inst.b;
-            if !meta.fast_global_guards(active.get())
-                || cache.sloppy_fallback_slot != slot
-                || meta.is_local_initialized(active.get(), slot as usize)
-            {
-                return false;
-            }
-            cache.try_store(
-                regs,
-                active.get_mut(),
-                meta.header_flags(),
-                meta.bytecode(),
-                meta.realm(),
-                inst.a,
-                NO_REG,
-            )
-        }
-        RegOp::UpdateGlobal => {
-            let cache = &reg_code.global_caches()[inst.imm as usize];
-            if !meta.fast_global_guards(active.get()) {
-                return false;
-            }
-            if !meta.has_global_binding_root() {
-                if cache.sloppy_fallback_slot != NO_REG
-                    && meta.is_local_initialized(active.get(), cache.sloppy_fallback_slot as usize)
-                {
-                    return false;
-                }
-                if cache.has_global_hoist_slot {
-                    return false;
-                }
-            }
-            let op = decode_update_op(inst.flags & 0x03);
-            let kind = inst.flags >> 2;
-            let slot = inst.b;
-            let mirror_slot = match kind {
-                0 => cache.mirror_slot,
-                1 => slot,
-                _ => {
-                    if cache.sloppy_fallback_slot != slot
-                        || meta.is_local_initialized(active.get(), slot as usize)
-                    {
-                        return false;
-                    }
-                    NO_REG
-                }
-            };
-            cache.try_update_number(
-                regs,
-                active.get_mut(),
-                meta.header_flags(),
-                meta.bytecode(),
-                meta.realm(),
-                op,
-                mirror_slot,
-            )
-        }
-        RegOp::BinaryGlobal => {
-            let op = decode_binary_op(inst.flags & 0x1f);
-            let rhs_kind = inst.flags >> 5;
-            let lhs_cache = &reg_code.global_caches()[inst.b as usize];
-            if !meta.can_fast_read_global(active.get(), lhs_cache) {
-                return false;
-            }
-            let Some(left) = lhs_cache.try_load_number(meta.realm()) else {
-                return false;
-            };
-            let rhs_idx = inst.c as usize;
-            let right = match rhs_kind {
-                0 => {
-                    let rhs_cache = &reg_code.global_caches()[rhs_idx];
-                    if !meta.can_fast_read_global(active.get(), rhs_cache) {
-                        return false;
-                    }
-                    let Some(n) = rhs_cache.try_load_number(meta.realm()) else {
-                        return false;
-                    };
-                    n
-                }
-                1 => {
-                    if (active.get().fast_read_locals & (1_u128 << rhs_idx)) != 0 {
-                        let Some(n) = regs[rhs_idx].as_number() else {
-                            return false;
-                        };
-                        n
-                    } else {
-                        let Some(n) = read_captured_number_inline(active.get(), meta, rhs_idx)
-                        else {
-                            return false;
-                        };
-                        n
-                    }
-                }
-                _ => {
-                    let Some(n) = constants.get(rhs_idx).and_then(crate::Value::as_number) else {
-                        return false;
-                    };
-                    n
-                }
-            };
-            let Some(value) =
-                crate::bytecode::vm_props::fast_number_binary_numbers(left, op, right)
-            else {
-                return false;
-            };
-            store_slot(&mut regs[inst.a as usize], value);
-            true
-        }
-        _ => false,
-    }
-}
+#[path = "inline_data_global.rs"]
+mod global;
+
+pub(super) use global::{try_elide_binding_boundary, try_fast_global_op};
 
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
@@ -350,6 +191,39 @@ pub(super) fn with_captured_local_ref<R>(
     cell.with_value(f).flatten()
 }
 
+#[inline(always)]
+fn has_realm_slot_bit(mask: u128, slot: usize) -> bool {
+    if slot < 64 {
+        ((mask as u64) & (1_u64 << slot)) != 0
+    } else if slot < 128 {
+        (((mask >> 64) as u64) & (1_u64 << (slot - 64))) != 0
+    } else {
+        false
+    }
+}
+
+#[inline(always)]
+fn realm_binding_cell_fast<'r>(
+    active: &ActiveFrameCache,
+    meta: FrameMeta<'r>,
+    slot: usize,
+    flags: u32,
+) -> Option<&'r BindingCell> {
+    if (flags & DIRECT_EVAL_WITH_STACK) == 0
+        && has_realm_slot_bit(active.realm_binding_slots, slot)
+        && !active.has_binding_scope()
+        && !meta.bytecode().contains_direct_eval()
+        && meta.scope_cursor_is_none()
+        && meta.realm().binding_cells().generation() == active.realm_binding_generation
+    {
+        return meta
+            .cold_local_upvalues()?
+            .get(slot)
+            .and_then(Option::as_ref);
+    }
+    None
+}
+
 #[inline(never)]
 fn try_captured_cell_load(
     regs: &mut [Value],
@@ -383,6 +257,11 @@ fn try_captured_cell_load(
             }
             return false;
         }
+    } else if (flags & HAS_GLOBAL_ROOT) != 0
+        && let Some(cell) = realm_binding_cell_fast(active, meta, slot, flags)
+        && cell.copy_value_into(&mut regs[dst as usize])
+    {
+        return true;
     }
     try_captured_cell_load_slow(regs, active, meta, dst, slot, flags)
 }
@@ -814,6 +693,11 @@ fn read_captured_number_inline(
 ) -> Option<f64> {
     let flags = meta.header_flags();
     if (flags & HAS_GLOBAL_ROOT) != 0 {
+        if let Some(cell) = realm_binding_cell_fast(active, meta, slot, flags)
+            && let Some(number) = cell.number_if_active_object_route()
+        {
+            return Some(number);
+        }
         if meta.fast_global_guards(active)
             && let Some(Some(cache)) = meta.bytecode().reg_code.local_global_caches.get(slot)
             && let Some(number) = cache.try_load_number(meta.realm())
@@ -857,9 +741,8 @@ pub(super) fn try_assign_captured_value(
     false
 }
 
-#[allow(clippy::too_many_arguments)]
-#[inline(never)]
-pub(super) fn try_binary_slow(
+#[inline(always)]
+fn try_binary_slow_inline(
     regs: &mut [Value],
     active: &ActiveFrameCache,
     meta: FrameMeta<'_>,
@@ -929,9 +812,19 @@ pub(super) fn try_binary_slow(
     try_assign_captured_value(active, meta, dst as usize, value)
 }
 
-#[allow(clippy::too_many_arguments)]
 #[inline(never)]
-pub(super) fn try_binary_const_slow(
+pub(super) fn try_binary_slow(
+    regs: &mut [Value],
+    active: &ActiveFrameCache,
+    meta: FrameMeta<'_>,
+    inst: &RegInst,
+) -> bool {
+    try_binary_slow_inline(regs, active, meta, inst.a, inst.b, inst.c, inst.flags)
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+fn try_binary_const_slow_inline(
     regs: &mut [Value],
     active: &ActiveFrameCache,
     meta: FrameMeta<'_>,
@@ -972,10 +865,42 @@ pub(super) fn try_binary_const_slow(
             crate::diagnostics::count!(authoritative_assign_local_hits);
             return true;
         }
-        return try_assign_captured_value(active, meta, dst as usize, value);
+        let dst_idx = dst as usize;
+        let hf = meta.header_flags();
+        if (hf & FAST_CAPTURED_CELLS) != 0
+            && dst_idx < FAST_RECEIVED_INDEX_BITS
+            && has_realm_slot_bit(active.initialized_mutable_slots, dst_idx)
+        {
+            let idx = meta.bytecode().fast_received_index[dst_idx];
+            if idx != u8::MAX
+                && let Some(owner) = meta.callee_fn()
+                && let Some(cell) = owner.upvalues.get(idx as usize)
+            {
+                cell.replace_initialized_mutable(value);
+                return true;
+            }
+        }
+        return try_assign_captured_value(active, meta, dst_idx, value);
     }
     store_slot(&mut regs[dst as usize], value);
     true
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+pub(super) fn try_binary_const_slow(
+    regs: &mut [Value],
+    active: &ActiveFrameCache,
+    meta: FrameMeta<'_>,
+    constants: &[Value],
+    dst: u16,
+    left_reg: u16,
+    const_idx: usize,
+    flags: u8,
+) -> bool {
+    try_binary_const_slow_inline(
+        regs, active, meta, constants, dst, left_reg, const_idx, flags,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1067,7 +992,7 @@ pub(super) fn try_binary_miss(
     if fast_ok {
         try_non_number_binary_fast(regs, inst.a, inst.b, inst.c, flags)
     } else {
-        try_binary_slow(regs, active, meta, inst.a, inst.b, inst.c, flags)
+        try_binary_slow_inline(regs, active, meta, inst.a, inst.b, inst.c, flags)
     }
 }
 
@@ -1091,7 +1016,7 @@ pub(super) fn try_binary_const_miss(
     if fast_ok {
         try_binary_const_non_number(regs, constants, inst.a, inst.b, inst.c as usize, flags)
     } else {
-        try_binary_const_slow(
+        try_binary_const_slow_inline(
             regs,
             active,
             meta,
@@ -1116,6 +1041,7 @@ pub(super) fn try_compare_jump_false<'s>(
     left_reg: Reg<'s>,
     right_reg: Reg<'s>,
     flags: u8,
+    raw: &RegInst,
 ) -> Option<bool> {
     const HOT_LOCAL_CMP: u8 = FLAG_CMP_LHS_LOCAL | FLAG_CMP_RHS_LOCAL | FLAG_CMP_POP_FALLTHROUGH;
     const BOTH_LOCAL_CMP: u8 = FLAG_CMP_LHS_LOCAL | FLAG_CMP_RHS_LOCAL;
@@ -1148,28 +1074,24 @@ pub(super) fn try_compare_jump_false<'s>(
         store_bool_slot(regs.get_mut(dst), false);
         return Some(false);
     }
-    try_compare_jump_false_general(
-        regs.as_slice_mut(tables),
-        active,
-        meta,
-        dst.raw_u16(),
-        left_reg.raw_u16(),
-        right_reg.raw_u16(),
-        flags,
-    )
+    try_compare_jump_false_general(regs.as_slice_mut(tables), active, meta, raw)
 }
 
-#[allow(clippy::too_many_arguments)]
 #[inline(never)]
 pub(super) fn try_compare_jump_false_general(
     regs: &mut [Value],
     active: &ActiveFrameCache,
     meta: FrameMeta<'_>,
-    dst: u16,
-    left_reg: u16,
-    right_reg: u16,
-    flags: u8,
+    inst: &RegInst,
 ) -> Option<bool> {
+    let dst = inst.a;
+    let left_reg = inst.b;
+    let right_reg = inst.c;
+    let flags = if inst.op == RegOp::CmpLtJumpFalse {
+        inst.flags & !crate::bytecode::reg_code::FLAG_SPEC_CMP_STATIC
+    } else {
+        inst.flags
+    };
     let op_code = flags & FLAG_CMP_OP_MASK;
     let lhs_local = (flags & FLAG_CMP_LHS_LOCAL) != 0;
     let rhs_local = (flags & FLAG_CMP_RHS_LOCAL) != 0;
@@ -1187,6 +1109,34 @@ pub(super) fn try_compare_jump_false_general(
         } else {
             (eval_non_number_compare_inline(left, right, op_code)?, false)
         }
+    } else if (meta.header_flags() & (HAS_GLOBAL_ROOT | DIRECT_EVAL_WITH_STACK)) == HAS_GLOBAL_ROOT
+        && !active.has_binding_scope()
+        && !meta.bytecode().contains_direct_eval()
+        && meta.scope_cursor_is_none()
+        && meta.realm().binding_cells().generation() == active.realm_binding_generation
+        && let Some(upvalues) = meta.cold_local_upvalues()
+        && let Some(l) = if !lhs_local || active.fast_read_slot_hot(left_reg as usize) {
+            regs[left_reg as usize].as_number()
+        } else if has_realm_slot_bit(active.realm_binding_slots, left_reg as usize) {
+            upvalues
+                .get(left_reg as usize)
+                .and_then(Option::as_ref)
+                .and_then(BindingCell::number_if_active_object_route)
+        } else {
+            None
+        }
+        && let Some(r) = if !rhs_local || active.fast_read_slot_hot(right_reg as usize) {
+            regs[right_reg as usize].as_number()
+        } else if has_realm_slot_bit(active.realm_binding_slots, right_reg as usize) {
+            upvalues
+                .get(right_reg as usize)
+                .and_then(Option::as_ref)
+                .and_then(BindingCell::number_if_active_object_route)
+        } else {
+            None
+        }
+    {
+        (eval_number_compare_code(l, r, op_code)?, true)
     } else {
         (
             try_compare_numbers_slow(
@@ -1379,7 +1329,7 @@ pub(super) fn try_update_local_number<'s, const SLOW: bool>(
 }
 
 #[allow(clippy::too_many_arguments)]
-#[inline(never)]
+#[inline(always)]
 fn try_compare_numbers_slow(
     regs: &[Value],
     active: &ActiveFrameCache,
@@ -1785,9 +1735,10 @@ pub(super) fn verify_dispatch_interval_inner<const SLOW: bool>(
     {
         debug_assert_eq!(scope, *expected, "missing binding checkpoint at pc {pc}");
     }
+    let _ = header_flags;
     debug_assert!(
         SLOW || (!active.has_binding_scope()
-            && (header_flags & crate::bytecode::frame_bank::REFERENCE_HOOKS) == 0
+            && active.active_reference_count == 0
             && active.authoritative_slots == authority_at_entry),
         "the fast dispatch loop outlived a slow-path change"
     );

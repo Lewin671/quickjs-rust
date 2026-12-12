@@ -49,6 +49,10 @@ impl<'a> From<&'a ActivationContext> for AdmissionContext<'a> {
 /// Per-site proof bits.
 const BOUND: u8 = 1;
 const IMMUTABLE: u8 = 1 << 1;
+/// Fast `Cell` mirror bits on `ReferencePlan::fast_flags` (valid only when
+/// `ctx.creation.imports().is_empty()`).
+const FAST_ALL_BOUND: u8 = 1;
+const FAST_SKIP: u8 = 1 << 1;
 
 #[derive(Clone, Debug)]
 pub(super) struct AdmissionCache {
@@ -132,6 +136,51 @@ impl ReferencePlan {
         skip
     }
 
+    /// Fast lock-free check for top-level import-free global-root frames whose
+    /// `simple_context` is statically true (`!has_scope_cursor && has_global_root`).
+    /// Avoids `resolve_frame_creation` on hot checked-reference boundaries.
+    #[inline(always)]
+    pub(super) fn try_elide_global_start_fast(
+        &self,
+        event_index: usize,
+        realm: &crate::function::Realm,
+    ) -> bool {
+        if self.dynamic {
+            return false;
+        }
+        let starts_len = self.events[event_index].starts.len();
+        if starts_len == 0 {
+            return true;
+        }
+        if !self.has_checked {
+            #[cfg(feature = "perf-counters")]
+            crate::diagnostics::update(|c| c.reference_start_elisions += starts_len as u64);
+            return true;
+        }
+        let fast = self.fast_flags.get();
+        if fast != 0 && self.fast_realm_uid.get() == realm.uid() {
+            let valid = (fast & FAST_SKIP) != 0
+                || ((fast & FAST_ALL_BOUND) != 0
+                    && self.fast_realm_gen.get() == realm.binding_cells().generation()
+                    && {
+                        let lid = self.fast_layout_id.get();
+                        lid != 0
+                            && realm
+                                .global_object()
+                                .is_some_and(|g| g.matches_shared_layout_id(realm.atoms(), lid))
+                    });
+            if valid {
+                #[cfg(feature = "perf-counters")]
+                crate::diagnostics::update(|c| {
+                    c.reference_admission_cache_hits += starts_len as u64;
+                    c.reference_start_elisions += starts_len as u64;
+                });
+                return true;
+            }
+        }
+        false
+    }
+
     /// Fast inline check for `RegOp::BindingBoundary` when `binding_scope` is
     /// `None` and `active_reference_count == 0`: returns `true` when every
     /// start in `event_index` is elidable under the current structural proof.
@@ -153,6 +202,31 @@ impl ReferencePlan {
             #[cfg(feature = "perf-counters")]
             crate::diagnostics::update(|c| c.reference_start_elisions += starts_len as u64);
             return true;
+        }
+        let fast = self.fast_flags.get();
+        if fast != 0
+            && ctx.creation.imports().is_empty()
+            && self.fast_realm_uid.get() == ctx.creation.realm.uid()
+        {
+            let realm = &ctx.creation.realm;
+            let valid = (fast & FAST_SKIP) != 0
+                || ((fast & FAST_ALL_BOUND) != 0
+                    && self.fast_realm_gen.get() == realm.binding_cells().generation()
+                    && {
+                        let lid = self.fast_layout_id.get();
+                        lid != 0
+                            && realm
+                                .global_object()
+                                .is_some_and(|g| g.matches_shared_layout_id(realm.atoms(), lid))
+                    });
+            if valid {
+                #[cfg(feature = "perf-counters")]
+                crate::diagnostics::update(|c| {
+                    c.reference_admission_cache_hits += starts_len as u64;
+                    c.reference_start_elisions += starts_len as u64;
+                });
+                return true;
+            }
         }
         let cache = self.admission.borrow();
         let Some(cache) = cache.as_ref() else {
@@ -305,14 +379,36 @@ impl ReferencePlan {
             .iter()
             .zip(sites.iter())
             .all(|(site, proof)| !site.checked || proof & IMMUTABLE != 0);
+        let layout = global.map_or_else(
+            crate::value::layout::LayoutVersion::empty,
+            crate::ObjectRef::layout_revision,
+        );
+        let generation = realm.binding_cells().generation();
+        if all_bound && imports.is_empty() {
+            let lid = layout
+                .shared_ordinary_layout_id_in(realm.atoms())
+                .map_or(0, |id| id.get());
+            let mut flags = 0_u8;
+            if skip {
+                flags |= FAST_SKIP | FAST_ALL_BOUND;
+            } else if lid != 0 {
+                flags |= FAST_ALL_BOUND;
+            }
+            self.fast_realm_uid.set(realm.uid());
+            self.fast_realm_gen.set(generation);
+            self.fast_layout_id.set(lid);
+            self.fast_flags.set(flags);
+        } else {
+            self.fast_flags.set(0);
+            self.fast_realm_uid.set(0);
+            self.fast_realm_gen.set(0);
+            self.fast_layout_id.set(0);
+        }
         *self.admission.borrow_mut() = Some(AdmissionCache {
             realm: Rc::downgrade(realm),
             imports: (!imports.is_empty()).then(|| Rc::downgrade(imports)),
-            generation: realm.binding_cells().generation(),
-            layout: global.map_or_else(
-                crate::value::layout::LayoutVersion::empty,
-                crate::ObjectRef::layout_revision,
-            ),
+            generation,
+            layout,
             sites,
             all_bound,
             skip,

@@ -89,6 +89,9 @@ pub(super) const FLAG_DST_ASSIGN_LOCAL: u8 = 0x80;
 /// Static local-authority bit for `GetPropNamed`, `GetThisPropNamed`, and `GetPropIndex`.
 pub(super) const FLAG_GET_NAMED_STATIC: u8 = 0x01;
 
+// Flag bit layout for `RegOp::BindingBoundary`.
+pub(super) const FLAG_BOUNDARY_HAS_STARTS: u8 = 0x04;
+
 // Flag bit layout for `RegOp::UpdateLocal`.
 pub(super) const FLAG_UPDATE_OP_MASK: u8 = 0x01;
 pub(super) const FLAG_UPDATE_PRODUCE_VALUE: u8 = 0x02;

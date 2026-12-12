@@ -147,38 +147,14 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                 let inst = fetched.narrow::<{ RegOp::BindingBoundary as u8 }>();
                                 crate::diagnostics::count!(binding_boundary_events);
                                 crate::diagnostics::count!(dispatched_general_ops);
-                                if SLOW {
-                                    let Some(header) = frame.header() else {
-                                        break 'dispatch;
-                                    };
-                                    let hf = frame.header_flags();
-                                    let is_root = frame.is_root();
-                                    let root_env = frame.root_env();
-                                    let admission = AdmissionContext {
-                                        creation: resolve_frame_creation(
-                                            is_root,
-                                            hf,
-                                            root_env,
-                                            frame.prefix(),
-                                            header.service.owner.get().map(|b| &**b),
-                                        ),
-                                        has_scope_cursor: resolve_frame_scope_cursor(
-                                            is_root, hf, root_env, header,
-                                        )
-                                        .is_some(),
-                                        has_global_root: (hf & HAS_GLOBAL_ROOT) != 0,
-                                    };
-                                    if !active.has_binding_scope()
-                                        && active.active_reference_count == 0
-                                        && ((inst.flags() & 2) == 0
-                                            || frame
-                                                .bytecode()
-                                                .binding_plan
-                                                .references
-                                                .try_elide_event_inline(
-                                                    inst.raw().imm as usize,
-                                                    admission,
-                                                ))
+                                if SLOW
+                                    || ((inst.flags()
+                                        & crate::bytecode::reg_code::FLAG_BOUNDARY_HAS_STARTS)
+                                        != 0
+                                        && (frame.header_flags() & frame_bank::REFERENCE_HOOKS)
+                                            != 0)
+                                {
+                                    if inline_data::try_elide_binding_boundary(frame, active, inst)
                                     {
                                         break 'seq inst.step();
                                     }
@@ -320,15 +296,7 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                         crate::diagnostics::count!(dispatched_numeric_ops);
                                     }
                                 }
-                                let tables = frame.tables();
-                                if inline_data::try_fast_global_op(
-                                    regs.as_slice_mut(&tables),
-                                    frame.active_access(),
-                                    frame.meta(),
-                                    raw,
-                                    &frame.bytecode().reg_code,
-                                    tables.constants(),
-                                ) {
+                                if inline_data::try_fast_global_op(&mut regs, frame, inst) {
                                     break 'seq inst.step();
                                 }
                                 break 'dispatch;
@@ -850,10 +818,7 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                     regs.as_slice_mut(&tables),
                                     active,
                                     frame.meta(),
-                                    dst.raw_u16(),
-                                    lhs.raw_u16(),
-                                    rhs.raw_u16(),
-                                    flags,
+                                    inst.raw(),
                                 ) {
                                     break 'seq inst.step();
                                 }
@@ -972,6 +937,7 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                     inst.reg_b(),
                                     inst.reg_c(),
                                     inst.flags(),
+                                    inst.raw(),
                                 ) {
                                     if !cond {
                                         break 'branch inst.jump_target(frame.code_ref());
