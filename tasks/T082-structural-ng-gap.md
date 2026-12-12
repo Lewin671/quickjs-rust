@@ -22,20 +22,23 @@
   order. The pre-existing top-level `for (let ...)` global-lexical divergence
   the Stage Lex review surfaced is now
   [T084](T084-top-level-for-let-global-lexical-conflict.md).
-- Next action: freeze a performance unit plan for **Stage Iter** under
-  decision 6's narrowed scope, then hand the implementation to the owner. No
-  runtime code before the plan is frozen and validated. Decision 4's
+- Next action: **[T083](T083-es2015-portfolio-coverage.md) first** -- it is a
+  prerequisite for Stage Iter, not parallel work. A frozen unit names portfolio
+  case ids as its targets, and no case in the 86 exercises `for-of`, spread or
+  `Map`/`Set` iteration, so Stage Iter cannot name a gate target today: its
+  benefit would be invisible to acceptance while any regression it caused
+  elsewhere would be measured. So qualify policy **v8** with the eleventh
+  `d3-delaunay` suite, commit the entry and v8 together, generate a fresh
+  opportunity queue at that base, then freeze Stage Iter's plan under decision
+  6's narrowed scope, and only then write runtime code. Decision 4's
   prerequisite is met: the attribution is frozen at
   [diagnostics/T082-iter](diagnostics/T082-iter/README.md) from job
-  `20261212T094304Z-t082-iter-attribution` on the acceptance host, and it
-  narrowed the stage to the shared per-step path: `for-of` costs 39.2x an index
-  read for us against NG's 1.28x on a loop we already win 0.485x, the cost is
-  per element not per loop, and it barely varies by iterator kind, a
-  hand-written JS iterator being cheaper than our own built-in Array one.
-  Per-kind fast paths are deferred and re-priced afterwards. The two standing
-  lessons from Stage A1 + Lex's four repair rounds -- screen all 86 cases at
-  the natural layout, and the six layout variants cannot see an intra-function
-  placement hazard -- are in the
+  `20261212T094304Z-t082-iter-attribution`, and it narrowed the stage to the
+  shared per-step path -- `for-of` costs 39.2x an index read for us against
+  NG's 1.28x on a loop we already win 0.485x, the cost is per element not per
+  loop, and it barely varies by iterator kind, a hand-written JS iterator being
+  cheaper than our own built-in Array one. The two standing lessons from Stage
+  A1 + Lex's four repair rounds are in the
   [A1+Lex evidence](diagnostics/T082-a1-lex/README.md).
 
 ## Goal

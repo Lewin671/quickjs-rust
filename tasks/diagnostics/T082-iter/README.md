@@ -119,3 +119,34 @@ Same instrument, local M1, not evidence: index loop 0.475x, `array_forof_512`
 than the built-in array iterator (7,479), setup ~6,356 and per-element ~7,466.
 Every structural conclusion above holds on both hosts; only the magnitudes
 move, by 6-9%.
+
+## The portfolio cannot gate this stage yet, so T083 comes first
+
+A frozen performance unit names its targets as **portfolio case ids**:
+`fast_gate.target_ids` and `priority.opportunity_ids` in every plan under
+`tasks/performance-units/` are `development/...`, `broad/...` or `sentinel/...`
+entries drawn from a generated opportunity queue, and gates come from
+`benchmarks/policies/` bands. The attribution manifest is explicitly none of
+those -- it is attribution-only and never a gate.
+
+The current 86-case portfolio has no iteration-shaped case. None of the 25
+broad cases or 6 sentinels exercises `for-of`, spread or `Map`/`Set`
+iteration, and among the ten development drivers only `d3-delaunay.js`
+contains a `for-of` at all (three of them, plus one spread); the other ten
+drivers have none. The drivers are thin wrappers, so this check does not by
+itself prove what the pinned libraries do internally, but it agrees with
+[T083](../../T083-es2015-portfolio-coverage.md)'s recorded audit at
+`64bb7ac5`, which found `d3-delaunay` the only candidate exercising `for-of`,
+generators and per-iteration closure capture at all.
+
+So Stage Iter cannot name a gate target today. Its improvement would be
+invisible to acceptance while any regression it caused elsewhere would be
+measured -- the worst possible asymmetry for adjudicating it.
+
+**Ordering correction.** T083 is a *prerequisite* for Stage Iter's frozen
+plan, not parallel work: add the eleventh `d3-delaunay` suite, qualify policy
+**v8**, commit the entry and v8 together, generate a fresh opportunity queue
+at that base, and only then freeze Stage Iter's plan with
+`development/d3-delaunay/*` among its targets. T082 decision 3 already called
+portfolio coverage a correctness-of-measurement repair; this is the concrete
+case where skipping it would make a stage unadjudicable.

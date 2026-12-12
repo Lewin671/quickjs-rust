@@ -13,7 +13,12 @@
   §"portfolio coverage"; the selection record and measurements below.
 - Unresolved: whether held-out also needs an ES2015+ case; the v8
   qualification chain has not been run.
-- Next action: **unblocked** -- T082's Stage A1 and Stage Lex were measured
+- Next action: **unblocked, and now the campaign's critical path** -- it
+  gates [T082](T082-structural-ng-gap.md) Stage Iter, whose frozen plan
+  needs a portfolio target that exercises the iteration protocol and has
+  none in the current 86 (see
+  [the Stage Iter attribution](diagnostics/T082-iter/README.md)).
+  T082's Stage A1 and Stage Lex were measured
   and merged under v7 on 2026-12-12 (`87245c1e`). First concrete step is
   local and free: on a branch, add the eleventh `d3-delaunay` suite to
   `benchmarks/development-preview.json` (pinned package integrity, license
