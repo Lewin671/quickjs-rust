@@ -925,11 +925,11 @@ impl CacheData {
 
     /// Minimal inline monomorphic own-shared data read for `Vm::dispatch`.
     /// Keyed by never-reused `LayoutId` + live `AtomDomain`, returning the
-    /// hit value by register without split-borrowing the register window.
-    /// Non-monomorphic IC states (versioned own, prototype constant,
-    /// first-holder prototype, polymorphic, megamorphic) return
-    /// [`MonoOwnSharedGet::NonMono`] so the caller routes directly to
-    /// [`Self::get_slow_into`] through an outlined destination-slot helper.
+    /// hit value by register so the caller can tail-merge the destination
+    /// overwrite drop. Non-monomorphic IC states (versioned own, prototype
+    /// constant, first-holder prototype, polymorphic, megamorphic) return
+    /// [`MonoOwnSharedGet::NonMono`] so the caller calls [`Self::get_slow_into`]
+    /// directly with the already-resolved receiver and destination slot.
     #[cfg_attr(debug_assertions, inline(never))]
     #[cfg_attr(not(debug_assertions), inline(always))]
     pub(super) fn get_mono_own_shared(
@@ -1149,28 +1149,8 @@ impl CacheData {
         object: &ObjectRef,
         dst: &mut Value,
     ) -> bool {
-        self.get_slow_into_inline(domain, || (bytecode, site_name), object, dst)
-    }
-
-    /// Inlineable core of [`Self::get_slow_into`] so an outlined VM helper
-    /// (such as `try_fast_get_named_non_mono_op`) can re-derive its register
-    /// split borrow and execute the polymorphic/prototype/megamorphic lookup
-    /// in a single non-inlined call frame, loading `bytecode`/`site_name`
-    /// only on the megamorphic or cold miss paths.
-    #[inline(always)]
-    pub(super) fn get_slow_into_inline<'a>(
-        &self,
-        domain: &AtomDomain,
-        cold_site: impl FnOnce() -> (
-            Option<&'a crate::Bytecode>,
-            Option<crate::bytecode::linked_code::PropertyNameId>,
-        ),
-        object: &ObjectRef,
-        dst: &mut Value,
-    ) -> bool {
         let target = NamedTarget::Object(object);
         if self.mono_layout_id.get() == MONO_MEGA_SENTINEL {
-            let (bytecode, site_name) = cold_site();
             if let (Some(bc), Some(name_id)) = (bytecode, site_name)
                 && let Some(key) = bc.linked_property_name_if_linked(domain, name_id)
                 && domain.mega_lookup_into(object, key, dst)
@@ -1213,7 +1193,6 @@ impl CacheData {
                 return hit;
             }
             let state = self.state.borrow();
-            let (bytecode, site_name) = cold_site();
             return self.get_slow_state_cold(&state, domain, bytecode, site_name, object, dst);
         }
         let state = self.state.borrow();
@@ -1256,7 +1235,6 @@ impl CacheData {
                 PolySharedMatch::Miss => {}
             }
         }
-        let (bytecode, site_name) = cold_site();
         self.get_slow_state_cold(&state, domain, bytecode, site_name, object, dst)
     }
     #[cfg(test)]
