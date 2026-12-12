@@ -661,3 +661,19 @@ the alignment directly is not an option -- the layout rule forbids adding
 alignment padding, so a precise boundary target yields no legal remedy; the legal
 remedies are removing work and moving code out of the hot function, in that
 order.
+
+The runner and its arithmetic are `tmp/t082-a1lex/cheap86.sh.tmpl` and
+`tmp/t082-a1lex/cheap86-verdict.py` in the workspace (same shape as
+`probe3.sh.tmpl`, but `--case broad --case sentinel --case external --case
+development`, which is all 86 policy cases). Self-tested against the
+acceptance run's own natural-layout packet `AE_v0.json`: 86/86 coverage, one
+flag, `broad/array_read` wall 1.0915 over its 1.0268 band, every lane under
+its ceiling and instruction geomean 0.9816 -- exactly the acceptance verdict,
+reached from one layout.
+
+Read it as a flag, not a verdict. One layout cannot apply the six-layout
+persistence rule, so a case over band here needs the panel to confirm, and a
+case under band here is not a pass. `screen.py` also hardcodes
+`decision_evidence: false` and runs serially, while v7 binds
+`case-shards-v1` with four workers, so `layout_rule.evaluate` refuses a
+screen packet outright.
