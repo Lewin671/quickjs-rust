@@ -1478,6 +1478,7 @@ pub(super) fn lower_with_operand_resolution(
                     rhs,
                     base_d,
                     pc,
+                    global_scope,
                     is_ref,
                     &code_slots,
                     pinned,

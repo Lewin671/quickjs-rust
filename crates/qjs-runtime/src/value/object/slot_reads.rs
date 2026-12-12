@@ -410,7 +410,10 @@ impl ObjectRef {
 impl ObjectRef {
     #[inline(always)]
     pub(crate) fn named_kind(&self) -> Option<u8> {
-        if self.is_module_namespace_exotic() || self.is_symbol_primitive() {
+        if self.is_module_namespace_exotic()
+            || self.is_symbol_primitive()
+            || self.is_global_promoted()
+        {
             return None;
         }
         Some(if self.is_typed_array_exotic() {
@@ -422,5 +425,126 @@ impl ObjectRef {
         } else {
             0
         })
+    }
+
+    /// Returns this object's published shared `LayoutId` iff it is a plain
+    /// ordinary object with a shared layout, not currently promoted, and never
+    /// used as a tracked prototype chain holder (`!has_prototype_mode()`).
+    pub(crate) fn promotable_global_layout_id(&self) -> Option<u64> {
+        if self.named_kind() != Some(0) {
+            return None;
+        }
+        let store = self.0.properties.borrow();
+        if store.is_dictionary() || store.has_prototype_mode() {
+            return None;
+        }
+        let id = store.layout_id().get();
+        (id != 0).then_some(id)
+    }
+
+    /// Probes an own writable data property slot on this object by UTF-8 name.
+    pub(crate) fn probe_writable_own_data_slot(&self, name: &str) -> Option<u32> {
+        let store = self.0.properties.borrow();
+        let key = store.domain().find(name)?;
+        match store.probe_slot(&key) {
+            crate::value::named::Probe::Data {
+                slot,
+                writable: true,
+            } => Some(slot),
+            _ => None,
+        }
+    }
+
+    /// Loads promoted own data slots into `regs` under a single `RefCell`
+    /// borrow after verifying `expected_layout_id` and `!has_prototype_mode()`.
+    pub(crate) fn load_promoted_slots(
+        &self,
+        expected_layout_id: u64,
+        pairs: &[(u16, u32)],
+        regs: &mut [Value],
+    ) -> bool {
+        if self.named_kind() != Some(0) {
+            return false;
+        }
+        let store = self.0.properties.borrow();
+        if store.layout_id().get() != expected_layout_id
+            || store.is_dictionary()
+            || store.has_prototype_mode()
+        {
+            return false;
+        }
+        for &(local_slot, prop_slot) in pairs {
+            let Some(val) = store.load_guarded_data(prop_slot as usize) else {
+                return false;
+            };
+            crate::bytecode::frame_bank::store_slot(&mut regs[local_slot as usize], val);
+        }
+        true
+    }
+
+    /// Flushes promoted register values back into this object's own writable
+    /// data slots (and corresponding `ObjectStorage` realm `BindingCell`s)
+    /// under a single `RefCell` mutable borrow, clearing each register slot to
+    /// `Value::undefined()`.
+    pub(crate) fn flush_promoted_slots(
+        &self,
+        expected_layout_id: u64,
+        pairs: &[(u16, u32)],
+        regs: &mut [Value],
+        upvalues: Option<&[Option<crate::binding::BindingCell>]>,
+    ) {
+        let mut dropped_old: Option<Vec<Value>> = None;
+        let mut cell_updates: Option<Vec<(usize, Value)>> = None;
+        {
+            let mut store = self.0.properties.borrow_mut();
+            debug_assert_eq!(
+                store.layout_id().get(),
+                expected_layout_id,
+                "promoted globalThis layout must remain invariant during segment"
+            );
+            for &(local_slot, prop_slot) in pairs {
+                let lslot = local_slot as usize;
+                let pslot = prop_slot as usize;
+                let val = std::mem::replace(&mut regs[lslot], Value::undefined());
+                if let Some(n) = val.as_number() {
+                    let ok = store.overwrite_guarded_number(pslot, n);
+                    debug_assert!(ok, "promoted global slot must exist");
+                    if let Some(cell) = upvalues.and_then(|u| u.get(lslot)).and_then(Option::as_ref)
+                    {
+                        cell.publish_object_number_unchecked(n);
+                    }
+                } else {
+                    if upvalues
+                        .and_then(|u| u.get(lslot))
+                        .and_then(Option::as_ref)
+                        .is_some()
+                    {
+                        cell_updates
+                            .get_or_insert_with(Vec::new)
+                            .push((lslot, crate::bytecode::frame_bank::clone_value_fast(&val)));
+                    }
+                    store.prepare_guarded_write();
+                    if let Some(target) = store.slot_value_mut(pslot) {
+                        let old = std::mem::replace(target, val);
+                        if old.is_primitive() {
+                            std::mem::forget(old);
+                        } else {
+                            dropped_old.get_or_insert_with(Vec::new).push(old);
+                        }
+                    } else {
+                        debug_assert!(false, "promoted global slot must exist");
+                        dropped_old.get_or_insert_with(Vec::new).push(val);
+                    }
+                }
+            }
+        }
+        if let Some(updates) = cell_updates {
+            for (lslot, val) in updates {
+                if let Some(cell) = upvalues.and_then(|u| u.get(lslot)).and_then(Option::as_ref) {
+                    cell.publish_object_value(val);
+                }
+            }
+        }
+        drop(dropped_old);
     }
 }

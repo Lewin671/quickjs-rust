@@ -61,6 +61,11 @@ struct SuspendedActivationData {
     suspension: SuspensionKind,
     resume_dst: Option<u16>,
     cached_active: Option<super::vm::ActiveFrameCache>,
+    /// True only immediately after a clean depth-0 `Yield` from
+    /// `try_fast_resume_generator_next`, proving `storage.fast_frames[0]` is
+    /// pre-populated, `resume_dst` slot is `Value::undefined()`, and all
+    /// fast-resume structural invariants hold without re-checking.
+    fast_resume_ready: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -153,6 +158,7 @@ impl Vm<'static, '_> {
                 boxed.suspension = suspension;
                 boxed.resume_dst = resume_dst;
                 boxed.cached_active = cached_active;
+                boxed.fast_resume_ready = false;
                 SuspendedActivation(boxed)
             }
             None => SuspendedActivation(Box::new(SuspendedActivationData {
@@ -161,6 +167,7 @@ impl Vm<'static, '_> {
                 suspension,
                 resume_dst,
                 cached_active,
+                fast_resume_ready: false,
             })),
         }
     }
@@ -229,6 +236,7 @@ impl SuspendedActivation {
     ) -> (Vm<'static, 's>, Box<SuspendedActivationData>) {
         debug_assert!(runtime.active_storage.frames.is_empty());
         self.0.storage.poison = cfg!(debug_assertions) && runtime.binding_debug.poisoning();
+        self.0.fast_resume_ready = false;
         std::mem::swap(&mut runtime.active_storage, &mut self.0.storage);
         let root_env = self.0.root_env.take();
         let cached_active = self.0.cached_active.take();
@@ -659,9 +667,26 @@ pub(crate) fn try_fast_resume_generator_next(
         return FastStepOutcome::Fallback;
     };
 
-    let mut record = {
+    let (mut record, warm_fast_frame) = {
         let mut slot = state_cell.borrow_mut();
         match slot.as_ref() {
+            Some(GeneratorState::SuspendedYield(rec)) if rec.0.fast_resume_ready => {
+                let active = rec.0.cached_active.as_ref().expect("warm cached_active");
+                if active.realm_binding_slots != 0 {
+                    let root_env = rec.0.root_env.as_deref().expect("warm root_env");
+                    if active.realm_binding_generation
+                        != root_env.realm().binding_cells().generation()
+                    {
+                        return FastStepOutcome::Fallback;
+                    }
+                }
+                let Some(GeneratorState::SuspendedYield(rec)) =
+                    slot.replace(GeneratorState::Executing)
+                else {
+                    unreachable!("matched SuspendedYield above")
+                };
+                (rec, true)
+            }
             Some(GeneratorState::Completed) => return FastStepOutcome::Done,
             Some(GeneratorState::SuspendedYield(rec))
                 if matches!(rec.0.suspension, SuspensionKind::Ordinary)
@@ -684,8 +709,9 @@ pub(crate) fn try_fast_resume_generator_next(
                     return FastStepOutcome::Fallback;
                 };
                 if rec.0.resume_dst.is_none()
-                    || active.realm_binding_generation
-                        != root_env.realm().binding_cells().generation()
+                    || (active.realm_binding_slots != 0
+                        && active.realm_binding_generation
+                            != root_env.realm().binding_cells().generation())
                 {
                     return FastStepOutcome::Fallback;
                 }
@@ -694,18 +720,27 @@ pub(crate) fn try_fast_resume_generator_next(
                 else {
                     unreachable!("matched SuspendedYield above")
                 };
-                rec
+                (rec, false)
             }
             _ => return FastStepOutcome::Fallback,
         }
     };
 
     let data = &mut *record.0;
-    let base = data.storage.frames[0].service.base as usize;
-    let resume_dst = data.resume_dst.expect("verified resume_dst above") as usize;
-    let resume_reg = &mut data.storage.registers[base + resume_dst];
-    if !resume_reg.is_undefined() {
-        clear_slot(resume_reg);
+    if !warm_fast_frame {
+        let base = data.storage.frames[0].service.base as usize;
+        let resume_dst = data.resume_dst.expect("verified resume_dst above") as usize;
+        let resume_reg = &mut data.storage.registers[base + resume_dst];
+        if !resume_reg.is_undefined() {
+            clear_slot(resume_reg);
+        }
+    } else {
+        #[cfg(debug_assertions)]
+        {
+            let base = data.storage.frames[0].service.base as usize;
+            let resume_dst = data.resume_dst.expect("warm resume_dst") as usize;
+            debug_assert!(data.storage.registers[base + resume_dst].is_undefined());
+        }
     }
     let cached_active = data
         .cached_active
@@ -719,7 +754,7 @@ pub(crate) fn try_fast_resume_generator_next(
     let root_env = data.root_env.as_deref().expect("verified root_env above");
 
     let Some((exit_pc, exit_tag, exit_inst, fast_depth)) =
-        run_fast_generator_segment(&mut data.storage, cached_active, root_env)
+        run_fast_generator_segment(&mut data.storage, cached_active, root_env, warm_fast_frame)
     else {
         *state_cell.borrow_mut() = Some(GeneratorState::SuspendedYield(record));
         return FastStepOutcome::Fallback;
@@ -730,6 +765,7 @@ pub(crate) fn try_fast_resume_generator_next(
         let yield_base = header.service.base as usize;
         header.pc = exit_pc as u32;
         data.resume_dst = Some(exit_inst.a);
+        data.fast_resume_ready = true;
         let yielded = std::mem::replace(
             &mut data.storage.registers[yield_base + exit_inst.a as usize],
             Value::undefined(),
@@ -738,6 +774,7 @@ pub(crate) fn try_fast_resume_generator_next(
         return FastStepOutcome::Value(yielded);
     }
 
+    data.fast_resume_ready = false;
     finish_generator_non_yield(state_cell, record, exit_pc, exit_tag, fast_depth);
     FastStepOutcome::Fallback
 }

@@ -10,7 +10,7 @@
 //! `storage.frames.last()`.
 
 use super::DirectCallSlots;
-use super::frame_bank::{DIRECT_EVAL_WITH_STACK, PREFIX};
+use super::frame_bank::{CLEAN_GLOBAL_SCRIPT, DIRECT_EVAL_WITH_STACK, PREFIX};
 use super::frame_program::{FrameBytecode, FrameProgramView};
 use super::frame_stack::FrameExit;
 use super::ir::{Bytecode, NamedPropertyCache};
@@ -39,6 +39,7 @@ mod inline_compare;
 mod inline_data;
 mod inline_props;
 mod inline_specialized;
+mod promoted_globals;
 mod prop_ops;
 mod rare_ops;
 pub(super) mod unchecked;
@@ -439,10 +440,20 @@ impl Vm<'_, '_> {
             self.verify_binding_authority();
             let authority_at_entry = self.active.authoritative_slots;
             let is_root = top_idx == self.boundary_depth;
-            let root_env = self.root_env.as_deref();
             let allow_fast_calls = !SLOW
                 && !self.runtime.binding_debug.forcing()
                 && !self.runtime.active_storage.poison;
+            let promoted_guard = if !SLOW
+                && (flags & CLEAN_GLOBAL_SCRIPT) != 0
+                && !self.active.has_binding_scope()
+                && self.active.active_reference_count == 0
+            {
+                let entry_pc = self.runtime.active_storage.frames[top_idx].pc;
+                self.try_promote_clean_global_slots(top_idx, entry_pc)
+            } else {
+                None
+            };
+            let root_env = self.root_env.as_deref();
 
             let (pc, exit_tag, slow_inst, fast_depth): (
                 usize,
@@ -462,6 +473,13 @@ impl Vm<'_, '_> {
                 allow_fast_calls,
                 DispatchSegment::<SLOW>,
             );
+
+            // Unconditionally clear `GLOBAL_PROMOTED` / `PROMOTED_GLOBALS` and
+            // restore depth-0 `ActiveFrameCache` BEFORE `materialize_fast_frames`
+            // flushes `self.active` to `frames[top_idx].cold`.
+            if let Some(ref guard) = promoted_guard {
+                self.restore_promoted_globals_state(top_idx, guard);
+            }
 
             // Outside `'segment`: `regs` borrow is ended; materialize any
             // pending in-dispatch frames before handling slow misses/interrupts.
@@ -494,6 +512,13 @@ impl Vm<'_, '_> {
                 }
                 self.active.authoritative_slots
             };
+            // Flush promoted depth-0 register slots back to `globalThis` and
+            // `cold.local_upvalues` AFTER `materialize_fast_frames` (so any
+            // `FAST_BORROWED_CALLEE` clone reads live callee registers) and
+            // BEFORE handling any `OutOfBounds`, `Interrupt`, or `Miss`.
+            if let Some(guard) = promoted_guard {
+                self.flush_promoted_globals_slots(top_idx, guard, pc, exit_tag, fast_depth);
+            }
             match exit_tag {
                 unchecked::SegmentTag::OutOfBounds => {
                     return Err(RuntimeError {

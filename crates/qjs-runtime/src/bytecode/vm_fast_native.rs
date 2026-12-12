@@ -581,7 +581,8 @@ fn eval_fast_native_in_place<'a>(
                         realm.atoms(),
                     ))),
                     Some(crate::ValueView::Object(prototype))
-                        if !crate::symbol::is_symbol_primitive(prototype) =>
+                        if !crate::symbol::is_symbol_primitive(prototype)
+                            && !prototype.is_global_promoted() =>
                     {
                         Some(Value::object(crate::ObjectRef::with_prototype_slot(
                             std::collections::HashMap::new(),
@@ -624,7 +625,7 @@ fn eval_fast_native_in_place<'a>(
                 Some(crate::ValueView::Object(object))
                     if !crate::symbol::is_symbol_primitive(object)
                         && !object.is_module_namespace_exotic()
-                        && !crate::typed_array::is_typed_array_object(object) =>
+                        && !object.blocks_inline_object_props() =>
                 {
                     Some(Value::boolean(object.is_frozen()))
                 }
@@ -972,7 +973,7 @@ fn eval_fast_native_in_place<'a>(
 
 #[inline]
 fn fast_object_has_own(obj: &crate::ObjectRef, key_val: Option<&Value>) -> Option<bool> {
-    if obj.is_module_namespace_exotic() || obj.is_typed_array_exotic() {
+    if obj.is_module_namespace_exotic() || obj.blocks_inline_object_props() {
         return None;
     }
     match key_val.map(Value::view) {
@@ -1032,7 +1033,7 @@ fn fast_object_prototype_to_string(this_val: &Value, realm: &Realm) -> Option<Va
     let tag_sym = crate::symbol::realm_to_string_tag_symbol(realm)?;
     let (mut default_tag, mut check_proto_arguments, mut proto) = match this_val.view() {
         crate::ValueView::Object(obj) => {
-            if obj.is_module_namespace_exotic() || obj.is_typed_array_exotic() {
+            if obj.is_module_namespace_exotic() || obj.blocks_inline_object_props() {
                 return None;
             }
             if obj.is_symbol_primitive() {
@@ -1217,7 +1218,7 @@ fn fast_object_prototype_to_string(this_val: &Value, realm: &Realm) -> Option<Va
             crate::Prototype::Proxy(_) => return None,
             crate::Prototype::Object(obj) => {
                 if obj.is_module_namespace_exotic()
-                    || obj.is_typed_array_exotic()
+                    || obj.blocks_inline_object_props()
                     || obj.is_symbol_primitive()
                 {
                     return None;

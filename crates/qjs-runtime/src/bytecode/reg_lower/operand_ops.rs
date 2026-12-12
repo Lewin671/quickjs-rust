@@ -795,6 +795,7 @@ impl Lowerer<'_> {
         rhs: VirtualOp,
         base_d: usize,
         pc: usize,
+        global_scope: bool,
         is_ref: bool,
         code_slots: &[Option<Op>],
         pinned: &[bool],
@@ -806,54 +807,102 @@ impl Lowerer<'_> {
         if !self.can_short_string_idx {
             return Err((lhs, rhs));
         }
-        let global_form = match (&lhs, &rhs) {
-            (VirtualOp::Global { .. }, VirtualOp::Global { .. }) => Some(0_u8),
-            (
-                VirtualOp::Global { .. },
-                VirtualOp::Local {
-                    non_sloppy: true, ..
-                },
-            ) => Some(1_u8),
-            (VirtualOp::Global { .. }, VirtualOp::Const { const_idx })
-                if *const_idx <= u32::from(u16::MAX) =>
-            {
-                Some(2_u8)
-            }
-            (
-                VirtualOp::Local {
-                    non_sloppy: true, ..
-                },
-                VirtualOp::Global { .. },
-            ) => Some(3_u8),
-            _ => None,
-        };
-        let Some(rhs_kind) = global_form else {
-            return Err((lhs, rhs));
-        };
-        // Check in-place global write-back: `Global(name) op rhs; StoreGlobal*(name)`.
-        let global_store = if rhs_kind != 3
-            && !is_ref
+        let next_store_allowed = !is_ref
             && pc + 1 < code_slots.len()
             && !pinned[pc + 1]
             && !hard_barrier[pc + 1]
-            && !has_reference_event[pc + 1]
-            && let VirtualOp::Global { name: lhs_name } = &lhs
-        {
-            match code_slots[pc + 1].as_ref() {
-                Some(Op::StoreGlobalStrict(store_name)) if store_name == lhs_name => {
-                    Some((2_u32, NO_REG))
-                }
-                Some(Op::StoreGlobalSloppy { slot, name })
-                    if name == lhs_name && *slot <= u16::MAX as usize =>
+            && !has_reference_event[pc + 1];
+        // Also recognize hoisted top-level `var` on LHS (`LoadLocal(slot)`) when
+        // followed by a matching `StoreGlobalSloppy` / `StoreGlobalStrict` of
+        // the same binding (e.g. `bitwiseAndValue = bitwiseAndValue & i`).
+        let hoisted_lhs_name = if global_scope
+            && next_store_allowed
+            && let VirtualOp::Local {
+                slot,
+                non_sloppy: true,
+                ..
+            } = lhs
+            && let Some(local) = self.locals.get(slot as usize)
+            && local.hoisted
+            && !local.parameter
+            && !local.compiler_temporary
+            && match code_slots[pc + 1].as_ref() {
+                Some(Op::StoreGlobalSloppy {
+                    slot: s,
+                    name: store_name,
+                }) => *s == slot as usize && store_name == &local.name,
+                Some(Op::StoreGlobalStrict(store_name)) => store_name == &local.name,
+                _ => false,
+            } {
+            Some(local.name.as_str())
+        } else {
+            None
+        };
+        let (rhs_kind, hoisted_inplace) = if hoisted_lhs_name.is_some() {
+            match &rhs {
+                VirtualOp::Global { .. } => (0_u8, true),
+                VirtualOp::Local {
+                    non_sloppy: true, ..
+                } => (1_u8, true),
+                VirtualOp::Const { const_idx } if *const_idx <= u32::from(u16::MAX) => (2_u8, true),
+                _ => return Err((lhs, rhs)),
+            }
+        } else {
+            let global_form = match (&lhs, &rhs) {
+                (VirtualOp::Global { .. }, VirtualOp::Global { .. }) => Some(0_u8),
+                (
+                    VirtualOp::Global { .. },
+                    VirtualOp::Local {
+                        non_sloppy: true, ..
+                    },
+                ) => Some(1_u8),
+                (VirtualOp::Global { .. }, VirtualOp::Const { const_idx })
+                    if *const_idx <= u32::from(u16::MAX) =>
                 {
-                    Some((3_u32, *slot as u16))
+                    Some(2_u8)
                 }
-                Some(Op::StoreLocalOrGlobalSloppy { slot, name })
-                    if name == lhs_name && *slot <= u16::MAX as usize =>
-                {
-                    Some((4_u32, *slot as u16))
-                }
+                (
+                    VirtualOp::Local {
+                        non_sloppy: true, ..
+                    },
+                    VirtualOp::Global { .. },
+                ) => Some(3_u8),
                 _ => None,
+            };
+            let Some(rk) = global_form else {
+                return Err((lhs, rhs));
+            };
+            (rk, false)
+        };
+        // Check in-place global write-back: `Global(name) op rhs; StoreGlobal*(name)`
+        // or top-level hoisted `Local(name) op rhs; StoreGlobal*(name)`.
+        let global_store = if rhs_kind != 3 && next_store_allowed {
+            let lhs_name = if let Some(name) = hoisted_lhs_name {
+                Some(name)
+            } else if let VirtualOp::Global { name } = &lhs {
+                Some(name.as_str())
+            } else {
+                None
+            };
+            if let Some(lhs_name) = lhs_name {
+                match code_slots[pc + 1].as_ref() {
+                    Some(Op::StoreGlobalStrict(store_name)) if store_name == lhs_name => {
+                        Some((2_u32, NO_REG))
+                    }
+                    Some(Op::StoreGlobalSloppy { slot, name })
+                        if name == lhs_name && *slot <= u16::MAX as usize =>
+                    {
+                        Some((3_u32, *slot as u16))
+                    }
+                    Some(Op::StoreLocalOrGlobalSloppy { slot, name })
+                        if !hoisted_inplace && name == lhs_name && *slot <= u16::MAX as usize =>
+                    {
+                        Some((4_u32, *slot as u16))
+                    }
+                    _ => None,
+                }
+            } else {
+                None
             }
         } else {
             None
@@ -871,40 +920,36 @@ impl Lowerer<'_> {
             self.materialize_local_slot(target.slot, base_d, scope);
         }
         self.prepare_effect_below(base_d, scope);
+        let intern_lhs = |this: &mut Self, lhs: VirtualOp| -> u16 {
+            let name = match lhs {
+                VirtualOp::Global { name } => name,
+                VirtualOp::Local { slot, .. } => this.locals[slot as usize].name.clone(),
+                _ => unreachable!(),
+            };
+            u16::try_from(this.tables.intern_string(name)).expect("global lhs str u16")
+        };
         let (b_val, c_val) = match rhs_kind {
             0 => {
-                let VirtualOp::Global { name: lhs_name } = lhs else {
-                    unreachable!();
-                };
+                let lhs_str = intern_lhs(self, lhs);
                 let VirtualOp::Global { name: rhs_name } = rhs else {
                     unreachable!();
                 };
-                let lhs_str =
-                    u16::try_from(self.tables.intern_string(lhs_name)).expect("global lhs str u16");
                 let rhs_str =
                     u16::try_from(self.tables.intern_string(rhs_name)).expect("global rhs str u16");
                 (lhs_str, rhs_str)
             }
             1 => {
-                let VirtualOp::Global { name: lhs_name } = lhs else {
-                    unreachable!();
-                };
+                let lhs_str = intern_lhs(self, lhs);
                 let VirtualOp::Local { slot, .. } = rhs else {
                     unreachable!();
                 };
-                let lhs_str =
-                    u16::try_from(self.tables.intern_string(lhs_name)).expect("global lhs str u16");
                 (lhs_str, slot)
             }
             2 => {
-                let VirtualOp::Global { name: lhs_name } = lhs else {
-                    unreachable!();
-                };
+                let lhs_str = intern_lhs(self, lhs);
                 let VirtualOp::Const { const_idx } = rhs else {
                     unreachable!();
                 };
-                let lhs_str =
-                    u16::try_from(self.tables.intern_string(lhs_name)).expect("global lhs str u16");
                 (lhs_str, const_idx as u16)
             }
             _ => {

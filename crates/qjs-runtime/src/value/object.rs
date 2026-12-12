@@ -393,6 +393,11 @@ mod flags {
     pub(super) const STRING_INDICES: u16 = 1 << 6;
     pub(super) const SYMBOL_MASK: u16 = 3 << 7;
     pub(super) const ERROR_DATA: u16 = 1 << 9;
+    /// Set on `globalThis` only for the duration of a promoted-globals fast
+    /// dispatch segment. Forces any inline property IC or object fast-native
+    /// observing an aliased `globalThis` reference to miss and exit the
+    /// segment so promoted register slots are flushed before observation.
+    pub(super) const GLOBAL_PROMOTED: u16 = 1 << 10;
     pub(super) const ORPHAN_SWEEP: u16 = 1 << 15;
 }
 

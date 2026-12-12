@@ -31,6 +31,12 @@ pub(in crate::bytecode) const HAS_REALM_LEXICALS: u32 = 1 << 16;
 /// `!bytecode.has_dynamic_scope_tree()`, and `scope_cursor().is_none()`.
 /// Cleared if `set_direct_eval_with_stack(true)` ever runs.
 pub(in crate::bytecode) const CLEAN_GLOBAL_SCRIPT: u32 = 1 << 17;
+/// Active only for the duration of a single `enter_fast_segment` call on a
+/// `CLEAN_GLOBAL_SCRIPT` frame whose hoisted writable `globalThis` `var`/fn
+/// slots `< 64` have been temporarily promoted into `regs[slot]`. Unconditionally
+/// cleared and flushed back to `globalThis` + `cold.local_upvalues` immediately
+/// after `enter_fast_segment` returns.
+pub(in crate::bytecode) const PROMOTED_GLOBALS: u32 = 1 << 18;
 /// Structural capability encoding the `try_captured_cell_load` fast-path
 /// invariant in release builds: set only on frames with
 /// `(READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)` and guaranteed to have no

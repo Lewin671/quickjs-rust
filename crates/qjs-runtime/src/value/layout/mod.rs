@@ -386,7 +386,7 @@ impl NamedStore {
             self.layout.epoch.set(epoch);
         }
     }
-    #[cfg(test)]
+    #[inline(always)]
     pub(crate) fn is_dictionary(&self) -> bool {
         self.layout.dictionary
     }

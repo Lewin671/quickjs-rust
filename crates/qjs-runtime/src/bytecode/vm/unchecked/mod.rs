@@ -639,6 +639,24 @@ impl<'s, 'c, const OP: u8> OpInst<'s, 'c, OP> {
         self.raw().flags
     }
 
+    /// Verified specialized-binary (`Add` / `Sub` / `Mul`) instruction token
+    /// exposing verifier-proven `reg_a`, `reg_b`, `reg_c` without slice bounds
+    /// checks in `try_binary_miss`.
+    #[inline(always)]
+    pub(super) fn as_spec_bin(&self) -> SpecBinInst<'s, 'c> {
+        const {
+            assert!(
+                OP == RegOp::Add as u8 || OP == RegOp::Sub as u8 || OP == RegOp::Mul as u8,
+                "as_spec_bin requires Add, Sub, or Mul"
+            );
+        }
+        SpecBinInst {
+            ptr: self.ptr,
+            brand: self.brand,
+            _life: PhantomData,
+        }
+    }
+
     /// Verified non-terminator token aliasing `self.ptr` (`pc`) so shared
     /// post-arms like `finish_num_bin_hot` advance `pc` without keeping an
     /// extra `pc + 1` register live across the join block.
@@ -1021,6 +1039,39 @@ pub(super) struct FetchedInst<'s, 'c> {
     code_end: *const RegInst,
     brand: Brand<'s>,
     _life: PhantomData<&'c RegInst>,
+}
+
+/// Verified fetched `Add` / `Sub` / `Mul` instruction for `try_binary_miss`.
+/// Occupies a single pointer register (`ptr`) and exposes verifier-proven
+/// `Reg<'s>` operands so out-of-line numeric miss paths emit zero bounds checks.
+#[derive(Clone, Copy)]
+pub(super) struct SpecBinInst<'s, 'c> {
+    ptr: *const RegInst,
+    brand: Brand<'s>,
+    _life: PhantomData<&'c RegInst>,
+}
+
+impl<'s, 'c> SpecBinInst<'s, 'c> {
+    #[inline(always)]
+    pub(super) fn raw(&self) -> &'c RegInst {
+        // SAFETY: `self.ptr` points into the active frame's `'c`-live `VerifiedInsts` slice.
+        unsafe { &*self.ptr }
+    }
+
+    #[inline(always)]
+    pub(super) fn reg_a(&self) -> Reg<'s> {
+        Reg(self.raw().a as usize, self.brand)
+    }
+
+    #[inline(always)]
+    pub(super) fn reg_b(&self) -> Reg<'s> {
+        Reg(self.raw().b as usize, self.brand)
+    }
+
+    #[inline(always)]
+    pub(super) fn reg_c(&self) -> Reg<'s> {
+        Reg(self.raw().c as usize, self.brand)
+    }
 }
 
 /// Verified non-terminator fetched instruction without carrying `op` across

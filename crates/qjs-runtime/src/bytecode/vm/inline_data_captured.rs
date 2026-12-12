@@ -117,6 +117,9 @@ pub(super) fn try_store_local_global_cache(
     slot: usize,
     src: u16,
 ) -> bool {
+    if (meta.header_flags() & crate::bytecode::frame_bank::PROMOTED_GLOBALS) != 0 {
+        return false;
+    }
     if meta.has_global_binding_root()
         && meta.fast_global_guards(active)
         && meta
@@ -194,6 +197,9 @@ pub(super) fn try_store_const_local_global_cache(
     slot: usize,
     const_idx: usize,
 ) -> bool {
+    if (meta.header_flags() & crate::bytecode::frame_bank::PROMOTED_GLOBALS) != 0 {
+        return false;
+    }
     if meta.has_global_binding_root()
         && meta.fast_global_guards(active)
         && let Some(Some(cache)) = meta.bytecode().reg_code.local_global_caches.get(slot)

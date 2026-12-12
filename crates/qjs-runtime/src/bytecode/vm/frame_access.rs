@@ -309,6 +309,8 @@ pub(in crate::bytecode) struct ColdFrame {
     pub(in crate::bytecode) resume_dst: u16,
     pub(in crate::bytecode) with_stack: Vec<Value>,
     pub(in crate::bytecode) disposable_scopes: Vec<super::super::vm_dispose::DisposableScope>,
+    pub(in crate::bytecode) promoted_globals:
+        Option<Box<super::promoted_globals::PromotedGlobalsCache>>,
 }
 
 impl Default for ColdFrame {
@@ -337,6 +339,7 @@ impl Default for ColdFrame {
             resume_dst: 0,
             with_stack: Vec::new(),
             disposable_scopes: Vec::new(),
+            promoted_globals: None,
         }
     }
 }
@@ -427,6 +430,7 @@ impl ColdFrame {
         self.resume_dst = 0;
         self.with_stack.clear();
         self.disposable_scopes.clear();
+        self.promoted_globals = None;
     }
 }
 

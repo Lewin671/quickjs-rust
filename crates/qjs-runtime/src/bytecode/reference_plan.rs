@@ -143,12 +143,25 @@ impl ReferencePlan {
                 continue;
             };
             // A global Name site that reads the exact same name at its own
-            // start (either compound/update `draft.read == Some(draft.start)`
-            // or an immediate `Op::LoadGlobal(name)` on the RHS such as
+            // start (either compound/update `draft.read == Some(draft.start)`,
+            // an immediate `Op::LoadGlobal(name)` on the RHS, or a top-level
+            // hoisted `var` `Op::LoadLocal(slot)` of the same name such as
             // `x = x & i`) throws ReferenceError at `draft.start` before any
             // RHS effect when unresolvable, so it never needs a start check.
             let reads_same_at_start = draft.read == Some(draft.start)
-                || matches!(code.get(draft.start), Some(Op::LoadGlobal(n)) if n == &draft.name);
+                || matches!(code.get(draft.start), Some(Op::LoadGlobal(n)) if n == &draft.name)
+                || (static_simple_context
+                    && bytecode.global_scope
+                    && matches!(
+                        code.get(draft.start),
+                        Some(Op::LoadLocal(slot))
+                            if bytecode.locals.get(*slot).is_some_and(|l| {
+                                l.hoisted
+                                    && !l.parameter
+                                    && !l.compiler_temporary
+                                    && l.name == draft.name
+                            })
+                    ));
             let checked = target == ReferenceTarget::Name && !reads_same_at_start;
             // When `simple_context` is statically true (top-level Script/Module
             // or a function with no enclosing or inner `with`/direct `eval`),

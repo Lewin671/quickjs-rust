@@ -388,6 +388,10 @@ impl NamedStore {
             PrototypeState::value_write(mode);
         }
     }
+    #[inline(always)]
+    pub(crate) fn has_prototype_mode(&self) -> bool {
+        self.cold.mode().is_some()
+    }
     pub(crate) fn prototype_values_stable(&self) -> bool {
         self.cold.mode().is_some_and(|m| m.values_stable())
     }

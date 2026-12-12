@@ -43,19 +43,21 @@ use super::{AfterPc, Brand, CodeRef, Pc, RegWindow, SegmentTag, VerifiedInsts, V
 use crate::bytecode::frame_bank::{
     CLEAN_GLOBAL_SCRIPT, CLEAN_SIMPLE, DIRECT_EVAL_WITH_STACK, DIRECT_MUTABLE_UPVALUES,
     FAST_CAPTURED_CELLS, FAST_RECEIVED_INDEX_BITS, FrameHeader, FrameStorage, HAS_GLOBAL_ROOT,
-    LEXICAL_THIS, PREFIX, READONLY_UPVALUES, RECEIVER, STRICT, TARGET, clear_slot,
-    store_into_undefined_slot, store_slot,
+    LEXICAL_THIS, PREFIX, PROMOTED_GLOBALS, READONLY_UPVALUES, RECEIVER, STRICT, TARGET,
+    clear_slot, store_into_undefined_slot, store_slot,
 };
 use crate::bytecode::ir::{Bytecode, DirectLeafTemplate};
 use crate::bytecode::reg_code::{FLAG_SRC_LOCAL, NO_REG, RegInst, RegOp};
 use crate::bytecode::vm::ActiveFrameCache;
 use crate::bytecode::vm::frame_access::{ALL_LOCALS_FAST_READ, resolve_frame_bytecode_and_realm};
 use crate::bytecode::vm::inline_data::FrameMeta;
+use crate::bytecode::vm::promoted_globals::promoted_slots_mask;
 use crate::bytecode::vm_bindings::clone_local_value;
 use crate::bytecode::vm_call_fast::{
-    BorrowedCalleeAction, FAST_CALL_DIRECT_MUTABLE_UPVALUES, FAST_CALL_IN_DISPATCH,
-    FAST_CALL_KIND_MASK, FAST_CALL_NO_THIS, FAST_CALL_NO_UPVALUES, FAST_CALL_READONLY_UPVALUES,
-    FAST_CALL_SLOPPY_DIRECT, FAST_CALL_UNKNOWN, classify_borrowed_callee, resolve_fast_call_kind,
+    BorrowedCalleeAction, FAST_CALL_DIRECT_MUTABLE_UPVALUES, FAST_CALL_GLOBAL_ISOLATED,
+    FAST_CALL_IN_DISPATCH, FAST_CALL_KIND_MASK, FAST_CALL_NO_THIS, FAST_CALL_NO_UPVALUES,
+    FAST_CALL_READONLY_UPVALUES, FAST_CALL_SLOPPY_DIRECT, FAST_CALL_UNKNOWN,
+    classify_borrowed_callee, resolve_fast_call_kind,
 };
 use crate::bytecode::vm_fast_native::try_fast_native_borrowed_args_values;
 use crate::context::{ActivationContext, CallSlotRef, Realm};
@@ -63,8 +65,9 @@ use crate::property::atom::AtomDomain;
 use crate::{Function, Value};
 
 #[inline(always)]
-fn plain_call_admits_in_dispatch(func: &Function, raw_kind: u8) -> bool {
+fn plain_call_admits_in_dispatch(func: &Function, raw_kind: u8, caller_flags: u32) -> bool {
     (raw_kind & FAST_CALL_IN_DISPATCH) != 0
+        && ((caller_flags & PROMOTED_GLOBALS) == 0 || (raw_kind & FAST_CALL_GLOBAL_ISOLATED) != 0)
         && ((raw_kind & FAST_CALL_NO_THIS) != 0 || (func.is_strict && !func.lexical_this))
         && func.lexical_scope_proof.get() == 0
 }
@@ -840,7 +843,10 @@ impl<'c> FastCtx<'c> {
                     }
                     return None;
                 }
-                if ((raw_kind & FAST_CALL_NO_THIS) == 0 && (!func.is_strict || func.lexical_this))
+                if ((cur.header_flags & PROMOTED_GLOBALS) != 0
+                    && (raw_kind & FAST_CALL_GLOBAL_ISOLATED) == 0)
+                    || ((raw_kind & FAST_CALL_NO_THIS) == 0
+                        && (!func.is_strict || func.lexical_this))
                     || func.lexical_scope_proof.get() != 0
                 {
                     return None;
@@ -915,7 +921,7 @@ impl<'c> FastCtx<'c> {
                         && let Some(f) = val.as_function()
                     {
                         let rk = f.fast_call_kind.get();
-                        if plain_call_admits_in_dispatch(f, rk) {
+                        if plain_call_admits_in_dispatch(f, rk, cur.header_flags) {
                             Some((f.clone(), rk))
                         } else {
                             None
@@ -974,7 +980,8 @@ impl<'c> FastCtx<'c> {
                         && let Some(f) = val.as_function()
                     {
                         let rk = f.fast_call_kind.get();
-                        plain_call_admits_in_dispatch(f, rk).then(|| (f.clone(), rk))
+                        plain_call_admits_in_dispatch(f, rk, cur.header_flags)
+                            .then(|| (f.clone(), rk))
                     } else {
                         None
                     }
@@ -993,8 +1000,9 @@ impl<'c> FastCtx<'c> {
                         let param_base = usize::from(tpl.contiguous_param_base);
                         let copy_count = argc.min(usize::from(tpl.param_count));
                         let all_fast = (active_ref.fast_local_flags & ALL_LOCALS_FAST_READ) != 0;
-                        let copy_one = |k: usize, arg_slot: usize| -> bool {
-                            if all_fast || fast_read_slot_128(active_ref, arg_slot) {
+                        let mut args_ok = true;
+                        for (k, arg_slot) in [(0, arg0), (1, arg1)].into_iter().take(argc) {
+                            let ok = if all_fast || fast_read_slot_128(active_ref, arg_slot) {
                                 if k < copy_count {
                                     store_into_undefined_slot(
                                         &mut *callee_regs_ptr.add(param_base + k),
@@ -1014,20 +1022,15 @@ impl<'c> FastCtx<'c> {
                                 }
                             } else {
                                 false
+                            };
+                            if !ok {
+                                if k == 1 && copy_count >= 1 {
+                                    clear_slot(&mut *callee_regs_ptr.add(param_base));
+                                }
+                                args_ok = false;
+                                break;
                             }
-                        };
-                        let args_ok = if argc == 0 {
-                            true
-                        } else if !copy_one(0, arg0) {
-                            false
-                        } else if argc == 1 || copy_one(1, arg1) {
-                            true
-                        } else {
-                            if copy_count >= 1 {
-                                clear_slot(&mut *callee_regs_ptr.add(param_base));
-                            }
-                            false
-                        };
+                        }
                         if args_ok {
                             let next_ptr = frame_ptr.add(1);
                             let (callee_flags, callee_active_ptr, active_flag) = self
@@ -1152,7 +1155,7 @@ impl<'c> FastCtx<'c> {
                     dst,
                 ),
                 BorrowedCalleeAction::JsLeaf { func, kind } => {
-                    if !plain_call_admits_in_dispatch(&func, kind) {
+                    if !plain_call_admits_in_dispatch(&func, kind, cur.header_flags) {
                         return None;
                     }
                     self.push_owned_values_frame(
@@ -1206,6 +1209,13 @@ impl<'c> FastCtx<'c> {
             if !meta.can_fast_read_global(active_ref, cache) {
                 return None;
             }
+            if (cur.header_flags & PROMOTED_GLOBALS) != 0
+                && cache.mirror_slot != NO_REG
+                && usize::from(cache.mirror_slot) < 64
+                && (promoted_slots_mask(active_ref) & (1_u64 << cache.mirror_slot)) != 0
+            {
+                return None;
+            }
             let action = cache.load_borrowed_callee(cur.realm())?;
             let args_fast = (active_ref.fast_local_flags & ALL_LOCALS_FAST_READ) != 0
                 || (argc == 0
@@ -1213,7 +1223,7 @@ impl<'c> FastCtx<'c> {
                         && (argc < 2 || fast_read_slot_128(active_ref, arg1))));
             match action {
                 BorrowedCalleeAction::JsLeaf { func, kind } => {
-                    if !plain_call_admits_in_dispatch(&func, kind) {
+                    if !plain_call_admits_in_dispatch(&func, kind, cur.header_flags) {
                         return None;
                     }
                     if args_fast {
@@ -1592,7 +1602,10 @@ impl<'c> FastCtx<'c> {
                 }
                 return None;
             }
-            if func.lexical_scope_proof.get() != 0 {
+            if func.lexical_scope_proof.get() != 0
+                || ((cur.header_flags & PROMOTED_GLOBALS) != 0
+                    && (raw_kind & FAST_CALL_GLOBAL_ISOLATED) == 0)
+            {
                 return None;
             }
             if resolved {

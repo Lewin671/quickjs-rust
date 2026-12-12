@@ -96,7 +96,7 @@ impl ObjectRef {
                     None => break,
                     Some(Prototype::Object(parent)) => {
                         if parent.is_symbol_primitive()
-                            || parent.is_typed_array_exotic()
+                            || parent.blocks_inline_object_props()
                             || parent.is_module_namespace_exotic()
                             || parent.is_array_prototype_exotic()
                         {

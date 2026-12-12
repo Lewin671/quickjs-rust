@@ -24,6 +24,11 @@ pub(super) const FAST_CALL_READONLY_UPVALUES: u8 = 3;
 pub(super) const FAST_CALL_DIRECT_MUTABLE_UPVALUES: u8 = 4;
 pub(super) const FAST_CALL_SLOPPY_DIRECT: u8 = 5;
 pub(super) const FAST_CALL_KIND_MASK: u8 = 0x07;
+/// Function has no upvalues, no `this`, is in-dispatch eligible, and its
+/// bytecode contains only pure local/const/arithmetic/branch/return ops that
+/// can never read or mutate `globalThis` or call arbitrary JS. Safe to call
+/// in-dispatch even while the caller holds `PROMOTED_GLOBALS`.
+pub(super) const FAST_CALL_GLOBAL_ISOLATED: u8 = 0x08;
 pub(super) const FAST_CALL_NO_THIS: u8 = 0x10;
 pub(super) const FAST_CALL_IN_DISPATCH: u8 = 0x20;
 pub(super) const FAST_CALL_CLEAN_SIMPLE: u8 = 0x40;
@@ -88,6 +93,12 @@ fn classify_direct_leaf_kind(
             && (!func.lexical_this || !tpl.uses_this)
         {
             raw |= FAST_CALL_IN_DISPATCH;
+            if base_kind == FAST_CALL_NO_UPVALUES
+                && (raw & FAST_CALL_NO_THIS) != 0
+                && tpl.is_global_isolated
+            {
+                raw |= FAST_CALL_GLOBAL_ISOLATED;
+            }
         }
     }
     Some(raw)
@@ -235,6 +246,9 @@ pub(super) fn compute_static_no_capture_fast_call_kind(
             && (!lexical_this || !tpl.uses_this)
         {
             raw |= FAST_CALL_IN_DISPATCH;
+            if (raw & FAST_CALL_NO_THIS) != 0 && tpl.is_global_isolated {
+                raw |= FAST_CALL_GLOBAL_ISOLATED;
+            }
         }
     }
     raw

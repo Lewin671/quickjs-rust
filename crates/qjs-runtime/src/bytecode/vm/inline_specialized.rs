@@ -10,7 +10,7 @@
 use super::cold_if_fast;
 use super::frame_access::ActiveFrameCache;
 use super::inline_data::{self, FrameMeta};
-use super::unchecked::{OpInst, RegWindow, VerifiedTables};
+use super::unchecked::{FrameRef, OpInst, RegWindow, VerifiedTables};
 use crate::Value;
 use crate::bytecode::frame_bank::{clear_slot_cold, store_bool_slot, store_number_slot};
 use crate::bytecode::reg_code::{
@@ -44,12 +44,11 @@ fn debug_check_spec_bin(
 
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn try_add<'s, const SLOW: bool>(
+pub(super) fn try_add<'s, 'c, const SLOW: bool>(
     regs: &mut RegWindow<'s, '_>,
-    tables: &VerifiedTables<'s, '_>,
+    frame: FrameRef<'s, 'c>,
     active: &ActiveFrameCache,
-    meta: FrameMeta<'_>,
-    inst: OpInst<'s, '_, { RegOp::Add as u8 }>,
+    inst: OpInst<'s, 'c, { RegOp::Add as u8 }>,
 ) -> bool {
     let flags = inst.flags();
     let dst = inst.reg_a();
@@ -79,17 +78,16 @@ pub(super) fn try_add<'s, const SLOW: bool>(
         }
         return true;
     }
-    inline_data::try_binary_miss(regs.as_slice_mut(tables), active, meta, inst.raw())
+    inline_data::try_binary_miss(regs.reborrow(), frame, inst.as_spec_bin())
 }
 
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn try_sub<'s, const SLOW: bool>(
+pub(super) fn try_sub<'s, 'c, const SLOW: bool>(
     regs: &mut RegWindow<'s, '_>,
-    tables: &VerifiedTables<'s, '_>,
+    frame: FrameRef<'s, 'c>,
     active: &ActiveFrameCache,
-    meta: FrameMeta<'_>,
-    inst: OpInst<'s, '_, { RegOp::Sub as u8 }>,
+    inst: OpInst<'s, 'c, { RegOp::Sub as u8 }>,
 ) -> bool {
     let flags = inst.flags();
     let dst = inst.reg_a();
@@ -119,17 +117,16 @@ pub(super) fn try_sub<'s, const SLOW: bool>(
         }
         return true;
     }
-    inline_data::try_binary_miss(regs.as_slice_mut(tables), active, meta, inst.raw())
+    inline_data::try_binary_miss(regs.reborrow(), frame, inst.as_spec_bin())
 }
 
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn try_mul<'s, const SLOW: bool>(
+pub(super) fn try_mul<'s, 'c, const SLOW: bool>(
     regs: &mut RegWindow<'s, '_>,
-    tables: &VerifiedTables<'s, '_>,
+    frame: FrameRef<'s, 'c>,
     active: &ActiveFrameCache,
-    meta: FrameMeta<'_>,
-    inst: OpInst<'s, '_, { RegOp::Mul as u8 }>,
+    inst: OpInst<'s, 'c, { RegOp::Mul as u8 }>,
 ) -> bool {
     let flags = inst.flags();
     let dst = inst.reg_a();
@@ -159,7 +156,7 @@ pub(super) fn try_mul<'s, const SLOW: bool>(
         }
         return true;
     }
-    inline_data::try_binary_miss(regs.as_slice_mut(tables), active, meta, inst.raw())
+    inline_data::try_binary_miss(regs.reborrow(), frame, inst.as_spec_bin())
 }
 
 #[cfg_attr(debug_assertions, inline(never))]

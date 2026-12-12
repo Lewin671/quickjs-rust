@@ -21,8 +21,15 @@ pub(in crate::bytecode) fn run_fast_generator_segment(
     storage: &mut frame_bank::FrameStorage,
     active: &mut ActiveFrameCache,
     root_env: &crate::context::ActivationContext,
+    warm_fast_frame: bool,
 ) -> Option<(usize, unchecked::SegmentTag, RegInst, usize)> {
-    unchecked::resume_fast_generator_segment(storage, active, root_env, DispatchSegment::<false>)
+    unchecked::resume_fast_generator_segment(
+        storage,
+        active,
+        root_env,
+        warm_fast_frame,
+        DispatchSegment::<false>,
+    )
 }
 
 impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for DispatchSegment<SLOW> {
@@ -257,7 +264,9 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                             RegOp::LoadThis => {
                                 let inst = fetched.narrow::<{ RegOp::LoadThis as u8 }>();
                                 crate::diagnostics::count!(dispatched_global_binding_ops);
-                                if (frame.header_flags() & DIRECT_EVAL_WITH_STACK) == 0
+                                if (frame.header_flags()
+                                    & (DIRECT_EVAL_WITH_STACK | frame_bank::PROMOTED_GLOBALS))
+                                    == 0
                                     && let Some(receiver) = frame.meta().initialized_receiver()
                                 {
                                     frame_bank::copy_value_into_slot(
@@ -673,13 +682,8 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                             RegOp::Add => {
                                 let inst = fetched.narrow::<{ RegOp::Add as u8 }>();
                                 crate::diagnostics::count!(dispatched_numeric_ops);
-                                let tables = frame.tables();
                                 if inline_specialized::try_add::<SLOW>(
-                                    &mut regs,
-                                    &tables,
-                                    active,
-                                    frame.meta(),
-                                    inst,
+                                    &mut regs, frame, active, inst,
                                 ) {
                                     break 'seq inst.step();
                                 }
@@ -688,13 +692,8 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                             RegOp::Sub => {
                                 let inst = fetched.narrow::<{ RegOp::Sub as u8 }>();
                                 crate::diagnostics::count!(dispatched_numeric_ops);
-                                let tables = frame.tables();
                                 if inline_specialized::try_sub::<SLOW>(
-                                    &mut regs,
-                                    &tables,
-                                    active,
-                                    frame.meta(),
-                                    inst,
+                                    &mut regs, frame, active, inst,
                                 ) {
                                     break 'seq inst.step();
                                 }
@@ -703,13 +702,8 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                             RegOp::Mul => {
                                 let inst = fetched.narrow::<{ RegOp::Mul as u8 }>();
                                 crate::diagnostics::count!(dispatched_numeric_ops);
-                                let tables = frame.tables();
                                 if inline_specialized::try_mul::<SLOW>(
-                                    &mut regs,
-                                    &tables,
-                                    active,
-                                    frame.meta(),
-                                    inst,
+                                    &mut regs, frame, active, inst,
                                 ) {
                                     break 'seq inst.step();
                                 }

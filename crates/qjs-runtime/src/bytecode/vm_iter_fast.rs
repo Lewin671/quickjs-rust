@@ -393,12 +393,13 @@ fn step_string_iterator(iter_obj: &ObjectRef) -> FastStepOutcome {
 /// suspended plain generators, reading `iterator_slot` (`raw.b`) and
 /// `next_slot` (`raw.c`) directly in place without copying or clearing either
 /// local slot.
-#[inline(always)]
+#[inline(never)]
 pub(in crate::bytecode) fn try_fast_iterator_step_in_regs(
     regs_slice: &mut [Value],
     active: &super::vm::ActiveFrameCache,
     realm: &Realm,
     raw: &RegInst,
+    header_flags: u32,
 ) -> bool {
     let done_slot = raw.imm as usize;
     let iter_slot = raw.b as usize;
@@ -415,18 +416,29 @@ pub(in crate::bytecode) fn try_fast_iterator_step_in_regs(
     if !hot_ok {
         return false;
     }
-    let dst = raw.a as usize;
-    let outcome = if let Some(NativeFunction::GeneratorPrototypeNext) = regs_slice[next_slot]
+    let Some(native_kind) = regs_slice[next_slot]
         .as_function()
         .and_then(|f| f.native_kind())
-    {
-        match regs_slice[iter_slot].as_object() {
-            Some(iter_obj) => super::vm_generator::try_fast_resume_generator_next(iter_obj),
-            None => FastStepOutcome::Fallback,
-        }
-    } else {
-        try_step_builtin_iterator(&regs_slice[iter_slot], &regs_slice[next_slot], realm)
+    else {
+        return false;
     };
+    let Some(iter_obj) = regs_slice[iter_slot].as_object() else {
+        return false;
+    };
+    let outcome = match native_kind {
+        NativeFunction::ArrayIteratorPrototypeNext => step_array_iterator(iter_obj, realm),
+        NativeFunction::GeneratorPrototypeNext => {
+            if (header_flags & crate::bytecode::frame_bank::PROMOTED_GLOBALS) != 0 {
+                return false;
+            }
+            super::vm_generator::try_fast_resume_generator_next(iter_obj)
+        }
+        NativeFunction::SetIteratorPrototypeNext => step_set_iterator(iter_obj, realm),
+        NativeFunction::MapIteratorPrototypeNext => step_map_iterator(iter_obj, realm),
+        NativeFunction::StringIteratorPrototypeNext => step_string_iterator(iter_obj),
+        _ => return false,
+    };
+    let dst = raw.a as usize;
     match outcome {
         FastStepOutcome::Value(val) => {
             store_bool_slot(&mut regs_slice[done_slot], false);

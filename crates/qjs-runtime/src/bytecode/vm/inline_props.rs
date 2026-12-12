@@ -72,7 +72,7 @@ fn try_fast_get_named_same_reg_slow(
 #[inline(never)]
 fn try_fast_get_named_same_reg(slot: &mut Value, meta: FrameMeta<'_>, site: &NamedGetSite) -> bool {
     if let crate::ValueView::Object(receiver) = slot.view()
-        && !receiver.is_typed_array_exotic()
+        && !receiver.blocks_inline_object_props()
         && !crate::symbol::is_symbol_primitive(receiver)
     {
         let mut out = Value::undefined();
@@ -242,7 +242,10 @@ pub(super) fn try_fast_get_named_op<'s, const SLOW: bool>(
             pair
         }
         GetNamedTarget::This => {
-            if (meta.header_flags() & DIRECT_EVAL_WITH_STACK) != 0 {
+            if (meta.header_flags()
+                & (DIRECT_EVAL_WITH_STACK | crate::bytecode::frame_bank::PROMOTED_GLOBALS))
+                != 0
+            {
                 return false;
             }
             let Some(receiver) = meta.initialized_receiver() else {
@@ -263,7 +266,7 @@ pub(super) fn try_fast_get_named_op<'s, const SLOW: bool>(
                 }
             }
             if let Some(receiver) = obj_ref.as_object() {
-                if !receiver.is_typed_array_exotic()
+                if !receiver.blocks_inline_object_props()
                     && !crate::symbol::is_symbol_primitive(receiver)
                 {
                     match site.cache.get_mono_own_shared(domain, receiver) {
@@ -434,7 +437,7 @@ pub(super) fn fast_get_named_hot_into(
 ) -> bool {
     match object.view() {
         crate::ValueView::Object(receiver)
-            if !receiver.is_typed_array_exotic()
+            if !receiver.blocks_inline_object_props()
                 && !crate::symbol::is_symbol_primitive(receiver) =>
         {
             site.cache.get_hot_own_shared_into(
@@ -466,7 +469,10 @@ pub(super) fn try_fast_get_this_method_named(
     dst: u16,
     site: &NamedGetSite,
 ) -> bool {
-    if meta.direct_eval_with_stack() {
+    if (meta.header_flags()
+        & (DIRECT_EVAL_WITH_STACK | crate::bytecode::frame_bank::PROMOTED_GLOBALS))
+        != 0
+    {
         return false;
     }
     let Some(receiver) = meta.initialized_receiver() else {
@@ -602,7 +608,7 @@ fn fast_get_named_method_into(
 ) -> bool {
     let receiver = match object.view() {
         crate::ValueView::Object(receiver)
-            if !receiver.is_typed_array_exotic()
+            if !receiver.blocks_inline_object_props()
                 && !crate::symbol::is_symbol_primitive(receiver) =>
         {
             receiver
@@ -1475,7 +1481,7 @@ fn read_computed_prop_refs(obj_ref: &Value, key_ref: &Value) -> Option<Value> {
         crate::ValueView::String(name) => match obj_ref.view() {
             crate::ValueView::Object(receiver)
                 if !crate::symbol::is_symbol_primitive(receiver)
-                    && !receiver.is_typed_array_exotic() =>
+                    && !receiver.blocks_inline_object_props() =>
             {
                 match receiver.own_data_property_read_string(name) {
                     crate::value::OwnDataPropertyRead::Data(value) => Some(value),
@@ -1485,7 +1491,7 @@ fn read_computed_prop_refs(obj_ref: &Value, key_ref: &Value) -> Option<Value> {
                                 None => true,
                                 Some(crate::Prototype::Object(proto)) => {
                                     proto.prototype_slot().is_none()
-                                        && !proto.is_typed_array_exotic()
+                                        && !proto.blocks_inline_object_props()
                                         && !proto.is_module_namespace_exotic()
                                         && proto.string_data().is_none()
                                         && matches!(
