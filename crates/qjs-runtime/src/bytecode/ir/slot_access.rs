@@ -53,20 +53,10 @@ pub(super) fn is_reg_code_global_isolated(insts: &[crate::bytecode::reg_code::Re
     })
 }
 
-pub(super) fn compute_promote_ro_upvalues(
+fn backward_branch_loop_span(
     insts: &[crate::bytecode::reg_code::RegInst],
-    received_upvalues_len: usize,
-    received_upvalue_mask: u128,
-) -> bool {
-    use crate::bytecode::reg_code::{
-        FLAG_BIN_LHS_LOCAL, FLAG_BIN_RHS_LOCAL, FLAG_CMP_LHS_LOCAL, FLAG_CMP_RHS_LOCAL,
-        FLAG_GET_KEY_LOCAL, FLAG_GET_OBJ_LOCAL, FLAG_SET_NAMED_OBJ_LOCAL, FLAG_SET_NAMED_VAL_LOCAL,
-        FLAG_SRC_LOCAL, FLAG_UNARY_SRC_LOCAL, NO_REG, RegOp,
-    };
-    if received_upvalues_len == 0 || received_upvalues_len > 8 || (received_upvalue_mask >> 64) != 0
-    {
-        return false;
-    }
+) -> Option<(usize, usize)> {
+    use crate::bytecode::reg_code::RegOp;
     let mut min_loop = usize::MAX;
     let mut max_loop = 0_usize;
     for (pc, inst) in insts.iter().enumerate() {
@@ -90,9 +80,26 @@ pub(super) fn compute_promote_ro_upvalues(
             }
         }
     }
-    if min_loop > max_loop {
+    (min_loop <= max_loop).then_some((min_loop, max_loop))
+}
+
+pub(super) fn compute_promote_ro_upvalues(
+    insts: &[crate::bytecode::reg_code::RegInst],
+    received_upvalues_len: usize,
+    received_upvalue_mask: u128,
+) -> bool {
+    use crate::bytecode::reg_code::{
+        FLAG_BIN_LHS_LOCAL, FLAG_BIN_RHS_LOCAL, FLAG_CMP_LHS_LOCAL, FLAG_CMP_RHS_LOCAL,
+        FLAG_GET_KEY_LOCAL, FLAG_GET_OBJ_LOCAL, FLAG_SET_NAMED_OBJ_LOCAL, FLAG_SET_NAMED_VAL_LOCAL,
+        FLAG_SRC_LOCAL, FLAG_UNARY_SRC_LOCAL, NO_REG, RegOp,
+    };
+    if received_upvalues_len == 0 || received_upvalues_len > 8 || (received_upvalue_mask >> 64) != 0
+    {
         return false;
     }
+    let Some((min_loop, max_loop)) = backward_branch_loop_span(insts) else {
+        return false;
+    };
     let ro_mask = received_upvalue_mask as u64;
     let has_ro = |slot: u16| slot < 64 && (ro_mask & (1_u64 << slot)) != 0;
     let mut reads_ro = false;
@@ -101,7 +108,33 @@ pub(super) fn compute_promote_ro_upvalues(
             RegOp::StoreGlobalStrict
             | RegOp::StoreGlobalSloppy
             | RegOp::StoreLocalOrGlobalSloppy
-            | RegOp::UpdateGlobal => return false,
+            | RegOp::UpdateGlobal
+            | RegOp::New
+            | RegOp::NewSpread
+            | RegOp::SuperCall
+            | RegOp::SuperCallSpread
+            | RegOp::CallSpread
+            | RegOp::CallResolvedSpread
+            | RegOp::CallDirectEval
+            | RegOp::CallDirectEvalSpread
+            | RegOp::NewObjectLiteral
+            | RegOp::NewObjectDataLiteral
+            | RegOp::NewArray
+            | RegOp::NewConstArray
+            | RegOp::NewFunction
+            | RegOp::NewClass
+            | RegOp::GetIterator
+            | RegOp::GetAsyncIterator
+            | RegOp::IteratorStep
+            | RegOp::EnumerateKeys
+            | RegOp::ForInKeyIsEnumerable
+            | RegOp::Yield
+            | RegOp::YieldDelegate
+            | RegOp::Await
+            | RegOp::EnterTry
+            | RegOp::Throw
+            | RegOp::DeleteIdent
+            | RegOp::DeleteProp => return false,
             RegOp::BinaryGlobal => {
                 if inst.imm >= 2 {
                     return false;
@@ -174,6 +207,28 @@ pub(super) fn compute_promote_ro_upvalues(
         }
     }
     reads_ro
+}
+
+pub(super) fn compute_promote_extra_globals(
+    insts: &[crate::bytecode::reg_code::RegInst],
+    received_upvalues_len: usize,
+) -> bool {
+    use crate::bytecode::reg_code::RegOp;
+    if received_upvalues_len != 0 {
+        return false;
+    }
+    let Some((min_loop, max_loop)) = backward_branch_loop_span(insts) else {
+        return false;
+    };
+    insts[min_loop..=max_loop].iter().any(|inst| {
+        matches!(
+            inst.op,
+            RegOp::StoreGlobalStrict
+                | RegOp::StoreGlobalSloppy
+                | RegOp::StoreLocalOrGlobalSloppy
+                | RegOp::UpdateGlobal
+        ) || (inst.op == RegOp::BinaryGlobal && inst.imm >= 2)
+    })
 }
 
 use super::{CatchScope, ObjectRestExclusion, Op, decode_index_receiver};

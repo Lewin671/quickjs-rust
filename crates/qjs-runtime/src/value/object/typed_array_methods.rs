@@ -21,7 +21,7 @@ impl ObjectRef {
             .and_then(|cold| cold.typed_array_slots.get())
     }
 
-    #[inline(always)]
+    #[inline]
     pub(crate) fn is_typed_array_exotic(&self) -> bool {
         self.0.flag(super::flags::TYPED_ARRAY)
     }

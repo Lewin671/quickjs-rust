@@ -7,8 +7,8 @@ use super::DirectCallSlots;
 use super::frame_bank::{
     CLEAN_GLOBAL_SCRIPT, CLEAN_SIMPLE, CONSTRUCT, CONSTRUCT_DERIVED, DIRECT_EVAL_WITH_STACK,
     DIRECT_MUTABLE_UPVALUES, FAST_CAPTURED_CELLS, HAS_GLOBAL_ROOT, HAS_MODULE_IMPORTS,
-    HAS_REALM_LEXICALS, PREFIX, READONLY_UPVALUES, RECEIVER, REFERENCE_HOOKS, ROOT_FULL_ENV,
-    STRICT, store_slot,
+    HAS_REALM_LEXICALS, PREFIX, PROMOTE_EXTRA_GLOBALS, PROMOTE_RO_UPVALUES, READONLY_UPVALUES,
+    RECEIVER, REFERENCE_HOOKS, ROOT_FULL_ENV, STRICT, store_slot,
 };
 use super::frame_program::FrameBytecode;
 use super::ir::Bytecode;
@@ -820,6 +820,17 @@ impl<'a, 's> Vm<'a, 's> {
             (0_u32, 0_u128, 0_u128)
         };
         let strict_flag = if func.is_strict { STRICT } else { 0 };
+        let promo_flag =
+            if kind == FAST_CALL_READONLY_UPVALUES && tpl.ro_upvalue_promotion_enabled() {
+                PROMOTE_RO_UPVALUES
+            } else if kind == FAST_CALL_NO_UPVALUES
+                && tpl.promote_extra_globals
+                && func.creation_context().imports().is_empty()
+            {
+                PROMOTE_EXTRA_GLOBALS
+            } else {
+                0
+            };
         active.slow_flags = 0;
         active.fast_local_flags = tpl.fast_local_flags;
         active.active_reference_count = 0;
@@ -833,7 +844,7 @@ impl<'a, 's> Vm<'a, 's> {
         active.realm_binding_slots = realm_binding_slots;
         active.realm_binding_generation = u64::MAX;
         Some((
-            kind_flag | strict_flag | CLEAN_SIMPLE,
+            kind_flag | strict_flag | promo_flag | CLEAN_SIMPLE,
             tpl.local_init_mask as u32,
         ))
     }
@@ -1061,9 +1072,20 @@ impl<'a, 's> Vm<'a, 's> {
             }
             let clean_eligible = !tpl.has_dynamic_high_locals && !reference_hooks && !forcing;
             let (clean, ims, rbs) = match kind {
-                FAST_CALL_NO_UPVALUES => (clean_eligible, 0_u128, 0_u128),
+                FAST_CALL_NO_UPVALUES => {
+                    if !forcing
+                        && tpl.promote_extra_globals
+                        && func.creation_context().imports().is_empty()
+                    {
+                        flags |= PROMOTE_EXTRA_GLOBALS;
+                    }
+                    (clean_eligible, 0_u128, 0_u128)
+                }
                 FAST_CALL_READONLY_UPVALUES => {
                     flags |= READONLY_UPVALUES;
+                    if clean_eligible && tpl.ro_upvalue_promotion_enabled() {
+                        flags |= PROMOTE_RO_UPVALUES;
+                    }
                     let ro_slots = bytecode
                         .direct_readonly_received_upvalue_slots()
                         .expect("verified readonly upvalue slots");

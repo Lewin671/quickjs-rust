@@ -91,6 +91,7 @@ fn classify_direct_leaf_kind(
         ) && tpl.contiguous_param_base != NO_REG
             && !bytecode.reg_code.insts.is_empty()
             && (!func.lexical_this || !tpl.uses_this)
+            && (base_kind != FAST_CALL_NO_UPVALUES || !tpl.promote_extra_globals)
         {
             raw |= FAST_CALL_IN_DISPATCH;
             if base_kind == FAST_CALL_NO_UPVALUES
@@ -244,6 +245,7 @@ pub(super) fn compute_static_no_capture_fast_call_kind(
         if tpl.contiguous_param_base != NO_REG
             && !bytecode.reg_code.insts.is_empty()
             && (!lexical_this || !tpl.uses_this)
+            && !tpl.promote_extra_globals
         {
             raw |= FAST_CALL_IN_DISPATCH;
             if (raw & FAST_CALL_NO_THIS) != 0 && tpl.is_global_isolated {

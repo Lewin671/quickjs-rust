@@ -21,8 +21,8 @@ use crate::{
 use super::super::frame_bank::{
     CLEAN_GLOBAL_SCRIPT, CLEAN_SIMPLE, DIRECT_EVAL_WITH_STACK, DIRECT_MUTABLE_UPVALUES,
     FAST_CAPTURED_CELLS, FAST_RECEIVED_INDEX_BITS, FrameHeader, HAS_GLOBAL_ROOT,
-    HAS_MODULE_IMPORTS, PREFIX, READONLY_UPVALUES, REFERENCE_HOOKS, ROOT_FULL_ENV,
-    STOP_AT_PROLOGUE, STRICT, store_slot,
+    HAS_MODULE_IMPORTS, PREFIX, PROMOTE_RO_UPVALUES, READONLY_UPVALUES, REFERENCE_HOOKS,
+    ROOT_FULL_ENV, STOP_AT_PROLOGUE, STRICT, store_slot,
 };
 use super::super::frame_program::FrameBytecode;
 use super::super::reference_admission::AdmissionContext;
@@ -1051,7 +1051,7 @@ impl<'a> Vm<'a, '_> {
             cold.local_init_extra.resize(num_locals - 128, false);
         }
         let header = self.top_header_mut();
-        header.flags &= !(CLEAN_SIMPLE | FAST_CAPTURED_CELLS);
+        header.flags &= !(CLEAN_SIMPLE | FAST_CAPTURED_CELLS | PROMOTE_RO_UPVALUES);
         header.cold = Some(cold);
     }
 

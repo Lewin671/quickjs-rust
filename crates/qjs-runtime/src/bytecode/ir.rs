@@ -612,11 +612,38 @@ pub(super) struct DirectLeafTemplate {
     pub(super) is_global_isolated: bool,
     /// True when this direct-leaf function has 1..=8 received upvalues all
     /// `< 64`, contains a backward-branch loop whose span reads at least one
-    /// received upvalue, and that loop span performs no global-binding writes.
-    /// Admits segment-scoped `PROMOTED_RO_UPVALUES` promotion when classified
+    /// received upvalue, and that loop span performs no global-binding writes
+    /// or allocation/construct/iteration/exception ops. Admits segment-scoped
+    /// `PROMOTED_RO_UPVALUES` promotion when classified
     /// `FAST_CALL_READONLY_UPVALUES`.
     pub(super) promote_ro_upvalues: bool,
+    /// True when this direct-leaf function has no received upvalues and
+    /// contains a backward-branch loop mutating unresolved globals. Admits
+    /// depth-0 `PROMOTE_EXTRA_GLOBALS` numeric global slot promotion.
+    pub(super) promote_extra_globals: bool,
+    /// Adaptive saturation counter of mid-segment `PROMOTED_RO_UPVALUES`
+    /// demotions on this bytecode; once it reaches [`RO_UPVALUE_DEMOTE_LIMIT`],
+    /// RO-upvalue promotion is skipped on future calls to eliminate thrashing.
+    pub(super) ro_upvalue_demotes: std::cell::Cell<u8>,
     pub(super) clean_active: super::vm::ActiveFrameCache,
+}
+
+pub(in crate::bytecode) const RO_UPVALUE_DEMOTE_LIMIT: u8 = 4;
+
+impl DirectLeafTemplate {
+    #[inline(always)]
+    pub(in crate::bytecode) fn ro_upvalue_promotion_enabled(&self) -> bool {
+        self.promote_ro_upvalues && self.ro_upvalue_demotes.get() < RO_UPVALUE_DEMOTE_LIMIT
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn note_ro_upvalue_demote(&self, delta: u8) {
+        let cur = self.ro_upvalue_demotes.get();
+        if cur < RO_UPVALUE_DEMOTE_LIMIT {
+            self.ro_upvalue_demotes
+                .set(cur.saturating_add(delta).min(RO_UPVALUE_DEMOTE_LIMIT));
+        }
+    }
 }
 
 /// Compiled bytecode for a script.
@@ -1175,6 +1202,13 @@ impl Bytecode {
             received_upvalues.len(),
             received_upvalue_mask,
         );
+        let promote_extra_globals = !self.cached_contains_direct_eval
+            && !self.binding_plan.dynamic_scope_tree
+            && !self.direct_eval_code
+            && slot_access::compute_promote_extra_globals(
+                &self.reg_code.insts,
+                received_upvalues.len(),
+            );
         Some(Box::new(DirectLeafTemplate {
             num_registers: self.reg_code.num_registers,
             uses_this: self.cached_uses_lexical_this,
@@ -1203,6 +1237,8 @@ impl Bytecode {
             full_frame_direct_mutable_eligible,
             is_global_isolated,
             promote_ro_upvalues,
+            promote_extra_globals,
+            ro_upvalue_demotes: std::cell::Cell::new(0),
             clean_active,
         }))
     }

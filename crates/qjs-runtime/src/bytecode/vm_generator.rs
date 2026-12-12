@@ -816,7 +816,14 @@ fn finish_generator_non_yield(
             cold.active_reference_count = cached_active.active_reference_count;
             cold.binding_scope_raw = cached_active.binding_scope_raw;
         }
-        materialize_fast_frames(&mut data.storage, 0, fast_depth, exit_pc, cached_active);
+        materialize_fast_frames(
+            &mut data.storage,
+            0,
+            fast_depth,
+            exit_pc,
+            matches!(exit_tag, SegmentTag::Miss),
+            cached_active,
+        );
         if matches!(exit_tag, SegmentTag::Miss)
             && let Some(top) = data.storage.frames.last_mut()
         {

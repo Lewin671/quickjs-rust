@@ -43,8 +43,8 @@ use super::{AfterPc, Brand, CodeRef, Pc, RegWindow, SegmentTag, VerifiedInsts, V
 use crate::bytecode::frame_bank::{
     CLEAN_GLOBAL_SCRIPT, CLEAN_SIMPLE, DIRECT_EVAL_WITH_STACK, DIRECT_MUTABLE_UPVALUES,
     FAST_CAPTURED_CELLS, FAST_RECEIVED_INDEX_BITS, FrameHeader, FrameStorage, HAS_GLOBAL_ROOT,
-    LEXICAL_THIS, PREFIX, PROMOTED_GLOBALS, PROMOTED_RO_UPVALUES, READONLY_UPVALUES, RECEIVER,
-    STRICT, clear_slot, store_into_undefined_slot, store_slot,
+    LEXICAL_THIS, PREFIX, PROMOTE_RO_UPVALUES, PROMOTED_GLOBALS, PROMOTED_RO_UPVALUES,
+    READONLY_UPVALUES, RECEIVER, STRICT, clear_slot, store_into_undefined_slot, store_slot,
 };
 use crate::bytecode::ir::{Bytecode, DirectLeafTemplate};
 use crate::bytecode::reg_code::{FLAG_SRC_LOCAL, NO_REG, RegInst, RegOp};
@@ -637,7 +637,7 @@ impl<'c> FastCtx<'c> {
         if func.lexical_this {
             callee_flags |= LEXICAL_THIS;
         }
-        if base_kind == FAST_CALL_READONLY_UPVALUES && tpl.promote_ro_upvalues {
+        if base_kind == FAST_CALL_READONLY_UPVALUES && tpl.ro_upvalue_promotion_enabled() {
             // SAFETY: Caller verified `next_ptr` in `(frame_base, frame_limit]` and
             // `callee_regs_ptr..callee_regs_ptr + tpl.num_registers <= regs_end`.
             let (active_slot, promoted) = unsafe {
@@ -654,7 +654,7 @@ impl<'c> FastCtx<'c> {
                 (active_slot, promoted)
             };
             if promoted != 0 {
-                callee_flags |= PROMOTED_RO_UPVALUES;
+                callee_flags |= PROMOTE_RO_UPVALUES | PROMOTED_RO_UPVALUES;
             }
             return (callee_flags, active_slot, FAST_OWNED_ACTIVE);
         }

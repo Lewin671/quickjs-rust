@@ -42,10 +42,20 @@ pub(in crate::bytecode) const PROMOTED_GLOBALS: u32 = 1 << 18;
 /// are temporarily cached in `regs[slot]` (and added to `fast_read_locals`).
 /// Unconditionally cleared on return or segment exit before any aliasing op.
 pub(in crate::bytecode) const PROMOTED_RO_UPVALUES: u32 = 1 << 19;
-/// Sticky per-activation flag set when a `PROMOTED_RO_UPVALUES` frame exits
-/// via `SegmentTag::Miss` so depth-0 `Vm::dispatch` never re-promotes it
-/// after a miss (preventing thrashing on loops with non-isolated calls).
-pub(in crate::bytecode) const RO_UPVALUES_DEMOTED: u32 = 1 << 20;
+/// Eligible `CLEAN_SIMPLE | READONLY_UPVALUES` loop frame whose received
+/// upvalues `< 64` may be promoted into `regs[slot]` on depth-0 segment entry.
+/// Cleared on a `SegmentTag::Miss` so depth-0 never re-promotes after a miss.
+pub(in crate::bytecode) const PROMOTE_RO_UPVALUES: u32 = 1 << 20;
+/// Eligible clean `FAST_CALL_NO_UPVALUES` loop frame that mutates undeclared
+/// globals and may promote those writable numeric `globalThis` properties into
+/// `extra_slots` for one `enter_fast_segment` call.
+pub(in crate::bytecode) const PROMOTE_EXTRA_GLOBALS: u32 = 1 << 21;
+/// Bitmask of frames eligible for depth-0 global-slot / extra-global promotion.
+pub(in crate::bytecode) const SEGMENT_GLOBAL_PROMOTABLE: u32 =
+    CLEAN_GLOBAL_SCRIPT | PROMOTE_EXTRA_GLOBALS;
+/// Single-bitmask gate in `Vm::dispatch` for all depth-0 segment promotions.
+pub(in crate::bytecode) const SEGMENT_PROMOTABLE: u32 =
+    CLEAN_GLOBAL_SCRIPT | PROMOTE_RO_UPVALUES | PROMOTE_EXTRA_GLOBALS;
 /// Structural capability encoding the `try_captured_cell_load` fast-path
 /// invariant in release builds: set only on frames with
 /// `(READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)` and guaranteed to have no

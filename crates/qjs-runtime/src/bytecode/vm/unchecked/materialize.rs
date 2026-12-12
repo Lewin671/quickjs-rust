@@ -3,8 +3,8 @@
 
 use super::fast_frame::{FAST_BORROWED_CALLEE, FAST_OWNED_ACTIVE};
 use crate::bytecode::frame_bank::{
-    FrameHeader, FrameStorage, LEXICAL_THIS, PREFIX, PROMOTED_RO_UPVALUES, RECEIVER, TARGET,
-    store_into_undefined_slot,
+    FrameHeader, FrameStorage, LEXICAL_THIS, PREFIX, PROMOTE_RO_UPVALUES, PROMOTED_RO_UPVALUES,
+    RECEIVER, TARGET, store_into_undefined_slot,
 };
 use crate::bytecode::vm::ActiveFrameCache;
 use crate::bytecode::vm::promoted_globals::{clear_ro_upvalues_slice, demote_ro_upvalues_state};
@@ -19,6 +19,7 @@ pub(in crate::bytecode) fn materialize_fast_frames(
     base_top_idx: usize,
     fast_depth: usize,
     exit_pc: usize,
+    is_miss: bool,
     vm_active: &mut ActiveFrameCache,
 ) {
     debug_assert!(fast_depth > 0 && fast_depth < storage.fast_frames.len());
@@ -44,12 +45,17 @@ pub(in crate::bytecode) fn materialize_fast_frames(
             let callee_clone = storage.registers[src_slot].clone();
             store_into_undefined_slot(&mut storage.registers[base - PREFIX], callee_clone);
         }
+        let strip_flags = if is_miss {
+            LEXICAL_THIS | PROMOTED_RO_UPVALUES | PROMOTE_RO_UPVALUES
+        } else {
+            LEXICAL_THIS | PROMOTED_RO_UPVALUES
+        };
         let mut header = FrameHeader::new(
             base,
             usize::from(ff.width),
             ff.dst,
             ff.argc as usize,
-            ff.header_flags & !(LEXICAL_THIS | PROMOTED_RO_UPVALUES),
+            ff.header_flags & !strip_flags,
         );
         // SAFETY: `ff.active_ptr` points either to `storage.fast_actives[d]`
         // (unmodified since segment exit) or immutable `DirectLeafTemplate::clean_active`.
@@ -104,6 +110,9 @@ pub(in crate::bytecode) fn materialize_fast_frames(
                 debug_assert!((ff.fast_flags & FAST_OWNED_ACTIVE) != 0);
                 // SAFETY: `FAST_OWNED_ACTIVE` guarantees unique mutable access to `ff.active_ptr`.
                 demote_ro_upvalues_state(unsafe { &mut *ff.active_ptr }, tpl);
+                if is_miss && d == fast_depth {
+                    tpl.note_ro_upvalue_demote(1);
+                }
             }
         }
     }

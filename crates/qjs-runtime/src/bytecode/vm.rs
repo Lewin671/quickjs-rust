@@ -11,8 +11,7 @@
 
 use super::DirectCallSlots;
 use super::frame_bank::{
-    CLEAN_GLOBAL_SCRIPT, CLEAN_SIMPLE, DIRECT_EVAL_WITH_STACK, PREFIX, READONLY_UPVALUES,
-    RO_UPVALUES_DEMOTED,
+    DIRECT_EVAL_WITH_STACK, PREFIX, SEGMENT_GLOBAL_PROMOTABLE, SEGMENT_PROMOTABLE,
 };
 use super::frame_program::{FrameBytecode, FrameProgramView};
 use super::frame_stack::FrameExit;
@@ -446,21 +445,14 @@ impl Vm<'_, '_> {
             let allow_fast_calls = !SLOW
                 && !self.runtime.binding_debug.forcing()
                 && !self.runtime.active_storage.poison;
-            let promoted_guard = if !SLOW
-                && (flags & CLEAN_GLOBAL_SCRIPT) != 0
+            let promoted = if !SLOW
+                && (flags & SEGMENT_PROMOTABLE) != 0
                 && !self.active.has_binding_scope()
                 && self.active.active_reference_count == 0
             {
-                self.try_promote_clean_global_slots(top_idx)
-                    .map(promoted_globals::SegmentPromotionGuard::Globals)
-            } else if !SLOW
-                && (flags & (CLEAN_SIMPLE | READONLY_UPVALUES | RO_UPVALUES_DEMOTED))
-                    == (CLEAN_SIMPLE | READONLY_UPVALUES)
-            {
-                self.try_promote_ro_upvalues_depth0(top_idx)
-                    .map(promoted_globals::SegmentPromotionGuard::RoUpvalues)
+                self.try_enter_segment_promotion(top_idx, flags)
             } else {
-                None
+                0
             };
             let root_env = self.root_env.as_deref();
 
@@ -483,33 +475,31 @@ impl Vm<'_, '_> {
                 DispatchSegment::<SLOW>,
             );
 
-            // Unconditionally clear promotion flags and restore depth-0
-            // `ActiveFrameCache` BEFORE `materialize_fast_frames` flushes
-            // `self.active` to `frames[top_idx].cold`.
-            if let Some(ref guard) = promoted_guard {
-                self.restore_segment_promotion_state(top_idx, guard);
-            }
-
-            // Outside `'segment`: `regs` borrow is ended; materialize any
-            // pending in-dispatch frames before handling slow misses/interrupts.
+            // Outside `'segment`: `regs` borrow is ended; demote/flush any
+            // depth-0 promotion and materialize any pending in-dispatch frames
+            // before handling slow misses or interrupts.
             let authority_at_entry = if fast_depth == 0 {
                 self.runtime.active_storage.frames[top_idx].pc = pc as u32;
+                if promoted != 0 {
+                    self.finish_segment_promotion_depth0(top_idx, promoted, pc, exit_tag);
+                }
                 authority_at_entry
             } else {
+                // Restore depth-0 active masks and clear promotion flags BEFORE
+                // `materialize_fast_frames` flushes `self.active` to `cold`, then
+                // flush/clear depth-0 slots AFTER `FAST_BORROWED_CALLEE` clones.
+                if promoted != 0 {
+                    self.restore_segment_promotion_state(top_idx, promoted);
+                }
                 self.flush_active_to_top();
                 unchecked::materialize_fast_frames(
                     &mut self.runtime.active_storage,
                     top_idx,
                     fast_depth,
                     pc,
+                    exit_tag == unchecked::SegmentTag::Miss,
                     &mut self.active,
                 );
-                if exit_tag == unchecked::SegmentTag::Miss
-                    && let Some(top) = self.runtime.active_storage.frames.last_mut()
-                    && (top.flags & READONLY_UPVALUES) != 0
-                {
-                    top.flags |= RO_UPVALUES_DEMOTED;
-                }
                 // Invariant 7: grow `fast_frames` strictly outside `enter_fast_segment`
                 // so no live `FrameRef` can dangle across reallocation.
                 let cur_ff_len = self.runtime.active_storage.fast_frames.len();
@@ -525,14 +515,13 @@ impl Vm<'_, '_> {
                         .fast_actives
                         .resize(new_len, ActiveFrameCache::default());
                 }
+                if promoted != 0 {
+                    self.finish_segment_promotion_slots(
+                        top_idx, promoted, pc, exit_tag, fast_depth,
+                    );
+                }
                 self.active.authoritative_slots
             };
-            // Flush/clear promoted depth-0 register slots AFTER
-            // `materialize_fast_frames` (so any `FAST_BORROWED_CALLEE` clone
-            // reads live callee registers) and BEFORE handling any exit.
-            if let Some(guard) = promoted_guard {
-                self.finish_segment_promotion(top_idx, guard, exit_tag, fast_depth);
-            }
             match exit_tag {
                 unchecked::SegmentTag::OutOfBounds => {
                     return Err(RuntimeError {
@@ -541,6 +530,10 @@ impl Vm<'_, '_> {
                     });
                 }
                 unchecked::SegmentTag::Interrupt => {
+                    if promoted == 0 && fast_depth == 0 && (flags & SEGMENT_GLOBAL_PROMOTABLE) != 0
+                    {
+                        self.reset_global_promotion_cooldown(top_idx);
+                    }
                     self.runtime.stack_policy.poll_interrupt_slow()?;
                     continue 'frame;
                 }

@@ -143,7 +143,47 @@ impl ReferencePlan {
     /// Fast lock-free check for top-level import-free global-root frames whose
     /// `simple_context` is statically true (`!has_scope_cursor && has_global_root`).
     /// Avoids `resolve_frame_creation` on hot checked-reference boundaries.
+    /// Lock-free `BindingBoundary` start elision during a `PROMOTED_GLOBALS`
+    /// segment where `globalThis`'s layout ID and `realm_gen` are already
+    /// proven invariant for the entire segment (zero `RefCell` borrows).
     #[inline(always)]
+    pub(super) fn try_elide_promoted_global_start_fast(
+        &self,
+        event_index: usize,
+        realm_uid: u64,
+        realm_gen: u64,
+        global_layout_id: u64,
+    ) -> bool {
+        if self.dynamic {
+            return false;
+        }
+        let starts_len = self.events[event_index].starts.len();
+        if starts_len == 0 {
+            return true;
+        }
+        if !self.has_checked {
+            #[cfg(feature = "perf-counters")]
+            crate::diagnostics::update(|c| c.reference_start_elisions += starts_len as u64);
+            return true;
+        }
+        let fast = self.fast_flags.get();
+        if fast != 0 && self.fast_realm_uid.get() == realm_uid {
+            let valid = (fast & FAST_SKIP) != 0
+                || ((fast & FAST_ALL_BOUND) != 0
+                    && self.fast_realm_gen.get() == realm_gen
+                    && self.fast_layout_id.get() == global_layout_id);
+            if valid {
+                #[cfg(feature = "perf-counters")]
+                crate::diagnostics::update(|c| {
+                    c.reference_admission_cache_hits += starts_len as u64;
+                    c.reference_start_elisions += starts_len as u64;
+                });
+                return true;
+            }
+        }
+        false
+    }
+
     pub(super) fn try_elide_global_start_fast(
         &self,
         event_index: usize,

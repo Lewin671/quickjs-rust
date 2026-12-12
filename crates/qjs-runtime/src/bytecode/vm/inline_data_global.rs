@@ -35,6 +35,24 @@ pub(in crate::bytecode::vm) fn try_elide_binding_boundary<'s, 'c>(
     }
     let hf = frame.header_flags();
     let event_idx = inst.raw().imm as usize;
+    if (hf & PROMOTED_GLOBALS) != 0
+        && let Some(p) = frame
+            .header()
+            .and_then(|h| h.cold.as_deref())
+            .and_then(|c| c.promoted_globals.as_deref())
+        && frame
+            .bytecode()
+            .binding_plan
+            .references
+            .try_elide_promoted_global_start_fast(
+                event_idx,
+                frame.realm().uid(),
+                p.realm_generation(),
+                p.global_layout_id(),
+            )
+    {
+        return true;
+    }
     if (hf & CLEAN_GLOBAL_SCRIPT) != 0
         && frame
             .bytecode()
@@ -149,14 +167,45 @@ fn try_fast_global_op_promoted<'s, 'c>(
             }
             false
         }
+        RegOp::StoreLocalOrGlobalSloppy => {
+            let cidx = raw.imm as usize;
+            let cache = &frame.bytecode().reg_code.global_caches()[cidx];
+            let fslot = raw.b;
+            if cache.sloppy_fallback_slot != fslot
+                || usize::from(fslot) >= 128
+                || (active.local_init_mask & (1_u128 << fslot)) != 0
+            {
+                return false;
+            }
+            if let Some(cell_bits) = frame
+                .header()
+                .and_then(|h| h.cold.as_deref())
+                .and_then(|c| c.promoted_globals.as_deref())
+                .and_then(|p| p.extra_slot(cidx))
+                && let Some(n) = regs_slice[usize::from(raw.a)].as_number()
+            {
+                cell_bits.set(n.to_bits());
+                return true;
+            }
+            false
+        }
         RegOp::UpdateGlobal => {
+            let cidx = raw.imm as usize;
+            let cache = &frame.bytecode().reg_code.global_caches()[cidx];
             let kind = raw.flags >> 2;
             let slot = if kind == 1 {
                 usize::from(raw.b)
             } else if kind == 0 {
-                usize::from(frame.bytecode().reg_code.global_caches()[raw.imm as usize].mirror_slot)
+                usize::from(cache.mirror_slot)
             } else {
-                return false;
+                let fslot = raw.b;
+                if cache.sloppy_fallback_slot != fslot
+                    || usize::from(fslot) >= 128
+                    || (active.local_init_mask & (1_u128 << fslot)) != 0
+                {
+                    return false;
+                }
+                usize::from(NO_REG)
             };
             if slot < 64
                 && (promoted_mask & (1_u64 << slot)) != 0
@@ -173,7 +222,7 @@ fn try_fast_global_op_promoted<'s, 'c>(
                 .header()
                 .and_then(|h| h.cold.as_deref())
                 .and_then(|c| c.promoted_globals.as_deref())
-                .and_then(|p| p.extra_slot(raw.imm as usize))
+                .and_then(|p| p.extra_slot(cidx))
             {
                 let delta = match decode_update_op(raw.flags & 0x03) {
                     qjs_ast::UpdateOp::Increment => 1.0,
@@ -242,6 +291,9 @@ fn try_fast_global_op_promoted<'s, 'c>(
                 }
                 return true;
             }
+            if !frame.meta().can_fast_read_global(active, cache) {
+                return false;
+            }
             cache.try_load_into(frame.realm(), &mut regs_slice[usize::from(raw.a)])
         }
         _ => false,
@@ -267,9 +319,21 @@ fn try_binary_global_promoted<'s, 'c>(
         .and_then(|c| c.promoted_globals.as_deref());
     if raw.imm >= 2 {
         let store_mode = raw.imm as u8;
+        let lhs_cidx = raw.b as usize;
+        let lhs_cache = &reg_code.global_caches()[lhs_cidx];
         let slot = match store_mode {
             3 => usize::from(raw.a),
-            2 => usize::from(reg_code.global_caches()[raw.b as usize].mirror_slot),
+            2 => usize::from(lhs_cache.mirror_slot),
+            4 => {
+                let fslot = raw.a;
+                if lhs_cache.sloppy_fallback_slot != fslot
+                    || usize::from(fslot) >= 128
+                    || (active.local_init_mask & (1_u128 << fslot)) != 0
+                {
+                    return false;
+                }
+                usize::from(NO_REG)
+            }
             _ => return false,
         };
         let (left, extra_dst) = if slot < 64 && (promoted_mask & (1_u64 << slot)) != 0 {
@@ -277,7 +341,7 @@ fn try_binary_global_promoted<'s, 'c>(
                 return false;
             };
             (n, None)
-        } else if let Some(cell_bits) = promoted_cache.and_then(|p| p.extra_slot(raw.b as usize)) {
+        } else if let Some(cell_bits) = promoted_cache.and_then(|p| p.extra_slot(lhs_cidx)) {
             (f64::from_bits(cell_bits.get()), Some(cell_bits))
         } else {
             return false;
@@ -322,6 +386,7 @@ fn try_binary_global_promoted<'s, 'c>(
             qjs_ast::BinaryOp::Add => Some(left + right),
             qjs_ast::BinaryOp::Sub => Some(left - right),
             qjs_ast::BinaryOp::Mul => Some(left * right),
+            qjs_ast::BinaryOp::Div => Some(left / right),
             qjs_ast::BinaryOp::BitwiseAnd => Some(f64::from(
                 crate::to_int32_number(left) & crate::to_int32_number(right),
             )),

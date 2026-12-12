@@ -166,7 +166,7 @@ fn materialize_fast_frames_clones_borrowed_callee_and_sets_pcs_under_miri() {
     };
 
     let mut vm_active = ActiveFrameCache::default();
-    materialize_fast_frames(&mut storage, 0, 1, 0, &mut vm_active);
+    materialize_fast_frames(&mut storage, 0, 1, 0, true, &mut vm_active);
 
     assert_eq!(storage.frames.len(), 2);
     assert_eq!(storage.frames[0].pc, 1);
