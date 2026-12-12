@@ -359,17 +359,28 @@ named read in every revision; what changed is its calling convention.
 | | A `f569ef18` | A1 `98f66ead` | D `c80b8170` |
 |---|---|---|---|
 | callee | `CacheData::get_slow_into` | `CacheData::get_slow` (75 B wrapper) | `try_fast_get_named_non_mono_reg` (1,682 B) |
-| arguments | self + 5 | self + 5, via an `Option<Value>` round trip | 8 (`regs, meta, src, dst, clear_src, site`) |
+| source parameters | self + 5 | self + 5, via an `Option<Value>` round trip | 6 (`regs, meta, src, dst, clear_src, site`) |
+| argument slots after LLVM | 6 | 6 | **8** |
 | stack arguments | **0** | 0 | **2** (`pushq %rax`, `pushq %r11`) |
 
 Both prologues save the same registers (rbp/r15/r14/r13/r12/rbx + rax), so
-outlining is not the cost. x86-64 SysV has six integer argument registers; the
-seventh and eighth go through memory, and the callee reloads them
-(`movl 0x18(%rbp), %eax`, `movq 0x10(%rbp), %r14`) and then re-derives the
-register pair it was handed indirectly (`movq (%rdi,%r8,8), %r15`,
-`movq (%rdi,%rcx,8), %rbx`) plus `as_object`. That is ~12-14 instructions per
-named read; three reads per iteration against a ~974-instruction loop body
-gives the +3.5% measured.
+outlining is not the cost, and the *source* arity is not the cost either:
+`Reg`, `FrameMeta` (a `&FastFrame`) and `&mut RegWindow` are all one word in
+release, so the helper declares six one-word parameters. The cost is that
+LLVM's interprocedural **argument promotion** replaces pointer parameters with
+the scalars loaded from them, and the promoted total is **eight**. The callee
+reloads the two that did not fit -- `movl 0x18(%rbp), %eax` is a *32-bit*
+stack argument, which no declared parameter is, so it is a promoted field --
+and then re-derives the register pair it was handed indirectly
+(`movq (%rdi,%r8,8), %r15`, `movq (%rdi,%rcx,8), %rbx`) plus `as_object`.
+That is ~12-14 instructions per named read; three reads per iteration against
+a ~974-instruction loop body gives the +3.5% measured.
+
+So the lever is not "declare at most six parameters" -- D already does -- but
+"keep the promoted total at six". `CacheData::get_slow_into` is the shape that
+already holds: six slots, every one of them either a pointer used as a pointer
+or a scalar, so promotion has nothing left to invent, and it has other callers
+that keep it stable.
 
 AArch64 passes eight integer arguments in registers, so the pushes and
 reloads do not exist and only the register-window re-derivation remains
