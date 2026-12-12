@@ -1,0 +1,410 @@
+{
+  "build_recipes": [
+    {
+      "allocator": "system",
+      "build_mode": "release",
+      "engine_identity": "qjs-rust",
+      "features": [],
+      "flags": [
+        "-Cllvm-args=-align-all-functions=4",
+        "-Csymbol-mangling-version=v0"
+      ],
+      "host_features": "target-default",
+      "lto": "off",
+      "strip": "none",
+      "target": "aarch64-apple-darwin",
+      "toolchain": "rustc 1.95.0 (59807616e 2026-04-14); cargo 1.95.0 (f2d3ce0bd 2026-03-21); LLVM 22.1.2"
+    },
+    {
+      "allocator": "system",
+      "build_mode": "release",
+      "engine_identity": "quickjs-ng",
+      "features": [],
+      "flags": [
+        "-DCMAKE_BUILD_TYPE=Release",
+        "-DBUILD_QJS_LIBC=ON"
+      ],
+      "host_features": "target-default",
+      "lto": "off",
+      "strip": "none",
+      "target": "arm64-apple-darwin25.5.0",
+      "toolchain": "Homebrew clang version 21.1.8"
+    }
+  ],
+  "cases": [
+    {
+      "checksum": {
+        "factor": 131328,
+        "model": "linear"
+      },
+      "critical": false,
+      "family": "iteration",
+      "id": "array_index_loop",
+      "measurement": {
+        "calibration_safety_factor": 1.25,
+        "initial_iterations": 16,
+        "max_iterations": 2000000,
+        "min_window_ms": 250,
+        "startup_max_fraction": 0.02,
+        "timeout_seconds": 30,
+        "warmup_runs": 1
+      },
+      "operations_per_iteration": 512,
+      "workload": "benchmarks/workloads/iter-attribution.js",
+      "workload_sha256": "bd388107d8fdea1a51b07b97685b97966bfa5ed010d7c82c6e0395feb294961e"
+    },
+    {
+      "checksum": {
+        "factor": 2304,
+        "model": "linear"
+      },
+      "critical": false,
+      "family": "iteration",
+      "id": "array_forof_8",
+      "measurement": {
+        "calibration_safety_factor": 1.25,
+        "initial_iterations": 16,
+        "max_iterations": 2000000,
+        "min_window_ms": 250,
+        "startup_max_fraction": 0.02,
+        "timeout_seconds": 30,
+        "warmup_runs": 1
+      },
+      "operations_per_iteration": 512,
+      "workload": "benchmarks/workloads/iter-attribution.js",
+      "workload_sha256": "bd388107d8fdea1a51b07b97685b97966bfa5ed010d7c82c6e0395feb294961e"
+    },
+    {
+      "checksum": {
+        "factor": 16640,
+        "model": "linear"
+      },
+      "critical": false,
+      "family": "iteration",
+      "id": "array_forof_64",
+      "measurement": {
+        "calibration_safety_factor": 1.25,
+        "initial_iterations": 16,
+        "max_iterations": 2000000,
+        "min_window_ms": 250,
+        "startup_max_fraction": 0.02,
+        "timeout_seconds": 30,
+        "warmup_runs": 1
+      },
+      "operations_per_iteration": 512,
+      "workload": "benchmarks/workloads/iter-attribution.js",
+      "workload_sha256": "bd388107d8fdea1a51b07b97685b97966bfa5ed010d7c82c6e0395feb294961e"
+    },
+    {
+      "checksum": {
+        "factor": 131328,
+        "model": "linear"
+      },
+      "critical": false,
+      "family": "iteration",
+      "id": "array_forof_512",
+      "measurement": {
+        "calibration_safety_factor": 1.25,
+        "initial_iterations": 16,
+        "max_iterations": 2000000,
+        "min_window_ms": 250,
+        "startup_max_fraction": 0.02,
+        "timeout_seconds": 30,
+        "warmup_runs": 1
+      },
+      "operations_per_iteration": 512,
+      "workload": "benchmarks/workloads/iter-attribution.js",
+      "workload_sha256": "bd388107d8fdea1a51b07b97685b97966bfa5ed010d7c82c6e0395feb294961e"
+    },
+    {
+      "checksum": {
+        "factor": 131328,
+        "model": "linear"
+      },
+      "critical": false,
+      "family": "iteration",
+      "id": "array_forof_var",
+      "measurement": {
+        "calibration_safety_factor": 1.25,
+        "initial_iterations": 16,
+        "max_iterations": 2000000,
+        "min_window_ms": 250,
+        "startup_max_fraction": 0.02,
+        "timeout_seconds": 30,
+        "warmup_runs": 1
+      },
+      "operations_per_iteration": 512,
+      "workload": "benchmarks/workloads/iter-attribution.js",
+      "workload_sha256": "bd388107d8fdea1a51b07b97685b97966bfa5ed010d7c82c6e0395feb294961e"
+    },
+    {
+      "checksum": {
+        "factor": 131328,
+        "model": "linear"
+      },
+      "critical": false,
+      "family": "iteration",
+      "id": "array_forof_let",
+      "measurement": {
+        "calibration_safety_factor": 1.25,
+        "initial_iterations": 16,
+        "max_iterations": 2000000,
+        "min_window_ms": 250,
+        "startup_max_fraction": 0.02,
+        "timeout_seconds": 30,
+        "warmup_runs": 1
+      },
+      "operations_per_iteration": 512,
+      "workload": "benchmarks/workloads/iter-attribution.js",
+      "workload_sha256": "bd388107d8fdea1a51b07b97685b97966bfa5ed010d7c82c6e0395feb294961e"
+    },
+    {
+      "checksum": {
+        "factor": 1913024,
+        "model": "linear"
+      },
+      "critical": false,
+      "family": "iteration",
+      "id": "string_forof",
+      "measurement": {
+        "calibration_safety_factor": 1.25,
+        "initial_iterations": 16,
+        "max_iterations": 1000000,
+        "min_window_ms": 250,
+        "startup_max_fraction": 0.02,
+        "timeout_seconds": 30,
+        "warmup_runs": 1
+      },
+      "operations_per_iteration": 512,
+      "workload": "benchmarks/workloads/iter-attribution.js",
+      "workload_sha256": "bd388107d8fdea1a51b07b97685b97966bfa5ed010d7c82c6e0395feb294961e"
+    },
+    {
+      "checksum": {
+        "factor": 28919232,
+        "model": "linear"
+      },
+      "critical": false,
+      "family": "iteration",
+      "id": "string_forof_astral",
+      "measurement": {
+        "calibration_safety_factor": 1.25,
+        "initial_iterations": 16,
+        "max_iterations": 1000000,
+        "min_window_ms": 250,
+        "startup_max_fraction": 0.02,
+        "timeout_seconds": 30,
+        "warmup_runs": 1
+      },
+      "operations_per_iteration": 512,
+      "workload": "benchmarks/workloads/iter-attribution.js",
+      "workload_sha256": "bd388107d8fdea1a51b07b97685b97966bfa5ed010d7c82c6e0395feb294961e"
+    },
+    {
+      "checksum": {
+        "factor": 394496,
+        "model": "linear"
+      },
+      "critical": false,
+      "family": "iteration",
+      "id": "map_forof_entries",
+      "measurement": {
+        "calibration_safety_factor": 1.25,
+        "initial_iterations": 16,
+        "max_iterations": 1000000,
+        "min_window_ms": 250,
+        "startup_max_fraction": 0.02,
+        "timeout_seconds": 30,
+        "warmup_runs": 1
+      },
+      "operations_per_iteration": 512,
+      "workload": "benchmarks/workloads/iter-attribution.js",
+      "workload_sha256": "bd388107d8fdea1a51b07b97685b97966bfa5ed010d7c82c6e0395feb294961e"
+    },
+    {
+      "checksum": {
+        "factor": 131328,
+        "model": "linear"
+      },
+      "critical": false,
+      "family": "iteration",
+      "id": "map_forof_keys",
+      "measurement": {
+        "calibration_safety_factor": 1.25,
+        "initial_iterations": 16,
+        "max_iterations": 2000000,
+        "min_window_ms": 250,
+        "startup_max_fraction": 0.02,
+        "timeout_seconds": 30,
+        "warmup_runs": 1
+      },
+      "operations_per_iteration": 512,
+      "workload": "benchmarks/workloads/iter-attribution.js",
+      "workload_sha256": "bd388107d8fdea1a51b07b97685b97966bfa5ed010d7c82c6e0395feb294961e"
+    },
+    {
+      "checksum": {
+        "factor": 131328,
+        "model": "linear"
+      },
+      "critical": false,
+      "family": "iteration",
+      "id": "set_forof",
+      "measurement": {
+        "calibration_safety_factor": 1.25,
+        "initial_iterations": 16,
+        "max_iterations": 2000000,
+        "min_window_ms": 250,
+        "startup_max_fraction": 0.02,
+        "timeout_seconds": 30,
+        "warmup_runs": 1
+      },
+      "operations_per_iteration": 512,
+      "workload": "benchmarks/workloads/iter-attribution.js",
+      "workload_sha256": "bd388107d8fdea1a51b07b97685b97966bfa5ed010d7c82c6e0395feb294961e"
+    },
+    {
+      "checksum": {
+        "factor": 131328,
+        "model": "linear"
+      },
+      "critical": false,
+      "family": "iteration",
+      "id": "generator_forof",
+      "measurement": {
+        "calibration_safety_factor": 1.25,
+        "initial_iterations": 16,
+        "max_iterations": 1000000,
+        "min_window_ms": 250,
+        "startup_max_fraction": 0.02,
+        "timeout_seconds": 30,
+        "warmup_runs": 1
+      },
+      "operations_per_iteration": 512,
+      "workload": "benchmarks/workloads/iter-attribution.js",
+      "workload_sha256": "bd388107d8fdea1a51b07b97685b97966bfa5ed010d7c82c6e0395feb294961e"
+    },
+    {
+      "checksum": {
+        "factor": 131328,
+        "model": "linear"
+      },
+      "critical": false,
+      "family": "iteration",
+      "id": "custom_iterator_forof",
+      "measurement": {
+        "calibration_safety_factor": 1.25,
+        "initial_iterations": 16,
+        "max_iterations": 1000000,
+        "min_window_ms": 250,
+        "startup_max_fraction": 0.02,
+        "timeout_seconds": 30,
+        "warmup_runs": 1
+      },
+      "operations_per_iteration": 512,
+      "workload": "benchmarks/workloads/iter-attribution.js",
+      "workload_sha256": "bd388107d8fdea1a51b07b97685b97966bfa5ed010d7c82c6e0395feb294961e"
+    },
+    {
+      "checksum": {
+        "factor": 2304,
+        "model": "linear"
+      },
+      "critical": false,
+      "family": "iteration",
+      "id": "array_spread_call",
+      "measurement": {
+        "calibration_safety_factor": 1.25,
+        "initial_iterations": 16,
+        "max_iterations": 2000000,
+        "min_window_ms": 250,
+        "startup_max_fraction": 0.02,
+        "timeout_seconds": 30,
+        "warmup_runs": 1
+      },
+      "operations_per_iteration": 512,
+      "workload": "benchmarks/workloads/iter-attribution.js",
+      "workload_sha256": "bd388107d8fdea1a51b07b97685b97966bfa5ed010d7c82c6e0395feb294961e"
+    },
+    {
+      "checksum": {
+        "factor": 1281,
+        "model": "linear"
+      },
+      "critical": false,
+      "family": "iteration",
+      "id": "array_spread_literal",
+      "measurement": {
+        "calibration_safety_factor": 1.25,
+        "initial_iterations": 16,
+        "max_iterations": 2000000,
+        "min_window_ms": 250,
+        "startup_max_fraction": 0.02,
+        "timeout_seconds": 30,
+        "warmup_runs": 1
+      },
+      "operations_per_iteration": 512,
+      "workload": "benchmarks/workloads/iter-attribution.js",
+      "workload_sha256": "bd388107d8fdea1a51b07b97685b97966bfa5ed010d7c82c6e0395feb294961e"
+    },
+    {
+      "checksum": {
+        "factor": 768,
+        "model": "linear"
+      },
+      "critical": false,
+      "family": "iteration",
+      "id": "array_destructure",
+      "measurement": {
+        "calibration_safety_factor": 1.25,
+        "initial_iterations": 16,
+        "max_iterations": 2000000,
+        "min_window_ms": 250,
+        "startup_max_fraction": 0.02,
+        "timeout_seconds": 30,
+        "warmup_runs": 1
+      },
+      "operations_per_iteration": 384,
+      "workload": "benchmarks/workloads/iter-attribution.js",
+      "workload_sha256": "bd388107d8fdea1a51b07b97685b97966bfa5ed010d7c82c6e0395feb294961e"
+    }
+  ],
+  "lane": {
+    "id": "throughput/wall_ns_per_operation"
+  },
+  "profile": {
+    "id": "macos-arm64-release-v1",
+    "platform": "macos-arm64"
+  },
+  "protocol": {
+    "aggregate_sha256": "16d3590642d84cc616e521eda91f4d83eaee1aaac6897b2672926470c961faf7",
+    "files": [
+      "benchmarks/workloads/iter-attribution.js",
+      "scripts/benchmark.sh",
+      "tools/__init__.py",
+      "tools/benchmark/__init__.py",
+      "tools/benchmark/__main__.py",
+      "tools/benchmark/adapters.py",
+      "tools/benchmark/counters.py",
+      "tools/benchmark/linearity.py",
+      "tools/benchmark/planning.py",
+      "tools/benchmark/process.py",
+      "tools/benchmark/receipts.py",
+      "tools/benchmark/records.py",
+      "tools/benchmark/runner.py",
+      "tools/benchmark/schema.py",
+      "tools/benchmark/snapshots.py"
+    ],
+    "id": "quickjs-iter-attribution-only-v1"
+  },
+  "reference_engine": {
+    "identity": "quickjs-ng",
+    "revision": "f7830186043e4488f2998759d60a514faf07cbc9",
+    "source_repo": "https://github.com/quickjs-ng/quickjs.git"
+  },
+  "schema_version": 4,
+  "series": {
+    "id": "iter-attribution-v1",
+    "suite_id": "attribution-only: T082 Stage Iter attribution manifest \u2014 never a portfolio case, never cited by a policy, never a gate (quickjs-ng@f7830186)"
+  }
+}
