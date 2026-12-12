@@ -786,3 +786,50 @@ fast-forward and the measurement target is that commit itself, not a new merge.
 Queued the corrected cheap tier as `20261212T052543Z-t082-a1lex-cheap86`
 (A `f569ef18` -> `a79d2f06`, all 86 cases, natural layout, five pairs) before
 spending a six-layout acceptance.
+
+## Round 4 cheap tier: zero flags, and the reject turned into a win
+
+`20261212T052543Z-t082-a1lex-cheap86`, A `f569ef18` -> `a79d2f06`, all 86 cases
+on the natural layout at five pairs, exit 0 after **849 s** -- confirming the
+tier's cost estimate at about a sixth of a six-layout screen.
+
+**86/86 coverage, zero flagged cases.** Lane wall geomeans: broad 0.9397,
+development 0.9499, external 0.9665, sentinel 0.9664, portfolio **0.9567**
+against a 1.0149 ceiling. Instruction geomean **0.9721**. Every lane and the
+portfolio improved on E (0.9666 wall / 0.9816 instructions).
+
+The rejecting case and the three watch cases from review point 4:
+
+| case | E insn | r4 insn | E wall | r4 wall | band |
+|---|---:|---:|---:|---:|---:|
+| `broad/array_read` | 0.9880 | **0.7374** | 1.0915 | **0.8524** | 1.0268 |
+| `broad/array_write` | 0.9913 | **0.8243** | 0.9897 | 0.8120 | 1.0268 |
+| `broad/many_locals_call` | 0.9877 | 0.9870 | 0.9914 | 0.9580 | 1.1446 |
+| `broad/local_read` | 0.9770 | 0.9540 | 0.9259 | 0.8921 | 1.0446 |
+| `broad/property_read` | 0.9333 | 0.9350 | 0.8807 | 0.8836 | 1.0422 |
+
+`array_read` is not merely repaired: it executes **26% fewer instructions** than
+base and runs 15% faster, because the five stack arguments and their callee
+reloads are gone from every constant-index read. The conservative direction of
+the shared `*_hot` helpers did not cost anything measurable -- all three watch
+cases are flat or better.
+
+`array_write` improving by 17% in instructions is not an anomaly and is worth
+recording as the generality check: `runArrayWrite` performs five constant-index
+*reads* (`array[3]`, `array[0]`, `array[1]`, `array[2]`, `array[3]`) alongside
+its four writes, so it goes through the same repaired path. Conversely
+`broad/array_index_of`, which calls `array.indexOf(3)` and has no
+constant-index read, is unchanged in instructions at 0.9853. **Only the cases
+that perform the operation moved, and every case that performs it moved.** That
+is the signature of a generic ABI repair rather than anything keyed to a
+workload's shape.
+
+Highest wall ratio at r4 is `broad/plain_function_call` at 1.0265 against a
+1.0372 band -- inside, but the closest case and the one to watch in the panel.
+
+`lead/t082-a1-lex-integrate` fast-forwarded to `a79d2f06`. Six-layout
+acceptance queued as `20261212T054240Z-t082-a1lex-accept4` (remote
+`command.sh` verified at 7,639 bytes with both full shas and 86 `--case`
+arguments). Note for whoever adapts `accept3.sh` again: relabelling `E` to `F`
+must also reach the `sets['E']` references inside the heredoc guard, which
+would otherwise `KeyError` only *after* the twelve expensive variant builds.
