@@ -25,30 +25,30 @@
   `8a536148`, so not caused by Stage Lex; it also likely keeps
   `FreshIterationScope` alive for top-level `for (let ...)`. Gets its own task
   if Stage Lex closes without it.
-- Next action: verify agy's round-4 placement repair on branch
-  `agent/t082-a1-lex-r4/agy` (based on the merge point `2c1beb28`), book one
-  iMac acceptance for it, and merge `lead/t082-a1-lex-integrate` to `main` only
-  once `broad/array_read` is inside its band; then attribute and freeze
-  **Stage Iter** (decision 4). Acceptance
-  `20261212T015052Z-t082-a1lex-accept` (A `f569ef18` -> E `2c1beb28`, exit 0
-  after 9,350 s) cleared everything round 3 targeted -- the round-2 reject at
-  **0.9556**, the Stage-Lex reject at 0.935-0.970, instruction geomean
-  0.9813-0.9817 per layout, every lane 0/6 over ceiling, the thirty-pair
-  held-out panel **PASS**, formal 30-block `success` -- but rejected one case.
-  `broad/array_read` runs 1.2% **fewer** instructions and 8% longer,
-  1.0706-1.1098 in all six layouts against a 1.02677 band, confirmed at 1.0784
-  [1.0756, 1.0834] by the 30-block run. Isolated to intra-function code
-  placement: D -> E touches nine symbols, and deleting three `#[inline(never)]`
-  helpers let the `inline(always)` named-read body inline at each dispatch call
-  site, growing `run_frame_dispatch::<false>` by 592 B and shifting every later
-  block by +107..+712 B. Size is not the lever. Per
-  [T077 Stage 15](proposals/T077-exec-core-stage15.md) this gets one repair
-  round that may change placement but never alignment padding or a
-  benchmark-specific path; if it stays over band, stop and report rather than
-  waive. Prescription: D's out-of-line structure with round 3's six-slot
-  `get_slow_into`. Also corrected: the cheap pre-acceptance tier must be all 86
-  cases at the natural layout, where this reject reads 1.0915 and the
-  seven-case probe missed it. [evidence](diagnostics/T082-a1-lex/README.md).
+- Next action: verify agy's round-4 repair on branch `agent/t082-a1-lex-r4/agy`
+  (based on the merge point `2c1beb28`), book one iMac acceptance for it, and
+  merge `lead/t082-a1-lex-integrate` to `main` only once `broad/array_read` is
+  inside its band; then attribute and freeze **Stage Iter** (decision 4).
+  Acceptance `20261212T015052Z-t082-a1lex-accept` (A `f569ef18` -> E, exit 0
+  after 9,350 s) cleared everything round 3 targeted -- both earlier rejects,
+  instruction geomean 0.9813-0.9817 per layout, every lane 0/6 over ceiling,
+  held-out panel **PASS**, formal 30-block `success`. `broad/array_read` runs
+  1.2% **fewer** instructions and 8% longer, 1.0706-1.1098 in all six layouts
+  against a 1.02677 band, confirmed at 1.0784 [1.0756, 1.0834] by the 30-block
+  run. Round 3 moved it: D -> E touches nine symbols, and deleting three
+  `#[inline(never)]` helpers let the `inline(always)` named-read body inline at
+  each dispatch call site, growing `run_frame_dispatch::<false>` by 592 B and
+  shifting every later block by +107..+712 B. Size is not the lever. Round 4's
+  lever is instead a pre-existing ABI defect on that case's own handler:
+  `try_fast_get_index` takes eight argument slots and is called with five
+  `pushq` plus a `subq` in **every** revision, so it gets the three-parameter
+  `try_fast_get_prop_dense_hot` shape; D's out-of-line boundary is the
+  fallback. Per
+  [T077 Stage 15](proposals/T077-exec-core-stage15.md) a repair may change
+  placement but never add alignment padding or a benchmark-specific path, and a
+  case still over band is reported, never waived. Also corrected: the cheap
+  pre-acceptance tier must be all 86 cases at the natural layout, where this
+  reject reads 1.0915. [evidence](diagnostics/T082-a1-lex/README.md).
 
 ## Goal
 

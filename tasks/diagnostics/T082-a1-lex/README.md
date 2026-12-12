@@ -613,3 +613,51 @@ pairs**, about a sixth of the six-layout screen's cost. At natural layout
 `array_read` reads 1.0915, so that tier would have rejected round 3 before any
 acceptance booking. Keep a narrow probe only for confirming a specific
 hypothesis, never as a pre-acceptance gate.
+
+## The index-read call site carries five stack arguments in every revision
+
+`broad/array_read` is `RegOp::GetPropIndex`, whose dispatch arm calls the
+out-of-line `inline_props::try_fast_get_index`. That function is **not** in the
+nine-symbol D -> E diff -- it is byte-identical in A, D and E -- and its call
+site inside `run_frame_dispatch::<false>` is the same in all three:
+
+```
+movq    0x18(%rdi), %rcx
+movq    0x38(%rdi), %r9
+movq    0x30(%rdi), %r8
+movzwl  0x2(%r12), %r11d
+movzwl  0x6(%r12), %r14d
+movzbl  0x1(%r12), %r15d
+subq    $0x8, %rsp
+movq    %rbx, %rdi
+pushq   %r15
+pushq   %r10
+pushq   %r14
+pushq   %rax
+pushq   %r11
+callq   <inline_props::try_fast_get_index>
+```
+
+Five `pushq` plus `subq $0x8, %rsp`: 48 bytes of stack traffic per constant-index
+array read, plus the callee's reloads. The signature is why --
+`(regs: &mut [Value], active, dst: u16, obj_reg: u16, local_slot_reg: u16,
+index: usize, flags: u8)` is eight slots before promotion, against six integer
+argument registers. The computed-key sibling in the same file already has the
+right shape: `try_fast_get_prop_dense_hot(regs: &mut RegWindow, active,
+inst: OpInst<{RegOp::GetProp as u8}>)`, three parameters, and its case
+`broad/array_dynamic_read` measures 0.9563.
+
+This is pre-existing and therefore **not** the regression: identical in A, D and
+E, so it cannot explain a ratio that moved. It is, however, real work on exactly
+the path that is now over band, it is the same ABI class round 3 repaired for
+the named-read path, and removing it is generic -- every constant-subscript read
+goes through it, with no workload shape recognised.
+
+Round 4 therefore leads with this and keeps the placement restoration as the
+fallback. Rationale for the ordering: the ABI change removes instructions, so it
+is checkable statically and cannot simply relocate the problem, whereas any
+placement change is a different roll of the same dice. Note also that chasing
+the alignment directly is not an option -- the layout rule forbids adding
+alignment padding, so a precise boundary target yields no legal remedy; the legal
+remedies are removing work and moving code out of the hot function, in that
+order.
