@@ -1,0 +1,87 @@
+{
+  "schema_version": 3,
+  "unit_kind": "leaf",
+  "artifact_type": "quickjs-performance-unit",
+  "unit_id": "t082-tax-fix",
+  "base_sha": "65018e9b812b4df669a3cf77dca428017779a910",
+  "queue": {
+    "candidate_sha": "65018e9b812b4df669a3cf77dca428017779a910",
+    "sha256": "8a7aa1adc21ba8bfabbee6d9f5e7e06e234280bd2cf835a3b7f01c80bbffb801"
+  },
+  "priority": {
+    "mode": "queue",
+    "opportunity_ids": [
+      "broad/top_level_function_call",
+      "broad/global_read",
+      "broad/captured_write"
+    ],
+    "rank_ceiling": 10,
+    "override_reason": null
+  },
+  "mechanism": {
+    "summary": "T082 combined formal Policy v8 promotion of Stage Iter (in-dispatch IteratorStep, fast Array/Set/Generator iteration, and spread), Stage T0a (clean-global slot promotion, read-only upvalue promotion, cached numeric BindingCell fast paths), and t082-tax-fix R1-R3 (eliminating Iter+T0a dispatch/promotion instruction tax via StackPolicy-hosted generator flag, cold-outlined segment promotion, EncodedNumber zero-conversion BindingCell stores, zero-prologue try_inline_general_op/try_binary_const_miss, split unpromoted LoadGlobal, and precomputed eval-presence scanning). Candidate branch also includes the T084 (1b4bf41b) top-level for/switch lexical-scope conformance fix. Development, external, and held-out lanes act as controls proving the Iter+T0a regression recovery obligation is repaid relative to 65018e9b.",
+    "generality": "All fast paths are gated strictly on bytecode/IR static properties, runtime global/shape/cell invariants, and live frame flags (CLEAN_GLOBAL_SCRIPT, PROMOTE_GLOBAL_SLOTS, PROMOTED_RO_UPVALUES, FAST_PROMOTED_GUARD, StackPolicy::has_generators). Zero benchmark names, source shapes, or workload-specific heuristics; all unsafe blocks verified under Miri with zero UB and independently reviewed.",
+    "semantic_risks": [
+      "Clean-global and extra-global slot promotion must flush and invalidate immediately on proxy/accessor/getter/setter installation, delete, defineProperty, direct eval, with, or dynamic global mutations.",
+      "Read-only upvalue promotion must never promote mutated, TDZ, or eval-exposed bindings and must demote cleanly on fast return and materialize_fast_frames.",
+      "EncodedNumber canonical NaN-box caching in BindingCell must preserve -0.0, canonical NaN, TDZ, const/immutable/sloppy WritePolicy rules, and heap Value refcounts without leaks or UB.",
+      "StackPolicy::{has_generators, active_fast_calls} RAII guards must restore state across nested VM frames, generator re-entrancy, throws, and panics, and in-dispatch IteratorStep / ForInKeyIsEnumerable must preserve Proxy, exotic, prototype-chain, and IteratorClose semantics."
+    ]
+  },
+  "profile_evidence": [
+    {
+      "source": "top_level_function_call/receipt.json",
+      "sha256": "df1cb0eadc22eea03d5a09c516c02c508bd0518c95348553a50899286c595749",
+      "base_sha": "65018e9b812b4df669a3cf77dca428017779a910",
+      "opportunity_ids": [
+        "broad/top_level_function_call"
+      ],
+      "inclusive_fraction": 0.65,
+      "shared_cost": "Exact Q0 candidate (65018e9b, bin 3b40145d...) iMac x86_64 macOS sample receipt (20261213T115855Z-t082-taxfix-receipts): unpromoted top-level global binding lookup and call dispatch dominate broad/top_level_function_call (rank #1 in Q0 broad queue, 3.037x NG)."
+    },
+    {
+      "source": "global_read/receipt.json",
+      "sha256": "bcf9621f48270be8464efd365865d88e2f68463552d3db11d46f19461af040d9",
+      "base_sha": "65018e9b812b4df669a3cf77dca428017779a910",
+      "opportunity_ids": [
+        "broad/global_read"
+      ],
+      "inclusive_fraction": 0.55,
+      "shared_cost": "Exact Q0 candidate (65018e9b, bin 3b40145d...) iMac x86_64 macOS sample receipt (20261213T115855Z-t082-taxfix-receipts): global object slot/cache read overhead dominates broad/global_read (rank #2 in Q0 broad queue, 1.464x NG)."
+    },
+    {
+      "source": "captured_write/receipt.json",
+      "sha256": "7e89fed53a790af9fe32074fd537b4753ebb43d087bcecaba258212214f4dcea",
+      "base_sha": "65018e9b812b4df669a3cf77dca428017779a910",
+      "opportunity_ids": [
+        "broad/captured_write"
+      ],
+      "inclusive_fraction": 0.45,
+      "shared_cost": "Exact Q0 candidate (65018e9b, bin 3b40145d...) iMac x86_64 macOS sample receipt (20261213T115855Z-t082-taxfix-receipts): BindingCell RefCell write/refcount overhead dominates broad/captured_write (rank #3 in Q0 broad queue, 1.275x NG)."
+    }
+  ],
+  "fast_gate": {
+    "target_ids": [
+      "broad/top_level_function_call",
+      "broad/global_read",
+      "broad/captured_write"
+    ],
+    "target_max_candidate_over_base": 0.85,
+    "max_attempts": 2
+  },
+  "promotion_gate": {
+    "require_complete_broad": true,
+    "require_complete_external": true,
+    "require_test262_zero_gap": true
+  },
+  "layout_gate": {
+    "policy_path": "benchmarks/policies/imac-x86_64-rust1.95-fat1-layout-v8.json",
+    "policy_sha256": "639016daf92c61fb3b4c4c16030148127627fa819bf4441465313cf5701bebb5",
+    "mechanism_class": "cpu-work",
+    "memory_wall_targets": [],
+    "panel_required": true,
+    "panel_pairs": 5,
+    "held_out_pairs": 30,
+    "formal_blocks": 30
+  }
+}
