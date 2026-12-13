@@ -1,34 +1,29 @@
 # T082: Structural QuickJS-NG gap closure
 
 - Status: active.
-- Implementation: Stage A1 + Lex (`87245c1e`), Stage Iter (`7bfb7ce4..6273f5fd`),
-  Stage T0a (`3ffa9c77..4b376ddf`), and Stage D1 (`e34d11f9`, safe Rust GC
-  threshold + single-pass exit teardown, **待 v8 正式复核**) are on `main`;
-  Stage B and remaining development-lane stages are not started.
-- Verified at: `4b376ddf` (Stage Iter + Stage T0a merged to `main`, base
-  `65018e9b`). Authoritative iMac `20261213T001936Z-t082-iter-t0a-r9-eval`
-  (R8 `20261212T225051Z-t082-iter-t0a-r8-eval`): `iter-attribution` 16/16 < NG
-  (`7.243x -> 0.535x NG`), `broad-vs-ng` 24/25 < NG (`0.709x -> 0.640x NG`;
-  `top_level_function_call` `0.859x`, `global_read` `0.640x`, `captured_write`
-  `0.930x`), `external-vs-ng` `0.843x NG`, `cheap87` `ALL(87)` `w=0.9624x / i=0.9479x`.
+- Implementation: Stage A1+Lex (`87245c1e`), Iter (`7bfb7ce4..6273f5fd`),
+  T0a (`3ffa9c77..4b376ddf`), and Stage D1 (`e34d11f9`, formally **retained**
+  under Policy v8 at `57bd56f4`, candidate includes T084 `1b4bf41b`) on `main`;
+  Stage B+ not started.
+- Verified at: `57bd56f4` (Stage D1 + T084 v8 formal promotion `retained`,
+  base `00b4a03b`, decision `20261213T100932Z-t082-d1-v8-decide` `6fffc41a...`:
+  K=6 panel pass 6/6 dev faster; 30-block formal `meriyah` `0.8633x`/`1.3701x`
+  NG, `papaparse` `0.9595x`/`0.9658x` NG, Dev11 `0.9650x`, Ext45 `0.9914x`,
+  All87 `0.9911x`; 30-pair held-out `0.9738x` 9/9 faster, 0 events; Test262
+  `42,672/42,672`, 0 gap; see [unit index](performance-units/README.md)).
+  Earlier `4b376ddf` (Iter+T0a): `iter` 16/16 < NG (`0.535x`), `broad` 24/25 < NG
+  (`0.640x`), `external` `0.843x` NG.
 - Evidence: [staged plan](proposals/T077-structural-ng-gap.md),
   [attribution and ASM](diagnostics/T077-structural-ng-gap/README.md),
   [A1+Lex](diagnostics/T082-a1-lex/README.md),
-  [Stage Iter attribution](diagnostics/T082-iter/README.md),
-  [J1 Iter+T0a regression attribution](diagnostics/T082-tax/README.md).
-- Unresolved: Iter+T0a development-lane regression recovery obligation
-  (`4b376ddf` vs `65018e9b`: Dev11 wall `1.0423x` / Dev10 `1.0486x`, Dev10
-  insns `1.0195x`, `immutable` `1.1002x` wall / `1.0603x` insns; must be repaid
-  before Stage B starts), Stage D1 v8 six-layout formal re-verification
-  (merged on iMac screen `20261213T054716Z-t082-d1-screen`: `meriyah` `0.869x`
-  wall / `0.9386x` insns, Dev11 `0.9813x`, Dev10 `0.9804x`, local arm64 Dev10
-  RSS `0.9083x`), and Stage B+
-  development-lane gap (`immutable`, `meriyah`, `lodash`, `moment`). (Policy v8
-  qualified & published via [T083](archive/T083-es2015-portfolio-coverage.md).)
-- Next action: land the `t082-tax-fix` recovery unit repaying the Iter+T0a
-  Dev10/Ext18 instruction tax without sacrificing Iter/T0a gains, and adjudicate
-  `t082-tax-fix` (and re-verify Stage D1) under v8 six-layout formal; defer
-  fresh Stage B attribution until recovery passes v8 formal acceptance.
+  [Stage Iter](diagnostics/T082-iter/README.md),
+  [Iter+T0a regression](diagnostics/T082-tax/README.md).
+- Unresolved: Iter+T0a Dev regression recovery obligation (`4b376ddf` vs
+  `65018e9b`: Q1 Dev11 `1.0426x` / Dev10 `1.0489x`, Dev10 insns `1.0195x`,
+  `immutable` `1.0987x` / `1.0603x`; hard gate before Stage B) and Stage B+
+  dev-lane gap (`immutable`, `meriyah`, `lodash`, `moment`).
+- Next action: land `t082-tax-fix` repaying the Iter+T0a instruction tax and
+  adjudicate it under Policy v8 six-layout formal; then start Stage B.
 
 ## Goal
 
