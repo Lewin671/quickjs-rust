@@ -956,37 +956,44 @@ impl<'a> Vm<'a, '_> {
     #[inline]
     pub(in crate::bytecode) fn env_mut(&mut self) -> &mut ActivationContext {
         let top = self.runtime.active_storage.frames.len() - 1;
-        if top == self.boundary_depth
-            && (self.runtime.active_storage.frames[top].flags & ROOT_FULL_ENV) != 0
-        {
+        let flags = self.runtime.active_storage.frames[top].flags;
+        if top == self.boundary_depth && (flags & ROOT_FULL_ENV) != 0 {
             return self.root_env.as_deref_mut().expect("root activation");
         }
-        if self.runtime.active_storage.owner_at(top).is_none() {
-            self.runtime.active_storage.frames[top].flags &= !FAST_CAPTURED_CELLS;
-            let base = self.runtime.active_storage.frames[top].base as usize;
-            let prefix = &self.runtime.active_storage.registers[base - PREFIX..base];
-            let Some(function) = (prefix[0]).as_function() else {
-                unreachable!("indexed frame must carry callee function");
-            };
-            crate::diagnostics::count!(indexed_context_materializations);
-            let mut context = crate::function::enter_indexed_activation_with_creation(
-                function,
-                function.creation_context().clone(),
-            );
-            crate::function::bind_indexed_call_owner(
-                function,
-                &mut context,
-                prefix[1].clone(),
-                (!prefix[2].is_undefined()).then(|| prefix[2].clone()),
-            );
-            self.runtime
-                .active_storage
-                .set_owner(top, Box::new(context));
+        if (flags & super::super::frame_bank::HAS_OWNER) == 0
+            && self.runtime.active_storage.owner_at(top).is_none()
+        {
+            self.materialize_top_owner_cold(top);
         }
         self.runtime
             .active_storage
             .owner_mut(top)
             .expect("materialized activation")
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn materialize_top_owner_cold(&mut self, top: usize) {
+        self.runtime.active_storage.frames[top].flags &= !FAST_CAPTURED_CELLS;
+        let base = self.runtime.active_storage.frames[top].base as usize;
+        let prefix = &self.runtime.active_storage.registers[base - PREFIX..base];
+        let Some(function) = (prefix[0]).as_function() else {
+            unreachable!("indexed frame must carry callee function");
+        };
+        crate::diagnostics::count!(indexed_context_materializations);
+        let mut context = crate::function::enter_indexed_activation_with_creation(
+            function,
+            function.creation_context().clone(),
+        );
+        crate::function::bind_indexed_call_owner(
+            function,
+            &mut context,
+            prefix[1].clone(),
+            (!prefix[2].is_undefined()).then(|| prefix[2].clone()),
+        );
+        self.runtime
+            .active_storage
+            .set_owner(top, Box::new(context));
     }
 
     #[inline(always)]
@@ -1043,21 +1050,37 @@ impl<'a> Vm<'a, '_> {
         let top = self.top_index();
         let storage = &self.runtime.active_storage;
         let header = &storage.frames[top];
-        let base = header.base as usize;
-        let prefix = &storage.registers[base - PREFIX..base];
-        let bytecode = resolve_frame_bytecode(
-            top == self.boundary_depth,
-            self.root_bytecode,
-            prefix,
-            storage.frame_program(top),
-        );
-        resolve_local_upvalue_cell(
-            prefix,
-            header.flags,
-            storage.frame_cold(top),
-            bytecode,
-            slot,
-        )
+        let flags = header.flags;
+        if (flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0 {
+            let base = header.base as usize;
+            let prefix = &storage.registers[base - PREFIX..base];
+            if let Some(owner) = (prefix[0]).as_function() {
+                let bytecode = if !header.bytecode.is_null() {
+                    super::unchecked::exec_frame_bytecode(header)
+                } else {
+                    resolve_frame_bytecode(
+                        top == self.boundary_depth,
+                        self.root_bytecode,
+                        prefix,
+                        storage.frame_program(top),
+                    )
+                };
+                if slot < FAST_RECEIVED_INDEX_BITS {
+                    let idx = bytecode.fast_received_index[slot];
+                    if idx != u8::MAX {
+                        return owner.upvalues.get(idx as usize);
+                    }
+                } else if let Some(&Some(index)) = bytecode.binding_plan.received_indices.get(slot)
+                {
+                    return owner.upvalues.get(index);
+                }
+            }
+        }
+        storage
+            .aux_ref(header.aux_idx())
+            .and_then(|a| a.cold.as_deref())
+            .and_then(|c| c.local_upvalues.get(slot))
+            .and_then(Option::as_ref)
     }
 
     #[inline(always)]

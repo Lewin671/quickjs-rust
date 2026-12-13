@@ -342,37 +342,77 @@ impl Vm<'_, '_> {
         // Promote before borrowing lease storage. The lease owns only cells;
         // no pointer into the declaring frame can escape.
         let owner = self.clone_current_bytecode();
+        let top = self.top_index();
         let mut scope = Some(id);
         while let Some(id) = scope {
             let descriptor = &owner.binding_plan.scopes[id.0];
-            for binding in &descriptor.declarations {
-                let meta = &owner.binding_plan.bindings[binding.0];
-                if self.local_upvalue_cell(meta.slot.0).is_none()
-                    && !(descriptor.kind == ScopeKind::Eval
-                        && matches!(
-                            meta.kind,
-                            crate::binding::BindingKind::Var
-                                | crate::binding::BindingKind::Function
-                        ))
-                {
-                    self.ensure_upvalue_for_parent_slot(meta.slot.0);
+            let mut decl_idx = 0;
+            while decl_idx < descriptor.declarations.len() {
+                let missing_slot = {
+                    let storage = &self.runtime.active_storage;
+                    let header = &storage.frames[top];
+                    let flags = header.flags;
+                    let base = header.base as usize;
+                    let prefix = &storage.registers[base - super::frame_bank::PREFIX..base];
+                    let cold = storage
+                        .aux_ref(header.aux_idx())
+                        .and_then(|a| a.cold.as_deref());
+                    let mut found = None;
+                    while decl_idx < descriptor.declarations.len() {
+                        let meta =
+                            &owner.binding_plan.bindings[descriptor.declarations[decl_idx].0];
+                        decl_idx += 1;
+                        if super::vm::frame_access::resolve_local_upvalue_cell(
+                            prefix,
+                            flags,
+                            cold,
+                            &owner,
+                            meta.slot.0,
+                        )
+                        .is_none()
+                            && !(descriptor.kind == ScopeKind::Eval
+                                && matches!(
+                                    meta.kind,
+                                    crate::binding::BindingKind::Var
+                                        | crate::binding::BindingKind::Function
+                                ))
+                        {
+                            found = Some(meta.slot.0);
+                            break;
+                        }
+                    }
+                    found
+                };
+                if let Some(slot) = missing_slot {
+                    self.ensure_upvalue_for_parent_slot(slot);
                 }
             }
             scope = descriptor.parent;
         }
-        let activation_id = self.env_mut().variable_identity().activation;
-        let _ = self.cold_mut();
+        let has_instances = self
+            .runtime
+            .active_storage
+            .frame_cold(top)
+            .is_some_and(|cold| cold.scope_instances.borrow().is_some());
+        if !has_instances {
+            let activation_id = self.env_mut().variable_identity().activation;
+            let cold = self.cold_mut();
+            let mut storage = cold.scope_instances.borrow_mut();
+            if storage.is_none() {
+                *storage = Some(Box::new(ScopeInstances {
+                    activation: activation_id,
+                    ..ScopeInstances::default()
+                }));
+            }
+        }
         let mut storage = self
-            .cold()
+            .runtime
+            .active_storage
+            .frame_cold(top)
             .expect("cold frame")
             .scope_instances
             .borrow_mut();
-        let instances = storage.get_or_insert_with(|| {
-            Box::new(ScopeInstances {
-                activation: activation_id,
-                ..ScopeInstances::default()
-            })
-        });
+        let instances = storage.as_mut().expect("initialized scope instances");
         let mut current = Some(id);
         let mut with_depth = 0;
         while let Some(scope) = current {
