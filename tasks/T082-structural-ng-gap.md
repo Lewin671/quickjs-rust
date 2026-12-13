@@ -13,14 +13,21 @@
 - Evidence: [staged plan](proposals/T077-structural-ng-gap.md),
   [attribution and ASM](diagnostics/T077-structural-ng-gap/README.md),
   [A1+Lex](diagnostics/T082-a1-lex/README.md),
-  [Stage Iter attribution](diagnostics/T082-iter/README.md).
-- Unresolved: policy v8 qualification ([T083](T083-es2015-portfolio-coverage.md)),
-  pre-existing top-level `for (let ...)` global-lexical conflict
+  [Stage Iter attribution](diagnostics/T082-iter/README.md),
+  [J1 Iter+T0a regression attribution](diagnostics/T082-tax/README.md).
+- Unresolved: Iter+T0a development-lane regression recovery obligation
+  (`4b376ddf` vs `65018e9b`: Dev11 wall `1.0423x` / Dev10 `1.0486x`, Dev10
+  insns `1.0195x`, `immutable` `1.1002x` wall / `1.0603x` insns; must be repaid
+  before Stage B starts), policy v8 qualification
+  ([T083](T083-es2015-portfolio-coverage.md)), pre-existing top-level
+  `for (let ...)` global-lexical conflict
   ([T084](T084-top-level-for-let-global-lexical-conflict.md)), and Stage B+
   development-lane gap (`immutable`, `meriyah`, `lodash`, `moment`).
-- Next action: qualify policy v8 ([T083](T083-es2015-portfolio-coverage.md)) and
-  freeze fresh Stage B attribution at `4b376ddf` for the remaining development
-  lane (`immutable`, `meriyah`, `lodash`, `moment`) and `property_write` gap.
+- Next action: run iMac J2 per-commit instruction & ASM attribution across
+  `65018e9b..4b376ddf`, then land a targeted recovery unit repaying the Dev10
+  instruction tax without sacrificing Iter/T0a gains, while advancing T083
+  policy v8 qualification, Stage D1 GC tuning, and T084; defer fresh Stage B
+  attribution until the recovery unit passes v8 six-layout formal acceptance.
 
 ## Goal
 
