@@ -318,11 +318,74 @@ Every item below was measured at `79e35502` by both source LOC and exact symbol-
 
 ---
 
-## 6. Authoritative x86_64 iMac Sample Diff (vs QuickJS-NG)
+## 6. Authoritative x86_64 iMac Q2 Formal Baseline & Sample Diff (vs QuickJS-NG)
 
-> **Placeholder — reserved for lead.** Populate once the authoritative iMac `x86_64` `sample` diff (Rust `79e35502` vs QuickJS-NG `f7830186`) and Policy v8 Q2 formal queue complete.
->
-> Expected contents:
-> - iMac `x86_64` wall ratios (`79e35502` vs QuickJS-NG) on Dev11, Ext45, Broad25, Sentinel6.
-> - `x86_64` `sample` symbol-bucket diff vs directional `arm64` §3 (highlighting any `x86_64`-specific IPC/spill amplification in `run_frame_dispatch::<false>`, `Vm::dispatch`, `FastCtx::try_fast_call_*`, and `try_fast_return_to_caller`).
-> - Lead freeze decision: TypedArray opener + Stage B1/B2 scope vs alternative ordering.
+### 6.1 Policy v8 Q2 Formal 30-Block Baseline (`20261213T140756Z-t082-q2-79e35502`)
+
+- **Schedule & health**: `workers-4`, 30 paired blocks, `decision_readiness: ready_for_unit_gates`, `imprecise_cases: []`, `measurement_issues: []`, **ZERO host disturbance**.
+- **Binary provenance**:
+  - Candidate `79e35502` (D1 + `t082-tax-fix`): `371dd554ec0792aa2d151346a7d437b4ca123e052e7b58edf232a66a91fd487e`
+  - Base `566b80be` (D1-only): `545b8faf96c404ff2674541525e1665b4e73a1d597e061b97a380bbd1da9bc8b`
+  - QuickJS-NG `f7830186`: `919f7235f61412ba69faf6aa05b534869aa7d69d1583b3d7aab3cd5b67cd6f40`
+- **D1 + `t082-tax-fix` superposition verdict**: **PASSED (zero negative interaction)** — every lane at `79e35502` is faster than D1-only `566b80be` (`0.9753×–0.9916×`).
+
+| Lane (`n`) | `79e35502` / Base `566b80be` (geomean) | `79e35502` / QuickJS-NG (geomean) | Notable Suite / Watch Notes |
+| --- | ---: | ---: | --- |
+| **Dev11** (`11`) | **0.9794×** | **1.1868×** | 9/11 faster than D1-only; only `big.js` (`1.0288×`, still `0.8727×` NG) & `d3-delaunay` (`1.0215×`) slightly above base |
+| **Dev10** (`10`, excl. `d3-delaunay`) | **0.9753×** | **1.1481×** | — |
+| **Ext45** (`45`) | **0.9916×** | **0.8301×** | JS3-5 `0.943×` NG (3/1), Kraken-14 `0.677×` NG (14/0), SunSpider-26 `0.904×` NG (13/13) |
+| **Broad25** (`25`) | **0.9916×** | **0.6368×** | Only `broad/property_write` (`1.0811×` NG) remains `> 1.0×` NG (`broad/captured_write` = `0.8992×` NG) |
+| **Sent6** (`6`) | **0.9824×** | **0.9382×** | Only `sentinel/recursive_call_tree` (`1.3250×` NG) remains `> 1.0×` NG |
+| **All87** (`87`) | **0.9894×** | **0.8116×** | Overall selection-lane superposition gain `-1.06%` over D1-only |
+
+- **Q2 Queue Rankings (`q2-queue.json`, SHA-256 `950f54f2e40f45e1349e2b6b52ab41d341439666b3e006cbf011b652d8204ee2`)**:
+  - **Development (all 11 vs NG)**: `#1 immutable/persistent 1.7081×`, `#2 d3-delaunay/tessellate 1.6534×`, `#3 lodash/transform 1.5217×`, `#4 moment/dates 1.3821×`, `#5 meriyah/parse 1.3466×`, `#6 js-yaml/document 1.1267×`, `#7 graphlib/paths 1.0405×`, `#8 papaparse/csv 0.9548×`, `#9 matter-js/simulate 0.9421×`, `#10 diff/compare 0.8938×`, `#11 big.js/arith 0.8727×`.
+  - **External (top 5 vs NG)**: `#1 sunspider-1.0/crypto-md5 1.6243×`, `#2 sunspider-1.0/date-format-tofte 1.6141×`, `#3 sunspider-1.0/math-partial-sums 1.5233×`, `#4 sunspider-1.0/bitops-3bit-bits-in-byte 1.4570×`, `#5 sunspider-1.0/crypto-sha1 1.4285×` (top JetStream3: `jetstream3-js-subset/hash-map 1.370×`).
+  - **Sentinel `#1` vs NG**: `sentinel/recursive_call_tree 1.3250×` (`#2 prototype_method_call 0.9690×`, `#3 capturing_closure_call 0.9306×`).
+  - **Broad `#1` vs NG**: `broad/property_write 1.0811×` (`#5 captured_write 0.8992×`).
+
+### 6.2 Q2 Profile Receipts (`20261213T144439Z-t082-q2-prep2`)
+
+10 of 13 receipts verified on iMac and fetched to `outputs/imac-bench/20261213T144439Z-t082-q2-prep2/out/profiles-q2/`:
+
+| Case ID | Receipt Path (`profiles-q2/...`) | Receipt SHA-256 |
+| --- | --- | --- |
+| `development/immutable/persistent` | `dev-immutable-persistent/receipt.json` | `e332f2ebbce1e3efe401b531cf7f408564cd5826a85f6c9dee13ebc1b4aa9907` |
+| `development/d3-delaunay/tessellate` | `dev-d3-delaunay-tessellate/receipt.json` | `d29de2c244f46225f3217d2d039177153740c947da20208b703c9c5b663a042a` |
+| `development/lodash/transform` | `dev-lodash-transform/receipt.json` | `320a0a560bf7b622dbb0796135f5163138eda8e6d570f58001405a8cd2e35ab6` |
+| `development/moment/dates` | `dev-moment-dates/receipt.json` | `664515c4f247bf4d64503a2aba769cc9892b1cd1649ab8a452d97723e790329c` |
+| `development/meriyah/parse` | `dev-meriyah-parse/receipt.json` | `9541ccfb966d232ecf82ea7f6c64a69278ffa7926baa09b66aa98d431e45e5f1` |
+| `development/js-yaml/document` | `dev-js-yaml-document/receipt.json` | `87f41afad10a54d381d416e8efc84d99e43cec497992f14a404bd5daab7203f1` |
+| `sentinel/recursive_call_tree` | `sentinel-recursive_call_tree/receipt.json` | `d2ce133bb339daaf4bbd86839ba2c89b98201f52bd8d011c9262a895f7319d83` |
+| `sentinel/prototype_method_call` | `sentinel-prototype_method_call/receipt.json` | `7fa030bbd37eab7d03ff00bf9fc5952c495e6567a38f46d1aa4f6a804b5e0576` |
+| `broad/captured_write` | `broad-captured_write/receipt.json` | `71d27319fad5acbc24650020b6199cb75dc05f621c9b1029103024f58a07da1e` |
+| `broad/property_write` | `broad-property_write/receipt.json` | `3dd17d8c61f30109dbc52ba3e4e6845be97176263f14863e0fd9dfd5d898eb05` |
+
+- **Ext 前三名 receipt 缺失**: `external/sunspider-1.0/crypto-md5`, `external/sunspider-1.0/date-format-tofte`, and `external/sunspider-1.0/math-partial-sums` receipts are missing (`out/receipts-index.json` was not emitted after the script failed on `crypto-md5`). Single-run SunSpider processes complete in ~20 ms, exiting before macOS `/usr/bin/sample` attaches under both `<pid>` (`20261213T144253Z-t082-q2-prep`) and `sample qjs 5 1 -wait -mayDie` (`20261213T144439Z-t082-q2-prep2`). Future unit freezes must pick `target_ids` strictly from the 10 verified receipts above (or capture fresh receipts for longer-running External cases such as `jetstream3-js-subset/hash-map` if needed).
+
+### 6.3 Authoritative x86_64 `sample` Diff vs QuickJS-NG (`20261213T144255Z-t082-stageb-x86-sample`)
+
+- **Measurement health**: Exit 0, **ZERO host disturbance**; paired x86_64 retired instructions, wall time, and `/usr/bin/sample` stacks on the top-5 lagging Dev cases + `sentinel/recursive_call_tree`.
+- **Classifier bug & exact top-20 reclassification mapping**: The raw `x86-sample-vs-ng.json` script had a substring-matching bug (`"vm8dispatch"` matched `run_frame_dispatch` and `"frame_stack"` matched `try_fast_return_to_caller` into `frame/materialize`, while NG's `nanov2_*` / `malloc*` fell into `other`). Because §1/§3 did not publish an explicit per-symbol classifier table for those symbols, we applied the following deterministic **top-20-only** correction (via read-only `tmp/t082-stageb-x86-audit.py`):
+  - **Rust top-20**: `run_frame_dispatch` → `dispatch/arith/control`; `Vm::dispatch`, `try_fast_return_to_caller`, `handle_call_or_return_miss` → `call/return`; `prepare_full_frame_into_storage`, `materialize_fast_frames` → `frame/materialize`; `NamedStore::*` → `property/IC`; `hashbrown<String, BindingCell>` → `binding/global`; `hashbrown<JsString>` → `string`.
+  - **NG top-20**: `nanov2_*`, `malloc*`, `_platform_mem*`, `free*` → `GC/rc/alloc`.
+  - **Coverage caveat**: Only top-20 symbols were reclassified; the remaining tail samples (`100% − top20%`) keep the raw script's original bucket and may carry small residual error. Cross-engine comparisons below compare **only** the two valid aggregates: **Execution Core** (`dispatch + call + frame`) and **Alloc** (`GC/rc/alloc`).
+
+| Case | x86 Insns `R/NG` | x86 Wall `R/NG` | Exec Core `R` / `NG` | Rust `call+frame` (x86 vs arm64 §3) | Rust `run_frame_dispatch` (disp tot) | Rust `prop/IC` (x86 vs arm64 §3) | Alloc `R` / `NG` | Top-20 Cov `R` / `NG` |
+| --- | ---: | ---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `dev/immutable/persistent` | `1.440×` | **`1.698×`** | **72.5%** / 54.5% | **34.4%** (`35.4%`) | 25.3% (`38.0%`) | 9.1% (`7.1%`) | 7.6% / **37.6%** | 73.5% / 89.9% |
+| `dev/d3-delaunay/tessellate` | `1.494×` | **`1.657×`** | **53.3%** / 78.2% | **10.6%** (`6.9%`) | 32.1% (`42.7%`) | **39.9%**† (`27.8%`) | 3.7% / 6.0% | 94.7% / 100.0% |
+| `dev/lodash/transform` | `1.361×` | **`1.530×`** | **82.5%** / 74.9% | **34.4%** (`36.0%`) | 32.7% (`48.0%`) | 3.9% (`1.2%`) | 4.8% / **12.6%** | 83.3% / 98.1% |
+| `dev/moment/dates` | `1.064×` | **`1.341×`** | **59.1%** / 47.8% | **21.0%** (`23.2%`) | 22.0% (`38.1%`) | **23.9%** (`17.6%`) | 7.7% / **33.2%** | 60.8% / 80.1% |
+| `dev/meriyah/parse` | `1.289×` | **`1.368×`** | **58.9%** / 51.7% | **18.8%** (`18.5%`) | 32.4% (`40.1%`) | **24.8%** (`17.2%`) | 8.2% / **37.6%** | 76.9% / 89.0% |
+| `sent/recursive_call_tree` | `1.262×` | **`1.235×`** | **91.0%** / 98.7% | **39.5%** (`34.4%`) | 51.5% (`51.5%`) | 0.0% (`0.0%`) | 0.0% / 0.0% | 100.0% / 100.0% |
+
+- †On `d3-delaunay/tessellate`, the three TypedArray element read symbols alone account for **`27.17%`** of x86_64 samples (`try_fast_get_prop 13.29% + get_view_element 9.50% + read_element 4.38%`, even higher than arm64's `23.6%`; adding `write_element 1.10% + cached_typed_array_length 1.05%` reaches `29.32%`). Under the raw script's module-name matcher, `vm_fast_native` (`6.03%`) stays in `dispatch/arith/control` and `vm_props::fast_number_binary_rem_pow_f64` (`2.24%`) stays in `property/IC` (both grouped under `builtin` on arm64 §3).
+- **x86_64 vs arm64 amplification findings**:
+  1. **Directional agreement is 100%**: `call+frame` matches arm64 within `~1–5 pp` (`immutable 34.4% vs 35.4%`, `lodash 34.4% vs 36.0%`, `moment 21.0% vs 23.2%`, `meriyah 18.8% vs 18.5%`, `recursive_call_tree 39.5% vs 34.4%`), and `d3-delaunay` TypedArray access is even more dominant on x86_64 (`27.2% vs 23.6%`).
+  2. **Strong x86_64 wall/IPC amplification on multi-exit Dev workloads**: Despite *lower* x86_64 retired-instruction ratios than arm64 on every case (`1.06–1.49×` vs `1.14–1.63×`), x86_64 wall ratios jump **`+6%` to `+26%`** above insns ratios across all 5 Dev cases (`moment 1.064× → 1.341×`, `immutable 1.440× → 1.698×`, `lodash 1.361× → 1.530×`, `d3-delaunay 1.494× → 1.657×`, `meriyah 1.289× → 1.368×`), whereas pure-loop `recursive_call_tree` shows *zero* amplification (`1.262× → 1.235×`) because it never bounces to `Vm::dispatch` or `R1`. On x86_64, Rust's `run_frame_dispatch::<false>` (`22.0–32.7%` alone, 5 callee-saved GPRs / `191 (%rbp)`), `Vm::dispatch` (`3.3–8.3%`), `try_fast_return_to_caller` (`1.9–6.6%`), and `property/IC` (`23.9–39.9%` on `moment`/`meriyah`/`d3-delaunay`) absorb the IPC penalty while Rust already beats QuickJS-NG by **3×–5× on allocator cost** (`7.6–8.2%` vs `33.2–37.6%` on `immutable`/`moment`/`meriyah`).
+
+### 6.4 Verdict on §5 Recommended Ordering
+
+- **No adjustment to §5's recommended ordering is needed**: authoritative x86_64 data confirms every ranking and further raises the urgency of both the low-risk **TypedArray element fast path** opener (`27.2%` x86_64 sample pool on `#2` Dev case `d3-delaunay`) and **Stage B1 → Stage B2** (`34.4%` x86_64 `call+frame` on `#1 immutable` and `#3 lodash`, `39.5%` on `#1` Sentinel `recursive_call_tree`), followed by **Stage L1+L2** to recover the x86_64 `run_frame_dispatch` spill / `Vm::dispatch` IPC penalty and **Stage E / Property-IC** (`24.8%` `prop/IC` on `meriyah`, `23.9%` on `moment`), while deferring **Stage C** and **Stage D2**. *(No runtime code modified; no unit plan frozen.)*
+
