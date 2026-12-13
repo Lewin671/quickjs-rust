@@ -740,6 +740,15 @@ fn write_coerced_number_element(
     }
 }
 
+/// Out-of-line TypedArray indexed read helper used by `inline_props.rs` so
+/// `try_fast_get_prop` and `try_fast_get_index` stay compact on non-TypedArray
+/// paths while fixed-length ordinary numeric views still take the lock-free
+/// `try_read_index_fast` path before falling back to `get_view_element`.
+#[inline(never)]
+pub(crate) fn read_index_value(object: &ObjectRef, index: usize) -> Value {
+    try_read_index_fast(object, index).unwrap_or_else(|| get_view_element(object, index))
+}
+
 /// IntegerIndexedElementGet by a `usize` index, skipping the string round-trip
 /// of `canonical_numeric_index` and resolving slots + buffer in a single lookup
 /// with zero `Rc` clones. A typed array's integer index is owned by the exotic
@@ -747,7 +756,7 @@ fn write_coerced_number_element(
 /// prototype lookup). Used by the VM's integer-index fast path.
 #[inline]
 pub(crate) fn integer_indexed_value(object: &ObjectRef, index: usize) -> Value {
-    try_read_index_fast(object, index).unwrap_or_else(|| get_view_element(object, index))
+    read_index_value(object, index)
 }
 
 /// Performs the integer-indexed write for `key = value` on a branded typed
@@ -1170,10 +1179,9 @@ where
     if let Some(slots) = object.typed_array_slots()
         && let Some(backing) = slots.fixed_backing()
     {
-        if backing
-            .first()
-            .is_none_or(|state| (state.get() & FIXED_BACKING_DETACHED) != 0)
-        {
+        if backing.first().is_none_or(|state| {
+            (state.get() & (FIXED_BACKING_IMMUTABLE | FIXED_BACKING_DETACHED)) != 0
+        }) {
             for _ in values {}
             return;
         }
@@ -1778,5 +1786,26 @@ mod tests {
         // Confirm try_read_index_fast declines SharedArrayBuffer-backed views.
         let sab_view = crate::eval("new Int32Array(new SharedArrayBuffer(16))").unwrap();
         assert!(try_read_index_fast(sab_view.as_object().unwrap(), 0).is_none());
+    }
+
+    #[test]
+    fn set_view_elements_does_not_mutate_immutable_fixed_backing() {
+        let ta_val = crate::eval(
+            "const b = new Uint8Array([10, 20, 30]).buffer.transferToImmutable(); new Uint8Array(b)",
+        )
+        .unwrap();
+        let ta_obj = ta_val.as_object().unwrap();
+        set_view_elements(
+            ta_obj,
+            0,
+            [
+                Value::number(99.0),
+                Value::number(88.0),
+                Value::number(77.0),
+            ],
+        );
+        assert_eq!(read_index_value(ta_obj, 0), Value::number(10.0));
+        assert_eq!(read_index_value(ta_obj, 1), Value::number(20.0));
+        assert_eq!(read_index_value(ta_obj, 2), Value::number(30.0));
     }
 }
