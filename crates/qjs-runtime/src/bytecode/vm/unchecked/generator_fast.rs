@@ -116,7 +116,7 @@ pub(in crate::bytecode::vm) fn resume_fast_generator_segment<
     let js_frames = policy.js_frames_cell();
     let max_js_frames = policy.max_js_frames();
     let prev_js_frames = js_frames.get();
-    if prev_js_frames >= max_js_frames {
+    if prev_js_frames >= max_js_frames || policy.is_native_stack_exhausted() {
         return None;
     }
 
@@ -221,8 +221,9 @@ pub(in crate::bytecode::vm) fn resume_fast_generator_segment<
     let cold_env_ptr: *mut EntryColdEnv = &mut cold_env_slot;
 
     let entry_js_frames = prev_js_frames + 1;
-    let limit_idx = (1_isize + (max_js_frames as isize - entry_js_frames as isize))
-        .clamp(0, frames_cap as isize) as usize;
+    let limit_idx = 1_usize
+        .saturating_add(max_js_frames.saturating_sub(entry_js_frames))
+        .min(frames_cap);
     // SAFETY: `frames_cap >= 1`, `base + width <= regs_total_len`, `entry_pc < insts_len`.
     let (frame_limit, regs_ptr, regs_end, entry_pc_ptr) = unsafe {
         (
@@ -360,6 +361,13 @@ pub(in crate::bytecode::vm) fn resume_fast_generator_segment<
     if promoted_ro_count.get() != 0 {
         demote_promoted_ro_frames(storage, None, exit_tag == SegmentTag::Miss);
     }
+
+    debug_assert!(
+        storage
+            .frames
+            .iter()
+            .all(|f| (f.flags & EXEC_TRANSIENT_FLAGS) == 0)
+    );
 
     Some(SegmentOutcome {
         pc: exit_pc,

@@ -43,4 +43,9 @@ pub(in crate::bytecode) enum VerifyError {
         pc: usize,
         slot: u16,
     },
+    InvalidCallArgc {
+        pc: usize,
+        op: RegOp,
+        argc: u8,
+    },
 }

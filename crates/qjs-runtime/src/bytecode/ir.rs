@@ -1169,7 +1169,8 @@ impl Bytecode {
             .any(|inst| inst.op == super::reg_code::RegOp::ClearLocal);
         let static_active_base = (local_init_mask & base_authoritative_slots)
             == base_authoritative_slots
-            && !has_clear_local;
+            && !has_clear_local
+            && !has_sloppy_global_fallback;
         let (written_ranges_u8, written_range_count) = match self.reg_code.written_ranges.as_ref() {
             [] => ([0, 0, 0, 0], 0_u8),
             [r0] if r0.end <= u16::from(u8::MAX) => ([r0.start as u8, r0.end as u8, 0, 0], 1_u8),

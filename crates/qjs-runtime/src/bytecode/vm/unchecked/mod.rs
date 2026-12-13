@@ -281,6 +281,13 @@ impl VerifiedInsts {
                         });
                     }
                     let argc = (inst.flags & 0x03) as usize;
+                    if argc > 2 {
+                        return Err(VerifyError::InvalidCallArgc {
+                            pc,
+                            op: inst.op,
+                            argc: argc as u8,
+                        });
+                    }
                     if argc >= 1 && inst.c >= num_registers {
                         return Err(VerifyError::RegOutOfBounds {
                             pc,
@@ -313,6 +320,13 @@ impl VerifiedInsts {
                         });
                     }
                     let argc = (inst.flags & 0x03) as usize;
+                    if argc > 2 {
+                        return Err(VerifyError::InvalidCallArgc {
+                            pc,
+                            op: inst.op,
+                            argc: argc as u8,
+                        });
+                    }
                     if argc >= 1 && inst.b >= num_registers {
                         return Err(VerifyError::RegOutOfBounds {
                             pc,
@@ -327,6 +341,29 @@ impl VerifiedInsts {
                             num_registers,
                         });
                     }
+                }
+                RegOp::New if (inst.flags & 0x40) == 0 && inst.a >= num_registers => {
+                    return Err(VerifyError::RegOutOfBounds {
+                        pc,
+                        reg: inst.a,
+                        num_registers,
+                    });
+                }
+                RegOp::CallDirectEval
+                | RegOp::CallSpread
+                | RegOp::CallDirectEvalSpread
+                | RegOp::CallResolvedGuardedMathUnary
+                | RegOp::CallResolvedSpread
+                | RegOp::NewSpread
+                | RegOp::SuperCall
+                | RegOp::SuperCallSpread
+                    if inst.a != NO_REG && inst.a >= num_registers =>
+                {
+                    return Err(VerifyError::RegOutOfBounds {
+                        pc,
+                        reg: inst.a,
+                        num_registers,
+                    });
                 }
                 _ => {}
             }
@@ -544,16 +581,6 @@ impl<'s> Pc<'s> {
         // so `self.0.add(1)` is at most one-past-end of the same allocated `[RegInst]`
         // slice and preserves its provenance.
         AfterPc(unsafe { self.0.add(1) }, self.1)
-    }
-
-    /// Returns a shared reference to the current instruction at `self`.
-    #[inline(always)]
-    pub(super) fn inst_ref(self) -> &'s RegInst {
-        // SAFETY: Every `Pc<'s>` points to a valid initialized `RegInst` within the
-        // verified instruction slice branded `'s`, which outlives the returned
-        // reference; the lifetime is tied to the brand so safe callers cannot
-        // extend it.
-        unsafe { &*self.0 }
     }
 
     /// Fetches the verified instruction at `self` directly from the pointer
