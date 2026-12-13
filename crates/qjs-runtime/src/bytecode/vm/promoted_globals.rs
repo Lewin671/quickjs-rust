@@ -28,6 +28,11 @@ pub(super) const PROMO_NONE: u8 = 0;
 pub(super) const PROMO_GLOBALS: u8 = 1;
 pub(super) const PROMO_RO_UPVALUES: u8 = 2;
 
+#[cfg(test)]
+thread_local! {
+    static TEST_MAX_PROMOTED_EXTRA_SLOTS: Cell<usize> = const { Cell::new(0) };
+}
+
 pub(in crate::bytecode) struct PromotedExtraSlot {
     pub(super) prop_slot: u32,
     pub(super) cell: Option<BindingCell>,
@@ -344,7 +349,9 @@ impl Vm<'_, '_> {
                     let strings = &bc.reg_code.strings;
                     for cidx in written_caches {
                         let cache = &global_caches[cidx];
-                        if cache.mirror_slot != NO_REG {
+                        if cache.mirror_slot != NO_REG
+                            && cache.mirror_slot != cache.sloppy_fallback_slot
+                        {
                             continue;
                         }
                         if !is_global_script && cache.has_global_hoist_slot {
@@ -437,6 +444,8 @@ impl Vm<'_, '_> {
                 .iter()
                 .map(|s| (s.prop_slot, &s.value_bits))
                 .collect();
+            #[cfg(test)]
+            TEST_MAX_PROMOTED_EXTRA_SLOTS.with(|c| c.set(c.get().max(extra_refs.len())));
             let frame_regs = &mut storage.registers[frame_base..frame_base + frame_width];
             if !cache.global_this.load_promoted_slots(
                 layout_id,
@@ -657,7 +666,9 @@ pub(in crate::bytecode) fn promoted_slots_mask(active: &ActiveFrameCache) -> u64
 
 #[cfg(test)]
 mod tests {
+    use super::TEST_MAX_PROMOTED_EXTRA_SLOTS;
     use crate::{Runtime, Value};
+    use std::cell::Cell;
 
     fn eval(source: &str) -> Value {
         let runtime = Runtime::new();
@@ -741,6 +752,55 @@ mod tests {
         assert!(
             p_tpl.promote_extra_globals,
             "partialLike must admit promote_extra_globals"
+        );
+
+        // Verify extra_slots ACTUALLY activates for both top-level sloppy loop
+        // (bitops-bitwise-and pattern) and function-scoped sloppy loop (math-partial-sums pattern).
+        TEST_MAX_PROMOTED_EXTRA_SLOTS.with(|c| c.set(0));
+        assert_eq!(
+            eval(
+                r#"
+                bitwiseVal = 4294967296;
+                for (var i = 0; i < 200; i++) {
+                    bitwiseVal = bitwiseVal & i;
+                }
+                bitwiseVal;
+                "#
+            ),
+            Value::number(0.0)
+        );
+        assert_eq!(
+            TEST_MAX_PROMOTED_EXTRA_SLOTS.with(Cell::get),
+            1,
+            "top-level undeclared sloppy loop must promote bitwiseVal into extra_slots"
+        );
+
+        TEST_MAX_PROMOTED_EXTRA_SLOTS.with(|c| c.set(0));
+        assert_eq!(
+            eval(
+                r#"
+                function partial11(n) {
+                    var a1 = a2 = a3 = a4 = a5 = a6 = a7 = a8 = a9 = 0.0;
+                    var k2 = k3 = sk = ck = 0.0;
+                    for (var k = 1; k <= n; k++) {
+                        k2 = k * k;
+                        k3 = k2 * k;
+                        sk = Math.sin(k);
+                        ck = Math.cos(k);
+                        a1 += 1; a2 += 1; a3 += 1; a4 += 1; a5 += 1;
+                        a6 += 1; a7 += 1; a8 += 1; a9 += 1;
+                    }
+                    return a2 + a3 + a4 + a5 + a6 + a7 + a8 + a9 + (k3 > 0 ? 1 : 0) + (sk + ck >= -2 ? 1 : 0);
+                }
+                partial11(100);
+                "#
+            ),
+            Value::number(802.0)
+        );
+        assert_eq!(
+            TEST_MAX_PROMOTED_EXTRA_SLOTS.with(Cell::get),
+            11,
+            "function-scoped undeclared sloppy loop must promote all 11 globals into extra_slots"
         );
     }
 

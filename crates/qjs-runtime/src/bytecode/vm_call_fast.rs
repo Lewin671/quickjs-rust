@@ -91,7 +91,7 @@ fn classify_direct_leaf_kind(
         ) && tpl.contiguous_param_base != NO_REG
             && !bytecode.reg_code.insts.is_empty()
             && (!func.lexical_this || !tpl.uses_this)
-            && (base_kind != FAST_CALL_NO_UPVALUES || !tpl.promote_extra_globals)
+            && !tpl.promote_extra_globals
         {
             raw |= FAST_CALL_IN_DISPATCH;
             if base_kind == FAST_CALL_NO_UPVALUES

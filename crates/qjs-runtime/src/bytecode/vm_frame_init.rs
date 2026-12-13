@@ -823,7 +823,7 @@ impl<'a, 's> Vm<'a, 's> {
         let promo_flag =
             if kind == FAST_CALL_READONLY_UPVALUES && tpl.ro_upvalue_promotion_enabled() {
                 PROMOTE_RO_UPVALUES
-            } else if kind == FAST_CALL_NO_UPVALUES
+            } else if matches!(kind, FAST_CALL_NO_UPVALUES | FAST_CALL_SLOPPY_DIRECT)
                 && tpl.promote_extra_globals
                 && func.creation_context().imports().is_empty()
             {
@@ -952,6 +952,12 @@ impl<'a, 's> Vm<'a, 's> {
                 }
                 if reference_hooks {
                     flags |= REFERENCE_HOOKS;
+                }
+                if !forcing
+                    && tpl.promote_extra_globals
+                    && func.creation_context().imports().is_empty()
+                {
+                    flags |= PROMOTE_EXTRA_GLOBALS;
                 }
                 let realm = func.creation_realm();
                 let mut next_received = 0_usize;
