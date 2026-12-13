@@ -228,3 +228,59 @@ The regression is **not** a single-benchmark artifact; it is the combination of 
 2. **x86_64 IPC / spill / code-layout amplification (`Dev10 +1.95%` insns → `+4.86%` wall; `big.js +0.77%` insns → `+9.37%` wall; `diff -0.14%` insns → `+3.71%` wall; `pbkdf2 +4.46%` wall)**:
    - `run_frame_dispatch::<false>` gained `+5` `(%rbp)` spills (`191 → 196`) while `.text` shifted ~53 KB (`0x10040a070 → 0x100417120`). Tight dispatch-dominated loops (`big.js` 93.1% in dispatch, `pbkdf2` 91.9% in dispatch, `raytrace-public-class-fields` 34.4% in dispatch) show `+5%` to `+11.4%` raw sample increases inside `run_frame_dispatch::<false>` despite near-flat retired instructions.
    - Whether `big.js`/`diff`/`pbkdf2`'s wall jump is primarily the `+5` spills + extra `PROMOTED_GLOBALS`/`REFERENCE_HOOKS` flag tests in `dispatch.rs`, or code-layout sensitivity on top of them, requires multi-offset screening (or isolating R5–R9 commits) once the planner decides the remediation scope.
+
+
+---
+
+## 7. J2 Per-Commit Instruction & x86_64 ASM Attribution (`65018e9b..4b376ddf`)
+
+- **Job**: `20261213T052834Z-t082-tax-j2` (iMac x86_64, v7 `fat1` recipe, exit `0`, zero disturbance — 95 light samples below threshold).
+- **Evidence**: `outputs/imac-bench/20261213T052834Z-t082-tax-j2/out/per-commit.json` (all 9 binaries built/reused with verified SHA-256; 3-rep median retired instructions across 38 cases).
+- **Log-delta share on Dev10 (`65018e9b → 4b376ddf`, total `1.01971x`)**:
+  - **Stage T0a R4–R9 (`3ffa9c77..4b376ddf`)**: **`71.35%`** (`1.00561x → 1.01971x`).
+  - **Stage Iter (`7bfb7ce4..6273f5fd`)**: **`28.65%`** (`1.00000x → 1.00561x`; note on `Ext18`, Stage Iter alone accounts for `+0.84%` while R4–R9 net is `-0.03%`).
+- **Primary mechanism confirmed**: R8's backoff (`f6464242`) alone reclaimed **`-1.98%`** on Dev10 (`1.0401x → 1.0196x`), proving the dominant cost is **repeated promotion-attempt / flush work on unbenefited frames** introduced in R6 (`+1.65%`) and R7 (`+0.91%`), compounded by R4's `try_captured_cell_load` bloat (`304 → 1,088 B`, `subq 0 → 24`), R5's `immutable`/`matter-js` hit, R7's trampoline/return hops (`try_fast_return 640 → 736 B`), and Iter-1/2's dispatch register-pressure & `try_inline_general_op` overhead.
+
+### 7.1 Per-Commit Step & Cumulative Instruction Ratios (vs `65018e9b`)
+
+| Commit | Description | Step Dev10 | Cum Dev10 | Cum Dev11 | Cum Ext18 | `top_level_fn` | `global_read` | `captured_write` | `iter4` |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `65018e9b` | base (`d3-delaunay`) | 1.0000 | 1.0000 | 1.0000 | 1.0000 | 1.000 | 1.000 | 1.000 | 1.000 |
+| `7bfb7ce4` | Iter-1 in-dispatch iter/spread | 1.0027 | 1.0027 | 0.9999 | 1.0039 | 1.003 | 1.006 | 1.004 | **0.099** |
+| `6273f5fd` | Iter-2 merge `IteratorStep` + gen | 1.0029 | 1.0056 | 1.0029 | 1.0084 | 1.003 | 1.006 | 1.005 | **0.084** |
+| `3ffa9c77` | T0a-R4 `CachedNumber` + `REF_HOOKS` | 1.0039 | 1.0095 | 1.0068 | 1.0086 | 0.745 | 0.923 | 1.027 | 0.085 |
+| `64091f44` | T0a-R5 `CLEAN_GLOBAL` + dispatch | 1.0045 | 1.0140 | 1.0106 | 1.0049 | 0.646 | 0.796 | **0.781** | 0.082 |
+| `d4dd8ed6` | T0a-R6 promote clean globals | **1.0165** | 1.0308 | 1.0259 | 1.0103 | **0.344** | 0.736 | 0.786 | 0.080 |
+| `2adf147d` | T0a-R7 RO-upvalue + trampoline | **1.0091** | 1.0401 | 1.0356 | 1.0268 | 0.638 | **0.458** | 0.775 | 0.079 |
+| `f6464242` | T0a-R8 backoff + adaptive RO | **0.9802** | 1.0196 | 1.0158 | 1.0080 | 0.357 | 0.458 | 0.764 | 0.079 |
+| `4b376ddf` | T0a-R9 sloppy `extra_slots` | 1.0001 | 1.0197 | 1.0159 | 1.0081 | 0.357 | 0.458 | 0.764 | 0.079 |
+
+### 7.2 Per-Case Dev11 Instruction Milestones (vs `65018e9b`)
+
+| Case | Iter-2 (`6273f5fd`) | R4 (`3ffa9c77`) | R5 (`64091f44`) | R6 (`d4dd8ed6`) | R7 (`2adf147d`) | R8 (`f6464242`) | R9 (`4b376ddf`) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `development/lodash/transform` | 1.0081 | 1.0074 | 1.0066 | 1.0151 | 1.0704 | 1.0148 | 1.0147 |
+| `development/meriyah/parse` | 1.0040 | 1.0080 | 1.0061 | 1.0187 | 1.0556 | 1.0153 | 1.0156 |
+| `development/immutable/persistent` | 1.0044 | 1.0213 | **1.0505** | 1.0711 | 1.0914 | **1.0600** | **1.0603** |
+| `development/moment/dates` | 1.0030 | 1.0152 | 1.0153 | **1.0793** | 1.0450 | 1.0250 | 1.0250 |
+| `development/diff/compare` | 0.9972 | 0.9973 | 0.9985 | 1.0033 | 1.0032 | 0.9985 | 0.9986 |
+| `development/papaparse/csv` | 1.0080 | 1.0101 | 1.0104 | 1.0316 | 1.0197 | 1.0177 | 1.0180 |
+| `development/js-yaml/document` | 1.0036 | 1.0020 | 1.0042 | 1.0165 | 1.0551 | 1.0162 | 1.0163 |
+| `development/big.js/arith` | 1.0136 | 1.0134 | 1.0094 | 1.0137 | 1.0083 | 1.0076 | 1.0076 |
+| `development/matter-js/simulate` | 1.0098 | 1.0099 | **1.0264** | 1.0244 | 1.0279 | 1.0224 | 1.0224 |
+| `development/graphlib/paths` | 1.0045 | 1.0109 | 1.0139 | 1.0368 | 1.0283 | 1.0196 | 1.0197 |
+| `development/d3-delaunay/tessellate` | 0.9762 | 0.9797 | 0.9774 | 0.9785 | 0.9914 | 0.9781 | 0.9782 |
+
+### 7.3 x86_64 ASM Progression Across Commits
+
+| Commit | `run_frame_dispatch::<false>` (B / `subq` / `(%rbp)` / `callq`) | `Vm::dispatch::<false>` (B / `subq` / `(%rbp)` / `callq`) | `try_captured_cell_load` (B / `subq`) | `FastCtx::try_fast_return` (B / `callq`) |
+| --- | --- | --- | --- | --- |
+| `65018e9b` | 13,952 / 152 / 191 / 87 | 4,384 / 376 / 169 / 23 | 304 / 0 | 640 / 6 |
+| `7bfb7ce4` | 14,080 / 152 / 181 / 86 | 4,640 / 376 / 174 / 28 | 304 / 0 | 640 / 6 |
+| `6273f5fd` | 14,032 / **168** / **216** / 100 | 4,736 / 360 / 177 / 27 | 304 / 0 | 640 / 6 |
+| `3ffa9c77` | 14,048 / 168 / 220 / 104 | 4,784 / 376 / 187 / 27 | **1,088 / 24** | 640 / 6 |
+| `64091f44` | 13,856 / 152 / 191 / 110 | 4,768 / 376 / 182 / 28 | 928 / 24 | 640 / 6 |
+| `d4dd8ed6` | 13,840 / 152 / 192 / 105 | **5,040 / 504 / 202 / 32** | 928 / 24 | 640 / 6 |
+| `2adf147d` | 13,808 / 152 / **196** / 93 | **5,376 / 504 / 234 / 33** | 928 / 24 | **736 / 7** |
+| `f6464242` | 13,808 / 152 / 196 / 93 | 5,072 / 392 / 203 / 34 | 928 / 24 | 736 / 7 |
+| `4b376ddf` | 13,808 / 152 / 196 / 93 | 5,072 / 392 / 203 / 34 | 928 / 24 | 736 / 7 |
