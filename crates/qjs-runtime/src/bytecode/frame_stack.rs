@@ -1,13 +1,13 @@
 //! Contiguous activation stack driver for synchronous JS->JS calls and constructs.
 //!
-//! A single concrete [`Vm`] pushes 64-byte [`FrameHeader`]s and register windows
+//! A single concrete [`Vm`] pushes 64-byte [`ExecFrame`]s and register windows
 //! directly onto `self.runtime.active_storage`, resuming or unwinding callers without consuming
 //! Rust call stack proportional to JS call depth.
 
 use crate::{RuntimeError, Value};
 
 use super::frame_bank::{
-    CLEAN_SIMPLE, CONSTRUCT, CONSTRUCT_DERIVED, FrameHeader, PREFIX, clear_written, store_slot,
+    CLEAN_SIMPLE, CONSTRUCT, CONSTRUCT_DERIVED, ExecFrame, PREFIX, clear_written, store_slot,
 };
 use super::reg_code::NO_REG;
 use super::vm::Vm;
@@ -25,7 +25,7 @@ pub(super) enum FrameExit {
 }
 
 #[inline]
-pub(super) fn is_constructor_return_object(value: &Value) -> bool {
+pub(in crate::bytecode) fn is_constructor_return_object(value: &Value) -> bool {
     matches!(
         value.view(),
         crate::ValueView::Array(_)
@@ -43,18 +43,20 @@ impl Vm<'_, '_> {
     /// Pops and clears the active frame, recycling any attached `ColdFrame`.
     #[cold]
     #[inline(never)]
-    pub(super) fn pop_and_recycle_top_frame(&mut self) -> FrameHeader {
+    pub(super) fn pop_and_recycle_top_frame(&mut self) -> ExecFrame {
         let top = self
             .runtime
             .active_storage
             .frames
             .last()
             .expect("active frame");
-        let base = top.service.base as usize;
-        let width = top.width as usize;
+        let base = top.base as usize;
+        let width = usize::from(top.width);
         self.runtime.active_storage.clear_full_window(base, width);
-        let mut popped = self.runtime.active_storage.pop_header();
-        if let Some(cold) = popped.cold.take() {
+        let (popped, aux) = self.runtime.active_storage.pop_header();
+        if let Some(mut aux) = aux
+            && let Some(cold) = aux.cold.take()
+        {
             self.runtime.frame_stacks.general().put_cold(cold);
         }
         popped
@@ -75,8 +77,8 @@ impl Vm<'_, '_> {
         if src_is_local && !self.active.fast_read_slot_hot(reg as usize) {
             return false;
         }
-        let base = storage.frames[top].service.base as usize;
-        let width = storage.frames[top].width as usize;
+        let base = storage.frames[top].base as usize;
+        let width = usize::from(storage.frames[top].width);
         let value = std::mem::replace(
             &mut storage.registers[base + reg as usize],
             Value::undefined(),
@@ -107,10 +109,11 @@ impl Vm<'_, '_> {
         let dst = storage.pop_clean_simple();
         self.runtime.stack_policy.pop_js_frame();
         if dst != u32::from(NO_REG) {
-            let caller_base = storage.frames[top - 1].service.base as usize;
+            let caller_base = storage.frames[top - 1].base as usize;
             store_slot(&mut storage.registers[caller_base + dst as usize], out);
         }
         self.load_active_from_top();
+        crate::diagnostics::count!(fast_return_to_caller_hits);
         true
     }
 
@@ -123,14 +126,15 @@ impl Vm<'_, '_> {
         let _frames_reset = stack_policy.scoped_js_frames();
         let _js_frame = stack_policy.enter_js_frame(self.creation_context_ref())?;
         for idx in self.boundary_depth..self.runtime.active_storage.frames.len().saturating_sub(1) {
-            let header = &self.runtime.active_storage.frames[idx];
-            let base = header.service.base as usize;
+            let storage = &self.runtime.active_storage;
+            let header = &storage.frames[idx];
+            let base = header.base as usize;
             let realm = super::vm::frame_access::resolve_frame_realm(
                 idx == self.boundary_depth,
                 header.flags,
                 self.root_env.as_deref(),
-                &self.runtime.active_storage.registers[base - PREFIX..base],
-                header.service.owner.get().map(|b| &**b),
+                &storage.registers[base - PREFIX..base],
+                storage.owner_at(idx),
             );
             stack_policy.try_push_js_frame(realm)?;
         }
@@ -255,8 +259,8 @@ impl Vm<'_, '_> {
     fn settle_return_to_caller(&mut self, value: Value) -> Result<(), RuntimeError> {
         let top = self.runtime.active_storage.frames.len() - 1;
         let flags = self.runtime.active_storage.frames[top].flags;
-        let base = self.runtime.active_storage.frames[top].service.base as usize;
-        let width = self.runtime.active_storage.frames[top].width as usize;
+        let base = self.runtime.active_storage.frames[top].base as usize;
+        let width = usize::from(self.runtime.active_storage.frames[top].width);
 
         let construct_fallback =
             if (flags & CONSTRUCT) != 0 && !is_constructor_return_object(&value) {
@@ -268,22 +272,24 @@ impl Vm<'_, '_> {
                 None
             };
         let derived_this_cell = if (flags & CONSTRUCT_DERIVED) != 0 {
-            self.runtime.active_storage.frames[top]
-                .cold
-                .as_mut()
+            self.runtime
+                .active_storage
+                .frame_cold_mut(top)
                 .and_then(|cold| cold.derived_this_cell.take())
         } else {
             None
         };
 
         self.runtime.active_storage.clear_full_window(base, width);
-        let mut popped = self.runtime.active_storage.pop_header();
-        if let Some(cold) = popped.cold.take() {
+        let (popped, aux) = self.runtime.active_storage.pop_header();
+        if let Some(mut aux) = aux
+            && let Some(cold) = aux.cold.take()
+        {
             self.runtime.frame_stacks.general().put_cold(cold);
         }
         self.load_active_from_top();
 
-        let dst = popped.dst as u16;
+        let dst = popped.dst;
         if (flags & CONSTRUCT_DERIVED) != 0 {
             if is_constructor_return_object(&value) {
                 if dst != NO_REG {

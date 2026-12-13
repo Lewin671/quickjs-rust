@@ -13,16 +13,15 @@ use crate::bytecode::{vm_call, vm_fast_native};
 pub(super) struct DispatchSegment<const SLOW: bool>;
 
 /// Executes one fast (`SLOW = false`) dispatch segment directly on a suspended
-/// generator's own `FrameStorage` using the enclosing segment's active
-/// `FastCtx`, without exposing `FastSegmentRunner` or `vm::unchecked`'s
-/// branded types outside `bytecode::vm`.
+/// generator's own `FrameStorage`, without exposing `FastSegmentRunner` or
+/// `vm::unchecked`'s branded types outside `bytecode::vm`.
 #[inline(always)]
 pub(in crate::bytecode) fn run_fast_generator_segment(
     storage: &mut frame_bank::FrameStorage,
     active: &mut ActiveFrameCache,
     root_env: &crate::context::ActivationContext,
     warm_fast_frame: bool,
-) -> Option<(usize, unchecked::SegmentTag, RegInst, usize)> {
+) -> Option<unchecked::SegmentOutcome> {
     unchecked::resume_fast_generator_segment(
         storage,
         active,
@@ -39,27 +38,27 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
     #[cfg_attr(not(debug_assertions), inline(always))]
     fn run<'s>(
         self,
-        ctx: &unchecked::FastCtx<'c>,
-        mut frame: unchecked::FrameRef<'s, 'c>,
+        ctx: &unchecked::ExecCtx<'c>,
+        mut frame: unchecked::ExecFrameRef<'s, 'c>,
         regs: unchecked::RegWindow<'s, 'r>,
         entry_active: unchecked::ActiveRef<'s, 'c>,
         pc: Pc<'s>,
     ) -> (usize, unchecked::SegmentTag, RegInst, usize) {
         let exit = run_frame_dispatch::<SLOW>(ctx, &mut frame, regs, entry_active, pc);
         let code = frame.code_ref();
-        let depth = ctx.fast_depth(frame);
+        let end_idx = ctx.frame_index(frame);
         match exit {
             unchecked::SegmentExit::Interrupt(target) => (
                 code.pc_index(target),
                 unchecked::SegmentTag::Interrupt,
                 RegInst::new(RegOp::Unreachable),
-                depth,
+                end_idx,
             ),
             unchecked::SegmentExit::Miss(after) => (
                 code.after_pc_index(after),
                 unchecked::SegmentTag::Miss,
                 code.inst_copy_prev(after),
-                depth,
+                end_idx,
             ),
         }
     }
@@ -67,8 +66,8 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
 
 #[inline(always)]
 fn apply_frame_switch<'s, 'r, 'c>(
-    nf: unchecked::FrameRef<'s, 'c>,
-    frame: &mut unchecked::FrameRef<'s, 'c>,
+    nf: unchecked::ExecFrameRef<'s, 'c>,
+    frame: &mut unchecked::ExecFrameRef<'s, 'c>,
     regs: &mut unchecked::RegWindow<'s, 'r>,
     active_ref: &mut unchecked::ActiveRef<'s, 'c>,
     pc: &mut Pc<'s>,
@@ -84,18 +83,17 @@ fn apply_frame_switch<'s, 'r, 'c>(
     }
 }
 
-/// Out-of-line fast-segment bytecode dispatch loop (S14.5).
+/// Out-of-line fast-segment bytecode dispatch loop.
 ///
-/// Runs the entire in-dispatch JS-to-JS call/return chain inside one
-/// `#[inline(never)]` function separated from `Vm::dispatch`, eliminating both
-/// per-call/return prologue/epilogue and the outer 7-way `FrameStep` indirect
-/// jump while keeping loop-carried `pc`, `regs_ptr`, `active_ref`, and `frame`
-/// in callee-saved registers with no per-opcode `active_ref` load or stack
-/// reload in non-call arms.
+/// Runs the entire in-dispatch JS-to-JS call/return chain directly on unified
+/// `ExecFrame`s in `storage.frames`, eliminating shadow-frame materialization
+/// while keeping loop-carried `pc`, `regs_ptr`, `active_ref`, and `frame` in
+/// callee-saved registers with no per-opcode `active_ref` load or stack reload
+/// in non-call arms.
 #[inline(never)]
 fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
-    ctx: &unchecked::FastCtx<'c>,
-    frame_out: &mut unchecked::FrameRef<'s, 'c>,
+    ctx: &unchecked::ExecCtx<'c>,
+    frame_out: &mut unchecked::ExecFrameRef<'s, 'c>,
     mut regs: unchecked::RegWindow<'s, 'r>,
     mut active_ref: unchecked::ActiveRef<'s, 'c>,
     mut pc: Pc<'s>,
@@ -454,14 +452,12 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                         break 'seq inst.step();
                                     }
                                 } else if !SLOW {
-                                    if ctx.allow_fast_calls()
-                                        && let Some(nf) = ctx.try_fast_call_or_resolved(
-                                            frame,
-                                            pc.after_pc(),
-                                            raw,
-                                            false,
-                                        )
-                                    {
+                                    if let Some(nf) = ctx.try_fast_call_or_resolved(
+                                        frame,
+                                        pc.after_pc(),
+                                        raw,
+                                        false,
+                                    ) {
                                         apply_frame_switch(
                                             nf,
                                             &mut frame,
@@ -480,12 +476,8 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                             RegOp::CallLocal => {
                                 crate::diagnostics::count!(dispatched_call_construct_ops);
                                 if !SLOW {
-                                    if ctx.allow_fast_calls()
-                                        && let Some(nf) = ctx.try_fast_call_local(
-                                            frame,
-                                            pc.after_pc(),
-                                            pc.inst_ref(),
-                                        )
+                                    if let Some(nf) =
+                                        ctx.try_fast_call_local(frame, pc.after_pc(), pc.inst_ref())
                                     {
                                         apply_frame_switch(
                                             nf,
@@ -505,13 +497,11 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                             RegOp::CallGlobal => {
                                 crate::diagnostics::count!(dispatched_call_construct_ops);
                                 if !SLOW {
-                                    if ctx.allow_fast_calls()
-                                        && let Some(nf) = ctx.try_fast_call_global(
-                                            frame,
-                                            pc.after_pc(),
-                                            pc.inst_ref(),
-                                        )
-                                    {
+                                    if let Some(nf) = ctx.try_fast_call_global(
+                                        frame,
+                                        pc.after_pc(),
+                                        pc.inst_ref(),
+                                    ) {
                                         apply_frame_switch(
                                             nf,
                                             &mut frame,
@@ -556,14 +546,12 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                         break 'seq inst.step();
                                     }
                                 } else if !SLOW {
-                                    if ctx.allow_fast_calls()
-                                        && let Some(nf) = ctx.try_fast_call_or_resolved(
-                                            frame,
-                                            pc.after_pc(),
-                                            raw,
-                                            true,
-                                        )
-                                    {
+                                    if let Some(nf) = ctx.try_fast_call_or_resolved(
+                                        frame,
+                                        pc.after_pc(),
+                                        raw,
+                                        true,
+                                    ) {
                                         apply_frame_switch(
                                             nf,
                                             &mut frame,
@@ -1084,9 +1072,7 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                             }
                             RegOp::Return => {
                                 crate::diagnostics::count!(dispatched_branch_return_ops);
-                                if !SLOW
-                                    && !frame.is_depth_zero()
-                                    && let Some(nf) = ctx.try_fast_return(frame, pc.inst_ref())
+                                if !SLOW && let Some(nf) = ctx.try_fast_return(frame, pc.inst_ref())
                                 {
                                     apply_frame_switch(
                                         nf,

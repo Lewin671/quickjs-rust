@@ -1,14 +1,16 @@
-//! Contiguous register/header storage and shared frame-pool owner.
+//! Contiguous register/frame storage and shared frame-pool owner.
 //! Drivers take ownership across re-entry; no slice survives stack growth.
 //! Prefix and compiler-declared writes are the only owning slots cleared.
 use crate::context::{
-    ActivationBorrow, ActivationContext, CallRoutes, CallSlotRef, Context, ContextOwner,
-    ExecutionMode, RuntimeServices,
+    ActivationBorrow, ActivationContext, Context, ExecutionMode, RuntimeServices,
 };
+use crate::function::Realm;
 use crate::{Bytecode, Function, RuntimeError, Value};
+use std::cell::{Cell, OnceCell};
 use std::rc::Rc;
 
 pub(crate) const PREFIX: usize = 4;
+pub(in crate::bytecode) const NO_AUX: u32 = u32::MAX;
 pub(in crate::bytecode) const CONSTRUCT: u32 = 1;
 pub(in crate::bytecode) const TARGET: u32 = 2;
 pub(in crate::bytecode) const RECEIVER: u32 = 4;
@@ -28,7 +30,15 @@ pub(in crate::bytecode) const ROOT_FULL_ENV: u32 = 1 << 10;
 pub(in crate::bytecode) const HAS_GLOBAL_ROOT: u32 = 1 << 11;
 pub(in crate::bytecode) const HAS_MODULE_IMPORTS: u32 = 1 << 12;
 pub(in crate::bytecode) const STRICT: u32 = 1 << 13;
-pub(in crate::bytecode) const LEXICAL_THIS: u32 = 1 << 15;
+/// Structural capability encoding the `try_captured_cell_load` fast-path
+/// invariant in release builds: set only on frames with
+/// `(READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)` and guaranteed to have no
+/// `binding_scope`, no `scope_cursor`, no `HAS_GLOBAL_ROOT`, no
+/// `DIRECT_EVAL_WITH_STACK`, and no `contains_direct_eval`. Cleared atomically
+/// on `demote_clean_simple_to_cold()` and on activating a binding scope or
+/// direct-eval `with` stack.
+pub(in crate::bytecode) const FAST_CAPTURED_CELLS: u32 = 1 << 14;
+pub(crate) const LEXICAL_THIS: u32 = 1 << 15;
 pub(in crate::bytecode) const HAS_REALM_LEXICALS: u32 = 1 << 16;
 /// Placed adjacent to `PROMOTED_GLOBALS` (`1 << 18`) so both
 /// `DIRECT_EVAL_WITH_STACK | PROMOTED_GLOBALS` and
@@ -58,21 +68,38 @@ pub(in crate::bytecode) const PROMOTE_EXTRA_GLOBALS: u32 = 1 << 21;
 /// can clear this bit and pay zero segment-promotion calls while keeping
 /// `CLEAN_GLOBAL_SCRIPT` active for binding/reference fast paths.
 pub(in crate::bytecode) const PROMOTE_GLOBAL_SLOTS: u32 = 1 << 22;
+/// 2-bit inline written-range count (`0`, `1`, `2`, or `3` = many/cold fallback).
+pub(in crate::bytecode) const WRITTEN_RANGE_COUNT_SHIFT: u32 = 23;
+pub(in crate::bytecode) const WRITTEN_RANGE_COUNT_MANY: u32 = 0x3;
+/// `active_ptr` points to an immutable `&DirectLeafTemplate::clean_active*`.
+pub(in crate::bytecode) const EXEC_STATIC_ACTIVE: u32 = 1 << 25;
+/// Set exclusively on the segment's entry frame for the duration of one
+/// `enter_fast_segment` / `resume_fast_generator_segment` call; cleared on exit.
+pub(in crate::bytecode) const EXEC_ENTRY_FRAME: u32 = 1 << 26;
+/// Set on the `boundary_depth` root frame during Phase 1.
+pub(in crate::bytecode) const EXEC_IS_ROOT: u32 = 1 << 27;
+/// Set on `entry_frame` on segment entry, baked into `tpl.base_exec_flags` for
+/// every frame pushed in Phase 1, and set on cross-segment callers upon R0 return.
+/// Guarantees `regs_ptr` and `resume_pc` were minted in the current segment and
+/// bounds `commit_switched_frames_cold` to an `O(1)` backwards suffix walk.
+pub(in crate::bytecode) const EXEC_IN_SEGMENT: u32 = 1 << 28;
+/// Set ONLY during Phase 1 on `entry_frame` when `tail` points to a
+/// stack-scoped [`EntryColdEnv`]. Cleared unconditionally on Phase-1 exit.
+pub(in crate::bytecode) const EXEC_HAS_COLD_ENV: u32 = 1 << 29;
+/// Frame has a materialized `ActivationContext` in `FrameStorage::owners`.
+pub(in crate::bytecode) const HAS_OWNER: u32 = 1 << 30;
+/// Frame has a side-table [`FrameAux`] entry (`aux_idx != NO_AUX`).
+pub(in crate::bytecode) const HAS_AUX: u32 = 1 << 31;
+/// Phase-1 transient flag bits that must never persist past segment exit.
+pub(in crate::bytecode) const EXEC_TRANSIENT_FLAGS: u32 =
+    EXEC_ENTRY_FRAME | EXEC_IS_ROOT | EXEC_IN_SEGMENT | EXEC_HAS_COLD_ENV;
 /// Bitmask of frames eligible for depth-0 global-slot / extra-global promotion.
 pub(in crate::bytecode) const SEGMENT_GLOBAL_PROMOTABLE: u32 =
     PROMOTE_GLOBAL_SLOTS | PROMOTE_EXTRA_GLOBALS;
 /// Single-bitmask gate in `Vm::dispatch` for all depth-0 segment promotions.
 pub(in crate::bytecode) const SEGMENT_PROMOTABLE: u32 =
     PROMOTE_GLOBAL_SLOTS | PROMOTE_RO_UPVALUES | PROMOTE_EXTRA_GLOBALS;
-/// Structural capability encoding the `try_captured_cell_load` fast-path
-/// invariant in release builds: set only on frames with
-/// `(READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)` and guaranteed to have no
-/// `binding_scope`, no `scope_cursor`, no `HAS_GLOBAL_ROOT`, no
-/// `DIRECT_EVAL_WITH_STACK`, and no `contains_direct_eval`. Cleared atomically
-/// on `demote_clean_simple_to_cold()` and on activating a binding scope or
-/// direct-eval `with` stack.
-pub(in crate::bytecode) const FAST_CAPTURED_CELLS: u32 = 1 << 14;
-/// Bit-width of [`FrameHeader::written`], which carries the low bits of a
+/// Bit-width of [`ExecFrame::written`], which carries the low bits of a
 /// `CLEAN_SIMPLE` frame's live `local_init_mask` across nested calls without
 /// allocating a `ColdFrame`.
 pub(in crate::bytecode) const CLEAN_SIMPLE_INIT_MASK_BITS: usize = u32::BITS as usize;
@@ -80,58 +107,119 @@ pub(in crate::bytecode) const CLEAN_SIMPLE_INIT_MASK_BITS: usize = u32::BITS as 
 /// direct received-upvalue lookup in `try_captured_cell_load`,
 /// `resolve_local_upvalue_cell`, and `try_fast_call_local`.
 pub(in crate::bytecode) const FAST_RECEIVED_INDEX_BITS: usize = 64;
-/// The borrowed Context capability; base fills the header's alignment gap.
+
+#[inline(always)]
+pub(in crate::bytecode) const fn encode_written_range_count(count: u8) -> u32 {
+    let encoded = if count <= 2 {
+        count as u32
+    } else {
+        WRITTEN_RANGE_COUNT_MANY
+    };
+    encoded << WRITTEN_RANGE_COUNT_SHIFT
+}
+
+/// Stack-scoped Phase-1 metadata sidecar for `entry_frame` when it carries a
+/// `ColdFrame`, materialized `ActivationContext` owner, or `root_env`.
+/// Dereferenced exclusively inside `vm::unchecked` and cleared from `ExecFrame`
+/// on Phase-1 exit.
 #[repr(C)]
-pub(crate) struct FrameContext {
-    pub(crate) owner: ContextOwner,
-    pub(crate) routes: CallRoutes,
+#[derive(Clone, Copy)]
+pub(in crate::bytecode) struct EntryColdEnv {
+    pub(in crate::bytecode) cold: *const super::vm::ColdFrame,
+    pub(in crate::bytecode) owner: *const ActivationContext,
+    pub(in crate::bytecode) root_env: *const ActivationContext,
+}
+
+#[inline(always)]
+pub(in crate::bytecode) fn pack_exec_tail(
+    written_ranges_hi: u64,
+    aux_or_written: u32,
+) -> *const EntryColdEnv {
+    std::ptr::without_provenance((written_ranges_hi | u64::from(aux_or_written)) as usize)
+}
+
+/// Unified 64-byte `Copy` activation frame stored directly in
+/// `FrameStorage::frames` for both Phase-1 in-dispatch execution and Phase-2
+/// outer VM handling.
+///
+/// Field `tail` is strictly partitioned by flags:
+/// - `EXEC_HAS_COLD_ENV != 0` (Phase-1 `entry_frame` only): live `*const EntryColdEnv`
+///   with full stack provenance (restored on Phase-1 exit).
+/// - `EXEC_HAS_COLD_ENV == 0`: `without_provenance` packed `(written_ranges_hi | aux_or_written)`:
+///   - `HAS_AUX != 0`: low 32 bits = side-table index into `FrameStorage::aux`.
+///   - `(CLEAN_SIMPLE | EXEC_STATIC_ACTIVE) == CLEAN_SIMPLE`: low 32 bits = `local_init_mask as u32`.
+///   - `EXEC_STATIC_ACTIVE != 0`: low 32 bits = `NO_AUX` (owned `prefix[0]`) or caller `callee_slot`
+///     (borrowed `FAST_CALL_NO_UPVALUES` callee in Phase 1, materialized on exit).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct ExecFrame {
+    pub(in crate::bytecode) regs_ptr: *mut Value,
+    pub(in crate::bytecode) active_ptr: *mut super::vm::ActiveFrameCache,
+    pub(in crate::bytecode) resume_pc: *const super::reg_code::RegInst,
+    pub(in crate::bytecode) bytecode: *const Bytecode,
+    pub(in crate::bytecode) realm: *const Realm,
+    pub(in crate::bytecode) tail: *const EntryColdEnv,
     pub(crate) base: u32,
-}
-#[repr(C)]
-pub(crate) struct FrameHeader {
-    pub(crate) service: FrameContext,
-    pub(in crate::bytecode) program: Option<Rc<Bytecode>>,
-    pub(in crate::bytecode) cold: Option<Box<super::vm::ColdFrame>>,
-    pub(in crate::bytecode) width: u32,
-    pub(in crate::bytecode) written: u32,
     pub(in crate::bytecode) pc: u32,
-    pub(in crate::bytecode) dst: u32,
-    pub(in crate::bytecode) argc: u32,
-    pub(in crate::bytecode) flags: u32,
+    pub(crate) flags: u32,
+    pub(in crate::bytecode) width: u16,
+    pub(in crate::bytecode) dst: u16,
 }
+
 const _: () = {
-    assert!(std::mem::size_of::<FrameHeader>() == 64);
-    assert!(std::mem::align_of::<FrameHeader>() == 8);
-    assert!(std::mem::size_of::<FrameContext>() == 24);
-    assert!(std::mem::offset_of!(FrameContext, base) == 20);
-    assert!(std::mem::offset_of!(FrameHeader, program) == 24);
-    assert!(std::mem::offset_of!(FrameHeader, width) == 40);
-    assert!(std::mem::offset_of!(FrameHeader, flags) == 60);
+    assert!(std::mem::size_of::<ExecFrame>() == 64);
+    assert!(std::mem::align_of::<ExecFrame>() == 8);
+    assert!(std::mem::size_of::<usize>() == 8);
+    assert!(std::mem::offset_of!(ExecFrame, regs_ptr) == 0);
+    assert!(std::mem::offset_of!(ExecFrame, active_ptr) == 8);
+    assert!(std::mem::offset_of!(ExecFrame, resume_pc) == 16);
+    assert!(std::mem::offset_of!(ExecFrame, bytecode) == 24);
+    assert!(std::mem::offset_of!(ExecFrame, realm) == 32);
+    assert!(std::mem::offset_of!(ExecFrame, tail) == 40);
+    assert!(std::mem::offset_of!(ExecFrame, base) == 48);
+    assert!(std::mem::offset_of!(ExecFrame, pc) == 52);
+    assert!(std::mem::offset_of!(ExecFrame, flags) == 56);
+    assert!(std::mem::offset_of!(ExecFrame, width) == 60);
+    assert!(std::mem::offset_of!(ExecFrame, dst) == 62);
 };
 
-impl FrameHeader {
+impl ExecFrame {
     #[cfg_attr(not(debug_assertions), inline(always))]
-    pub(in crate::bytecode) fn new(
-        base: usize,
-        width: usize,
-        dst: u16,
-        argc: usize,
-        flags: u32,
-    ) -> Self {
+    pub(in crate::bytecode) fn new(base: usize, width: usize, dst: u16, flags: u32) -> Self {
         Self {
-            program: None,
-            service: FrameContext {
-                owner: ContextOwner::new(),
-                routes: CallRoutes::default(),
-                base: base as u32,
-            },
-            cold: None,
-            width: width as u32,
-            written: 0,
+            regs_ptr: std::ptr::null_mut(),
+            active_ptr: std::ptr::null_mut(),
+            resume_pc: std::ptr::null(),
+            bytecode: std::ptr::null(),
+            realm: std::ptr::null(),
+            tail: pack_exec_tail(0, NO_AUX),
+            base: base as u32,
             pc: 0,
-            dst: dst.into(),
-            argc: argc as u32,
             flags,
+            width: width as u16,
+            dst,
+        }
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn aux_or_written(&self) -> u32 {
+        debug_assert_eq!(self.flags & EXEC_HAS_COLD_ENV, 0);
+        self.tail.addr() as u32
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn set_aux_or_written(&mut self, val: u32) {
+        debug_assert_eq!(self.flags & EXEC_HAS_COLD_ENV, 0);
+        let hi = (self.tail.addr() as u64) & !0xffff_ffff_u64;
+        self.tail = pack_exec_tail(hi, val);
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn aux_idx(&self) -> u32 {
+        if (self.flags & HAS_AUX) != 0 {
+            self.aux_or_written()
+        } else {
+            NO_AUX
         }
     }
 
@@ -140,22 +228,324 @@ impl FrameHeader {
         self.flags &= !FAST_CAPTURED_CELLS;
     }
 }
+
+/// Rare side-table state for non-`CLEAN_SIMPLE` frames (`eval`, root scripts,
+/// generators, `try`/`with`/closures) indexed by [`ExecFrame::aux_idx`].
+#[derive(Default)]
+pub(crate) struct FrameAux {
+    pub(in crate::bytecode) program: Option<Rc<Bytecode>>,
+    pub(in crate::bytecode) cold: Option<Box<super::vm::ColdFrame>>,
+}
+
+const OWNER_CHUNK_LEN: usize = 64;
+
+/// 100%-safe lazy chunked storage for materialized `ActivationContext` owners
+/// demanded via shared `&FrameStorage` (`ActivationBorrow::ensure`).
+pub(crate) struct OwnerChunk {
+    entries: [OnceCell<Box<ActivationContext>>; OWNER_CHUNK_LEN],
+    next: OnceCell<Box<OwnerChunk>>,
+}
+
+impl Default for OwnerChunk {
+    fn default() -> Self {
+        Self {
+            entries: std::array::from_fn(|_| OnceCell::new()),
+            next: OnceCell::new(),
+        }
+    }
+}
+
+impl OwnerChunk {
+    fn retained_bytes(&self) -> usize {
+        let mut total = std::mem::size_of::<Self>();
+        let mut cur = self;
+        while let Some(next) = cur.next.get() {
+            total = total.saturating_add(std::mem::size_of::<Self>());
+            cur = next;
+        }
+        total
+    }
+
+    /// Reads the raw `ActivationContext` pointer at `idx` through `&mut self`
+    /// so Phase-1 `EntryColdEnv::owner` and owner cleanup share a single root
+    /// provenance under Miri Stacked Borrows.
+    #[inline]
+    pub(in crate::bytecode) fn get_entry_ptr(&mut self, idx: usize) -> *const ActivationContext {
+        let mut chunk = self;
+        let mut rem = idx;
+        while rem >= OWNER_CHUNK_LEN {
+            let Some(next) = chunk.next.get_mut() else {
+                return std::ptr::null();
+            };
+            chunk = next;
+            rem -= OWNER_CHUNK_LEN;
+        }
+        chunk.entries[rem]
+            .get()
+            .map_or(std::ptr::null(), |b| std::ptr::from_ref(&**b))
+    }
+
+    /// Drops any materialized `ActivationContext` owner at `idx` without
+    /// allocating or touching the `OnceCell` outer wrapper.
+    #[cold]
+    #[inline(never)]
+    pub(in crate::bytecode) fn clear_entry(&mut self, idx: usize) {
+        let mut chunk = self;
+        let mut rem = idx;
+        while rem >= OWNER_CHUNK_LEN {
+            let Some(next) = chunk.next.get_mut() else {
+                return;
+            };
+            chunk = next;
+            rem -= OWNER_CHUNK_LEN;
+        }
+        let _ = chunk.entries[rem].take();
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct FrameStorage {
     pub(crate) registers: Vec<Value>,
-    pub(crate) frames: Vec<FrameHeader>,
-    pub(in crate::bytecode) fast_frames: Vec<super::vm::unchecked::FastFrame>,
-    pub(in crate::bytecode) fast_actives: Vec<super::vm::ActiveFrameCache>,
+    pub(crate) frames: Vec<ExecFrame>,
+    pub(crate) aux: Vec<Option<FrameAux>>,
+    pub(crate) aux_free: Vec<u32>,
+    pub(crate) owners: OnceCell<Box<OwnerChunk>>,
+    pub(crate) has_unflagged_owner: Cell<bool>,
     pub(in crate::bytecode) poison: bool,
 }
+pub(in crate::bytecode) fn owner_at_in(
+    owners: &OnceCell<Box<OwnerChunk>>,
+    idx: usize,
+) -> Option<&ActivationContext> {
+    let mut chunk = owners.get()?;
+    let mut rem = idx;
+    while rem >= OWNER_CHUNK_LEN {
+        chunk = chunk.next.get()?;
+        rem -= OWNER_CHUNK_LEN;
+    }
+    chunk.entries[rem].get().map(|b| &**b)
+}
+
 impl FrameStorage {
     pub(crate) fn retained_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
             + self.registers.capacity() * std::mem::size_of::<Value>()
-            + self.frames.capacity() * std::mem::size_of::<FrameHeader>()
-            + self.fast_frames.capacity() * std::mem::size_of::<super::vm::unchecked::FastFrame>()
-            + self.fast_actives.capacity() * std::mem::size_of::<super::vm::ActiveFrameCache>()
+            + self.frames.capacity() * std::mem::size_of::<ExecFrame>()
+            + self.aux.capacity() * std::mem::size_of::<Option<FrameAux>>()
+            + self.aux_free.capacity() * std::mem::size_of::<u32>()
+            + self.owners.get().map_or(0, |chunk| chunk.retained_bytes())
     }
+
+    #[inline(always)]
+    pub(crate) fn owner_at(&self, idx: usize) -> Option<&ActivationContext> {
+        owner_at_in(&self.owners, idx)
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn ensure_owner(
+        &self,
+        idx: usize,
+        init: impl FnOnce() -> Box<ActivationContext>,
+    ) -> &ActivationContext {
+        let mut chunk = self.owners.get_or_init(Box::default);
+        let mut rem = idx;
+        while rem >= OWNER_CHUNK_LEN {
+            chunk = chunk.next.get_or_init(Box::default);
+            rem -= OWNER_CHUNK_LEN;
+        }
+        chunk.entries[rem].get_or_init(|| {
+            self.has_unflagged_owner.set(true);
+            init()
+        })
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn set_owner(&mut self, idx: usize, owner: Box<ActivationContext>) {
+        self.frames[idx].flags = (self.frames[idx].flags | HAS_OWNER) & !EXEC_STATIC_ACTIVE;
+        let _ = self.owners.get_or_init(Box::default);
+        let mut chunk = self.owners.get_mut().expect("initialized owner chunk");
+        let mut rem = idx;
+        while rem >= OWNER_CHUNK_LEN {
+            let _ = chunk.next.get_or_init(Box::default);
+            chunk = chunk.next.get_mut().expect("initialized next owner chunk");
+            rem -= OWNER_CHUNK_LEN;
+        }
+        chunk.entries[rem] = OnceCell::from(owner);
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn owner_mut(&mut self, idx: usize) -> Option<&mut ActivationContext> {
+        let mut chunk = self.owners.get_mut()?;
+        let mut rem = idx;
+        while rem >= OWNER_CHUNK_LEN {
+            chunk = chunk.next.get_mut()?;
+            rem -= OWNER_CHUNK_LEN;
+        }
+        chunk.entries[rem].get_mut().map(|b| &mut **b)
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn clear_owner(&mut self, idx: usize) {
+        let Some(mut chunk) = self.owners.get_mut() else {
+            return;
+        };
+        let mut rem = idx;
+        while rem >= OWNER_CHUNK_LEN {
+            let Some(next) = chunk.next.get_mut() else {
+                return;
+            };
+            chunk = next;
+            rem -= OWNER_CHUNK_LEN;
+        }
+        let _ = chunk.entries[rem].take();
+    }
+
+    /// Synchronizes any `HAS_OWNER` bits for owners lazily materialized through
+    /// shared `&FrameStorage` (`ActivationBorrow::ensure`) before entering Phase 1.
+    #[inline(always)]
+    pub(in crate::bytecode) fn sync_unflagged_owners(&mut self) {
+        if self.has_unflagged_owner.get() {
+            self.sync_unflagged_owners_cold();
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn sync_unflagged_owners_cold(&mut self) {
+        self.has_unflagged_owner.set(false);
+        if self.owners.get().is_none() {
+            return;
+        }
+        let len = self.frames.len();
+        for idx in 0..len {
+            if self.owner_at(idx).is_some() {
+                self.frames[idx].flags = (self.frames[idx].flags | HAS_OWNER) & !EXEC_STATIC_ACTIVE;
+            }
+        }
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn aux_ref(&self, aux_idx: u32) -> Option<&FrameAux> {
+        if aux_idx == NO_AUX {
+            None
+        } else {
+            self.aux[aux_idx as usize].as_ref()
+        }
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn aux_mut(&mut self, aux_idx: u32) -> Option<&mut FrameAux> {
+        if aux_idx == NO_AUX {
+            None
+        } else {
+            self.aux[aux_idx as usize].as_mut()
+        }
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn frame_program(&self, idx: usize) -> Option<&Bytecode> {
+        self.aux_ref(self.frames[idx].aux_idx())
+            .and_then(|a| a.program.as_deref())
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn frame_program_rc(&self, idx: usize) -> Option<&Rc<Bytecode>> {
+        self.aux_ref(self.frames[idx].aux_idx())
+            .and_then(|a| a.program.as_ref())
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn frame_cold(&self, idx: usize) -> Option<&super::vm::ColdFrame> {
+        self.aux_ref(self.frames[idx].aux_idx())
+            .and_then(|a| a.cold.as_deref())
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn frame_cold_mut(
+        &mut self,
+        idx: usize,
+    ) -> Option<&mut super::vm::ColdFrame> {
+        let aux_idx = self.frames[idx].aux_idx();
+        self.aux_mut(aux_idx).and_then(|a| a.cold.as_deref_mut())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn ensure_frame_aux(&mut self, idx: usize) -> &mut FrameAux {
+        let existing = self.frames[idx].aux_idx();
+        let slot = if existing != NO_AUX {
+            existing as usize
+        } else if let Some(free) = self.aux_free.pop() {
+            self.aux[free as usize] = Some(FrameAux::default());
+            self.frames[idx].set_aux_or_written(free);
+            self.frames[idx].flags = (self.frames[idx].flags | HAS_AUX) & !EXEC_STATIC_ACTIVE;
+            free as usize
+        } else {
+            let slot = self.aux.len();
+            self.aux.push(Some(FrameAux::default()));
+            self.frames[idx].set_aux_or_written(slot as u32);
+            self.frames[idx].flags = (self.frames[idx].flags | HAS_AUX) & !EXEC_STATIC_ACTIVE;
+            slot
+        };
+        self.aux[slot].as_mut().expect("allocated frame aux")
+    }
+
+    pub(in crate::bytecode) fn set_frame_program(
+        &mut self,
+        idx: usize,
+        program: Option<Rc<Bytecode>>,
+    ) {
+        if let Some(rc) = program {
+            let bc_ptr = Rc::as_ptr(&rc);
+            self.frames[idx].bytecode = bc_ptr;
+            self.ensure_frame_aux(idx).program = Some(rc);
+        } else {
+            self.frames[idx].bytecode = std::ptr::null();
+            let aux_idx = self.frames[idx].aux_idx();
+            if let Some(aux) = self.aux_mut(aux_idx) {
+                aux.program = None;
+            }
+        }
+    }
+
+    pub(in crate::bytecode) fn set_frame_cold(
+        &mut self,
+        idx: usize,
+        cold: Option<Box<super::vm::ColdFrame>>,
+    ) {
+        if let Some(cold) = cold {
+            self.ensure_frame_aux(idx).cold = Some(cold);
+        } else {
+            let aux_idx = self.frames[idx].aux_idx();
+            if let Some(aux) = self.aux_mut(aux_idx) {
+                aux.cold = None;
+            }
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn release_aux(&mut self, aux_idx: u32) -> FrameAux {
+        let slot = aux_idx as usize;
+        let aux = self.aux[slot].take().expect("live frame aux");
+        if slot + 1 == self.aux.len() {
+            self.aux.pop();
+            while self.aux.last().is_some_and(Option::is_none) {
+                self.aux.pop();
+            }
+            if self.aux.is_empty() {
+                self.aux_free.clear();
+            }
+        } else {
+            self.aux_free.push(aux_idx);
+        }
+        aux
+    }
+
     #[inline]
     pub(in crate::bytecode) fn reserve(&mut self, needed: usize) -> Result<(), RuntimeError> {
         if needed > u32::MAX as usize {
@@ -170,7 +560,7 @@ impl FrameStorage {
     #[inline(never)]
     fn grow_registers(&mut self, needed: usize) {
         // Grow with modest headroom strictly outside any fast segment
-        // (Invariant 7) so nested in-dispatch calls do not repeatedly exit on
+        // (Invariant B7) so nested in-dispatch calls do not repeatedly exit on
         // `regs_end` during call-stack ramp-up.
         let target = needed.max(self.registers.len().saturating_add(256));
         self.registers.resize(target, Value::undefined());
@@ -184,14 +574,17 @@ impl FrameStorage {
         receiver: Value,
         target: Option<Value>,
         width: usize,
-        argc: usize,
+        _argc: usize,
         dst: u16,
         mut flags: u32,
     ) -> Result<(), RuntimeError> {
+        if width > usize::from(u16::MAX) {
+            return Err(stack_limit());
+        }
         let start = self
             .frames
             .last()
-            .map_or(0, |f| f.service.base as usize + f.width as usize);
+            .map_or(0, |f| f.base as usize + usize::from(f.width));
         let base = start.checked_add(PREFIX).ok_or_else(stack_limit)?;
         self.reserve(base.checked_add(width).ok_or_else(stack_limit)?)?;
         if cfg!(debug_assertions) && self.poison {
@@ -210,31 +603,29 @@ impl FrameStorage {
             flags |= RECEIVER;
             store_slot(&mut self.registers[start + 1], receiver);
         }
-        let flags = if let Some(target) = target {
+        let mut flags = if let Some(target) = target {
             store_slot(&mut self.registers[start + 2], target);
             flags | TARGET
         } else {
             flags
         };
-        self.frames
-            .push(FrameHeader::new(base, width, dst, argc, flags));
-        let lexical = self.registers[start]
-            .as_function()
-            .is_some_and(|f| f.lexical_this);
-        let routes = &self.frames.last().expect("pushed frame").service.routes;
-        if lexical {
-            routes.receiver.set(CallSlotRef::LEXICAL);
-            routes.target.set(CallSlotRef::LEXICAL);
-            routes.home.set(CallSlotRef::LEXICAL);
+        let (bc_ptr, realm_ptr) = if let Some(f) = self.registers[start].as_function() {
+            if f.lexical_this {
+                flags |= LEXICAL_THIS;
+            }
+            (
+                f.bytecode
+                    .as_deref()
+                    .map_or(std::ptr::null(), |bc| bc as *const Bytecode),
+                f.creation_realm() as *const Realm,
+            )
         } else {
-            routes.receiver.set(CallSlotRef::PREFIX);
-            routes.target.set(if flags & TARGET != 0 {
-                CallSlotRef::PREFIX
-            } else {
-                CallSlotRef::ABSENT
-            });
-            routes.home.set(CallSlotRef::CALLEE);
-        }
+            (std::ptr::null(), std::ptr::null())
+        };
+        let mut frame = ExecFrame::new(base, width, dst, flags);
+        frame.bytecode = bc_ptr;
+        frame.realm = realm_ptr;
+        self.frames.push(frame);
         Ok(())
     }
     #[cfg_attr(debug_assertions, inline(never))]
@@ -246,16 +637,19 @@ impl FrameStorage {
         receiver: Value,
         target: Option<Value>,
         width: usize,
-        argc: usize,
+        _argc: usize,
         dst: u16,
         mut flags: u32,
         written: u32,
         lexical_this: bool,
     ) -> Result<usize, RuntimeError> {
+        if width > usize::from(u16::MAX) {
+            return Err(stack_limit());
+        }
         let start = self
             .frames
             .last()
-            .map_or(0, |f| f.service.base as usize + f.width as usize);
+            .map_or(0, |f| f.base as usize + usize::from(f.width));
         let base = start.checked_add(PREFIX).ok_or_else(stack_limit)?;
         self.reserve(base.checked_add(width).ok_or_else(stack_limit)?)?;
         if cfg!(debug_assertions) && self.poison {
@@ -279,29 +673,72 @@ impl FrameStorage {
             // Fresh prefix[1] is guaranteed `Value::Undefined` (see invariant above).
             store_into_undefined_slot(&mut self.registers[start + 1], receiver);
         }
-        let flags = if let Some(target) = target {
+        let mut flags = if let Some(target) = target {
             // Fresh prefix[2] is guaranteed `Value::Undefined` (see invariant above).
             store_into_undefined_slot(&mut self.registers[start + 2], target);
             flags | TARGET
         } else {
             flags
         };
-        let mut header = FrameHeader::new(base, width, dst, argc, flags);
-        header.written = written;
         if lexical_this {
-            header.service.routes.receiver.set(CallSlotRef::LEXICAL);
-            header.service.routes.target.set(CallSlotRef::LEXICAL);
-            header.service.routes.home.set(CallSlotRef::LEXICAL);
-        } else {
-            header.service.routes.receiver.set(CallSlotRef::PREFIX);
-            header.service.routes.target.set(if flags & TARGET != 0 {
-                CallSlotRef::PREFIX
-            } else {
-                CallSlotRef::ABSENT
-            });
-            header.service.routes.home.set(CallSlotRef::CALLEE);
+            flags |= LEXICAL_THIS;
         }
-        self.frames.push(header);
+        let (bc_ptr, realm_ptr, active_ptr, written_ranges_hi, extra_flags) =
+            if let Some(f) = self.registers[start].as_function() {
+                let bc = f.bytecode.as_deref();
+                let (wr_hi, wrc, act_ptr, act_flag) = bc
+                    .and_then(|b| b.direct_leaf_template())
+                    .map_or((0_u64, 0_u32, std::ptr::null_mut(), 0_u32), |tpl| {
+                        let (act_ptr, act_flag) = if (flags
+                            & (CLEAN_SIMPLE | CONSTRUCT | CONSTRUCT_DERIVED | TARGET))
+                            == CLEAN_SIMPLE
+                            && tpl.static_active_base
+                        {
+                            let src = if (flags & DIRECT_MUTABLE_UPVALUES) != 0
+                                && f.has_initialized_mutable_upvalues()
+                            {
+                                &tpl.clean_active_init_mutable
+                            } else {
+                                &tpl.clean_active
+                            };
+                            (std::ptr::from_ref(src).cast_mut(), EXEC_STATIC_ACTIVE)
+                        } else {
+                            (std::ptr::null_mut(), 0)
+                        };
+                        (
+                            tpl.written_ranges_hi,
+                            encode_written_range_count(tpl.written_range_count),
+                            act_ptr,
+                            act_flag,
+                        )
+                    });
+                (
+                    bc.map_or(std::ptr::null(), |b| b as *const Bytecode),
+                    f.creation_realm() as *const Realm,
+                    act_ptr,
+                    wr_hi,
+                    wrc | act_flag,
+                )
+            } else {
+                (
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    std::ptr::null_mut(),
+                    0_u64,
+                    0_u32,
+                )
+            };
+        let mut frame = ExecFrame::new(base, width, dst, flags | extra_flags);
+        let aux_or_written = if (extra_flags & EXEC_STATIC_ACTIVE) != 0 {
+            NO_AUX
+        } else {
+            written
+        };
+        frame.tail = pack_exec_tail(written_ranges_hi, aux_or_written);
+        frame.bytecode = bc_ptr;
+        frame.realm = realm_ptr;
+        frame.active_ptr = active_ptr;
+        self.frames.push(frame);
         Ok(base)
     }
 
@@ -310,11 +747,15 @@ impl FrameStorage {
         let end = self
             .frames
             .last()
-            .map_or(0, |f| f.service.base as usize + f.width as usize);
+            .map_or(0, |f| f.base as usize + usize::from(f.width));
         for value in &mut self.registers[..end] {
             crate::value::teardown::clear_value(value);
         }
         self.frames.clear();
+        self.aux.clear();
+        self.aux_free.clear();
+        let _ = self.owners.take();
+        self.has_unflagged_owner.set(false);
     }
     /// Unwinds frames `boundary_depth..` and clears all register/prefix slots
     /// above frame `boundary_depth - 1`, leaving outer frames `0..boundary_depth`
@@ -332,12 +773,12 @@ impl FrameStorage {
             0
         } else {
             let f = &self.frames[boundary_depth - 1];
-            f.service.base as usize + f.width as usize
+            f.base as usize + usize::from(f.width)
         };
         let top_end = self
             .frames
             .last()
-            .map_or(keep_end, |f| f.service.base as usize + f.width as usize);
+            .map_or(keep_end, |f| f.base as usize + usize::from(f.width));
         for value in &mut self.registers[keep_end..top_end] {
             crate::value::teardown::clear_value(value);
         }
@@ -346,10 +787,26 @@ impl FrameStorage {
                 *value = poison_value();
             }
         }
-        for mut frame in self.frames.drain(boundary_depth..) {
-            if let Some(cold) = frame.cold.take() {
-                general.put_cold(cold);
+        let has_owners = self.owners.get().is_some();
+        while self.frames.len() > boundary_depth {
+            let idx = self.frames.len() - 1;
+            let frame = self.frames.pop().expect("frame above boundary");
+            let aux_idx = frame.aux_idx();
+            if aux_idx != NO_AUX {
+                let aux = self.release_aux(aux_idx);
+                if let Some(cold) = aux.cold {
+                    general.put_cold(cold);
+                }
             }
+            if has_owners {
+                self.clear_owner(idx);
+            }
+        }
+        if boundary_depth == 0 {
+            self.aux.clear();
+            self.aux_free.clear();
+            let _ = self.owners.take();
+            self.has_unflagged_owner.set(false);
         }
     }
     #[cfg_attr(not(debug_assertions), inline(always))]
@@ -366,9 +823,10 @@ impl FrameStorage {
     }
     #[cfg_attr(debug_assertions, inline(never))]
     #[cfg_attr(not(debug_assertions), inline(always))]
-    pub(in crate::bytecode) fn pop_header(&mut self) -> FrameHeader {
+    pub(in crate::bytecode) fn pop_header(&mut self) -> (ExecFrame, Option<FrameAux>) {
+        let idx = self.frames.len() - 1;
         let frame = self.frames.pop().expect("current frame");
-        let base = frame.service.base as usize;
+        let base = frame.base as usize;
         clear_slot(&mut self.registers[base - PREFIX]);
         if frame.flags & RECEIVER != 0 {
             clear_slot(&mut self.registers[base - PREFIX + 1]);
@@ -382,14 +840,25 @@ impl FrameStorage {
                 *slot = poison_value();
             }
         }
-        frame
+        if ((frame.flags & HAS_OWNER) != 0 || self.has_unflagged_owner.get())
+            && self.owners.get().is_some()
+        {
+            self.clear_owner(idx);
+        }
+        let aux_idx = frame.aux_idx();
+        let aux = if aux_idx != NO_AUX {
+            Some(self.release_aux(aux_idx))
+        } else {
+            None
+        };
+        (frame, aux)
     }
 
     pub(in crate::bytecode) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
         let active_end = self
             .frames
             .last()
-            .map_or(0, |f| f.service.base as usize + f.width as usize);
+            .map_or(0, |f| f.base as usize + usize::from(f.width));
         for value in &self.registers[..active_end] {
             visitor.visit_value(value);
         }
@@ -399,15 +868,18 @@ impl FrameStorage {
                 .all(|v| v.is_undefined() || poisoned(v)),
             "released register slot held a live value during GC visit"
         );
-        for frame in &self.frames {
-            if let Some(program) = &frame.program {
-                visitor.visit_bytecode(program);
+        let has_owners = self.owners.get().is_some();
+        for (idx, frame) in self.frames.iter().enumerate() {
+            if let Some(aux) = self.aux_ref(frame.aux_idx()) {
+                if let Some(program) = &aux.program {
+                    visitor.visit_bytecode(program);
+                }
+                if let Some(cold) = &aux.cold {
+                    cold.visit_gc_edges(visitor);
+                }
             }
-            if let Some(owner) = frame.service.owner.get() {
+            if has_owners && let Some(owner) = self.owner_at(idx) {
                 owner.visit_gc_edges(visitor);
-            }
-            if let Some(cold) = &frame.cold {
-                cold.visit_gc_edges(visitor);
             }
         }
     }
@@ -525,34 +997,49 @@ pub(in crate::bytecode) fn clear_written(
 impl FrameStorage {
     #[cfg_attr(not(debug_assertions), inline(always))]
     pub(in crate::bytecode) fn pop(&mut self) -> u32 {
-        self.pop_header().dst
+        u32::from(self.pop_header().0.dst)
     }
 
     #[cold]
     #[inline(never)]
-    fn pop_clean_simple_cold(&mut self, frame: FrameHeader) -> u32 {
-        let dst = frame.dst;
-        drop(frame);
-        dst
+    fn pop_clean_simple_cold(&mut self, frame: ExecFrame, idx: usize) -> u32 {
+        if ((frame.flags & HAS_OWNER) != 0 || self.has_unflagged_owner.get())
+            && self.owners.get().is_some()
+        {
+            self.clear_owner(idx);
+        }
+        let aux_idx = frame.aux_idx();
+        if aux_idx != NO_AUX {
+            let _ = self.release_aux(aux_idx);
+        }
+        u32::from(frame.dst)
     }
 
-    /// Pops a `CLEAN_SIMPLE` frame without emitting the unconditional
-    /// `drop_in_place<Option<Box<ColdFrame>>>` / `ActivationContext` drop glue
-    /// on the hot return path when all three `Drop` fields (`program`, `cold`,
-    /// `service.owner`) are `None`.
+    /// Pops a `CLEAN_SIMPLE` `ExecFrame` (`Copy` — zero drop glue!) without
+    /// touching `aux` or `owners` on the hot path.
     #[cfg_attr(debug_assertions, inline(never))]
     #[cfg_attr(not(debug_assertions), inline(always))]
     pub(in crate::bytecode) fn pop_clean_simple(&mut self) -> u32 {
-        const _: () = {
-            assert!(!std::mem::needs_drop::<CallRoutes>());
-        };
-        let frame = self.pop_header();
-        let dst = frame.dst;
-        if frame.program.is_none() && frame.cold.is_none() && frame.service.owner.get().is_none() {
-            std::mem::forget(frame);
-            dst
+        let idx = self.frames.len() - 1;
+        let frame = self.frames.pop().expect("current frame");
+        let base = frame.base as usize;
+        clear_slot(&mut self.registers[base - PREFIX]);
+        if frame.flags & RECEIVER != 0 {
+            clear_slot(&mut self.registers[base - PREFIX + 1]);
+        }
+        if frame.flags & TARGET != 0 {
+            clear_slot(&mut self.registers[base - PREFIX + 2]);
+        }
+        if cfg!(debug_assertions) && self.poison {
+            for slot in &mut self.registers[base - PREFIX..base] {
+                assert!(slot.is_undefined(), "unrecorded prefix write");
+                *slot = poison_value();
+            }
+        }
+        if (frame.flags & HAS_AUX) == 0 && self.owners.get().is_none() {
+            u32::from(frame.dst)
         } else {
-            self.pop_clean_simple_cold(frame)
+            self.pop_clean_simple_cold(frame, idx)
         }
     }
 }
@@ -1085,7 +1572,8 @@ mod owner_tests {
                 CLEAN_SIMPLE,
             )
             .expect("push frame with program");
-        storage.frames.last_mut().unwrap().program = Some(Rc::clone(&bc));
+        let top_idx = storage.frames.len() - 1;
+        storage.set_frame_program(top_idx, Some(Rc::clone(&bc)));
         assert_eq!(Rc::strong_count(&bc), 2);
         assert_eq!(storage.pop_clean_simple(), 9);
         assert_eq!(Rc::strong_count(&bc), 1);

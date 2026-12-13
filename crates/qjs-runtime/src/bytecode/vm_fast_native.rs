@@ -124,18 +124,20 @@ impl Vm<'_, '_> {
         arg_start: u16,
         argc: usize,
     ) -> bool {
-        let top = self.runtime.active_storage.frames.len() - 1;
-        let base = self.runtime.active_storage.frames[top].service.base as usize;
-        let width = self.runtime.active_storage.frames[top].width as usize;
-        let (before_frame, frame_tail) = self.runtime.active_storage.registers.split_at_mut(base);
+        let storage = &mut self.runtime.active_storage;
+        let top = storage.frames.len() - 1;
+        let base = storage.frames[top].base as usize;
+        let width = usize::from(storage.frames[top].width);
+        let flags = storage.frames[top].flags;
+        let owner = super::frame_bank::owner_at_in(&storage.owners, top);
+        let (before_frame, frame_tail) = storage.registers.split_at_mut(base);
         let prefix = &before_frame[base - super::frame_bank::PREFIX..base];
-        let header = &self.runtime.active_storage.frames[top];
         let realm = super::vm::frame_access::resolve_frame_realm(
             top == self.boundary_depth,
-            header.flags,
+            flags,
             self.root_env.as_deref(),
             prefix,
-            header.service.owner.get().map(|b| &**b),
+            owner,
         );
         try_fast_native_slice_call_in_regs(
             &mut frame_tail[..width],

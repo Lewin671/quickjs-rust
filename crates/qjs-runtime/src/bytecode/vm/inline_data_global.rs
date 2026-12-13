@@ -36,10 +36,7 @@ pub(in crate::bytecode::vm) fn try_elide_binding_boundary<'s, 'c>(
     let hf = frame.header_flags();
     let event_idx = raw.imm as usize;
     if (hf & PROMOTED_GLOBALS) != 0
-        && let Some(p) = frame
-            .header()
-            .and_then(|h| h.cold.as_deref())
-            .and_then(|c| c.promoted_globals.as_deref())
+        && let Some(p) = frame.cold().and_then(|c| c.promoted_globals.as_deref())
         && frame
             .bytecode()
             .binding_plan
@@ -72,20 +69,12 @@ fn try_elide_binding_boundary_cold<'s, 'c>(
     hf: u32,
     event_idx: usize,
 ) -> bool {
-    let Some(header) = frame.header() else {
-        return false;
-    };
     let is_root = frame.is_root();
     let root_env = frame.root_env();
+    let owner = frame.owner();
     let admission = AdmissionContext {
-        creation: resolve_frame_creation(
-            is_root,
-            hf,
-            root_env,
-            frame.prefix(),
-            header.service.owner.get().map(|b| &**b),
-        ),
-        has_scope_cursor: resolve_frame_scope_cursor(is_root, hf, root_env, header).is_some(),
+        creation: resolve_frame_creation(is_root, hf, root_env, frame.prefix(), owner),
+        has_scope_cursor: resolve_frame_scope_cursor(is_root, hf, root_env, owner).is_some(),
         has_global_root: (hf & HAS_GLOBAL_ROOT) != 0,
     };
     frame
@@ -321,8 +310,7 @@ fn try_fast_global_op_promoted<'s, 'c>(
                 return true;
             }
             if let Some(cell_bits) = frame
-                .header()
-                .and_then(|h| h.cold.as_deref())
+                .cold()
                 .and_then(|c| c.promoted_globals.as_deref())
                 .and_then(|p| p.extra_slot(raw.imm as usize))
                 && let Some(n) = regs_slice[usize::from(raw.a)].as_number()
@@ -343,8 +331,7 @@ fn try_fast_global_op_promoted<'s, 'c>(
                 return false;
             }
             if let Some(cell_bits) = frame
-                .header()
-                .and_then(|h| h.cold.as_deref())
+                .cold()
                 .and_then(|c| c.promoted_globals.as_deref())
                 .and_then(|p| p.extra_slot(cidx))
                 && let Some(n) = regs_slice[usize::from(raw.a)].as_number()
@@ -384,8 +371,7 @@ fn try_fast_global_op_promoted<'s, 'c>(
                 return true;
             }
             if let Some(cell_bits) = frame
-                .header()
-                .and_then(|h| h.cold.as_deref())
+                .cold()
                 .and_then(|c| c.promoted_globals.as_deref())
                 .and_then(|p| p.extra_slot(cidx))
             {
@@ -425,8 +411,7 @@ fn try_fast_global_op_promoted<'s, 'c>(
                 return true;
             }
             if let Some(cell_bits) = frame
-                .header()
-                .and_then(|h| h.cold.as_deref())
+                .cold()
                 .and_then(|c| c.promoted_globals.as_deref())
                 .and_then(|p| p.extra_slot(raw.imm as usize))
                 && let Some(n) = regs_slice[usize::from(raw.a)].as_number()
@@ -444,8 +429,7 @@ fn try_fast_global_op_promoted<'s, 'c>(
                 return true;
             }
             if let Some(cell_bits) = frame
-                .header()
-                .and_then(|h| h.cold.as_deref())
+                .cold()
                 .and_then(|c| c.promoted_globals.as_deref())
                 .and_then(|p| p.extra_slot(raw.imm as usize))
             {
@@ -478,10 +462,7 @@ fn try_binary_global_promoted<'s, 'c>(
     let rhs_kind = raw.flags >> 5;
     let reg_code = &frame.bytecode().reg_code;
     let realm = frame.realm();
-    let promoted_cache = frame
-        .header()
-        .and_then(|h| h.cold.as_deref())
-        .and_then(|c| c.promoted_globals.as_deref());
+    let promoted_cache = frame.cold().and_then(|c| c.promoted_globals.as_deref());
     if raw.imm >= 2 {
         let store_mode = raw.imm as u8;
         let lhs_cidx = raw.b as usize;

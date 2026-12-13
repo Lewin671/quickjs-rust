@@ -55,6 +55,7 @@ mod reg_lower;
 mod upvalue_resolver;
 mod util;
 mod vm;
+pub(crate) use vm::ActiveFrameCache;
 pub(crate) use vm::promoted_globals::PromotedExtraSlot;
 mod vm_binding_debug;
 mod vm_bindings;

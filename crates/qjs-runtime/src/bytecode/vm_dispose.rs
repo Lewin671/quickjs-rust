@@ -167,9 +167,7 @@ impl Vm<'_, '_> {
     /// Disposes a sync scope's resources LIFO without suspending.
     fn dispose_scope(&mut self) -> Result<(), RuntimeError> {
         let resources = self
-            .top_header_mut()
-            .cold
-            .as_deref_mut()
+            .cold_opt_mut()
             .and_then(|cold| cold.disposable_scopes.pop())
             .unwrap_or_default()
             .resources;

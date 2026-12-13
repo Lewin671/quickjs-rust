@@ -80,12 +80,7 @@ impl Vm<'_, '_> {
             && self.current_bytecode().creates_capturing_closures()
         {
             let linked = {
-                let top = self.top_index();
-                let header = &self.runtime.active_storage.frames[top];
-                let local_upvalues = header
-                    .cold
-                    .as_deref()
-                    .map_or(&[][..], |cold| &cold.local_upvalues);
+                let local_upvalues = self.cold().map_or(&[][..], |cold| &cold.local_upvalues);
                 self.current_bytecode()
                     .link_frame_write_capabilities(local_upvalues)
             };
@@ -209,30 +204,25 @@ impl Vm<'_, '_> {
         let ro_slots = self.direct_readonly_upvalue_slots();
         let _ = self.env_mut();
         let top = self.top_index();
-        let header = &self.runtime.active_storage.frames[top];
-        let base = header.service.base as usize;
-        let prefix = &self.runtime.active_storage.registers[base - super::frame_bank::PREFIX..base];
+        let storage = &self.runtime.active_storage;
+        let header = &storage.frames[top];
+        let base = header.base as usize;
+        let prefix = &storage.registers[base - super::frame_bank::PREFIX..base];
         let bytecode = super::vm::frame_access::resolve_frame_bytecode(
             top == self.boundary_depth,
             self.root_bytecode,
             prefix,
-            header.program.as_deref(),
+            storage.frame_program(top),
         );
         let env = if top == self.boundary_depth
             && (header.flags & super::frame_bank::ROOT_FULL_ENV) != 0
         {
             self.root_env.as_deref().expect("root activation")
         } else {
-            header
-                .service
-                .owner
-                .get()
-                .map(|b| &**b)
-                .expect("materialized activation")
+            storage.owner_at(top).expect("materialized activation")
         };
-        let local_upvalues = header
-            .cold
-            .as_deref()
+        let local_upvalues = storage
+            .frame_cold(top)
             .map_or(&[][..], |cold| &cold.local_upvalues);
         let auth = Self::initial_authoritative_slots(bytecode, local_upvalues, env) & !ro_slots;
         let direct_realm_binding_slots = self.active.realm_binding_slots & ro_slots;
@@ -964,7 +954,7 @@ impl Vm<'_, '_> {
             });
         self.clear_local_slot(slot);
         if refresh_upvalue
-            && let Some(cold) = self.top_header_mut().cold.as_deref_mut()
+            && let Some(cold) = self.cold_opt_mut()
             && let Some(upvalue) = cold.local_upvalues.get_mut(slot)
         {
             *upvalue = upvalue.as_ref().map(BindingCell::fresh_uninitialized);
@@ -1088,7 +1078,7 @@ impl Vm<'_, '_> {
                 // Clear the cached local slot if the sloppy global was mirrored there.
                 if let Some(slot) = self.current_bytecode().local_slot(name) {
                     self.clear_local_slot(slot);
-                    if let Some(cold) = self.top_header_mut().cold.as_deref_mut()
+                    if let Some(cold) = self.cold_opt_mut()
                         && let Some(upvalue) = cold.local_upvalues.get_mut(slot)
                     {
                         *upvalue = None;
@@ -1120,7 +1110,7 @@ impl Vm<'_, '_> {
             if !has_cell {
                 continue;
             }
-            if let Some(cold) = self.top_header_mut().cold.as_deref_mut()
+            if let Some(cold) = self.cold_opt_mut()
                 && let Some(upvalue) = cold.local_upvalues.get_mut(slot)
             {
                 *upvalue = upvalue.as_ref().map(BindingCell::fresh_for_iteration);

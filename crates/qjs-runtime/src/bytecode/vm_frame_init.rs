@@ -6,9 +6,10 @@ use std::rc::Rc;
 use super::DirectCallSlots;
 use super::frame_bank::{
     CLEAN_GLOBAL_SCRIPT, CLEAN_SIMPLE, CONSTRUCT, CONSTRUCT_DERIVED, DIRECT_EVAL_WITH_STACK,
-    DIRECT_MUTABLE_UPVALUES, FAST_CAPTURED_CELLS, HAS_GLOBAL_ROOT, HAS_MODULE_IMPORTS,
-    HAS_REALM_LEXICALS, PREFIX, PROMOTE_EXTRA_GLOBALS, PROMOTE_GLOBAL_SLOTS, PROMOTE_RO_UPVALUES,
-    READONLY_UPVALUES, RECEIVER, REFERENCE_HOOKS, ROOT_FULL_ENV, STRICT, store_slot,
+    DIRECT_MUTABLE_UPVALUES, EXEC_STATIC_ACTIVE, FAST_CAPTURED_CELLS, HAS_AUX, HAS_GLOBAL_ROOT,
+    HAS_MODULE_IMPORTS, HAS_OWNER, HAS_REALM_LEXICALS, PREFIX, PROMOTE_EXTRA_GLOBALS,
+    PROMOTE_GLOBAL_SLOTS, PROMOTE_RO_UPVALUES, READONLY_UPVALUES, RECEIVER, REFERENCE_HOOKS,
+    ROOT_FULL_ENV, STRICT, TARGET, store_slot,
 };
 use super::frame_program::FrameBytecode;
 use super::ir::Bytecode;
@@ -16,7 +17,6 @@ use super::vm::{ActiveFrameCache, NO_BINDING_SCOPE, Vm};
 use super::vm_frame_bindings::{
     clear_local_initialized, is_slot_initialized, mark_local_initialized,
 };
-use crate::context::CallSlotRef;
 use crate::{RuntimeError, Value, function::BindingCell};
 
 #[allow(clippy::too_many_arguments)]
@@ -217,8 +217,8 @@ fn prepare_full_frame_into_storage(
     )?;
 
     let top = runtime.active_storage.frames.len() - 1;
-    let base = runtime.active_storage.frames[top].service.base as usize;
-    runtime.active_storage.frames[top].program = program_rc;
+    let base = runtime.active_storage.frames[top].base as usize;
+    runtime.active_storage.set_frame_program(top, program_rc);
 
     let mut cold = runtime.frame_stacks.general().take_cold();
     let mut local_init_mask = 0_u128;
@@ -418,7 +418,7 @@ fn prepare_full_frame_into_storage(
     cold.upvalues = upvalues;
     cold.derived_this_cell = derived_this_cell;
     cold.with_stack = with_stack;
-    runtime.active_storage.frames[top].cold = Some(cold);
+    runtime.active_storage.set_frame_cold(top, Some(cold));
 
     let mut active = ActiveFrameCache {
         slow_flags: 0,
@@ -750,11 +750,7 @@ impl<'a, 's> Vm<'a, 's> {
             derived_this_cell,
         )?;
         let top = self.runtime.active_storage.frames.len() - 1;
-        let header = &mut self.runtime.active_storage.frames[top];
-        let _ = header.service.owner.set(Box::new(env));
-        header.service.routes.receiver.set(CallSlotRef::CONTEXT);
-        header.service.routes.target.set(CallSlotRef::CONTEXT);
-        header.service.routes.home.set(CallSlotRef::CONTEXT);
+        self.runtime.active_storage.set_owner(top, Box::new(env));
         self.active = active;
         if self.runtime.binding_debug.forcing() {
             let scope = self
@@ -881,7 +877,7 @@ impl<'a, 's> Vm<'a, 's> {
     #[inline(always)]
     pub(super) fn finalize_direct_leaf_push_from_top(&mut self, raw_kind: u8) {
         let top = self.runtime.active_storage.frames.len() - 1;
-        let base = self.runtime.active_storage.frames[top].service.base as usize;
+        let base = self.runtime.active_storage.frames[top].base as usize;
         let forcing = self.runtime.binding_debug.forcing();
         let clean_meta = {
             let Some(func) = (self.runtime.active_storage.registers[base - PREFIX]).as_function()
@@ -899,11 +895,38 @@ impl<'a, 's> Vm<'a, 's> {
                 raw_kind,
                 forcing,
             )
+            .map(|(add_flags, written)| {
+                let (act_ptr, act_flag) = if tpl.static_active_base {
+                    let src = if (add_flags & DIRECT_MUTABLE_UPVALUES) != 0
+                        && func.has_initialized_mutable_upvalues()
+                    {
+                        &tpl.clean_active_init_mutable
+                    } else {
+                        &tpl.clean_active
+                    };
+                    (std::ptr::from_ref(src).cast_mut(), EXEC_STATIC_ACTIVE)
+                } else {
+                    (std::ptr::null_mut(), 0)
+                };
+                (add_flags, act_flag, written, act_ptr)
+            })
         };
-        if let Some((add_flags, written)) = clean_meta {
+        if let Some((add_flags, act_flag, written, act_ptr)) = clean_meta {
             let header = &mut self.runtime.active_storage.frames[top];
-            header.flags |= add_flags;
-            header.written = written;
+            let can_static = act_flag != 0
+                && (header.flags & (CONSTRUCT | CONSTRUCT_DERIVED | TARGET | HAS_OWNER | HAS_AUX))
+                    == 0;
+            header.flags |= add_flags | if can_static { EXEC_STATIC_ACTIVE } else { 0 };
+            header.set_aux_or_written(if can_static {
+                super::frame_bank::NO_AUX
+            } else {
+                written
+            });
+            header.active_ptr = if can_static {
+                act_ptr
+            } else {
+                std::ptr::null_mut()
+            };
             self.finish_direct_leaf_push(true, raw_kind);
         } else {
             self.finish_direct_leaf_push(false, raw_kind);
@@ -920,7 +943,7 @@ impl<'a, 's> Vm<'a, 's> {
         let kind = raw_kind & FAST_CALL_KIND_MASK;
         let reference_hooks = (raw_kind & FAST_CALL_NEEDS_REF_HOOKS) != 0;
         let top = self.runtime.active_storage.frames.len() - 1;
-        let base = self.runtime.active_storage.frames[top].service.base as usize;
+        let base = self.runtime.active_storage.frames[top].base as usize;
         let forcing = self.runtime.binding_debug.forcing();
         let mut flags = self.runtime.active_storage.frames[top].flags;
 
@@ -1022,9 +1045,8 @@ impl<'a, 's> Vm<'a, 's> {
             cold.realm_binding_generation = realm_gen;
             cold.active_reference_count = 0;
             cold.binding_scope_raw = NO_BINDING_SCOPE;
-            let header = &mut self.runtime.active_storage.frames[top];
-            header.flags = flags;
-            header.cold = Some(cold);
+            self.runtime.active_storage.frames[top].flags = flags;
+            self.runtime.active_storage.set_frame_cold(top, Some(cold));
             self.active = ActiveFrameCache {
                 slow_flags: 0,
                 fast_local_flags: tpl_fast_flags,
@@ -1158,9 +1180,41 @@ impl<'a, 's> Vm<'a, 's> {
             if (flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0 {
                 flags |= FAST_CAPTURED_CELLS;
             }
+            let (act_ptr, act_flag) = {
+                let Some(func) =
+                    (self.runtime.active_storage.registers[base - PREFIX]).as_function()
+                else {
+                    unreachable!("direct-leaf frame carries callee function in prefix[0]");
+                };
+                let tpl = func
+                    .bytecode
+                    .as_deref()
+                    .expect("checked bytecode")
+                    .direct_leaf_template()
+                    .expect("checked direct leaf template");
+                if tpl.static_active_base
+                    && (flags & (CONSTRUCT | CONSTRUCT_DERIVED | TARGET | HAS_OWNER | HAS_AUX)) == 0
+                {
+                    let src = if (flags & DIRECT_MUTABLE_UPVALUES) != 0
+                        && func.has_initialized_mutable_upvalues()
+                    {
+                        &tpl.clean_active_init_mutable
+                    } else {
+                        &tpl.clean_active
+                    };
+                    (std::ptr::from_ref(src).cast_mut(), EXEC_STATIC_ACTIVE)
+                } else {
+                    (std::ptr::null_mut(), 0)
+                }
+            };
             let header = &mut self.runtime.active_storage.frames[top];
-            header.flags = flags;
-            header.written = tpl_init_mask as u32;
+            header.flags = flags | act_flag;
+            header.set_aux_or_written(if act_flag != 0 {
+                super::frame_bank::NO_AUX
+            } else {
+                tpl_init_mask as u32
+            });
+            header.active_ptr = act_ptr;
         } else {
             if can_fast_captured && (flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0 {
                 flags |= FAST_CAPTURED_CELLS;
@@ -1173,9 +1227,8 @@ impl<'a, 's> Vm<'a, 's> {
             cold.realm_binding_generation = realm_gen;
             cold.active_reference_count = 0;
             cold.binding_scope_raw = NO_BINDING_SCOPE;
-            let header = &mut self.runtime.active_storage.frames[top];
-            header.flags = flags;
-            header.cold = Some(cold);
+            self.runtime.active_storage.frames[top].flags = flags;
+            self.runtime.active_storage.set_frame_cold(top, Some(cold));
         }
 
         self.active = ActiveFrameCache {
@@ -1415,13 +1468,11 @@ mod tests {
     #[test]
     fn frame_header_and_activation_context_stay_compact() {
         let env_size = std::mem::size_of::<crate::context::ActivationContext>();
-        let header_size = std::mem::size_of::<super::super::frame_bank::FrameHeader>();
-        let ctx_size = std::mem::size_of::<super::super::frame_bank::FrameContext>();
+        let frame_size = std::mem::size_of::<super::super::frame_bank::ExecFrame>();
         assert!(
             env_size <= 64,
             "ActivationContext grew unexpectedly to {env_size} bytes"
         );
-        assert_eq!(header_size, 64, "FrameHeader must stay 64 bytes");
-        assert_eq!(ctx_size, 24, "FrameContext must stay 24 bytes");
+        assert_eq!(frame_size, 64, "ExecFrame must stay 64 bytes");
     }
 }

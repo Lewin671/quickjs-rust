@@ -1,11 +1,11 @@
 //! Single register-bytecode VM: concrete `Vm<'a, 's>` backed by contiguous
-//! [`FrameStorage`] and 64-byte [`FrameHeader`]s, and the single register
+//! [`FrameStorage`] and unified 64-byte [`ExecFrame`]s, and the single register
 //! dispatch loop (`Vm::dispatch::<false>` and `Vm::dispatch::<true>`).
 //!
-//! Synchronous JS->JS calls push 64-byte `FrameHeader`s and register windows
-//! directly onto `Vm::storage` in O(1) Rust stack space with zero per-call
-//! `FrameState` copying or `LocalRegPool` traffic. Within each non-reentrant
-//! segment, `Vm::dispatch` binds `regs: &mut [Value]` once so hot opcode arms
+//! Synchronous JS->JS calls push 64-byte `ExecFrame`s and register windows
+//! directly onto `Vm::storage` in O(1) Rust stack space with zero shadow-frame
+//! materialization or per-call `FrameState` copying. Within each non-reentrant
+//! segment, `Vm::dispatch` binds `regs: RegWindow` once so hot opcode arms
 //! address `regs[r]` directly without recomputing `base + r` or reloading
 //! `storage.frames.last()`.
 
@@ -45,7 +45,8 @@ mod rare_ops;
 pub(super) mod unchecked;
 
 use dispatch::DispatchSegment;
-pub(in crate::bytecode) use frame_access::{ActiveFrameCache, ColdFrame};
+pub(crate) use frame_access::ActiveFrameCache;
+pub(in crate::bytecode) use frame_access::ColdFrame;
 use unchecked::{Pc, Reg};
 
 #[cold]
@@ -296,16 +297,19 @@ fn finish_shared_stack_direct_leaf(vm: &mut Vm<'_, '_>) {
     if storage.frames.len() == boundary_depth + 1
         && (storage.frames[boundary_depth].flags & super::frame_bank::CLEAN_SIMPLE) != 0
     {
-        let base = storage.frames[boundary_depth].service.base as usize;
-        let frame_width = storage.frames[boundary_depth].width as usize;
+        let base = storage.frames[boundary_depth].base as usize;
+        let frame_width = usize::from(storage.frames[boundary_depth].width);
+        let aux_idx = storage.frames[boundary_depth].aux_idx();
+        let program = if aux_idx == super::frame_bank::NO_AUX {
+            None
+        } else {
+            storage.aux[aux_idx as usize]
+                .as_ref()
+                .and_then(|a| a.program.as_deref())
+        };
         let (before_frame, frame_tail) = storage.registers.split_at_mut(base);
         let prefix = &before_frame[base - PREFIX..base];
-        let bc = frame_access::resolve_frame_bytecode(
-            false,
-            None,
-            prefix,
-            storage.frames[boundary_depth].program.as_deref(),
-        );
+        let bc = frame_access::resolve_frame_bytecode(false, None, prefix, program);
         super::frame_bank::clear_written(
             &mut frame_tail[..frame_width],
             &bc.reg_code.written_ranges,
@@ -457,30 +461,27 @@ impl Vm<'_, '_> {
                 continue 'frame;
             }
             let root_env = self.root_env.as_deref();
-            let (pc, exit_tag, slow_inst, fast_depth): (
-                usize,
-                unchecked::SegmentTag,
-                RegInst,
-                usize,
-            ) = unchecked::enter_fast_segment(
+            let outcome = unchecked::enter_fast_segment(
                 &mut self.runtime.active_storage,
                 top_idx,
+                self.boundary_depth,
                 &mut self.active,
                 self.root_bytecode,
                 root_env,
                 is_root,
                 &self.runtime.stack_policy,
                 allow_fast_calls,
-                false,
+                0,
                 DispatchSegment::<SLOW>,
             );
-            let authority_at_entry = if fast_depth == 0 {
-                self.runtime.active_storage.frames[top_idx].pc = pc as u32;
+            let authority_at_entry = if outcome.still_entry {
                 authority_at_entry
+            } else if outcome.active_synced {
+                self.active.authoritative_slots
             } else {
-                self.finish_nested_fast_segment(top_idx, 0, pc, exit_tag, fast_depth)
+                self.finish_switched_fast_segment(top_idx, 0, outcome)
             };
-            match exit_tag {
+            match outcome.tag {
                 unchecked::SegmentTag::OutOfBounds => {
                     return Err(RuntimeError {
                         thrown: None,
@@ -488,12 +489,16 @@ impl Vm<'_, '_> {
                     });
                 }
                 unchecked::SegmentTag::Interrupt => {
-                    self.handle_segment_interrupt(top_idx, 0, fast_depth, flags)?;
+                    self.handle_segment_interrupt(top_idx, 0, outcome.still_entry, flags)?;
                     continue 'frame;
                 }
-                unchecked::SegmentTag::Miss => {}
+                unchecked::SegmentTag::Miss => {
+                    crate::diagnostics::count!(fast_segment_miss_exits);
+                }
             }
-            if let Some(exit) = self.dispatch_segment_miss::<SLOW>(slow_inst, authority_at_entry)? {
+            if let Some(exit) =
+                self.dispatch_segment_miss::<SLOW>(outcome.inst, authority_at_entry)?
+            {
                 return Ok(exit);
             }
         }
@@ -599,85 +604,74 @@ impl Vm<'_, '_> {
     ) -> Result<Option<FrameExit>, RuntimeError> {
         let promoted = self.try_enter_segment_promotion(top_idx, flags);
         let root_env = self.root_env.as_deref();
-        let (pc, exit_tag, slow_inst, fast_depth) = unchecked::enter_fast_segment(
+        let outcome = unchecked::enter_fast_segment(
             &mut self.runtime.active_storage,
             top_idx,
+            self.boundary_depth,
             &mut self.active,
             self.root_bytecode,
             root_env,
             is_root,
             &self.runtime.stack_policy,
             allow_fast_calls,
-            promoted != 0,
+            promoted,
             DispatchSegment::<false>,
         );
-        let authority_at_entry = if fast_depth == 0 {
-            self.runtime.active_storage.frames[top_idx].pc = pc as u32;
+        let authority_at_entry = if outcome.still_entry {
             if promoted != 0 {
-                self.finish_segment_promotion_depth0(top_idx, promoted, pc, exit_tag);
+                self.finish_segment_promotion_depth0(top_idx, promoted, outcome.pc, outcome.tag);
             }
             authority_at_entry
+        } else if outcome.active_synced {
+            self.active.authoritative_slots
         } else {
-            self.finish_nested_fast_segment(top_idx, promoted, pc, exit_tag, fast_depth)
+            self.finish_switched_fast_segment(top_idx, promoted, outcome)
         };
-        match exit_tag {
+        match outcome.tag {
             unchecked::SegmentTag::OutOfBounds => Err(RuntimeError {
                 thrown: None,
                 message: "bytecode instruction pointer out of bounds".to_owned(),
             }),
             unchecked::SegmentTag::Interrupt => {
-                self.handle_segment_interrupt(top_idx, promoted, fast_depth, flags)?;
+                self.handle_segment_interrupt(top_idx, promoted, outcome.still_entry, flags)?;
                 Ok(None)
             }
             unchecked::SegmentTag::Miss => {
-                self.dispatch_segment_miss::<false>(slow_inst, authority_at_entry)
+                crate::diagnostics::count!(fast_segment_miss_exits);
+                self.dispatch_segment_miss::<false>(outcome.inst, authority_at_entry)
             }
         }
     }
 
     #[cold]
     #[inline(never)]
-    fn finish_nested_fast_segment(
+    fn finish_switched_fast_segment(
         &mut self,
-        top_idx: usize,
+        entry_idx: usize,
         promoted: u8,
-        pc: usize,
-        exit_tag: unchecked::SegmentTag,
-        fast_depth: usize,
+        outcome: unchecked::SegmentOutcome,
     ) -> u128 {
-        // Restore depth-0 active masks and clear promotion flags BEFORE
-        // `materialize_fast_frames` flushes `self.active` to `cold`, then
-        // flush/clear depth-0 slots AFTER `FAST_BORROWED_CALLEE` clones.
-        if promoted != 0 {
-            self.restore_segment_promotion_state(top_idx, promoted);
+        if outcome.entry_survived {
+            if promoted != 0 {
+                self.restore_segment_promotion_state(entry_idx, promoted);
+            }
+            if (self.runtime.active_storage.frames[entry_idx].flags
+                & super::frame_bank::EXEC_STATIC_ACTIVE)
+                == 0
+            {
+                self.flush_active_to_idx(entry_idx);
+            }
+            if promoted != 0 {
+                self.finish_segment_promotion_slots(
+                    entry_idx,
+                    promoted,
+                    outcome.pc,
+                    outcome.tag,
+                    outcome.end_idx != entry_idx,
+                );
+            }
         }
-        self.flush_active_to_top();
-        unchecked::materialize_fast_frames(
-            &mut self.runtime.active_storage,
-            top_idx,
-            fast_depth,
-            pc,
-            exit_tag == unchecked::SegmentTag::Miss,
-            &mut self.active,
-        );
-        // Invariant 7: grow `fast_frames` strictly outside `enter_fast_segment`
-        // so no live `FrameRef` can dangle across reallocation.
-        let cur_ff_len = self.runtime.active_storage.fast_frames.len();
-        let max_ff = self.runtime.stack_policy.max_js_frames().min(512);
-        if fast_depth + 1 >= cur_ff_len && cur_ff_len < max_ff {
-            let new_len = (cur_ff_len * 2).min(max_ff);
-            self.runtime
-                .active_storage
-                .fast_frames
-                .resize(new_len, unchecked::FastFrame::zeroed());
-            self.runtime
-                .active_storage
-                .fast_actives
-                .resize(new_len, ActiveFrameCache::default());
-        }
-        if promoted != 0 {
-            self.finish_segment_promotion_slots(top_idx, promoted, pc, exit_tag, fast_depth);
-        }
+        self.load_active_from_top();
         self.active.authoritative_slots
     }
 
@@ -687,12 +681,10 @@ impl Vm<'_, '_> {
         &mut self,
         top_idx: usize,
         promoted: u8,
-        fast_depth: usize,
+        still_entry: bool,
         flags: u32,
     ) -> Result<(), RuntimeError> {
-        if promoted == 0
-            && fast_depth == 0
-            && self.runtime.active_storage.frames[top_idx].cold.is_some()
+        if promoted == 0 && still_entry && self.runtime.active_storage.frame_cold(top_idx).is_some()
         {
             self.reset_global_promotion_cooldown(top_idx, flags);
         }

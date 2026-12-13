@@ -149,9 +149,7 @@ impl Vm<'_, '_> {
             let site = &plan.sites[index];
             let bank = plan.lifetimes[site.lifetime].bank;
             if let Some(reference) = self
-                .top_header_mut()
-                .cold
-                .as_mut()
+                .cold_opt_mut()
                 .and_then(|cold| cold.resolved_bindings.get_mut(bank))
                 .and_then(Option::take)
             {

@@ -1,11 +1,10 @@
 //! Zero-copy 8-byte read-only handle (`FrameMeta`) over the active
-//! [`FastFrame`] for out-of-line Tier B helpers in `Vm::dispatch`.
+//! [`ExecFrame`] for out-of-line Tier B helpers in `Vm::dispatch`.
 
-use super::unchecked::FastFrame;
 use super::*;
 use crate::bytecode::frame_bank::{
-    DIRECT_EVAL_WITH_STACK, DIRECT_MUTABLE_UPVALUES, FAST_RECEIVED_INDEX_BITS, FrameHeader,
-    HAS_GLOBAL_ROOT, HAS_MODULE_IMPORTS, LEXICAL_THIS, READONLY_UPVALUES,
+    DIRECT_EVAL_WITH_STACK, DIRECT_MUTABLE_UPVALUES, FAST_RECEIVED_INDEX_BITS, HAS_GLOBAL_ROOT,
+    HAS_MODULE_IMPORTS, HAS_OWNER, LEXICAL_THIS, READONLY_UPVALUES,
 };
 use crate::bytecode::global_binding_cache::GlobalBindingCache;
 use crate::bytecode::vm::frame_access::{
@@ -13,60 +12,65 @@ use crate::bytecode::vm::frame_access::{
     resolve_local_upvalue_cell,
 };
 
-/// Zero-copy 8-byte read-only handle to the active [`FastFrame`] metadata
+/// Zero-copy 8-byte read-only handle to the active [`ExecFrame`] metadata
 /// passed to out-of-line Tier B helpers.
 #[derive(Clone, Copy)]
-pub(super) struct FrameMeta<'r>(&'r FastFrame);
+pub(super) struct FrameMeta<'r>(unchecked::ExecFramePtr<'r>);
 
 impl<'r> FrameMeta<'r> {
     #[inline(always)]
-    pub(super) fn from_fast_frame(frame: &'r FastFrame) -> Self {
+    pub(super) fn from_exec_frame_ptr(frame: unchecked::ExecFramePtr<'r>) -> Self {
         Self(frame)
     }
 
     #[inline(always)]
     pub(super) fn prefix(&self) -> &'r [Value] {
-        self.0.prefix()
-    }
-
-    #[inline(always)]
-    pub(super) fn header(&self) -> Option<&'r FrameHeader> {
-        self.0.header()
+        unchecked::exec_frame_prefix(self.0.as_ref())
     }
 
     #[inline(always)]
     pub(super) fn header_flags(&self) -> u32 {
-        self.0.header_flags()
+        self.0.as_ref().flags
+    }
+
+    #[inline(always)]
+    pub(super) fn cold(&self) -> Option<&'r ColdFrame> {
+        unchecked::exec_frame_cold(self.0.as_ref())
+    }
+
+    #[inline(always)]
+    pub(super) fn owner(&self) -> Option<&'r crate::context::ActivationContext> {
+        unchecked::exec_frame_owner(self.0.as_ref())
     }
 
     #[inline(always)]
     pub(super) fn callee_fn(&self) -> Option<&'r crate::Function> {
-        self.0.callee_fn()
+        unchecked::exec_frame_callee_fn(self.0)
     }
 
     #[inline(always)]
     pub(super) fn bytecode(&self) -> &'r Bytecode {
-        self.0.bytecode()
+        unchecked::exec_frame_bytecode(self.0.as_ref())
     }
 
     #[inline(always)]
     pub(super) fn realm(&self) -> &'r Realm {
-        self.0.realm()
+        unchecked::exec_frame_realm(self.0.as_ref())
     }
 
     #[inline(always)]
     pub(super) fn domain(&self) -> &'r crate::property::atom::AtomDomain {
-        self.0.domain()
+        self.realm().atoms()
     }
 
     #[inline(always)]
     pub(super) fn root_env(&self) -> Option<&'r crate::context::ActivationContext> {
-        self.0.root_env()
+        unchecked::exec_frame_root_env(self.0.as_ref())
     }
 
     #[inline(always)]
     pub(super) fn is_root(&self) -> bool {
-        self.0.is_root()
+        unchecked::exec_frame_is_root(self.0.as_ref())
     }
 
     #[inline(always)]
@@ -86,16 +90,13 @@ impl<'r> FrameMeta<'r> {
 
     #[inline(always)]
     pub(super) fn scope_cursor_is_none(&self) -> bool {
-        match self.header() {
-            Some(header) => resolve_frame_scope_cursor(
-                self.is_root(),
-                self.header_flags(),
-                self.root_env(),
-                header,
-            )
-            .is_none(),
-            None => true,
-        }
+        resolve_frame_scope_cursor(
+            self.is_root(),
+            self.header_flags(),
+            self.root_env(),
+            self.owner(),
+        )
+        .is_none()
     }
 
     #[inline(always)]
@@ -109,10 +110,7 @@ impl<'r> FrameMeta<'r> {
 
     #[inline(always)]
     pub(super) fn cold_local_upvalues(&self) -> Option<&'r [Option<BindingCell>]> {
-        self.header()?
-            .cold
-            .as_deref()
-            .map(|cold| cold.local_upvalues.as_slice())
+        self.cold().map(|cold| cold.local_upvalues.as_slice())
     }
 
     #[inline(always)]
@@ -132,35 +130,36 @@ impl<'r> FrameMeta<'r> {
             }
             return None;
         }
-        if let Some(header) = self.header() {
-            resolve_local_upvalue_cell(self.prefix(), header, self.bytecode(), slot)
-        } else {
-            None
-        }
+        resolve_local_upvalue_cell(
+            self.prefix(),
+            self.header_flags(),
+            self.cold(),
+            self.bytecode(),
+            slot,
+        )
     }
 
     #[inline(always)]
     pub(super) fn is_local_initialized(&self, active: &ActiveFrameCache, slot: usize) -> bool {
         if slot < 128 {
             (active.local_init_mask & (1_u128 << slot)) != 0
-        } else if let Some(header) = self.header() {
-            resolve_is_local_initialized(active, header, slot)
         } else {
-            false
+            resolve_is_local_initialized(active, self.cold(), slot)
         }
     }
 
     #[inline(always)]
     pub(super) fn initialized_receiver(&self) -> Option<&'r Value> {
-        if let Some(header) = self.header() {
+        let hf = self.header_flags();
+        if (hf & (crate::bytecode::frame_bank::EXEC_HAS_COLD_ENV | HAS_OWNER)) != 0 {
             resolve_frame_initialized_receiver(
                 self.is_root(),
-                self.header_flags(),
+                hf,
                 self.root_env(),
                 self.prefix(),
-                header,
+                self.owner(),
             )
-        } else if (self.header_flags() & LEXICAL_THIS) == 0 {
+        } else if (hf & LEXICAL_THIS) == 0 {
             Some(&self.prefix()[1])
         } else {
             None
@@ -234,7 +233,8 @@ pub(super) fn try_fast_new_function<'s, 'c>(
     let fn_idx = raw.imm as usize;
     let tables = frame.tables();
     let regs = regs.as_slice_mut(&tables);
-    if (meta.header_flags() & crate::bytecode::frame_bank::CLEAN_SIMPLE) == 0
+    if (meta.header_flags() & (crate::bytecode::frame_bank::CLEAN_SIMPLE | HAS_OWNER))
+        != crate::bytecode::frame_bank::CLEAN_SIMPLE
         || active.has_binding_scope()
         || !meta.scope_cursor_is_none()
         || meta.bytecode().contains_direct_eval()
@@ -255,12 +255,6 @@ pub(super) fn try_fast_new_function<'s, 'c>(
     let Some(callee) = meta.callee_fn() else {
         return false;
     };
-    if meta
-        .header()
-        .is_some_and(|header| header.service.owner.get().is_some())
-    {
-        return false;
-    }
     let creation = callee.creation_context();
     let function = crate::Function::new_user_compiled(crate::function::CompiledUserFunction {
         name: tpl.name.clone(),
@@ -289,6 +283,13 @@ pub(super) fn try_fast_new_function<'s, 'c>(
         function
             .fast_call_kind
             .set(tpl.static_no_capture_fast_call_kind);
+        if let Some(leaf_tpl) = tpl.bytecode.direct_leaf_template() {
+            crate::bytecode::vm_call_fast::seed_fast_exec_cache(
+                &function,
+                tpl.static_no_capture_fast_call_kind,
+                leaf_tpl,
+            );
+        }
     }
     crate::bytecode::frame_bank::store_slot(&mut regs[dst as usize], Value::function(function));
     true
