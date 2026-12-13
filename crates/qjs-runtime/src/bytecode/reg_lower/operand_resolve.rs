@@ -116,6 +116,7 @@ impl VirtualOp {
 
 pub(super) struct Lowerer<'a> {
     pub(super) locals: &'a [Local],
+    pub(super) constants: &'a [crate::Value],
     pub(super) plan: &'a BindingPlan,
     pub(super) num_locals: usize,
     pub(super) num_registers: u16,
@@ -407,6 +408,7 @@ pub(super) fn lower_with_operand_resolution(
     code: Vec<Op>,
     plan: &mut BindingPlan,
     locals: &[Local],
+    constants: &[crate::Value],
     global_scope: bool,
     depths: &[Option<usize>],
     num_registers: u16,
@@ -499,6 +501,7 @@ pub(super) fn lower_with_operand_resolution(
 
     let mut lowerer = Lowerer {
         locals,
+        constants,
         plan,
         num_locals,
         num_registers,

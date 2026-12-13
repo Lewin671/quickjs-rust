@@ -25,6 +25,28 @@ fn canonicalize_f64(value: f64) -> f64 {
     }
 }
 
+/// Canonicalized JS `Number` payload mirroring [`super::packed::EncodedNumber`]
+/// under the portable enum representation.
+#[derive(Clone, Copy)]
+pub(crate) struct EncodedNumber(f64);
+
+impl EncodedNumber {
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(crate) fn from_f64(value: f64) -> Self {
+        Self(canonicalize_f64(value))
+    }
+
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(crate) fn to_f64(self) -> f64 {
+        self.0
+    }
+
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(crate) fn into_raw_value(self) -> RawValue {
+        RawValue::Number(self.0)
+    }
+}
+
 /// Safe 16-byte enum representation used under `--features portable-value` or
 /// non-64-bit targets.
 #[repr(u8)]

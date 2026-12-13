@@ -160,6 +160,13 @@ impl Value {
         Self(RawValue::number(value))
     }
 
+    /// A Number constructed from a pre-encoded canonical [`super::repr::EncodedNumber`].
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[must_use]
+    pub(crate) fn from_encoded_number(encoded: super::repr::EncodedNumber) -> Self {
+        Self(encoded.into_raw_value())
+    }
+
     /// Internal debug poison sentinel used by `frame_bank.rs` released-slot
     /// poisoning. Never exposed to JavaScript.
     #[cfg_attr(not(debug_assertions), inline(always))]

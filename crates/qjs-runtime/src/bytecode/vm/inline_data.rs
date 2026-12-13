@@ -14,7 +14,7 @@ use super::inline_compare::{
     eval_primitive_compare_fast,
 };
 use super::unchecked::{
-    ActiveAccess, ActiveRef, ConstIdx, FrameRef, NonTermInst, OpInst, Reg, RegWindow, SpecBinInst,
+    ActiveAccess, ActiveRef, ConstIdx, FrameRef, NonTermInst, OpInst, Reg, RegWindow,
     VerifiedTables,
 };
 use super::*;
@@ -266,15 +266,11 @@ fn try_captured_cell_load(
             }
             return false;
         }
-    } else if (flags & HAS_GLOBAL_ROOT) != 0
-        && let Some(cell) = realm_binding_cell_fast(active, meta, slot, flags)
-        && cell.copy_value_into(&mut regs[dst as usize])
-    {
-        return true;
     }
-    try_captured_cell_load_slow(regs, active, meta, dst, slot, flags)
+    try_captured_cell_load_slow(regs, active, meta, dst, slot)
 }
 
+#[cold]
 #[inline(never)]
 fn try_captured_cell_load_slow(
     regs: &mut [Value],
@@ -282,8 +278,14 @@ fn try_captured_cell_load_slow(
     meta: FrameMeta<'_>,
     dst: u16,
     slot: usize,
-    flags: u32,
 ) -> bool {
+    let flags = meta.header_flags();
+    if (flags & HAS_GLOBAL_ROOT) != 0
+        && let Some(cell) = realm_binding_cell_fast(active, meta, slot, flags)
+        && cell.copy_value_into(&mut regs[dst as usize])
+    {
+        return true;
+    }
     if slot >= 64 && (((active.fast_read_locals >> 64) as u64) & (1_u64 << (slot - 64))) != 0 {
         copy_reg_slot_fast(regs, dst as usize, slot);
         crate::diagnostics::count!(authoritative_load_local_hits);
@@ -888,34 +890,32 @@ pub(super) fn try_strict_eq_fast(left: &Value, right: &Value) -> Option<bool> {
 }
 
 /// Shared out-of-line miss handler for specialized `Add`/`Sub`/`Mul` ops:
-/// takes 3 pointer-sized arguments (`regs`, `frame`, `inst`) so x86_64 SysV
-/// emits zero stack arguments and zero slice bounds checks, handling
-/// `FAST_CAPTURED_CELLS` numeric reads into fast/temp destinations as a tiny
-/// leaf path and tail-calling `try_binary_miss_cold` for everything else.
+/// handles `FAST_CAPTURED_CELLS` numeric reads into fast/temp destinations as a
+/// tiny leaf path and tail-calls `try_binary_miss_cold` for everything else.
+#[cold]
 #[inline(never)]
-pub(super) fn try_binary_miss<'s, 'c>(
-    mut regs: RegWindow<'s, '_>,
-    frame: FrameRef<'s, 'c>,
-    inst: SpecBinInst<'s, 'c>,
+pub(super) fn try_binary_miss(
+    regs: &mut [Value],
+    active: &ActiveFrameCache,
+    meta: FrameMeta<'_>,
+    raw: &RegInst,
 ) -> bool {
-    let raw = inst.raw();
     let flags = raw.flags & !FLAG_SPEC_BIN_STATIC;
-    let hf = frame.header_flags();
+    let hf = meta.header_flags();
     if (hf & FAST_CAPTURED_CELLS) != 0 {
-        let active = frame.active_ref().get();
         let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
-        let dst = inst.reg_a();
-        if !assign_dst || active.fast_assign_slot_hot(dst.idx()) {
+        let dst = raw.a as usize;
+        if !assign_dst || active.fast_assign_slot_hot(dst) {
             let lhs_local = (flags & FLAG_BIN_LHS_LOCAL) != 0;
             let rhs_local = (flags & FLAG_BIN_RHS_LOCAL) != 0;
-            let b = inst.reg_b();
-            let c = inst.reg_c();
+            let b = raw.b as usize;
+            let c = raw.c as usize;
             let fast_r = active.fast_read_locals as u64;
-            if let Some(owner) = frame.meta().callee_fn() {
-                let left = if !lhs_local || (b.idx() < 64 && (fast_r & (1_u64 << b.idx())) != 0) {
-                    regs.get(b).as_number()
-                } else if b.idx() < FAST_RECEIVED_INDEX_BITS {
-                    let idx = frame.bytecode().fast_received_index[b.idx()];
+            if let Some(owner) = meta.callee_fn() {
+                let left = if !lhs_local || (b < 64 && (fast_r & (1_u64 << b)) != 0) {
+                    regs[b].as_number()
+                } else if b < FAST_RECEIVED_INDEX_BITS {
+                    let idx = meta.bytecode().fast_received_index[b];
                     if idx != u8::MAX {
                         owner
                             .upvalues
@@ -928,29 +928,28 @@ pub(super) fn try_binary_miss<'s, 'c>(
                     None
                 };
                 if let Some(l) = left {
-                    let right =
-                        if !rhs_local || (c.idx() < 64 && (fast_r & (1_u64 << c.idx())) != 0) {
-                            regs.get(c).as_number()
-                        } else if c.idx() < FAST_RECEIVED_INDEX_BITS {
-                            let idx = frame.bytecode().fast_received_index[c.idx()];
-                            if idx != u8::MAX {
-                                owner
-                                    .upvalues
-                                    .get(usize::from(idx))
-                                    .and_then(BindingCell::number_if_active_object_route)
-                            } else {
-                                None
-                            }
+                    let right = if !rhs_local || (c < 64 && (fast_r & (1_u64 << c)) != 0) {
+                        regs[c].as_number()
+                    } else if c < FAST_RECEIVED_INDEX_BITS {
+                        let idx = meta.bytecode().fast_received_index[c];
+                        if idx != u8::MAX {
+                            owner
+                                .upvalues
+                                .get(usize::from(idx))
+                                .and_then(BindingCell::number_if_active_object_route)
                         } else {
                             None
-                        };
+                        }
+                    } else {
+                        None
+                    };
                     if let Some(r) = right {
                         let out = match raw.op {
                             RegOp::Add => l + r,
                             RegOp::Sub => l - r,
                             _ => l * r,
                         };
-                        let slot = regs.get_mut(dst);
+                        let slot = &mut regs[dst];
                         if !slot.overwrite_if_number(out) {
                             store_number_slot(slot, out);
                         }
@@ -963,22 +962,18 @@ pub(super) fn try_binary_miss<'s, 'c>(
             }
         }
     }
-    try_binary_miss_cold(regs, frame, inst, flags)
+    try_binary_miss_cold(regs, active, meta, raw, flags)
 }
 
 #[cold]
 #[inline(never)]
-fn try_binary_miss_cold<'s, 'c>(
-    mut regs: RegWindow<'s, '_>,
-    frame: FrameRef<'s, 'c>,
-    inst: SpecBinInst<'s, 'c>,
+fn try_binary_miss_cold(
+    regs: &mut [Value],
+    active: &ActiveFrameCache,
+    meta: FrameMeta<'_>,
+    raw: &RegInst,
     flags: u8,
 ) -> bool {
-    let tables = frame.tables();
-    let regs = regs.as_slice_mut(&tables);
-    let active = frame.active_ref().get();
-    let meta = frame.meta();
-    let raw = inst.raw();
     let lhs_local = (flags & FLAG_BIN_LHS_LOCAL) != 0;
     let rhs_local = (flags & FLAG_BIN_RHS_LOCAL) != 0;
     let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
@@ -1034,41 +1029,36 @@ fn try_binary_miss_cold<'s, 'c>(
 }
 
 /// Shared 3-pointer out-of-line miss handler for specialized
-/// `AddConst`/`StrictEqConst` ops: handles in-place `AddConst` on
-/// `FAST_CAPTURED_CELLS` upvalues inline with a single lock-free `BindingCell`
-/// update and zero stack-argument spills, delegating everything else to
-/// `try_binary_const_miss_cold`.
+/// `AddConst`/`StrictEqConst` ops: keeps the `AddConst` lock-free
+/// captured-cell numeric update inline on the fast miss path, delegating
+/// everything else to `try_binary_const_miss_cold`.
 #[inline(never)]
-pub(super) fn try_binary_const_miss<'s, 'c>(
-    regs: RegWindow<'s, '_>,
-    frame: FrameRef<'s, 'c>,
-    inst: NonTermInst<'s, 'c>,
+pub(super) fn try_binary_const_miss(
+    regs: &mut [Value],
+    active: &ActiveFrameCache,
+    meta: FrameMeta<'_>,
+    constants: &[Value],
+    raw: &RegInst,
 ) -> bool {
-    let raw = inst.raw();
     let flags = raw.flags & !FLAG_SPEC_BIN_STATIC;
     let lhs_local = (flags & FLAG_BIN_LHS_LOCAL) != 0;
     let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
-    let hf = frame.header_flags();
+    let hf = meta.header_flags();
     if raw.op == RegOp::AddConst
         && assign_dst
         && lhs_local
         && raw.a == raw.b
         && (hf & FAST_CAPTURED_CELLS) != 0
         && (raw.a as usize) < FAST_RECEIVED_INDEX_BITS
-        && let Some(right) = frame
-            .tables()
-            .constants()
-            .get(raw.c as usize)
-            .and_then(Value::as_number)
-        && let Some(owner) = frame.meta().callee_fn()
+        && let Some(right) = constants.get(raw.c as usize).and_then(Value::as_number)
+        && let Some(owner) = meta.callee_fn()
     {
         let slot = raw.a as usize;
-        let bc = frame.bytecode();
+        let bc = meta.bytecode();
         let idx = bc.fast_received_index[slot];
         if idx != u8::MAX
             && let Some(cell) = owner.upvalues.get(usize::from(idx))
         {
-            let active = frame.active_ref().get();
             if has_realm_slot_bit(active.initialized_mutable_slots, slot) {
                 if cell.try_update_initialized_mutable_number(right) {
                     return true;
@@ -1081,23 +1071,19 @@ pub(super) fn try_binary_const_miss<'s, 'c>(
             }
         }
     }
-    try_binary_const_miss_cold(regs, frame, inst, flags)
+    try_binary_const_miss_cold(regs, active, meta, constants, raw, flags)
 }
 
 #[cold]
 #[inline(never)]
-fn try_binary_const_miss_cold<'s, 'c>(
-    mut regs: RegWindow<'s, '_>,
-    frame: FrameRef<'s, 'c>,
-    inst: NonTermInst<'s, 'c>,
+fn try_binary_const_miss_cold(
+    regs: &mut [Value],
+    active: &ActiveFrameCache,
+    meta: FrameMeta<'_>,
+    constants: &[Value],
+    raw: &RegInst,
     flags: u8,
 ) -> bool {
-    let raw = inst.raw();
-    let tables = frame.tables();
-    let constants = tables.constants();
-    let regs = regs.as_slice_mut(&tables);
-    let active = frame.active_ref().get();
-    let meta = frame.meta();
     let lhs_local = (flags & FLAG_BIN_LHS_LOCAL) != 0;
     let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
     let fast_ok = (!lhs_local || active.fast_read_slot_hot(raw.b as usize))
@@ -1648,13 +1634,15 @@ pub(super) fn try_fast_to_property_key_for_access<'s>(
     false
 }
 
-/// Runs pure in-segment general opcodes (`IteratorStep`, `Typeof`, dense
-/// `NewArray`, `NewConstArray`, `NewObjectLiteral`, `NewObjectDataLiteral`,
-/// `ForInKeyIsEnumerable`, `GetIterator`, and `IteratorClose`) directly over
-/// `regs` without exiting `'segment` or cloning `Rc<Bytecode>`.
+/// Zero-push tail-call router for pure in-segment general opcodes
+/// (`IteratorStep`, `BindingBoundary`, `NewObjectLiteral`,
+/// `NewObjectDataLiteral`, `NewArray`, `NewConstArray`, `Typeof`,
+/// `ForInKeyIsEnumerable`, `GetIterator`, `IteratorClose`).
+///
 /// Takes 3 pointer-sized arguments by value (`regs`, `frame`, `inst`) so x86_64
 /// SysV emits zero stack arguments, never takes `&mut regs`, and keeps `ctx`
-/// out of this dispatch arm.
+/// out of this dispatch arm. Every hot arm tail-calls directly with zero
+/// callee-saved register spills or panic calls in this router.
 #[inline(never)]
 pub(super) fn try_inline_general_op<'s, 'c>(
     mut regs: RegWindow<'s, '_>,
@@ -1662,17 +1650,55 @@ pub(super) fn try_inline_general_op<'s, 'c>(
     inst: NonTermInst<'s, 'c>,
 ) -> bool {
     let raw = inst.raw();
-    if raw.op == RegOp::IteratorStep {
-        let tables = frame.tables();
-        return crate::bytecode::vm_iter_fast::try_fast_iterator_step_in_regs(
-            regs.as_slice_mut(&tables),
-            frame.active_ref().get(),
-            frame.realm(),
-            raw,
-            frame.header_flags(),
-        );
+    match raw.op {
+        RegOp::IteratorStep => {
+            let tables = frame.tables();
+            crate::bytecode::vm_iter_fast::try_fast_iterator_step_in_regs(
+                regs.as_slice_mut(&tables),
+                frame.active_ref().get(),
+                frame.realm(),
+                raw,
+                frame.header_flags(),
+            )
+        }
+        RegOp::BindingBoundary => {
+            crate::diagnostics::count!(binding_boundary_events);
+            if (raw.flags & crate::bytecode::reg_code::FLAG_BOUNDARY_HAS_STARTS) != 0
+                && (frame.header_flags() & crate::bytecode::frame_bank::REFERENCE_HOOKS) != 0
+            {
+                try_elide_binding_boundary(frame, raw)
+            } else {
+                true
+            }
+        }
+        RegOp::NewObjectLiteral => {
+            let tables = frame.tables();
+            crate::bytecode::vm_literals::try_new_object_literal_in_regs(
+                regs.as_slice_mut(&tables),
+                frame.realm(),
+                raw.a,
+            )
+        }
+        RegOp::NewObjectDataLiteral => {
+            let tables = frame.tables();
+            crate::bytecode::vm_literals::try_new_object_data_literal_in_regs(
+                regs.as_slice_mut(&tables),
+                frame.realm(),
+                raw,
+                &frame.bytecode().reg_code,
+            )
+        }
+        RegOp::NewArray => {
+            let tables = frame.tables();
+            crate::bytecode::vm_literals::try_new_dense_array_in_regs(
+                regs.as_slice_mut(&tables),
+                frame.realm(),
+                raw,
+                &frame.bytecode().reg_code,
+            )
+        }
+        _ => try_inline_general_op_other(regs, frame, inst),
     }
-    try_inline_general_op_other(regs, frame, inst)
 }
 
 #[inline(never)]
@@ -1681,74 +1707,55 @@ fn try_inline_general_op_other<'s, 'c>(
     frame: FrameRef<'s, 'c>,
     inst: NonTermInst<'s, 'c>,
 ) -> bool {
+    let raw = inst.raw();
     let tables = frame.tables();
     let regs = regs.as_slice_mut(&tables);
     let realm = frame.realm();
-    let inst = inst.raw();
     let reg_code = &frame.bytecode().reg_code;
-    match inst.op {
+    match raw.op {
         RegOp::Typeof => {
-            let value = std::mem::replace(&mut regs[inst.b as usize], Value::undefined());
+            let value = std::mem::replace(&mut regs[raw.b as usize], Value::undefined());
             store_slot(
-                &mut regs[inst.a as usize],
+                &mut regs[raw.a as usize],
                 Value::string(crate::bytecode::util::typeof_value(value)),
             );
             true
         }
-        RegOp::NewArray => crate::bytecode::vm_literals::try_new_dense_array_in_regs(
-            regs,
-            realm,
-            inst.a,
-            inst.b as usize,
-            &reg_code.arrays[inst.imm as usize],
-        ),
         RegOp::NewConstArray => {
             crate::bytecode::vm_literals::new_const_array_in_regs(
                 regs,
                 realm,
-                inst.a,
-                &reg_code.const_arrays[inst.imm as usize],
+                raw.a,
+                &reg_code.const_arrays[raw.imm as usize],
             );
             true
         }
-        RegOp::NewObjectLiteral => {
-            crate::bytecode::vm_literals::try_new_object_literal_in_regs(regs, realm, inst.a)
-        }
-        RegOp::NewObjectDataLiteral => {
-            crate::bytecode::vm_literals::try_new_object_data_literal_in_regs(
-                regs,
-                realm,
-                inst.a,
-                inst.b as usize,
-                &reg_code.object_shapes[inst.imm as usize],
-            )
-        }
         RegOp::ForInKeyIsEnumerable => {
-            if regs[inst.b as usize]
+            if regs[raw.b as usize]
                 .as_object()
                 .is_some_and(crate::ObjectRef::is_global_promoted)
             {
                 return false;
             }
-            let Some(key) = (regs[inst.c as usize]).as_js_string() else {
+            let Some(key) = (regs[raw.c as usize]).as_js_string() else {
                 return false;
             };
             let Some(enumerable) = crate::bytecode::vm_ops::for_in_ordinary_property_is_enumerable(
-                &regs[inst.b as usize],
+                &regs[raw.b as usize],
                 key,
             ) else {
                 return false;
             };
-            clear_slot(&mut regs[inst.c as usize]);
-            clear_slot(&mut regs[inst.b as usize]);
-            store_slot(&mut regs[inst.a as usize], Value::boolean(enumerable));
+            clear_slot(&mut regs[raw.c as usize]);
+            clear_slot(&mut regs[raw.b as usize]);
+            store_slot(&mut regs[raw.a as usize], Value::boolean(enumerable));
             true
         }
         RegOp::GetIterator => {
-            crate::bytecode::vm_iter_fast::try_fast_get_iterator(regs, realm, inst.a, inst.b)
+            crate::bytecode::vm_iter_fast::try_fast_get_iterator(regs, realm, raw.a, raw.b)
         }
         RegOp::IteratorClose => {
-            crate::bytecode::vm_iter_fast::try_fast_iterator_close(regs, realm, inst.a)
+            crate::bytecode::vm_iter_fast::try_fast_iterator_close(regs, realm, raw.a)
         }
         _ => false,
     }

@@ -479,7 +479,7 @@ impl ObjectRef {
         &self,
         expected_layout_id: u64,
         pairs: &[(u16, u32)],
-        extra_slots: &[(u32, &std::cell::Cell<u64>)],
+        extra_slots: &[crate::bytecode::PromotedExtraSlot],
         regs: &mut [Value],
     ) -> bool {
         if self.named_kind() != Some(0) {
@@ -492,11 +492,11 @@ impl ObjectRef {
         {
             return false;
         }
-        for &(prop_slot, cell_bits) in extra_slots {
-            let Some(n) = store.load_guarded_number(prop_slot as usize) else {
+        for slot in extra_slots {
+            let Some(n) = store.load_guarded_number(slot.prop_slot as usize) else {
                 return false;
             };
-            cell_bits.set(n.to_bits());
+            slot.value_bits.set(n.to_bits());
         }
         for &(local_slot, prop_slot) in pairs {
             let Some(val) = store.load_guarded_data(prop_slot as usize) else {
@@ -515,11 +515,7 @@ impl ObjectRef {
         &self,
         expected_layout_id: u64,
         pairs: &[(u16, u32)],
-        extra_slots: &[(
-            u32,
-            &std::cell::Cell<u64>,
-            Option<&crate::binding::BindingCell>,
-        )],
+        extra_slots: &[crate::bytecode::PromotedExtraSlot],
         regs: &mut [Value],
         upvalues: Option<&[Option<crate::binding::BindingCell>]>,
     ) {
@@ -532,11 +528,11 @@ impl ObjectRef {
                 expected_layout_id,
                 "promoted globalThis layout must remain invariant during segment"
             );
-            for &(prop_slot, cell_bits, realm_cell) in extra_slots {
-                let n = f64::from_bits(cell_bits.get());
-                let ok = store.overwrite_guarded_number(prop_slot as usize, n);
+            for slot in extra_slots {
+                let n = f64::from_bits(slot.value_bits.get());
+                let ok = store.overwrite_guarded_number(slot.prop_slot as usize, n);
                 debug_assert!(ok, "promoted extra global slot must exist");
-                if let Some(cell) = realm_cell {
+                if let Some(cell) = slot.cell.as_ref() {
                     cell.publish_object_number_unchecked(n);
                 }
             }

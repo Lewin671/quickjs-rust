@@ -273,6 +273,7 @@ pub(crate) fn prepare_suspended_start(
     inputs: Option<crate::function::CallInputs<'_>>,
     runtime: &mut crate::context::RuntimeServices,
 ) -> SuspendedActivation {
+    runtime.stack_policy.mark_has_generators();
     let saved = SavedActiveStorage::enter(runtime);
     let mut vm = Vm::with_new_storage_frame_bytecode(
         super::frame_program::FrameBytecode::Shared(bytecode),
@@ -295,6 +296,7 @@ pub(crate) fn start_suspended_at_body(
     start: SuspendedActivation,
     runtime: &mut crate::context::RuntimeServices,
 ) -> Result<GeneratorState, RuntimeError> {
+    runtime.stack_policy.mark_has_generators();
     let saved = SavedActiveStorage::enter(runtime);
     let (mut vm, slot) = start.attach(saved.runtime);
     vm.set_stop_at_prologue(true);
@@ -323,6 +325,7 @@ fn run_from_start(
     start: SuspendedActivation,
     runtime: &mut crate::context::RuntimeServices,
 ) -> Result<(GeneratorState, GeneratorOutcome), RuntimeError> {
+    runtime.stack_policy.mark_has_generators();
     let saved = SavedActiveStorage::enter(runtime);
     let (mut vm, slot) = start.attach(saved.runtime);
     let result = vm.run_completion();
@@ -337,6 +340,7 @@ fn run_from_yield(
     runtime: &mut crate::context::RuntimeServices,
 ) -> Result<(GeneratorState, GeneratorOutcome), RuntimeError> {
     let suspension = record.0.suspension;
+    runtime.stack_policy.mark_has_generators();
     let saved = SavedActiveStorage::enter(runtime);
     let (mut vm, slot) = record.attach(saved.runtime);
 

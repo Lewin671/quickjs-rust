@@ -53,7 +53,7 @@ pub(super) fn is_reg_code_global_isolated(insts: &[crate::bytecode::reg_code::Re
     })
 }
 
-fn backward_branch_loop_span(
+pub(in crate::bytecode) fn backward_branch_loop_span(
     insts: &[crate::bytecode::reg_code::RegInst],
 ) -> Option<(usize, usize)> {
     use crate::bytecode::reg_code::RegOp;
@@ -90,8 +90,7 @@ pub(super) fn compute_promote_ro_upvalues(
 ) -> bool {
     use crate::bytecode::reg_code::{
         FLAG_BIN_LHS_LOCAL, FLAG_BIN_RHS_LOCAL, FLAG_CMP_LHS_LOCAL, FLAG_CMP_RHS_LOCAL,
-        FLAG_GET_KEY_LOCAL, FLAG_GET_OBJ_LOCAL, FLAG_SET_NAMED_OBJ_LOCAL, FLAG_SET_NAMED_VAL_LOCAL,
-        FLAG_SRC_LOCAL, FLAG_UNARY_SRC_LOCAL, NO_REG, RegOp,
+        FLAG_SRC_LOCAL, FLAG_UNARY_SRC_LOCAL, RegOp,
     };
     if received_upvalues_len == 0 || received_upvalues_len > 8 || (received_upvalue_mask >> 64) != 0
     {
@@ -114,6 +113,9 @@ pub(super) fn compute_promote_ro_upvalues(
             | RegOp::SuperCall
             | RegOp::SuperCallSpread
             | RegOp::CallSpread
+            | RegOp::CallResolved
+            | RegOp::CallGlobal
+            | RegOp::GetMethodNamed
             | RegOp::CallResolvedSpread
             | RegOp::CallDirectEval
             | RegOp::CallDirectEvalSpread
@@ -178,20 +180,25 @@ pub(super) fn compute_promote_ro_upvalues(
             {
                 reads_ro = true;
             }
-            RegOp::GetPropNamed | RegOp::GetMethodNamed | RegOp::GetPropIndex
-                if inst.b == NO_REG && has_ro(inst.c) =>
-            {
-                reads_ro = true;
-            }
-            RegOp::SetPropNamed | RegOp::SetPropIndex
-                if ((inst.flags & FLAG_SET_NAMED_OBJ_LOCAL) != 0 && has_ro(inst.b))
-                    || ((inst.flags & FLAG_SET_NAMED_VAL_LOCAL) != 0 && has_ro(inst.c)) =>
+            RegOp::GetPropNamed | RegOp::GetPropIndex
+                if inst.b == crate::bytecode::reg_code::NO_REG && has_ro(inst.c) =>
             {
                 reads_ro = true;
             }
             RegOp::GetProp
-                if ((inst.flags & FLAG_GET_OBJ_LOCAL) != 0 && has_ro(inst.b))
-                    || ((inst.flags & FLAG_GET_KEY_LOCAL) != 0 && has_ro(inst.c)) =>
+                if ((inst.flags & crate::bytecode::reg_code::FLAG_GET_OBJ_LOCAL) != 0
+                    && has_ro(inst.b))
+                    || ((inst.flags & crate::bytecode::reg_code::FLAG_GET_KEY_LOCAL) != 0
+                        && has_ro(inst.c)) =>
+            {
+                reads_ro = true;
+            }
+            RegOp::SetPropNamed | RegOp::SetPropIndex
+                if ((inst.flags & crate::bytecode::reg_code::FLAG_SET_NAMED_OBJ_LOCAL) != 0
+                    && has_ro(inst.b))
+                    || ((inst.flags & crate::bytecode::reg_code::FLAG_SET_NAMED_VAL_LOCAL)
+                        != 0
+                        && has_ro(inst.c)) =>
             {
                 reads_ro = true;
             }

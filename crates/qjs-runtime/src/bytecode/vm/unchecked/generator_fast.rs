@@ -1,11 +1,13 @@
-//! Scoped thread-local `FastCtx` link and lean generator-segment entry inside
-//! `vm::unchecked`.
+//! Scoped `StackPolicy`-hosted fast-call flag and lean generator-segment entry
+//! inside `vm::unchecked`.
 //!
 //! Keeps `ctx` out of `try_inline_general_op`'s signature in `run_frame_dispatch`
 //! (preventing LLVM's x86_64 register allocator from promoting `ctx` into `%r15`
 //! and evicting the NaN-boxing tag constant `0xFFFE_0000_0000_0000` in hot
-//! loops), while giving `try_fast_resume_generator_next` a dedicated segment
-//! entry that keeps `Vec::resize` and slow bytecode/realm resolution cold.
+//! loops), keeps `&FastCtx` completely unescaped and `Freeze` for LLVM
+//! `readonly`/argument promotion, avoids thread-local storage (`tlv_get_addr`),
+//! and skips flag install/restore when the `RuntimeGroup` has never created a
+//! generator.
 
 use std::cell::Cell;
 use std::marker::PhantomData;
@@ -22,32 +24,63 @@ use crate::bytecode::reg_code::{RegInst, RegOp};
 use crate::bytecode::vm::ActiveFrameCache;
 use crate::context::ActivationContext;
 use crate::function::Realm;
+use crate::stack_policy::StackPolicy;
 
-thread_local! {
-    /// Active stack-allocated `FastCtx` for the innermost running fast dispatch
-    /// segment on this thread. Restored on exit via [`ActiveFastCtxGuard`].
-    static CURRENT_FAST_CTX: Cell<*const ()> = const { Cell::new(std::ptr::null()) };
+pub(super) struct ActiveFastCtxGuard<'c> {
+    cell: Option<&'c Cell<bool>>,
+    prev: bool,
 }
 
-pub(super) struct ActiveFastCtxGuard {
-    prev: *const (),
-}
-
-impl ActiveFastCtxGuard {
+impl<'c> ActiveFastCtxGuard<'c> {
     #[inline(always)]
-    pub(super) fn install(ctx: &FastCtx<'_>) -> Self {
-        let ptr = (ctx as *const FastCtx<'_>).cast::<()>();
-        let prev = CURRENT_FAST_CTX.with(|cell| cell.replace(ptr));
-        Self { prev }
+    pub(super) fn install_if_needed(policy: &'c StackPolicy, allow_fast_calls: bool) -> Self {
+        if policy.has_generators() {
+            let cell = policy.active_fast_calls_cell();
+            let prev = cell.replace(allow_fast_calls);
+            Self {
+                cell: Some(cell),
+                prev,
+            }
+        } else {
+            Self {
+                cell: None,
+                prev: false,
+            }
+        }
     }
 }
 
-impl Drop for ActiveFastCtxGuard {
+impl Drop for ActiveFastCtxGuard<'_> {
     #[inline(always)]
     fn drop(&mut self) {
-        let prev = self.prev;
-        CURRENT_FAST_CTX.with(|cell| cell.set(prev));
+        if let Some(cell) = self.cell {
+            cell.set(self.prev);
+        }
     }
+}
+
+/// Cold wrapper invoked by `enter_fast_segment` only after the first generator
+/// activation has been prepared in this `RuntimeGroup`, keeping the hot
+/// non-generator segment entry completely free of stack spills and post-call
+/// guard restores.
+#[cold]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn run_segment_with_generator_flag<'s, 'r, 'c, T>(
+    policy: &'c StackPolicy,
+    allow_fast_calls: bool,
+    ctx: &FastCtx<'c>,
+    frame: FrameRef<'s, 'c>,
+    window: RegWindow<'s, 'r>,
+    active: ActiveRef<'s, 'c>,
+    entry_pc: Pc<'s>,
+    runner: T,
+) -> T::Output
+where
+    T: FastSegmentRunner<'r, 'c>,
+{
+    let _guard = ActiveFastCtxGuard::install_if_needed(policy, allow_fast_calls);
+    runner.run(ctx, frame, window, active, entry_pc)
 }
 
 #[cold]
@@ -84,20 +117,15 @@ pub(in crate::bytecode::vm) fn resume_fast_generator_segment<
     warm_fast_frame: bool,
     runner: T,
 ) -> Option<(usize, SegmentTag, RegInst, usize)> {
-    let raw_ctx = CURRENT_FAST_CTX.get();
-    if raw_ctx.is_null() {
+    let policy = root_env.realm().group().stack_policy();
+    let interrupt_state = policy.interrupt_state_cell();
+    if !policy.active_fast_calls_cell().get() || interrupt_state.get() != 0 {
         return None;
     }
-    // SAFETY: `CURRENT_FAST_CTX` is set only by `ActiveFastCtxGuard` /
-    // `resume_fast_generator_segment` on this thread while a parent call
-    // frame is live on the stack, so the pointed-to `FastCtx` outlives
-    // this call.
-    let parent = unsafe { &*raw_ctx.cast::<FastCtx<'_>>() };
-    if !parent.allow_fast_calls || parent.interrupt_state.get() != 0 {
-        return None;
-    }
-    let prev_js_frames = parent.js_frames.get();
-    if prev_js_frames >= parent.max_js_frames {
+    let js_frames = policy.js_frames_cell();
+    let max_js_frames = policy.max_js_frames();
+    let prev_js_frames = js_frames.get();
+    if prev_js_frames >= max_js_frames {
         return None;
     }
 
@@ -258,29 +286,24 @@ pub(in crate::bytecode::vm) fn resume_fast_generator_segment<
         frame_limit,
         fast_actives_base,
         regs_end,
-        js_frames: parent.js_frames,
-        max_js_frames: parent.max_js_frames,
-        interrupt_state: parent.interrupt_state,
+        js_frames,
+        max_js_frames,
+        interrupt_state,
         allow_fast_calls: true,
     };
     struct ResetGuard<'a> {
-        prev: *const (),
         js_frames: &'a Cell<usize>,
         prev_js_frames: usize,
     }
     impl Drop for ResetGuard<'_> {
         #[inline(always)]
         fn drop(&mut self) {
-            CURRENT_FAST_CTX.set(self.prev);
             self.js_frames.set(self.prev_js_frames);
         }
     }
-    let child_ptr = (&ctx as *const FastCtx<'_>).cast::<()>();
-    CURRENT_FAST_CTX.set(child_ptr);
-    parent.js_frames.set(prev_js_frames + 1);
+    js_frames.set(prev_js_frames + 1);
     let _reset = ResetGuard {
-        prev: raw_ctx,
-        js_frames: parent.js_frames,
+        js_frames,
         prev_js_frames,
     };
     let vm_active_ptr = vm_active as *mut ActiveFrameCache;

@@ -138,24 +138,14 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                         unchecked::NonTermInst<'_, '_>,
                     ) = 'num_bin: {
                         match fetched.op() {
-                            RegOp::BindingBoundary => {
+                            RegOp::BindingBoundary if SLOW => {
                                 let inst = fetched.narrow::<{ RegOp::BindingBoundary as u8 }>();
                                 crate::diagnostics::count!(binding_boundary_events);
                                 crate::diagnostics::count!(dispatched_general_ops);
-                                if SLOW
-                                    || ((inst.flags()
-                                        & crate::bytecode::reg_code::FLAG_BOUNDARY_HAS_STARTS)
-                                        != 0
-                                        && (frame.header_flags() & frame_bank::REFERENCE_HOOKS)
-                                            != 0)
-                                {
-                                    if inline_data::try_elide_binding_boundary(frame, active, inst)
-                                    {
-                                        break 'seq inst.step();
-                                    }
-                                    break 'dispatch;
+                                if inline_data::try_elide_binding_boundary(frame, inst.raw()) {
+                                    break 'seq inst.step();
                                 }
-                                break 'seq inst.step();
+                                break 'dispatch;
                             }
                             RegOp::LoadConst => {
                                 let inst = fetched.narrow::<{ RegOp::LoadConst as u8 }>();
@@ -682,8 +672,13 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                             RegOp::Add => {
                                 let inst = fetched.narrow::<{ RegOp::Add as u8 }>();
                                 crate::diagnostics::count!(dispatched_numeric_ops);
+                                let tables = frame.tables();
                                 if inline_specialized::try_add::<SLOW>(
-                                    &mut regs, frame, active, inst,
+                                    &mut regs,
+                                    &tables,
+                                    active,
+                                    frame.meta(),
+                                    inst,
                                 ) {
                                     break 'seq inst.step();
                                 }
@@ -692,8 +687,13 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                             RegOp::Sub => {
                                 let inst = fetched.narrow::<{ RegOp::Sub as u8 }>();
                                 crate::diagnostics::count!(dispatched_numeric_ops);
+                                let tables = frame.tables();
                                 if inline_specialized::try_sub::<SLOW>(
-                                    &mut regs, frame, active, inst,
+                                    &mut regs,
+                                    &tables,
+                                    active,
+                                    frame.meta(),
+                                    inst,
                                 ) {
                                     break 'seq inst.step();
                                 }
@@ -702,8 +702,13 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                             RegOp::Mul => {
                                 let inst = fetched.narrow::<{ RegOp::Mul as u8 }>();
                                 crate::diagnostics::count!(dispatched_numeric_ops);
+                                let tables = frame.tables();
                                 if inline_specialized::try_mul::<SLOW>(
-                                    &mut regs, frame, active, inst,
+                                    &mut regs,
+                                    &tables,
+                                    active,
+                                    frame.meta(),
+                                    inst,
                                 ) {
                                     break 'seq inst.step();
                                 }
@@ -714,7 +719,12 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                 crate::diagnostics::count!(dispatched_numeric_ops);
                                 let tables = frame.tables();
                                 if inline_specialized::try_add_const::<SLOW>(
-                                    &mut regs, &tables, frame, active, inst,
+                                    &mut regs,
+                                    &tables,
+                                    active,
+                                    frame.meta(),
+                                    tables.constants(),
+                                    inst,
                                 ) {
                                     break 'seq inst.step();
                                 }
@@ -725,7 +735,12 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                 crate::diagnostics::count!(dispatched_numeric_ops);
                                 let tables = frame.tables();
                                 if inline_specialized::try_strict_eq_const::<SLOW>(
-                                    &mut regs, &tables, frame, active, inst,
+                                    &mut regs,
+                                    &tables,
+                                    active,
+                                    frame.meta(),
+                                    tables.constants(),
+                                    inst,
                                 ) {
                                     break 'seq inst.step();
                                 }
@@ -1102,7 +1117,8 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                 }
                                 break 'dispatch;
                             }
-                            RegOp::Typeof
+                            RegOp::BindingBoundary
+                            | RegOp::Typeof
                             | RegOp::NewArray
                             | RegOp::NewConstArray
                             | RegOp::NewObjectLiteral

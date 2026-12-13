@@ -700,7 +700,10 @@ impl GlobalBindingCache {
         src_reg: u16,
         mirror_slot: u16,
     ) -> bool {
-        if mirror_slot != NO_REG && (mirror_slot >= 128 || active.is_none()) {
+        if (header_flags & HAS_GLOBAL_ROOT) == 0
+            && mirror_slot != NO_REG
+            && (mirror_slot >= 128 || active.is_none())
+        {
             return false;
         }
         let state = self.state.borrow();
@@ -1072,7 +1075,10 @@ impl GlobalBindingCache {
         delta: f64,
         mirror_slot: u16,
     ) -> bool {
-        if mirror_slot != NO_REG && (mirror_slot >= 128 || active.is_none()) {
+        if (header_flags & HAS_GLOBAL_ROOT) == 0
+            && mirror_slot != NO_REG
+            && (mirror_slot >= 128 || active.is_none())
+        {
             return false;
         }
         let state = self.state.borrow();

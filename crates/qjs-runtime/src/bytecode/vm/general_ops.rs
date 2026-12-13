@@ -389,11 +389,45 @@ impl Vm<'_, '_> {
         Ok(())
     }
 
+    #[inline]
+    fn load_local_arg_for_call(&mut self, slot: usize) -> Result<Option<Value>, RuntimeError> {
+        if self.active.fast_read_slot_hot(slot) {
+            return Ok(Some(crate::bytecode::vm_bindings::clone_local_value(
+                self.peek_reg(slot as u16),
+            )));
+        }
+        if self.has_global_binding_root()
+            && self.fast_global_guards()
+            && let Some(Some(cache)) = self
+                .current_bytecode()
+                .reg_code
+                .local_global_caches
+                .get(slot)
+        {
+            let mut value = Value::undefined();
+            if cache.try_load_into(self.realm(), &mut value) {
+                return Ok(Some(value));
+            }
+        }
+        let res = self.eval_load_local_op(slot);
+        let Some(v) = self.handle_runtime_result(res)? else {
+            return Ok(None);
+        };
+        self.populate_local_global_load_cache(slot);
+        Ok(Some(v))
+    }
+
     fn eval_load_global_value(
         &mut self,
         name: &str,
         cache: &GlobalBindingCache,
     ) -> Result<Option<Value>, RuntimeError> {
+        if self.can_fast_read_global(cache) {
+            let mut value = Value::undefined();
+            if cache.try_load_into(self.realm(), &mut value) {
+                return Ok(Some(value));
+            }
+        }
         let result = if self.direct_eval_with_stack() {
             self.load_ident_with(name, None, self.current_bytecode().is_strict())
         } else {
@@ -439,27 +473,21 @@ impl Vm<'_, '_> {
         // `regs[num_locals + handler_depth]` (which aliases `scratch_base` at
         // try-block base depth), so touching `scratch_base` on error would wipe
         // the caught exception value.
-        let callee_res = self.eval_load_local_op(callee_slot as usize);
-        let Some(callee) = self.handle_runtime_result(callee_res)? else {
+        let Some(callee) = self.load_local_arg_for_call(callee_slot as usize)? else {
             return Ok(None);
         };
-        self.populate_local_global_load_cache(callee_slot as usize);
         let arg0 = if argc >= 1 {
-            let arg0_res = self.eval_load_local_op(arg0_slot as usize);
-            let Some(v) = self.handle_runtime_result(arg0_res)? else {
+            let Some(v) = self.load_local_arg_for_call(arg0_slot as usize)? else {
                 return Ok(None);
             };
-            self.populate_local_global_load_cache(arg0_slot as usize);
             Some(v)
         } else {
             None
         };
         let arg1 = if argc >= 2 {
-            let arg1_res = self.eval_load_local_op(arg1_slot as usize);
-            let Some(v) = self.handle_runtime_result(arg1_res)? else {
+            let Some(v) = self.load_local_arg_for_call(arg1_slot as usize)? else {
                 return Ok(None);
             };
-            self.populate_local_global_load_cache(arg1_slot as usize);
             Some(v)
         } else {
             None
@@ -490,21 +518,17 @@ impl Vm<'_, '_> {
             return Ok(None);
         };
         let arg0 = if argc >= 1 {
-            let arg0_res = self.eval_load_local_op(arg0_slot as usize);
-            let Some(v) = self.handle_runtime_result(arg0_res)? else {
+            let Some(v) = self.load_local_arg_for_call(arg0_slot as usize)? else {
                 return Ok(None);
             };
-            self.populate_local_global_load_cache(arg0_slot as usize);
             Some(v)
         } else {
             None
         };
         let arg1 = if argc >= 2 {
-            let arg1_res = self.eval_load_local_op(arg1_slot as usize);
-            let Some(v) = self.handle_runtime_result(arg1_res)? else {
+            let Some(v) = self.load_local_arg_for_call(arg1_slot as usize)? else {
                 return Ok(None);
             };
-            self.populate_local_global_load_cache(arg1_slot as usize);
             Some(v)
         } else {
             None

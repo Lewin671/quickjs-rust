@@ -17,6 +17,7 @@ fn compile_with_captured_lexicals(
     captured_lexicals: &[(&str, &str, bool)],
     source: &std::rc::Rc<str>,
     source_is_wtf16: bool,
+    source_may_contain_eval: bool,
     arguments_owner: bool,
     enclosing_dynamic_scope: bool,
 ) -> Result<Bytecode, RuntimeError> {
@@ -29,6 +30,7 @@ fn compile_with_captured_lexicals(
     compiler.arguments_owner = arguments_owner;
     compiler.source = source.clone();
     compiler.source_is_wtf16 = source_is_wtf16;
+    compiler.source_may_contain_eval = source_may_contain_eval;
     compiler.enclosing_dynamic_scope = enclosing_dynamic_scope;
     for (name, storage_name, mutable) in captured_lexicals {
         compiler.declare_captured_lexical_slot_with_storage_name(name, storage_name, *mutable);
@@ -74,10 +76,9 @@ impl Compiler {
             return false;
         }
         // Outside `global_scope`, direct `eval` anywhere in this function's
-        // body attaches a `ScopeCursor` to nested closures. An identifier
-        // spelled `eval` in ECMAScript source must contain either the ASCII
-        // bytes `"eval"` or a Unicode escape `"\\u"`.
-        self.source.is_empty() || self.source.contains("eval") || self.source.contains("\\u")
+        // body attaches a `ScopeCursor` to nested closures. `source_may_contain_eval`
+        // is precomputed once per script/module instead of scanning per function.
+        self.source_may_contain_eval
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -112,6 +113,7 @@ impl Compiler {
             compiler.arguments_owner = arguments_owner;
             compiler.source = self.source.clone();
             compiler.source_is_wtf16 = self.source_is_wtf16;
+            compiler.source_may_contain_eval = self.source_may_contain_eval;
             compiler.enclosing_dynamic_scope = child_enclosing_dynamic;
             compiler.compile_function(params, body)?
         };
@@ -146,6 +148,7 @@ impl Compiler {
                 &captured_lexicals,
                 &self.source,
                 self.source_is_wtf16,
+                self.source_may_contain_eval,
                 arguments_owner,
                 child_enclosing_dynamic,
             )?;

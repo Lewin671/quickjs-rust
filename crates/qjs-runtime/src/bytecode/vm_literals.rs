@@ -27,10 +27,12 @@ use super::vm_class::function_name_from_property_key;
 pub(super) fn try_new_dense_array_in_regs(
     regs: &mut [Value],
     realm: &crate::function::Realm,
-    dst: u16,
-    count: usize,
-    elements: &[ArrayElementKind],
+    raw: &super::reg_code::RegInst,
+    reg_code: &super::reg_code::RegCode,
 ) -> bool {
+    let dst = raw.a;
+    let count = raw.b as usize;
+    let elements = &reg_code.arrays[raw.imm as usize];
     if count != elements.len() {
         return false;
     }
@@ -116,14 +118,21 @@ pub(super) fn try_new_object_literal_in_regs(
 pub(super) fn try_new_object_data_literal_in_regs(
     regs: &mut [Value],
     realm: &crate::function::Realm,
-    dst: u16,
-    count: usize,
-    shape: &std::rc::Rc<ObjectLiteralShape>,
+    raw: &super::reg_code::RegInst,
+    reg_code: &super::reg_code::RegCode,
 ) -> bool {
     let Some(prototype) = realm.object_prototype_ref().cloned() else {
         return false;
     };
-    build_object_data_literal_in_regs(regs, realm, dst, count, shape.clone(), Some(prototype));
+    let shape = &reg_code.object_shapes[raw.imm as usize];
+    build_object_data_literal_in_regs(
+        regs,
+        realm,
+        raw.a,
+        raw.b as usize,
+        shape.clone(),
+        Some(prototype),
+    );
     true
 }
 

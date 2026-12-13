@@ -787,6 +787,7 @@ impl Lowerer<'_> {
         self.finish_dst_target(dst, dst_target);
     }
 
+    #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     pub(super) fn try_lower_binary_global(
         &mut self,
@@ -804,7 +805,31 @@ impl Lowerer<'_> {
         dst_target_fn: impl FnOnce(&Self) -> Option<DstTarget>,
         scope: ScopeId,
     ) -> Result<usize, (VirtualOp, VirtualOp)> {
-        if !self.can_short_string_idx {
+        // `BinaryGlobal` only accelerates numeric arithmetic/bitwise/relational
+        // operations; equality (`===`/`!==`/`==`/`!=`), `instanceof`, and `in`
+        // against globals (e.g. `x === undefined`, `x instanceof Foo`) are
+        // overwhelmingly non-numeric and would otherwise exit the fast segment
+        // and materialize the fast call stack on every execution.
+        // `BinaryGlobal` is numeric-only (both operands must be Numbers).
+        // Rejecting equality, relational, and object-membership ops avoids
+        // guaranteed-miss fusions like `x === undefined` or `end < Infinity`
+        // that would exit the fast segment, materialize frames, and probe
+        // global properties on slow fallback.
+        if !self.can_short_string_idx
+            || matches!(
+                binop,
+                BinaryOp::Eq
+                    | BinaryOp::Ne
+                    | BinaryOp::StrictEq
+                    | BinaryOp::StrictNe
+                    | BinaryOp::Lt
+                    | BinaryOp::Le
+                    | BinaryOp::Gt
+                    | BinaryOp::Ge
+                    | BinaryOp::In
+                    | BinaryOp::Instanceof
+            )
+        {
             return Err((lhs, rhs));
         }
         let next_store_allowed = !is_ref
@@ -844,7 +869,15 @@ impl Lowerer<'_> {
                 VirtualOp::Local {
                     non_sloppy: true, ..
                 } => (1_u8, true),
-                VirtualOp::Const { const_idx } if *const_idx <= u32::from(u16::MAX) => (2_u8, true),
+                VirtualOp::Const { const_idx }
+                    if *const_idx <= u32::from(u16::MAX)
+                        && self
+                            .constants
+                            .get(*const_idx as usize)
+                            .is_some_and(crate::Value::is_number) =>
+                {
+                    (2_u8, true)
+                }
                 _ => return Err((lhs, rhs)),
             }
         } else {
@@ -857,7 +890,11 @@ impl Lowerer<'_> {
                     },
                 ) => Some(1_u8),
                 (VirtualOp::Global { .. }, VirtualOp::Const { const_idx })
-                    if *const_idx <= u32::from(u16::MAX) =>
+                    if *const_idx <= u32::from(u16::MAX)
+                        && self
+                            .constants
+                            .get(*const_idx as usize)
+                            .is_some_and(crate::Value::is_number) =>
                 {
                     Some(2_u8)
                 }

@@ -67,6 +67,7 @@ pub(crate) use object::{
     POLY_READONLY_BIT, POLY_SLOT_MASK, POLY_WRITABLE_BIT, PolySharedMatch,
 };
 pub(crate) use property::{AccessorState, Property, WeakAccessorState};
+pub(crate) use repr::EncodedNumber;
 pub use set::SetRef;
 pub(crate) use set::SetWeakRef;
 pub(crate) use weak_target::WeakTarget;

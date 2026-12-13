@@ -7,8 +7,8 @@ use super::DirectCallSlots;
 use super::frame_bank::{
     CLEAN_GLOBAL_SCRIPT, CLEAN_SIMPLE, CONSTRUCT, CONSTRUCT_DERIVED, DIRECT_EVAL_WITH_STACK,
     DIRECT_MUTABLE_UPVALUES, FAST_CAPTURED_CELLS, HAS_GLOBAL_ROOT, HAS_MODULE_IMPORTS,
-    HAS_REALM_LEXICALS, PREFIX, PROMOTE_EXTRA_GLOBALS, PROMOTE_RO_UPVALUES, READONLY_UPVALUES,
-    RECEIVER, REFERENCE_HOOKS, ROOT_FULL_ENV, STRICT, store_slot,
+    HAS_REALM_LEXICALS, PREFIX, PROMOTE_EXTRA_GLOBALS, PROMOTE_GLOBAL_SLOTS, PROMOTE_RO_UPVALUES,
+    READONLY_UPVALUES, RECEIVER, REFERENCE_HOOKS, ROOT_FULL_ENV, STRICT, store_slot,
 };
 use super::frame_program::FrameBytecode;
 use super::ir::Bytecode;
@@ -138,7 +138,7 @@ fn prepare_full_frame_into_storage(
             && env.scope_cursor().is_none()
             && with_stack.is_empty()
         {
-            extra_flags |= CLEAN_GLOBAL_SCRIPT;
+            extra_flags |= CLEAN_GLOBAL_SCRIPT | PROMOTE_GLOBAL_SLOTS;
         }
     }
     if env.has_module_imports() {

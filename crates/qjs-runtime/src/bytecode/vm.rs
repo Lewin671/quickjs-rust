@@ -10,9 +10,7 @@
 //! `storage.frames.last()`.
 
 use super::DirectCallSlots;
-use super::frame_bank::{
-    DIRECT_EVAL_WITH_STACK, PREFIX, SEGMENT_GLOBAL_PROMOTABLE, SEGMENT_PROMOTABLE,
-};
+use super::frame_bank::{DIRECT_EVAL_WITH_STACK, PREFIX, SEGMENT_PROMOTABLE};
 use super::frame_program::{FrameBytecode, FrameProgramView};
 use super::frame_stack::FrameExit;
 use super::ir::{Bytecode, NamedPropertyCache};
@@ -41,7 +39,7 @@ mod inline_compare;
 mod inline_data;
 mod inline_props;
 mod inline_specialized;
-mod promoted_globals;
+pub(crate) mod promoted_globals;
 mod prop_ops;
 mod rare_ops;
 pub(super) mod unchecked;
@@ -446,17 +444,19 @@ impl Vm<'_, '_> {
             let allow_fast_calls = !SLOW
                 && !self.runtime.binding_debug.forcing()
                 && !self.runtime.active_storage.poison;
-            let promoted = if !SLOW
-                && (flags & SEGMENT_PROMOTABLE) != 0
-                && !self.active.has_binding_scope()
-                && self.active.active_reference_count == 0
-            {
-                self.try_enter_segment_promotion(top_idx, flags)
-            } else {
-                0
-            };
+            if !SLOW && (flags & SEGMENT_PROMOTABLE) != 0 {
+                if let Some(exit) = self.dispatch_promoted_segment(
+                    top_idx,
+                    flags,
+                    is_root,
+                    allow_fast_calls,
+                    authority_at_entry,
+                )? {
+                    return Ok(exit);
+                }
+                continue 'frame;
+            }
             let root_env = self.root_env.as_deref();
-
             let (pc, exit_tag, slow_inst, fast_depth): (
                 usize,
                 unchecked::SegmentTag,
@@ -469,59 +469,16 @@ impl Vm<'_, '_> {
                 self.root_bytecode,
                 root_env,
                 is_root,
-                self.runtime.stack_policy.js_frames_cell(),
-                self.runtime.stack_policy.max_js_frames(),
-                self.runtime.stack_policy.interrupt_state_cell(),
+                &self.runtime.stack_policy,
                 allow_fast_calls,
+                false,
                 DispatchSegment::<SLOW>,
             );
-
-            // Outside `'segment`: `regs` borrow is ended; demote/flush any
-            // depth-0 promotion and materialize any pending in-dispatch frames
-            // before handling slow misses or interrupts.
             let authority_at_entry = if fast_depth == 0 {
                 self.runtime.active_storage.frames[top_idx].pc = pc as u32;
-                if promoted != 0 {
-                    self.finish_segment_promotion_depth0(top_idx, promoted, pc, exit_tag);
-                }
                 authority_at_entry
             } else {
-                // Restore depth-0 active masks and clear promotion flags BEFORE
-                // `materialize_fast_frames` flushes `self.active` to `cold`, then
-                // flush/clear depth-0 slots AFTER `FAST_BORROWED_CALLEE` clones.
-                if promoted != 0 {
-                    self.restore_segment_promotion_state(top_idx, promoted);
-                }
-                self.flush_active_to_top();
-                unchecked::materialize_fast_frames(
-                    &mut self.runtime.active_storage,
-                    top_idx,
-                    fast_depth,
-                    pc,
-                    exit_tag == unchecked::SegmentTag::Miss,
-                    &mut self.active,
-                );
-                // Invariant 7: grow `fast_frames` strictly outside `enter_fast_segment`
-                // so no live `FrameRef` can dangle across reallocation.
-                let cur_ff_len = self.runtime.active_storage.fast_frames.len();
-                let max_ff = self.runtime.stack_policy.max_js_frames().min(512);
-                if fast_depth + 1 >= cur_ff_len && cur_ff_len < max_ff {
-                    let new_len = (cur_ff_len * 2).min(max_ff);
-                    self.runtime
-                        .active_storage
-                        .fast_frames
-                        .resize(new_len, unchecked::FastFrame::zeroed());
-                    self.runtime
-                        .active_storage
-                        .fast_actives
-                        .resize(new_len, ActiveFrameCache::default());
-                }
-                if promoted != 0 {
-                    self.finish_segment_promotion_slots(
-                        top_idx, promoted, pc, exit_tag, fast_depth,
-                    );
-                }
-                self.active.authoritative_slots
+                self.finish_nested_fast_segment(top_idx, 0, pc, exit_tag, fast_depth)
             };
             match exit_tag {
                 unchecked::SegmentTag::OutOfBounds => {
@@ -531,115 +488,215 @@ impl Vm<'_, '_> {
                     });
                 }
                 unchecked::SegmentTag::Interrupt => {
-                    if promoted == 0 && fast_depth == 0 && (flags & SEGMENT_GLOBAL_PROMOTABLE) != 0
-                    {
-                        self.reset_global_promotion_cooldown(top_idx);
-                    }
-                    self.runtime.stack_policy.poll_interrupt_slow()?;
+                    self.handle_segment_interrupt(top_idx, 0, fast_depth, flags)?;
                     continue 'frame;
                 }
                 unchecked::SegmentTag::Miss => {}
             }
-            match slow_inst.op {
-                RegOp::Return
-                    if self.try_fast_return_to_caller(
-                        slow_inst.a,
-                        (slow_inst.flags & FLAG_SRC_LOCAL) != 0,
-                    ) =>
-                {
-                    continue 'frame;
-                }
-                RegOp::CallLocal => {
-                    let argc = (slow_inst.flags & 0x03) as usize;
-                    let discard = (slow_inst.flags & 0x40) != 0;
-                    if let Some(exit) = self.try_fast_call_local(
-                        slow_inst.a,
-                        slow_inst.b,
-                        slow_inst.c,
-                        slow_inst.imm as u16,
-                        argc,
-                        discard,
-                    )? {
-                        match exit {
-                            Some(FrameExit::PushedFrame) => continue 'frame,
-                            Some(other) => return Ok(other),
-                            None => {}
-                        }
-                    } else if let Some(exit) = self.handle_call_or_return_miss(slow_inst)? {
-                        match exit {
-                            FrameExit::PushedFrame => continue 'frame,
-                            other => return Ok(other),
-                        }
+            if let Some(exit) = self.dispatch_segment_miss::<SLOW>(slow_inst, authority_at_entry)? {
+                return Ok(exit);
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn dispatch_segment_miss<const SLOW: bool>(
+        &mut self,
+        slow_inst: RegInst,
+        authority_at_entry: u128,
+    ) -> Result<Option<FrameExit>, RuntimeError> {
+        match slow_inst.op {
+            RegOp::Return
+                if self.try_fast_return_to_caller(
+                    slow_inst.a,
+                    (slow_inst.flags & FLAG_SRC_LOCAL) != 0,
+                ) =>
+            {
+                return Ok(None);
+            }
+            RegOp::CallLocal => {
+                let argc = (slow_inst.flags & 0x03) as usize;
+                let discard = (slow_inst.flags & 0x40) != 0;
+                if let Some(exit) = self.try_fast_call_local(
+                    slow_inst.a,
+                    slow_inst.b,
+                    slow_inst.c,
+                    slow_inst.imm as u16,
+                    argc,
+                    discard,
+                )? {
+                    match exit {
+                        Some(FrameExit::PushedFrame) => return Ok(None),
+                        Some(other) => return Ok(Some(other)),
+                        None => {}
                     }
-                }
-                RegOp::Call
-                | RegOp::CallResolved
-                | RegOp::Return
-                | RegOp::CallGlobal
-                | RegOp::New => {
-                    let res = match slow_inst.op {
-                        RegOp::Call => self.call_with_discard(
-                            slow_inst.a,
-                            slow_inst.b,
-                            slow_inst.imm as usize,
-                            (slow_inst.flags & 0x40) != 0,
-                        ),
-                        RegOp::CallResolved => self.call_resolved_with_discard(
-                            slow_inst.a,
-                            slow_inst.b,
-                            slow_inst.imm as usize,
-                            (slow_inst.flags & 0x40) != 0,
-                        ),
-                        _ => self.handle_call_or_return_miss(slow_inst),
-                    };
-                    if let Some(exit) = res? {
-                        match exit {
-                            FrameExit::PushedFrame => continue 'frame,
-                            other => return Ok(other),
-                        }
-                    }
-                }
-                RegOp::Yield => {
-                    let value = self.take_reg(slow_inst.a);
-                    self.cold_mut().resume_dst = slow_inst.a;
-                    return Ok(FrameExit::Completed(Completion::Yield(value)));
-                }
-                RegOp::IteratorStep => {
-                    self.iterator_step(
-                        slow_inst.a,
-                        slow_inst.b as usize,
-                        slow_inst.c as usize,
-                        slow_inst.imm as usize,
-                    )?;
-                    if SLOW && self.active.authoritative_slots != authority_at_entry {
-                        return Ok(FrameExit::RefreshBindings);
-                    }
-                }
-                _ => {
-                    if let Some(exit) =
-                        self.handle_segment_miss::<SLOW>(slow_inst, authority_at_entry)?
-                    {
-                        match exit {
-                            FrameExit::PushedFrame => continue 'frame,
-                            other => return Ok(other),
-                        }
+                } else if let Some(exit) = self.handle_call_or_return_miss(slow_inst)? {
+                    match exit {
+                        FrameExit::PushedFrame => return Ok(None),
+                        other => return Ok(Some(other)),
                     }
                 }
             }
-
-            if !SLOW && self.active.slow_flags != 0 {
-                if self.active.has_binding_scope()
-                    || self.active.authoritative_slots != authority_at_entry
-                {
-                    return Ok(FrameExit::RefreshBindings);
+            RegOp::Call | RegOp::CallResolved | RegOp::Return | RegOp::CallGlobal | RegOp::New => {
+                let res = match slow_inst.op {
+                    RegOp::Call => self.call_with_discard(
+                        slow_inst.a,
+                        slow_inst.b,
+                        slow_inst.imm as usize,
+                        (slow_inst.flags & 0x40) != 0,
+                    ),
+                    RegOp::CallResolved => self.call_resolved_with_discard(
+                        slow_inst.a,
+                        slow_inst.b,
+                        slow_inst.imm as usize,
+                        (slow_inst.flags & 0x40) != 0,
+                    ),
+                    _ => self.handle_call_or_return_miss(slow_inst),
+                };
+                if let Some(exit) = res? {
+                    match exit {
+                        FrameExit::PushedFrame => return Ok(None),
+                        other => return Ok(Some(other)),
+                    }
                 }
-                self.active.slow_flags = 0;
-                #[cfg(debug_assertions)]
+            }
+            _ => {
+                if let Some(exit) =
+                    self.handle_segment_miss::<SLOW>(slow_inst, authority_at_entry)?
                 {
-                    self.active.authority_changed_in_segment = false;
+                    match exit {
+                        FrameExit::PushedFrame => return Ok(None),
+                        other => return Ok(Some(other)),
+                    }
                 }
             }
         }
+
+        if !SLOW && self.active.slow_flags != 0 {
+            if self.active.has_binding_scope()
+                || self.active.authoritative_slots != authority_at_entry
+            {
+                return Ok(Some(FrameExit::RefreshBindings));
+            }
+            self.active.slow_flags = 0;
+            #[cfg(debug_assertions)]
+            {
+                self.active.authority_changed_in_segment = false;
+            }
+        }
+        Ok(None)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn dispatch_promoted_segment(
+        &mut self,
+        top_idx: usize,
+        flags: u32,
+        is_root: bool,
+        allow_fast_calls: bool,
+        authority_at_entry: u128,
+    ) -> Result<Option<FrameExit>, RuntimeError> {
+        let promoted = self.try_enter_segment_promotion(top_idx, flags);
+        let root_env = self.root_env.as_deref();
+        let (pc, exit_tag, slow_inst, fast_depth) = unchecked::enter_fast_segment(
+            &mut self.runtime.active_storage,
+            top_idx,
+            &mut self.active,
+            self.root_bytecode,
+            root_env,
+            is_root,
+            &self.runtime.stack_policy,
+            allow_fast_calls,
+            promoted != 0,
+            DispatchSegment::<false>,
+        );
+        let authority_at_entry = if fast_depth == 0 {
+            self.runtime.active_storage.frames[top_idx].pc = pc as u32;
+            if promoted != 0 {
+                self.finish_segment_promotion_depth0(top_idx, promoted, pc, exit_tag);
+            }
+            authority_at_entry
+        } else {
+            self.finish_nested_fast_segment(top_idx, promoted, pc, exit_tag, fast_depth)
+        };
+        match exit_tag {
+            unchecked::SegmentTag::OutOfBounds => Err(RuntimeError {
+                thrown: None,
+                message: "bytecode instruction pointer out of bounds".to_owned(),
+            }),
+            unchecked::SegmentTag::Interrupt => {
+                self.handle_segment_interrupt(top_idx, promoted, fast_depth, flags)?;
+                Ok(None)
+            }
+            unchecked::SegmentTag::Miss => {
+                self.dispatch_segment_miss::<false>(slow_inst, authority_at_entry)
+            }
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn finish_nested_fast_segment(
+        &mut self,
+        top_idx: usize,
+        promoted: u8,
+        pc: usize,
+        exit_tag: unchecked::SegmentTag,
+        fast_depth: usize,
+    ) -> u128 {
+        // Restore depth-0 active masks and clear promotion flags BEFORE
+        // `materialize_fast_frames` flushes `self.active` to `cold`, then
+        // flush/clear depth-0 slots AFTER `FAST_BORROWED_CALLEE` clones.
+        if promoted != 0 {
+            self.restore_segment_promotion_state(top_idx, promoted);
+        }
+        self.flush_active_to_top();
+        unchecked::materialize_fast_frames(
+            &mut self.runtime.active_storage,
+            top_idx,
+            fast_depth,
+            pc,
+            exit_tag == unchecked::SegmentTag::Miss,
+            &mut self.active,
+        );
+        // Invariant 7: grow `fast_frames` strictly outside `enter_fast_segment`
+        // so no live `FrameRef` can dangle across reallocation.
+        let cur_ff_len = self.runtime.active_storage.fast_frames.len();
+        let max_ff = self.runtime.stack_policy.max_js_frames().min(512);
+        if fast_depth + 1 >= cur_ff_len && cur_ff_len < max_ff {
+            let new_len = (cur_ff_len * 2).min(max_ff);
+            self.runtime
+                .active_storage
+                .fast_frames
+                .resize(new_len, unchecked::FastFrame::zeroed());
+            self.runtime
+                .active_storage
+                .fast_actives
+                .resize(new_len, ActiveFrameCache::default());
+        }
+        if promoted != 0 {
+            self.finish_segment_promotion_slots(top_idx, promoted, pc, exit_tag, fast_depth);
+        }
+        self.active.authoritative_slots
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn handle_segment_interrupt(
+        &mut self,
+        top_idx: usize,
+        promoted: u8,
+        fast_depth: usize,
+        flags: u32,
+    ) -> Result<(), RuntimeError> {
+        if promoted == 0
+            && fast_depth == 0
+            && self.runtime.active_storage.frames[top_idx].cold.is_some()
+        {
+            self.reset_global_promotion_cooldown(top_idx, flags);
+        }
+        self.runtime.stack_policy.poll_interrupt_slow()
     }
 
     /// Tiny out-of-line call/return miss router kept separate from

@@ -10,12 +10,12 @@
 #[cfg(all(target_pointer_width = "64", not(feature = "portable-value")))]
 mod packed;
 #[cfg(all(target_pointer_width = "64", not(feature = "portable-value")))]
-pub(crate) use packed::RawValue;
+pub(crate) use packed::{EncodedNumber, RawValue};
 
 #[cfg(any(not(target_pointer_width = "64"), feature = "portable-value"))]
 mod portable;
 #[cfg(any(not(target_pointer_width = "64"), feature = "portable-value"))]
-pub(crate) use portable::RawValue;
+pub(crate) use portable::{EncodedNumber, RawValue};
 
 #[cfg(test)]
 mod number_matrix_tests;

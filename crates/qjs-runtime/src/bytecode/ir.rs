@@ -516,6 +516,7 @@ pub(super) enum Op {
 
 #[path = "ir/slot_access.rs"]
 mod slot_access;
+pub(in crate::bytecode) use slot_access::backward_branch_loop_span;
 
 pub(super) use slot_access::LocalSlotAccess;
 
@@ -1202,6 +1203,7 @@ impl Bytecode {
             received_upvalues.len(),
             received_upvalue_mask,
         );
+        let static_active_safe = static_active_safe && !promote_ro_upvalues;
         let promote_extra_globals = !self.cached_contains_direct_eval
             && !self.binding_plan.dynamic_scope_tree
             && !self.direct_eval_code

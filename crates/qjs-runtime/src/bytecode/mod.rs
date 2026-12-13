@@ -55,6 +55,7 @@ mod reg_lower;
 mod upvalue_resolver;
 mod util;
 mod vm;
+pub(crate) use vm::promoted_globals::PromotedExtraSlot;
 mod vm_binding_debug;
 mod vm_bindings;
 mod vm_call;
@@ -184,8 +185,7 @@ pub(crate) fn compile_function_body_with_source(
 ) -> Result<Bytecode, RuntimeError> {
     let mut compiler = compiler::Compiler::function_compiler(strict, is_generator && is_async);
     compiler.is_generator = is_generator;
-    compiler.source = source.clone();
-    compiler.source_is_wtf16 = source_is_wtf16;
+    compiler.set_source(source.clone(), source_is_wtf16);
     compiler.compile_function(params, body)
 }
 

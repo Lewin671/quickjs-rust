@@ -84,6 +84,15 @@ pub(crate) struct StackPolicy {
     /// fast check on VM loop backedges.
     interrupt_state: Cell<u8>,
     interrupt_handler: RefCell<Option<InterruptCallback>>,
+    /// Set once the first suspendable generator activation is prepared in this
+    /// `RuntimeGroup`. Gates `active_fast_calls` updates in `enter_fast_segment`
+    /// so non-generator programs pay zero per-segment store/restore.
+    has_generators: Cell<bool>,
+    /// Whether the innermost active `enter_fast_segment` on this single-threaded
+    /// `RuntimeGroup` permits in-dispatch fast calls (only maintained while
+    /// `has_generators` is true). Replaces thread-local storage and keeps
+    /// `&FastCtx` unescaped for LLVM `readonly`/argument promotion.
+    active_fast_calls: Cell<bool>,
 }
 
 impl Default for StackPolicy {
@@ -104,6 +113,8 @@ impl StackPolicy {
             max_js_frames: options.max_js_frames,
             interrupt_state: Cell::new(0),
             interrupt_handler: RefCell::new(None),
+            has_generators: Cell::new(false),
+            active_fast_calls: Cell::new(false),
         }
     }
 
@@ -131,6 +142,21 @@ impl StackPolicy {
     #[inline(always)]
     pub(crate) fn max_js_frames(&self) -> usize {
         self.max_js_frames
+    }
+
+    #[inline(always)]
+    pub(crate) fn mark_has_generators(&self) {
+        self.has_generators.set(true);
+    }
+
+    #[inline(always)]
+    pub(crate) fn has_generators(&self) -> bool {
+        self.has_generators.get()
+    }
+
+    #[inline(always)]
+    pub(crate) fn active_fast_calls_cell(&self) -> &Cell<bool> {
+        &self.active_fast_calls
     }
 
     #[inline(always)]

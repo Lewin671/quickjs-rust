@@ -443,6 +443,7 @@ pub(super) fn verify_and_lower(
         code,
         plan,
         locals,
+        &constants,
         global_scope,
         &depths,
         num_registers,

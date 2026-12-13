@@ -3,8 +3,10 @@
 //! borrowed-callee overwrite parity (Amendment 2), owned `fast_actives`,
 //! and S14.3 widening.
 
+use super::super::SegmentTag;
 use super::*;
-use crate::bytecode::frame_bank::CLEAN_SIMPLE;
+use crate::bytecode::frame_bank::{CLEAN_SIMPLE, FrameStorage};
+use crate::bytecode::reg_code::RegOp;
 use crate::context::HostRoot;
 
 #[test]
@@ -26,8 +28,6 @@ fn enter_fast_segment_depth0_and_active_access_under_miri() {
         )
         .expect("push root frame");
     let mut vm_active = ActiveFrameCache::default();
-    let js_frames = Cell::new(1);
-    let interrupt_state = Cell::new(0);
 
     struct Depth0Probe;
     impl<'r, 'c> FastSegmentRunner<'r, 'c> for Depth0Probe {
@@ -61,6 +61,10 @@ fn enter_fast_segment_depth0_and_active_access_under_miri() {
         }
     }
 
+    let stack_policy = crate::stack_policy::StackPolicy::new(crate::stack_policy::RuntimeOptions {
+        max_js_frames: 64,
+        ..crate::stack_policy::RuntimeOptions::default()
+    });
     let (pc, tag, _, depth) = enter_fast_segment(
         &mut storage,
         0,
@@ -68,10 +72,9 @@ fn enter_fast_segment_depth0_and_active_access_under_miri() {
         Some(&bc),
         Some(&root.activation),
         true,
-        &js_frames,
-        64,
-        &interrupt_state,
+        &stack_policy,
         true,
+        false,
         Depth0Probe,
     );
     assert_eq!(pc, 0);

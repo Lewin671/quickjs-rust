@@ -122,6 +122,10 @@ pub(super) struct Compiler {
     pub(super) source: std::rc::Rc<str>,
     /// Mirrors `Script::source_is_wtf16` for nested source-text slices.
     pub(super) source_is_wtf16: bool,
+    /// Precomputed once when `source` is installed: `true` if `source` is empty
+    /// or contains `"eval"` or `"\\u"`. Avoids rescanning the full script text
+    /// on every nested function compilation.
+    pub(super) source_may_contain_eval: bool,
     /// Conservative static upper bound: `false` only when no lexically
     /// enclosing scope can attach a runtime `ScopeCursor` (`with`, direct
     /// `eval` source, or an enclosing non-global function with direct `eval`).
@@ -191,6 +195,7 @@ impl Default for Compiler {
             disposable_scope_depth: 0,
             source: std::rc::Rc::from(""),
             source_is_wtf16: true,
+            source_may_contain_eval: true,
             enclosing_dynamic_scope: true,
         }
     }
@@ -246,8 +251,7 @@ pub(super) fn compile_module_function_hoists(script: &Script) -> Result<Bytecode
         enclosing_dynamic_scope: false,
         ..Compiler::default()
     };
-    compiler.source = script.source.clone();
-    compiler.source_is_wtf16 = script.source_is_wtf16;
+    compiler.set_source(script.source.clone(), script.source_is_wtf16);
     compiler.collect_hoisted_locals(&script.body, false);
     compiler.predeclare_current_scope_lexicals(&script.body);
     let blocked = lexical_declared_names(&script.body);
@@ -274,6 +278,13 @@ pub(super) fn compile_function_body_with_strict(
 }
 
 impl Compiler {
+    pub(super) fn set_source(&mut self, source: std::rc::Rc<str>, source_is_wtf16: bool) {
+        self.source_may_contain_eval =
+            source.is_empty() || source.contains("eval") || source.contains("\\u");
+        self.source = source;
+        self.source_is_wtf16 = source_is_wtf16;
+    }
+
     pub(super) fn strict_function_compiler() -> Self {
         Self {
             strict: true,
@@ -320,8 +331,7 @@ impl Compiler {
         } else {
             crate::binding::ScopeKind::Module
         };
-        self.source = script.source.clone();
-        self.source_is_wtf16 = script.source_is_wtf16;
+        self.set_source(script.source.clone(), script.source_is_wtf16);
         self.strict = self.strict || is_strict_function_body(&script.body);
         self.collect_hoisted_locals(&script.body, false);
         self.predeclare_current_scope_lexicals(&script.body);

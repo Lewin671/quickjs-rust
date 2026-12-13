@@ -242,10 +242,10 @@ pub(super) fn try_fast_get_named_op<'s, const SLOW: bool>(
             pair
         }
         GetNamedTarget::This => {
-            if (meta.header_flags()
-                & (DIRECT_EVAL_WITH_STACK | crate::bytecode::frame_bank::PROMOTED_GLOBALS))
-                != 0
-            {
+            // Promoted `globalThis` already carries `flags::GLOBAL_PROMOTED`,
+            // so `receiver.blocks_inline_object_props()` below declines it
+            // without widening the per-read `header_flags` bitmask check.
+            if (meta.header_flags() & DIRECT_EVAL_WITH_STACK) != 0 {
                 return false;
             }
             let Some(receiver) = meta.initialized_receiver() else {
@@ -469,10 +469,9 @@ pub(super) fn try_fast_get_this_method_named(
     dst: u16,
     site: &NamedGetSite,
 ) -> bool {
-    if (meta.header_flags()
-        & (DIRECT_EVAL_WITH_STACK | crate::bytecode::frame_bank::PROMOTED_GLOBALS))
-        != 0
-    {
+    // Promoted `globalThis` already carries `flags::GLOBAL_PROMOTED`, which
+    // `fast_get_named_method_into` rejects via `blocks_inline_object_props()`.
+    if meta.direct_eval_with_stack() {
         return false;
     }
     let Some(receiver) = meta.initialized_receiver() else {

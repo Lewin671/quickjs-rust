@@ -16,11 +16,11 @@ use super::Vm;
 use super::frame_access::{all_locals_mask, compute_fast_local_flags};
 use crate::binding::{BindingCell, BindingKind};
 use crate::bytecode::frame_bank::{
-    CLEAN_GLOBAL_SCRIPT, PROMOTE_RO_UPVALUES, PROMOTED_GLOBALS, PROMOTED_RO_UPVALUES,
-    SEGMENT_GLOBAL_PROMOTABLE, clear_slot,
+    CLEAN_GLOBAL_SCRIPT, PROMOTE_EXTRA_GLOBALS, PROMOTE_GLOBAL_SLOTS, PROMOTE_RO_UPVALUES,
+    PROMOTED_GLOBALS, PROMOTED_RO_UPVALUES, SEGMENT_GLOBAL_PROMOTABLE, clear_slot,
 };
-use crate::bytecode::ir::DirectLeafTemplate;
-use crate::bytecode::reg_code::{NO_REG, RegInst, RegOp};
+use crate::bytecode::ir::{DirectLeafTemplate, backward_branch_loop_span};
+use crate::bytecode::reg_code::{NO_REG, RegOp};
 use crate::bytecode::vm::unchecked::SegmentTag;
 use crate::{Function, ObjectRef, Value};
 
@@ -33,10 +33,10 @@ thread_local! {
     static TEST_MAX_PROMOTED_EXTRA_SLOTS: Cell<usize> = const { Cell::new(0) };
 }
 
-pub(in crate::bytecode) struct PromotedExtraSlot {
-    pub(super) prop_slot: u32,
-    pub(super) cell: Option<BindingCell>,
-    pub(super) value_bits: Cell<u64>,
+pub(crate) struct PromotedExtraSlot {
+    pub(crate) prop_slot: u32,
+    pub(crate) cell: Option<BindingCell>,
+    pub(crate) value_bits: Cell<u64>,
 }
 
 pub(in crate::bytecode) struct PromotedGlobalsCache {
@@ -56,7 +56,6 @@ pub(in crate::bytecode) struct PromotedGlobalsCache {
     num_locals: usize,
     max_miss_pc: u32,
     miss_streak: u8,
-    cooldown: u16,
 }
 
 impl PromotedGlobalsCache {
@@ -78,27 +77,6 @@ impl PromotedGlobalsCache {
     pub(super) fn realm_generation(&self) -> u64 {
         self.realm_generation
     }
-}
-
-fn has_backward_branch(insts: &[RegInst]) -> bool {
-    for (pc, inst) in insts.iter().enumerate() {
-        let is_branch = matches!(
-            inst.op,
-            RegOp::Jump
-                | RegOp::JumpIfFalse
-                | RegOp::JumpIfTrue
-                | RegOp::JumpIfNotNullish
-                | RegOp::CompareJumpFalse
-                | RegOp::CmpLtJumpFalse
-                | RegOp::CompareConstJumpFalse
-                | RegOp::CmpConstStrictEqJumpFalse
-                | RegOp::CompareGlobalConstJumpFalse
-        );
-        if is_branch && (inst.imm as usize) <= pc {
-            return true;
-        }
-    }
-    false
 }
 
 /// Promotes initialized read-only received upvalues `< 64` of `func` directly
@@ -171,6 +149,7 @@ impl Vm<'_, '_> {
     /// `(flags & SEGMENT_PROMOTABLE) != 0` in `Vm::dispatch`. Returns a 1-byte
     /// tag (`PROMO_NONE`, `PROMO_GLOBALS`, or `PROMO_RO_UPVALUES`) so
     /// `Vm::dispatch` keeps zero promotion state on its stack.
+    #[cold]
     #[inline(never)]
     pub(super) fn try_enter_segment_promotion(&mut self, top_idx: usize, flags: u32) -> u8 {
         if (flags & SEGMENT_GLOBAL_PROMOTABLE) != 0 {
@@ -186,19 +165,24 @@ impl Vm<'_, '_> {
         }
     }
 
-    /// Resets global-promotion backoff when an unpromoted segment completed a
-    /// full clean interrupt quantum (`SegmentTag::Interrupt`, `fast_depth == 0`),
+    /// Re-arms global-promotion eligibility when an unpromoted segment completed
+    /// a full clean interrupt quantum (`SegmentTag::Interrupt`, `fast_depth == 0`),
     /// signaling that the frame has entered a genuine hot loop.
     #[cold]
     #[inline(never)]
-    pub(super) fn reset_global_promotion_cooldown(&mut self, top_idx: usize) {
-        if let Some(cold) = self.runtime.active_storage.frames[top_idx]
-            .cold
-            .as_deref_mut()
+    pub(super) fn reset_global_promotion_cooldown(&mut self, top_idx: usize, flags: u32) {
+        let header = &mut self.runtime.active_storage.frames[top_idx];
+        if let Some(cold) = header.cold.as_deref_mut()
             && let Some(cache) = cold.promoted_globals.as_deref_mut()
+            && cache.has_backward_branch
+            && (!cache.pairs.is_empty() || !cache.extra_slots.is_empty())
         {
             cache.miss_streak = 0;
-            cache.cooldown = 0;
+            if (flags & CLEAN_GLOBAL_SCRIPT) != 0 {
+                header.flags |= PROMOTE_GLOBAL_SLOTS;
+            } else {
+                header.flags |= PROMOTE_EXTRA_GLOBALS;
+            }
         }
     }
 
@@ -206,6 +190,7 @@ impl Vm<'_, '_> {
     /// slots `< 64` (for `CLEAN_GLOBAL_SCRIPT`) and/or mutated undeclared
     /// writable numeric globals (`extra_slots`, for `CLEAN_GLOBAL_SCRIPT |
     /// PROMOTE_EXTRA_GLOBALS`) for one `enter_fast_segment` run.
+    #[cold]
     #[inline(never)]
     fn try_promote_clean_global_slots(&mut self, top_idx: usize, flags: u32) -> bool {
         let is_global_script = (flags & CLEAN_GLOBAL_SCRIPT) != 0;
@@ -217,20 +202,18 @@ impl Vm<'_, '_> {
         let frame_base = storage.frames[top_idx].service.base as usize;
         let frame_width = storage.frames[top_idx].width as usize;
 
-        // 1. Check cooldown / backward-branch gate and gather globalThis handle.
+        // 1. Check backward-branch gate and gather globalThis handle.
         let (global_this, layout_id, realm_gen, num_locals) = {
             let header = &mut storage.frames[top_idx];
             let Some(cold) = header.cold.as_deref_mut() else {
+                header.flags &= !SEGMENT_GLOBAL_PROMOTABLE;
                 return false;
             };
-            if let Some(cache) = cold.promoted_globals.as_deref_mut() {
-                if !cache.has_backward_branch {
-                    return false;
-                }
-                if cache.cooldown > 0 {
-                    cache.cooldown -= 1;
-                    return false;
-                }
+            if let Some(cache) = cold.promoted_globals.as_deref_mut()
+                && !cache.has_backward_branch
+            {
+                header.flags &= !SEGMENT_GLOBAL_PROMOTABLE;
+                return false;
             }
             let prefix = &storage.registers[frame_base - super::PREFIX..frame_base];
             let (bc, realm) = super::frame_access::resolve_frame_bytecode_and_realm(
@@ -270,12 +253,15 @@ impl Vm<'_, '_> {
                 prefix,
                 header,
             );
-            let has_loop = has_backward_branch(&bc.reg_code.insts);
+            let loop_span = backward_branch_loop_span(&bc.reg_code.insts);
+            let has_loop = loop_span.is_some();
             let mut pairs: Vec<(u16, u32)> = Vec::new();
             let mut promoted_mask = 0_u64;
             let mut extra_slots: Vec<PromotedExtraSlot> = Vec::new();
             let mut extra_cache_map: Vec<u8> = Vec::new();
-            if has_loop {
+            let mut has_written_extra_candidates = false;
+            if let Some((min_loop, max_loop)) = loop_span {
+                let global_caches = bc.reg_code.global_caches();
                 if is_global_script {
                     let candidates =
                         (self.active.realm_binding_slots & !self.active.authoritative_slots) as u64;
@@ -324,10 +310,9 @@ impl Vm<'_, '_> {
                 // Discover mutated undeclared `global_caches` entries (e.g.
                 // sloppy `x = x & i`, `a2 += ...`) currently holding writable
                 // own Numbers on `globalThis`, capped at 16 slots.
-                let global_caches = bc.reg_code.global_caches();
                 if !global_caches.is_empty() {
                     let mut written_caches: Vec<usize> = Vec::new();
-                    for inst in &bc.reg_code.insts {
+                    for inst in &bc.reg_code.insts[min_loop..=max_loop] {
                         let idx = match inst.op {
                             RegOp::StoreGlobalSloppy
                             | RegOp::StoreGlobalStrict
@@ -346,6 +331,7 @@ impl Vm<'_, '_> {
                             }
                         }
                     }
+                    has_written_extra_candidates = !written_caches.is_empty();
                     let strings = &bc.reg_code.strings;
                     for cidx in written_caches {
                         let cache = &global_caches[cidx];
@@ -400,6 +386,8 @@ impl Vm<'_, '_> {
                     }
                 }
             }
+            let empty_and_permanent =
+                !has_loop || (pairs.is_empty() && !has_written_extra_candidates);
             let Some(cold) = storage.frames[top_idx].cold.as_deref_mut() else {
                 return false;
             };
@@ -420,9 +408,9 @@ impl Vm<'_, '_> {
                 num_locals,
                 max_miss_pc: u32::MAX,
                 miss_streak: 0,
-                cooldown: 0,
             }));
-            if !has_loop {
+            if empty_and_permanent {
+                storage.frames[top_idx].flags &= !SEGMENT_GLOBAL_PROMOTABLE;
                 return false;
             }
         }
@@ -439,18 +427,13 @@ impl Vm<'_, '_> {
             if cache.pairs.is_empty() && cache.extra_slots.is_empty() {
                 return false;
             }
-            let extra_refs: Vec<(u32, &Cell<u64>)> = cache
-                .extra_slots
-                .iter()
-                .map(|s| (s.prop_slot, &s.value_bits))
-                .collect();
             #[cfg(test)]
-            TEST_MAX_PROMOTED_EXTRA_SLOTS.with(|c| c.set(c.get().max(extra_refs.len())));
+            TEST_MAX_PROMOTED_EXTRA_SLOTS.with(|c| c.set(c.get().max(cache.extra_slots.len())));
             let frame_regs = &mut storage.registers[frame_base..frame_base + frame_width];
             if !cache.global_this.load_promoted_slots(
                 layout_id,
                 &cache.pairs,
-                &extra_refs,
+                &cache.extra_slots,
                 frame_regs,
             ) {
                 return false;
@@ -525,6 +508,7 @@ impl Vm<'_, '_> {
     /// Combined depth-0 segment-exit demotion + flush (when `fast_depth == 0`,
     /// no `materialize_fast_frames` runs so state restore and slot flush happen
     /// in a single cold call).
+    #[cold]
     #[inline(never)]
     pub(super) fn finish_segment_promotion_depth0(
         &mut self,
@@ -540,6 +524,7 @@ impl Vm<'_, '_> {
     /// Phase 1 of segment-exit demotion (runs BEFORE `materialize_fast_frames`
     /// when `fast_depth > 0`): clears promotion flags and restores depth-0's
     /// `ActiveFrameCache` masks.
+    #[cold]
     #[inline(never)]
     pub(super) fn restore_segment_promotion_state(&mut self, top_idx: usize, promoted: u8) {
         let storage = &mut self.runtime.active_storage;
@@ -584,7 +569,8 @@ impl Vm<'_, '_> {
 
     /// Phase 2 of segment-exit demotion (runs AFTER `materialize_fast_frames`
     /// if `fast_depth > 0`, BEFORE `match exit_tag`): flushes/clears promoted
-    /// depth-0 register slots and updates adaptive cooldown / saturation state.
+    /// depth-0 register slots and updates adaptive saturation state.
+    #[cold]
     #[inline(never)]
     pub(super) fn finish_segment_promotion_slots(
         &mut self,
@@ -600,29 +586,25 @@ impl Vm<'_, '_> {
         let frame_pc = storage.frames[top_idx].pc;
         if promoted == PROMO_GLOBALS {
             let frame_regs = &mut storage.registers[frame_base..frame_base + frame_width];
+            let mut disable_promotion = false;
             if let Some(cold) = storage.frames[top_idx].cold.as_deref_mut()
                 && let Some(cache) = cold.promoted_globals.as_deref_mut()
             {
-                let extra_refs: Vec<(u32, &Cell<u64>, Option<&BindingCell>)> = cache
-                    .extra_slots
-                    .iter()
-                    .map(|s| (s.prop_slot, &s.value_bits, s.cell.as_ref()))
-                    .collect();
                 cache.global_this.flush_promoted_slots(
                     cache.global_layout_id,
                     &cache.pairs,
-                    &extra_refs,
+                    &cache.extra_slots,
                     frame_regs,
                     Some(&cold.local_upvalues),
                 );
                 if exit_tag == SegmentTag::Interrupt && fast_depth == 0 {
                     cache.miss_streak = 0;
-                    cache.cooldown = 0;
                 } else if exit_tag == SegmentTag::Miss {
                     // Straight-line startup misses advance `exit_pc` strictly
-                    // past `max_miss_pc` and never arm backoff; revisiting any
-                    // PC `<= max_miss_pc` (loop thrashing across 1 or N sites)
-                    // arms exponential backoff.
+                    // past `max_miss_pc` and never arm saturation; revisiting
+                    // any PC `<= max_miss_pc` (loop thrashing across 1 or N
+                    // sites) saturates and clears `SEGMENT_GLOBAL_PROMOTABLE`
+                    // so subsequent loop iterations pay zero promotion calls.
                     let miss_pc = if fast_depth == 0 {
                         exit_pc as u32
                     } else {
@@ -632,15 +614,14 @@ impl Vm<'_, '_> {
                         cache.max_miss_pc = miss_pc;
                     } else {
                         cache.miss_streak = cache.miss_streak.saturating_add(1);
-                        cache.cooldown = match cache.miss_streak {
-                            0 | 1 => 0,
-                            2 => 32,
-                            3 => 128,
-                            4 => 512,
-                            _ => 4096,
-                        };
+                        if cache.miss_streak >= 2 {
+                            disable_promotion = true;
+                        }
                     }
                 }
+            }
+            if disable_promotion {
+                storage.frames[top_idx].flags &= !SEGMENT_GLOBAL_PROMOTABLE;
             }
         } else if promoted == PROMO_RO_UPVALUES && frame_base >= super::PREFIX {
             let (before, frame_tail) = storage.registers.split_at_mut(frame_base);

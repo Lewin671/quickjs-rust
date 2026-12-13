@@ -39,17 +39,17 @@ use std::cell::Cell;
 use std::marker::PhantomData;
 use std::ptr::NonNull;
 
-use super::{AfterPc, Brand, CodeRef, Pc, RegWindow, SegmentTag, VerifiedInsts, VerifiedTables};
+use super::{AfterPc, Brand, CodeRef, Pc, RegWindow, VerifiedInsts, VerifiedTables};
 use crate::bytecode::frame_bank::{
     CLEAN_GLOBAL_SCRIPT, CLEAN_SIMPLE, DIRECT_EVAL_WITH_STACK, DIRECT_MUTABLE_UPVALUES,
-    FAST_CAPTURED_CELLS, FAST_RECEIVED_INDEX_BITS, FrameHeader, FrameStorage, HAS_GLOBAL_ROOT,
-    LEXICAL_THIS, PREFIX, PROMOTE_RO_UPVALUES, PROMOTED_GLOBALS, PROMOTED_RO_UPVALUES,
-    READONLY_UPVALUES, RECEIVER, STRICT, clear_slot, store_into_undefined_slot, store_slot,
+    FAST_CAPTURED_CELLS, FAST_RECEIVED_INDEX_BITS, FrameHeader, HAS_GLOBAL_ROOT, LEXICAL_THIS,
+    PREFIX, PROMOTE_RO_UPVALUES, PROMOTED_GLOBALS, PROMOTED_RO_UPVALUES, READONLY_UPVALUES,
+    RECEIVER, STRICT, clear_slot, store_into_undefined_slot, store_slot,
 };
 use crate::bytecode::ir::{Bytecode, DirectLeafTemplate};
-use crate::bytecode::reg_code::{FLAG_SRC_LOCAL, NO_REG, RegInst, RegOp};
+use crate::bytecode::reg_code::{FLAG_SRC_LOCAL, NO_REG, RegInst};
 use crate::bytecode::vm::ActiveFrameCache;
-use crate::bytecode::vm::frame_access::{ALL_LOCALS_FAST_READ, resolve_frame_bytecode_and_realm};
+use crate::bytecode::vm::frame_access::ALL_LOCALS_FAST_READ;
 use crate::bytecode::vm::inline_data::FrameMeta;
 use crate::bytecode::vm::promoted_globals::{
     clear_ro_upvalues_slice, promoted_slots_mask, try_promote_ro_upvalues_slice,
@@ -207,6 +207,11 @@ pub(in crate::bytecode) const FAST_BORROWED_CALLEE: u8 = 1 << 0;
 pub(in crate::bytecode) const FAST_IS_ROOT: u8 = 1 << 1;
 pub(in crate::bytecode) const FAST_OWNED_ACTIVE: u8 = 1 << 2;
 pub(in crate::bytecode) const FAST_DEPTH_ZERO: u8 = 1 << 3;
+/// Set on depth-0 frames with `PROMOTED_GLOBALS | PROMOTED_RO_UPVALUES` and on
+/// depth `> 0` frames with `PROMOTED_RO_UPVALUES`. Lets call/return trampolines
+/// test promotion in a single byte flag alongside `FAST_BORROWED_CALLEE` while
+/// keeping `FastCtx` strictly `Freeze` (`readonly`).
+pub(in crate::bytecode) const FAST_PROMOTED_GUARD: u8 = 1 << 4;
 
 /// Compact frame record stored in `FrameStorage::fast_frames` for in-dispatch
 /// JS->JS call/return switching.
@@ -527,6 +532,10 @@ impl<'s, 'c> FrameRef<'s, 'c> {
 }
 
 /// Segment-scoped fast-call context passed into `Vm::dispatch`.
+///
+/// Every field is `Freeze` (`&Cell<T>` references, never inline `Cell<T>`) and
+/// `&FastCtx` is never escaped to raw pointers, preserving LLVM `readonly` and
+/// argument promotion across `try_fast_return` and `try_fast_call_*`.
 pub(in crate::bytecode::vm) struct FastCtx<'c> {
     pub(super) frame_base: *mut FastFrame,
     pub(super) frame_limit: *mut FastFrame,
@@ -560,30 +569,63 @@ impl<'c> FastCtx<'c> {
 
     /// Cold path for `install_callee_active_and_flags`: populates the per-depth
     /// `storage.fast_actives` slot for frames needing owned `ActiveFrameCache`
-    /// state (`!static_active_safe`, `DIRECT_MUTABLE_UPVALUES`, or
-    /// `realm_upvalue_slots != 0`), keeping the hot static-active trampolines
-    /// free of a 136-byte stack frame copy.
+    /// state (`!static_active_safe`, `DIRECT_MUTABLE_UPVALUES`,
+    /// `realm_upvalue_slots != 0`, or `promote_ro_upvalues`), keeping the hot
+    /// static-active call paths free of stack spills and 136-byte copies.
     ///
     /// # Safety
     /// `next_ptr` must lie in `(self.frame_base, self.frame_limit]` so its
-    /// depth indexes a valid disjoint slot in `storage.fast_actives`.
+    /// depth indexes a valid disjoint slot in `storage.fast_actives`,
+    /// `next_ptr.sub(1)` is the caller `FastFrame`, and
+    /// `caller.regs_ptr + caller.width + PREFIX + tpl.num_registers <= self.regs_end`.
+    #[cold]
     #[inline(never)]
     unsafe fn install_owned_callee_active(
         &self,
         next_ptr: *mut FastFrame,
+        func: &Function,
         tpl: &DirectLeafTemplate,
-        init_mutable: u128,
-        realm_binding_slots: u128,
-    ) -> *mut ActiveFrameCache {
+        callee_flags: u32,
+    ) -> (u64, *mut ActiveFrameCache) {
         // SAFETY: `next_ptr` is within `(self.frame_base, self.frame_limit]` and
         // `storage.fast_actives.len() >= storage.fast_frames.len()` (Invariant 7).
         unsafe {
             let next_depth = next_ptr.offset_from(self.frame_base) as usize;
             let slot = self.fast_actives_base.add(next_depth);
             *slot = tpl.clean_active;
-            (*slot).initialized_mutable_slots = init_mutable;
-            (*slot).realm_binding_slots = realm_binding_slots;
-            slot
+            let mut flags = callee_flags;
+            let mut fast_flags = FAST_OWNED_ACTIVE;
+            if (flags & READONLY_UPVALUES) != 0 {
+                (*slot).realm_binding_slots = func.realm_upvalue_slots & tpl.received_upvalue_mask;
+                if tpl.ro_upvalue_promotion_enabled() {
+                    let caller_ptr = next_ptr.sub(1);
+                    let callee_regs_ptr = (*caller_ptr)
+                        .regs_ptr
+                        .add(usize::from((*caller_ptr).width) + PREFIX);
+                    debug_assert!(
+                        self.regs_end.offset_from(callee_regs_ptr)
+                            >= usize::from(tpl.num_registers) as isize
+                    );
+                    let regs_slice = std::slice::from_raw_parts_mut(
+                        callee_regs_ptr,
+                        usize::from(tpl.num_registers),
+                    );
+                    if try_promote_ro_upvalues_slice(regs_slice, &mut *slot, func, tpl) != 0 {
+                        flags |= PROMOTE_RO_UPVALUES | PROMOTED_RO_UPVALUES;
+                        fast_flags |= FAST_PROMOTED_GUARD;
+                    }
+                }
+            } else if (flags & DIRECT_MUTABLE_UPVALUES) != 0 {
+                (*slot).initialized_mutable_slots = if func.has_initialized_mutable_upvalues() {
+                    tpl.initialized_mutable_cells
+                } else {
+                    0_u128
+                };
+                (*slot).realm_binding_slots = func.realm_upvalue_slots & tpl.received_upvalue_mask;
+            }
+            // Pack `(flags, fast_flags)` into one `u64` so the return value fits
+            // in two machine registers (`<= 16 B`) with zero `sret` stack slot.
+            ((u64::from(fast_flags) << 32) | u64::from(flags), slot)
         }
     }
 
@@ -592,12 +634,13 @@ impl<'c> FastCtx<'c> {
     ///
     /// # Safety
     /// `next_ptr` must lie in `(self.frame_base, self.frame_limit]` so its
-    /// depth indexes a valid disjoint slot in `storage.fast_actives`.
+    /// depth indexes a valid disjoint slot in `storage.fast_actives`,
+    /// `next_ptr.sub(1)` is the caller `FastFrame`, and
+    /// `caller.regs_ptr + caller.width + PREFIX + tpl.num_registers <= self.regs_end`.
     #[inline(always)]
     unsafe fn install_callee_active_and_flags(
         &self,
         next_ptr: *mut FastFrame,
-        callee_regs_ptr: *mut Value,
         func: &Function,
         tpl: &DirectLeafTemplate,
         raw_kind: u8,
@@ -610,26 +653,13 @@ impl<'c> FastCtx<'c> {
                 | FAST_CALL_DIRECT_MUTABLE_UPVALUES
                 | FAST_CALL_SLOPPY_DIRECT
         ));
-        let (kind_flag, init_mutable, realm_binding_slots) =
-            if base_kind == FAST_CALL_READONLY_UPVALUES {
-                (
-                    READONLY_UPVALUES | FAST_CAPTURED_CELLS,
-                    0_u128,
-                    func.realm_upvalue_slots & tpl.received_upvalue_mask,
-                )
-            } else if base_kind >= FAST_CALL_DIRECT_MUTABLE_UPVALUES {
-                (
-                    DIRECT_MUTABLE_UPVALUES | FAST_CAPTURED_CELLS,
-                    if func.has_initialized_mutable_upvalues() {
-                        tpl.initialized_mutable_cells
-                    } else {
-                        0_u128
-                    },
-                    func.realm_upvalue_slots & tpl.received_upvalue_mask,
-                )
-            } else {
-                (0_u32, 0_u128, 0_u128)
-            };
+        let kind_flag = if base_kind == FAST_CALL_READONLY_UPVALUES {
+            READONLY_UPVALUES | FAST_CAPTURED_CELLS
+        } else if base_kind >= FAST_CALL_DIRECT_MUTABLE_UPVALUES {
+            DIRECT_MUTABLE_UPVALUES | FAST_CAPTURED_CELLS
+        } else {
+            0_u32
+        };
         let mut callee_flags = CLEAN_SIMPLE | kind_flag;
         if func.is_strict {
             callee_flags |= STRICT;
@@ -637,28 +667,15 @@ impl<'c> FastCtx<'c> {
         if func.lexical_this {
             callee_flags |= LEXICAL_THIS;
         }
-        if base_kind == FAST_CALL_READONLY_UPVALUES && tpl.ro_upvalue_promotion_enabled() {
-            // SAFETY: Caller verified `next_ptr` in `(frame_base, frame_limit]` and
-            // `callee_regs_ptr..callee_regs_ptr + tpl.num_registers <= regs_end`.
-            let (active_slot, promoted) = unsafe {
-                let active_slot = self.install_owned_callee_active(
-                    next_ptr,
-                    tpl,
-                    init_mutable,
-                    realm_binding_slots,
-                );
-                let regs_slice =
-                    std::slice::from_raw_parts_mut(callee_regs_ptr, usize::from(tpl.num_registers));
-                let promoted =
-                    try_promote_ro_upvalues_slice(regs_slice, &mut *active_slot, func, tpl);
-                (active_slot, promoted)
-            };
-            if promoted != 0 {
-                callee_flags |= PROMOTE_RO_UPVALUES | PROMOTED_RO_UPVALUES;
-            }
-            return (callee_flags, active_slot, FAST_OWNED_ACTIVE);
-        }
-        if tpl.static_active_safe && init_mutable == 0 && realm_binding_slots == 0 {
+        // `promote_ro_upvalues` forces `tpl.static_active_safe == false`, so
+        // ordinary calls never check RO-upvalue promotion or touch `u128`
+        // masks on the hot path.
+        let static_ok = tpl.static_active_safe
+            && (base_kind < FAST_CALL_READONLY_UPVALUES
+                || ((func.realm_upvalue_slots & tpl.received_upvalue_mask) == 0
+                    && (base_kind == FAST_CALL_READONLY_UPVALUES
+                        || !func.has_initialized_mutable_upvalues())));
+        if static_ok {
             (
                 callee_flags,
                 std::ptr::from_ref(&tpl.clean_active).cast_mut(),
@@ -666,10 +683,9 @@ impl<'c> FastCtx<'c> {
             )
         } else {
             // SAFETY: Caller satisfies `install_owned_callee_active`'s contract.
-            let active_slot = unsafe {
-                self.install_owned_callee_active(next_ptr, tpl, init_mutable, realm_binding_slots)
-            };
-            (callee_flags, active_slot, FAST_OWNED_ACTIVE)
+            let (packed_flags, active_slot) =
+                unsafe { self.install_owned_callee_active(next_ptr, func, tpl, callee_flags) };
+            (packed_flags as u32, active_slot, (packed_flags >> 32) as u8)
         }
     }
 
@@ -778,20 +794,14 @@ impl<'c> FastCtx<'c> {
                     }
                 }
             }
-            if (cur.header_flags & (RECEIVER | PROMOTED_RO_UPVALUES)) != 0 {
-                if (cur.header_flags & RECEIVER) != 0 {
-                    clear_slot(&mut *regs_base.sub(PREFIX - 1));
-                }
-                if (cur.header_flags & PROMOTED_RO_UPVALUES) != 0
-                    && let Some(tpl) = (&*cur.bytecode).direct_leaf_template()
-                {
-                    clear_ro_upvalues_slice(
-                        std::slice::from_raw_parts_mut(regs_base, usize::from(cur.width)),
-                        tpl,
-                    );
-                }
+            if (cur.header_flags & RECEIVER) != 0 {
+                clear_slot(&mut *regs_base.sub(PREFIX - 1));
             }
-            if (cur.fast_flags & FAST_BORROWED_CALLEE) == 0 {
+            let fflags = cur.fast_flags;
+            if (fflags & FAST_PROMOTED_GUARD) != 0 {
+                clear_promoted_ro_upvalues_on_return(cur);
+            }
+            if (fflags & FAST_BORROWED_CALLEE) == 0 {
                 clear_slot(&mut *regs_base.sub(PREFIX));
             }
             self.js_frames.set(self.js_frames.get() - 1);
@@ -840,7 +850,7 @@ impl<'c> FastCtx<'c> {
         // all caller register bounds and `avail_slots` are checked before any
         // write, and no `Vec` grows inside `enter_fast_segment` (Invariants 2, 3, 4, 7).
         unsafe {
-            let cur = &mut *frame_ptr;
+            let cur = &*frame_ptr;
             let cur_width = usize::from(cur.width);
             if callee_slot >= cur_width
                 || (argc >= 1 && arg0 >= cur_width)
@@ -880,7 +890,7 @@ impl<'c> FastCtx<'c> {
                     }
                     return None;
                 }
-                if ((cur.header_flags & PROMOTED_CALL_GUARD) != 0
+                if ((cur.fast_flags & FAST_PROMOTED_GUARD) != 0
                     && (raw_kind & FAST_CALL_GLOBAL_ISOLATED) == 0)
                     || ((raw_kind & FAST_CALL_NO_THIS) == 0
                         && (!func.is_strict || func.lexical_this))
@@ -896,17 +906,11 @@ impl<'c> FastCtx<'c> {
                 if callee_rel + callee_width > avail_slots {
                     return None;
                 }
-                let callee_regs_ptr = regs_base.add(callee_rel);
                 let next_ptr = frame_ptr.add(1);
-                let (callee_flags, callee_active_ptr, active_flag) = self
-                    .install_callee_active_and_flags(
-                        next_ptr,
-                        callee_regs_ptr,
-                        func,
-                        tpl,
-                        raw_kind,
-                    );
-                cur.resume_pc = after_pc.0;
+                let (callee_flags, callee_active_ptr, active_flag) =
+                    self.install_callee_active_and_flags(next_ptr, func, tpl, raw_kind);
+                let callee_regs_ptr = regs_base.add(callee_rel);
+                (*frame_ptr).resume_pc = after_pc.0;
                 let copy_count = argc.min(usize::from(tpl.param_count));
                 if copy_count >= 1 {
                     let param_base = usize::from(tpl.contiguous_param_base);
@@ -923,6 +927,8 @@ impl<'c> FastCtx<'c> {
                     }
                 }
                 let realm = func.creation_realm();
+                let caller_base_idx = (*frame_ptr).regs_base_idx;
+                let caller_width = (*frame_ptr).width as u32;
                 *next_ptr = FastFrame {
                     regs_ptr: callee_regs_ptr,
                     active_ptr: callee_active_ptr,
@@ -932,8 +938,8 @@ impl<'c> FastCtx<'c> {
                     header: std::ptr::null(),
                     root_env: std::ptr::null(),
                     callee_val_ptr,
-                    regs_base_idx: cur.regs_base_idx + cur.width as u32 + PREFIX as u32,
-                    callee_source_slot: cur.regs_base_idx + callee_slot as u32,
+                    regs_base_idx: caller_base_idx + caller_width + PREFIX as u32,
+                    callee_source_slot: caller_base_idx + callee_slot as u32,
                     header_flags: callee_flags,
                     argc: argc as u32,
                     written_ranges: tpl.written_ranges_inline,
@@ -1033,9 +1039,8 @@ impl<'c> FastCtx<'c> {
                     && let Some(bc) = func.bytecode.as_deref()
                     && let Some(tpl) = bc.direct_leaf_template()
                 {
-                    let cur_mut = &mut *frame_ptr;
-                    let cur_width = usize::from(cur_mut.width);
-                    let regs_base = cur_mut.regs_ptr;
+                    let cur_width = usize::from((*frame_ptr).width);
+                    let regs_base = (*frame_ptr).regs_ptr;
                     let callee_width = usize::from(tpl.num_registers);
                     let avail_slots = self.regs_end.offset_from(regs_base) as usize;
                     if cur_width + PREFIX + callee_width <= avail_slots {
@@ -1077,23 +1082,18 @@ impl<'c> FastCtx<'c> {
                         if args_ok {
                             let next_ptr = frame_ptr.add(1);
                             let (callee_flags, callee_active_ptr, active_flag) = self
-                                .install_callee_active_and_flags(
-                                    next_ptr,
-                                    callee_regs_ptr,
-                                    &func,
-                                    tpl,
-                                    raw_kind,
-                                );
+                                .install_callee_active_and_flags(next_ptr, &func, tpl, raw_kind);
                             let callee_code_base = bc.reg_code.insts.as_ptr();
                             let callee_bc_ptr = bc as *const Bytecode;
                             let callee_realm_ptr = func.creation_realm() as *const Realm;
                             let written_ranges = tpl.written_ranges_inline;
                             let written_range_count = tpl.written_range_count;
-                            cur_mut.resume_pc = after_pc.0;
+                            (*frame_ptr).resume_pc = after_pc.0;
                             let prefix0_ptr = callee_regs_ptr.sub(PREFIX);
                             store_into_undefined_slot(&mut *prefix0_ptr, Value::function(func));
-                            let callee_base_idx =
-                                cur_mut.regs_base_idx + cur_mut.width as u32 + PREFIX as u32;
+                            let callee_base_idx = (*frame_ptr).regs_base_idx
+                                + (*frame_ptr).width as u32
+                                + PREFIX as u32;
                             *next_ptr = FastFrame {
                                 regs_ptr: callee_regs_ptr,
                                 active_ptr: callee_active_ptr,
@@ -1258,7 +1258,8 @@ impl<'c> FastCtx<'c> {
             if !meta.can_fast_read_global(active_ref, cache) {
                 return None;
             }
-            if (cur.header_flags & PROMOTED_GLOBALS) != 0
+            if (cur.fast_flags & FAST_PROMOTED_GUARD) != 0
+                && (cur.header_flags & PROMOTED_GLOBALS) != 0
                 && cache.mirror_slot != NO_REG
                 && usize::from(cache.mirror_slot) < 64
                 && (promoted_slots_mask(active_ref) & (1_u64 << cache.mirror_slot)) != 0
@@ -1324,7 +1325,7 @@ impl<'c> FastCtx<'c> {
     ) -> Option<FrameRef<'s, 'c>> {
         // SAFETY: Preconditions established by caller; `avail_slots` checked before `add`.
         unsafe {
-            let cur = &mut *frame_ptr;
+            let cur = &*frame_ptr;
             let cur_width = usize::from(cur.width);
             let regs_base = cur.regs_ptr;
             let next_ptr = frame_ptr.add(1);
@@ -1348,15 +1349,8 @@ impl<'c> FastCtx<'c> {
                 if cur_width + PREFIX + callee_width > avail_slots {
                     return None;
                 }
-                let callee_regs_ptr = regs_base.add(cur_width + PREFIX);
-                let (callee_flags, callee_active_ptr, active_flag) = self
-                    .install_callee_active_and_flags(
-                        next_ptr,
-                        callee_regs_ptr,
-                        &func,
-                        tpl,
-                        raw_kind,
-                    );
+                let (callee_flags, callee_active_ptr, active_flag) =
+                    self.install_callee_active_and_flags(next_ptr, &func, tpl, raw_kind);
                 let realm = func.creation_realm();
                 (
                     callee_width,
@@ -1373,7 +1367,7 @@ impl<'c> FastCtx<'c> {
                 )
             };
             let callee_regs_ptr = regs_base.add(cur_width + PREFIX);
-            cur.resume_pc = after_pc.0;
+            (*frame_ptr).resume_pc = after_pc.0;
             let prefix0_ptr = callee_regs_ptr.sub(PREFIX);
             store_into_undefined_slot(&mut *prefix0_ptr, Value::function(func));
             let copy_count = argc.min(param_count);
@@ -1390,7 +1384,8 @@ impl<'c> FastCtx<'c> {
                     );
                 }
             }
-            let callee_base_idx = cur.regs_base_idx + cur.width as u32 + PREFIX as u32;
+            let callee_base_idx =
+                (*frame_ptr).regs_base_idx + (*frame_ptr).width as u32 + PREFIX as u32;
             *next_ptr = FastFrame {
                 regs_ptr: callee_regs_ptr,
                 active_ptr: callee_active_ptr,
@@ -1504,7 +1499,7 @@ impl<'c> FastCtx<'c> {
     ) -> Option<FrameRef<'s, 'c>> {
         // SAFETY: Preconditions established by caller; `avail_slots` checked before `add`.
         unsafe {
-            let cur = &mut *frame_ptr;
+            let cur = &*frame_ptr;
             let cur_width = usize::from(cur.width);
             let regs_base = cur.regs_ptr;
             let next_ptr = frame_ptr.add(1);
@@ -1528,15 +1523,8 @@ impl<'c> FastCtx<'c> {
                 if cur_width + PREFIX + callee_width > avail_slots {
                     return None;
                 }
-                let callee_regs_ptr = regs_base.add(cur_width + PREFIX);
-                let (callee_flags, callee_active_ptr, active_flag) = self
-                    .install_callee_active_and_flags(
-                        next_ptr,
-                        callee_regs_ptr,
-                        &func,
-                        tpl,
-                        raw_kind,
-                    );
+                let (callee_flags, callee_active_ptr, active_flag) =
+                    self.install_callee_active_and_flags(next_ptr, &func, tpl, raw_kind);
                 let realm = func.creation_realm();
                 (
                     callee_width,
@@ -1553,7 +1541,7 @@ impl<'c> FastCtx<'c> {
                 )
             };
             let callee_regs_ptr = regs_base.add(cur_width + PREFIX);
-            cur.resume_pc = after_pc.0;
+            (*frame_ptr).resume_pc = after_pc.0;
             let prefix0_ptr = callee_regs_ptr.sub(PREFIX);
             store_into_undefined_slot(&mut *prefix0_ptr, Value::function(func));
 
@@ -1567,7 +1555,8 @@ impl<'c> FastCtx<'c> {
                     store_into_undefined_slot(&mut *callee_regs_ptr.add(param_base + 1), v1);
                 }
             }
-            let callee_base_idx = cur.regs_base_idx + cur.width as u32 + PREFIX as u32;
+            let callee_base_idx =
+                (*frame_ptr).regs_base_idx + (*frame_ptr).width as u32 + PREFIX as u32;
             *next_ptr = FastFrame {
                 regs_ptr: callee_regs_ptr,
                 active_ptr: callee_active_ptr,
@@ -1607,9 +1596,17 @@ impl<'c> FastCtx<'c> {
         after_pc: AfterPc<'s>,
         raw: &RegInst,
         resolved: bool,
-        func: &Function,
     ) -> Option<FrameRef<'s, 'c>> {
-        let kind = resolve_fast_call_kind(func);
+        let base_reg = usize::from(raw.b);
+        let callee_reg = if resolved { base_reg + 1 } else { base_reg };
+        let kind = {
+            // SAFETY: Caller verified `callee_reg < cur.width` and that
+            // `regs_ptr[callee_reg]` holds a live `Value::Function`. The
+            // shared `&Function` borrow ends before the recursive retry
+            // mutates `regs_ptr[callee_reg]`.
+            let func = unsafe { (*frame.get().regs_ptr.add(callee_reg)).as_function()? };
+            resolve_fast_call_kind(func)
+        };
         debug_assert_ne!(kind, FAST_CALL_UNKNOWN);
         if (kind & FAST_CALL_IN_DISPATCH) == 0 {
             return None;
@@ -1646,7 +1643,7 @@ impl<'c> FastCtx<'c> {
         // SAFETY: All caller register bounds and `avail_slots` are checked
         // before mutating any register or switching frames (Invariants 2, 4, 7).
         unsafe {
-            let cur = &mut *frame_ptr;
+            let cur = &*frame_ptr;
             let cur_width = usize::from(cur.width);
             if arg_start
                 .checked_add(argc)
@@ -1660,13 +1657,12 @@ impl<'c> FastCtx<'c> {
             let raw_kind = func.fast_call_kind.get();
             if (raw_kind & FAST_CALL_IN_DISPATCH) == 0 {
                 if raw_kind == FAST_CALL_UNKNOWN {
-                    return self
-                        .resolve_and_retry_call_or_resolved(frame, after_pc, raw, resolved, func);
+                    return self.resolve_and_retry_call_or_resolved(frame, after_pc, raw, resolved);
                 }
                 return None;
             }
             if func.lexical_scope_proof.get() != 0
-                || ((cur.header_flags & PROMOTED_CALL_GUARD) != 0
+                || ((cur.fast_flags & FAST_PROMOTED_GUARD) != 0
                     && (raw_kind & FAST_CALL_GLOBAL_ISOLATED) == 0)
             {
                 return None;
@@ -1691,35 +1687,32 @@ impl<'c> FastCtx<'c> {
                 return None;
             }
             let callee_regs_ptr = regs_base.add(callee_rel);
-            let next_ptr = frame_ptr.add(1);
-            let (mut callee_flags, callee_active_ptr, active_flag) = self
-                .install_callee_active_and_flags(next_ptr, callee_regs_ptr, func, tpl, raw_kind);
-            let callee_code_base = bc.reg_code.insts.as_ptr();
             let callee_bc_ptr = bc as *const Bytecode;
-            let realm = func.creation_realm();
-            let callee_realm_ptr = realm as *const Realm;
+            let tpl_ptr = tpl as *const DirectLeafTemplate;
             let param_count = usize::from(tpl.param_count);
             let param_base = usize::from(tpl.contiguous_param_base);
-            let written_ranges = tpl.written_ranges_inline;
-            let written_range_count = tpl.written_range_count;
 
-            // Commit: move callee (and optional receiver) into callee prefix.
-            cur.resume_pc = after_pc.0;
+            // Commit: move callee (and optional receiver) into callee prefix
+            // and copy arguments before `install_callee_active_and_flags` so
+            // caller register indices, `resolved`, and `after_pc` are dead
+            // across the cold owned-active call.
+            (*frame_ptr).resume_pc = after_pc.0;
             let callee_val = std::ptr::replace(regs_base.add(callee_reg), Value::undefined());
             let prefix0_ptr = callee_regs_ptr.sub(PREFIX);
             store_into_undefined_slot(&mut *prefix0_ptr, callee_val);
 
+            let mut recv_flag = 0_u32;
             if resolved {
                 if (raw_kind & FAST_CALL_NO_THIS) == 0 {
                     let recv = std::ptr::replace(regs_base.add(base_reg), Value::undefined());
                     if !recv.is_undefined() {
                         store_into_undefined_slot(&mut *callee_regs_ptr.sub(PREFIX - 1), recv);
-                        callee_flags |= RECEIVER;
+                        recv_flag = RECEIVER;
                     } else {
                         std::mem::forget(recv);
                     }
                 } else {
-                    clear_slot(&mut *regs_base.add(base_reg));
+                    crate::bytecode::frame_bank::clear_slot_cold(&mut *regs_base.add(base_reg));
                 }
             }
 
@@ -1729,11 +1722,24 @@ impl<'c> FastCtx<'c> {
                 let arg = std::ptr::replace(regs_base.add(arg_start + i), Value::undefined());
                 store_into_undefined_slot(&mut *callee_regs_ptr.add(param_base + i), arg);
             }
-            for i in copy_count..argc {
-                clear_slot(&mut *regs_base.add(arg_start + i));
+            if argc > copy_count {
+                clear_extra_args_cold(regs_base.add(arg_start + copy_count), argc - copy_count);
             }
 
-            let callee_base_idx = cur.regs_base_idx + cur.width as u32 + PREFIX as u32;
+            let next_ptr = frame_ptr.add(1);
+            debug_assert!((*prefix0_ptr).as_function().is_some());
+            // SAFETY: `prefix0_ptr` holds the live `Value::Function` moved above,
+            // and `tpl_ptr` points into its immutable `Bytecode` (Invariant 4).
+            let func_ref = (*prefix0_ptr).as_function().unwrap_unchecked();
+            let tpl_ref = &*tpl_ptr;
+            let (callee_flags, callee_active_ptr, active_flag) =
+                self.install_callee_active_and_flags(next_ptr, func_ref, tpl_ref, raw_kind);
+            let callee_realm_ptr = func_ref.creation_realm() as *const Realm;
+            let callee_code_base = (&*callee_bc_ptr).reg_code.insts.as_ptr();
+            let written_ranges = tpl_ref.written_ranges_inline;
+            let written_range_count = tpl_ref.written_range_count;
+            let callee_base_idx =
+                (*frame_ptr).regs_base_idx + (*frame_ptr).width as u32 + PREFIX as u32;
             *next_ptr = FastFrame {
                 regs_ptr: callee_regs_ptr,
                 active_ptr: callee_active_ptr,
@@ -1745,7 +1751,7 @@ impl<'c> FastCtx<'c> {
                 callee_val_ptr: prefix0_ptr,
                 regs_base_idx: callee_base_idx,
                 callee_source_slot: callee_base_idx - PREFIX as u32,
-                header_flags: callee_flags,
+                header_flags: callee_flags | recv_flag,
                 argc: argc as u32,
                 written_ranges,
                 width: callee_width as u16,
@@ -1776,192 +1782,44 @@ pub(in crate::bytecode::vm) trait FastSegmentRunner<'r, 'c> {
     ) -> Self::Output;
 }
 
-/// Single segment-entry proof boundary for `Vm::dispatch`, initializing depth-0
-/// `FastFrame` on `storage.fast_frames` and proving buffer stability across the
-/// segment (Invariant 7).
-#[allow(clippy::too_many_arguments)]
-#[cfg_attr(debug_assertions, inline(never))]
-#[cfg_attr(not(debug_assertions), inline(always))]
-pub(in crate::bytecode::vm) fn enter_fast_segment<
-    'r,
-    'c,
-    T: FastSegmentRunner<'r, 'c, Output = (usize, SegmentTag, RegInst, usize)>,
->(
-    storage: &'r mut FrameStorage,
-    top_idx: usize,
-    vm_active: &'r mut ActiveFrameCache,
-    root_bytecode: Option<&'c Bytecode>,
-    root_env: Option<&'c ActivationContext>,
-    is_root: bool,
-    js_frames: &'c Cell<usize>,
-    max_js_frames: usize,
-    interrupt_state: &'c Cell<u8>,
-    allow_fast_calls: bool,
-    runner: T,
-) -> (usize, SegmentTag, RegInst, usize) {
-    let header_ref = &storage.frames[top_idx];
-    let base = header_ref.service.base as usize;
-    let width = header_ref.width as usize;
-    let entry_pc = header_ref.pc as usize;
-    let header_flags = header_ref.flags;
-    let header_ptr = header_ref as *const FrameHeader;
-
-    let regs_total_len = storage.registers.len();
-    let regs_storage_ptr = storage.registers.as_mut_ptr();
-    debug_assert!(base >= PREFIX && base + width <= regs_total_len);
-    // SAFETY: `base >= PREFIX` and `base + width <= regs_total_len` are
-    // `FrameStorage` invariants for every active frame.
-    let (prefix_ptr, regs_ptr, regs_end) = unsafe {
-        (
-            regs_storage_ptr.add(base - PREFIX) as *const Value,
-            regs_storage_ptr.add(base),
-            regs_storage_ptr.add(regs_total_len),
-        )
-    };
-    let (bytecode_ptr, realm_ptr, code_base, insts_len, num_regs) = {
-        // SAFETY: `prefix_ptr` is valid for `PREFIX` immutable elements in `storage.registers`.
-        let prefix = unsafe { std::slice::from_raw_parts(prefix_ptr, PREFIX) };
-        // SAFETY: `header_ptr` points to the live `storage.frames[top_idx]` while `frames` is unmodified.
-        let header = unsafe { &*header_ptr };
-        let (bytecode, realm) =
-            resolve_frame_bytecode_and_realm(is_root, root_bytecode, root_env, prefix, header);
-        let verified = &bytecode.reg_code.insts;
-        (
-            bytecode as *const Bytecode,
-            realm as *const Realm,
-            verified.as_ptr(),
-            verified.len(),
-            usize::from(verified.num_registers),
-        )
-    };
-    if entry_pc >= insts_len || width < num_regs {
-        return (
-            entry_pc,
-            SegmentTag::OutOfBounds,
-            RegInst::new(RegOp::Unreachable),
-            0,
-        );
-    }
-
-    // Invariant 7: Any `fast_frames` / `fast_actives` sizing happens strictly
-    // BEFORE minting any `FrameRef`, and never inside `runner.run`.
-    // 32 entries (~7.4 KiB for both buffers) stays well inside `StackPool`'s
-    // 16 KiB retention budget while doubling cleanly up to 512 on deep chains.
-    let min_fast_frames = if allow_fast_calls { 32 } else { 1 };
-    if storage.fast_frames.len() < min_fast_frames {
-        storage
-            .fast_frames
-            .resize(min_fast_frames, FastFrame::zeroed());
-    }
-    let fast_frames_len = storage.fast_frames.len();
-    if storage.fast_actives.len() < fast_frames_len {
-        storage
-            .fast_actives
-            .resize(fast_frames_len, ActiveFrameCache::default());
-    }
-    let fast_actives_len = storage.fast_actives.len();
-    let frame_base = storage.fast_frames.as_mut_ptr();
-    let fast_actives_base = storage.fast_actives.as_mut_ptr();
-    // SAFETY: `fast_frames_len >= min_fast_frames >= 1`.
-    let frame_limit = unsafe { frame_base.add(fast_frames_len - 1) };
-    let vm_active_ptr = vm_active as *mut ActiveFrameCache;
-    // SAFETY: `frame_base` points to `storage.fast_frames[0]`.
+/// Cold helper clearing surplus call arguments (`argc > param_count`) so
+/// `try_fast_call_or_resolved` has zero inline `drop_erased_header` calls in
+/// its hot commit path.
+///
+/// # Safety
+/// `start..start.add(count)` must point to valid live `Value` slots.
+#[cold]
+#[inline(never)]
+unsafe fn clear_extra_args_cold(start: *mut Value, count: usize) {
+    // SAFETY: Caller verified `start..start.add(count)` are valid live `Value` slots.
     unsafe {
-        *frame_base = FastFrame {
-            regs_ptr,
-            active_ptr: vm_active_ptr,
-            resume_pc: std::ptr::null(),
-            bytecode: bytecode_ptr,
-            realm: realm_ptr,
-            header: header_ptr,
-            root_env: root_env.map_or(std::ptr::null(), |e| e as *const ActivationContext),
-            callee_val_ptr: if is_root {
-                std::ptr::null()
-            } else {
-                prefix_ptr
-            },
-            regs_base_idx: base as u32,
-            callee_source_slot: 0,
-            header_flags,
-            argc: header_ref.argc,
-            written_ranges: [(0, 0), (0, 0)],
-            width: width as u16,
-            dst: header_ref.dst as u16,
-            written_range_count: 0,
-            fast_flags: FAST_OWNED_ACTIVE
-                | FAST_DEPTH_ZERO
-                | if is_root { FAST_IS_ROOT } else { 0 },
-        };
+        for i in 0..count {
+            clear_slot(&mut *start.add(i));
+        }
     }
-
-    let brand = Brand::new();
-    let window = RegWindow {
-        // SAFETY: `regs_ptr` is derived from `storage.registers.as_mut_ptr()` (non-null).
-        base: unsafe { NonNull::new_unchecked(regs_ptr) },
-        #[cfg(debug_assertions)]
-        len: width,
-        _marker: PhantomData,
-    };
-    let ctx = FastCtx {
-        frame_base,
-        frame_limit,
-        fast_actives_base,
-        regs_end,
-        js_frames,
-        max_js_frames,
-        interrupt_state,
-        allow_fast_calls,
-    };
-    let _ctx_guard = super::generator_fast::ActiveFastCtxGuard::install(&ctx);
-    // SAFETY: `entry_pc < insts_len` was verified above.
-    let entry_ptr = unsafe { code_base.add(entry_pc) };
-    let out = runner.run(
-        &ctx,
-        FrameRef::from_ptr(frame_base),
-        window,
-        ActiveRef {
-            // SAFETY: `vm_active_ptr` comes from `&mut ActiveFrameCache` (non-null).
-            ptr: unsafe { NonNull::new_unchecked(vm_active_ptr) },
-            _marker: PhantomData,
-        },
-        Pc(entry_ptr, brand),
-    );
-    drop(_ctx_guard);
-    // Invariant 7: none of `storage.fast_frames`, `storage.fast_actives`, or
-    // `storage.registers` may grow or reallocate while `FrameRef` / `RegWindow` are live.
-    debug_assert_eq!(
-        storage.fast_frames.as_mut_ptr(),
-        frame_base,
-        "storage.fast_frames reallocated during fast segment"
-    );
-    debug_assert_eq!(
-        storage.fast_frames.len(),
-        fast_frames_len,
-        "storage.fast_frames length changed during fast segment"
-    );
-    debug_assert_eq!(
-        storage.fast_actives.as_mut_ptr(),
-        fast_actives_base,
-        "storage.fast_actives reallocated during fast segment"
-    );
-    debug_assert_eq!(
-        storage.fast_actives.len(),
-        fast_actives_len,
-        "storage.fast_actives length changed during fast segment"
-    );
-    debug_assert_eq!(
-        storage.registers.as_mut_ptr(),
-        regs_storage_ptr,
-        "storage.registers reallocated during fast segment"
-    );
-    debug_assert_eq!(
-        storage.registers.len(),
-        regs_total_len,
-        "storage.registers length changed during fast segment"
-    );
-    out
 }
 
+/// Cold 1-arg helper clearing promoted RO upvalue slots on fast return so
+/// `FastCtx::try_fast_return` stays compact on ordinary unpromoted returns.
+///
+/// # Safety
+/// `cur.bytecode` and `cur.regs_ptr..cur.regs_ptr + cur.width` must be valid.
+#[cold]
+#[inline(never)]
+unsafe fn clear_promoted_ro_upvalues_on_return(cur: &FastFrame) {
+    // SAFETY: Caller verified `cur` is a live `FastFrame` with valid `bytecode` and `regs_ptr`.
+    unsafe {
+        if let Some(tpl) = (&*cur.bytecode).direct_leaf_template() {
+            clear_ro_upvalues_slice(
+                std::slice::from_raw_parts_mut(cur.regs_ptr, usize::from(cur.width)),
+                tpl,
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+pub(in crate::bytecode::vm) use super::fast_frame_entry::enter_fast_segment;
 #[cfg(test)]
 pub(in crate::bytecode) use super::materialize::materialize_fast_frames;
 

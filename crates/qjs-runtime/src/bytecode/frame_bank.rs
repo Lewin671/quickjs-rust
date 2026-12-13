@@ -18,19 +18,22 @@ pub(in crate::bytecode) const READONLY_UPVALUES: u32 = 1 << 5;
 pub(in crate::bytecode) const DIRECT_MUTABLE_UPVALUES: u32 = 1 << 6;
 pub(in crate::bytecode) const REFERENCE_HOOKS: u32 = 1 << 7;
 pub(in crate::bytecode) const STOP_AT_PROLOGUE: u32 = 1 << 8;
-pub(in crate::bytecode) const DIRECT_EVAL_WITH_STACK: u32 = 1 << 9;
+/// Structural capability for clean top-level global-root script frames:
+/// guarantees `HAS_GLOBAL_ROOT`, `!DIRECT_EVAL_WITH_STACK`,
+/// `!HAS_MODULE_IMPORTS`, `!bytecode.contains_direct_eval()`,
+/// `!bytecode.has_dynamic_scope_tree()`, and `scope_cursor().is_none()`.
+/// Cleared if `set_direct_eval_with_stack(true)` ever runs.
+pub(in crate::bytecode) const CLEAN_GLOBAL_SCRIPT: u32 = 1 << 9;
 pub(in crate::bytecode) const ROOT_FULL_ENV: u32 = 1 << 10;
 pub(in crate::bytecode) const HAS_GLOBAL_ROOT: u32 = 1 << 11;
 pub(in crate::bytecode) const HAS_MODULE_IMPORTS: u32 = 1 << 12;
 pub(in crate::bytecode) const STRICT: u32 = 1 << 13;
 pub(in crate::bytecode) const LEXICAL_THIS: u32 = 1 << 15;
 pub(in crate::bytecode) const HAS_REALM_LEXICALS: u32 = 1 << 16;
-/// Structural capability for clean top-level global-root script frames:
-/// guarantees `HAS_GLOBAL_ROOT`, `!DIRECT_EVAL_WITH_STACK`,
-/// `!HAS_MODULE_IMPORTS`, `!bytecode.contains_direct_eval()`,
-/// `!bytecode.has_dynamic_scope_tree()`, and `scope_cursor().is_none()`.
-/// Cleared if `set_direct_eval_with_stack(true)` ever runs.
-pub(in crate::bytecode) const CLEAN_GLOBAL_SCRIPT: u32 = 1 << 17;
+/// Placed adjacent to `PROMOTED_GLOBALS` (`1 << 18`) so both
+/// `DIRECT_EVAL_WITH_STACK | PROMOTED_GLOBALS` and
+/// `PROMOTED_GLOBALS | PROMOTED_RO_UPVALUES` form contiguous 2-bit masks.
+pub(in crate::bytecode) const DIRECT_EVAL_WITH_STACK: u32 = 1 << 17;
 /// Active only for the duration of a single `enter_fast_segment` call on a
 /// `CLEAN_GLOBAL_SCRIPT` frame whose hoisted writable `globalThis` `var`/fn
 /// slots `< 64` have been temporarily promoted into `regs[slot]`. Unconditionally
@@ -50,12 +53,17 @@ pub(in crate::bytecode) const PROMOTE_RO_UPVALUES: u32 = 1 << 20;
 /// globals and may promote those writable numeric `globalThis` properties into
 /// `extra_slots` for one `enter_fast_segment` call.
 pub(in crate::bytecode) const PROMOTE_EXTRA_GLOBALS: u32 = 1 << 21;
+/// Dynamic promotion-eligibility gate for `CLEAN_GLOBAL_SCRIPT` frames.
+/// Kept separate from `CLEAN_GLOBAL_SCRIPT` so unbenefited or saturated scripts
+/// can clear this bit and pay zero segment-promotion calls while keeping
+/// `CLEAN_GLOBAL_SCRIPT` active for binding/reference fast paths.
+pub(in crate::bytecode) const PROMOTE_GLOBAL_SLOTS: u32 = 1 << 22;
 /// Bitmask of frames eligible for depth-0 global-slot / extra-global promotion.
 pub(in crate::bytecode) const SEGMENT_GLOBAL_PROMOTABLE: u32 =
-    CLEAN_GLOBAL_SCRIPT | PROMOTE_EXTRA_GLOBALS;
+    PROMOTE_GLOBAL_SLOTS | PROMOTE_EXTRA_GLOBALS;
 /// Single-bitmask gate in `Vm::dispatch` for all depth-0 segment promotions.
 pub(in crate::bytecode) const SEGMENT_PROMOTABLE: u32 =
-    CLEAN_GLOBAL_SCRIPT | PROMOTE_RO_UPVALUES | PROMOTE_EXTRA_GLOBALS;
+    PROMOTE_GLOBAL_SLOTS | PROMOTE_RO_UPVALUES | PROMOTE_EXTRA_GLOBALS;
 /// Structural capability encoding the `try_captured_cell_load` fast-path
 /// invariant in release builds: set only on frames with
 /// `(READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)` and guaranteed to have no

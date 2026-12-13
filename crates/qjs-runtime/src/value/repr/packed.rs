@@ -128,6 +128,35 @@ fn encode_f64_bits(value: f64) -> u64 {
     encoded
 }
 
+/// Pre-encoded canonical NaN-boxed JS `Number` payload stored in a
+/// `NonZeroU64` so `Option<EncodedNumber>` has a zero niche (`8` bytes) and
+/// converts into [`RawValue`] with zero floating-point/NaN checks.
+#[derive(Clone, Copy)]
+pub(crate) struct EncodedNumber(std::num::NonZeroU64);
+
+impl EncodedNumber {
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(crate) fn from_f64(value: f64) -> Self {
+        let bits = encode_f64_bits(value);
+        debug_assert!(is_valid_encoded_number(bits) && bits != 0);
+        // SAFETY: `encode_f64_bits` produces a canonical NaN-boxed number
+        // `>= TAG_NUMBER_MIN > 0`, so `bits` is guaranteed non-zero.
+        Self(unsafe { std::num::NonZeroU64::new_unchecked(bits) })
+    }
+
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(crate) fn to_f64(self) -> f64 {
+        debug_assert!(is_valid_encoded_number(self.0.get()));
+        f64::from_bits(self.0.get().wrapping_sub(DOUBLE_OFFSET))
+    }
+
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(crate) fn into_raw_value(self) -> RawValue {
+        debug_assert!(is_valid_encoded_number(self.0.get()));
+        non_heap_from_bits(self.0.get())
+    }
+}
+
 impl RawValue {
     #[cfg_attr(not(debug_assertions), inline(always))]
     fn raw_bits(&self) -> u64 {
