@@ -5,7 +5,7 @@ the campaign's critical path, not a problem with the chosen case.
 
 ## Correction to an earlier lead note
 
-[T083](../../T083-es2015-portfolio-coverage.md) previously recorded, on the
+[T083](../../archive/T083-es2015-portfolio-coverage.md) previously recorded, on the
 lead's check, that adding the eleventh suite leaves `check.sh` unaffected
 because "nothing in `tools/benchmark/tests/` or `scripts/` pins the committed
 v7 bytes". **That check was wrong and the conclusion with it.** It grepped only

@@ -22,14 +22,13 @@
   before Stage B starts), Stage D1 v8 six-layout formal re-verification
   (merged on iMac screen `20261213T054716Z-t082-d1-screen`: `meriyah` `0.869x`
   wall / `0.9386x` insns, Dev11 `0.9813x`, Dev10 `0.9804x`, local arm64 Dev10
-  RSS `0.9083x`), policy v8 qualification
-  ([T083](T083-es2015-portfolio-coverage.md)), and Stage B+
-  development-lane gap (`immutable`, `meriyah`, `lodash`, `moment`).
+  RSS `0.9083x`), and Stage B+
+  development-lane gap (`immutable`, `meriyah`, `lodash`, `moment`). (Policy v8
+  qualified & published via [T083](archive/T083-es2015-portfolio-coverage.md).)
 - Next action: land the `t082-tax-fix` recovery unit repaying the Iter+T0a
-  Dev10/Ext18 instruction tax without sacrificing Iter/T0a gains, finish T083
-  policy v8 qualification (Phase 3 running), and adjudicate `t082-tax-fix`
-  (and re-verify Stage D1) under v8 six-layout formal; defer fresh Stage B
-  attribution until recovery passes v8 formal acceptance.
+  Dev10/Ext18 instruction tax without sacrificing Iter/T0a gains, and adjudicate
+  `t082-tax-fix` (and re-verify Stage D1) under v8 six-layout formal; defer
+  fresh Stage B attribution until recovery passes v8 formal acceptance.
 
 ## Goal
 
@@ -67,7 +66,7 @@ per-case ratios have different causes.
    whether or not anything captures.
 
 3. **What the portfolio does not measure at all: the iteration protocol.**
-   Discovered 2026-12-11 while sizing [T083](T083-es2015-portfolio-coverage.md)'s
+   Discovered 2026-12-11 while sizing [T083](archive/T083-es2015-portfolio-coverage.md)'s
    case. Local arm64 directional at the Stage 19 head, per element **inside a
    function**: an indexed array loop costs `455` instructions against NG's
    `405` (`1.13x`), but `for (var v of a)` costs `7,454` against `429`
@@ -151,7 +150,7 @@ Fast-forward merged to `main` as `4b376ddf` (`7bfb7ce4..4b376ddf`, base
    like every other case, chosen for idiom coverage before measurement; its
    per-case band qualified on the iMac before any stage cites it; never a
    synthetic micro-case shaped to move a number. Owned by
-   [T083](T083-es2015-portfolio-coverage.md). Adding a case turns out to
+   [T083](archive/T083-es2015-portfolio-coverage.md). Adding a case turns out to
    require a **new policy version**, not an additive band: every qualified
    policy binds `development_manifest_sha256`
    (`layout_policy.py:122`), so an eleventh case makes v7 unloadable. v8 is
@@ -206,7 +205,7 @@ governed by `benchmarks/policies/` bands per decision 5.
 - [x] Stage T0a landed; `top_level_function_call`, `global_read`, and
       `captured_write` all below `1.00x` NG with full ES2025 global/upvalue
       aliasing semantics preserved.
-- [ ] ES2015+ coverage qualified in the portfolio as policy v8 (T083).
+- [x] ES2015+ coverage qualified in the portfolio as policy v8 (T083, `639016da...`).
 - [ ] Every lane and the held-out set below `1.00x` NG.
 
 ## Verification

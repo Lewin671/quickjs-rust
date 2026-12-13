@@ -1,55 +1,32 @@
 # T083: ES2015+ portfolio coverage
 
-- Status: active.
-- Implementation: the driver `benchmarks/development/d3-delaunay.js` is on
-  `main` but **not wired into any manifest**, because wiring it in needs a new
-  policy version (below). It is inert until then.
-- Verified at: driver verified at `f3ffb695` on local arm64 -- checksum
-  `edf5e468` identical on `qjs --raw` and `quickjs-ng --script`, and again
-  through the lane's own `tools.benchmark.development run --blocks 1`
-  (candidate `631.4 ms`, NG `464.5 ms`); `./scripts/check.sh` ok with the
-  driver present. The coverage audit below was taken at `64bb7ac5`.
-- Evidence: [coverage gap](diagnostics/T077-structural-ng-gap/README.md),
-  §"portfolio coverage"; the selection record and measurements below.
-- Unresolved: whether held-out also needs an ES2015+ case; the v8
-  qualification chain has not been run.
-- Next action: **unblocked, and now the campaign's critical path** -- it
-  gates [T082](T082-structural-ng-gap.md) Stage Iter, whose frozen plan
-  needs a portfolio target that exercises the iteration protocol and has
-  none in the current 86 (see
-  [the Stage Iter attribution](diagnostics/T082-iter/README.md)).
-  T082's Stage A1 and Stage Lex were measured
-  and merged under v7 on 2026-12-12 (`87245c1e`). First concrete step is
-  local and free: on a branch, add the eleventh `d3-delaunay` suite to
-  `benchmarks/development-preview.json` (pinned package integrity, license
-  review, driver sha256, `expected_checksum` `edf5e468`, and the library
-  `files` hashes), and prove it loads with
-  `python3 -m tools.benchmark --dry-run`. Only then book phase 1; the chain is
-  five serialized `--timing` jobs and roughly a day of host time, so do not
-  start it while a shorter job on the critical path is waiting.
-  **A tooling change comes first.** An earlier note here said `check.sh` was
-  unaffected by the eleventh suite; that was wrong, and so was the check behind
-  it. `development_manifest_sha256` is bound by v3 through v7, tests load the
-  committed bytes of v3-v6, and `load_policy` validates it against the live
-  manifest whatever `live` is -- so `check.sh` does break. Worse, phase 5's
-  publisher loads its parent with `live=True`, so **it cannot load v7 while the
-  eleventh suite exists**: the additive path is not expressible as written, and
-  T057's v2 parent only escaped because it predates the lane. The decided fix,
-  its rejected alternatives and the revised order are in
-  [the manifest-growth record](diagnostics/T083-manifest-growth/README.md):
-  land the tooling change first as its own unit, then the suite entry, then the
-  chain, then the entry and v8 together.
+- Status: closed-landed (2026-12-13).
+- Implementation: `benchmarks/development/d3-delaunay.js` wired as the 11th
+  development suite (`65018e9b`), additive `v7 -> v8` publisher fix landed
+  (`861bdbfe`), and qualified policy v8 published at
+  `benchmarks/policies/imac-x86_64-rust1.95-fat1-layout-v8.json`
+  (`639016daf92c61fb3b4c4c16030148127627fa819bf4441465313cf5701bebb5`).
+- Verified at: five-phase iMac qualification chain (`20261213T050944Z`..`20261213T065257Z`,
+  zero disturbance, `qualified: true`, `failures: []`, `live_load_verified: true`;
+  `development/d3-delaunay/tessellate` `instruction_band = 1.0008`,
+  `wall_band = 1.0192`, `1.6304x` NG in 30-block J1 `20261213T044153Z-t082-tax-j1`);
+  `shasum -a 256 -c`, `./scripts/performance-policy-audit.sh`, and `./scripts/check.sh` ok.
+- Evidence: [coverage gap](../diagnostics/T077-structural-ng-gap/README.md),
+  [manifest-growth record](../diagnostics/T083-manifest-growth/README.md), and
+  [v8 qualification record & scripts](../diagnostics/T083-v8-qualification/README.md).
+- Unresolved: whether held-out also needs an ES2015+ case (separate future decision).
+- Next action: none; v8 is active for all subsequent formal comparisons.
 
 ## Goal
 
 Make the portfolio able to observe post-ES2015 binding idioms, so acceptance
-evidence can adjudicate work on them. [T082](T082-structural-ng-gap.md)
+evidence can adjudicate work on them. [T082](../T082-structural-ng-gap.md)
 decision 3 is the authority for doing this; this task does it.
 
 Success: a pinned, hash-verified third-party workload whose executed hot path
 uses `let`/`const` bindings, including a `for (let ...)` loop and a loop-body
 `const`, with a qualified per-case instruction band under
-`benchmarks/policies/imac-x86_64-rust1.95-fat1-layout-v7.json`.
+`benchmarks/policies/imac-x86_64-rust1.95-fat1-layout-v8.json`.
 
 ## Workload selected: `d3-delaunay` 6.0.6 (2026-12-11)
 
@@ -130,8 +107,8 @@ Pin values, so the manifest entry can be rebuilt mechanically:
 
 ## Qualification chain (iMac, serialized through `scripts/imac-bench.sh`)
 
-The additive development path is the one [T057](archive/T057-development-policy.md)
-used for v3 and [T081](archive/T081-cgu1-layout-policy-v7.md) used for v7;
+The additive development path is the one [T057](T057-development-policy.md)
+used for v3 and [T081](T081-cgu1-layout-policy-v7.md) used for v7;
 `docs/layout-policy-artifacts.md` owns the artifact contracts. Five phases, in
 order, each its own job, every job with `--timing`:
 
@@ -168,7 +145,7 @@ At `2.00x` the case would be the worst in the development lane by a wide
 margin (`immutable 1.729` is today's worst) and it is the only case that
 exercises `for-of`, generators and per-iteration closure capture at all.
 Sizing the generator phase is what uncovered
-[T082](T082-structural-ng-gap.md) gap 3, the `17x` iteration-protocol cost.
+[T082](../T082-structural-ng-gap.md) gap 3, the `17x` iteration-protocol cost.
 
 ## Constraints
 
@@ -196,11 +173,11 @@ Sizing the generator phase is what uncovered
 
 ## Acceptance
 
-- [ ] Workload chosen against the declared idiom criteria, with the reason
+- [x] Workload chosen against the declared idiom criteria, with the reason
       recorded before measuring it.
-- [ ] Driver committed, deterministic, checksum verified against QuickJS-NG.
-- [ ] Per-case A/A band qualified on the iMac under the v7 policy.
-- [ ] The case reports a ratio vs QuickJS-NG in a formal run.
+- [x] Driver committed, deterministic, checksum verified against QuickJS-NG.
+- [x] Per-case A/A band qualified on the iMac under the v8 policy (extending v7).
+- [x] The case reports a ratio vs QuickJS-NG in a formal run.
 
 ## Verification
 

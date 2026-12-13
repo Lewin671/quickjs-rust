@@ -135,7 +135,7 @@ iteration, and among the ten development drivers only `d3-delaunay.js`
 contains a `for-of` at all (three of them, plus one spread); the other ten
 drivers have none. The drivers are thin wrappers, so this check does not by
 itself prove what the pinned libraries do internally, but it agrees with
-[T083](../../T083-es2015-portfolio-coverage.md)'s recorded audit at
+[T083](../../archive/T083-es2015-portfolio-coverage.md)'s recorded audit at
 `64bb7ac5`, which found `d3-delaunay` the only candidate exercising `for-of`,
 generators and per-iteration closure capture at all.
 
