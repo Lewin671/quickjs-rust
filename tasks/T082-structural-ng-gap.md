@@ -2,8 +2,9 @@
 
 - Status: active.
 - Implementation: Stage A1 + Lex (`87245c1e`), Stage Iter (`7bfb7ce4..6273f5fd`),
-  and Stage T0a (`3ffa9c77..4b376ddf`) are on `main`; Stage B and remaining
-  development-lane stages are not started.
+  Stage T0a (`3ffa9c77..4b376ddf`), and Stage D1 (`e34d11f9`, safe Rust GC
+  threshold + single-pass exit teardown, **待 v8 正式复核**) are on `main`;
+  Stage B and remaining development-lane stages are not started.
 - Verified at: `4b376ddf` (Stage Iter + Stage T0a merged to `main`, base
   `65018e9b`). Authoritative iMac `20261213T001936Z-t082-iter-t0a-r9-eval`
   (R8 `20261212T225051Z-t082-iter-t0a-r8-eval`): `iter-attribution` 16/16 < NG
@@ -18,16 +19,17 @@
 - Unresolved: Iter+T0a development-lane regression recovery obligation
   (`4b376ddf` vs `65018e9b`: Dev11 wall `1.0423x` / Dev10 `1.0486x`, Dev10
   insns `1.0195x`, `immutable` `1.1002x` wall / `1.0603x` insns; must be repaid
-  before Stage B starts), policy v8 qualification
-  ([T083](T083-es2015-portfolio-coverage.md)), pre-existing top-level
-  `for (let ...)` global-lexical conflict
-  ([T084](T084-top-level-for-let-global-lexical-conflict.md)), and Stage B+
+  before Stage B starts), Stage D1 v8 six-layout formal re-verification
+  (merged on iMac screen `20261213T054716Z-t082-d1-screen`: `meriyah` `0.869x`
+  wall / `0.9386x` insns, Dev11 `0.9813x`, Dev10 `0.9804x`, local arm64 Dev10
+  RSS `0.9083x`), policy v8 qualification
+  ([T083](T083-es2015-portfolio-coverage.md)), and Stage B+
   development-lane gap (`immutable`, `meriyah`, `lodash`, `moment`).
-- Next action: run iMac J2 per-commit instruction & ASM attribution across
-  `65018e9b..4b376ddf`, then land a targeted recovery unit repaying the Dev10
-  instruction tax without sacrificing Iter/T0a gains, while advancing T083
-  policy v8 qualification, Stage D1 GC tuning, and T084; defer fresh Stage B
-  attribution until the recovery unit passes v8 six-layout formal acceptance.
+- Next action: land the `t082-tax-fix` recovery unit repaying the Iter+T0a
+  Dev10/Ext18 instruction tax without sacrificing Iter/T0a gains, finish T083
+  policy v8 qualification (Phase 3 running), and adjudicate `t082-tax-fix`
+  (and re-verify Stage D1) under v8 six-layout formal; defer fresh Stage B
+  attribution until recovery passes v8 formal acceptance.
 
 ## Goal
 
