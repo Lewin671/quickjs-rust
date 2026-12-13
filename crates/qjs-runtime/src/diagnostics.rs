@@ -75,16 +75,20 @@ declare_counters! {
     ordinary_call_forwardings,
     /// Calls that built a slot-seeded direct-leaf frame.
     direct_leaf_frames,
-    /// JS->JS calls switched in-dispatch via `FastFrame` trampolines.
+    /// JS->JS calls switched in-dispatch via unified `ExecFrame` trampolines.
     in_dispatch_fast_calls,
     /// In-dispatch JS->JS call attempts that fell back to the slow path.
     in_dispatch_fast_call_fallbacks,
-    /// In-dispatch JS->JS returns completed via `FastCtx::try_fast_return`.
+    /// In-dispatch JS->JS returns completed via `ExecCtx::try_fast_return` (R0).
     in_dispatch_fast_returns,
-    /// Cold exits from a nested fast chain requiring `materialize_fast_frames`.
+    /// Retired `materialize_fast_frames` event count (always 0 post-Stage B1).
     in_dispatch_fast_frame_materializations,
-    /// Total nested `FastFrame`s materialized into `FrameStorage::frames`.
+    /// Retired flushed `FastFrame` count (always 0 post-Stage B1).
     in_dispatch_materialized_frames,
+    /// Outer-loop `try_fast_return_to_caller` (R1) completions.
+    fast_return_to_caller_hits,
+    /// Fast-segment exits ending in `SegmentTag::Miss` (`ExMis`).
+    fast_segment_miss_exits,
     /// Calls that took the general `call_function` path with a bytecode body.
     generic_call_frames,
     /// Calls dispatched to a native builtin.

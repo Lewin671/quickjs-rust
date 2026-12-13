@@ -30,7 +30,7 @@ pub(crate) struct DirectEvalSite<'a> {
 mod services;
 pub(crate) use services::{GroupState, RuntimeGroup, RuntimeServices};
 mod activation_borrow;
-pub(crate) use activation_borrow::{ActivationBorrow, CallRoutes, CallSlotRef, ContextOwner};
+pub(crate) use activation_borrow::ActivationBorrow;
 mod facade;
 pub(crate) use facade::{Context, NativeSite};
 mod activation_api;

@@ -3,9 +3,10 @@ use super::*;
 use crate::bytecode::frame_bank::PREFIX;
 
 fn cold_address_of_record(suspended: &SuspendedActivation) -> usize {
-    suspended.0.storage.frames[0]
-        .cold
-        .as_deref()
+    suspended
+        .0
+        .storage
+        .frame_cold(0)
         .expect("suspended record owns ColdFrame") as *const super::super::vm::ColdFrame
         as usize
 }
@@ -117,9 +118,10 @@ fn every_suspension_kind_keeps_one_box_and_one_code_handle() {
             std::mem::discriminant(&kind)
         );
         assert_eq!(
-            record.0.storage.frames[0]
-                .cold
-                .as_deref()
+            record
+                .0
+                .storage
+                .frame_cold(0)
                 .unwrap()
                 .finally_stack
                 .last()

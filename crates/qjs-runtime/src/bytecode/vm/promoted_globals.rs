@@ -171,13 +171,23 @@ impl Vm<'_, '_> {
     #[cold]
     #[inline(never)]
     pub(super) fn reset_global_promotion_cooldown(&mut self, top_idx: usize, flags: u32) {
-        let header = &mut self.runtime.active_storage.frames[top_idx];
-        if let Some(cold) = header.cold.as_deref_mut()
-            && let Some(cache) = cold.promoted_globals.as_deref_mut()
-            && cache.has_backward_branch
-            && (!cache.pairs.is_empty() || !cache.extra_slots.is_empty())
-        {
-            cache.miss_streak = 0;
+        let rearm = self
+            .runtime
+            .active_storage
+            .frame_cold_mut(top_idx)
+            .and_then(|cold| cold.promoted_globals.as_deref_mut())
+            .is_some_and(|cache| {
+                if cache.has_backward_branch
+                    && (!cache.pairs.is_empty() || !cache.extra_slots.is_empty())
+                {
+                    cache.miss_streak = 0;
+                    true
+                } else {
+                    false
+                }
+            });
+        if rearm {
+            let header = &mut self.runtime.active_storage.frames[top_idx];
             if (flags & CLEAN_GLOBAL_SCRIPT) != 0 {
                 header.flags |= PROMOTE_GLOBAL_SLOTS;
             } else {
@@ -194,34 +204,36 @@ impl Vm<'_, '_> {
     #[inline(never)]
     fn try_promote_clean_global_slots(&mut self, top_idx: usize, flags: u32) -> bool {
         let is_global_script = (flags & CLEAN_GLOBAL_SCRIPT) != 0;
-        if !is_global_script && self.runtime.active_storage.frames[top_idx].cold.is_none() {
+        if !is_global_script && self.runtime.active_storage.frame_cold(top_idx).is_none() {
             let _ = self.cold_mut();
         }
         let is_root = top_idx == self.boundary_depth;
         let storage = &mut self.runtime.active_storage;
-        let frame_base = storage.frames[top_idx].service.base as usize;
-        let frame_width = storage.frames[top_idx].width as usize;
+        let frame_base = storage.frames[top_idx].base as usize;
+        let frame_width = usize::from(storage.frames[top_idx].width);
 
         // 1. Check backward-branch gate and gather globalThis handle.
         let (global_this, layout_id, realm_gen, num_locals) = {
-            let header = &mut storage.frames[top_idx];
-            let Some(cold) = header.cold.as_deref_mut() else {
-                header.flags &= !SEGMENT_GLOBAL_PROMOTABLE;
+            let Some(cold) = storage.frame_cold(top_idx) else {
+                storage.frames[top_idx].flags &= !SEGMENT_GLOBAL_PROMOTABLE;
                 return false;
             };
-            if let Some(cache) = cold.promoted_globals.as_deref_mut()
+            if let Some(cache) = cold.promoted_globals.as_deref()
                 && !cache.has_backward_branch
             {
-                header.flags &= !SEGMENT_GLOBAL_PROMOTABLE;
+                storage.frames[top_idx].flags &= !SEGMENT_GLOBAL_PROMOTABLE;
                 return false;
             }
+            let header_flags = storage.frames[top_idx].flags;
             let prefix = &storage.registers[frame_base - super::PREFIX..frame_base];
             let (bc, realm) = super::frame_access::resolve_frame_bytecode_and_realm(
                 is_root,
                 self.root_bytecode,
                 self.root_env.as_deref(),
                 prefix,
-                header,
+                header_flags,
+                storage.frame_program(top_idx),
+                storage.owner_at(top_idx),
             );
             let realm_gen = realm.binding_cells().generation();
             if is_global_script && self.active.realm_binding_generation != realm_gen {
@@ -237,21 +249,22 @@ impl Vm<'_, '_> {
         };
 
         // 2. Refresh or reuse the cached `(local_slot, global_prop_slot)` + `extra_slots`.
-        let cache_valid = storage.frames[top_idx]
-            .cold
-            .as_deref()
+        let cache_valid = storage
+            .frame_cold(top_idx)
             .and_then(|c| c.promoted_globals.as_deref())
             .is_some_and(|c| c.global_layout_id == layout_id && c.realm_generation == realm_gen);
 
         if !cache_valid {
-            let header = &storage.frames[top_idx];
+            let header_flags = storage.frames[top_idx].flags;
             let prefix = &storage.registers[frame_base - super::PREFIX..frame_base];
             let (bc, realm) = super::frame_access::resolve_frame_bytecode_and_realm(
                 is_root,
                 self.root_bytecode,
                 self.root_env.as_deref(),
                 prefix,
-                header,
+                header_flags,
+                storage.frame_program(top_idx),
+                storage.owner_at(top_idx),
             );
             let loop_span = backward_branch_loop_span(&bc.reg_code.insts);
             let has_loop = loop_span.is_some();
@@ -265,7 +278,7 @@ impl Vm<'_, '_> {
                 if is_global_script {
                     let candidates =
                         (self.active.realm_binding_slots & !self.active.authoritative_slots) as u64;
-                    let Some(cold_ref) = header.cold.as_deref() else {
+                    let Some(cold_ref) = storage.frame_cold(top_idx) else {
                         return false;
                     };
                     let upvalues = &cold_ref.local_upvalues;
@@ -388,7 +401,7 @@ impl Vm<'_, '_> {
             }
             let empty_and_permanent =
                 !has_loop || (pairs.is_empty() && !has_written_extra_candidates);
-            let Some(cold) = storage.frames[top_idx].cold.as_deref_mut() else {
+            let Some(cold) = storage.frame_cold_mut(top_idx) else {
                 return false;
             };
             cold.promoted_globals = Some(Box::new(PromotedGlobalsCache {
@@ -418,7 +431,14 @@ impl Vm<'_, '_> {
         // 3. Load promoted slot values into depth-0 `regs` + `extra_slots` under one borrow
         //    and stash original `ActiveFrameCache` masks inside `PromotedGlobalsCache`.
         let promoted_mask = {
-            let Some(cold) = storage.frames[top_idx].cold.as_deref_mut() else {
+            let aux_idx = storage.frames[top_idx].aux_idx();
+            if aux_idx == super::super::frame_bank::NO_AUX {
+                return false;
+            }
+            let Some(cold) = storage.aux[aux_idx as usize]
+                .as_mut()
+                .and_then(|a| a.cold.as_deref_mut())
+            else {
                 return false;
             };
             let Some(cache) = cold.promoted_globals.as_deref_mut() else {
@@ -473,8 +493,8 @@ impl Vm<'_, '_> {
     #[inline(never)]
     fn try_promote_ro_upvalues_depth0(&mut self, top_idx: usize) -> bool {
         let storage = &mut self.runtime.active_storage;
-        let frame_base = storage.frames[top_idx].service.base as usize;
-        let frame_width = storage.frames[top_idx].width as usize;
+        let frame_base = storage.frames[top_idx].base as usize;
+        let frame_width = usize::from(storage.frames[top_idx].width);
         if frame_base < super::PREFIX {
             return false;
         }
@@ -518,7 +538,7 @@ impl Vm<'_, '_> {
         exit_tag: SegmentTag,
     ) {
         self.restore_segment_promotion_state(top_idx, promoted);
-        self.finish_segment_promotion_slots(top_idx, promoted, exit_pc, exit_tag, 0);
+        self.finish_segment_promotion_slots(top_idx, promoted, exit_pc, exit_tag, false);
     }
 
     /// Phase 1 of segment-exit demotion (runs BEFORE `materialize_fast_frames`
@@ -530,7 +550,7 @@ impl Vm<'_, '_> {
         let storage = &mut self.runtime.active_storage;
         if promoted == PROMO_GLOBALS {
             storage.frames[top_idx].flags &= !PROMOTED_GLOBALS;
-            if let Some(cold) = storage.frames[top_idx].cold.as_deref()
+            if let Some(cold) = storage.frame_cold(top_idx)
                 && let Some(cache) = cold.promoted_globals.as_deref()
             {
                 cache.global_this.set_global_promoted(false);
@@ -556,7 +576,7 @@ impl Vm<'_, '_> {
             }
         } else if promoted == PROMO_RO_UPVALUES {
             storage.frames[top_idx].flags &= !PROMOTED_RO_UPVALUES;
-            let frame_base = storage.frames[top_idx].service.base as usize;
+            let frame_base = storage.frames[top_idx].base as usize;
             if frame_base >= super::PREFIX
                 && let Some(func) = storage.registers[frame_base - super::PREFIX].as_function()
                 && let Some(bc) = func.bytecode.as_deref()
@@ -567,9 +587,8 @@ impl Vm<'_, '_> {
         }
     }
 
-    /// Phase 2 of segment-exit demotion (runs AFTER `materialize_fast_frames`
-    /// if `fast_depth > 0`, BEFORE `match exit_tag`): flushes/clears promoted
-    /// depth-0 register slots and updates adaptive saturation state.
+    /// Phase 2 of segment-exit demotion: flushes/clears promoted depth-0
+    /// register slots and updates adaptive saturation state.
     #[cold]
     #[inline(never)]
     pub(super) fn finish_segment_promotion_slots(
@@ -578,18 +597,21 @@ impl Vm<'_, '_> {
         promoted: u8,
         exit_pc: usize,
         exit_tag: SegmentTag,
-        fast_depth: usize,
+        nested_exit: bool,
     ) {
         let storage = &mut self.runtime.active_storage;
-        let frame_base = storage.frames[top_idx].service.base as usize;
-        let frame_width = storage.frames[top_idx].width as usize;
+        let frame_base = storage.frames[top_idx].base as usize;
+        let frame_width = usize::from(storage.frames[top_idx].width);
         let frame_pc = storage.frames[top_idx].pc;
+        let aux_idx = storage.frames[top_idx].aux_idx();
         if promoted == PROMO_GLOBALS {
-            let frame_regs = &mut storage.registers[frame_base..frame_base + frame_width];
             let mut disable_promotion = false;
-            if let Some(cold) = storage.frames[top_idx].cold.as_deref_mut()
+            if aux_idx != crate::bytecode::frame_bank::NO_AUX
+                && let Some(aux) = storage.aux[aux_idx as usize].as_mut()
+                && let Some(cold) = aux.cold.as_deref_mut()
                 && let Some(cache) = cold.promoted_globals.as_deref_mut()
             {
+                let frame_regs = &mut storage.registers[frame_base..frame_base + frame_width];
                 cache.global_this.flush_promoted_slots(
                     cache.global_layout_id,
                     &cache.pairs,
@@ -597,7 +619,7 @@ impl Vm<'_, '_> {
                     frame_regs,
                     Some(&cold.local_upvalues),
                 );
-                if exit_tag == SegmentTag::Interrupt && fast_depth == 0 {
+                if exit_tag == SegmentTag::Interrupt && !nested_exit {
                     cache.miss_streak = 0;
                 } else if exit_tag == SegmentTag::Miss {
                     // Straight-line startup misses advance `exit_pc` strictly
@@ -605,7 +627,7 @@ impl Vm<'_, '_> {
                     // any PC `<= max_miss_pc` (loop thrashing across 1 or N
                     // sites) saturates and clears `SEGMENT_GLOBAL_PROMOTABLE`
                     // so subsequent loop iterations pay zero promotion calls.
-                    let miss_pc = if fast_depth == 0 {
+                    let miss_pc = if !nested_exit {
                         exit_pc as u32
                     } else {
                         frame_pc
@@ -630,7 +652,7 @@ impl Vm<'_, '_> {
                 && let Some(tpl) = bc.direct_leaf_template()
             {
                 clear_ro_upvalues_slice(&mut frame_tail[..frame_width], tpl);
-                if exit_tag == SegmentTag::Miss && fast_depth == 0 {
+                if exit_tag == SegmentTag::Miss && !nested_exit {
                     storage.frames[top_idx].flags &= !PROMOTE_RO_UPVALUES;
                     tpl.note_ro_upvalue_demote(1);
                 }

@@ -110,12 +110,12 @@ fn walks_every_reg_op_and_enforces_op_spec_table() {
         let valid = RegInst::full(op, 0, 0, 0, 0, 0);
         let stream = vec![valid, RegInst::op_a(RegOp::Return, 0)].into_boxed_slice();
         assert!(
-            verify_with_counts(stream, 1, 1, 1, 1, 1).is_ok(),
+            verify_with_counts(stream, 2, 1, 1, 1, 1).is_ok(),
             "valid instruction for {op:?} failed verification"
         );
 
         let solo = vec![valid].into_boxed_slice();
-        let solo_res = verify_with_counts(solo, 1, 1, 1, 1, 1);
+        let solo_res = verify_with_counts(solo, 2, 1, 1, 1, 1);
         if spec.terminator {
             assert!(solo_res.is_ok(), "terminator {op:?} rejected solo");
         } else {
@@ -882,4 +882,62 @@ fn verified_insts_rejects_unjustified_static_local_flags() {
         bad_assign,
         VerifyError::InvalidStaticLocalFlag { pc: 0, slot: 0 }
     );
+}
+
+#[test]
+fn verifies_call_operand_and_cache_bounds() {
+    // Valid Call, CallResolved, CallLocal, CallGlobal within num_registers = 4, caches = 1.
+    let ok_calls = vec![
+        RegInst::full(RegOp::Call, 0, 0, 1, 0, 2),
+        RegInst::full(RegOp::CallResolved, 0x40, 99, 0, 0, 2),
+        RegInst::full(RegOp::CallLocal, 2, 0, 1, 2, 3),
+        RegInst::full(RegOp::CallGlobal, 2, 0, 1, 2, 0),
+        RegInst::op_a(RegOp::Return, 0),
+    ]
+    .into_boxed_slice();
+    assert!(verify_with_counts(ok_calls, 4, 0, 0, 0, 1).is_ok());
+
+    // Call with argc spilling past num_registers.
+    let bad_call_args = vec![
+        RegInst::full(RegOp::Call, 0, 0, 2, 0, 2),
+        RegInst::op_a(RegOp::Return, 0),
+    ]
+    .into_boxed_slice();
+    assert!(matches!(
+        verify_with_counts(bad_call_args, 4, 0, 0, 0, 0),
+        Err(VerifyError::RegOutOfBounds { pc: 0, .. })
+    ));
+
+    // CallResolved with recv+callee+argc spilling past num_registers.
+    let bad_resolved = vec![
+        RegInst::full(RegOp::CallResolved, 0, 0, 2, 0, 1),
+        RegInst::op_a(RegOp::Return, 0),
+    ]
+    .into_boxed_slice();
+    assert!(matches!(
+        verify_with_counts(bad_resolved, 4, 0, 0, 0, 0),
+        Err(VerifyError::RegOutOfBounds { pc: 0, .. })
+    ));
+
+    // CallLocal with arg1 >= num_registers.
+    let bad_local = vec![
+        RegInst::full(RegOp::CallLocal, 2, 0, 1, 2, 4),
+        RegInst::op_a(RegOp::Return, 0),
+    ]
+    .into_boxed_slice();
+    assert!(matches!(
+        verify_with_counts(bad_local, 4, 0, 0, 0, 0),
+        Err(VerifyError::RegOutOfBounds { pc: 0, .. })
+    ));
+
+    // CallGlobal with out-of-bounds global cache index.
+    let bad_global_cache = vec![
+        RegInst::full(RegOp::CallGlobal, 1, 0, 1, 0, 1),
+        RegInst::op_a(RegOp::Return, 0),
+    ]
+    .into_boxed_slice();
+    assert!(matches!(
+        verify_with_counts(bad_global_cache, 4, 0, 0, 0, 1),
+        Err(VerifyError::GlobalCacheOutOfBounds { pc: 0, .. })
+    ));
 }

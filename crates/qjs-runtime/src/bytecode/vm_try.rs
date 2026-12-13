@@ -171,12 +171,7 @@ impl Vm<'_, '_> {
     }
 
     pub(super) fn return_value(&mut self, value: Value) -> Result<Option<Value>, RuntimeError> {
-        while let Some(frame) = self
-            .top_header_mut()
-            .cold
-            .as_deref_mut()
-            .and_then(|cold| cold.try_stack.pop())
-        {
+        while let Some(frame) = self.cold_opt_mut().and_then(|cold| cold.try_stack.pop()) {
             self.clear_regs_from(frame.base_reg as usize);
             self.cold_mut().with_stack.truncate(frame.with_depth);
             self.restore_class_depth(frame.class_depth);
@@ -226,7 +221,7 @@ impl Vm<'_, '_> {
     /// Drops the finalizers whose region does not contain `target`: their
     /// saved completions are superseded by the abrupt completion routed there.
     fn unwind_finalizers(&mut self, target: usize) {
-        if let Some(cold) = self.top_header_mut().cold.as_deref_mut() {
+        if let Some(cold) = self.cold_opt_mut() {
             while cold
                 .finally_stack
                 .last()
@@ -240,7 +235,7 @@ impl Vm<'_, '_> {
     /// Drops every running finalizer's saved completion: the abrupt
     /// completion leaves the frame.
     pub(super) fn discard_finalizers(&mut self) {
-        if let Some(cold) = self.top_header_mut().cold.as_deref_mut() {
+        if let Some(cold) = self.cold_opt_mut() {
             cold.finally_stack.clear();
         }
     }

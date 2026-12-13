@@ -256,6 +256,44 @@ pub(super) fn compute_static_no_capture_fast_call_kind(
     raw
 }
 
+/// Populates `func.fast_exec_flags` and `func.fast_active_ptr` for an admitted
+/// `FAST_CALL_IN_DISPATCH` function. Called both from `resolve_fast_call_kind`
+/// and when `materialize_plain_closure_in_frame` pre-seeds `fast_call_kind`.
+#[inline]
+pub(super) fn seed_fast_exec_cache(func: &Function, kind: u8, tpl: &super::ir::DirectLeafTemplate) {
+    if (kind & FAST_CALL_IN_DISPATCH) == 0 {
+        return;
+    }
+    let base_kind = kind & FAST_CALL_KIND_MASK;
+    let kind_flag = if base_kind == FAST_CALL_READONLY_UPVALUES {
+        super::frame_bank::READONLY_UPVALUES | super::frame_bank::FAST_CAPTURED_CELLS
+    } else if base_kind >= FAST_CALL_DIRECT_MUTABLE_UPVALUES {
+        super::frame_bank::DIRECT_MUTABLE_UPVALUES | super::frame_bank::FAST_CAPTURED_CELLS
+    } else {
+        0_u32
+    };
+    let mut exec_flags = tpl.base_exec_flags
+        | kind_flag
+        | if func.lexical_this {
+            super::frame_bank::LEXICAL_THIS
+        } else {
+            0
+        };
+    if tpl.static_active_safe {
+        exec_flags |= super::frame_bank::EXEC_STATIC_ACTIVE;
+        let act_ref = if base_kind >= FAST_CALL_DIRECT_MUTABLE_UPVALUES
+            && func.has_initialized_mutable_upvalues()
+        {
+            &tpl.clean_active_init_mutable
+        } else {
+            &tpl.clean_active
+        };
+        func.fast_active_ptr
+            .set(std::ptr::from_ref(act_ref).cast_mut());
+    }
+    func.fast_exec_flags.set(exec_flags);
+}
+
 #[cold]
 #[inline(never)]
 pub(super) fn resolve_fast_call_kind(func: &Function) -> u8 {
@@ -281,7 +319,9 @@ pub(super) fn resolve_fast_call_kind(func: &Function) -> u8 {
         if !func.creation_context().imports().is_empty() {
             break 'classify FAST_CALL_INELIGIBLE;
         }
-        classify_direct_leaf_kind(func, bytecode, tpl).unwrap_or(FAST_CALL_INELIGIBLE)
+        let kind = classify_direct_leaf_kind(func, bytecode, tpl).unwrap_or(FAST_CALL_INELIGIBLE);
+        seed_fast_exec_cache(func, kind, tpl);
+        kind
     };
     func.fast_call_kind.set(kind);
     kind

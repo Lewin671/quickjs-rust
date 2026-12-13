@@ -145,9 +145,7 @@ impl Vm<'static, '_> {
         let resume_dst = self
             .runtime
             .active_storage
-            .frames
-            .first()
-            .and_then(|h| h.cold.as_deref())
+            .frame_cold(0)
             .map(|c| c.resume_dst);
         let storage = std::mem::take(&mut self.runtime.active_storage);
         let root_env = self.root_env.take();
@@ -705,7 +703,7 @@ pub(crate) fn try_fast_resume_generator_next(
                     || active.active_reference_count != 0
                     || (header.flags & DIRECT_EVAL_WITH_STACK) != 0
                     || (header.flags & ROOT_FULL_ENV) == 0
-                    || header.program.is_none()
+                    || rec.0.storage.frame_program(0).is_none()
                 {
                     return FastStepOutcome::Fallback;
                 }
@@ -732,7 +730,7 @@ pub(crate) fn try_fast_resume_generator_next(
 
     let data = &mut *record.0;
     if !warm_fast_frame {
-        let base = data.storage.frames[0].service.base as usize;
+        let base = data.storage.frames[0].base as usize;
         let resume_dst = data.resume_dst.expect("verified resume_dst above") as usize;
         let resume_reg = &mut data.storage.registers[base + resume_dst];
         if !resume_reg.is_undefined() {
@@ -741,7 +739,7 @@ pub(crate) fn try_fast_resume_generator_next(
     } else {
         #[cfg(debug_assertions)]
         {
-            let base = data.storage.frames[0].service.base as usize;
+            let base = data.storage.frames[0].base as usize;
             let resume_dst = data.resume_dst.expect("warm resume_dst") as usize;
             debug_assert!(data.storage.registers[base + resume_dst].is_undefined());
         }
@@ -757,21 +755,25 @@ pub(crate) fn try_fast_resume_generator_next(
     }
     let root_env = data.root_env.as_deref().expect("verified root_env above");
 
-    let Some((exit_pc, exit_tag, exit_inst, fast_depth)) =
+    let Some(outcome) =
         run_fast_generator_segment(&mut data.storage, cached_active, root_env, warm_fast_frame)
     else {
         *state_cell.borrow_mut() = Some(GeneratorState::SuspendedYield(record));
         return FastStepOutcome::Fallback;
     };
 
-    if matches!(exit_tag, SegmentTag::Miss) && fast_depth == 0 && exit_inst.op == RegOp::Yield {
+    if matches!(outcome.tag, SegmentTag::Miss)
+        && outcome.end_idx == 0
+        && outcome.inst.op == RegOp::Yield
+    {
         let header = &mut data.storage.frames[0];
-        let yield_base = header.service.base as usize;
-        header.pc = exit_pc as u32;
-        data.resume_dst = Some(exit_inst.a);
+        let yield_base = header.base as usize;
+        header.pc = outcome.pc as u32;
+        header.resume_pc = std::ptr::null();
+        data.resume_dst = Some(outcome.inst.a);
         data.fast_resume_ready = true;
         let yielded = std::mem::replace(
-            &mut data.storage.registers[yield_base + exit_inst.a as usize],
+            &mut data.storage.registers[yield_base + outcome.inst.a as usize],
             Value::undefined(),
         );
         *state_cell.borrow_mut() = Some(GeneratorState::SuspendedYield(record));
@@ -779,7 +781,7 @@ pub(crate) fn try_fast_resume_generator_next(
     }
 
     data.fast_resume_ready = false;
-    finish_generator_non_yield(state_cell, record, exit_pc, exit_tag, fast_depth);
+    finish_generator_non_yield(state_cell, record, outcome.pc, outcome.tag, outcome.end_idx);
     FastStepOutcome::Fallback
 }
 
@@ -790,28 +792,32 @@ fn finish_generator_non_yield(
     mut record: SuspendedActivation,
     exit_pc: usize,
     exit_tag: super::vm::unchecked::SegmentTag,
-    fast_depth: usize,
+    end_idx: usize,
 ) {
     use super::frame_bank::CLEAN_SIMPLE;
-    use super::vm::unchecked::{SegmentTag, materialize_fast_frames};
+    use super::vm::unchecked::SegmentTag;
 
     let data = &mut *record.0;
-    if fast_depth == 0 {
+    if end_idx == 0 {
         let resume_pc = if matches!(exit_tag, SegmentTag::Miss) {
             exit_pc.saturating_sub(1)
         } else {
             exit_pc
         };
         data.storage.frames[0].pc = resume_pc as u32;
+        data.storage.frames[0].resume_pc = std::ptr::null();
     } else {
         let cached_active = data
             .cached_active
             .as_mut()
             .expect("verified cached_active above");
-        let header = &mut data.storage.frames[0];
-        if (header.flags & CLEAN_SIMPLE) != 0 {
-            header.written = cached_active.local_init_mask as u32;
-        } else if let Some(cold) = header.cold.as_deref_mut() {
+        if (data.storage.frames[0].flags & (CLEAN_SIMPLE | super::frame_bank::EXEC_STATIC_ACTIVE))
+            == CLEAN_SIMPLE
+        {
+            data.storage.frames[0].set_aux_or_written(cached_active.local_init_mask as u32);
+        } else if (data.storage.frames[0].flags & CLEAN_SIMPLE) == 0
+            && let Some(cold) = data.storage.frame_cold_mut(0)
+        {
             cold.local_init_mask = cached_active.local_init_mask;
             cold.authoritative_slots = cached_active.authoritative_slots;
             cold.initialized_mutable_slots = cached_active.initialized_mutable_slots;
@@ -820,18 +826,11 @@ fn finish_generator_non_yield(
             cold.active_reference_count = cached_active.active_reference_count;
             cold.binding_scope_raw = cached_active.binding_scope_raw;
         }
-        materialize_fast_frames(
-            &mut data.storage,
-            0,
-            fast_depth,
-            exit_pc,
-            matches!(exit_tag, SegmentTag::Miss),
-            cached_active,
-        );
         if matches!(exit_tag, SegmentTag::Miss)
             && let Some(top) = data.storage.frames.last_mut()
         {
             top.pc = top.pc.saturating_sub(1);
+            top.resume_pc = std::ptr::null();
         }
         data.cached_active = None;
     }

@@ -59,7 +59,7 @@ impl Vm<'_, '_> {
             debug_assert_eq!(self.active.fast_local_flags, expected_flags);
             debug_assert_eq!(
                 (self.top_header().flags & super::frame_bank::CLEAN_SIMPLE) != 0,
-                self.top_header().cold.is_none(),
+                self.cold().is_none(),
                 "CLEAN_SIMPLE flag must match cold.is_none()"
             );
             if (self.top_header().flags & super::frame_bank::CLEAN_SIMPLE) != 0

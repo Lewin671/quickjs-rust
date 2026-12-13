@@ -1,10 +1,10 @@
 //! Scoped `StackPolicy`-hosted fast-call flag and lean generator-segment entry
-//! inside `vm::unchecked`.
+//! inside `vm::unchecked`, ported onto unified [`ExecFrame`] on `storage.frames`.
 //!
 //! Keeps `ctx` out of `try_inline_general_op`'s signature in `run_frame_dispatch`
 //! (preventing LLVM's x86_64 register allocator from promoting `ctx` into `%r15`
 //! and evicting the NaN-boxing tag constant `0xFFFE_0000_0000_0000` in hot
-//! loops), keeps `&FastCtx` completely unescaped and `Freeze` for LLVM
+//! loops), keeps `&ExecCtx` completely unescaped and `Freeze` for LLVM
 //! `readonly`/argument promotion, avoids thread-local storage (`tlv_get_addr`),
 //! and skips flag install/restore when the `RuntimeGroup` has never created a
 //! generator.
@@ -13,12 +13,18 @@ use std::cell::Cell;
 use std::marker::PhantomData;
 use std::ptr::NonNull;
 
-use super::fast_frame::{
-    ActiveRef, FAST_DEPTH_ZERO, FAST_IS_ROOT, FAST_OWNED_ACTIVE, FastCtx, FastFrame,
-    FastSegmentRunner, FrameRef,
+use super::exec_frame::{
+    ActiveRef, ExecCtx, ExecFrameRef, FastSegmentRunner, SegmentOutcome, flush_cold_active_cold,
+};
+use super::exec_frame_entry::{
+    MIN_FRAME_HEADROOM, MIN_REG_HEADROOM, commit_switched_frames_cold, demote_promoted_ro_frames,
+    reserve_fast_headroom,
 };
 use super::{Brand, Pc, RegWindow, SegmentTag};
-use crate::bytecode::frame_bank::{FrameHeader, FrameStorage, PREFIX};
+use crate::bytecode::frame_bank::{
+    CLEAN_SIMPLE, EXEC_ENTRY_FRAME, EXEC_HAS_COLD_ENV, EXEC_IN_SEGMENT, EXEC_IS_ROOT,
+    EXEC_STATIC_ACTIVE, EXEC_TRANSIENT_FLAGS, EntryColdEnv, FrameStorage, HAS_AUX, PREFIX,
+};
 use crate::bytecode::ir::Bytecode;
 use crate::bytecode::reg_code::{RegInst, RegOp};
 use crate::bytecode::vm::ActiveFrameCache;
@@ -59,18 +65,17 @@ impl Drop for ActiveFastCtxGuard<'_> {
     }
 }
 
-/// Cold wrapper invoked by `enter_fast_segment` only after the first generator
-/// activation has been prepared in this `RuntimeGroup`, keeping the hot
-/// non-generator segment entry completely free of stack spills and post-call
-/// guard restores.
-#[cold]
+/// Out-of-line wrapper invoked by `enter_fast_segment` only after the first
+/// generator activation has been prepared in this `RuntimeGroup`, keeping the
+/// hot non-generator segment entry completely free of stack spills and
+/// post-call guard restores while staying `-O3` optimized when generators exist.
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run_segment_with_generator_flag<'s, 'r, 'c, T>(
     policy: &'c StackPolicy,
     allow_fast_calls: bool,
-    ctx: &FastCtx<'c>,
-    frame: FrameRef<'s, 'c>,
+    ctx: &ExecCtx<'c>,
+    frame: ExecFrameRef<'s, 'c>,
     window: RegWindow<'s, 'r>,
     active: ActiveRef<'s, 'c>,
     entry_pc: Pc<'s>,
@@ -83,28 +88,14 @@ where
     runner.run(ctx, frame, window, active, entry_pc)
 }
 
-#[cold]
-#[inline(never)]
-fn ensure_generator_fast_buffers(storage: &mut FrameStorage) {
-    if storage.fast_frames.len() < 32 {
-        storage.fast_frames.resize(32, FastFrame::zeroed());
-    }
-    let len = storage.fast_frames.len();
-    if storage.fast_actives.len() < len {
-        storage
-            .fast_actives
-            .resize(len, ActiveFrameCache::default());
-    }
-}
-
 /// Lean fast-segment entry for resuming a suspended plain generator directly
-/// from `try_fast_resume_generator_next` using the enclosing segment's active
-/// `FastCtx`. Returns `None` if no fast segment is active, fast calls are
-/// disabled, an interrupt is pending, or the JS frame depth limit is reached.
+/// from `try_fast_resume_generator_next` on the generator's own `FrameStorage`.
+/// Returns `None` if no fast segment is active, fast calls are disabled, an
+/// interrupt is pending, or the JS frame depth limit is reached.
 ///
-/// When `warm_fast_frame` is `true`, the caller proves that
-/// `storage.fast_frames[0]` and `storage.fast_actives` were already prepared
-/// by a prior fast-segment yield of the exact same `SuspendedActivationData`
+/// When `warm_fast_frame` is `true`, the caller proves that `storage.frames[0]`
+/// already carries valid `bytecode`/`realm` pointers and pre-reserved headroom
+/// from a prior fast-segment yield of the exact same `SuspendedActivationData`
 /// without any intervening slow-path attach or buffer reallocation.
 #[inline(always)]
 pub(in crate::bytecode::vm) fn resume_fast_generator_segment<
@@ -116,7 +107,7 @@ pub(in crate::bytecode::vm) fn resume_fast_generator_segment<
     root_env: &'r ActivationContext,
     warm_fast_frame: bool,
     runner: T,
-) -> Option<(usize, SegmentTag, RegInst, usize)> {
+) -> Option<SegmentOutcome> {
     let policy = root_env.realm().group().stack_policy();
     let interrupt_state = policy.interrupt_state_cell();
     if !policy.active_fast_calls_cell().get() || interrupt_state.get() != 0 {
@@ -129,168 +120,173 @@ pub(in crate::bytecode::vm) fn resume_fast_generator_segment<
         return None;
     }
 
-    let (frame_base, frame_limit, fast_actives_base, regs_end, window, entry_ptr, brand) =
-        if warm_fast_frame {
-            let header_ref = &storage.frames[0];
-            let entry_pc = header_ref.pc as usize;
-            let frame_base = storage.fast_frames.as_mut_ptr();
-            let fast_frames_len = storage.fast_frames.len();
-            let fast_actives_base = storage.fast_actives.as_mut_ptr();
-            let regs_storage_ptr = storage.registers.as_mut_ptr();
-            let regs_total_len = storage.registers.len();
-            // SAFETY: `warm_fast_frame` guarantees `fast_frames[0]` was initialized
-            // for this exact `Box<SuspendedActivationData>` with no intervening
-            // reallocation or slow-path attach.
-            let (regs_ptr, code_base, insts_len, _width) = unsafe {
-                let f0 = &*frame_base;
-                debug_assert_eq!(
-                    f0.regs_ptr,
-                    regs_storage_ptr.add(header_ref.service.base as usize)
-                );
-                debug_assert_eq!(f0.active_ptr, vm_active as *mut ActiveFrameCache);
-                debug_assert_eq!(f0.header, header_ref as *const FrameHeader);
-                debug_assert_eq!(f0.root_env, root_env as *const ActivationContext);
-                debug_assert!(
-                    fast_frames_len >= 32 && storage.fast_actives.len() >= fast_frames_len
-                );
-                let verified = &(*f0.bytecode).reg_code.insts;
-                (
-                    f0.regs_ptr,
-                    verified.as_ptr(),
-                    verified.len(),
-                    usize::from(f0.width),
-                )
-            };
-            if entry_pc >= insts_len {
-                return Some((
-                    entry_pc,
-                    SegmentTag::OutOfBounds,
-                    RegInst::new(RegOp::Unreachable),
-                    0,
-                ));
-            }
-            let brand = Brand::new();
-            // SAFETY: `fast_frames_len >= 32`, `regs_total_len` is live, `entry_pc < insts_len`.
-            unsafe {
-                (
-                    frame_base,
-                    frame_base.add(fast_frames_len - 1),
-                    fast_actives_base,
-                    regs_storage_ptr.add(regs_total_len),
-                    RegWindow {
-                        base: NonNull::new_unchecked(regs_ptr),
-                        #[cfg(debug_assertions)]
-                        len: _width,
-                        _marker: PhantomData,
-                    },
-                    code_base.add(entry_pc),
-                    brand,
-                )
-            }
+    let (base, width, entry_pc) = {
+        let f0 = &storage.frames[0];
+        (f0.base as usize, usize::from(f0.width), f0.pc as usize)
+    };
+    debug_assert!(base >= PREFIX && base + width <= storage.registers.len());
+
+    let (bytecode_ptr, realm_ptr, code_base, insts_len) = if warm_fast_frame {
+        let f0 = &storage.frames[0];
+        let bc_ptr = f0.bytecode;
+        let rl_ptr = f0.realm;
+        debug_assert!(!bc_ptr.is_null() && !rl_ptr.is_null());
+        debug_assert!(storage.frames.capacity() >= MIN_FRAME_HEADROOM);
+        debug_assert!(storage.registers.len() >= base + width);
+        // SAFETY: `warm_fast_frame` guarantees `f0.bytecode` is rooted by `aux.program`.
+        let verified = unsafe { &(&*bc_ptr).reg_code.insts };
+        if entry_pc >= verified.len() {
+            return Some(SegmentOutcome {
+                pc: entry_pc,
+                tag: SegmentTag::OutOfBounds,
+                inst: RegInst::new(RegOp::Unreachable),
+                end_idx: 0,
+                still_entry: true,
+                entry_survived: true,
+                active_synced: false,
+            });
+        }
+        (bc_ptr, rl_ptr, verified.as_ptr(), verified.len())
+    } else {
+        storage.sync_unflagged_owners();
+        let bytecode = storage.frame_program(0)?;
+        let verified = &bytecode.reg_code.insts;
+        let insts_len = verified.len();
+        let num_regs = usize::from(verified.num_registers);
+        if entry_pc >= insts_len || width < num_regs {
+            return Some(SegmentOutcome {
+                pc: entry_pc,
+                tag: SegmentTag::OutOfBounds,
+                inst: RegInst::new(RegOp::Unreachable),
+                end_idx: 0,
+                still_entry: true,
+                entry_survived: true,
+                active_synced: false,
+            });
+        }
+        let bc_ptr = bytecode as *const Bytecode;
+        let rl_ptr = root_env.realm() as *const Realm;
+        let code_base = verified.as_ptr();
+        let top_end = base + width;
+        if storage.frames.capacity() - storage.frames.len() < MIN_FRAME_HEADROOM
+            || storage.registers.len() - top_end < MIN_REG_HEADROOM
+        {
+            reserve_fast_headroom(storage, top_end);
+        }
+        (bc_ptr, rl_ptr, code_base, insts_len)
+    };
+    let _ = insts_len;
+
+    let frames_cap = storage.frames.capacity();
+    let frame_base = storage.frames.as_mut_ptr();
+    let regs_total_len = storage.registers.len();
+    let regs_base = storage.registers.as_mut_ptr();
+    #[cfg(debug_assertions)]
+    let aux_len = storage.aux.len();
+    let aux_base = storage.aux.as_mut_ptr();
+    let owners_root = storage
+        .owners
+        .get_mut()
+        .map_or(std::ptr::null_mut(), |b| std::ptr::from_mut(&mut **b));
+    let root_env_ptr = root_env as *const ActivationContext;
+
+    // Derive `cold_ptr` and `owner_ptr` from `aux_base`/`owners_root` so
+    // `EntryColdEnv` and non-entry accesses share identical provenance under Miri.
+    // SAFETY: `frame_base` points to live `storage.frames[0]`, `aux_base` covers
+    // `storage.aux`, and `owners_root` (when non-null) is the live `OwnerChunk` list.
+    let (cold_ptr, owner_ptr) = unsafe {
+        let aux_idx = (*frame_base).aux_idx();
+        let cold_ptr = if aux_idx != crate::bytecode::frame_bank::NO_AUX {
+            #[cfg(debug_assertions)]
+            debug_assert!((aux_idx as usize) < aux_len);
+            (*aux_base.add(aux_idx as usize))
+                .as_ref()
+                .and_then(|a| a.cold.as_deref())
+                .map_or(std::ptr::null(), std::ptr::from_ref)
         } else {
-            let header_ref = &storage.frames[0];
-            let bytecode = header_ref.program.as_deref()?;
-            let base = header_ref.service.base as usize;
-            let width = header_ref.width as usize;
-            let entry_pc = header_ref.pc as usize;
-            let header_flags = header_ref.flags;
-            let argc = header_ref.argc;
-            let dst = header_ref.dst as u16;
-            let header_ptr = header_ref as *const FrameHeader;
-
-            let verified = &bytecode.reg_code.insts;
-            let insts_len = verified.len();
-            let num_regs = usize::from(verified.num_registers);
-            if entry_pc >= insts_len || width < num_regs {
-                return Some((
-                    entry_pc,
-                    SegmentTag::OutOfBounds,
-                    RegInst::new(RegOp::Unreachable),
-                    0,
-                ));
-            }
-
-            let bytecode_ptr = bytecode as *const Bytecode;
-            let realm_ptr = root_env.realm() as *const Realm;
-            let code_base = verified.as_ptr();
-            let regs_total_len = storage.registers.len();
-            let regs_storage_ptr = storage.registers.as_mut_ptr();
-            debug_assert!(base >= PREFIX && base + width <= regs_total_len);
-            // SAFETY: `base >= PREFIX` and `base + width <= regs_total_len` are
-            // `FrameStorage` invariants for every active frame.
-            let (regs_ptr, regs_end) = unsafe {
-                (
-                    regs_storage_ptr.add(base),
-                    regs_storage_ptr.add(regs_total_len),
-                )
-            };
-
-            if storage.fast_frames.len() < 32
-                || storage.fast_actives.len() < storage.fast_frames.len()
-            {
-                ensure_generator_fast_buffers(storage);
-            }
-            let fast_frames_len = storage.fast_frames.len();
-            let frame_base = storage.fast_frames.as_mut_ptr();
-            let fast_actives_base = storage.fast_actives.as_mut_ptr();
-            // SAFETY: `fast_frames_len >= 32 >= 1`.
-            let frame_limit = unsafe { frame_base.add(fast_frames_len - 1) };
-            let vm_active_ptr = vm_active as *mut ActiveFrameCache;
-
-            // SAFETY: `frame_base` points to `storage.fast_frames[0]`.
-            unsafe {
-                *frame_base = FastFrame {
-                    regs_ptr,
-                    active_ptr: vm_active_ptr,
-                    resume_pc: std::ptr::null(),
-                    bytecode: bytecode_ptr,
-                    realm: realm_ptr,
-                    header: header_ptr,
-                    root_env: root_env as *const ActivationContext,
-                    callee_val_ptr: std::ptr::null(),
-                    regs_base_idx: base as u32,
-                    callee_source_slot: 0,
-                    header_flags,
-                    argc,
-                    written_ranges: [(0, 0), (0, 0)],
-                    width: width as u16,
-                    dst,
-                    written_range_count: 0,
-                    fast_flags: FAST_OWNED_ACTIVE | FAST_DEPTH_ZERO | FAST_IS_ROOT,
-                };
-            }
-
-            let brand = Brand::new();
-            let window = RegWindow {
-                // SAFETY: `regs_ptr` is derived from `storage.registers.as_mut_ptr()` (non-null).
-                base: unsafe { NonNull::new_unchecked(regs_ptr) },
-                #[cfg(debug_assertions)]
-                len: width,
-                _marker: PhantomData,
-            };
-            // SAFETY: `entry_pc < insts_len` was verified above.
-            let entry_ptr = unsafe { code_base.add(entry_pc) };
-            (
-                frame_base,
-                frame_limit,
-                fast_actives_base,
-                regs_end,
-                window,
-                entry_ptr,
-                brand,
-            )
+            std::ptr::null()
         };
+        let owner_ptr = if !owners_root.is_null() {
+            (*owners_root).get_entry_ptr(0)
+        } else {
+            std::ptr::null()
+        };
+        (cold_ptr, owner_ptr)
+    };
+    let mut cold_env_slot = EntryColdEnv {
+        cold: cold_ptr,
+        owner: owner_ptr,
+        root_env: root_env_ptr,
+    };
+    let cold_env_ptr: *mut EntryColdEnv = &mut cold_env_slot;
 
-    let ctx = FastCtx {
+    let entry_js_frames = prev_js_frames + 1;
+    let limit_idx = (1_isize + (max_js_frames as isize - entry_js_frames as isize))
+        .clamp(0, frames_cap as isize) as usize;
+    // SAFETY: `frames_cap >= 1`, `base + width <= regs_total_len`, `entry_pc < insts_len`.
+    let (frame_limit, regs_ptr, regs_end, entry_pc_ptr) = unsafe {
+        (
+            frame_base.add(limit_idx),
+            regs_base.add(base),
+            regs_base.add(regs_total_len),
+            code_base.add(entry_pc),
+        )
+    };
+
+    let vm_active_ptr = vm_active as *mut ActiveFrameCache;
+    let mut scratch_active_slot = std::mem::MaybeUninit::<ActiveFrameCache>::uninit();
+    let scratch_active_ptr = scratch_active_slot.as_mut_ptr();
+    let promoted_ro_count = Cell::new(0_u32);
+
+    // SAFETY: `frame_base` points to the live initialized `storage.frames[0]`.
+    let (saved_active_ptr, saved_tail) = unsafe {
+        let f0 = &mut *frame_base;
+        let saved_active = f0.active_ptr;
+        let saved_tail = f0.tail;
+        f0.regs_ptr = regs_ptr;
+        f0.active_ptr = vm_active_ptr;
+        f0.bytecode = bytecode_ptr;
+        f0.realm = realm_ptr;
+        f0.tail = cold_env_ptr.cast_const();
+        f0.flags = (f0.flags & !EXEC_TRANSIENT_FLAGS)
+            | EXEC_ENTRY_FRAME
+            | EXEC_IN_SEGMENT
+            | EXEC_IS_ROOT
+            | EXEC_HAS_COLD_ENV;
+        (saved_active, saved_tail)
+    };
+    let active_cold_frame = Cell::new(frame_base);
+    let active_cold_saved_tail = Cell::new(saved_tail);
+
+    let brand = Brand::new();
+    let window = RegWindow {
+        // SAFETY: `regs_ptr` is derived from `storage.registers.as_mut_ptr()` (non-null).
+        base: unsafe { NonNull::new_unchecked(regs_ptr) },
+        #[cfg(debug_assertions)]
+        len: width,
+        _marker: PhantomData,
+    };
+    let ctx = ExecCtx {
         frame_base,
         frame_limit,
-        fast_actives_base,
+        min_return_ptr: frame_base,
+        regs_base,
         regs_end,
-        js_frames,
-        max_js_frames,
+        aux_base,
+        #[cfg(debug_assertions)]
+        aux_len,
+        scratch_active: scratch_active_ptr,
         interrupt_state,
-        allow_fast_calls: true,
+        promoted_ro_count: &promoted_ro_count as *const Cell<u32>,
+        owners_root,
+        root_env_ptr,
+        boundary_ptr: frame_base,
+        cold_env_slot: cold_env_ptr,
+        active_cold_frame: &active_cold_frame
+            as *const Cell<*mut crate::bytecode::frame_bank::ExecFrame>,
+        active_cold_saved_tail: &active_cold_saved_tail as *const Cell<*const EntryColdEnv>,
     };
+
     struct ResetGuard<'a> {
         js_frames: &'a Cell<usize>,
         prev_js_frames: usize,
@@ -306,18 +302,72 @@ pub(in crate::bytecode::vm) fn resume_fast_generator_segment<
         js_frames,
         prev_js_frames,
     };
-    let vm_active_ptr = vm_active as *mut ActiveFrameCache;
-    let out = runner.run(
+
+    let (exit_pc, exit_tag, exit_inst, end_idx) = runner.run(
         &ctx,
-        FrameRef::from_ptr(frame_base),
+        ExecFrameRef::from_ptr(frame_base),
         window,
         ActiveRef {
             // SAFETY: `vm_active_ptr` comes from `&mut ActiveFrameCache` (non-null).
             ptr: unsafe { NonNull::new_unchecked(vm_active_ptr) },
             _marker: PhantomData,
         },
-        Pc(entry_ptr, brand),
+        Pc(entry_pc_ptr, brand),
     );
     drop(_reset);
-    Some(out)
+
+    let new_len = end_idx + 1;
+    debug_assert!(new_len <= frames_cap);
+
+    // SAFETY: `end_idx < frames_cap` and `0..new_len` are initialized.
+    unsafe {
+        if !active_cold_frame.get().is_null() {
+            ctx.detach_active_cold_env();
+        }
+        let end_ptr = frame_base.add(end_idx);
+        let end_flags = (*end_ptr).flags;
+        if end_idx == 0 {
+            (*end_ptr).pc = exit_pc as u32;
+            (*end_ptr).resume_pc = std::ptr::null();
+        } else {
+            if (end_flags
+                & (CLEAN_SIMPLE
+                    | EXEC_STATIC_ACTIVE
+                    | EXEC_ENTRY_FRAME
+                    | HAS_AUX
+                    | EXEC_HAS_COLD_ENV))
+                == CLEAN_SIMPLE
+            {
+                let mask = (*(*end_ptr).active_ptr).local_init_mask as u32;
+                (*end_ptr).set_aux_or_written(mask);
+                (*end_ptr).active_ptr = std::ptr::null_mut();
+            } else if (end_flags & (HAS_AUX | EXEC_ENTRY_FRAME | EXEC_HAS_COLD_ENV)) == HAS_AUX {
+                flush_cold_active_cold(end_ptr, aux_base);
+                (*end_ptr).active_ptr = std::ptr::null_mut();
+            }
+            commit_switched_frames_cold(frame_base, regs_base, 0, end_idx, exit_pc);
+        }
+        let f0 = &mut *frame_base;
+        f0.flags &= !EXEC_TRANSIENT_FLAGS;
+        f0.active_ptr = saved_active_ptr;
+    }
+
+    // SAFETY: `new_len <= frames_cap`, `ExecFrame: Copy`, and `0..new_len` are initialized.
+    unsafe {
+        storage.frames.set_len(new_len);
+    }
+
+    if promoted_ro_count.get() != 0 {
+        demote_promoted_ro_frames(storage, None, exit_tag == SegmentTag::Miss);
+    }
+
+    Some(SegmentOutcome {
+        pc: exit_pc,
+        tag: exit_tag,
+        inst: exit_inst,
+        end_idx,
+        still_entry: end_idx == 0,
+        entry_survived: true,
+        active_synced: false,
+    })
 }

@@ -430,8 +430,9 @@ pub(in crate::bytecode) fn try_fast_iterator_step_in_regs(
         NativeFunction::GeneratorPrototypeNext => {
             if (header_flags
                 & (crate::bytecode::frame_bank::PROMOTED_GLOBALS
-                    | crate::bytecode::frame_bank::PROMOTED_RO_UPVALUES))
-                != 0
+                    | crate::bytecode::frame_bank::PROMOTED_RO_UPVALUES
+                    | crate::bytecode::frame_bank::EXEC_ENTRY_FRAME))
+                != crate::bytecode::frame_bank::EXEC_ENTRY_FRAME
             {
                 return false;
             }

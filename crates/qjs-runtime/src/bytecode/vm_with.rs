@@ -44,7 +44,7 @@ impl Vm<'_, '_> {
                 }
             }
             RegOp::ExitWith => {
-                if let Some(cold) = self.top_header_mut().cold.as_deref_mut() {
+                if let Some(cold) = self.cold_opt_mut() {
                     cold.with_stack.pop();
                 }
             }
@@ -195,9 +195,7 @@ impl Vm<'_, '_> {
         value: Value,
     ) -> Result<(), RuntimeError> {
         let reference = self
-            .top_header_mut()
-            .cold
-            .as_mut()
+            .cold_opt_mut()
             .and_then(|cold| cold.resolved_bindings.get_mut(bank))
             .and_then(Option::take)
             .ok_or_else(|| missing_reference(name))?;

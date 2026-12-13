@@ -248,9 +248,14 @@ pub struct FunctionData {
     /// recorded every instance element.
     pub(crate) direct_construct_eligible: Cell<Option<bool>>,
     /// Memoized fast direct-leaf VM call classification (`0 = Unknown`,
-    /// `1 = Ineligible`, `2..=5 = Admitted`). Stored in existing alignment
-    /// padding so `FunctionData` size does not grow.
+    /// `1 = Ineligible`, `2..=5 = Admitted`).
     pub(crate) fast_call_kind: Cell<u8>,
+    /// Precomputed Phase-1 `ExecFrame::flags` for admitted `FAST_CALL_IN_DISPATCH`
+    /// functions (set once inside `resolve_fast_call_kind`).
+    pub(crate) fast_exec_flags: Cell<u32>,
+    /// Precomputed static `&DirectLeafTemplate::clean_active*` pointer for
+    /// admitted `static_active_safe` functions (`null` when dynamic or RO-promotable).
+    pub(crate) fast_active_ptr: Cell<*mut crate::bytecode::ActiveFrameCache>,
     /// Enables the body's shared capture-write mask only after all selected
     /// routes validate. A failed link keeps the whole instance checked.
     #[cfg_attr(not(test), allow(dead_code))]
@@ -596,6 +601,8 @@ impl Function {
             lexical_scope_proof: Cell::new(u64::from(needs_scope_proof)),
             direct_construct_eligible: Cell::new(None),
             fast_call_kind: Cell::new(0),
+            fast_exec_flags: Cell::new(0),
+            fast_active_ptr: Cell::new(std::ptr::null_mut()),
             upvalues,
             initialized_mutable_upvalues,
             realm_upvalue_slots,
@@ -758,6 +765,8 @@ impl Function {
             lexical_scope_proof: Cell::new(0),
             direct_construct_eligible: Cell::new(Some(false)),
             fast_call_kind: Cell::new(1),
+            fast_exec_flags: Cell::new(0),
+            fast_active_ptr: Cell::new(std::ptr::null_mut()),
             upvalues: Vec::new(),
             initialized_mutable_upvalues: false,
             realm_upvalue_slots: 0,
@@ -814,6 +823,8 @@ impl Function {
             lexical_scope_proof: Cell::new(0),
             direct_construct_eligible: Cell::new(Some(false)),
             fast_call_kind: Cell::new(1),
+            fast_exec_flags: Cell::new(0),
+            fast_active_ptr: Cell::new(std::ptr::null_mut()),
             upvalues: Vec::new(),
             initialized_mutable_upvalues: false,
             realm_upvalue_slots: 0,

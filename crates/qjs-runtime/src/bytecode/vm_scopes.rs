@@ -81,7 +81,7 @@ impl Vm<'_, '_> {
                         // cells and leases retain their own storage untouched.
                         self.set_local(slot, crate::Value::number(f64::NAN));
                         self.clear_local_slot(slot);
-                        if let Some(cold) = self.top_header_mut().cold.as_deref_mut()
+                        if let Some(cold) = self.cold_opt_mut()
                             && let Some(route) = cold.local_upvalues.get_mut(slot)
                         {
                             *route = None;
@@ -132,7 +132,7 @@ impl Vm<'_, '_> {
                     continue;
                 }
                 self.clear_local_slot(slot);
-                if let Some(cold) = self.top_header_mut().cold.as_deref_mut()
+                if let Some(cold) = self.cold_opt_mut()
                     && let Some(route) = cold.local_upvalues.get_mut(slot)
                 {
                     *route = None;
@@ -428,9 +428,11 @@ impl Vm<'_, '_> {
             .map(|id| self.instantiate_scope(bytecode, id, instances))
             .or_else(|| self.scope_cursor().map(|cursor| cursor.head.clone()));
         let top = self.top_index();
-        let header = &self.runtime.active_storage.frames[top];
-        let base = header.service.base as usize;
-        let prefix = &self.runtime.active_storage.registers[base - super::frame_bank::PREFIX..base];
+        let storage = &self.runtime.active_storage;
+        let header = &storage.frames[top];
+        let base = header.base as usize;
+        let prefix = &storage.registers[base - super::frame_bank::PREFIX..base];
+        let cold = storage.frame_cold(top);
         if let Some(lease) = instances.leases.get(id.0).and_then(Option::as_ref) {
             let same_parent = match (&lease.parent, &parent) {
                 (None, None) => true,
@@ -446,7 +448,11 @@ impl Vm<'_, '_> {
                     .all(|(binding, id)| {
                         let slot = bytecode.binding_plan.bindings[id.0].slot.0;
                         super::vm::frame_access::resolve_local_upvalue_cell(
-                            prefix, header, bytecode, slot,
+                            prefix,
+                            header.flags,
+                            cold,
+                            bytecode,
+                            slot,
                         )
                         .is_some_and(|cell| cell.ptr_eq(&binding.cell))
                     })
@@ -461,7 +467,8 @@ impl Vm<'_, '_> {
                 let meta = &bytecode.binding_plan.bindings[id.0];
                 let cell = super::vm::frame_access::resolve_local_upvalue_cell(
                     prefix,
-                    header,
+                    header.flags,
+                    cold,
                     bytecode,
                     meta.slot.0,
                 )

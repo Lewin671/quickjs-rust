@@ -593,8 +593,12 @@ pub(super) struct DirectLeafTemplate {
     pub(super) has_sloppy_global_fallback: bool,
     pub(super) contiguous_param_base: u16,
     pub(super) has_dynamic_high_locals: bool,
+    /// True when every authoritative local is initialized at entry and no
+    /// `ClearLocal` exists, so `local_init_mask` never mutates at runtime.
+    pub(super) static_active_base: bool,
     pub(super) static_active_safe: bool,
-    pub(super) written_ranges_inline: [(u16, u16); 2],
+    pub(super) written_ranges_hi: u64,
+    pub(super) base_exec_flags: u32,
     pub(super) written_range_count: u8,
     pub(super) param_count: u16,
     pub(super) param_slots: Box<[u16]>,
@@ -627,6 +631,13 @@ pub(super) struct DirectLeafTemplate {
     /// RO-upvalue promotion is skipped on future calls to eliminate thrashing.
     pub(super) ro_upvalue_demotes: std::cell::Cell<u8>,
     pub(super) clean_active: super::vm::ActiveFrameCache,
+    /// Static `ActiveFrameCache` for `DIRECT_MUTABLE_UPVALUES` calls whose
+    /// captured cells are all initialized mutable (`initialized_mutable_slots`
+    /// pre-populated, zero per-call copy).
+    pub(super) clean_active_init_mutable: super::vm::ActiveFrameCache,
+    /// Static `ActiveFrameCache` for `PROMOTED_RO_UPVALUES` calls when all
+    /// received upvalues `< 64` are promoted into registers (zero per-call copy).
+    pub(super) clean_active_promoted_ro: super::vm::ActiveFrameCache,
 }
 
 pub(in crate::bytecode) const RO_UPVALUE_DEMOTE_LIMIT: u8 = 4;
@@ -1065,6 +1076,7 @@ impl Bytecode {
         if let Some(tpl) = self.direct_leaf_template.as_deref_mut() {
             tpl.initialized_mutable_cells =
                 self.binding_plan.initialized_mutable_cells & tpl.received_upvalue_mask;
+            tpl.clean_active_init_mutable.initialized_mutable_slots = tpl.initialized_mutable_cells;
         }
     }
 
@@ -1155,17 +1167,30 @@ impl Bytecode {
             .insts
             .iter()
             .any(|inst| inst.op == super::reg_code::RegOp::ClearLocal);
-        let static_active_safe = (local_init_mask & base_authoritative_slots)
+        let static_active_base = (local_init_mask & base_authoritative_slots)
             == base_authoritative_slots
             && !has_clear_local;
-        let (written_ranges_inline, written_range_count) =
-            match self.reg_code.written_ranges.as_ref() {
-                [] => ([(0, 0), (0, 0)], 0_u8),
-                [r0] => ([(r0.start, r0.end), (0, 0)], 1_u8),
-                [r0, r1] => ([(r0.start, r0.end), (r1.start, r1.end)], 2_u8),
-                _ => ([(0, 0), (0, 0)], u8::MAX),
+        let (written_ranges_u8, written_range_count) = match self.reg_code.written_ranges.as_ref() {
+            [] => ([0, 0, 0, 0], 0_u8),
+            [r0] if r0.end <= u16::from(u8::MAX) => ([r0.start as u8, r0.end as u8, 0, 0], 1_u8),
+            [r0, r1] if r0.end <= u16::from(u8::MAX) && r1.end <= u16::from(u8::MAX) => (
+                [r0.start as u8, r0.end as u8, r1.start as u8, r1.end as u8],
+                2_u8,
+            ),
+            _ => ([0, 0, 0, 0], u8::MAX),
+        };
+        let written_ranges_hi = u64::from(u32::from_ne_bytes(written_ranges_u8)) << 32;
+        let base_exec_flags = super::frame_bank::CLEAN_SIMPLE
+            | super::frame_bank::EXEC_IN_SEGMENT
+            | super::frame_bank::encode_written_range_count(written_range_count)
+            | if self.strict {
+                super::frame_bank::STRICT
+            } else {
+                0
             };
         let param_count = param_slots.len() as u16;
+        let initialized_mutable_cells =
+            self.binding_plan.initialized_mutable_cells & received_upvalue_mask;
         let clean_active = super::vm::ActiveFrameCache {
             slow_flags: 0,
             fast_local_flags,
@@ -1182,6 +1207,17 @@ impl Bytecode {
             #[cfg(debug_assertions)]
             authority_changed_in_segment: false,
         };
+        let mut clean_active_init_mutable = clean_active;
+        clean_active_init_mutable.initialized_mutable_slots = initialized_mutable_cells;
+        let mut clean_active_promoted_ro = clean_active;
+        let promoted_read = fast_read_locals | received_upvalue_mask;
+        clean_active_promoted_ro.fast_read_locals = promoted_read;
+        clean_active_promoted_ro.fast_local_flags =
+            super::vm::frame_access::compute_fast_local_flags(
+                all_locals_mask,
+                promoted_read,
+                fast_assign_locals,
+            );
         let full_frame_direct_mutable_eligible = !has_sloppy_global_fallback
             && !creates_closures
             && !self.cached_contains_direct_eval
@@ -1203,7 +1239,7 @@ impl Bytecode {
             received_upvalues.len(),
             received_upvalue_mask,
         );
-        let static_active_safe = static_active_safe && !promote_ro_upvalues;
+        let static_active_safe = static_active_base && !promote_ro_upvalues;
         let promote_extra_globals = !self.cached_contains_direct_eval
             && !self.binding_plan.dynamic_scope_tree
             && !self.direct_eval_code
@@ -1219,15 +1255,16 @@ impl Bytecode {
             has_sloppy_global_fallback,
             contiguous_param_base,
             has_dynamic_high_locals,
+            static_active_base,
             static_active_safe,
-            written_ranges_inline,
+            written_ranges_hi,
+            base_exec_flags,
             written_range_count,
             param_count,
             param_slots: param_slots.into_boxed_slice(),
             received_upvalues: received_upvalues.into_boxed_slice(),
             received_upvalue_mask,
-            initialized_mutable_cells: self.binding_plan.initialized_mutable_cells
-                & received_upvalue_mask,
+            initialized_mutable_cells,
             local_init_mask,
             fast_read_locals,
             fast_store_locals,
@@ -1242,6 +1279,8 @@ impl Bytecode {
             promote_extra_globals,
             ro_upvalue_demotes: std::cell::Cell::new(0),
             clean_active,
+            clean_active_init_mutable,
+            clean_active_promoted_ro,
         }))
     }
 

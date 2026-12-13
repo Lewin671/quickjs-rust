@@ -237,6 +237,99 @@ impl VerifiedInsts {
                     }
                 }
             }
+            // Verify call operand bounds once at compile/verification time so
+            // in-dispatch call trampolines (`try_fast_call_*`) can index caller
+            // registers and global caches without per-call bounds branches.
+            match inst.op {
+                RegOp::Call | RegOp::CallResolved => {
+                    if (inst.flags & 0x40) == 0 && inst.a >= num_registers {
+                        return Err(VerifyError::RegOutOfBounds {
+                            pc,
+                            reg: inst.a,
+                            num_registers,
+                        });
+                    }
+                    let extra = if matches!(inst.op, RegOp::CallResolved) {
+                        2_usize
+                    } else {
+                        1_usize
+                    };
+                    let end = usize::from(inst.b)
+                        .saturating_add(extra)
+                        .checked_add(inst.imm as usize);
+                    if end.is_none_or(|e| e > usize::from(num_registers)) {
+                        return Err(VerifyError::RegOutOfBounds {
+                            pc,
+                            reg: inst.b,
+                            num_registers,
+                        });
+                    }
+                }
+                RegOp::CallLocal => {
+                    if (inst.flags & 0x40) == 0 && inst.a >= num_registers {
+                        return Err(VerifyError::RegOutOfBounds {
+                            pc,
+                            reg: inst.a,
+                            num_registers,
+                        });
+                    }
+                    if inst.b >= num_registers {
+                        return Err(VerifyError::RegOutOfBounds {
+                            pc,
+                            reg: inst.b,
+                            num_registers,
+                        });
+                    }
+                    let argc = (inst.flags & 0x03) as usize;
+                    if argc >= 1 && inst.c >= num_registers {
+                        return Err(VerifyError::RegOutOfBounds {
+                            pc,
+                            reg: inst.c,
+                            num_registers,
+                        });
+                    }
+                    if argc >= 2 && (inst.imm as usize) >= usize::from(num_registers) {
+                        return Err(VerifyError::RegOutOfBounds {
+                            pc,
+                            reg: inst.imm as u16,
+                            num_registers,
+                        });
+                    }
+                }
+                RegOp::CallGlobal => {
+                    if (inst.flags & 0x40) == 0 && inst.a >= num_registers {
+                        return Err(VerifyError::RegOutOfBounds {
+                            pc,
+                            reg: inst.a,
+                            num_registers,
+                        });
+                    }
+                    let index = inst.imm as usize;
+                    if index >= num_global_caches {
+                        return Err(VerifyError::GlobalCacheOutOfBounds {
+                            pc,
+                            index,
+                            num_caches: num_global_caches,
+                        });
+                    }
+                    let argc = (inst.flags & 0x03) as usize;
+                    if argc >= 1 && inst.b >= num_registers {
+                        return Err(VerifyError::RegOutOfBounds {
+                            pc,
+                            reg: inst.b,
+                            num_registers,
+                        });
+                    }
+                    if argc >= 2 && inst.c >= num_registers {
+                        return Err(VerifyError::RegOutOfBounds {
+                            pc,
+                            reg: inst.c,
+                            num_registers,
+                        });
+                    }
+                }
+                _ => {}
+            }
         }
         crate::bytecode::reg_lower::verify_static_local_flags(
             &insts,
@@ -1624,15 +1717,18 @@ pub(super) fn enter_segment<
     runner.run(code, window, tables, Pc(entry_ptr, brand))
 }
 
-mod fast_frame;
-mod fast_frame_entry;
+mod exec_frame;
+mod exec_frame_calls;
+mod exec_frame_entry;
 mod generator_fast;
-mod materialize;
-pub(in crate::bytecode) use fast_frame::FastFrame;
-pub(super) use fast_frame::{ActiveAccess, ActiveRef, FastCtx, FastSegmentRunner, FrameRef};
-pub(super) use fast_frame_entry::enter_fast_segment;
+pub(super) use exec_frame::{
+    ActiveAccess, ActiveRef, ExecCtx, ExecFramePtr, ExecFrameRef, FastSegmentRunner, FrameRef,
+    SegmentOutcome, exec_frame_bytecode, exec_frame_callee_fn, exec_frame_cold,
+    exec_frame_copy_static_active, exec_frame_is_root, exec_frame_owner, exec_frame_prefix,
+    exec_frame_realm, exec_frame_root_env,
+};
+pub(super) use exec_frame_entry::enter_fast_segment;
 pub(super) use generator_fast::resume_fast_generator_segment;
-pub(in crate::bytecode) use materialize::materialize_fast_frames;
 
 #[cfg(test)]
 #[path = "../unchecked_tests.rs"]

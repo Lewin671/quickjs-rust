@@ -195,7 +195,8 @@ fn fast_captured_cells_widens_to_64_slots_and_clears_on_demotion() {
     let (mut runtime, activation) = crate::context::HostRoot::script().into_parts();
     let mut vm = Vm::new(&bytecode, &mut runtime, activation).unwrap();
     // Simulate a CLEAN_SIMPLE frame carrying FAST_CAPTURED_CELLS on top of the stack.
-    vm.top_header_mut().cold = None;
+    let top = vm.top_index();
+    vm.runtime.active_storage.set_frame_cold(top, None);
     vm.top_header_mut().flags |= CLEAN_SIMPLE | FAST_CAPTURED_CELLS;
     vm.demote_clean_simple_to_cold();
     assert_eq!(vm.top_header().flags & CLEAN_SIMPLE, 0);
