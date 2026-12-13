@@ -6,7 +6,7 @@
   "base_sha": "00b4a03bd785e0f0b1357e46f36e5f399fbf16b6",
   "queue": {
     "candidate_sha": "00b4a03bd785e0f0b1357e46f36e5f399fbf16b6",
-    "sha256": "4afbb26d886576b5b6f60b27a3acb7cb77115e4295af555045667d7458a571ff"
+    "sha256": "cfa0719e281cd066825038641fec090c1e4cbea1e7c12f22dfd624bfcc0c12ce"
   },
   "priority": {
     "mode": "override",
@@ -14,7 +14,7 @@
       "development/meriyah/parse"
     ],
     "rank_ceiling": 10,
-    "override_reason": "T082 Stage D1 selected from the frozen T077/T082 structural NG-gap attribution (tasks/diagnostics/T077-structural-ng-gap/README.md section 6.1): cycle GC consumes 12.5% leaf / ~14.2% inclusive stack on development/meriyah/parse (plus 4.3% on development/papaparse/csv and 10.7% on external/jetstream3-js-subset/cdjs) due to the fixed 32,768 AUTO_GC_DEBT_THRESHOLD and back-to-back exit double-GC. Queue SHA-256 binds the diagnostic inventory pending lead iMac formal queue and screening."
+    "override_reason": "T082 Stage D1 selected from the frozen T077/T082 structural NG-gap attribution (tasks/diagnostics/T077-structural-ng-gap/README.md section 6.1): cycle GC consumes 12.5% leaf / ~14.2% inclusive stack on development/meriyah/parse (rank #4 in Q1 development queue). lead amendment 2026-12-13：v7 因开发集清单增长无法加载，改绑 v8；queue 来自 Q1（20261213T070509Z-t082-q1-00b4a03b），profile 收据来自 iMac 精确 Q1 候选二进制（20261213T081733Z-t082-decision-prep）。"
   },
   "mechanism": {
     "summary": "T082 Stage D1 (safe Rust): replace the fixed 32,768 AUTO_GC_DEBT_THRESHOLD with a QuickJS-NG-style live-proportional threshold max(32_768, live + live / 2) measured in surviving tracked heap allocations (Object, Array, Function, Proxy, Map, Set), and eliminate redundant back-to-back full-heap GC on clean single-eval exit by deferring non-FinalizationRegistry end-of-drain debt GC to the next quiescent host or inter-job boundary. Preserves all FinalizationRegistry, WeakRef/ClearKeptObjects, WeakMap/WeakSet, multi-eval, child-realm, and orphan-teardown semantics. RSS defaults: per-case <= 1.10 and development geomean <= 1.05.",
@@ -28,14 +28,14 @@
   },
   "profile_evidence": [
     {
-      "source": "tasks/diagnostics/T077-structural-ng-gap/README.md",
-      "sha256": "4afbb26d886576b5b6f60b27a3acb7cb77115e4295af555045667d7458a571ff",
+      "source": "meriyah-parse/receipt.json",
+      "sha256": "2e47b976de24fd164330e60036e93b8c951a53956f2d7c6145c4dac8dbf8e39b",
       "base_sha": "00b4a03bd785e0f0b1357e46f36e5f399fbf16b6",
       "opportunity_ids": [
         "development/meriyah/parse"
       ],
       "inclusive_fraction": 0.142,
-      "shared_cost": "T077/T082 diagnostic attribution section 6.1 (local arm64 directional, 3x macOS sample repeats): cycle GC accounts for 1,141.4M retired instructions (12.5% leaf / ~14.2% inclusive stack) on development/meriyah/parse, split across ~8.3% futile live-heap GC #1 at end of drain_promise_jobs_with_mode and ~5.9% orphan teardown GC #2 on RuntimeServices::drop."
+      "shared_cost": "Exact Q1 candidate (00b4a03b, bin 8a51ebfa...) macOS sample receipt on iMac x86_64 + T077/T082 attribution section 6.1: cycle GC accounts for ~14.2% inclusive stack on development/meriyah/parse (fixed 32,768 threshold + back-to-back exit double-GC)."
     }
   ],
   "fast_gate": {
@@ -51,8 +51,8 @@
     "require_test262_zero_gap": true
   },
   "layout_gate": {
-    "policy_path": "benchmarks/policies/imac-x86_64-rust1.95-fat1-layout-v7.json",
-    "policy_sha256": "ac5ce05494576fb902d3b8097f2de1fa3d99dd2af3f277a7ce596d87b34fe941",
+    "policy_path": "benchmarks/policies/imac-x86_64-rust1.95-fat1-layout-v8.json",
+    "policy_sha256": "639016daf92c61fb3b4c4c16030148127627fa819bf4441465313cf5701bebb5",
     "mechanism_class": "cpu-work",
     "memory_wall_targets": [],
     "panel_required": true,

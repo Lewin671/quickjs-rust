@@ -284,3 +284,18 @@ The regression is **not** a single-benchmark artifact; it is the combination of 
 | `2adf147d` | 13,808 / 152 / **196** / 93 | **5,376 / 504 / 234 / 33** | 928 / 24 | **736 / 7** |
 | `f6464242` | 13,808 / 152 / 196 / 93 | 5,072 / 392 / 203 / 34 | 928 / 24 | 736 / 7 |
 | `4b376ddf` | 13,808 / 152 / 196 / 93 | 5,072 / 392 / 203 / 34 | 928 / 24 | 736 / 7 |
+
+---
+
+## 8. Q1 Formal 30-Block `workers-4` Confirmation (`65018e9b → 00b4a03b`)
+
+- **Jobs**:
+  - `20261213T070509Z-t082-q1-00b4a03b` (`perf-compare --base 65018e9b --candidate 00b4a03b --blocks 30 --workers 4`, exit `0`, zero disturbance; candidate binary SHA-256 `8a51ebfabde25c161159aa686779b130b16b29cd2f6b02ad219da47e7be539cd`, imprecise cases: `broad/array_allocation`).
+  - `20261213T081733Z-t082-decision-prep` (iMac non-timing job): generated `q1-queue.json` (`cfa0719e281cd066825038641fec090c1e4cbea1e7c12f22dfd624bfcc0c12ce`) and `q0-queue.json` (`8a7aa1adc21ba8bfabbee6d9f5e7e06e234280bd2cf835a3b7f01c80bbffb801`, byte-identical to local Q0 queue) plus verified `tools.benchmark.profile` receipts on exact cached Q0/Q1 candidate binaries.
+- **Formal 30-block lane geomeans (`00b4a03b` vs `65018e9b`, confirming J1 to `< 0.05%`)**:
+  - **Development 11**: **`1.0426x`** vs base / `1.2539x` vs NG (**Dev10 excl. `d3-delaunay`**: **`1.0489x`** / `1.2215x` NG; 10/11 regressed with narrow healthy 95% CIs: `immutable 1.0987x`, `big.js 1.0906x`, `moment 1.0569x`, `diff 1.0497x`, `matter-js 1.0459x`, `js-yaml 1.0398x`, `graphlib 1.0329x`, `lodash 1.0289x`, `papaparse 1.0246x`, `meriyah 1.0234x`; `d3-delaunay 0.9816x`).
+  - **External 45**: `0.9803x` vs base / `0.8440x` vs NG (`18/45` cases `> 1.02x`; JetStream `1.024x`, Kraken `1.016x`, SunSpider `0.954x`).
+  - **Broad 25**: `0.9023x` vs base / `0.6409x` vs NG (`top_level_function_call 0.2832x` / `0.8590x` NG, `global_read 0.4372x` / `0.6411x` NG, `captured_write 0.7325x` / `0.9323x` NG).
+  - **Sentinel 6**: `0.9911x` vs base / `0.9555x` vs NG.
+  - **All 87**: `0.9654x` vs base / `0.8269x` vs NG.
+- **Tooling pitfall recorded**: `performance-decision.sh`'s raw-replay check requires bit-exact floating-point equality (`rebuilt == report`). Replaying an iMac x86_64 (Python 3.13) bundle on arm64 macOS (Python 3.15) can fail by 1 ULP in `libm` (observed on Q1 `broad/array_dynamic_read` `confidence_interval.upper`: `...828` vs `...829`). All `performance-decision.sh` commands (`queue`, `validate-unit`, `decide`) must run on the iMac that produced the bundle (via non-timing queued jobs).
