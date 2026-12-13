@@ -149,11 +149,29 @@ def replay(path, expected_hash, lane='development'):
     return value, raw
 
 
+def original_metrics(raw):
+    """Extract per-case A2 medians from a replayed portfolio A2 packet."""
+    ids = sorted({n for _, n in raw})
+    return {'cases': [{
+        'id': n,
+        'metrics': {
+            'wall_ns': {
+                'aa_median': statistics.median(raw[(0, n)]['ratios']['wall_ns']),
+                'paired_median_ratios': [statistics.median(raw[(k, n)]['ratios']['wall_ns']) for k in range(6)],
+            },
+            'instructions': {
+                'aa_median': statistics.median(raw[(0, n)]['ratios']['instructions']),
+            },
+        },
+    } for n in ids]}
+
+
 def bands(parent, original, raw):
     """A2's two layout estimators; longer A/A never enlarges these budgets."""
     old = {c['id']: c['metrics'] for c in original['cases']}
     ids = sorted(opportunity_ids())
-    if set(old) != set(parent['cases']) or set(raw) != {(k, n) for k in range(6) for n in ids}:
+    retained_non_dev = {n for n in parent['cases'] if not n.startswith('development/')}
+    if set(old) != retained_non_dev or set(raw) != {(k, n) for k in range(6) for n in ids}:
         raise ValueError('A2 extension case inventory mismatch')
     reciprocal = lambda v: max(v, 1 / v)
     spread = lambda vs: max(vs) / min(vs)
@@ -164,6 +182,8 @@ def bands(parent, original, raw):
     cases = dict(parent['cases'])
     for n in ids:
         paired[n] = [statistics.median(raw[(k, n)]['ratios']['wall_ns']) for k in range(6)]
+        if n in parent['cases']:
+            continue
         normalized = [1.] + [statistics.median(raw[(k, n)]['costs']['candidate']['wall_ns']) /
                             statistics.median(raw[(k, n)]['costs']['base']['wall_ns']) for k in range(1, 6)]
         instructions = raw[(0, n)]['ratios']['instructions']

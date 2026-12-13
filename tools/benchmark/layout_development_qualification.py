@@ -35,7 +35,8 @@ def qualify(parent, seed, pilot, formal, extensions=None, formal_extensions=None
     data = rows(pilot, ids, 30)
     if (set(seed['cases']) != set(parent['cases']) | ids or set(formal) != set(seed['cases'])
             or any(seed['cases'][n] != v for n, v in parent['cases'].items())
-            or any(seed['lanes'][n] != v for n, v in parent['lanes'].items() if n != 'portfolio')):
+            or any(seed['lanes'][n] != v for n, v in parent['lanes'].items()
+                   if n not in ('development', 'portfolio'))):
         raise ValueError('development extension changes parent case/lane contracts')
     if pilot['host'] != parent['host']:
         raise ValueError('development A/A parent host mismatch')
@@ -108,7 +109,7 @@ def main():
     # parent's unioned with the live inventory, with retained bands unchanged.
     parent = load_policy(args.parent_policy, args.parent_sha256, live_development=False)
     seed = json.loads(args.seed.read_text())
-    from .layout_development_a2 import replay, bands
+    from .layout_development_a2 import replay, bands, original_metrics
     a2, raw = replay(args.a2, seed['calibration_binary_sha256'])
     from .case_schedule import require_same
     require_same(parent, seed, a2)
@@ -120,10 +121,21 @@ def main():
     verify_seed_binding(seed, a2, args.parent_sha256, qualified_engine,
                         a2_sha=digest(args.a2), original_sha=digest(args.original_a2),
                         formal_revision=args.formal_revision)
-    original_seed = json.loads((Path(__file__).parent / 'tests/fixtures/layout-policy/a2-bands.json').read_text())
-    if digest(args.original_a2) != original_seed['source_sha256']:
-        raise ValueError('original A2 estimator source hash mismatch')
-    rebuilt = bands(parent, json.loads(args.original_a2.read_text()), raw)
+    if 'portfolio-a2' in parent.get('evidence', {}):
+        if digest(args.original_a2) != parent['evidence']['portfolio-a2']['sha256']:
+            raise ValueError('original A2 estimator source hash mismatch')
+        orig_hash = json.loads(args.original_a2.read_text())['source']['variants'][0]['sha256']
+        orig_packet, orig_raw = replay(args.original_a2, orig_hash, 'portfolio')
+        require_same(parent, orig_packet)
+        if orig_packet['host'] != parent['host'] or not same_node(orig_packet['host_node'], parent['host_node']):
+            raise ValueError('original A2 host mismatch')
+        original = original_metrics(orig_raw)
+    else:
+        original_seed = json.loads((Path(__file__).parent / 'tests/fixtures/layout-policy/a2-bands.json').read_text())
+        if digest(args.original_a2) != original_seed['source_sha256']:
+            raise ValueError('original A2 estimator source hash mismatch')
+        original = json.loads(args.original_a2.read_text())
+    rebuilt = bands(parent, original, raw)
     if any(seed[k] != v for k, v in rebuilt.items()):
         raise ValueError('development seed differs from frozen A2 estimators')
     attestation = json.loads(args.host_attestation.read_text())
@@ -144,6 +156,8 @@ def main():
         raise ValueError('development qualification requires a sealed development lane')
     replay_reports(folder / 'report.json', folder / 'external-report.json', folder / 'sentinel-report.json', dev)
     summary = json.loads((folder / 'summary.json').read_text())
+    if parent.get('formal_lane_schedule') and summary.get('lane_schedule') != parent['formal_lane_schedule']:
+        raise ValueError('formal qualification schedule mismatch')
     verify_formal_identity(summary, args.formal_revision)
     broad, external, sentinel = [json.loads((folder / n).read_text()) for n in ('report.json', 'external-report.json', 'sentinel-report.json')]
     problems = validate_bundle(summary, broad, external, sentinel)
@@ -169,6 +183,7 @@ def main():
                 raise ValueError('continuation host mismatch')
             target[name] = ratios
     policy = qualify(parent, seed, pilot, formal, extended, formal_extended)
+    policy['parent_policy_sha256'] = args.parent_sha256
     paths = {'parent': args.parent_policy, 'a2': args.a2, 'original-a2': args.original_a2,
              'seed': args.seed, 'development-aa': args.portfolio,
              'formal-summary': folder / 'summary.json', 'formal-load': args.formal_load_log,

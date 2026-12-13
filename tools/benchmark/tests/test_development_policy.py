@@ -289,6 +289,216 @@ class DevelopmentQualificationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'changes parent'):
                 qualification.qualify(parent, changed, pilot, formal)
 
+    def test_growing_existing_development_policy_preserves_retained_dev_bands(self):
+        from tools.benchmark import layout_development_qualification as qualification
+        from tools.benchmark.case_schedule import binding
+        from tools.benchmark.layout_development_a2 import bands, original_metrics
+        from tools.benchmark.layout_policy import geomean
+        import statistics
+        ids = sorted(opportunity_ids())
+        added = 'development/d3-delaunay/tessellate'
+        retained_dev = [n for n in ids if n != added]
+        parent = policy()
+        parent.update(
+            measurement_schedule=binding(4),
+            formal_lane_schedule='workers-4',
+            parent_policy_sha256='0' * 64,
+            development_manifest_sha256='1' * 64,
+        )
+        parent['lanes']['development'] = 1.0062
+        parent['cases'].update({n: {'wall_band': 1.031, 'instruction_band': 1.0008} for n in retained_dev})
+        parent['precision'] = {
+            'cases': {n: {'pairs': 30, 'required_pairs': 30, 'relative_half_width': 0.01, 'precise': True, 'status': 'precise'}
+                      for n in parent['cases']},
+            'held_out': {n: {'pairs': 30, 'required_pairs': 30, 'relative_half_width': 0.01, 'precise': True, 'status': 'precise'}
+                         for n in parent['held_out']},
+        }
+        non_dev = [n for n in parent['cases'] if not n.startswith('development/')]
+        portfolio_raw = {
+            (k, n): {
+                'ratios': {'wall_ns': [1.01 if k == 0 else 1.0] * 5, 'instructions': [1.0005] * 5},
+                'costs': {'base': {'wall_ns': [10000] * 5}, 'candidate': {'wall_ns': [10100 if k == 0 else 10000] * 5}},
+            }
+            for n in non_dev for k in range(6)
+        }
+        dev_raw = {
+            (k, n): {
+                'ratios': {'wall_ns': [1.05 if (n == added and k == 2) else 1.02 if k == 1 else 1.0] * 5,
+                           'instructions': [1.0004 if n != added else 1.0012] * 5},
+                'costs': {'base': {'wall_ns': [10000] * 5},
+                          'candidate': {'wall_ns': [10500 if (n == added and k == 2) else 10200 if k == 1 else 10000] * 5}},
+            }
+            for n in ids for k in range(6)
+        }
+        rebuilt = bands(parent, original_metrics(portfolio_raw), dev_raw)
+        # All 86 retained cases (including the 10 existing development cases) stay byte-identical.
+        self.assertEqual({n: rebuilt['cases'][n] for n in parent['cases']}, parent['cases'])
+        self.assertAlmostEqual(rebuilt['cases'][added]['wall_band'], 1.05)
+        self.assertAlmostEqual(rebuilt['cases'][added]['instruction_band'], 1.0012)
+        self.assertNotEqual(rebuilt['lanes']['development'], parent['lanes']['development'])
+        for lane in ('broad', 'sentinel', 'external', 'held-out'):
+            self.assertEqual(rebuilt['lanes'][lane], parent['lanes'][lane])
+        seed = {**rebuilt, 'measurement_schedule': binding(4)}
+        pilot = {'host': parent['host'], 'measurement_schedule': binding(4), 'pairs': 30, 'cases': [
+            {'id': n, 'ratios': {'wall_ns': [1.] * 30, 'instructions': [1.] * 30}} for n in ids]}
+        formal = {n: [1.] * 30 for n in seed['cases']}
+        def fast(values):
+            ratio = geomean([statistics.median(v) for v in values.values()])
+            return {'ratio': ratio, 'confidence_interval': {'lower': ratio * .999, 'upper': ratio * 1.001},
+                    'relative_half_width': .0011, 'precise': True, 'blocks': 30}
+        with patch.object(qualification, 'analyze', side_effect=fast):
+            result = qualification.qualify(parent, seed, pilot, formal)
+            self.assertTrue(result['qualified'])
+            self.assertEqual(result['cases'][retained_dev[0]], parent['cases'][retained_dev[0]])
+            self.assertAlmostEqual(result['cases'][added]['wall_band'], 1.05)
+            # Mutating a retained development case or a retained non-dev lane still fails.
+            bad_case = copy.deepcopy(seed)
+            bad_case['cases'][retained_dev[0]]['wall_band'] *= 2
+            with self.assertRaisesRegex(ValueError, 'changes parent'):
+                qualification.qualify(parent, bad_case, pilot, formal)
+            bad_lane = copy.deepcopy(seed)
+            bad_lane['lanes']['broad'] *= 2
+            with self.assertRaisesRegex(ValueError, 'changes parent'):
+                qualification.qualify(parent, bad_lane, pilot, formal)
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / 'v8.json'
+            out.write_text(json.dumps(result))
+            loaded = load_policy(out, digest(out), live=False, live_development=True)
+            self.assertEqual(len(loaded['cases']), len(parent['cases']) + 1)
+
+    def test_main_replays_schedule_parent_portfolio_a2_and_checks_formal_schedule(self):
+        from tools.benchmark import layout_development_qualification as qualification
+        from tools.benchmark.case_schedule import binding
+        from tools.benchmark.layout_development_a2 import bands, original_metrics
+        from tools.benchmark.layout_policy import geomean
+        import statistics
+        ids = sorted(opportunity_ids())
+        added = 'development/d3-delaunay/tessellate'
+        retained_dev = [n for n in ids if n != added]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            parent_summary = root / 'parent-summary.json'
+            parent_summary.write_text(json.dumps({
+                'engines': {'candidate': {'source_revision': 'a' * 40, 'binary_sha256': 'b' * 64}},
+            }))
+            orig_a2_path = root / 'portfolio-a2.json'
+            orig_a2_path.write_text(json.dumps({'source': {'variants': [{'sha256': 'b' * 64}]}}))
+            parent = policy()
+            parent.update(
+                host_node='iMac.lan',
+                measurement_schedule=binding(4),
+                formal_lane_schedule='workers-4',
+                parent_policy_sha256='0' * 64,
+                development_manifest_sha256='1' * 64,
+                evidence={
+                    'formal-summary': {'path': str(parent_summary), 'sha256': digest(parent_summary)},
+                    'portfolio-a2': {'path': str(orig_a2_path), 'sha256': digest(orig_a2_path)},
+                },
+            )
+            parent['lanes']['development'] = 1.0062
+            parent['cases'].update({n: {'wall_band': 1.031, 'instruction_band': 1.0008} for n in retained_dev})
+            parent['precision'] = {
+                'cases': {n: {'pairs': 30, 'required_pairs': 30, 'relative_half_width': 0.01, 'precise': True, 'status': 'precise'}
+                          for n in parent['cases']},
+                'held_out': {n: {'pairs': 30, 'required_pairs': 30, 'relative_half_width': 0.01, 'precise': True, 'status': 'precise'}
+                             for n in parent['held_out']},
+            }
+            parent_path = root / 'v7.json'
+            parent_path.write_text(json.dumps(parent))
+            parent_sha = digest(parent_path)
+            non_dev = [n for n in parent['cases'] if not n.startswith('development/')]
+            portfolio_raw = {
+                (k, n): {
+                    'ratios': {'wall_ns': [1.01 if k == 1 else 1.0] * 5, 'instructions': [1.0] * 5},
+                    'costs': {'base': {'wall_ns': [10000] * 5},
+                              'candidate': {'wall_ns': [10100 if k == 1 else 10000] * 5}},
+                }
+                for n in non_dev for k in range(6)
+            }
+            dev_raw = {
+                (k, n): {
+                    'ratios': {'wall_ns': [1.01 if k == 1 else 1.0] * 5, 'instructions': [1.0] * 5},
+                    'costs': {'base': {'wall_ns': [10000] * 5},
+                              'candidate': {'wall_ns': [10100 if k == 1 else 10000] * 5}},
+                }
+                for n in ids for k in range(6)
+            }
+            a2_path = root / 'dev-a2.json'
+            a2_path.write_text('{}')
+            seed = {
+                'schema_version': 1, 'artifact_type': 'quickjs-development-a2-bands',
+                'parent_policy_sha256': parent_sha, 'a2_sha256': digest(a2_path),
+                'original_a2_sha256': digest(orig_a2_path), 'formal_source_revision': 'c' * 40,
+                'source_revision': 'a' * 40, 'calibration_binary_sha256': 'b' * 64,
+                'measurement_schedule': binding(4),
+                **bands(parent, original_metrics(portfolio_raw), dev_raw),
+            }
+            seed_path = root / 'seed.json'
+            seed_path.write_text(json.dumps(seed))
+            pilot_path = root / 'screen.json'
+            pilot_path.write_text('{}')
+            att_path = root / 'attestation.json'
+            att_path.write_text(json.dumps({'node': 'iMac.local', 'host': parent['host'], 'started_at': 100.0}))
+            load_path = root / 'load.log'
+            load_path.write_text('')
+            bundle_dir = root / 'bundle'
+            bundle_dir.mkdir()
+            for name, payload in (
+                ('summary.json', {'lane_schedule': 'workers-4', 'engines': {
+                    'base': {'source_revision': 'c' * 40, 'binary_sha256': 'd' * 64},
+                    'candidate': {'source_revision': 'c' * 40, 'binary_sha256': 'd' * 64},
+                }}),
+                ('report.json', {'run': {'host': {}}}),
+                ('external-report.json', {}),
+                ('sentinel-report.json', {}),
+                ('development-report.json', {}),
+            ):
+                (bundle_dir / name).write_text(json.dumps(payload))
+            out_path = root / 'v8.json'
+            a2_packet = {'host': parent['host'], 'host_node': 'iMac.lan', 'measurement_schedule': binding(4),
+                         'source': {'revision': 'a' * 40}}
+            pilot_packet = {'host': parent['host'], 'measurement_schedule': binding(4), 'pairs': 30,
+                            'cases': [{'id': n, 'ratios': {'wall_ns': [1.] * 30, 'instructions': [1.] * 30}} for n in ids]}
+            formal_data = {n: [1.] * 30 for n in seed['cases']}
+            def fake_replay(path, expected_hash, lane='development'):
+                return (a2_packet, portfolio_raw) if lane == 'portfolio' else (a2_packet, dev_raw)
+            def fast(values):
+                ratio = geomean([statistics.median(v) for v in values.values()])
+                return {'ratio': ratio, 'confidence_interval': {'lower': ratio * .999, 'upper': ratio * 1.001},
+                        'relative_half_width': .0011, 'precise': True, 'blocks': 30}
+            argv = [
+                'prog', '--parent-policy', str(parent_path), '--parent-sha256', parent_sha,
+                '--seed', str(seed_path), '--a2', str(a2_path), '--original-a2', str(orig_a2_path),
+                '--portfolio', str(pilot_path), '--formal-bundle', str(bundle_dir),
+                '--formal-revision', 'c' * 40, '--host-attestation', str(att_path),
+                '--formal-load-log', str(load_path), '--output', str(out_path),
+            ]
+            with patch('sys.argv', argv), \
+                 patch.object(qualification, 'load_policy', return_value=parent), \
+                 patch('tools.benchmark.layout_development_a2.replay', side_effect=fake_replay), \
+                 patch('tools.benchmark.layout_qualification.replay_calibration', return_value=pilot_packet), \
+                 patch('tools.benchmark.pair_disturbance.verify_formal_load'), \
+                 patch('tools.benchmark.bundle.verify'), \
+                 patch('tools.benchmark.bundle.development_report_path', return_value=bundle_dir / 'development-report.json'), \
+                 patch('tools.benchmark.performance_evidence.replay_reports'), \
+                 patch('tools.benchmark.performance_evidence.validate_bundle', return_value=[]), \
+                 patch('tools.benchmark.performance_evidence.validate_development', return_value=[]), \
+                 patch('tools.benchmark.layout_formal_raw.extract', return_value=formal_data), \
+                 patch.object(qualification, 'analyze', side_effect=fast):
+                self.assertEqual(qualification.main(), 0)
+                published = json.loads(out_path.read_text())
+                self.assertEqual(published['parent_policy_sha256'], parent_sha)
+                self.assertTrue(published['qualified'])
+                # Wrong formal schedule is rejected.
+                (bundle_dir / 'summary.json').write_text(json.dumps({
+                    'lane_schedule': 'serial', 'engines': {
+                        'base': {'source_revision': 'c' * 40, 'binary_sha256': 'd' * 64},
+                        'candidate': {'source_revision': 'c' * 40, 'binary_sha256': 'd' * 64},
+                    },
+                }))
+                with self.assertRaisesRegex(ValueError, 'schedule mismatch'):
+                    qualification.main()
+
     def test_development_timeout_manifest_uses_reference_rule_and_refuses_override(self):
         from tools.benchmark.external_timeouts import derive
         original = json.loads(MANIFEST_PATH.read_text())
