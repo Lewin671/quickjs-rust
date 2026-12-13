@@ -554,6 +554,7 @@ impl ObjectRef {
             ColdPayload::General(cold) => f(cold.builtin_slot.borrow().as_ref()?),
             ColdPayload::Date(data) => f(data.extra()?.builtin_slot.borrow().as_ref()?),
             ColdPayload::String(data) => f(data.extra()?.builtin_slot.borrow().as_ref()?),
+            ColdPayload::TypedArray(data) => f(data.extra()?.builtin_slot.borrow().as_ref()?),
         }
     }
 
@@ -564,6 +565,7 @@ impl ObjectRef {
             ColdPayload::General(cold) => f(cold.builtin_slot.borrow_mut().as_mut()?),
             ColdPayload::Date(data) => f(data.extra()?.builtin_slot.borrow_mut().as_mut()?),
             ColdPayload::String(data) => f(data.extra()?.builtin_slot.borrow_mut().as_mut()?),
+            ColdPayload::TypedArray(data) => f(data.extra()?.builtin_slot.borrow_mut().as_mut()?),
         }
     }
 

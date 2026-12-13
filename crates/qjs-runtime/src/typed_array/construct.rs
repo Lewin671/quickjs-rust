@@ -115,13 +115,10 @@ fn initialize_from_length(
         .checked_mul(element)
         .ok_or_else(invalid_length_error)?;
     let buffer = array_buffer_for(byte_length, env);
-    let zero = if is_big_int_kind(native) {
-        Value::bigint(num_bigint::BigInt::from(0))
-    } else {
-        Value::number(0.0)
-    };
-    let values = std::iter::repeat_n(zero, length).collect();
-    install_view(object, native, buffer, 0, length, false, values);
+    // `array_buffer_for` zero-fills `byte_length` bytes, which is already the
+    // exact little-endian bit representation of `0` / `+0.0` / `0n` for every
+    // TypedArray element kind.
+    install_view_slots(object, native, buffer, 0, length, false);
     Ok(())
 }
 
@@ -346,15 +343,16 @@ fn install_view_slots(
     length: usize,
     length_tracking: bool,
 ) {
-    let name = typed_array_name(native);
-    object.install_typed_array_slots(TypedArraySlots::new(
+    let dedicated = object.install_typed_array_slots(TypedArraySlots::new(
         native,
         buffer,
         byte_offset,
         length,
         length_tracking,
     ));
-    object.set_to_string_tag(name);
+    if !dedicated {
+        object.set_to_string_tag(typed_array_name(native));
+    }
 }
 
 // --- static methods (%TypedArray%.from / %TypedArray%.of) --------------------

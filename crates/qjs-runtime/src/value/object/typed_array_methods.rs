@@ -1,4 +1,6 @@
-use super::ObjectRef;
+use std::cell::OnceCell;
+
+use super::{ColdPayload, ObjectRef, TypedArrayColdData};
 
 impl ObjectRef {
     fn mark_typed_array_exotic(&self) {
@@ -6,16 +8,46 @@ impl ObjectRef {
         self.refresh_named_flavor();
     }
 
-    pub(crate) fn install_typed_array_slots(&self, slots: crate::typed_array::TypedArraySlots) {
+    /// Installs TypedArray internal slots directly into `ColdPayload::TypedArray`
+    /// when the receiver has no prior cold payload, returning `true` on that
+    /// dedicated path (so `to_string_tag` is served without allocating
+    /// `ObjectColdData`). Falls back to `ObjectColdData::typed_array_slots` if
+    /// cold metadata was already initialized.
+    pub(crate) fn install_typed_array_slots(
+        &self,
+        slots: crate::typed_array::TypedArraySlots,
+    ) -> bool {
         self.mark_typed_array_exotic();
+        if self.0.cold.get().is_none() {
+            let set = self
+                .0
+                .cold
+                .set(ColdPayload::TypedArray(Box::new(TypedArrayColdData {
+                    slots,
+                    extra: OnceCell::new(),
+                })));
+            debug_assert!(set.is_ok(), "fresh cold payload must accept TypedArray");
+            return true;
+        }
         let installed = self.0.cold().typed_array_slots.set(slots);
         debug_assert!(
             installed.is_ok(),
             "TypedArray internal slots must only be installed once"
         );
+        false
     }
 
+    #[inline(always)]
     pub(crate) fn typed_array_slots(&self) -> Option<&crate::typed_array::TypedArraySlots> {
+        match self.0.cold.get()? {
+            ColdPayload::TypedArray(data) => Some(&data.slots),
+            _ => self.typed_array_slots_cold(),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn typed_array_slots_cold(&self) -> Option<&crate::typed_array::TypedArraySlots> {
         self.0
             .cold_if_present()
             .and_then(|cold| cold.typed_array_slots.get())

@@ -7,6 +7,7 @@ pub(super) enum ColdPayload {
     Date(Box<DateData>),
     String(Box<StringData>),
     Slot(Box<SlotData>),
+    TypedArray(Box<TypedArrayColdData>),
 }
 pub(super) struct DateData {
     value: Cell<f64>,
@@ -19,6 +20,10 @@ pub(super) struct StringData {
 pub(super) struct SlotData {
     pub(super) slot: RefCell<BuiltinSlot>,
     extra: OnceCell<Box<ObjectColdData>>,
+}
+pub(super) struct TypedArrayColdData {
+    pub(super) slots: crate::typed_array::TypedArraySlots,
+    pub(super) extra: OnceCell<Box<ObjectColdData>>,
 }
 impl ColdPayload {
     pub(super) fn new_slot(slot: BuiltinSlot) -> Self {
@@ -56,6 +61,13 @@ impl ColdPayload {
                     slot.defer_children(pending);
                 }
             }
+            Self::TypedArray(data) => {
+                if let Some(cold) = data.extra.get_mut()
+                    && let Some(slot) = cold.builtin_slot.get_mut()
+                {
+                    slot.defer_children(pending);
+                }
+            }
         }
     }
     pub(super) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
@@ -75,6 +87,12 @@ impl ColdPayload {
                 if let Ok(slot) = data.slot.try_borrow() {
                     slot.visit_gc_edges(visitor);
                 }
+                if let Some(cold) = data.extra.get() {
+                    cold.visit_gc_edges(visitor);
+                }
+            }
+            Self::TypedArray(data) => {
+                visitor.visit_object(data.slots.buffer_ref());
                 if let Some(cold) = data.extra.get() {
                     cold.visit_gc_edges(visitor);
                 }
@@ -102,6 +120,11 @@ impl ColdPayload {
                     cold.clear_cycle_edges(pending);
                 }
             }
+            Self::TypedArray(data) => {
+                if let Some(cold) = data.extra.get() {
+                    cold.clear_cycle_edges(pending);
+                }
+            }
         }
     }
 }
@@ -111,6 +134,11 @@ impl DateData {
     }
 }
 impl StringData {
+    pub(super) fn extra(&self) -> Option<&ObjectColdData> {
+        self.extra.get().map(Box::as_ref)
+    }
+}
+impl TypedArrayColdData {
     pub(super) fn extra(&self) -> Option<&ObjectColdData> {
         self.extra.get().map(Box::as_ref)
     }
@@ -125,6 +153,7 @@ impl ObjectData {
             ColdPayload::Date(data) => data.extra.get_or_init(Box::default),
             ColdPayload::String(data) => data.extra.get_or_init(Box::default),
             ColdPayload::Slot(data) => data.extra.get_or_init(Box::default),
+            ColdPayload::TypedArray(data) => data.extra.get_or_init(Box::default),
         }
     }
     pub(super) fn cold_if_present(&self) -> Option<&ObjectColdData> {
@@ -133,6 +162,7 @@ impl ObjectData {
             ColdPayload::Date(data) => data.extra.get().map(Box::as_ref),
             ColdPayload::String(data) => data.extra.get().map(Box::as_ref),
             ColdPayload::Slot(data) => data.extra.get().map(Box::as_ref),
+            ColdPayload::TypedArray(data) => data.extra.get().map(Box::as_ref),
         }
     }
 }
@@ -145,7 +175,10 @@ impl ObjectRef {
             }))
         }) {
             ColdPayload::Date(data) => data.value.set(value),
-            ColdPayload::General(_) | ColdPayload::String(_) | ColdPayload::Slot(_) => {
+            ColdPayload::General(_)
+            | ColdPayload::String(_)
+            | ColdPayload::Slot(_)
+            | ColdPayload::TypedArray(_) => {
                 panic!("Date branding requires a fresh receiver")
             }
         }
@@ -154,7 +187,10 @@ impl ObjectRef {
     pub(crate) fn date_value(&self) -> Option<f64> {
         match self.0.cold.get()? {
             ColdPayload::Date(data) => Some(data.value.get()),
-            ColdPayload::General(_) | ColdPayload::String(_) | ColdPayload::Slot(_) => None,
+            ColdPayload::General(_)
+            | ColdPayload::String(_)
+            | ColdPayload::Slot(_)
+            | ColdPayload::TypedArray(_) => None,
         }
     }
 
@@ -224,6 +260,29 @@ impl ObjectRef {
                 }
                 cold_tag_from_extra(data.extra.get().map(Box::as_ref))
             }
+            Some(ColdPayload::TypedArray(data)) => {
+                if let Some(extra) = data.extra() {
+                    if let Some(slot) = extra.builtin_slot.borrow().as_ref() {
+                        match slot {
+                            BuiltinSlot::Boolean(_) => return ("[object Boolean]", false),
+                            BuiltinSlot::BigInt(_) => return ("[object Object]", false),
+                            BuiltinSlot::Number(_) => return ("[object Number]", false),
+                            BuiltinSlot::RegExp(_) => return ("[object RegExp]", false),
+                            _ => {}
+                        }
+                    }
+                    if extra.to_string_tag.borrow().as_deref() == Some("Arguments") {
+                        return ("[object Arguments]", false);
+                    }
+                }
+                if self.is_error_object() {
+                    ("[object Error]", false)
+                } else if self.is_array_prototype_exotic() {
+                    ("[object Array]", false)
+                } else {
+                    ("[object Object]", false)
+                }
+            }
             Some(ColdPayload::General(cold)) => cold_tag_from_extra(Some(cold)),
         }
     }
@@ -233,6 +292,14 @@ impl ObjectRef {
     /// `None` if absent.
     #[inline]
     pub(crate) fn own_to_string_tag_is_arguments(&self) -> Option<bool> {
+        if let Some(ColdPayload::TypedArray(data)) = self.0.cold.get() {
+            if let Some(extra) = data.extra()
+                && let Some(tag) = extra.to_string_tag.borrow().as_deref()
+            {
+                return Some(tag == "Arguments");
+            }
+            return Some(false);
+        }
         let cold = self.0.cold_if_present()?;
         cold.to_string_tag
             .borrow()
