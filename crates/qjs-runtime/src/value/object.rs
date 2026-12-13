@@ -20,7 +20,10 @@ use super::{Property, Value};
 mod array_buffer_methods;
 mod class_fields;
 mod cold;
-use cold::ColdPayload;
+pub(crate) use array_buffer_methods::{
+    FIXED_BACKING_DETACHED, FIXED_BACKING_HEADER_LEN, FIXED_BACKING_IMMUTABLE, FixedBufferBacking,
+};
+use cold::{ColdPayload, TypedArrayColdData};
 mod construction;
 mod data_write;
 mod internal_slots;
@@ -432,10 +435,15 @@ struct ObjectColdData {
     /// prototype objects, the private environment their members resolve `#x`
     /// references through. Lazily populated.
     private_state: RefCell<crate::private::PrivateState>,
-    /// Opaque byte storage for ArrayBuffer objects. The buffer brand and state
-    /// are internal slots below; typed-array element access never round-trips
-    /// through observable string-keyed properties.
+    /// Opaque byte storage for resizable ordinary ArrayBuffer and
+    /// SharedArrayBuffer objects. Fixed-length ordinary ArrayBuffers use
+    /// `fixed_backing` below so TypedArray views can read/write bytes directly
+    /// without chasing through the buffer's `ObjectData` or taking a `RefCell`
+    /// borrow on every element access.
     internal_bytes: RefCell<Option<Vec<u8>>>,
+    /// Shared single-allocation `[state_hdr (8 B), data...]` backing for
+    /// fixed-length non-resizable ordinary `ArrayBuffer` objects.
+    fixed_backing: RefCell<Option<FixedBufferBacking>>,
     /// Stable ArrayBuffer/SharedArrayBuffer brand. NUL-prefixed ordinary
     /// properties are observable and mutable JavaScript state, so they cannot
     /// be authoritative for buffer validation or optimized backing leases.
@@ -1012,6 +1020,14 @@ impl ObjectRef {
     }
 
     pub(crate) fn to_string_tag(&self) -> Option<String> {
+        if let Some(ColdPayload::TypedArray(data)) = self.0.cold.get() {
+            if let Some(extra) = data.extra()
+                && let Some(tag) = extra.to_string_tag.borrow().clone()
+            {
+                return Some(tag);
+            }
+            return Some(crate::typed_array::typed_array_name(data.slots.native()).to_owned());
+        }
         self.0
             .cold_if_present()
             .and_then(|cold| cold.to_string_tag.borrow().clone())

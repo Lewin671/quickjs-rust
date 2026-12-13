@@ -509,10 +509,24 @@ impl Vm<'_, '_> {
         object: &ObjectRef,
         cache: &NamedPropertyCache,
     ) -> Option<Value> {
+        if let Some(property) = cache.accessor(value) {
+            return matches!(
+                property.getter().as_ref().map(|v| v.view()),
+                Some(crate::ValueView::Function(getter))
+                    if getter.native_kind() == Some(NativeFunction::TypedArrayPrototypeLength)
+            )
+            .then(|| Value::number(crate::typed_array::typed_array_length(object) as f64));
+        }
         use super::named_property_cache::ReadOutcome;
         match cache.read_outcome(value, "length")? {
             ReadOutcome::Value(value) => Some(value),
-            ReadOutcome::Accessor(property) if matches!(property.getter().as_ref().map(|v| v.view()), Some(crate::ValueView::Function(getter)) if getter.native_kind() == Some(NativeFunction::TypedArrayPrototypeLength)) => {
+            ReadOutcome::Accessor(property)
+                if matches!(
+                    property.getter().as_ref().map(|v| v.view()),
+                    Some(crate::ValueView::Function(getter))
+                        if getter.native_kind() == Some(NativeFunction::TypedArrayPrototypeLength)
+                ) =>
+            {
                 Some(Value::number(
                     crate::typed_array::typed_array_length(object) as f64,
                 ))

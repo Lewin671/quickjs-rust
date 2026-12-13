@@ -56,11 +56,12 @@ pub use object::ObjectRef;
 pub(crate) use object::Prototype;
 pub(crate) use object::{
     ArrayIteratorKind, ArrayIteratorSlots, DataViewSlots, DisposableResource,
-    DisposableResourceKind, FinalizationRegistryCell, IteratorHelperSlots, IteratorHelperState,
-    MapIteratorKind, MapIteratorSlots, ModuleNamespaceBindings, NamespaceAliasMap, ObjectWeakRef,
-    OwnDataPropertyRead, OwnDataPropertyWrite, PromiseReaction, PromiseReactionTarget,
-    PromiseState, RegExpStringIteratorSlots, SetIteratorKind, SetIteratorSlots,
-    StringIteratorSlots, WrapForValidIteratorSlots,
+    DisposableResourceKind, FIXED_BACKING_DETACHED, FIXED_BACKING_HEADER_LEN,
+    FIXED_BACKING_IMMUTABLE, FinalizationRegistryCell, FixedBufferBacking, IteratorHelperSlots,
+    IteratorHelperState, MapIteratorKind, MapIteratorSlots, ModuleNamespaceBindings,
+    NamespaceAliasMap, ObjectWeakRef, OwnDataPropertyRead, OwnDataPropertyWrite, PromiseReaction,
+    PromiseReactionTarget, PromiseState, RegExpStringIteratorSlots, SetIteratorKind,
+    SetIteratorSlots, StringIteratorSlots, WrapForValidIteratorSlots,
 };
 pub(crate) use object::{
     ObjectLiteralShape, OrderedDataPropertyBuilder, POLY_MISSING_BIT, POLY_NON_OWN_BIT,

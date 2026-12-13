@@ -1,5 +1,7 @@
+use std::cell::Cell;
 use std::collections::HashMap;
 
+use crate::value::{FIXED_BACKING_DETACHED, FIXED_BACKING_HEADER_LEN, FixedBufferBacking};
 use crate::{
     Function, NativeFunction, ObjectRef, Property, PropertyKey, Prototype, RuntimeError, Value,
     array_buffer, construct_function, ensure_constructor, property_value, property_value_key,
@@ -19,7 +21,8 @@ pub(crate) use element::{
     canonical_numeric_index, define_indexed_element_value, define_indexed_property_descriptor,
     delete_indexed_element, get_view_element, indexed_element_value, integer_indexed_value,
     read_view_elements, set_indexed_element, set_integer_indexed_element, set_view_elements,
-    try_set_integer_indexed_primitive_element,
+    try_read_index_fast, try_set_integer_indexed_primitive_element,
+    try_set_integer_indexed_primitive_element_fast,
 };
 #[cfg(feature = "agents")]
 pub(crate) use element::{read_element, write_element};
@@ -28,32 +31,127 @@ pub(crate) use ordering::*;
 
 const MAX_TYPED_ARRAY_LENGTH: usize = 1_000_000;
 
+/// Compact 1-byte discriminant for the 11 concrete TypedArray element kinds,
+/// ordered with the hottest numeric views first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum TypedArrayKind {
+    Float64 = 0,
+    Int32 = 1,
+    Uint32 = 2,
+    Uint8 = 3,
+    Float32 = 4,
+    Uint16 = 5,
+    Int16 = 6,
+    Int8 = 7,
+    Uint8Clamped = 8,
+    BigInt64 = 9,
+    BigUint64 = 10,
+}
+
+impl TypedArrayKind {
+    #[inline(always)]
+    pub(crate) const fn from_native(native: NativeFunction) -> Self {
+        match native {
+            NativeFunction::Float64Array => Self::Float64,
+            NativeFunction::Int32Array => Self::Int32,
+            NativeFunction::Uint32Array => Self::Uint32,
+            NativeFunction::Uint8Array => Self::Uint8,
+            NativeFunction::Float32Array => Self::Float32,
+            NativeFunction::Uint16Array => Self::Uint16,
+            NativeFunction::Int16Array => Self::Int16,
+            NativeFunction::Int8Array => Self::Int8,
+            NativeFunction::Uint8ClampedArray => Self::Uint8Clamped,
+            NativeFunction::BigInt64Array => Self::BigInt64,
+            NativeFunction::BigUint64Array => Self::BigUint64,
+            _ => unreachable!(),
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) const fn is_big_int(self) -> bool {
+        matches!(self, Self::BigInt64 | Self::BigUint64)
+    }
+
+    #[inline(always)]
+    pub(crate) const fn shift(self) -> u32 {
+        match self {
+            Self::Uint8 | Self::Int8 | Self::Uint8Clamped => 0,
+            Self::Uint16 | Self::Int16 => 1,
+            Self::Int32 | Self::Uint32 | Self::Float32 => 2,
+            Self::Float64 | Self::BigInt64 | Self::BigUint64 => 3,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct TypedArraySlots {
-    kind: NativeFunction,
-    buffer: ObjectRef,
-    byte_offset: usize,
+    /// Direct handle to a fixed-length non-resizable ordinary ArrayBuffer's
+    /// `[state_hdr (8 B), payload...]` slice. `None` for resizable ordinary
+    /// ArrayBuffers, length-tracking views, and SharedArrayBuffers.
+    fixed_backing: Option<FixedBufferBacking>,
+    /// `FIXED_BACKING_HEADER_LEN + byte_offset`, precomputed for fixed-backing
+    /// indexing.
+    byte_offset_plus_hdr: usize,
     fixed_length: usize,
+    kind: TypedArrayKind,
     length_tracking: bool,
+    native: NativeFunction,
+    byte_offset: usize,
+    buffer: ObjectRef,
 }
 
 impl TypedArraySlots {
     pub(crate) fn new(
-        kind: NativeFunction,
+        native: NativeFunction,
         buffer: ObjectRef,
         byte_offset: usize,
         fixed_length: usize,
         length_tracking: bool,
     ) -> Self {
+        let kind = TypedArrayKind::from_native(native);
+        let fixed_backing = if length_tracking {
+            None
+        } else {
+            buffer.fixed_ordinary_buffer_backing()
+        };
+        let byte_offset_plus_hdr = FIXED_BACKING_HEADER_LEN + byte_offset;
+        if let Some(ref backing) = fixed_backing {
+            debug_assert!(
+                backing.len() >= FIXED_BACKING_HEADER_LEN,
+                "fixed backing must include header"
+            );
+            debug_assert!(
+                fixed_length
+                    .checked_mul(1usize << kind.shift())
+                    .and_then(|byte_len| byte_offset_plus_hdr.checked_add(byte_len))
+                    .is_some_and(|end| end <= backing.len()),
+                "fixed-length view bounds must lie within fixed backing"
+            );
+        }
         Self {
-            kind,
-            buffer,
-            byte_offset,
+            fixed_backing,
+            byte_offset_plus_hdr,
             fixed_length,
+            kind,
             length_tracking,
+            native,
+            byte_offset,
+            buffer,
         }
     }
 
+    #[inline(always)]
+    pub(crate) fn fixed_backing(&self) -> Option<&[Cell<u8>]> {
+        self.fixed_backing.as_deref()
+    }
+
+    #[inline(always)]
+    pub(crate) fn native(&self) -> NativeFunction {
+        self.native
+    }
+
+    #[inline(always)]
     pub(crate) fn buffer_ref(&self) -> &ObjectRef {
         &self.buffer
     }
@@ -681,18 +779,35 @@ fn is_object_like(value: &Value) -> bool {
 pub(crate) fn typed_array_kind(object: &ObjectRef) -> NativeFunction {
     object
         .typed_array_slots()
-        .map_or(NativeFunction::Uint8Array, |slots| slots.kind)
+        .map_or(NativeFunction::Uint8Array, |slots| slots.native)
 }
 
+#[inline(always)]
 pub(crate) fn typed_array_length(object: &ObjectRef) -> usize {
     let Some(slots) = object.typed_array_slots() else {
         return 0;
     };
-    let shift = bytes_per_element_shift(slots.kind);
+    if let Some(backing) = slots.fixed_backing() {
+        return if backing
+            .first()
+            .is_some_and(|state| (state.get() & FIXED_BACKING_DETACHED) == 0)
+        {
+            slots.fixed_length
+        } else {
+            0
+        };
+    }
+    typed_array_length_slow(slots)
+}
+
+#[cold]
+#[inline(never)]
+fn typed_array_length_slow(slots: &TypedArraySlots) -> usize {
+    let shift = slots.kind.shift();
     slots
         .buffer
-        .with_attached_buffer_bytes(|bytes| slots.effective_length(bytes.len(), shift))
-        .unwrap_or(0)
+        .attached_buffer_byte_length()
+        .map_or(0, |byte_len| slots.effective_length(byte_len, shift))
 }
 
 pub(super) fn typed_array_length_for_buffer_byte_length(
@@ -700,7 +815,7 @@ pub(super) fn typed_array_length_for_buffer_byte_length(
     buffer_byte_length: usize,
 ) -> usize {
     object.typed_array_slots().map_or(0, |slots| {
-        slots.effective_length(buffer_byte_length, bytes_per_element_shift(slots.kind))
+        slots.effective_length(buffer_byte_length, slots.kind.shift())
     })
 }
 
@@ -718,6 +833,9 @@ pub(crate) fn typed_array_is_fixed_length(object: &ObjectRef) -> bool {
     let Some(slots) = object.typed_array_slots() else {
         return true;
     };
+    if slots.fixed_backing.is_some() {
+        return true;
+    }
     let buffer = &slots.buffer;
     !(array_buffer::is_resizable(buffer)
         || (array_buffer::is_resizable_or_growable(buffer) && slots.length_tracking))
@@ -727,13 +845,16 @@ pub(crate) fn typed_array_is_out_of_bounds(object: &ObjectRef) -> bool {
     let Some(slots) = object.typed_array_slots() else {
         return false;
     };
-    let Some(buffer_byte_length) = slots.buffer.with_attached_buffer_bytes(<[u8]>::len) else {
+    if slots.fixed_backing.is_some() {
+        return false;
+    }
+    let Some(buffer_byte_length) = slots.buffer.attached_buffer_byte_length() else {
         return false;
     };
     if slots.length_tracking {
         slots.byte_offset > buffer_byte_length
     } else {
-        let shift = bytes_per_element_shift(slots.kind);
+        let shift = slots.kind.shift();
         slots
             .fixed_length
             .checked_mul(1usize << shift)
@@ -757,9 +878,15 @@ pub(crate) fn typed_array_buffer(object: &ObjectRef) -> Option<ObjectRef> {
 }
 
 pub(crate) fn typed_array_buffer_detached(object: &ObjectRef) -> bool {
-    object
-        .typed_array_slots()
-        .is_some_and(|slots| array_buffer::is_detached(&slots.buffer))
+    let Some(slots) = object.typed_array_slots() else {
+        return false;
+    };
+    if let Some(backing) = slots.fixed_backing() {
+        return backing
+            .first()
+            .is_some_and(|state| (state.get() & FIXED_BACKING_DETACHED) != 0);
+    }
+    array_buffer::is_detached(&slots.buffer)
 }
 
 /// Integer-indexed exotic `[[OwnPropertyKeys]]` string-keyed portion. The

@@ -1,13 +1,16 @@
+use std::cell::Cell;
+
 use num_bigint::BigInt;
 
+use crate::value::{FIXED_BACKING_DETACHED, FIXED_BACKING_IMMUTABLE};
 use crate::{
     NativeFunction, ObjectRef, RuntimeError, Value, array_buffer, bigint,
     object::PropertyDescriptor, to_number_with_env,
 };
 
 use super::{
-    bytes_per_element, bytes_per_element_shift, clamp_uint8, is_big_int_kind, modulo_integer,
-    signed_integer, typed_array_byte_offset, typed_array_kind, typed_array_length,
+    TypedArrayKind, TypedArraySlots, bytes_per_element, clamp_uint8, is_big_int_kind,
+    modulo_integer, signed_integer, typed_array_byte_offset, typed_array_kind, typed_array_length,
     typed_array_length_for_buffer_byte_length,
 };
 
@@ -270,6 +273,410 @@ pub(crate) fn indexed_element_value(object: &ObjectRef, key: &str) -> IndexedRea
     IndexedRead::Present(Box::new(get_view_element(object, index)))
 }
 
+const EXACT_INT_BOUND: f64 = 4_503_599_627_370_496.0; // 2^52
+
+#[cold]
+#[inline(never)]
+fn modulo_integer_i64_cold(number: f64, modulo: f64) -> i64 {
+    modulo_integer(number, modulo) as i64
+}
+
+#[inline(always)]
+fn to_int64_mod(number: f64, modulo: f64) -> i64 {
+    if number.abs() < EXACT_INT_BOUND {
+        number as i64
+    } else {
+        modulo_integer_i64_cold(number, modulo)
+    }
+}
+
+/// Safe, zero-RefCell TypedArray element read fast path for fixed-length
+/// non-resizable ordinary ArrayBuffer views of non-BigInt kinds.
+///
+/// Fetches `TypedArraySlots` once and reads directly from the shared
+/// `[state_hdr, payload...]` `Cell<u8>` slice. Returns `Some(Value::undefined())`
+/// for detached or out-of-bounds indices (never consulting prototypes), and
+/// returns `None` for BigInt, resizable, length-tracking, or SharedArrayBuffer
+/// views so the caller falls through to `get_view_element`.
+#[inline(always)]
+pub(crate) fn try_read_index_fast(object: &ObjectRef, index: usize) -> Option<Value> {
+    let slots = object.typed_array_slots()?;
+    let backing = slots.fixed_backing()?;
+    if (backing.first()?.get() & FIXED_BACKING_DETACHED) != 0 {
+        return Some(Value::undefined());
+    }
+    if index >= slots.fixed_length {
+        return Some(Value::undefined());
+    }
+    let base = slots.byte_offset_plus_hdr;
+    match slots.kind {
+        TypedArrayKind::Float64 => {
+            let off = base + (index << 3);
+            let [b0, b1, b2, b3, b4, b5, b6, b7] = backing.get(off..)?.first_chunk::<8>()?;
+            Some(Value::number(f64::from_le_bytes([
+                b0.get(),
+                b1.get(),
+                b2.get(),
+                b3.get(),
+                b4.get(),
+                b5.get(),
+                b6.get(),
+                b7.get(),
+            ])))
+        }
+        TypedArrayKind::Int32 => {
+            let off = base + (index << 2);
+            let [b0, b1, b2, b3] = backing.get(off..)?.first_chunk::<4>()?;
+            Some(Value::number(f64::from(i32::from_le_bytes([
+                b0.get(),
+                b1.get(),
+                b2.get(),
+                b3.get(),
+            ]))))
+        }
+        TypedArrayKind::Uint32 => {
+            let off = base + (index << 2);
+            let [b0, b1, b2, b3] = backing.get(off..)?.first_chunk::<4>()?;
+            Some(Value::number(f64::from(u32::from_le_bytes([
+                b0.get(),
+                b1.get(),
+                b2.get(),
+                b3.get(),
+            ]))))
+        }
+        TypedArrayKind::Uint8 | TypedArrayKind::Uint8Clamped => {
+            let off = base + index;
+            Some(Value::number(f64::from(backing.get(off)?.get())))
+        }
+        TypedArrayKind::Float32 => {
+            let off = base + (index << 2);
+            let [b0, b1, b2, b3] = backing.get(off..)?.first_chunk::<4>()?;
+            Some(Value::number(f64::from(f32::from_le_bytes([
+                b0.get(),
+                b1.get(),
+                b2.get(),
+                b3.get(),
+            ]))))
+        }
+        TypedArrayKind::Uint16 => {
+            let off = base + (index << 1);
+            let [b0, b1] = backing.get(off..)?.first_chunk::<2>()?;
+            Some(Value::number(f64::from(u16::from_le_bytes([
+                b0.get(),
+                b1.get(),
+            ]))))
+        }
+        TypedArrayKind::Int16 => {
+            let off = base + (index << 1);
+            let [b0, b1] = backing.get(off..)?.first_chunk::<2>()?;
+            Some(Value::number(f64::from(i16::from_le_bytes([
+                b0.get(),
+                b1.get(),
+            ]))))
+        }
+        TypedArrayKind::Int8 => {
+            let off = base + index;
+            Some(Value::number(f64::from(backing.get(off)?.get() as i8)))
+        }
+        TypedArrayKind::BigInt64 | TypedArrayKind::BigUint64 => None,
+    }
+}
+
+#[inline]
+fn read_cell_element_all_kinds(
+    kind: TypedArrayKind,
+    native: NativeFunction,
+    backing: &[Cell<u8>],
+    base: usize,
+    index: usize,
+) -> Value {
+    match kind {
+        TypedArrayKind::Float64 => {
+            let off = base + (index << 3);
+            let Some([b0, b1, b2, b3, b4, b5, b6, b7]) =
+                backing.get(off..).and_then(<[Cell<u8>]>::first_chunk::<8>)
+            else {
+                return Value::number(0.0);
+            };
+            Value::number(f64::from_le_bytes([
+                b0.get(),
+                b1.get(),
+                b2.get(),
+                b3.get(),
+                b4.get(),
+                b5.get(),
+                b6.get(),
+                b7.get(),
+            ]))
+        }
+        TypedArrayKind::Int32 => {
+            let off = base + (index << 2);
+            let Some([b0, b1, b2, b3]) =
+                backing.get(off..).and_then(<[Cell<u8>]>::first_chunk::<4>)
+            else {
+                return Value::number(0.0);
+            };
+            Value::number(f64::from(i32::from_le_bytes([
+                b0.get(),
+                b1.get(),
+                b2.get(),
+                b3.get(),
+            ])))
+        }
+        TypedArrayKind::Uint32 => {
+            let off = base + (index << 2);
+            let Some([b0, b1, b2, b3]) =
+                backing.get(off..).and_then(<[Cell<u8>]>::first_chunk::<4>)
+            else {
+                return Value::number(0.0);
+            };
+            Value::number(f64::from(u32::from_le_bytes([
+                b0.get(),
+                b1.get(),
+                b2.get(),
+                b3.get(),
+            ])))
+        }
+        TypedArrayKind::Uint8 | TypedArrayKind::Uint8Clamped => {
+            let off = base + index;
+            backing
+                .get(off)
+                .map_or(Value::number(0.0), |b| Value::number(f64::from(b.get())))
+        }
+        TypedArrayKind::Float32 => {
+            let off = base + (index << 2);
+            let Some([b0, b1, b2, b3]) =
+                backing.get(off..).and_then(<[Cell<u8>]>::first_chunk::<4>)
+            else {
+                return Value::number(0.0);
+            };
+            Value::number(f64::from(f32::from_le_bytes([
+                b0.get(),
+                b1.get(),
+                b2.get(),
+                b3.get(),
+            ])))
+        }
+        TypedArrayKind::Uint16 => {
+            let off = base + (index << 1);
+            let Some([b0, b1]) = backing.get(off..).and_then(<[Cell<u8>]>::first_chunk::<2>) else {
+                return Value::number(0.0);
+            };
+            Value::number(f64::from(u16::from_le_bytes([b0.get(), b1.get()])))
+        }
+        TypedArrayKind::Int16 => {
+            let off = base + (index << 1);
+            let Some([b0, b1]) = backing.get(off..).and_then(<[Cell<u8>]>::first_chunk::<2>) else {
+                return Value::number(0.0);
+            };
+            Value::number(f64::from(i16::from_le_bytes([b0.get(), b1.get()])))
+        }
+        TypedArrayKind::Int8 => {
+            let off = base + index;
+            backing.get(off).map_or(Value::number(0.0), |b| {
+                Value::number(f64::from(b.get() as i8))
+            })
+        }
+        TypedArrayKind::BigInt64 | TypedArrayKind::BigUint64 => {
+            read_bigint_cell_cold(native, backing, base + (index << 3))
+        }
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn read_bigint_cell_cold(native: NativeFunction, backing: &[Cell<u8>], off: usize) -> Value {
+    let Some([b0, b1, b2, b3, b4, b5, b6, b7]) =
+        backing.get(off..).and_then(<[Cell<u8>]>::first_chunk::<8>)
+    else {
+        return zero_value(native);
+    };
+    let buf = [
+        b0.get(),
+        b1.get(),
+        b2.get(),
+        b3.get(),
+        b4.get(),
+        b5.get(),
+        b6.get(),
+        b7.get(),
+    ];
+    match native {
+        NativeFunction::BigInt64Array => Value::bigint(BigInt::from(i64::from_le_bytes(buf))),
+        NativeFunction::BigUint64Array => Value::bigint(BigInt::from(u64::from_le_bytes(buf))),
+        _ => zero_value(native),
+    }
+}
+
+#[inline(always)]
+fn write_cells_2(backing: &[Cell<u8>], off: usize, bytes: [u8; 2]) {
+    if let Some([b0, b1]) = backing.get(off..).and_then(<[Cell<u8>]>::first_chunk::<2>) {
+        b0.set(bytes[0]);
+        b1.set(bytes[1]);
+    }
+}
+
+#[inline(always)]
+fn write_cells_4(backing: &[Cell<u8>], off: usize, bytes: [u8; 4]) {
+    if let Some([b0, b1, b2, b3]) = backing.get(off..).and_then(<[Cell<u8>]>::first_chunk::<4>) {
+        b0.set(bytes[0]);
+        b1.set(bytes[1]);
+        b2.set(bytes[2]);
+        b3.set(bytes[3]);
+    }
+}
+
+#[inline(always)]
+fn write_cells_8(backing: &[Cell<u8>], off: usize, bytes: [u8; 8]) {
+    if let Some([b0, b1, b2, b3, b4, b5, b6, b7]) =
+        backing.get(off..).and_then(<[Cell<u8>]>::first_chunk::<8>)
+    {
+        b0.set(bytes[0]);
+        b1.set(bytes[1]);
+        b2.set(bytes[2]);
+        b3.set(bytes[3]);
+        b4.set(bytes[4]);
+        b5.set(bytes[5]);
+        b6.set(bytes[6]);
+        b7.set(bytes[7]);
+    }
+}
+
+#[inline(always)]
+fn write_coerced_number_cells(
+    kind: TypedArrayKind,
+    backing: &[Cell<u8>],
+    base: usize,
+    index: usize,
+    number: f64,
+) {
+    match kind {
+        TypedArrayKind::Float64 => {
+            write_cells_8(backing, base + (index << 3), number.to_le_bytes());
+        }
+        TypedArrayKind::Int32 => {
+            write_cells_4(
+                backing,
+                base + (index << 2),
+                (to_int64_mod(number, 4_294_967_296.0) as i32).to_le_bytes(),
+            );
+        }
+        TypedArrayKind::Uint32 => {
+            write_cells_4(
+                backing,
+                base + (index << 2),
+                (to_int64_mod(number, 4_294_967_296.0) as u32).to_le_bytes(),
+            );
+        }
+        TypedArrayKind::Uint8 => {
+            if let Some(slot) = backing.get(base + index) {
+                slot.set(to_int64_mod(number, 256.0) as u8);
+            }
+        }
+        TypedArrayKind::Float32 => {
+            write_cells_4(backing, base + (index << 2), (number as f32).to_le_bytes());
+        }
+        TypedArrayKind::Uint8Clamped => {
+            if let Some(slot) = backing.get(base + index) {
+                slot.set(clamp_uint8(number) as u8);
+            }
+        }
+        TypedArrayKind::Uint16 => {
+            write_cells_2(
+                backing,
+                base + (index << 1),
+                (to_int64_mod(number, 65_536.0) as u16).to_le_bytes(),
+            );
+        }
+        TypedArrayKind::Int16 => {
+            write_cells_2(
+                backing,
+                base + (index << 1),
+                (to_int64_mod(number, 65_536.0) as i16).to_le_bytes(),
+            );
+        }
+        TypedArrayKind::Int8 => {
+            if let Some(slot) = backing.get(base + index) {
+                slot.set((to_int64_mod(number, 256.0) as i8) as u8);
+            }
+        }
+        TypedArrayKind::BigInt64 | TypedArrayKind::BigUint64 => {}
+    }
+}
+
+fn write_cell_element_all_kinds(
+    kind: TypedArrayKind,
+    backing: &[Cell<u8>],
+    base: usize,
+    index: usize,
+    value: &Value,
+) {
+    match kind {
+        TypedArrayKind::Uint8 | TypedArrayKind::Uint8Clamped => {
+            if let Some(slot) = backing.get(base + index) {
+                slot.set(number_of(value) as u8);
+            }
+        }
+        TypedArrayKind::Int8 => {
+            if let Some(slot) = backing.get(base + index) {
+                slot.set((number_of(value) as i64 as i8) as u8);
+            }
+        }
+        TypedArrayKind::Uint16 => {
+            write_cells_2(
+                backing,
+                base + (index << 1),
+                (number_of(value) as i64 as u16).to_le_bytes(),
+            );
+        }
+        TypedArrayKind::Int16 => {
+            write_cells_2(
+                backing,
+                base + (index << 1),
+                (number_of(value) as i64 as i16).to_le_bytes(),
+            );
+        }
+        TypedArrayKind::Uint32 => {
+            write_cells_4(
+                backing,
+                base + (index << 2),
+                (number_of(value) as i64 as u32).to_le_bytes(),
+            );
+        }
+        TypedArrayKind::Int32 => {
+            write_cells_4(
+                backing,
+                base + (index << 2),
+                (number_of(value) as i64 as i32).to_le_bytes(),
+            );
+        }
+        TypedArrayKind::Float32 => {
+            write_cells_4(
+                backing,
+                base + (index << 2),
+                (number_of(value) as f32).to_le_bytes(),
+            );
+        }
+        TypedArrayKind::Float64 => {
+            write_cells_8(backing, base + (index << 3), number_of(value).to_le_bytes());
+        }
+        TypedArrayKind::BigInt64 => {
+            write_cells_8(
+                backing,
+                base + (index << 3),
+                big_int_of(value).to_le_bytes(),
+            );
+        }
+        TypedArrayKind::BigUint64 => {
+            write_cells_8(
+                backing,
+                base + (index << 3),
+                (big_int_of(value) as u64).to_le_bytes(),
+            );
+        }
+    }
+}
+
 /// Direct numeric TypedArray storage write without libm `fmod` on in-range
 /// finite values (`|number| < 2^52`) and without intermediate `Value` boxing.
 /// Preserves exact ECMA-262 wrapping/clamping/rounding for all 9 numeric kinds,
@@ -281,20 +688,6 @@ fn write_coerced_number_element(
     byte_index: usize,
     number: f64,
 ) {
-    const EXACT_INT_BOUND: f64 = 4_503_599_627_370_496.0; // 2^52
-    #[cold]
-    #[inline(never)]
-    fn modulo_integer_i64_cold(number: f64, modulo: f64) -> i64 {
-        modulo_integer(number, modulo) as i64
-    }
-    #[inline(always)]
-    fn to_int64_mod(number: f64, modulo: f64) -> i64 {
-        if number.abs() < EXACT_INT_BOUND {
-            number as i64
-        } else {
-            modulo_integer_i64_cold(number, modulo)
-        }
-    }
     match native {
         NativeFunction::Uint8Array => {
             if let Some(slot) = bytes.get_mut(byte_index) {
@@ -348,12 +741,13 @@ fn write_coerced_number_element(
 }
 
 /// IntegerIndexedElementGet by a `usize` index, skipping the string round-trip
-/// of `canonical_numeric_index` and resolving slots + buffer in a single borrow
+/// of `canonical_numeric_index` and resolving slots + buffer in a single lookup
 /// with zero `Rc` clones. A typed array's integer index is owned by the exotic
 /// `[[Get]]`, so an out-of-range or detached read yields `undefined` (never a
 /// prototype lookup). Used by the VM's integer-index fast path.
+#[inline]
 pub(crate) fn integer_indexed_value(object: &ObjectRef, index: usize) -> Value {
-    get_view_element(object, index)
+    try_read_index_fast(object, index).unwrap_or_else(|| get_view_element(object, index))
 }
 
 /// Performs the integer-indexed write for `key = value` on a branded typed
@@ -420,22 +814,96 @@ pub(crate) fn set_integer_indexed_element(
     Ok(true)
 }
 
-/// Attempts IntegerIndexedElementSet for primitive values that need no
-/// environment-backed coercion. `None` means the caller must use the generic
-/// path so objects and cross-kind BigInt/Number errors keep their observable
-/// conversion behavior; `Some(false)` is an immutable-storage rejection.
-///
-/// Resolves `TypedArraySlots` once with zero `Rc<ObjectRef>` buffer clones and
-/// borrows the backing buffer once.
-pub(crate) fn try_set_integer_indexed_primitive_element(
+/// Inlineable fast path for `IntegerIndexedElementSet` with primitive values
+/// on fixed-length non-resizable ordinary ArrayBuffer views. Rejects immutable
+/// buffers before coercion, handles detached/OOB no-ops, and writes directly to
+/// the shared `Cell<u8>` backing without `RefCell` borrowing.
+#[inline(always)]
+pub(crate) fn try_set_integer_indexed_primitive_element_fast(
     object: &ObjectRef,
     index: usize,
     value: &Value,
 ) -> Option<bool> {
     let slots = object.typed_array_slots()?;
+    if let Some(backing) = slots.fixed_backing() {
+        let state = backing.first()?.get();
+        if (state & FIXED_BACKING_IMMUTABLE) != 0 {
+            return Some(false);
+        }
+        if slots.kind.is_big_int() {
+            return try_set_bigint_fixed_backing_cold(slots, backing, state, index, value);
+        }
+        let number = match value.view() {
+            crate::ValueView::Number(number) => number,
+            crate::ValueView::Boolean(b) => f64::from(b),
+            crate::ValueView::Null => 0.0,
+            crate::ValueView::Undefined => f64::NAN,
+            crate::ValueView::String(text) => parse_string_primitive_number_cold(text)?,
+            _ => return None,
+        };
+        if (state & FIXED_BACKING_DETACHED) != 0 || index >= slots.fixed_length {
+            return Some(true);
+        }
+        write_coerced_number_cells(
+            slots.kind,
+            backing,
+            slots.byte_offset_plus_hdr,
+            index,
+            number,
+        );
+        return Some(true);
+    }
+    try_set_integer_indexed_primitive_element_slow(slots, index, value)
+}
+
+/// Attempts IntegerIndexedElementSet for primitive values that need no
+/// environment-backed coercion. `None` means the caller must use the generic
+/// path so objects and cross-kind BigInt/Number errors keep their observable
+/// conversion behavior; `Some(false)` is an immutable-storage rejection.
+pub(crate) fn try_set_integer_indexed_primitive_element(
+    object: &ObjectRef,
+    index: usize,
+    value: &Value,
+) -> Option<bool> {
+    try_set_integer_indexed_primitive_element_fast(object, index, value)
+}
+
+#[cold]
+#[inline(never)]
+fn try_set_bigint_fixed_backing_cold(
+    slots: &TypedArraySlots,
+    backing: &[Cell<u8>],
+    state: u8,
+    index: usize,
+    value: &Value,
+) -> Option<bool> {
+    let crate::ValueView::BigInt(big) = value.view() else {
+        return None;
+    };
+    if (state & FIXED_BACKING_DETACHED) != 0 || index >= slots.fixed_length {
+        return Some(true);
+    }
+    let coerced = Value::bigint(wrap_big_int(slots.native, big.as_ref().clone()));
+    write_cell_element_all_kinds(
+        slots.kind,
+        backing,
+        slots.byte_offset_plus_hdr,
+        index,
+        &coerced,
+    );
+    Some(true)
+}
+
+#[cold]
+#[inline(never)]
+fn try_set_integer_indexed_primitive_element_slow(
+    slots: &TypedArraySlots,
+    index: usize,
+    value: &Value,
+) -> Option<bool> {
     let buffer = slots.buffer_ref();
-    let native = slots.kind;
-    if is_big_int_kind(native) {
+    let native = slots.native;
+    if slots.kind.is_big_int() {
         return try_set_integer_indexed_bigint_primitive(slots, index, value);
     }
     let number = match value.view() {
@@ -448,7 +916,7 @@ pub(crate) fn try_set_integer_indexed_primitive_element(
             return array_buffer::is_immutable(buffer).then_some(false);
         }
     };
-    let shift = bytes_per_element_shift(native);
+    let shift = slots.kind.shift();
     let written = buffer.with_attached_mutable_buffer_bytes(|bytes| {
         if index < slots.effective_length(bytes.len(), shift) {
             let byte_index = slots.byte_offset + (index << shift);
@@ -467,7 +935,7 @@ fn parse_string_primitive_number_cold(text: &crate::JsString) -> Option<f64> {
 #[cold]
 #[inline(never)]
 fn try_set_integer_indexed_bigint_primitive(
-    slots: &super::TypedArraySlots,
+    slots: &TypedArraySlots,
     index: usize,
     value: &Value,
 ) -> Option<bool> {
@@ -475,9 +943,9 @@ fn try_set_integer_indexed_bigint_primitive(
     let crate::ValueView::BigInt(big) = value.view() else {
         return array_buffer::is_immutable(buffer).then_some(false);
     };
-    let native = slots.kind;
+    let native = slots.native;
     let coerced = Value::bigint(wrap_big_int(native, big.as_ref().clone()));
-    let shift = bytes_per_element_shift(native);
+    let shift = slots.kind.shift();
     let written = buffer.with_attached_mutable_buffer_bytes(|bytes| {
         if index < slots.effective_length(bytes.len(), shift) {
             let byte_index = slots.byte_offset + (index << shift);
@@ -601,8 +1069,24 @@ pub(crate) fn get_view_element(object: &ObjectRef, index: usize) -> Value {
     let Some(slots) = object.typed_array_slots() else {
         return Value::undefined();
     };
-    let native = slots.kind;
-    let shift = bytes_per_element_shift(native);
+    if let Some(backing) = slots.fixed_backing() {
+        if backing
+            .first()
+            .is_none_or(|state| (state.get() & FIXED_BACKING_DETACHED) != 0)
+            || index >= slots.fixed_length
+        {
+            return Value::undefined();
+        }
+        return read_cell_element_all_kinds(
+            slots.kind,
+            slots.native,
+            backing,
+            slots.byte_offset_plus_hdr,
+            index,
+        );
+    }
+    let native = slots.native;
+    let shift = slots.kind.shift();
     slots
         .buffer_ref()
         .with_attached_buffer_bytes(|bytes| {
@@ -621,6 +1105,33 @@ pub(crate) fn get_view_element(object: &ObjectRef, index: usize) -> Value {
 /// [`get_view_element`]: a `(0..length).map(get_view_element)` snapshot would
 /// re-decode the whole byte string per element (O(n^2)); this stays O(n).
 pub(crate) fn read_view_elements(object: &ObjectRef, start: usize, count: usize) -> Vec<Value> {
+    if let Some(slots) = object.typed_array_slots()
+        && let Some(backing) = slots.fixed_backing()
+    {
+        if backing
+            .first()
+            .is_none_or(|state| (state.get() & FIXED_BACKING_DETACHED) != 0)
+        {
+            return std::iter::repeat_n(zero_value(slots.native), count).collect();
+        }
+        let length = slots.fixed_length;
+        return (0..count)
+            .map(|offset| {
+                let index = start + offset;
+                if index < length {
+                    read_cell_element_all_kinds(
+                        slots.kind,
+                        slots.native,
+                        backing,
+                        slots.byte_offset_plus_hdr,
+                        index,
+                    )
+                } else {
+                    zero_value(slots.native)
+                }
+            })
+            .collect();
+    }
     let native = typed_array_kind(object);
     let buffer =
         super::typed_array_buffer(object).filter(|buffer| !array_buffer::is_detached(buffer));
@@ -656,6 +1167,32 @@ pub(crate) fn set_view_elements<I>(object: &ObjectRef, start: usize, values: I)
 where
     I: IntoIterator<Item = Value>,
 {
+    if let Some(slots) = object.typed_array_slots()
+        && let Some(backing) = slots.fixed_backing()
+    {
+        if backing
+            .first()
+            .is_none_or(|state| (state.get() & FIXED_BACKING_DETACHED) != 0)
+        {
+            for _ in values {}
+            return;
+        }
+        let length = slots.fixed_length;
+        for (offset, value) in values.into_iter().enumerate() {
+            let index = start + offset;
+            if index >= length {
+                continue;
+            }
+            write_cell_element_all_kinds(
+                slots.kind,
+                backing,
+                slots.byte_offset_plus_hdr,
+                index,
+                &value,
+            );
+        }
+        return;
+    }
     let native = typed_array_kind(object);
     let element = bytes_per_element(native);
     let base = typed_array_byte_offset(object);
@@ -688,8 +1225,26 @@ fn set_view_element(object: &ObjectRef, index: usize, value: Value) {
     let Some(slots) = object.typed_array_slots() else {
         return;
     };
-    let native = slots.kind;
-    let shift = bytes_per_element_shift(native);
+    if let Some(backing) = slots.fixed_backing() {
+        let Some(state) = backing.first() else {
+            return;
+        };
+        if (state.get() & (FIXED_BACKING_IMMUTABLE | FIXED_BACKING_DETACHED)) != 0
+            || index >= slots.fixed_length
+        {
+            return;
+        }
+        write_cell_element_all_kinds(
+            slots.kind,
+            backing,
+            slots.byte_offset_plus_hdr,
+            index,
+            &value,
+        );
+        return;
+    }
+    let native = slots.native;
+    let shift = slots.kind.shift();
     let _ = slots
         .buffer_ref()
         .with_attached_mutable_buffer_bytes(|bytes| {
@@ -926,5 +1481,302 @@ mod tests {
             ),
             Ok(Value::string("1,123,,,0,1,4,456".into()))
         );
+    }
+
+    #[test]
+    fn fast_path_detach_transfer_and_explicit_detach_reads_writes_length() {
+        assert_eq!(
+            crate::eval(
+                r#"
+                // 1. transfer() detaches aliased views (including non-zero byteOffset subarray)
+                const ab1 = new ArrayBuffer(32);
+                const f64 = new Float64Array(ab1);
+                const sub = f64.subarray(1, 3);
+                const u8 = new Uint8Array(ab1);
+                for (let i = 0; i < f64.length; i++) f64[i] = i + 1.5;
+                const beforeSum = f64[0] + sub[0] + sub[1] + f64.length + sub.length;
+                const moved = ab1.transfer();
+                const movedF64 = new Float64Array(moved);
+                // Reads/writes/length after transfer() through both literal and dynamic indices
+                let dynReads = [];
+                for (let i = 0; i < 4; i++) {
+                    f64[i] = 99.5;
+                    sub[i] = 88.5;
+                    dynReads.push(f64[i], sub[i]);
+                }
+                const litAfterTransfer = [f64[0], sub[0], u8[0], f64.length, sub.length, u8.length];
+
+                // 2. transferToFixedLength() also detaches source views
+                const ab2 = new ArrayBuffer(16);
+                const i32 = new Int32Array(ab2);
+                i32[0] = -42; i32[1] = 7;
+                const moved2 = ab2.transferToFixedLength();
+                const movedI32 = new Int32Array(moved2);
+                const afterFixedTransfer = [i32[0], i32[1 | 0], i32.length, movedI32[0], movedI32[1]];
+
+                [
+                    beforeSum,
+                    movedF64[0], movedF64[1], movedF64[2],
+                    dynReads.every(v => v === undefined),
+                    ...litAfterTransfer.map(v => v === undefined ? "u" : String(v)),
+                    ...afterFixedTransfer.map(v => v === undefined ? "u" : String(v)),
+                ].join(",");
+                "#
+            ),
+            Ok(Value::string(
+                "13.5,1.5,2.5,3.5,true,u,u,u,0,0,0,u,u,0,-42,7".into()
+            ))
+        );
+
+        // 3. Explicit host detach (`array_buffer::detach`) immediately invalidates fixed backing
+        let pair = crate::eval(
+            "const ab = new ArrayBuffer(16); const ta = new Int32Array(ab); ta[0] = 10; ta[1] = 20; [ab, ta]",
+        )
+        .unwrap();
+        let arr = pair.as_array().unwrap();
+        let ab_val = arr.get(0).unwrap();
+        let ta_val = arr.get(1).unwrap();
+        let ab_obj = ab_val.as_object().unwrap();
+        let ta_obj = ta_val.as_object().unwrap();
+        assert_eq!(try_read_index_fast(ta_obj, 0), Some(Value::number(10.0)));
+        assert_eq!(try_read_index_fast(ta_obj, 1), Some(Value::number(20.0)));
+        assert_eq!(super::typed_array_length(ta_obj), 4);
+        crate::array_buffer::detach(ab_obj).unwrap();
+        assert_eq!(try_read_index_fast(ta_obj, 0), Some(Value::undefined()));
+        assert_eq!(
+            try_set_integer_indexed_primitive_element_fast(ta_obj, 0, &Value::number(99.0)),
+            Some(true)
+        );
+        assert_eq!(try_read_index_fast(ta_obj, 0), Some(Value::undefined()));
+        assert_eq!(super::typed_array_length(ta_obj), 0);
+    }
+
+    #[test]
+    fn fast_path_resizable_shrink_mid_loop_fixed_and_tracking_views() {
+        assert_eq!(
+            crate::eval(
+                r#"
+                const rab = new ArrayBuffer(32, { maxByteLength: 64 });
+                const fixed = new Int32Array(rab, 8, 4); // bytes 8..24
+                const track = new Int32Array(rab, 8);    // tracks bytes 8..byteLength
+                for (let i = 0; i < 4; i++) fixed[i] = (i + 1) * 10;
+
+                // Shrink mid-loop so fixed goes OOB at i === 2 while track shrinks to length 2
+                const fixedSeen = [];
+                const trackSeen = [];
+                const fixedLens = [];
+                const trackLens = [];
+                for (let i = 0; i < 5; i++) {
+                    if (i === 2) rab.resize(16); // bytes 8..16 => fixed OOB (len 0), track len 2
+                    fixedSeen.push(fixed[i] === undefined ? "u" : String(fixed[i]));
+                    trackSeen.push(track[i] === undefined ? "u" : String(track[i]));
+                    fixedLens.push(fixed.length);
+                    trackLens.push(track.length);
+                    fixed[i] = 999; // dropped once OOB
+                    track[i] = 500 + i; // dropped for i >= 2
+                }
+
+                // Regrow buffer: fixed recovers and sees track's writes at 0..2, original 30/40 cleared to 0
+                rab.resize(28);
+                const afterRegrow = [fixed.length, track.length, fixed[0], fixed[1], fixed[2], fixed[3], track[4]];
+                [
+                    fixedSeen.join("/"),
+                    trackSeen.join("/"),
+                    fixedLens.join("/"),
+                    trackLens.join("/"),
+                    afterRegrow.join("/"),
+                ].join("|");
+                "#
+            ),
+            Ok(Value::string(
+                "10/20/u/u/u|10/20/u/u/u|4/4/0/0/0|6/6/2/2/2|4/5/500/501/0/0/0".into()
+            ))
+        );
+    }
+
+    #[test]
+    fn fast_path_oob_negative_non_integer_and_neg_zero_indices() {
+        assert_eq!(
+            crate::eval(
+                r#"
+                const ta = new Float64Array([11.5, 22.5, 33.5]);
+                let protoHits = 0;
+                for (const k of ["-1", "-0", "1.5", "3", "99", "NaN", "Infinity"]) {
+                    Object.defineProperty(Float64Array.prototype, k, {
+                        configurable: true,
+                        get() { protoHits++; return 777; },
+                    });
+                }
+                const negZero = -0;
+                const negOne = -1;
+                const frac = 1.5;
+                const oob = 3;
+                const huge = 2_000_000;
+                const res = [
+                    ta[negZero],       // ToPropertyKey(-0) === "0" => 11.5
+                    ta["-0"],          // CanonicalNumericIndexString "-0" => undefined
+                    ta[negOne],        // -1 => undefined
+                    ta[-1],            // literal -1 => undefined
+                    ta[frac],          // 1.5 => undefined
+                    ta[1.5],           // literal 1.5 => undefined
+                    ta[NaN],           // NaN => undefined
+                    ta[Infinity],      // Infinity => undefined
+                    ta[oob],           // OOB 3 => undefined
+                    ta[3],             // literal OOB 3 => undefined
+                    ta[huge],          // > MAX_DENSE_STORAGE_LENGTH => undefined
+                ];
+                // Writes to invalid/OOB canonical indices must not create ordinary properties
+                ta[negOne] = 5;
+                ta[frac] = 6;
+                ta["-0"] = 7;
+                ta[oob] = 8;
+                ta[negZero] = 44.5; // valid write to index 0
+                for (const k of ["-1", "-0", "1.5", "3", "99", "NaN", "Infinity"]) {
+                    delete Float64Array.prototype[k];
+                }
+                [
+                    ...res.map(v => v === undefined ? "u" : String(v)),
+                    ta[0],
+                    Object.prototype.hasOwnProperty.call(ta, "-1"),
+                    Object.prototype.hasOwnProperty.call(ta, "1.5"),
+                    Object.prototype.hasOwnProperty.call(ta, "-0"),
+                    Object.prototype.hasOwnProperty.call(ta, "3"),
+                    protoHits,
+                ].join(",");
+                "#
+            ),
+            Ok(Value::string(
+                "11.5,u,u,u,u,u,u,u,u,u,u,44.5,false,false,false,false,0".into()
+            ))
+        );
+    }
+
+    #[test]
+    fn fast_path_float32_nan_canonicalization_and_rounding() {
+        assert_eq!(
+            crate::eval(
+                r#"
+                const ab = new ArrayBuffer(24);
+                const f32 = new Float32Array(ab);
+                const u32 = new Uint32Array(ab);
+
+                // Precision rounding to binary32
+                f32[0] = 1.1;
+                f32[1] = -0;
+                f32[2] = 1e40;      // overflows f32 to +Infinity
+                f32[3] = NaN;
+                // Write a non-canonical NaN payload via aliased Uint32Array and read via Float32Array
+                u32[4] = 0x7fc12345;
+                u32[5] = 0x7f800001; // signaling NaN bit pattern
+
+                let dynIdx = 0;
+                const rounded = f32[dynIdx];
+                const negZeroPreserved = Object.is(f32[1], -0) && Object.is(f32[1 | 0], -0);
+                const overflowInf = f32[2] === Infinity && f32[2 | 0] === Infinity;
+                const nansOk = Number.isNaN(f32[3]) && Number.isNaN(f32[4 | 0]) && Number.isNaN(f32[5 | 0]);
+                const f32Bits = u32[0]; // IEEE-754 float32(1.1) === 0x3f8ccccd (1066192077)
+                [rounded === Math.fround(1.1), f32Bits, negZeroPreserved, overflowInf, nansOk].join(",");
+                "#
+            ),
+            Ok(Value::string("true,1066192077,true,true,true".into()))
+        );
+    }
+
+    #[test]
+    fn fast_path_uint8_clamped_clamping_and_half_to_even_rounding() {
+        assert_eq!(
+            crate::eval(
+                r#"
+                const c = new Uint8ClampedArray(12);
+                const inputs = [-Infinity, -1, -0.5, 0.5, 1.5, 2.5, 3.5, 4.5, 254.5, 255.5, 300, NaN];
+                for (let i = 0; i < inputs.length; i++) {
+                    c[i] = inputs[i];
+                }
+                const out = [];
+                for (let i = 0; i < c.length; i++) {
+                    out.push(c[i]);
+                }
+                // Also verify literal-index SetPropIndex path
+                c[0] = 2.5;
+                c[1] = 3.5;
+                out.push(c[0], c[1]);
+                out.join(",");
+                "#
+            ),
+            Ok(Value::string("0,0,0,0,2,2,4,4,254,255,255,0,2,4".into()))
+        );
+    }
+
+    #[test]
+    fn fast_path_bigint64_and_biguint64_fallback() {
+        let bi_val = crate::eval(
+            r#"
+            const ab = new ArrayBuffer(24);
+            const bi = new BigInt64Array(ab);
+            const bu = new BigUint64Array(ab);
+            const dv = new DataView(ab);
+            bi[0] = -1n;
+            bi[1] = 0x7fffffffffffffffn;
+            bi[2] = -0x8000000000000000n;
+            const before = [
+                String(bi[0]), String(bu[0]),
+                String(bi[1 | 0]), String(bu[1 | 0]),
+                String(bi[2]), String(dv.getBigInt64(0, true)),
+                bi[3] === undefined,
+            ];
+            dv.setBigUint64(8, 12345678901234567890n, true);
+            const afterDv = [String(bu[1]), String(bi[1])];
+            ab.transfer();
+            const afterDetach = [bi[0] === undefined, bu[0 | 0] === undefined, bi.length, bu.length];
+            [...before, ...afterDv, ...afterDetach].join(",");
+            "#,
+        )
+        .unwrap();
+        assert_eq!(
+            bi_val,
+            Value::string(
+                "-1,18446744073709551615,9223372036854775807,9223372036854775807,-9223372036854775808,-1,true,12345678901234567890,-6101065172474983726,true,true,0,0"
+                    .into()
+            )
+        );
+        // Confirm try_read_index_fast explicitly declines BigInt views so they use fallback.
+        let bi_obj = crate::eval("new BigInt64Array(2)").unwrap();
+        assert!(try_read_index_fast(bi_obj.as_object().unwrap(), 0).is_none());
+        let bu_obj = crate::eval("new BigUint64Array(2)").unwrap();
+        assert!(try_read_index_fast(bu_obj.as_object().unwrap(), 0).is_none());
+    }
+
+    #[test]
+    fn fast_path_shared_array_buffer_fallback() {
+        let res = crate::eval(
+            r#"
+            const sab = new SharedArrayBuffer(16);
+            const i32 = new Int32Array(sab);
+            const u8 = new Uint8Array(sab);
+            for (let i = 0; i < i32.length; i++) i32[i] = (i + 1) * 1000;
+            const readBack = [i32[0], i32[1 | 0], i32[2], i32[3], i32[4] === undefined, u8[0], i32.length];
+
+            // Growable SharedArrayBuffer with length-tracking view
+            const gsab = new SharedArrayBuffer(8, { maxByteLength: 16 });
+            const gtrack = new Int32Array(gsab);
+            gtrack[0] = 7;
+            gtrack[1] = 8;
+            const preGrow = [gtrack.length, gtrack[2] === undefined];
+            gsab.grow(16);
+            gtrack[2] = 9;
+            gtrack[3] = 10;
+            const postGrow = [gtrack.length, gtrack[2 | 0], gtrack[3]];
+
+            [...readBack, ...preGrow, ...postGrow].join(",");
+            "#,
+        )
+        .unwrap();
+        assert_eq!(
+            res,
+            Value::string("1000,2000,3000,4000,true,232,4,2,true,4,9,10".into())
+        );
+        // Confirm try_read_index_fast declines SharedArrayBuffer-backed views.
+        let sab_view = crate::eval("new Int32Array(new SharedArrayBuffer(16))").unwrap();
+        assert!(try_read_index_fast(sab_view.as_object().unwrap(), 0).is_none());
     }
 }

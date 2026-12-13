@@ -833,10 +833,16 @@ pub(super) fn try_fast_set_index(
     let obj_is_this = (flags & FLAG_SET_NAMED_OBJ_THIS) != 0;
     let val_is_local = (flags & FLAG_SET_NAMED_VAL_LOCAL) != 0;
     let discard_res = (flags & FLAG_SET_DISCARD) != 0;
-    if obj_is_local && (obj_reg >= 128 || (active.fast_read_locals & (1_u128 << obj_reg)) == 0) {
+    if obj_is_local
+        && !active.fast_read_slot_hot(obj_reg as usize)
+        && (obj_reg >= 128 || (active.fast_read_locals & (1_u128 << obj_reg)) == 0)
+    {
         return false;
     }
-    if val_is_local && (val_reg >= 128 || (active.fast_read_locals & (1_u128 << val_reg)) == 0) {
+    if val_is_local
+        && !active.fast_read_slot_hot(val_reg as usize)
+        && (val_reg >= 128 || (active.fast_read_locals & (1_u128 << val_reg)) == 0)
+    {
         return false;
     }
     if obj_is_this {
@@ -966,7 +972,7 @@ fn try_fast_set_typed_array_index(
     let Some(object) = (regs[obj_reg as usize]).as_object() else {
         return false;
     };
-    if crate::typed_array::try_set_integer_indexed_primitive_element(
+    if crate::typed_array::try_set_integer_indexed_primitive_element_fast(
         object,
         index,
         &regs[val_reg as usize],
@@ -977,10 +983,10 @@ fn try_fast_set_typed_array_index(
         let discard_res = (flags & FLAG_SET_DISCARD) != 0;
         if discard_res {
             if !val_is_local {
-                clear_slot(&mut regs[val_reg as usize]);
+                clear_slot_cold(&mut regs[val_reg as usize]);
             }
             if !obj_is_local {
-                clear_slot(&mut regs[obj_reg as usize]);
+                clear_slot_cold(&mut regs[obj_reg as usize]);
             }
         } else {
             let out = if val_is_local {
@@ -989,7 +995,7 @@ fn try_fast_set_typed_array_index(
                 std::mem::replace(&mut regs[val_reg as usize], Value::undefined())
             };
             if !obj_is_local && dst != obj_reg {
-                clear_slot(&mut regs[obj_reg as usize]);
+                clear_slot_cold(&mut regs[obj_reg as usize]);
             }
             store_slot(&mut regs[dst as usize], out);
         }
@@ -1151,8 +1157,25 @@ pub(super) fn try_fast_set_prop(
     let val_is_local = (flags & FLAG_SET_VAL_LOCAL) != 0;
     let discard_res = (flags & FLAG_SET_DISCARD) != 0;
     let obj_reg = if obj_is_local {
-        let o = (imm & 0xffff) as u16;
-        if o >= 128 || (active.fast_read_locals & (1_u128 << o)) == 0 {
+        (imm & 0xffff) as u16
+    } else {
+        dst
+    };
+    let key_reg = if key_is_local {
+        (imm >> 16) as u16
+    } else {
+        key_or_zero
+    };
+    if !active.fast_read_opt_three_hot(
+        obj_reg as usize,
+        obj_is_local,
+        key_reg as usize,
+        key_is_local,
+        val_reg as usize,
+        val_is_local,
+    ) {
+        if obj_is_local && (obj_reg >= 128 || (active.fast_read_locals & (1_u128 << obj_reg)) == 0)
+        {
             return try_fast_set_prop_captured(
                 regs,
                 active,
@@ -1164,21 +1187,14 @@ pub(super) fn try_fast_set_prop(
                 flags,
             );
         }
-        o
-    } else {
-        dst
-    };
-    let key_reg = if key_is_local {
-        let k = (imm >> 16) as u16;
-        if k >= 128 || (active.fast_read_locals & (1_u128 << k)) == 0 {
+        if key_is_local && (key_reg >= 128 || (active.fast_read_locals & (1_u128 << key_reg)) == 0)
+        {
             return false;
         }
-        k
-    } else {
-        key_or_zero
-    };
-    if val_is_local && (val_reg >= 128 || (active.fast_read_locals & (1_u128 << val_reg)) == 0) {
-        return false;
+        if val_is_local && (val_reg >= 128 || (active.fast_read_locals & (1_u128 << val_reg)) == 0)
+        {
+            return false;
+        }
     }
     let Some(number) = (regs[key_reg as usize]).as_number() else {
         return try_fast_set_string_prop(regs, realm, dst, obj_reg, key_reg, val_reg, flags);
@@ -1352,7 +1368,7 @@ fn try_fast_set_typed_array_prop(
     let Some(object) = (regs[obj_reg as usize]).as_object() else {
         return false;
     };
-    if crate::typed_array::try_set_integer_indexed_primitive_element(
+    if crate::typed_array::try_set_integer_indexed_primitive_element_fast(
         object,
         index,
         &regs[val_reg as usize],
@@ -1363,10 +1379,10 @@ fn try_fast_set_typed_array_prop(
         let discard_res = (flags & FLAG_SET_DISCARD) != 0;
         if discard_res {
             if !val_is_local {
-                clear_slot(&mut regs[val_reg as usize]);
+                clear_slot_cold(&mut regs[val_reg as usize]);
             }
             if !obj_is_local {
-                clear_slot(&mut regs[obj_reg as usize]);
+                clear_slot_cold(&mut regs[obj_reg as usize]);
             }
         } else {
             let out = if val_is_local {
@@ -1375,7 +1391,7 @@ fn try_fast_set_typed_array_prop(
                 std::mem::replace(&mut regs[val_reg as usize], Value::undefined())
             };
             if !obj_is_local && dst != obj_reg {
-                clear_slot(&mut regs[obj_reg as usize]);
+                clear_slot_cold(&mut regs[obj_reg as usize]);
             }
             store_slot(&mut regs[dst as usize], out);
         }
@@ -1438,7 +1454,10 @@ pub(super) fn try_fast_get_index<'s, const SLOW: bool>(
             crate::ValueView::Object(object)
                 if crate::typed_array::is_typed_array_object(object) =>
             {
-                Some(crate::typed_array::integer_indexed_value(object, index))
+                Some(
+                    crate::typed_array::try_read_index_fast(object, index)
+                        .unwrap_or_else(|| crate::typed_array::get_view_element(object, index)),
+                )
             }
             crate::ValueView::String(text) => text
                 .unit_at(index)
@@ -1468,12 +1487,15 @@ fn read_computed_prop_refs(obj_ref: &Value, key_ref: &Value) -> Option<Value> {
                 return None;
             }
             match obj_ref.view() {
-                crate::ValueView::Array(elements) => elements.direct_dense_index_value(index),
                 crate::ValueView::Object(object)
                     if crate::typed_array::is_typed_array_object(object) =>
                 {
-                    Some(crate::typed_array::integer_indexed_value(object, index))
+                    Some(
+                        crate::typed_array::try_read_index_fast(object, index)
+                            .unwrap_or_else(|| crate::typed_array::get_view_element(object, index)),
+                    )
                 }
+                crate::ValueView::Array(elements) => elements.direct_dense_index_value(index),
                 crate::ValueView::String(text) => text
                     .unit_at(index)
                     .map(|u| Value::string(crate::JsString::from_code_unit(u))),
@@ -1573,12 +1595,21 @@ pub(super) fn try_fast_get_prop(
     let obj_is_local = (flags & 0x01) != 0;
     let key_is_local = (flags & 0x02) != 0;
     let assign_dst = (flags & 0x80) != 0;
-    if assign_dst && (dst >= 128 || (active.fast_assign_locals & (1_u128 << dst)) == 0) {
+    if assign_dst
+        && !active.fast_assign_slot_hot(dst as usize)
+        && (dst >= 128 || (active.fast_assign_locals & (1_u128 << dst)) == 0)
+    {
         return false;
     }
-    if (key_is_local && (key_reg >= 128 || (active.fast_read_locals & (1_u128 << key_reg)) == 0))
+    if !active.fast_read_opt_two_hot(
+        obj_reg as usize,
+        obj_is_local,
+        key_reg as usize,
+        key_is_local,
+    ) && ((key_is_local
+        && (key_reg >= 128 || (active.fast_read_locals & (1_u128 << key_reg)) == 0))
         || (obj_is_local
-            && (obj_reg >= 128 || (active.fast_read_locals & (1_u128 << obj_reg)) == 0))
+            && (obj_reg >= 128 || (active.fast_read_locals & (1_u128 << obj_reg)) == 0)))
     {
         return try_fast_get_prop_captured(regs, active, meta, dst, obj_reg, key_reg, flags);
     }
@@ -1587,10 +1618,10 @@ pub(super) fn try_fast_get_prop(
         return false;
     };
     if !key_is_local && dst != key_reg {
-        clear_slot(&mut regs[key_reg as usize]);
+        clear_slot_cold(&mut regs[key_reg as usize]);
     }
     if !obj_is_local && dst != obj_reg {
-        clear_slot(&mut regs[obj_reg as usize]);
+        clear_slot_cold(&mut regs[obj_reg as usize]);
     }
     if assign_dst {
         crate::diagnostics::count!(authoritative_assign_local_hits);
