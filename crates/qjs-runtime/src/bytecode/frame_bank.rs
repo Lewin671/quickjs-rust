@@ -471,7 +471,7 @@ impl FrameStorage {
         self.unflagged_owner.set(UNFLAGGED_OWNER_NONE);
         if state != UNFLAGGED_OWNER_MANY {
             let idx = state as usize;
-            if idx < self.frames.len() {
+            if idx < self.frames.len() && self.owner_at(idx).is_some() {
                 self.frames[idx].flags = (self.frames[idx].flags | HAS_OWNER) & !EXEC_STATIC_ACTIVE;
             }
             return;
@@ -898,6 +898,9 @@ impl FrameStorage {
             }
             if has_owners {
                 self.clear_owner(idx);
+                if self.unflagged_owner.get() as usize == idx {
+                    self.unflagged_owner.set(UNFLAGGED_OWNER_NONE);
+                }
             }
         }
         if boundary_depth == 0 {
@@ -1854,5 +1857,32 @@ mod owner_tests {
         )
         .expect("evaluates");
         assert_eq!(val, Value::number(150.0));
+    }
+
+    #[test]
+    fn unwind_to_clears_stale_unflagged_owner_before_frame_slot_reuse() {
+        let mut root = crate::context::HostRoot::script();
+        let script = qjs_parser::parse_script(
+            "let dup = 1;\n\
+             function mapFn() { (0, eval)('var dup = 2;'); }\n\
+             function retFn() { var t = typeof totallyUndeclaredVar; return { value: t, done: true }; }\n\
+             var iter = {};\n\
+             iter[Symbol.iterator] = function() { return this; };\n\
+             iter.next = function() { return { value: 1, done: false }; };\n\
+             iter.return = retFn;\n\
+             let caught = '';\n\
+             try { Array.from(iter, mapFn); } catch (e) { caught = e.name; }\n\
+             caught;",
+        )
+        .expect("parses");
+        let code = crate::compile_script(&script).expect("compiles");
+        let val = crate::bytecode::eval_bytecode_in_realm(
+            &code,
+            root.activation.realm(),
+            &mut root.runtime,
+            None,
+        )
+        .expect("evaluates without panic");
+        assert_eq!(val, Value::string_from_utf8("SyntaxError"));
     }
 }
