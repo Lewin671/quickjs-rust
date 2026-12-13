@@ -16,9 +16,10 @@
 //!   (such as an interrupt handler or module resolver) keeps `live_services > 0`
 //!   and therefore retains the runtime until the callback is cleared or dropped.
 //! - Each non-first `Realm` adds `CHILD_REALM_DEBT` (`4_096` in `gc.rs`) to
-//!   allocation debt, so `$262.createRealm`-heavy runs do a full GC roughly
-//!   every 8 realms at quiescent job boundaries (such as `Realm::eval`), in
-//!   addition to explicit `Runtime::collect_garbage` and runtime drop.
+//!   allocation debt, so `$262.createRealm`-heavy runs trigger automatic
+//!   collection against the live-proportional debt threshold at quiescent
+//!   turn/job/realm-creation boundaries, in addition to explicit
+//!   `Runtime::collect_garbage` and runtime drop.
 //! - When the last embedder handle drops (`live_services == 0`),
 //!   `RuntimeServices::drop` invokes `RuntimeGroup::teardown_when_orphaned`:
 //!   each realm's global environment is torn down (emptying the global object's
@@ -146,6 +147,7 @@ impl Runtime {
     /// runtime's atom domain so objects and functions can cross between realms.
     #[must_use]
     pub fn create_realm(&self) -> Realm {
+        RuntimeGroup::for_atoms(&self.atoms).collect_for_debt_if_quiescent();
         let (raw_realm, global) = new_uninitialized_realm(&self.atoms);
         {
             let mut services = self.services.borrow_mut();

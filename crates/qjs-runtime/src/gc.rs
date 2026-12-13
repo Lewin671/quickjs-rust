@@ -3,9 +3,10 @@
 //! Reference counting (`Rc`) reclaims acyclic values immediately on last-owner drop.
 //! Cycle-capable heap allocations (including [`RealmState`]) register non-owning
 //! `Weak` handles in [`GcWeakLists`] on [`AtomDomain`]. At explicit GC calls
-//! (`Runtime::collect_garbage`, `$262.gc()`), quiescent job boundaries once
-//! allocation debt exceeds [`AUTO_GC_DEBT_THRESHOLD`], or orphan teardown when
-//! the last [`RuntimeServices`] handle drops:
+//! (`Runtime::collect_garbage`, `$262.gc()`), quiescent turn/job boundaries once
+//! allocation debt exceeds the live-proportional threshold (floor
+//! [`AUTO_GC_MIN_DEBT_THRESHOLD`]), or orphan teardown when the last
+//! [`RuntimeServices`] handle drops:
 //!
 //! 1. Live registered roots are upgraded and transitively expanded strictly
 //!    within `group.atoms()` across all shared `Rc` edges into a deduplicated
@@ -145,12 +146,25 @@ impl Hasher for GcIdHasher {
 
 type GcIdentityMap<V> = HashMap<(u8, usize), V, BuildHasherDefault<GcIdHasher>>;
 
-pub(crate) const AUTO_GC_DEBT_THRESHOLD: usize = 32_768;
+/// Minimum allocation debt before automatic cycle collection triggers.
+/// After each collection, the threshold adjusts dynamically to
+/// `max(AUTO_GC_MIN_DEBT_THRESHOLD, surviving_tracked + surviving_tracked / 2)`
+/// (matching QuickJS-NG's live-proportional trigger), so large live heaps
+/// amortize GC cost without repeated futile scans and shrinking heaps return
+/// to the floor.
+pub(crate) const AUTO_GC_MIN_DEBT_THRESHOLD: usize = 32_768;
 /// Each non-first realm adds `CHILD_REALM_DEBT` (`4_096`) to allocation debt, so
 /// `$262.createRealm`-heavy runs trigger a full GC roughly every 8 realms at
-/// quiescent job boundaries (`32_768 / 4_096 = 8`).
+/// quiescent boundaries (`32_768 / 4_096 = 8`).
 const CHILD_REALM_DEBT: usize = 4_096;
 const INITIAL_PRUNE_THRESHOLD: usize = 4_096;
+
+#[inline]
+pub(crate) fn compute_next_debt_threshold(surviving_tracked: usize) -> usize {
+    surviving_tracked
+        .saturating_add(surviving_tracked / 2)
+        .max(AUTO_GC_MIN_DEBT_THRESHOLD)
+}
 
 struct WeakBucket<W> {
     items: Vec<W>,
@@ -209,10 +223,14 @@ struct OrphanRoot {
     internal_refs: usize,
 }
 
-#[derive(Default)]
 pub(crate) struct GcWeakLists {
     busy: Cell<bool>,
     allocation_debt: Cell<usize>,
+    debt_threshold: Cell<usize>,
+    #[cfg(test)]
+    normal_collections: Cell<usize>,
+    #[cfg(test)]
+    orphan_collections: Cell<usize>,
     objects: RefCell<WeakBucket<ObjectWeakRef>>,
     arrays: RefCell<WeakBucket<ArrayWeakRef>>,
     functions: RefCell<WeakBucket<FunctionWeakRef>>,
@@ -226,6 +244,33 @@ pub(crate) struct GcWeakLists {
     bound_caches: RefCell<WeakBucket<BoundDomainCaches>>,
     object_shapes: RefCell<WeakBucket<Weak<ObjectLiteralShape>>>,
     orphan_roots: RefCell<Vec<OrphanRoot>>,
+}
+
+impl Default for GcWeakLists {
+    fn default() -> Self {
+        Self {
+            busy: Cell::new(false),
+            allocation_debt: Cell::new(0),
+            debt_threshold: Cell::new(AUTO_GC_MIN_DEBT_THRESHOLD),
+            #[cfg(test)]
+            normal_collections: Cell::new(0),
+            #[cfg(test)]
+            orphan_collections: Cell::new(0),
+            objects: RefCell::default(),
+            arrays: RefCell::default(),
+            functions: RefCell::default(),
+            proxies: RefCell::default(),
+            maps: RefCell::default(),
+            sets: RefCell::default(),
+            weak_maps: RefCell::default(),
+            weak_sets: RefCell::default(),
+            finalization_registries: RefCell::default(),
+            realms: RefCell::default(),
+            bound_caches: RefCell::default(),
+            object_shapes: RefCell::default(),
+            orphan_roots: RefCell::default(),
+        }
+    }
 }
 
 impl GcWeakLists {
@@ -243,8 +288,51 @@ impl GcWeakLists {
     }
 
     #[inline]
+    pub(crate) fn should_collect_for_debt(&self) -> bool {
+        self.allocation_debt.get() >= self.debt_threshold.get()
+    }
+
+    #[inline]
+    #[cfg(test)]
     pub(crate) fn allocation_debt(&self) -> usize {
         self.allocation_debt.get()
+    }
+
+    #[inline]
+    #[cfg(test)]
+    pub(crate) fn debt_threshold(&self) -> usize {
+        self.debt_threshold.get()
+    }
+
+    #[inline]
+    #[cfg(test)]
+    pub(crate) fn normal_collection_count(&self) -> usize {
+        self.normal_collections.get()
+    }
+
+    #[inline]
+    #[cfg(test)]
+    pub(crate) fn orphan_collection_count(&self) -> usize {
+        self.orphan_collections.get()
+    }
+
+    #[inline]
+    #[cfg(test)]
+    pub(crate) fn total_collection_count(&self) -> usize {
+        self.normal_collections
+            .get()
+            .saturating_add(self.orphan_collections.get())
+    }
+
+    /// Returns `true` if at least one `FinalizationRegistry` in this domain is
+    /// still alive, pruning any already-dropped weak handles on the way.
+    pub(crate) fn has_live_finalization_registries(&self) -> bool {
+        let mut bucket = self.finalization_registries.borrow_mut();
+        if bucket.items.is_empty() {
+            return false;
+        }
+        bucket.items.retain(ObjectWeakRef::is_alive);
+        !bucket.items.is_empty()
     }
 
     #[inline]
@@ -535,6 +623,21 @@ impl GcNode {
                 | Self::Map(_)
                 | Self::Set(_)
                 | Self::BindingCell(_)
+        )
+    }
+
+    /// Whether this node corresponds to one unit of `GcWeakLists::allocation_debt`
+    /// (the six cycle-tracked JS heap containers registered via `bump_debt()`).
+    #[inline]
+    fn is_tracked_allocation(&self) -> bool {
+        matches!(
+            self,
+            Self::Object(_)
+                | Self::Array(_)
+                | Self::Function(_)
+                | Self::Proxy(_)
+                | Self::Map(_)
+                | Self::Set(_)
         )
     }
 
@@ -1189,6 +1292,7 @@ fn sweep_orphaned_foreign_domains(
         if foreign_group.live_services() != 0 {
             continue;
         }
+        foreign_group.mark_orphaned();
         foreign_group.clear_kept_objects();
         foreign_group.clear_promise_jobs();
         collect_cycles_and_sweep_inner(&foreign_group, true, visited_domains);
@@ -1208,10 +1312,70 @@ fn collect_cycles_and_sweep_inner(
     let _busy_guard = BusyGuard(&gc.busy);
     visited_domains.push(atoms.identity_ptr());
     gc.allocation_debt.set(0);
+    if arm_orphan_roots {
+        #[cfg(test)]
+        gc.orphan_collections
+            .set(gc.orphan_collections.get().saturating_add(1));
+        crate::diagnostics::count!(gc_orphan_collections);
+    } else {
+        #[cfg(test)]
+        gc.normal_collections
+            .set(gc.normal_collections.get().saturating_add(1));
+        crate::diagnostics::count!(gc_normal_collections);
+    }
 
     // Release cached shape transitions whose only strong reference is the LRU cache
     // so any Symbol keys held solely by dead shapes drop before snapshotting.
     atoms.sweep_unused_retained_layouts();
+
+    let mut foreign_domains: Vec<AtomDomain> = Vec::new();
+    let mut deferred_teardown: Vec<Value> = Vec::new();
+
+    // On orphan teardown (`live_services == 0`), when no *other* orphaned live
+    // `RuntimeGroup` exists on this thread, there is no orphaned foreign domain
+    // to discover across edges. Clear domain caches and tear down each realm's
+    // global environment *before* snapshotting the weak buckets so acyclic
+    // global trees drop directly via `Rc` instead of entering `nodes`/`index_map`.
+    // When another orphaned group exists on this thread, skip early teardown
+    // and execute the full pre-D1 discovery order across all 34 `GcNode` kinds.
+    let early_orphan_teardown = arm_orphan_roots && !group.has_other_orphaned_groups();
+    if early_orphan_teardown {
+        {
+            let mut caches = gc.bound_caches.borrow_mut();
+            for entry in caches.items.drain(..) {
+                entry.clear_for_domain(atoms);
+            }
+            caches.prune_at = INITIAL_PRUNE_THRESHOLD;
+        }
+        {
+            let mut shapes = gc.object_shapes.borrow_mut();
+            for weak in shapes.items.drain(..) {
+                if let Some(shape) = weak.upgrade() {
+                    shape.clear_for_domain(atoms);
+                }
+            }
+            shapes.prune_at = INITIAL_PRUNE_THRESHOLD;
+        }
+        let mut live_realms = Vec::new();
+        {
+            let mut bucket = gc.realms.borrow_mut();
+            bucket.items.retain(|weak| {
+                let Some(realm) = weak.upgrade() else {
+                    return false;
+                };
+                live_realms.push(realm);
+                true
+            });
+        }
+        for realm in &live_realms {
+            realm.teardown_global_environment(&mut deferred_teardown);
+        }
+        drop(live_realms);
+        if !deferred_teardown.is_empty() {
+            teardown::release(std::mem::take(&mut deferred_teardown));
+        }
+        atoms.sweep_unused_retained_layouts();
+    }
 
     let mut nodes: Vec<SnapshotEntry> = Vec::new();
     let mut index_map: GcIdentityMap<usize> = GcIdentityMap::default();
@@ -1324,7 +1488,6 @@ fn collect_cycles_and_sweep_inner(
     }
 
     // Transitively discover all reachable GcNodes (BindingCells, ScopeLeases, Accessors, etc.).
-    let mut foreign_domains: Vec<AtomDomain> = Vec::new();
     let mut cursor = 0;
     while cursor < nodes.len() {
         let current = nodes[cursor].node.clone();
@@ -1341,29 +1504,28 @@ fn collect_cycles_and_sweep_inner(
         cursor += 1;
     }
 
-    // On orphan teardown (`live_services == 0`), tear down each realm's global
-    // environment, detach `atoms`-owned per-domain IC/shape/template/foreign-clone
-    // caches from bound Bytecode nodes, and demote ModuleGraph cached namespaces
-    // to weak handles before trial-deletion counting. Host-held values keep
-    // their own data and prototype chain, and are no longer pinned by global
-    // bindings or strong namespace caches.
-    let mut deferred_teardown: Vec<Value> = Vec::new();
+    // On orphan teardown (`live_services == 0`), clear any remaining discovered
+    // Bytecode/IC/Template/ModuleGraph caches (and bound_caches/object_shapes +
+    // realm global environments when early teardown was skipped because another
+    // orphaned group exists) before trial-deletion counting.
     if arm_orphan_roots {
-        {
-            let mut caches = gc.bound_caches.borrow_mut();
-            for entry in caches.items.drain(..) {
-                entry.clear_for_domain(atoms);
-            }
-            caches.prune_at = INITIAL_PRUNE_THRESHOLD;
-        }
-        {
-            let mut shapes = gc.object_shapes.borrow_mut();
-            for weak in shapes.items.drain(..) {
-                if let Some(shape) = weak.upgrade() {
-                    shape.clear_for_domain(atoms);
+        if !early_orphan_teardown {
+            {
+                let mut caches = gc.bound_caches.borrow_mut();
+                for entry in caches.items.drain(..) {
+                    entry.clear_for_domain(atoms);
                 }
+                caches.prune_at = INITIAL_PRUNE_THRESHOLD;
             }
-            shapes.prune_at = INITIAL_PRUNE_THRESHOLD;
+            {
+                let mut shapes = gc.object_shapes.borrow_mut();
+                for weak in shapes.items.drain(..) {
+                    if let Some(shape) = weak.upgrade() {
+                        shape.clear_for_domain(atoms);
+                    }
+                }
+                shapes.prune_at = INITIAL_PRUNE_THRESHOLD;
+            }
         }
         for entry in &nodes {
             match &entry.node {
@@ -1517,16 +1679,29 @@ fn collect_cycles_and_sweep_inner(
         }
     }
 
-    // 6. Sever outgoing edges on all unmarked nodes while `nodes` keeps each allocation pinned.
+    // 6. Sever outgoing edges on all unmarked nodes while `nodes` keeps each allocation pinned,
+    //    and update the live-proportional auto-GC threshold from surviving tracked allocations.
+    #[cfg(feature = "perf-counters")]
+    {
+        let snapshot_len = nodes.len() as u64;
+        crate::diagnostics::update(|counters| counters.gc_snapshot_nodes += snapshot_len);
+    }
     let mut reclaimed = 0usize;
+    let mut surviving_tracked = 0usize;
     for entry in &nodes {
-        if !entry.marked {
+        if entry.marked {
+            if entry.node.is_tracked_allocation() {
+                surviving_tracked += 1;
+            }
+        } else {
             if entry.node.is_primary() {
                 reclaimed += 1;
             }
             entry.node.clear_cycle_edges(atoms, &mut deferred_teardown);
         }
     }
+    gc.debt_threshold
+        .set(compute_next_debt_threshold(surviving_tracked));
 
     // Drop snapshot vector and iteratively release any deferred ownership chains.
     drop(nodes);

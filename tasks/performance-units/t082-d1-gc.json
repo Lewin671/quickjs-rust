@@ -1,0 +1,63 @@
+{
+  "schema_version": 3,
+  "unit_kind": "leaf",
+  "artifact_type": "quickjs-performance-unit",
+  "unit_id": "t082-d1-gc",
+  "base_sha": "00b4a03bd785e0f0b1357e46f36e5f399fbf16b6",
+  "queue": {
+    "candidate_sha": "00b4a03bd785e0f0b1357e46f36e5f399fbf16b6",
+    "sha256": "4afbb26d886576b5b6f60b27a3acb7cb77115e4295af555045667d7458a571ff"
+  },
+  "priority": {
+    "mode": "override",
+    "opportunity_ids": [
+      "development/meriyah/parse"
+    ],
+    "rank_ceiling": 10,
+    "override_reason": "T082 Stage D1 selected from the frozen T077/T082 structural NG-gap attribution (tasks/diagnostics/T077-structural-ng-gap/README.md section 6.1): cycle GC consumes 12.5% leaf / ~14.2% inclusive stack on development/meriyah/parse (plus 4.3% on development/papaparse/csv and 10.7% on external/jetstream3-js-subset/cdjs) due to the fixed 32,768 AUTO_GC_DEBT_THRESHOLD and back-to-back exit double-GC. Queue SHA-256 binds the diagnostic inventory pending lead iMac formal queue and screening."
+  },
+  "mechanism": {
+    "summary": "T082 Stage D1 (safe Rust): replace the fixed 32,768 AUTO_GC_DEBT_THRESHOLD with a QuickJS-NG-style live-proportional threshold max(32_768, live + live / 2) measured in surviving tracked heap allocations (Object, Array, Function, Proxy, Map, Set), and eliminate redundant back-to-back full-heap GC on clean single-eval exit by deferring non-FinalizationRegistry end-of-drain debt GC to the next quiescent host or inter-job boundary. Preserves all FinalizationRegistry, WeakRef/ClearKeptObjects, WeakMap/WeakSet, multi-eval, child-realm, and orphan-teardown semantics. RSS defaults: per-case <= 1.10 and development geomean <= 1.05.",
+    "generality": "Admission depends strictly on heap allocation debt, surviving tracked object count after collection, live FinalizationRegistry presence, and Runtime/Realm lifecycle state (js_frames == 0, live_services == 0). Zero benchmark names, source shapes, bytecode templates, unsafe code, VM dispatch changes, or new dependencies.",
+    "semantic_risks": [
+      "Live-proportional threshold must grow and shrink based on actual surviving tracked allocations so dropping a large live heap restores the 32,768 floor and avoids RSS inflation.",
+      "Child-realm-heavy workloads ($262.createRealm with CHILD_REALM_DEBT) and cyclic garbage loops must continue triggering timely automatic collection without unbounded memory growth.",
+      "FinalizationRegistry cleanup callbacks must still be enqueued and drained before eval returns when a live registry exists and debt exceeds threshold, and ClearKeptObjects timing at every job boundary must strictly match ECMA-262.",
+      "Orphan teardown on Runtime/Realm drop must preserve host-held Value safety, orphan-sweep arming, and cross-runtime foreign-domain cycle reclamation in all drop orders."
+    ]
+  },
+  "profile_evidence": [
+    {
+      "source": "tasks/diagnostics/T077-structural-ng-gap/README.md",
+      "sha256": "4afbb26d886576b5b6f60b27a3acb7cb77115e4295af555045667d7458a571ff",
+      "base_sha": "00b4a03bd785e0f0b1357e46f36e5f399fbf16b6",
+      "opportunity_ids": [
+        "development/meriyah/parse"
+      ],
+      "inclusive_fraction": 0.142,
+      "shared_cost": "T077/T082 diagnostic attribution section 6.1 (local arm64 directional, 3x macOS sample repeats): cycle GC accounts for 1,141.4M retired instructions (12.5% leaf / ~14.2% inclusive stack) on development/meriyah/parse, split across ~8.3% futile live-heap GC #1 at end of drain_promise_jobs_with_mode and ~5.9% orphan teardown GC #2 on RuntimeServices::drop."
+    }
+  ],
+  "fast_gate": {
+    "target_ids": [
+      "development/meriyah/parse"
+    ],
+    "target_max_candidate_over_base": 0.97,
+    "max_attempts": 2
+  },
+  "promotion_gate": {
+    "require_complete_broad": true,
+    "require_complete_external": true,
+    "require_test262_zero_gap": true
+  },
+  "layout_gate": {
+    "policy_path": "benchmarks/policies/imac-x86_64-rust1.95-fat1-layout-v7.json",
+    "policy_sha256": "ac5ce05494576fb902d3b8097f2de1fa3d99dd2af3f277a7ce596d87b34fe941",
+    "mechanism_class": "cpu-work",
+    "memory_wall_targets": [],
+    "panel_required": true,
+    "panel_pairs": 5,
+    "held_out_pairs": 30,
+    "formal_blocks": 30
+  }
+}

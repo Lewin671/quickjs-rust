@@ -169,9 +169,15 @@ fn drain_promise_jobs_with_mode(
         }
         let pending = env.runtime.group.take_promise_jobs();
         if pending.is_empty() {
+            // Only collect at the very end of a quiescent drain when a live
+            // FinalizationRegistry exists that may enqueue cleanup callbacks.
+            // Otherwise defer debt collection until the next quiescent host or
+            // microtask entry so single-eval runtimes do not perform a futile
+            // full-heap GC right before `RuntimeServices::drop` teardown.
             if matches!(mode, DrainMode::All)
                 && env.runtime.stack_policy.js_frames() == 0
                 && env.runtime.group.should_collect_for_debt()
+                && env.runtime.group.has_live_finalization_registries()
             {
                 env.runtime.group.collect_garbage_from_host();
                 if env.runtime.group.has_promise_jobs() {
@@ -183,6 +189,12 @@ fn drain_promise_jobs_with_mode(
         let mut iter = pending.into_iter();
         while let Some(job) = iter.next() {
             env.runtime.stack_policy.poll_interrupt()?;
+            if matches!(mode, DrainMode::All)
+                && env.runtime.stack_policy.js_frames() == 0
+                && env.runtime.group.should_collect_for_debt()
+            {
+                env.runtime.group.collect_garbage_from_host();
+            }
             let job_result = match job {
                 PromiseJob::DynamicImport {
                     resolve,

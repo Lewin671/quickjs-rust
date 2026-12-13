@@ -23,6 +23,21 @@ use std::{
     rc::{Rc, Weak},
 };
 
+// Thread-local count of currently live `RuntimeGroup`s that have entered
+// orphan teardown (`live_services == 0`). Because `RuntimeGroup`, `AtomDomain`,
+// and `Value` are `!Send`, cross-runtime foreign references can only exist on
+// the same OS thread. When no *other* orphaned group exists on this thread,
+// orphan teardown can safely clear global environments and release acyclic
+// global trees before building the cycle-GC snapshot.
+thread_local! {
+    static ORPHANED_LIVE_GROUPS: Cell<usize> = const { Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn orphaned_live_group_count() -> usize {
+    ORPHANED_LIVE_GROUPS.with(Cell::get)
+}
+
 pub(crate) struct GroupState {
     atoms: AtomDomain,
     realms: RefCell<HashMap<usize, Weak<RealmState>>>,
@@ -31,7 +46,18 @@ pub(crate) struct GroupState {
     cleanup_at: Cell<usize>,
     multiple_realms: Cell<bool>,
     live_services: Cell<usize>,
+    orphaned_registered: Cell<bool>,
     stack_policy: Rc<StackPolicy>,
+}
+
+impl Drop for GroupState {
+    fn drop(&mut self) {
+        if self.orphaned_registered.get() {
+            let _ = ORPHANED_LIVE_GROUPS.try_with(|count| {
+                count.set(count.get().saturating_sub(1));
+            });
+        }
+    }
 }
 #[derive(Clone)]
 pub(crate) struct RuntimeGroup(Rc<GroupState>);
@@ -54,6 +80,7 @@ impl RuntimeGroup {
             cleanup_at: Cell::new(32),
             multiple_realms: Cell::new(false),
             live_services: Cell::new(0),
+            orphaned_registered: Cell::new(false),
             stack_policy,
         });
         *atoms.runtime_group().borrow_mut() = Rc::downgrade(&group);
@@ -65,9 +92,29 @@ impl RuntimeGroup {
     }
     #[inline]
     fn increment_live_services(&self) {
+        if self.0.orphaned_registered.replace(false) {
+            let _ = ORPHANED_LIVE_GROUPS.try_with(|count| {
+                count.set(count.get().saturating_sub(1));
+            });
+        }
         self.0
             .live_services
             .set(self.0.live_services.get().saturating_add(1));
+    }
+    #[inline]
+    pub(crate) fn mark_orphaned(&self) {
+        if !self.0.orphaned_registered.replace(true) {
+            let _ = ORPHANED_LIVE_GROUPS.try_with(|count| {
+                count.set(count.get().saturating_add(1));
+            });
+        }
+    }
+    #[inline]
+    pub(crate) fn has_other_orphaned_groups(&self) -> bool {
+        let self_contrib = usize::from(self.0.orphaned_registered.get());
+        ORPHANED_LIVE_GROUPS
+            .try_with(|count| count.get() > self_contrib)
+            .unwrap_or(true)
     }
     #[inline]
     fn decrement_live_services(&self) -> usize {
@@ -135,6 +182,7 @@ impl RuntimeGroup {
     /// self-cycles not rooted through a global (e.g. `class K { static s = K }`)
     /// are a known limit and should be dropped before `Runtime`.
     pub(crate) fn teardown_when_orphaned(&self) {
+        self.mark_orphaned();
         self.clear_kept_objects();
         self.clear_promise_jobs();
         crate::gc::collect_cycles_and_sweep_orphaned(self);
@@ -149,7 +197,15 @@ impl RuntimeGroup {
         }
     }
     pub(crate) fn should_collect_for_debt(&self) -> bool {
-        self.0.atoms.gc().allocation_debt() >= crate::gc::AUTO_GC_DEBT_THRESHOLD
+        self.0.atoms.gc().should_collect_for_debt()
+    }
+    pub(crate) fn has_live_finalization_registries(&self) -> bool {
+        self.0.atoms.gc().has_live_finalization_registries()
+    }
+    pub(crate) fn collect_for_debt_if_quiescent(&self) {
+        if self.0.stack_policy.js_frames() == 0 && self.should_collect_for_debt() {
+            self.collect_garbage_from_host();
+        }
     }
     pub(crate) fn collect_garbage_from_host(&self) -> usize {
         if self.0.stack_policy.js_frames() == 0 {

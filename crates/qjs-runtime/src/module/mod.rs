@@ -109,6 +109,7 @@ pub(crate) fn eval_module_in_realm(
     // internal HostRoots do not trigger premature teardown while graph/host
     // locals are still on the stack, and declare it first so it drops last.
     let mut service_root = crate::context::HostRoot::new(realm.clone());
+    service_root.runtime.group.collect_for_debt_if_quiescent();
 
     let mut graph = link::ModuleGraph::with_realm(realm);
     if let Some(prelude) = prelude {

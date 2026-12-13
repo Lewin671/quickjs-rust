@@ -271,6 +271,10 @@ declare_counters! {
     dispatched_numeric_ops,
     dispatched_branch_return_ops,
     dispatched_general_ops,
+    /// Cycle GC passes and total snapshot nodes visited (perf-counters diagnostic only).
+    gc_normal_collections,
+    gc_orphan_collections,
+    gc_snapshot_nodes,
 }
 
 /// Applies `update` to the calling thread's counters.

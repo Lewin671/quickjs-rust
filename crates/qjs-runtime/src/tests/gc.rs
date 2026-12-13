@@ -619,3 +619,505 @@ fn deep_cyclic_ring_tears_down_iteratively_without_stack_overflow() {
     );
     assert_eq!(realm.eval("wrRingHead.deref()"), Ok(Value::undefined()));
 }
+
+#[test]
+fn debt_threshold_grows_with_live_heap_and_shrinks_when_heap_drops() {
+    let rt = new_gc_runtime();
+    let realm = rt.main_realm();
+    let atoms = realm.raw_realm_for_test().atoms().clone();
+
+    assert_eq!(
+        atoms.gc().debt_threshold(),
+        crate::gc::AUTO_GC_MIN_DEBT_THRESHOLD,
+        "fresh runtime must start at the minimum auto-GC debt threshold"
+    );
+
+    // Build a large live heap (~45,000 objects) that stays reachable across GC.
+    realm
+        .eval(
+            r#"
+            var liveHeap = [];
+            for (let i = 0; i < 45000; i++) {
+                liveHeap.push({ id: i });
+            }
+            "#,
+        )
+        .unwrap();
+
+    rt.collect_garbage();
+    let grown_threshold = atoms.gc().debt_threshold();
+    assert!(
+        grown_threshold >= 45_000 + 45_000 / 2,
+        "expected live-proportional threshold >= 67,500 for 45,000 live objects, got {grown_threshold}"
+    );
+    assert_eq!(atoms.gc().allocation_debt(), 0);
+
+    // Allocating 40,000 objects exceeds the old fixed 32,768 floor, but stays
+    // below the grown live-proportional threshold (~69k), so subsequent turns
+    // must NOT trigger an automatic GC.
+    let collections_before = atoms.gc().normal_collection_count();
+    realm
+        .eval(
+            r#"
+            for (let i = 0; i < 40000; i++) {
+                let tmp = { n: i };
+            }
+            "#,
+        )
+        .unwrap();
+    realm.eval("liveHeap.length").unwrap();
+    assert_eq!(
+        atoms.gc().normal_collection_count(),
+        collections_before,
+        "debt below live-proportional threshold must not trigger auto-GC"
+    );
+    assert!(atoms.gc().allocation_debt() >= 40_000);
+
+    // Dropping the large live heap and collecting must shrink the threshold
+    // back down to the minimum floor (no sticky high-water mark).
+    realm.eval("liveHeap = null;").unwrap();
+    rt.collect_garbage();
+    assert_eq!(
+        atoms.gc().debt_threshold(),
+        crate::gc::AUTO_GC_MIN_DEBT_THRESHOLD,
+        "threshold must shrink back to floor after live heap is dropped"
+    );
+}
+
+#[test]
+fn cyclic_garbage_loops_and_child_realms_reclaim_under_proportional_threshold() {
+    let rt = new_gc_runtime();
+    let realm = rt.main_realm();
+    let atoms = realm.raw_realm_for_test().atoms().clone();
+
+    // Repeated cyclic garbage across turns must trigger automatic collection
+    // while keeping the threshold at the floor (garbage does not inflate live).
+    realm
+        .eval(
+            r#"
+            var wrEarly;
+            (function () {
+                let a = {};
+                a.self = a;
+                wrEarly = new WeakRef(a);
+            })();
+            "#,
+        )
+        .unwrap();
+
+    for _ in 0..3 {
+        realm
+            .eval(
+                r#"
+                for (let i = 0; i < 35000; i++) {
+                    let c = {};
+                    c.self = c;
+                }
+                "#,
+            )
+            .unwrap();
+    }
+
+    assert_eq!(realm.eval("wrEarly.deref()"), Ok(Value::undefined()));
+    assert!(
+        atoms.gc().normal_collection_count() >= 2,
+        "expected repeated cyclic garbage turns to trigger automatic collections, got {}",
+        atoms.gc().normal_collection_count()
+    );
+    assert_eq!(
+        atoms.gc().debt_threshold(),
+        crate::gc::AUTO_GC_MIN_DEBT_THRESHOLD,
+        "cyclic garbage must not inflate the surviving-live threshold"
+    );
+
+    // Chained microtasks allocating cyclic garbage within a single eval must
+    // trigger inter-job GC (after ClearKeptObjects) so memory stays bounded.
+    let microtask_collected = realm
+        .eval(
+            r#"
+            var wrChain;
+            var chainCollected = false;
+            (function () {
+                let cyc = {};
+                cyc.self = cyc;
+                wrChain = new WeakRef(cyc);
+            })();
+            Promise.resolve()
+                .then(() => {
+                    for (let i = 0; i < 35000; i++) {
+                        let c = {};
+                        c.self = c;
+                    }
+                })
+                .then(() => {
+                    chainCollected = wrChain.deref() === undefined;
+                });
+            true;
+            "#,
+        )
+        .unwrap();
+    assert_eq!(microtask_collected, Value::boolean(true));
+    assert_eq!(realm.eval("chainCollected"), Ok(Value::boolean(true)));
+
+    // Child-realm creation/drop loop with live sibling realms still reclaims
+    // dropped child realms automatically via CHILD_REALM_DEBT.
+    let live_child_a = rt.create_realm();
+    let live_child_b = rt.create_realm();
+    live_child_a.eval("var keepA = 1;").unwrap();
+    live_child_b.eval("var keepB = 2;").unwrap();
+
+    let mut dropped_realms = Vec::new();
+    for _ in 0..24 {
+        let child = rt.create_realm();
+        dropped_realms.push(std::rc::Rc::downgrade(child.raw_realm_for_test()));
+        child.eval("var c = {}; c.self = c;").unwrap();
+        drop(child);
+    }
+    let reclaimed = dropped_realms
+        .iter()
+        .filter(|weak| weak.strong_count() == 0)
+        .count();
+    assert!(
+        reclaimed > 0,
+        "expected dropped child realms to be reclaimed automatically without explicit GC"
+    );
+    assert_eq!(live_child_a.eval("keepA"), Ok(Value::number(1.0)));
+    assert_eq!(live_child_b.eval("keepB"), Ok(Value::number(2.0)));
+}
+
+#[test]
+fn clean_single_eval_exit_avoids_redundant_double_full_heap_gc() {
+    let rt = Runtime::new();
+    let atoms = rt.main_realm().raw_realm_for_test().atoms().clone();
+    let realm_weak = std::rc::Rc::downgrade(rt.main_realm().raw_realm_for_test());
+
+    let result = rt
+        .main_realm()
+        .eval(
+            r#"
+            var ast = [];
+            for (let i = 0; i < 45000; i++) {
+                ast.push({ kind: "Node", id: i });
+            }
+            ast.length;
+            "#,
+        )
+        .unwrap();
+    assert_eq!(result, Value::number(45000.0));
+
+    // Clean single eval with no live FinalizationRegistry must NOT run a futile
+    // full-heap GC at the end of drain_promise_jobs right before Runtime drop.
+    assert_eq!(
+        atoms.gc().normal_collection_count(),
+        0,
+        "single eval without FinalizationRegistry must not run end-of-drain debt GC"
+    );
+    assert_eq!(atoms.gc().orphan_collection_count(), 0);
+
+    drop(rt);
+
+    // Dropping the runtime performs exactly one orphan teardown sweep, leaving
+    // zero live RealmState allocations and zero redundant double GCs.
+    assert_eq!(atoms.gc().normal_collection_count(), 0);
+    assert_eq!(atoms.gc().orphan_collection_count(), 1);
+    assert_eq!(atoms.gc().total_collection_count(), 1);
+    assert_eq!(
+        realm_weak.strong_count(),
+        0,
+        "clean exit orphan teardown must reclaim RealmState completely"
+    );
+}
+
+#[test]
+fn single_eval_and_multi_eval_preserve_finalization_registry_weak_ref_and_orphan_handles() {
+    // 1. Single-eval with a live FinalizationRegistry and high debt (no explicit GC):
+    //    end-of-drain debt GC MUST still run so cleanup callbacks execute before eval returns.
+    {
+        let rt = Runtime::new();
+        let atoms = rt.main_realm().raw_realm_for_test().atoms().clone();
+        rt.main_realm()
+            .eval(
+                r#"
+                var singleEvalCleaned = false;
+                var fr = new FinalizationRegistry((held) => {
+                    singleEvalCleaned = held === "single-eval-target";
+                });
+                (function () {
+                    let cyc = {};
+                    cyc.self = cyc;
+                    fr.register(cyc, "single-eval-target");
+                })();
+                for (let i = 0; i < 40000; i++) {
+                    let tmp = { i };
+                }
+                "#,
+            )
+            .unwrap();
+        assert_eq!(
+            rt.main_realm().eval("singleEvalCleaned"),
+            Ok(Value::boolean(true))
+        );
+        assert!(
+            atoms.gc().normal_collection_count() >= 1,
+            "live FinalizationRegistry with debt >= threshold must run end-of-drain GC"
+        );
+    }
+
+    // 2. Multi-eval session: WeakRef ClearKeptObjects timing and FinalizationRegistry
+    //    cleanup callbacks both work across turns without explicit collect_garbage().
+    {
+        let rt = new_gc_runtime();
+        let realm = rt.main_realm();
+        realm
+            .eval(
+                r#"
+                var multiCleaned = [];
+                var sameTurnKept = false;
+                var frMulti = new FinalizationRegistry((held) => { multiCleaned.push(held); });
+                var wrMulti;
+                (function () {
+                    let target = { tag: "multi" };
+                    target.self = target;
+                    wrMulti = new WeakRef(target);
+                    frMulti.register(target, "multi-target");
+                })();
+                // Within the same turn, AddToKeptObjects keeps target alive even on explicit GC.
+                __quickjsRustGc();
+                sameTurnKept = wrMulti.deref() !== undefined && wrMulti.deref().tag === "multi";
+                "#,
+            )
+            .unwrap();
+        assert_eq!(realm.eval("sameTurnKept"), Ok(Value::boolean(true)));
+
+        // Next turn exceeds debt threshold without calling GC: ClearKeptObjects
+        // already cleared turn 1's kept target, so automatic GC collects it and
+        // drains the FinalizationRegistry cleanup callback.
+        realm
+            .eval(
+                r#"
+                for (let i = 0; i < 40000; i++) {
+                    let c = {};
+                    c.self = c;
+                }
+                "#,
+            )
+            .unwrap();
+        assert_eq!(realm.eval("wrMulti.deref()"), Ok(Value::undefined()));
+        assert_eq!(
+            realm.eval("multiCleaned.join(',')"),
+            Ok(Value::string_from_utf8("multi-target"))
+        );
+    }
+
+    // 3. Single-eval returning a host-held Value outliving Runtime: no double GC
+    //    at exit, host-held Value stays valid, and dropping it reclaims the realm.
+    {
+        let rt = Runtime::new();
+        let atoms = rt.main_realm().raw_realm_for_test().atoms().clone();
+        let realm_weak = std::rc::Rc::downgrade(rt.main_realm().raw_realm_for_test());
+        let escaped = rt
+            .main_realm()
+            .eval(
+                r#"
+                var ast = [];
+                for (let i = 0; i < 40000; i++) {
+                    ast.push({ n: i });
+                }
+                ({ answer: 42 })
+                "#,
+            )
+            .unwrap();
+        assert_eq!(atoms.gc().normal_collection_count(), 0);
+        drop(rt);
+        assert_eq!(atoms.gc().normal_collection_count(), 0);
+        assert_eq!(atoms.gc().orphan_collection_count(), 1);
+        if let crate::ValueView::Object(obj) = escaped.view() {
+            assert_eq!(
+                obj.own_property("answer").map(|p| p.value),
+                Some(Value::number(42.0))
+            );
+        } else {
+            panic!("expected escaped object");
+        }
+        drop(escaped);
+        assert_eq!(
+            realm_weak.strong_count(),
+            0,
+            "dropping final host-held Value must reclaim orphaned RealmState"
+        );
+    }
+}
+
+#[test]
+fn nested_foreign_self_cycle_in_acyclic_global_reclaims_on_orphan_teardown() {
+    let rt1 = Runtime::new();
+    let rt1_realm = std::rc::Rc::downgrade(rt1.main_realm().raw_realm_for_test());
+    let rt2 = Runtime::new();
+    let rt2_realm = std::rc::Rc::downgrade(rt2.main_realm().raw_realm_for_test());
+
+    let foreign = rt1.main_realm().eval("({ name: 'foreign' })").unwrap();
+    rt2.main_realm().define_global("foreign", foreign);
+    drop(rt1);
+
+    // Nest the foreign object inside a multi-level acyclic local object graph
+    // and turn the foreign object into a self-cycle after rt1 dropped.
+    rt2.main_realm()
+        .eval(
+            r#"
+            foreign.me = foreign;
+            var carrier = { level1: { level2: [foreign] } };
+            delete globalThis.foreign;
+            "#,
+        )
+        .unwrap();
+    drop(rt2);
+
+    assert_eq!(
+        rt2_realm.strong_count(),
+        0,
+        "rt2 must reclaim cleanly after early orphan global teardown"
+    );
+    assert_eq!(
+        rt1_realm.strong_count(),
+        0,
+        "nested foreign self-cycle must still trigger orphaned foreign-domain sweep"
+    );
+}
+
+#[test]
+fn orphaned_foreign_self_cycles_reclaim_across_all_container_and_node_kinds() {
+    // Run on a fresh thread so the thread-local orphaned-group counter starts
+    // at 0 regardless of test scheduling order (including --test-threads=1).
+    std::thread::spawn(|| {
+        assert_eq!(crate::context::orphaned_live_group_count(), 0);
+
+        let cases: &[(&str, &str, &str)] = &[
+            (
+                "map_key",
+                "({ tag: 'map_key' })",
+                "foreign.me = foreign; var holder = new Map([[foreign, 1]]); delete globalThis.foreign;",
+            ),
+            (
+                "set_element",
+                "({ tag: 'set_element' })",
+                "foreign.me = foreign; var holder = new Set([foreign]); delete globalThis.foreign;",
+            ),
+            (
+                "closure_upvalue",
+                "({ tag: 'closure_upvalue' })",
+                "foreign.me = foreign; var holder = ((f) => () => f)(foreign); delete globalThis.foreign;",
+            ),
+            (
+                "bind_arg",
+                "({ tag: 'bind_arg' })",
+                "foreign.me = foreign; var holder = (function (x) { return x; }).bind(null, foreign); delete globalThis.foreign;",
+            ),
+            (
+                "bind_this",
+                "({ tag: 'bind_this' })",
+                "foreign.me = foreign; var holder = (function () { return this; }).bind(foreign); delete globalThis.foreign;",
+            ),
+            (
+                "eval_scope_lease",
+                "({ tag: 'eval_scope_lease' })",
+                "foreign.me = foreign; var holder = ((x) => { eval(''); return () => x; })(foreign); delete globalThis.foreign;",
+            ),
+            (
+                "private_class_field",
+                "({ tag: 'private_class_field' })",
+                "foreign.me = foreign; class Box { #f; constructor(v) { this.#f = v; } } var holder = new Box(foreign); delete globalThis.foreign;",
+            ),
+            (
+                "typed_array_buffer",
+                "(function () { var ab = new ArrayBuffer(16); ab.me = ab; return ab; })()",
+                "var holder = new Uint8Array(foreign); delete globalThis.foreign;",
+            ),
+            (
+                "suspended_generator",
+                "({ tag: 'suspended_generator' })",
+                "foreign.me = foreign; function* gen(x) { yield 1; return x; } var holder = gen(foreign); holder.next(); delete globalThis.foreign;",
+            ),
+            (
+                "iterator_helper",
+                "({ tag: 'iterator_helper' })",
+                "foreign.me = foreign; var holder = [foreign].values().map((x) => x); delete globalThis.foreign;",
+            ),
+        ];
+
+        for &(label, origin_expr, holder_script) in cases {
+            assert_eq!(
+                crate::context::orphaned_live_group_count(),
+                0,
+                "{label}: orphaned group count must start at 0"
+            );
+
+            let rt1 = Runtime::new();
+            let rt1_realm = std::rc::Rc::downgrade(rt1.main_realm().raw_realm_for_test());
+            let rt2 = Runtime::new();
+            let rt2_realm = std::rc::Rc::downgrade(rt2.main_realm().raw_realm_for_test());
+
+            let foreign = rt1.main_realm().eval(origin_expr).unwrap();
+            rt2.main_realm().define_global("foreign", foreign);
+            drop(rt1);
+
+            assert_eq!(
+                crate::context::orphaned_live_group_count(),
+                1,
+                "{label}: dropping rt1 while rt2 holds foreign must register 1 orphaned group"
+            );
+
+            rt2.main_realm().eval(holder_script).unwrap();
+            drop(rt2);
+
+            assert_eq!(
+                rt2_realm.strong_count(),
+                0,
+                "{label}: rt2 must reclaim cleanly on drop"
+            );
+            assert_eq!(
+                rt1_realm.strong_count(),
+                0,
+                "{label}: orphaned foreign self-cycle in rt1 must reclaim on rt2 drop"
+            );
+            assert_eq!(
+                crate::context::orphaned_live_group_count(),
+                0,
+                "{label}: orphaned group count must return to 0 after teardown"
+            );
+        }
+
+        // Also verify a 3-runtime orphaned chain (rt2 -> rt1 -> rt0) drops cleanly
+        // and restores the orphaned-group counter from 0 -> 1 -> 2 -> 0.
+        let rt0 = Runtime::new();
+        let rt0_realm = std::rc::Rc::downgrade(rt0.main_realm().raw_realm_for_test());
+        let rt1 = Runtime::new();
+        let rt1_realm = std::rc::Rc::downgrade(rt1.main_realm().raw_realm_for_test());
+        let rt2 = Runtime::new();
+        let rt2_realm = std::rc::Rc::downgrade(rt2.main_realm().raw_realm_for_test());
+
+        let f0 = rt0.main_realm().eval("({ id: 0 })").unwrap();
+        rt1.main_realm().define_global("f0", f0);
+        drop(rt0);
+        assert_eq!(crate::context::orphaned_live_group_count(), 1);
+
+        let f1 = rt1
+            .main_realm()
+            .eval("f0.me = f0; var hold0 = new Map([[f0, 1]]); delete globalThis.f0; ({ hold0 })")
+            .unwrap();
+        rt2.main_realm().define_global("f1", f1);
+        drop(rt1);
+        assert_eq!(crate::context::orphaned_live_group_count(), 2);
+
+        rt2.main_realm()
+            .eval("f1.me = f1; var hold1 = new Set([f1]); delete globalThis.f1;")
+            .unwrap();
+        drop(rt2);
+
+        assert_eq!(rt2_realm.strong_count(), 0);
+        assert_eq!(rt1_realm.strong_count(), 0);
+        assert_eq!(rt0_realm.strong_count(), 0);
+        assert_eq!(crate::context::orphaned_live_group_count(), 0);
+    })
+    .join()
+    .expect("orphan foreign-cycle test thread panicked");
+}

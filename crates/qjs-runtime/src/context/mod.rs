@@ -41,6 +41,8 @@ pub(crate) use root::HostRoot;
 
 #[cfg(test)]
 pub(crate) use realm::new_realm;
+#[cfg(test)]
+pub(crate) use services::orphaned_live_group_count;
 
 #[cfg(test)]
 mod tests;

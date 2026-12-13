@@ -82,6 +82,7 @@ pub(super) fn eval_bytecode_in_realm(
 ) -> Result<Value, RuntimeError> {
     let stack_policy = std::rc::Rc::clone(&runtime.stack_policy);
     let _host = stack_policy.enter_host();
+    runtime.group.collect_for_debt_if_quiescent();
     let mut activation = crate::context::ActivationContext::new(
         crate::context::CreationContext::root(realm.clone()),
         crate::context::ExecutionMode::Script,
