@@ -805,11 +805,6 @@ impl Lowerer<'_> {
         dst_target_fn: impl FnOnce(&Self) -> Option<DstTarget>,
         scope: ScopeId,
     ) -> Result<usize, (VirtualOp, VirtualOp)> {
-        // `BinaryGlobal` only accelerates numeric arithmetic/bitwise/relational
-        // operations; equality (`===`/`!==`/`==`/`!=`), `instanceof`, and `in`
-        // against globals (e.g. `x === undefined`, `x instanceof Foo`) are
-        // overwhelmingly non-numeric and would otherwise exit the fast segment
-        // and materialize the fast call stack on every execution.
         // `BinaryGlobal` is numeric-only (both operands must be Numbers).
         // Rejecting equality, relational, and object-membership ops avoids
         // guaranteed-miss fusions like `x === undefined` or `end < Infinity`

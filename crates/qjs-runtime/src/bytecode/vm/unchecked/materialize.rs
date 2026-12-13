@@ -66,7 +66,7 @@ pub(in crate::bytecode) fn materialize_fast_frames(
             exit_pc as u32
         } else {
             debug_assert!(!ff.resume_pc.is_null());
-            // SAFETY: `ff.resume_pc` was derived from `(*f0.bytecode).reg_code.insts.as_ptr()`.
+            // SAFETY: `ff.resume_pc` was derived from `(*ff.bytecode).reg_code.insts.as_ptr()`.
             unsafe {
                 ff.resume_pc
                     .offset_from((*ff.bytecode).reg_code.insts.as_ptr()) as u32

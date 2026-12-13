@@ -140,7 +140,7 @@ impl EncodedNumber {
         let bits = encode_f64_bits(value);
         debug_assert!(is_valid_encoded_number(bits) && bits != 0);
         // SAFETY: `encode_f64_bits` produces a canonical NaN-boxed number
-        // `>= TAG_NUMBER_MIN > 0`, so `bits` is guaranteed non-zero.
+        // `>= DOUBLE_OFFSET > 0`, so `bits` is guaranteed non-zero.
         Self(unsafe { std::num::NonZeroU64::new_unchecked(bits) })
     }
 
