@@ -377,30 +377,10 @@ pub(super) fn annex_b_blocked_names(body: &[Stmt], strict: bool) -> Vec<String> 
 }
 
 pub(super) fn lexical_declared_names(body: &[Stmt]) -> Vec<String> {
-    let mut names = Vec::new();
-    for stmt in body {
-        match stmt {
-            Stmt::VarDecl {
-                kind: VarKind::Let | VarKind::Const | VarKind::Using | VarKind::AwaitUsing,
-                declarations,
-                ..
-            } => names.extend(
-                declarations
-                    .iter()
-                    .flat_map(|declaration| declaration.binding.names()),
-            ),
-            Stmt::For {
-                init: Some(init), ..
-            } => names.extend(for_init_lexical_names(init)),
-            Stmt::ForIn { left, .. } | Stmt::ForOf { left, .. } => {
-                names.extend(for_in_left_lexical_names(left));
-            }
-            Stmt::Switch { cases, .. } => names.extend(switch_lexical_declared_names(cases, false)),
-            Stmt::ClassDecl { name, .. } => names.push(name.clone()),
-            _ => {}
-        }
-    }
-    names
+    current_scope_lexical_declared_bindings(body)
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect()
 }
 
 fn switch_case_lexical_declared_names(body: &[Stmt], strict: bool) -> Vec<String> {

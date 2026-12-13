@@ -195,3 +195,267 @@ fn block_instantiation_does_not_publish_annex_b_vars_before_their_statement() {
         Ok(Value::string("undefined:function".into()))
     );
 }
+
+#[test]
+fn top_level_loop_and_switch_lexicals_shadow_without_global_conflict_direct_script() {
+    let shapes = [
+        (
+            "var acc = [], fs = []; for (let x = 0; x < 2; x++) { acc.push(x); fs.push(() => x); }",
+            "0,1|0,1",
+        ),
+        (
+            "var acc = [], fs = []; for (const x = 5; acc.length < 1; ) { acc.push(x); fs.push(() => x); }",
+            "5|5",
+        ),
+        (
+            "var acc = [], fs = []; for (const x of [10, 20]) { acc.push(x); fs.push(() => x); }",
+            "10,20|10,20",
+        ),
+        (
+            "var acc = [], fs = []; for (let x of [10, 20]) { acc.push(x); fs.push(() => x); }",
+            "10,20|10,20",
+        ),
+        (
+            "var acc = [], fs = []; for (let x in { a: 1, b: 2 }) { acc.push(x); fs.push(() => x); }",
+            "a,b|a,b",
+        ),
+        (
+            "var acc = [], fs = []; for (const x in { a: 1, b: 2 }) { acc.push(x); fs.push(() => x); }",
+            "a,b|a,b",
+        ),
+        (
+            "var acc = [], fs = []; switch (1) { case 1: let x = 7; acc.push(x); fs.push(() => x); break; }",
+            "7|7",
+        ),
+        (
+            "var acc = [], fs = []; switch (1) { case 1: const x = 7; acc.push(x); fs.push(() => x); break; }",
+            "7|7",
+        ),
+    ];
+
+    for (shape, expected_inner) in shapes {
+        // Without a prior top-level binding: `x` must not leak to the global scope.
+        let standalone =
+            format!("{shape} acc.join(',') + '|' + fs.map(f => f()).join(',') + '|' + typeof x;");
+        assert_eq!(
+            eval(&standalone),
+            Ok(Value::string(format!("{expected_inner}|undefined").into())),
+            "{standalone}"
+        );
+
+        // With a prior top-level `let` / `const` / `var` of the same name.
+        for outer in ["let x = 100;", "const x = 100;", "var x = 100;"] {
+            let source = format!(
+                "{outer} {shape} acc.join(',') + '|' + fs.map(f => f()).join(',') + '|' + x;"
+            );
+            assert_eq!(
+                eval(&source),
+                Ok(Value::string(format!("{expected_inner}|100").into())),
+                "{source}"
+            );
+        }
+    }
+}
+
+#[test]
+fn top_level_loop_and_switch_lexicals_shadow_without_global_conflict_eval_script() {
+    let shapes = [
+        (
+            "var acc = [], fs = []; for (let x = 0; x < 2; x++) { acc.push(x); fs.push(() => x); }",
+            "0,1|0,1",
+        ),
+        (
+            "var acc = [], fs = []; for (const x = 5; acc.length < 1; ) { acc.push(x); fs.push(() => x); }",
+            "5|5",
+        ),
+        (
+            "var acc = [], fs = []; for (const x of [10, 20]) { acc.push(x); fs.push(() => x); }",
+            "10,20|10,20",
+        ),
+        (
+            "var acc = [], fs = []; for (let x in { a: 1, b: 2 }) { acc.push(x); fs.push(() => x); }",
+            "a,b|a,b",
+        ),
+        (
+            "var acc = [], fs = []; switch (1) { case 1: let x = 7; acc.push(x); fs.push(() => x); break; }",
+            "7|7",
+        ),
+        (
+            "var acc = [], fs = []; switch (1) { case 1: const x = 7; acc.push(x); fs.push(() => x); break; }",
+            "7|7",
+        ),
+    ];
+
+    for (shape, expected_inner) in shapes {
+        // Standalone `$262.evalScript` must not declare a global lexical `x`,
+        // so a subsequent top-level `let x = 99;` in another script succeeds.
+        let standalone = format!(
+            "__quickjsRustEvalScript({shape:?}); \
+             __quickjsRustEvalScript('let x = 99;'); \
+             acc.join(',') + '|' + fs.map(f => f()).join(',') + '|' + x;"
+        );
+        assert_eq!(
+            crate::eval_test262(&standalone),
+            Ok(Value::string(format!("{expected_inner}|99").into())),
+            "{standalone}"
+        );
+
+        // Prior top-level `let` / `const` / `var` followed by `$262.evalScript`.
+        for outer in ["let x = 100;", "const x = 100;", "var x = 100;"] {
+            let source = format!(
+                "{outer} __quickjsRustEvalScript({shape:?}); \
+                 acc.join(',') + '|' + fs.map(f => f()).join(',') + '|' + x;"
+            );
+            assert_eq!(
+                crate::eval_test262(&source),
+                Ok(Value::string(format!("{expected_inner}|100").into())),
+                "{source}"
+            );
+        }
+    }
+}
+
+#[test]
+fn top_level_loop_and_switch_lexicals_shadow_without_global_conflict_multi_script_realm() {
+    let shapes = [
+        "var acc = []; for (let x = 0; x < 2; x++) { acc.push(x); }",
+        "var acc = []; for (const x = 5; acc.length < 1; ) { acc.push(x); }",
+        "var acc = []; for (const x of [10, 20]) { acc.push(x); }",
+        "var acc = []; for (let x in { a: 1, b: 2 }) { acc.push(x); }",
+        "var acc = []; switch (1) { case 1: let x = 7; acc.push(x); break; }",
+        "var acc = []; switch (1) { case 1: const x = 7; acc.push(x); break; }",
+    ];
+
+    for shape in shapes {
+        // Reverse order: loop/switch script first, then a real global `let x = 99;`.
+        let host = crate::bytecode::new_module_host_root();
+        let realm = host.activation.realm().clone();
+        crate::bytecode::eval_prelude_script(shape, &realm)
+            .unwrap_or_else(|e| panic!("first script `{shape}` failed: {e:?}"));
+        crate::bytecode::eval_prelude_script("let x = 99; var observed = x;", &realm)
+            .unwrap_or_else(|e| panic!("second script after `{shape}` failed: {e:?}"));
+        assert_eq!(realm.get_value("observed"), Some(Value::number(99.0)));
+
+        // Prior top-level `let` / `const` / `var` in Script 1, then loop/switch in Script 2.
+        for outer in ["let x = 100;", "const x = 100;", "var x = 100;"] {
+            let host = crate::bytecode::new_module_host_root();
+            let realm = host.activation.realm().clone();
+            crate::bytecode::eval_prelude_script(outer, &realm)
+                .unwrap_or_else(|e| panic!("outer `{outer}` failed: {e:?}"));
+            crate::bytecode::eval_prelude_script(shape, &realm)
+                .unwrap_or_else(|e| panic!("inner `{shape}` after `{outer}` failed: {e:?}"));
+            crate::bytecode::eval_prelude_script("var observed = x;", &realm)
+                .unwrap_or_else(|e| panic!("readback after `{outer}` + `{shape}` failed: {e:?}"));
+            assert_eq!(
+                realm.get_value("observed"),
+                Some(Value::number(100.0)),
+                "{outer} + {shape}"
+            );
+        }
+    }
+}
+
+#[test]
+fn genuine_global_and_scoped_lexical_conflicts_still_throw_syntax_error() {
+    // 1. Same-script conflicts.
+    for invalid in [
+        "let x = 1; let x = 2;",
+        "var x = 1; let x = 2;",
+        "let x = 1; var x = 2;",
+        "for (let x = 0, x = 1; false; ) {}",
+        "for (let x = 0; false; ) { var x = 1; }",
+        "for (let x of [1]) { var x = 2; }",
+        "for (let x in { a: 1 }) { var x = 2; }",
+        "switch (1) { case 1: let x = 1; case 2: let x = 2; }",
+        "switch (1) { case 1: let x = 1; case 2: var x = 2; }",
+    ] {
+        let err = eval(invalid).expect_err(&format!("expected SyntaxError for `{invalid}`"));
+        assert!(
+            err.message.contains("SyntaxError")
+                || err.message.contains("duplicate")
+                || err.message.contains("conflicts"),
+            "unexpected error for `{invalid}`: {err:?}"
+        );
+    }
+
+    // 2. `$262.evalScript` cross-script conflicts.
+    for (first, second) in [
+        ("let x = 1;", "let x = 2;"),
+        ("let x = 1;", "const x = 2;"),
+        ("let x = 1;", "class x {}"),
+        ("let x = 1;", "var x = 2;"),
+        ("const x = 1;", "let x = 2;"),
+        ("var x = 1;", "let x = 2;"),
+        ("var x = 1;", "const x = 2;"),
+        ("", "for (let x = 0, x = 1; false; ) {}"),
+        ("", "switch (1) { case 1: let x = 1; case 2: let x = 2; }"),
+    ] {
+        let source = format!(
+            "{first} var caught = 'none'; \
+             try {{ __quickjsRustEvalScript({second:?}); }} catch (e) {{ caught = e.name; }} \
+             caught;"
+        );
+        assert_eq!(
+            crate::eval_test262(&source),
+            Ok(Value::string("SyntaxError".into())),
+            "{first} + {second}"
+        );
+    }
+
+    // 3. Multi-script `Realm` cross-script conflicts.
+    for (first, second) in [
+        ("let x = 1;", "let x = 2;"),
+        ("let x = 1;", "const x = 2;"),
+        ("let x = 1;", "var x = 2;"),
+        ("const x = 1;", "let x = 2;"),
+        ("var x = 1;", "let x = 2;"),
+    ] {
+        let host = crate::bytecode::new_module_host_root();
+        let realm = host.activation.realm().clone();
+        crate::bytecode::eval_prelude_script(first, &realm)
+            .unwrap_or_else(|e| panic!("first `{first}` failed: {e:?}"));
+        let err = crate::bytecode::eval_prelude_script(second, &realm)
+            .expect_err(&format!("expected conflict for `{first}` + `{second}`"));
+        assert!(
+            err.message.contains("SyntaxError"),
+            "expected SyntaxError for `{first}` + `{second}`, got {err:?}"
+        );
+    }
+}
+
+#[test]
+fn sibling_loop_and_switch_lexicals_do_not_block_annex_b_hoisting_while_enclosing_ones_do() {
+    // Sibling loop/switch lexical bindings do not block Annex B hoisting of a
+    // block-level function declaration in the enclosing script or function.
+    for sibling in [
+        "for (let f = 0; f < 1; f++) {}",
+        "for (const f of [1]) {}",
+        "for (let f in { a: 1 }) {}",
+        "switch (1) { case 1: let f = 2; break; }",
+    ] {
+        let script = format!("{{ function f() {{ return 1; }} }} {sibling} f();");
+        assert_eq!(eval(&script), Ok(Value::number(1.0)), "{script}");
+        let func = format!(
+            "(function() {{ {{ function f() {{ return 1; }} }} {sibling} return f(); }})()"
+        );
+        assert_eq!(eval(&func), Ok(Value::number(1.0)), "{func}");
+    }
+
+    // Enclosing loop/switch lexical bindings DO block Annex B hoisting of an
+    // inner block-level function declaration of the same name.
+    for enclosing in [
+        "for (let f = 0; f < 1; f++) { { function f() { return 1; } } }",
+        "for (const f of [1]) { { function f() { return 1; } } }",
+        "for (let f in { a: 1 }) { { function f() { return 1; } } }",
+        "switch (1) { case 1: let f = 2; { function f() { return 1; } } break; }",
+    ] {
+        let script = format!("{enclosing} typeof f;");
+        assert_eq!(
+            eval(&script),
+            Ok(Value::string("undefined".into())),
+            "{script}"
+        );
+        let func = format!("(function() {{ {enclosing} return typeof f; }})()");
+        assert_eq!(eval(&func), Ok(Value::string("undefined".into())), "{func}");
+    }
+}

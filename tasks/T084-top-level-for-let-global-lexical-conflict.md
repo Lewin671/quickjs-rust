@@ -1,20 +1,11 @@
 # T084: Top-level `for (let ...)` reported as a global lexical conflict
 
-- Status: active.
-- Implementation: none. Diagnosed only; no fix attempted.
-- Verified at: reproduced at `8a536148` and still present at `87245c1e`
-  (Stage A1 + Lex merge). No gates run for this task yet.
-- Evidence: the reproduction below; surfaced during the T082 Stage Lex review,
-  recorded in [T082](T082-structural-ng-gap.md) and
-  [its evidence](diagnostics/T082-a1-lex/README.md).
-- Unresolved: whether the fix belongs in the binding plan's declaration
-  classifier or in `$262.evalScript`'s global lexical registration; and
-  whether `FreshIterationScope` can then be dropped for top-level
-  `for (let ...)`.
-- Next action: locate where a top-level loop head's `let`/`const` is
-  registered as a *global lexical* declaration, make loop and `switch` block
-  scopes register in their own scope instead, and add focused cases for all
-  three shapes plus the `$262.evalScript` path.
+- Status: closed-landed (2026-12-13).
+- Implementation: `lexical_declared_names` (`crates/qjs-runtime/src/bytecode/compiler_lexical.rs`) now delegates to `current_scope_lexical_declared_bindings` so child-scoped `for`/`for-in`/`for-of`/`switch` lexical bindings are no longer registered in `Bytecode::global_lexical_names`; `collect_hoisted_locals` (`crates/qjs-runtime/src/bytecode/compiler.rs`) scopes `for_in_left_lexical_names` for Annex B block-function hoisting.
+- Verified at: `agent/t084-for-let/agy` (rebased onto `main`); `./scripts/check.sh` (5,176 Test262 subset), `./scripts/compare-qjs.sh` (incl. `tests/fixtures/compare-qjs/top-level-loop-switch-lexical-scope.js`), 1,542/1,542 upstream Test262 across `global-code`/`block-scope`/`switch`/`for`/`for-in`/`for-of` (0 gaps vs QuickJS-NG), and independent review (0 blocking defects).
+- Evidence: `crates/qjs-runtime/src/tests/scope_instantiation.rs`, `crates/qjs-runtime/src/bytecode/binding_plan/tests.rs`, `tests/fixtures/compare-qjs/top-level-loop-switch-lexical-scope.js`, and `FreshIterationScope` verified already elided for non-capturing top-level loops before and after the fix (retained for capturing loops).
+- Unresolved: none (two pre-existing parser early-error gaps in `qjs-parser/src/statement/control.rs` and strict `$262.evalScript` `var`-vs-global-lexical check in `global.rs:985` were noted as unrelated pre-existing items).
+- Next action: none.
 
 ## Goal
 

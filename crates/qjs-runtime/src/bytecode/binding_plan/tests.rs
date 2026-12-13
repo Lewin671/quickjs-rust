@@ -868,3 +868,88 @@ fn fused_local_receiver_tdz_is_preserved_across_all_shapes() {
         ]
     );
 }
+
+#[test]
+fn top_level_loop_and_switch_lexicals_stay_out_of_global_lexicals_and_elide_fresh_iteration_scope()
+{
+    use crate::bytecode::reg_code::RegOp;
+
+    for source in [
+        "for (let x = 0; x < 2; x++) {}",
+        "for (const x = 0; false; ) {}",
+        "for (const x of [1, 2]) {}",
+        "for (let x in { a: 1 }) {}",
+        "switch (1) { case 1: let x = 1; break; }",
+        "switch (1) { case 1: const x = 1; break; }",
+    ] {
+        let root = compile(source);
+        assert!(
+            !root.binding_plan.has_realm_lexicals,
+            "expected no realm_lexical_slots for `{source}`"
+        );
+        assert!(
+            root.reg_code
+                .insts
+                .iter()
+                .all(|inst| inst.op != RegOp::FreshIterationScope),
+            "expected FreshIterationScope elided for non-capturing top-level `{source}`"
+        );
+        assert!(
+            root.global_lexical_names().is_empty(),
+            "expected empty global_lexical_names for `{source}`, got {:?}",
+            root.global_lexical_names()
+        );
+    }
+
+    // Same check on the `$262.evalScript` compilation path (`compile_direct_eval_script`
+    // + `mark_script_lexical_routes`).
+    for source in [
+        "for (let x = 0; x < 2; x++) {}",
+        "for (const x of [1, 2]) {}",
+        "for (let x in { a: 1 }) {}",
+        "switch (1) { case 1: let x = 1; break; }",
+    ] {
+        let script = qjs_parser::parse_script(source).expect("parse");
+        let mut eval_script =
+            crate::bytecode::compile_direct_eval_script(&script, false).expect("compile");
+        eval_script.mark_script_lexical_routes();
+        assert!(
+            !eval_script.binding_plan.has_realm_lexicals,
+            "expected no realm_lexical_slots for evalScript `{source}`"
+        );
+        assert!(
+            eval_script
+                .reg_code
+                .insts
+                .iter()
+                .all(|inst| inst.op != RegOp::FreshIterationScope),
+            "expected FreshIterationScope elided for non-capturing evalScript `{source}`"
+        );
+        assert!(
+            eval_script.global_lexical_names().is_empty(),
+            "expected empty global_lexical_names for evalScript `{source}`, got {:?}",
+            eval_script.global_lexical_names()
+        );
+    }
+
+    // Capturing top-level `for (let ...)` MUST still retain `FreshIterationScope`.
+    for source in [
+        "var fs = []; for (let x = 0; x < 3; x++) fs.push(() => x);",
+        "var fs = []; for (const x of [1, 2]) fs.push(() => x);",
+        "var fs = []; for (let x in { a: 1 }) fs.push(() => x);",
+    ] {
+        let root = compile(source);
+        assert!(
+            root.reg_code
+                .insts
+                .iter()
+                .any(|inst| inst.op == RegOp::FreshIterationScope),
+            "expected FreshIterationScope retained for capturing top-level `{source}`"
+        );
+        assert!(
+            root.global_lexical_names().is_empty(),
+            "expected empty global_lexical_names for `{source}`, got {:?}",
+            root.global_lexical_names()
+        );
+    }
+}
