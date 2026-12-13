@@ -778,7 +778,7 @@ impl<'a> Vm<'a, '_> {
         let header = &storage.frames[top];
         let base = header.base as usize;
         let owner = if (header.flags & super::super::frame_bank::HAS_OWNER) != 0
-            || storage.has_unflagged_owner.get()
+            || storage.has_unflagged_owner()
         {
             storage.owner_at(top)
         } else {
@@ -1384,6 +1384,11 @@ impl<'a> Vm<'a, '_> {
         if slot < 128 {
             let bit = 1_u128 << slot;
             if (self.active.local_init_mask & bit) == 0 {
+                debug_assert_eq!(
+                    self.top_header().flags & super::super::frame_bank::EXEC_STATIC_ACTIVE,
+                    0,
+                    "EXEC_STATIC_ACTIVE frame must never mutate local_init_mask in set_local"
+                );
                 if slot >= 32 && (self.top_header().flags & CLEAN_SIMPLE) != 0 {
                     self.demote_clean_simple_to_cold();
                 }
@@ -1425,6 +1430,11 @@ impl<'a> Vm<'a, '_> {
         if slot < 128 {
             let bit = 1_u128 << slot;
             if (self.active.local_init_mask & bit) != 0 {
+                debug_assert_eq!(
+                    self.top_header().flags & super::super::frame_bank::EXEC_STATIC_ACTIVE,
+                    0,
+                    "EXEC_STATIC_ACTIVE frame must never mutate local_init_mask in clear_local_slot"
+                );
                 if slot >= 32 && (self.top_header().flags & CLEAN_SIMPLE) != 0 {
                     self.demote_clean_simple_to_cold();
                 }
@@ -1447,10 +1457,18 @@ impl<'a> Vm<'a, '_> {
                 Value::undefined(),
             );
             if slot < 128 {
+                let bit = 1_u128 << slot;
+                if (self.active.local_init_mask & bit) != 0 {
+                    debug_assert_eq!(
+                        self.top_header().flags & super::super::frame_bank::EXEC_STATIC_ACTIVE,
+                        0,
+                        "EXEC_STATIC_ACTIVE frame must never mutate local_init_mask in take_local_slot"
+                    );
+                }
                 if slot >= 32 && (self.top_header().flags & CLEAN_SIMPLE) != 0 {
                     self.demote_clean_simple_to_cold();
                 }
-                self.active.local_init_mask &= !(1_u128 << slot);
+                self.active.local_init_mask &= !bit;
                 self.recompute_fast_local_masks();
             } else if let Some(cold) = self.runtime.active_storage.frame_cold_mut(self.top_index())
                 && let Some(flag) = cold.local_init_extra.get_mut(slot - 128)

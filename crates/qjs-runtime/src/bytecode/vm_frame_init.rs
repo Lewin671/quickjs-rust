@@ -642,7 +642,7 @@ impl<'a, 's> Vm<'a, 's> {
                 with_stack,
                 direct_call_slots,
                 call_inputs,
-                0,
+                super::reg_code::NO_REG,
                 ROOT_FULL_ENV,
                 None,
             ),
@@ -659,7 +659,7 @@ impl<'a, 's> Vm<'a, 's> {
                     with_stack,
                     direct_call_slots,
                     call_inputs,
-                    0,
+                    super::reg_code::NO_REG,
                     ROOT_FULL_ENV,
                     None,
                 )

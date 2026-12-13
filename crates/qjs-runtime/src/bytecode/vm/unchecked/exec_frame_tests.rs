@@ -514,3 +514,47 @@ fn invariant_b7_construct_owner_and_cold_caller_r0_under_miri() {
         Value::string_from_utf8("24|360|55")
     );
 }
+
+#[test]
+fn sloppy_global_fallback_never_uses_static_active_across_nested_calls() {
+    // A sloppy function assigning to an undeclared identifier has a
+    // `sloppy_global_fallback` slot whose `local_init_mask` bit starts at 0
+    // and flips to 1 at runtime. It must NOT be marked `EXEC_STATIC_ACTIVE`
+    // (which would wipe the bit when reloading `&tpl.clean_active` after nested
+    // in-dispatch calls, and would trip the `EXEC_STATIC_ACTIVE == 0` debug assert).
+    let src = r#"
+        function bump(x) { return x + 1; }
+        function sloppyWriter(seed) {
+            undeclaredAcc = seed;
+            var a = bump(undeclaredAcc);
+            undeclaredAcc = a + bump(undeclaredAcc);
+            var b = undeclaredAcc;
+            delete undeclaredAcc;
+            undeclaredAcc = b + 10;
+            return bump(undeclaredAcc);
+        }
+        var r1 = sloppyWriter(5);
+        var r2 = sloppyWriter(r1);
+        r1 + "|" + r2 + "|" + undeclaredAcc;
+    "#;
+    // r1: undeclaredAcc=5 -> a=6 -> undeclaredAcc=6+6=12 -> b=12 -> delete -> undeclaredAcc=22 -> r1=23
+    // r2: undeclaredAcc=23 -> a=24 -> undeclaredAcc=24+24=48 -> b=48 -> delete -> undeclaredAcc=58 -> r2=59
+    let (res, _, _) = eval_under_miri(src, 128);
+    assert_eq!(
+        res.expect("sloppy fallback succeeds"),
+        Value::string_from_utf8("23|59|58")
+    );
+
+    // Also assert directly on the compiled DirectLeafTemplate (if present) that
+    // `static_active_base` is `false` for `sloppy_global_fallback` functions.
+    let program = qjs_parser::parse_script("function f(x) { g = x; return g; }").unwrap();
+    let bc = crate::bytecode::compile_script(&program).unwrap();
+    let fn_bc = &bc.reg_code.functions[0].bytecode;
+    if let Some(tpl) = fn_bc.direct_leaf_template() {
+        assert!(tpl.has_sloppy_global_fallback);
+        assert!(
+            !tpl.static_active_base,
+            "sloppy_global_fallback function must not set static_active_base"
+        );
+    }
+}

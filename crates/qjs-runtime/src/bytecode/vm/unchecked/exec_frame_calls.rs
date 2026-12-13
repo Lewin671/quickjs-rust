@@ -5,19 +5,21 @@
 //! Child module of `vm::unchecked`, inheriting `#![allow(unsafe_code)]` from
 //! `vm::unchecked::mod`.
 
-use super::AfterPc;
+#[cfg(debug_assertions)]
+use super::exec_frame::debug_assert_inst_in_frame;
 use super::exec_frame::{
     ExecCtx, ExecFramePtr, ExecFrameRef, PROMOTED_CALL_GUARD, bit_in_u128,
     exec_frame_callee_fn_raw, exec_frame_realm, fast_read_slot_128, is_fast_object_receiver,
     load_local_value_for_call, pack_call_meta, plain_call_admits_in_dispatch,
 };
+use super::{AfterPc, OpInst};
 use crate::bytecode::frame_bank::{
     CLEAN_GLOBAL_SCRIPT, EXEC_STATIC_ACTIVE, ExecFrame, FAST_CAPTURED_CELLS, HAS_GLOBAL_ROOT,
     NO_AUX, PREFIX, PROMOTED_GLOBALS, RECEIVER, clear_slot, pack_exec_tail,
     store_into_undefined_slot,
 };
 use crate::bytecode::ir::{Bytecode, DirectLeafTemplate};
-use crate::bytecode::reg_code::{NO_REG, RegInst};
+use crate::bytecode::reg_code::{NO_REG, RegInst, RegOp};
 use crate::bytecode::vm::frame_access::ALL_LOCALS_FAST_READ;
 use crate::bytecode::vm::inline_data::FrameMeta;
 use crate::bytecode::vm::promoted_globals::promoted_slots_mask;
@@ -37,9 +39,15 @@ impl<'c> ExecCtx<'c> {
         &self,
         frame: ExecFrameRef<'s, 'c>,
         after_pc: AfterPc<'s>,
-        raw: &RegInst,
+        inst: OpInst<'s, 'c, { RegOp::CallLocal as u8 }>,
     ) -> Option<ExecFrameRef<'s, 'c>> {
+        let raw = inst.raw();
         let frame_ptr = frame.ptr.as_ptr();
+        #[cfg(debug_assertions)]
+        // SAFETY: `frame_ptr` is a live `ExecFrame` with valid `bytecode`.
+        unsafe {
+            debug_assert_inst_in_frame(frame_ptr, raw);
+        }
         // SAFETY: `frame_ptr` is within `[frame_base, frames_cap)`.
         let next_ptr = unsafe { frame_ptr.add(1) };
         if self.interrupt_state.get() != 0 || next_ptr >= self.frame_limit {
@@ -432,9 +440,15 @@ impl<'c> ExecCtx<'c> {
         &self,
         frame: ExecFrameRef<'s, 'c>,
         after_pc: AfterPc<'s>,
-        raw: &RegInst,
+        inst: OpInst<'s, 'c, { RegOp::CallGlobal as u8 }>,
     ) -> Option<ExecFrameRef<'s, 'c>> {
+        let raw = inst.raw();
         let frame_ptr = frame.ptr.as_ptr();
+        #[cfg(debug_assertions)]
+        // SAFETY: `frame_ptr` is a live `ExecFrame` with valid `bytecode`.
+        unsafe {
+            debug_assert_inst_in_frame(frame_ptr, raw);
+        }
         // SAFETY: `frame_ptr` is within `[frame_base, frames_cap)`.
         let next_ptr = unsafe { frame_ptr.add(1) };
         if self.interrupt_state.get() != 0 || next_ptr >= self.frame_limit {
@@ -801,9 +815,13 @@ impl<'c> ExecCtx<'c> {
     }
 
     /// Cold `FAST_CALL_UNKNOWN` resolution + retry for `try_fast_call_or_resolved`.
+    ///
+    /// # Safety
+    /// `raw` must come from a verified `OpInst` belonging to `frame`'s active
+    /// `VerifiedInsts` slice with opcode `Call` (`!resolved`) or `CallResolved` (`resolved`).
     #[cold]
     #[inline(never)]
-    fn resolve_and_retry_call_or_resolved<'s>(
+    unsafe fn resolve_and_retry_call_or_resolved<'s>(
         &self,
         frame: ExecFrameRef<'s, 'c>,
         after_pc: AfterPc<'s>,
@@ -822,13 +840,44 @@ impl<'c> ExecCtx<'c> {
         if (kind & FAST_CALL_IN_DISPATCH) == 0 {
             return None;
         }
-        self.try_fast_call_or_resolved(frame, after_pc, raw, resolved)
+        // SAFETY: `raw` provenance and opcode match caller's preconditions.
+        unsafe { self.try_fast_call_or_resolved(frame, after_pc, raw, resolved) }
+    }
+
+    /// Branded in-dispatch `Call` trampoline delegating to the shared
+    /// non-generic `try_fast_call_or_resolved` body.
+    #[inline(always)]
+    pub(in crate::bytecode::vm) fn try_fast_call<'s>(
+        &self,
+        frame: ExecFrameRef<'s, 'c>,
+        after_pc: AfterPc<'s>,
+        inst: OpInst<'s, 'c, { RegOp::Call as u8 }>,
+    ) -> Option<ExecFrameRef<'s, 'c>> {
+        // SAFETY: `inst` is a verified `RegOp::Call` instruction for segment `'s`.
+        unsafe { self.try_fast_call_or_resolved(frame, after_pc, inst.raw(), false) }
+    }
+
+    /// Branded in-dispatch `CallResolved` trampoline delegating to the shared
+    /// non-generic `try_fast_call_or_resolved` body.
+    #[inline(always)]
+    pub(in crate::bytecode::vm) fn try_fast_call_resolved<'s>(
+        &self,
+        frame: ExecFrameRef<'s, 'c>,
+        after_pc: AfterPc<'s>,
+        inst: OpInst<'s, 'c, { RegOp::CallResolved as u8 }>,
+    ) -> Option<ExecFrameRef<'s, 'c>> {
+        // SAFETY: `inst` is a verified `RegOp::CallResolved` instruction for segment `'s`.
+        unsafe { self.try_fast_call_or_resolved(frame, after_pc, inst.raw(), true) }
     }
 
     /// Out-of-line in-dispatch `Call` / `CallResolved` trampoline pushing
     /// directly onto `storage.frames` (Invariant B7).
+    ///
+    /// # Safety
+    /// `raw` must come from a verified `OpInst` for `frame`'s active bytecode
+    /// matching `Call` (`!resolved`) or `CallResolved` (`resolved`).
     #[inline(never)]
-    pub(in crate::bytecode::vm) fn try_fast_call_or_resolved<'s>(
+    unsafe fn try_fast_call_or_resolved<'s>(
         &self,
         frame: ExecFrameRef<'s, 'c>,
         after_pc: AfterPc<'s>,
@@ -836,6 +885,11 @@ impl<'c> ExecCtx<'c> {
         resolved: bool,
     ) -> Option<ExecFrameRef<'s, 'c>> {
         let frame_ptr = frame.ptr.as_ptr();
+        #[cfg(debug_assertions)]
+        // SAFETY: `frame_ptr` is a live `ExecFrame` with valid `bytecode`.
+        unsafe {
+            debug_assert_inst_in_frame(frame_ptr, raw);
+        }
         // SAFETY: `frame_ptr` is within `[frame_base, frames_cap)`.
         let next_ptr = unsafe { frame_ptr.add(1) };
         if self.interrupt_state.get() != 0 || next_ptr >= self.frame_limit {

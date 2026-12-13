@@ -344,8 +344,10 @@ pub(in crate::bytecode::vm) fn enter_fast_segment<
     let entry_js_frames = stack_policy.js_frames_cell().get();
     let max_js_frames = stack_policy.max_js_frames();
     let limit_idx = if allow_fast_calls {
-        (entry_idx as isize + 1 + (max_js_frames as isize - entry_js_frames as isize))
-            .clamp(0, frames_cap as isize) as usize
+        entry_idx
+            .saturating_add(1)
+            .saturating_add(max_js_frames.saturating_sub(entry_js_frames))
+            .min(frames_cap)
     } else {
         0
     };

@@ -465,3 +465,32 @@ fn in_dispatch_generator_resume_nested_helpers_throw_and_reentrant_forof() {
         "100|v:0,v:10,v:20,caught:RangeError:boom:3,v:-1,fin|1|TypeError|0"
     );
 }
+
+#[test]
+fn deeply_nested_for_of_generator_fast_resume_throws_catchable_range_error() {
+    assert_eq!(
+        eval_str(
+            r#"
+            function* nested(n) {
+                if (n <= 0) {
+                    yield 1;
+                    return;
+                }
+                for (const x of nested(n - 1)) {
+                    yield x;
+                }
+            }
+            let caught = 'none';
+            try {
+                for (const v of nested(50000)) {
+                    if (v < 0) break;
+                }
+            } catch (e) {
+                caught = e.name;
+            }
+            caught;
+            "#
+        ),
+        "RangeError"
+    );
+}

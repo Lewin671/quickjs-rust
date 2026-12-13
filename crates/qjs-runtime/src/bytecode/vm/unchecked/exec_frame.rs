@@ -931,8 +931,10 @@ impl<'c> ExecCtx<'c> {
             if (flags & (CLEAN_SIMPLE | HAS_AUX)) == CLEAN_SIMPLE {
                 let mask = (*(*frame_ptr).active_ptr).local_init_mask as u32;
                 (*frame_ptr).set_aux_or_written(mask);
+                (*frame_ptr).active_ptr = std::ptr::null_mut();
             } else if (flags & HAS_AUX) != 0 {
                 flush_cold_active_cold(frame_ptr, self.aux_base);
+                (*frame_ptr).active_ptr = std::ptr::null_mut();
             }
         }
     }
@@ -1115,9 +1117,15 @@ impl<'c> ExecCtx<'c> {
     pub(in crate::bytecode::vm) fn try_fast_return<'s>(
         &self,
         frame: ExecFrameRef<'s, 'c>,
-        raw: &RegInst,
+        inst: super::OpInst<'s, 'c, { crate::bytecode::reg_code::RegOp::Return as u8 }>,
     ) -> Option<ExecFrameRef<'s, 'c>> {
+        let raw = inst.raw();
         let frame_ptr = frame.ptr.as_ptr();
+        #[cfg(debug_assertions)]
+        // SAFETY: `frame_ptr` is a live `ExecFrame` with valid `bytecode`.
+        unsafe {
+            debug_assert_inst_in_frame(frame_ptr, raw);
+        }
         if frame_ptr <= self.min_return_ptr {
             return None;
         }
@@ -1245,7 +1253,7 @@ unsafe fn refresh_caller_resume_pc_cold(caller_ptr: *mut ExecFrame) {
     unsafe {
         let caller = &mut *caller_ptr;
         let verified = &(&*caller.bytecode).reg_code.insts;
-        debug_assert!((caller.pc as usize) <= verified.len());
+        debug_assert!((caller.pc as usize) < verified.len());
         caller.resume_pc = verified.as_ptr().add(caller.pc as usize);
     }
 }
@@ -1414,6 +1422,25 @@ pub(super) unsafe fn flush_cold_active_cold(
         {
             cold.local_init_mask = (*frame.active_ptr).local_init_mask;
         }
+    }
+}
+
+/// Debug-only check that a branded `OpInst` belongs to `frame_ptr`'s active
+/// verified instruction slice.
+///
+/// # Safety
+/// `frame_ptr` must point to a live initialized `ExecFrame` with a valid `bytecode` pointer.
+#[cfg(debug_assertions)]
+pub(super) unsafe fn debug_assert_inst_in_frame(frame_ptr: *const ExecFrame, raw: &RegInst) {
+    // SAFETY: Caller guarantees `frame_ptr` and `(*frame_ptr).bytecode` are valid.
+    unsafe {
+        let verified = &(&*(*frame_ptr).bytecode).reg_code.insts;
+        let range = verified.as_ptr_range();
+        let ptr = std::ptr::from_ref(raw);
+        debug_assert!(
+            ptr >= range.start && ptr < range.end,
+            "OpInst does not belong to active ExecFrame bytecode"
+        );
     }
 }
 

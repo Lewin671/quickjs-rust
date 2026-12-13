@@ -452,12 +452,8 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                         break 'seq inst.step();
                                     }
                                 } else if !SLOW {
-                                    if let Some(nf) = ctx.try_fast_call_or_resolved(
-                                        frame,
-                                        pc.after_pc(),
-                                        raw,
-                                        false,
-                                    ) {
+                                    if let Some(nf) = ctx.try_fast_call(frame, pc.after_pc(), inst)
+                                    {
                                         apply_frame_switch(
                                             nf,
                                             &mut frame,
@@ -476,8 +472,9 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                             RegOp::CallLocal => {
                                 crate::diagnostics::count!(dispatched_call_construct_ops);
                                 if !SLOW {
+                                    let inst = fetched.narrow::<{ RegOp::CallLocal as u8 }>();
                                     if let Some(nf) =
-                                        ctx.try_fast_call_local(frame, pc.after_pc(), pc.inst_ref())
+                                        ctx.try_fast_call_local(frame, pc.after_pc(), inst)
                                     {
                                         apply_frame_switch(
                                             nf,
@@ -497,11 +494,10 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                             RegOp::CallGlobal => {
                                 crate::diagnostics::count!(dispatched_call_construct_ops);
                                 if !SLOW {
-                                    if let Some(nf) = ctx.try_fast_call_global(
-                                        frame,
-                                        pc.after_pc(),
-                                        pc.inst_ref(),
-                                    ) {
+                                    let inst = fetched.narrow::<{ RegOp::CallGlobal as u8 }>();
+                                    if let Some(nf) =
+                                        ctx.try_fast_call_global(frame, pc.after_pc(), inst)
+                                    {
                                         apply_frame_switch(
                                             nf,
                                             &mut frame,
@@ -546,12 +542,9 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                         break 'seq inst.step();
                                     }
                                 } else if !SLOW {
-                                    if let Some(nf) = ctx.try_fast_call_or_resolved(
-                                        frame,
-                                        pc.after_pc(),
-                                        raw,
-                                        true,
-                                    ) {
+                                    if let Some(nf) =
+                                        ctx.try_fast_call_resolved(frame, pc.after_pc(), inst)
+                                    {
                                         apply_frame_switch(
                                             nf,
                                             &mut frame,
@@ -1072,18 +1065,20 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                             }
                             RegOp::Return => {
                                 crate::diagnostics::count!(dispatched_branch_return_ops);
-                                if !SLOW && let Some(nf) = ctx.try_fast_return(frame, pc.inst_ref())
-                                {
-                                    apply_frame_switch(
-                                        nf,
-                                        &mut frame,
-                                        &mut regs,
-                                        &mut active_ref,
-                                        &mut pc,
-                                        #[cfg(debug_assertions)]
-                                        &mut authority_at_entry,
-                                    );
-                                    continue 'frame;
+                                if !SLOW {
+                                    let inst = fetched.narrow::<{ RegOp::Return as u8 }>();
+                                    if let Some(nf) = ctx.try_fast_return(frame, inst) {
+                                        apply_frame_switch(
+                                            nf,
+                                            &mut frame,
+                                            &mut regs,
+                                            &mut active_ref,
+                                            &mut pc,
+                                            #[cfg(debug_assertions)]
+                                            &mut authority_at_entry,
+                                        );
+                                        continue 'frame;
+                                    }
                                 }
                                 break 'dispatch;
                             }

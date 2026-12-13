@@ -22,6 +22,9 @@ impl Vm<'_, '_> {
                 return upvalue.clone();
             }
         }
+        // Materialize `ColdFrame` (clearing `CLEAN_SIMPLE | EXEC_STATIC_ACTIVE`)
+        // before `take_local_slot` mutates `local_init_mask`.
+        let _ = self.cold_mut();
         let value = self.take_local_slot(slot);
         let meta = self
             .current_bytecode()

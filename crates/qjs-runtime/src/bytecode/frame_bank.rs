@@ -303,15 +303,31 @@ impl OwnerChunk {
     }
 }
 
-#[derive(Default)]
+pub(in crate::bytecode) const UNFLAGGED_OWNER_NONE: u32 = u32::MAX;
+pub(in crate::bytecode) const UNFLAGGED_OWNER_MANY: u32 = u32::MAX - 1;
+
 pub(crate) struct FrameStorage {
     pub(crate) registers: Vec<Value>,
     pub(crate) frames: Vec<ExecFrame>,
     pub(crate) aux: Vec<Option<FrameAux>>,
     pub(crate) aux_free: Vec<u32>,
     pub(crate) owners: OnceCell<Box<OwnerChunk>>,
-    pub(crate) has_unflagged_owner: Cell<bool>,
+    unflagged_owner: Cell<u32>,
     pub(in crate::bytecode) poison: bool,
+}
+
+impl Default for FrameStorage {
+    fn default() -> Self {
+        Self {
+            registers: Vec::new(),
+            frames: Vec::new(),
+            aux: Vec::new(),
+            aux_free: Vec::new(),
+            owners: OnceCell::new(),
+            unflagged_owner: Cell::new(UNFLAGGED_OWNER_NONE),
+            poison: false,
+        }
+    }
 }
 #[cold]
 #[inline(never)]
@@ -351,6 +367,11 @@ impl FrameStorage {
         owner_at_in(&self.owners, idx)
     }
 
+    #[inline(always)]
+    pub(crate) fn has_unflagged_owner(&self) -> bool {
+        self.unflagged_owner.get() != UNFLAGGED_OWNER_NONE
+    }
+
     #[cold]
     #[inline(never)]
     pub(crate) fn ensure_owner(
@@ -365,7 +386,16 @@ impl FrameStorage {
             rem -= OWNER_CHUNK_LEN;
         }
         chunk.entries[rem].get_or_init(|| {
-            self.has_unflagged_owner.set(true);
+            let prev = self.unflagged_owner.get();
+            if prev == UNFLAGGED_OWNER_NONE {
+                let encoded = u32::try_from(idx)
+                    .ok()
+                    .filter(|&v| v < UNFLAGGED_OWNER_MANY)
+                    .unwrap_or(UNFLAGGED_OWNER_MANY);
+                self.unflagged_owner.set(encoded);
+            } else if prev as usize != idx {
+                self.unflagged_owner.set(UNFLAGGED_OWNER_MANY);
+            }
             init()
         })
     }
@@ -429,23 +459,42 @@ impl FrameStorage {
     /// shared `&FrameStorage` (`ActivationBorrow::ensure`) before entering Phase 1.
     #[inline(always)]
     pub(in crate::bytecode) fn sync_unflagged_owners(&mut self) {
-        if self.has_unflagged_owner.get() {
-            self.sync_unflagged_owners_cold();
+        let state = self.unflagged_owner.get();
+        if state != UNFLAGGED_OWNER_NONE {
+            self.sync_unflagged_owners_cold(state);
         }
     }
 
     #[cold]
     #[inline(never)]
-    fn sync_unflagged_owners_cold(&mut self) {
-        self.has_unflagged_owner.set(false);
-        if self.owners.get().is_none() {
-            return;
-        }
-        let len = self.frames.len();
-        for idx in 0..len {
-            if self.owner_at(idx).is_some() {
+    fn sync_unflagged_owners_cold(&mut self, state: u32) {
+        self.unflagged_owner.set(UNFLAGGED_OWNER_NONE);
+        if state != UNFLAGGED_OWNER_MANY {
+            let idx = state as usize;
+            if idx < self.frames.len() {
                 self.frames[idx].flags = (self.frames[idx].flags | HAS_OWNER) & !EXEC_STATIC_ACTIVE;
             }
+            return;
+        }
+        let Some(mut chunk) = self.owners.get() else {
+            return;
+        };
+        let len = self.frames.len();
+        let mut base = 0_usize;
+        while base < len {
+            let count = (len - base).min(OWNER_CHUNK_LEN);
+            for offset in 0..count {
+                if chunk.entries[offset].get().is_some() {
+                    let idx = base + offset;
+                    self.frames[idx].flags =
+                        (self.frames[idx].flags | HAS_OWNER) & !EXEC_STATIC_ACTIVE;
+                }
+            }
+            base += OWNER_CHUNK_LEN;
+            let Some(next) = chunk.next.get() else {
+                break;
+            };
+            chunk = next;
         }
     }
 
@@ -560,6 +609,9 @@ impl FrameStorage {
             }
             if self.aux.is_empty() {
                 self.aux_free.clear();
+            } else {
+                let new_len = self.aux.len();
+                self.aux_free.retain(|&i| (i as usize) < new_len);
             }
         } else {
             self.aux_free.push(aux_idx);
@@ -601,6 +653,19 @@ impl FrameStorage {
     ) -> Result<(), RuntimeError> {
         if width > usize::from(u16::MAX) {
             return Err(stack_limit());
+        }
+        if (flags & ROOT_FULL_ENV) == 0
+            && let Some(caller) = self.frames.last()
+            && dst != crate::bytecode::reg_code::NO_REG
+            && dst >= caller.width
+        {
+            return Err(RuntimeError {
+                thrown: None,
+                message: format!(
+                    "frame return register {dst} out of bounds for caller width {}",
+                    caller.width
+                ),
+            });
         }
         let start = self
             .frames
@@ -666,6 +731,18 @@ impl FrameStorage {
     ) -> Result<usize, RuntimeError> {
         if width > usize::from(u16::MAX) {
             return Err(stack_limit());
+        }
+        if let Some(caller) = self.frames.last()
+            && dst != crate::bytecode::reg_code::NO_REG
+            && dst >= caller.width
+        {
+            return Err(RuntimeError {
+                thrown: None,
+                message: format!(
+                    "frame return register {dst} out of bounds for caller width {}",
+                    caller.width
+                ),
+            });
         }
         let start = self
             .frames
@@ -776,7 +853,7 @@ impl FrameStorage {
         self.aux.clear();
         self.aux_free.clear();
         let _ = self.owners.take();
-        self.has_unflagged_owner.set(false);
+        self.unflagged_owner.set(UNFLAGGED_OWNER_NONE);
     }
     /// Unwinds frames `boundary_depth..` and clears all register/prefix slots
     /// above frame `boundary_depth - 1`, leaving outer frames `0..boundary_depth`
@@ -827,7 +904,7 @@ impl FrameStorage {
             self.aux.clear();
             self.aux_free.clear();
             let _ = self.owners.take();
-            self.has_unflagged_owner.set(false);
+            self.unflagged_owner.set(UNFLAGGED_OWNER_NONE);
         }
     }
     #[cfg_attr(not(debug_assertions), inline(always))]
@@ -861,10 +938,13 @@ impl FrameStorage {
                 *slot = poison_value();
             }
         }
-        if ((frame.flags & HAS_OWNER) != 0 || self.has_unflagged_owner.get())
+        if ((frame.flags & HAS_OWNER) != 0 || self.has_unflagged_owner())
             && self.owners.get().is_some()
         {
             self.clear_owner(idx);
+            if self.unflagged_owner.get() as usize == idx {
+                self.unflagged_owner.set(UNFLAGGED_OWNER_NONE);
+            }
         }
         let aux_idx = frame.aux_idx();
         let aux = if aux_idx != NO_AUX {
@@ -1024,10 +1104,13 @@ impl FrameStorage {
     #[cold]
     #[inline(never)]
     fn pop_clean_simple_cold(&mut self, frame: ExecFrame, idx: usize) -> u32 {
-        if ((frame.flags & HAS_OWNER) != 0 || self.has_unflagged_owner.get())
+        if ((frame.flags & HAS_OWNER) != 0 || self.has_unflagged_owner())
             && self.owners.get().is_some()
         {
             self.clear_owner(idx);
+            if self.unflagged_owner.get() as usize == idx {
+                self.unflagged_owner.set(UNFLAGGED_OWNER_NONE);
+            }
         }
         let aux_idx = frame.aux_idx();
         if aux_idx != NO_AUX {
@@ -1598,5 +1681,178 @@ mod owner_tests {
         assert_eq!(Rc::strong_count(&bc), 2);
         assert_eq!(storage.pop_clean_simple(), 9);
         assert_eq!(Rc::strong_count(&bc), 1);
+    }
+
+    #[test]
+    fn push_and_push_clean_direct_leaf_validate_caller_dst_bounds() {
+        let mut storage = FrameStorage::default();
+        storage
+            .push(
+                Value::undefined(),
+                Value::undefined(),
+                None,
+                3,
+                0,
+                crate::bytecode::reg_code::NO_REG,
+                ROOT_FULL_ENV,
+            )
+            .expect("root push");
+        // Caller width is 3: dst == 3 must be rejected by both push methods.
+        assert!(
+            storage
+                .push(Value::undefined(), Value::undefined(), None, 2, 0, 3, 0)
+                .is_err()
+        );
+        assert!(
+            storage
+                .push_clean_direct_leaf(
+                    Value::undefined(),
+                    Value::undefined(),
+                    None,
+                    2,
+                    0,
+                    3,
+                    CLEAN_SIMPLE,
+                    0,
+                    false,
+                )
+                .is_err()
+        );
+        // Valid dst (< 3) and NO_REG must succeed.
+        storage
+            .push_clean_direct_leaf(
+                Value::undefined(),
+                Value::undefined(),
+                None,
+                2,
+                0,
+                2,
+                CLEAN_SIMPLE,
+                0,
+                false,
+            )
+            .expect("in-bounds dst");
+        assert_eq!(storage.pop_clean_simple(), 2);
+        storage
+            .push(
+                Value::undefined(),
+                Value::undefined(),
+                None,
+                2,
+                0,
+                crate::bytecode::reg_code::NO_REG,
+                0,
+            )
+            .expect("NO_REG dst");
+        let _ = storage.pop_header();
+        let _ = storage.pop_header();
+    }
+
+    #[test]
+    fn release_aux_out_of_lifo_trims_dangling_free_indices() {
+        let mut storage = FrameStorage::default();
+        let script = qjs_parser::parse_script("1;").expect("parses");
+        let bc = Rc::new(crate::compile_script(&script).expect("compiles"));
+        for _ in 0..3 {
+            storage
+                .push(
+                    Value::undefined(),
+                    Value::undefined(),
+                    None,
+                    2,
+                    0,
+                    crate::bytecode::reg_code::NO_REG,
+                    0,
+                )
+                .expect("push");
+            let idx = storage.frames.len() - 1;
+            storage.set_frame_program(idx, Some(Rc::clone(&bc)));
+        }
+        assert_eq!(storage.aux.len(), 3);
+        // Release slot 1 (non-tail -> pushed to aux_free), then release slot 2
+        // (tail -> trims both 2 and 1 from aux while slot 0 remains live).
+        let aux1 = storage.frames[1].aux_idx();
+        let aux2 = storage.frames[2].aux_idx();
+        let _ = storage.release_aux(aux1);
+        let _ = storage.release_aux(aux2);
+        assert_eq!(storage.aux.len(), 1);
+        assert!(storage.aux_free.is_empty());
+
+        // Subsequent aux allocation must not pop a stale OOB index from aux_free.
+        storage.frames[1].set_aux_or_written(NO_AUX);
+        storage.set_frame_program(1, Some(Rc::clone(&bc)));
+        assert_eq!(storage.aux.len(), 2);
+        storage.frames[2].set_aux_or_written(NO_AUX);
+        storage.unwind();
+    }
+
+    #[test]
+    fn sync_unflagged_owners_handles_single_and_multi_chunk_linearly() {
+        let (_runtime, activation) = crate::context::HostRoot::script().into_parts();
+        let creation = activation.creation_context().clone();
+        let mut storage = FrameStorage::default();
+        let depth = OWNER_CHUNK_LEN * 3 + 5;
+        for _ in 0..depth {
+            storage
+                .push(
+                    Value::undefined(),
+                    Value::undefined(),
+                    None,
+                    1,
+                    0,
+                    crate::bytecode::reg_code::NO_REG,
+                    CLEAN_SIMPLE | EXEC_STATIC_ACTIVE,
+                )
+                .expect("push");
+        }
+        // Single unflagged owner -> O(1) fast path.
+        let single_idx = OWNER_CHUNK_LEN + 3;
+        let _ = storage.ensure_owner(single_idx, || {
+            Box::new(ActivationContext::new(
+                creation.clone(),
+                ExecutionMode::Function,
+            ))
+        });
+        assert!(storage.has_unflagged_owner());
+        storage.sync_unflagged_owners();
+        assert!(!storage.has_unflagged_owner());
+        assert_ne!(storage.frames[single_idx].flags & HAS_OWNER, 0);
+        assert_eq!(storage.frames[single_idx].flags & EXEC_STATIC_ACTIVE, 0);
+        assert_eq!(storage.frames[0].flags & HAS_OWNER, 0);
+
+        // Multiple unflagged owners spanning multiple chunks -> single O(len) pass.
+        let multi = [0, OWNER_CHUNK_LEN - 1, OWNER_CHUNK_LEN * 2 + 7, depth - 1];
+        for &idx in &multi {
+            let _ = storage.ensure_owner(idx, || {
+                Box::new(ActivationContext::new(
+                    creation.clone(),
+                    ExecutionMode::Function,
+                ))
+            });
+        }
+        storage.sync_unflagged_owners();
+        assert!(!storage.has_unflagged_owner());
+        for &idx in &multi {
+            assert_ne!(storage.frames[idx].flags & HAS_OWNER, 0);
+            assert_eq!(storage.frames[idx].flags & EXEC_STATIC_ACTIVE, 0);
+        }
+        assert_eq!(storage.frames[1].flags & HAS_OWNER, 0);
+        storage.unwind();
+
+        // End-to-end recursion calling `Function('return 1')()` exercises lazy owner sync.
+        let mut root = crate::context::HostRoot::script();
+        let script = qjs_parser::parse_script(
+            "function rec(n) { if (n <= 0) return 0; return Function('return 1')() + rec(n - 1); } rec(150);",
+        )
+        .expect("parses");
+        let code = crate::compile_script(&script).expect("compiles");
+        let val = crate::bytecode::eval_bytecode_in_realm(
+            &code,
+            root.activation.realm(),
+            &mut root.runtime,
+            None,
+        )
+        .expect("evaluates");
+        assert_eq!(val, Value::number(150.0));
     }
 }

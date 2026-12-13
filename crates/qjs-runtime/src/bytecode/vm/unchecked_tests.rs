@@ -940,4 +940,91 @@ fn verifies_call_operand_and_cache_bounds() {
         verify_with_counts(bad_global_cache, 4, 0, 0, 0, 1),
         Err(VerifyError::GlobalCacheOutOfBounds { pc: 0, .. })
     ));
+
+    // CallLocal and CallGlobal must reject argc == 3 (only 0..=2 fit in inline slots).
+    let bad_local_argc = vec![
+        RegInst::full(RegOp::CallLocal, 3, 0, 1, 2, 3),
+        RegInst::op_a(RegOp::Return, 0),
+    ]
+    .into_boxed_slice();
+    assert_eq!(
+        verify_with_counts(bad_local_argc, 4, 0, 0, 0, 0).unwrap_err(),
+        VerifyError::InvalidCallArgc {
+            pc: 0,
+            op: RegOp::CallLocal,
+            argc: 3,
+        }
+    );
+
+    let bad_global_argc = vec![
+        RegInst::full(RegOp::CallGlobal, 3, 0, 1, 2, 0),
+        RegInst::op_a(RegOp::Return, 0),
+    ]
+    .into_boxed_slice();
+    assert_eq!(
+        verify_with_counts(bad_global_argc, 4, 0, 0, 0, 1).unwrap_err(),
+        VerifyError::InvalidCallArgc {
+            pc: 0,
+            op: RegOp::CallGlobal,
+            argc: 3,
+        }
+    );
+
+    // New respects 0x40 discard flag, and rejects OOB dst when not discarded.
+    let ok_new_discard = vec![
+        RegInst::full(RegOp::New, 0x40, 99, 0, 0, 0),
+        RegInst::op_a(RegOp::Return, 0),
+    ]
+    .into_boxed_slice();
+    assert!(verify_with_counts(ok_new_discard, 4, 0, 0, 0, 0).is_ok());
+
+    let bad_new_dst = vec![
+        RegInst::full(RegOp::New, 0, 4, 0, 0, 0),
+        RegInst::op_a(RegOp::Return, 0),
+    ]
+    .into_boxed_slice();
+    assert_eq!(
+        verify_with_counts(bad_new_dst, 4, 0, 0, 0, 0).unwrap_err(),
+        VerifyError::RegOutOfBounds {
+            pc: 0,
+            reg: 4,
+            num_registers: 4,
+        }
+    );
+
+    // Every other frame-pushing op verifies dst == NO_REG || dst < num_registers.
+    for op in [
+        RegOp::CallDirectEval,
+        RegOp::CallSpread,
+        RegOp::CallDirectEvalSpread,
+        RegOp::CallResolvedGuardedMathUnary,
+        RegOp::CallResolvedSpread,
+        RegOp::NewSpread,
+        RegOp::SuperCall,
+        RegOp::SuperCallSpread,
+    ] {
+        let bad = vec![
+            RegInst::full(op, 0, 4, 0, 0, 0),
+            RegInst::op_a(RegOp::Return, 0),
+        ]
+        .into_boxed_slice();
+        assert_eq!(
+            verify_with_counts(bad, 4, 0, 0, 0, 0).unwrap_err(),
+            VerifyError::RegOutOfBounds {
+                pc: 0,
+                reg: 4,
+                num_registers: 4,
+            },
+            "expected OOB dst rejection for {op:?}"
+        );
+        let ok_no_reg = vec![
+            RegInst::full(op, 0, crate::bytecode::reg_code::NO_REG, 0, 0, 0),
+            RegInst::op_a(RegOp::Return, 0),
+        ]
+        .into_boxed_slice();
+        assert!(
+            verify_with_counts(ok_no_reg, 4, 0, 0, 0, 0).is_ok(),
+            "NO_REG dst should be accepted for {op:?}"
+        );
+    }
 }
