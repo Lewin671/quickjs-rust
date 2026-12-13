@@ -1,0 +1,87 @@
+{
+  "schema_version": 3,
+  "unit_kind": "leaf",
+  "artifact_type": "quickjs-performance-unit",
+  "unit_id": "t082-b1-execframe",
+  "base_sha": "79e35502a75448739a15645b0fb38223dcd6332f",
+  "queue": {
+    "candidate_sha": "79e35502a75448739a15645b0fb38223dcd6332f",
+    "sha256": "950f54f2e40f45e1349e2b6b52ab41d341439666b3e006cbf011b652d8204ee2"
+  },
+  "priority": {
+    "mode": "override",
+    "opportunity_ids": [
+      "development/d3-delaunay/tessellate",
+      "development/lodash/transform",
+      "sentinel/recursive_call_tree"
+    ],
+    "rank_ceiling": 10,
+    "override_reason": "T082 combined unit U1′ + Stage B1 selected from the fresh attribution at 79e35502 (tasks/diagnostics/T082-stageb/README.md sections 5 and 6.2-6.3): development/d3-delaunay/tessellate (#2 in Q2 dev queue, 1.6534x NG, 27.2% x86_64 TypedArray element samples), development/lodash/transform (#3 in Q2 dev queue, 1.4910x NG, 34.4% call/frame/materialization samples), and sentinel/recursive_call_tree (39.5% call/return/materialization samples). Combining U1′ (cleaned TypedArray fast path superseding rejected t082-ta-elem attempt 1) with Stage B1 (unified ExecFrame eliminating FastFrame materialization) captures both orthogonal structural wins in a single Policy v8 gate without cross-lane overhead."
+  },
+  "mechanism": {
+    "summary": "T082 combined U1′ + Stage B1: (1) U1′ (100% safe Rust, zero dispatch.rs changes): store TypedArraySlots directly in ColdPayload::TypedArray (preserving ObjectData <= 88 B), back fixed-length non-resizable ordinary ArrayBuffers with single-allocation FixedBufferBacking (Rc<[Cell<u8>]> with live detached/immutable bitflags), outline TypedArray indexed reads into #[inline(never)] typed_array::read_index_value (zero non-TypedArray hot-path edits in inline_props.rs), and accelerate cached_typed_array_length. (2) Stage B1: unify the VM call stack onto a single 64-byte Copy ExecFrame directly in FrameStorage::frames with out-of-line FrameAux and chunked OwnerChunk side-tables, deleting FastFrame and materialize_fast_frames (eliminating all 4.23M materialization events / 8.62M materialized frames), folding js_frames recursion limits into frame_limit, deferring base/pc writes inside segments, compacting R0/R1/R2 returns, and hoisting FrameAux/scope-cursor invariants. 100% of unsafe code remains strictly confined inside crates/qjs-runtime/src/bytecode/vm/unchecked/ behind segment-branded OpInst safe APIs, verified under Miri (20/20 tests, 0 UB, 0 leaks) for Invariant B7; dispatch.rs stays 100% safe Rust.",
+    "generality": "Both mechanisms are pure VM/runtime data-structure improvements triggered strictly by standard ECMA-262 invariants (ordinary fixed-length non-BigInt ArrayBuffers for U1′; ordinary bytecode frames and verified call/return instructions for B1). Zero benchmark names, source shapes, bytecode templates, unsafe code outside vm/unchecked/, dispatch.rs unsafe blocks, or new dependencies.",
+    "semantic_risks": [
+      "ArrayBuffer detach/transfer/resize/immutable transitions must immediately update FixedBufferBacking flags or bypass fixed_backing so all aliased views observe exact ECMA-262 detached/resized/immutable semantics (including set_view_elements rejecting immutable backings).",
+      "Invariant B7 raw-pointer safety inside vm/unchecked/: Phase-1 frames and registers headroom must be reserved before pointer minting, no Vec reallocation may occur while Phase-1 pointers are live, deferred base/pc must commit on every exit (miss, throw, interrupt, yield, overflow), and ABA entry pop+re-push must be distinguished via EXEC_ENTRY_FRAME.",
+      "Soundness of safe vm/unchecked/ boundary: all ExecCtx fast call/return entry points must accept segment-branded OpInst, VerifiedInsts::verify_with_static_proof must reject argc > 2 on CallLocal/CallGlobal and verify dst bounds on all frame-pushing opcodes, and FrameStorage::push/push_clean_direct_leaf must validate dst < caller.width.",
+      "Native Rust stack overflow guard (is_native_stack_exhausted) in generator_fast.rs, exclusion of has_sloppy_global_fallback from EXEC_STATIC_ACTIVE, aux_free trimming in release_aux, and clearing unflagged_owner in unwind_to must preserve exact ECMA-262 exception/unwind and GC reachability semantics."
+    ]
+  },
+  "profile_evidence": [
+    {
+      "source": "dev-d3-delaunay-tessellate/receipt.json",
+      "sha256": "d29de2c244f46225f3217d2d039177153740c947da20208b703c9c5b663a042a",
+      "base_sha": "79e35502a75448739a15645b0fb38223dcd6332f",
+      "opportunity_ids": [
+        "development/d3-delaunay/tessellate"
+      ],
+      "inclusive_fraction": 0.272,
+      "shared_cost": "Exact Q2 candidate (79e35502, bin 371dd554...) macOS sample receipt on iMac x86_64 + T082-stageb section 6.3: TypedArray indexed element read core (try_fast_get_prop 13.29% + get_view_element 9.50% + read_element 4.38%) accounts for 27.17% of x86_64 samples on development/d3-delaunay/tessellate (29.32% including write_element and cached_typed_array_length)."
+    },
+    {
+      "source": "dev-lodash-transform/receipt.json",
+      "sha256": "320a0a560bf7b622dbb0796135f5163138eda8e6d570f58001405a8cd2e35ab6",
+      "base_sha": "79e35502a75448739a15645b0fb38223dcd6332f",
+      "opportunity_ids": [
+        "development/lodash/transform"
+      ],
+      "inclusive_fraction": 0.344,
+      "shared_cost": "Exact Q2 candidate (79e35502) macOS sample receipt on iMac x86_64 + T082-stageb section 6.2-6.3: FastFrame call/return/materialization and frame-management overhead accounts for 34.4% of samples on development/lodash/transform."
+    },
+    {
+      "source": "sentinel-recursive_call_tree/receipt.json",
+      "sha256": "d2ce133bb339daaf4bbd86839ba2c89b98201f52bd8d011c9262a895f7319d83",
+      "base_sha": "79e35502a75448739a15645b0fb38223dcd6332f",
+      "opportunity_ids": [
+        "sentinel/recursive_call_tree"
+      ],
+      "inclusive_fraction": 0.395,
+      "shared_cost": "Exact Q2 candidate (79e35502) macOS sample receipt on iMac x86_64 + T082-stageb section 6.2-6.3: FastFrame call/return trampolines, per-call frame tracking, and materialization overhead account for 39.5% of samples on sentinel/recursive_call_tree."
+    }
+  ],
+  "fast_gate": {
+    "target_ids": [
+      "development/d3-delaunay/tessellate",
+      "development/lodash/transform",
+      "sentinel/recursive_call_tree"
+    ],
+    "target_max_candidate_over_base": 0.95,
+    "max_attempts": 2
+  },
+  "promotion_gate": {
+    "require_complete_broad": true,
+    "require_complete_external": true,
+    "require_test262_zero_gap": true
+  },
+  "layout_gate": {
+    "policy_path": "benchmarks/policies/imac-x86_64-rust1.95-fat1-layout-v8.json",
+    "policy_sha256": "639016daf92c61fb3b4c4c16030148127627fa819bf4441465313cf5701bebb5",
+    "mechanism_class": "cpu-work",
+    "memory_wall_targets": [],
+    "panel_required": true,
+    "panel_pairs": 5,
+    "held_out_pairs": 30,
+    "formal_blocks": 30
+  }
+}
