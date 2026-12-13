@@ -277,6 +277,96 @@ impl NamedStore {
         self.lookup(key)?.define(property);
         Ok(())
     }
+    pub(crate) fn has_any_array_index(&self) -> bool {
+        self.layout.len != 0 && self.layout.data.borrow().index_count != 0
+    }
+    pub(crate) fn has_any_enumerable_string_key(&self) -> bool {
+        self.layout.has_any_enumerable_string_key()
+    }
+    pub(crate) fn own_enumerable_string_keys(&self) -> Vec<crate::JsString> {
+        if self.layout.len == 0 {
+            return Vec::new();
+        }
+        if !self.layout.dictionary {
+            return self.layout.cached_own_enum_keys().to_vec();
+        }
+        self.layout.compute_own_enumerable_string_keys()
+    }
+    pub(crate) fn own_enumerable_string_values(&self) -> Vec<Value> {
+        if self.layout.len == 0 {
+            return Vec::new();
+        }
+        if !self.layout.dictionary {
+            return self
+                .layout
+                .cached_own_enum_keys()
+                .iter()
+                .map(|key| Value::string(key.clone()))
+                .collect();
+        }
+        self.layout
+            .compute_own_enumerable_string_keys()
+            .into_iter()
+            .map(Value::string)
+            .collect()
+    }
+    /// Visits this store's own string keys in `[[OwnPropertyKeys]]` order
+    /// (ascending array indices, then insertion order) with each key's
+    /// `(KeyId, &JsString, enumerable)` without allocating intermediate
+    /// `BTreeMap` or `KeyLease` vectors on the common non-index shared path.
+    pub(crate) fn for_each_own_string_key_ordered(
+        &self,
+        mut visit: impl FnMut(KeyId, &crate::JsString, bool),
+    ) {
+        if self.layout.len == 0 {
+            return;
+        }
+        let data = self.layout.data.borrow();
+        let keys = &data.keys[..self.layout.len];
+        let entries = &data.entries[..self.layout.len];
+        if !self.layout.dictionary && data.index_count == 0 {
+            for (key, entry) in keys.iter().zip(entries.iter()) {
+                if let Some(text) = key.string() {
+                    visit(entry.key, text, entry.attrs.has(Attributes::ENUMERABLE));
+                }
+            }
+            return;
+        }
+        let mut indices: Vec<(u32, usize)> = Vec::new();
+        let mut strings: Vec<(u32, usize)> = Vec::new();
+        for (pos, (key, entry)) in keys.iter().zip(entries.iter()).enumerate() {
+            if key.symbol().is_some() {
+                continue;
+            }
+            if let Some(index) = key.array_index() {
+                indices.push((index, pos));
+            } else {
+                strings.push((entry.order, pos));
+            }
+        }
+        if indices.len() > 1 {
+            indices.sort_unstable_by_key(|(index, _)| *index);
+        }
+        if self.layout.dictionary && strings.len() > 1 {
+            strings.sort_unstable_by_key(|(order, _)| *order);
+        }
+        for (_, pos) in indices {
+            let entry = entries[pos];
+            visit(
+                entry.key,
+                keys[pos].js_string(),
+                entry.attrs.has(Attributes::ENUMERABLE),
+            );
+        }
+        for (_, pos) in strings {
+            let entry = entries[pos];
+            visit(
+                entry.key,
+                keys[pos].js_string(),
+                entry.attrs.has(Attributes::ENUMERABLE),
+            );
+        }
+    }
     pub(crate) fn key_enumerability(&self) -> Vec<(KeyLease, bool)> {
         let keys = self.layout.keys();
         let fields = self.layout.entries();
@@ -401,6 +491,16 @@ impl NamedStore {
             let layout = &self.layout;
             assert_eq!(layout.len, layout.keys().len());
             assert!(layout.data.borrow().entries.len() >= layout.len);
+            assert_eq!(
+                layout.data.borrow().index_count as usize,
+                layout
+                    .data
+                    .borrow()
+                    .keys
+                    .iter()
+                    .filter(|key| key.array_index().is_some())
+                    .count()
+            );
             assert_eq!(layout.len, self.values.len());
             let mut accessor_count = 0;
             let mut orders = std::collections::HashSet::new();

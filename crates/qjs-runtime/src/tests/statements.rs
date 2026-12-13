@@ -701,6 +701,45 @@ fn for_in_ordinary_site_revalidates_cached_layouts_and_prototypes() {
 }
 
 #[test]
+fn for_in_polymorphic_and_prototype_shadowing_preserves_order_and_invalidation() {
+    assert_eq!(
+        eval(
+            "function keysOf(obj) { \
+                 var out = []; \
+                 for (var k in obj) out.push(k); \
+                 return out.join(','); \
+             } \
+             var proto = { p1: 1, 2: 'p2', shared: 'proto' }; \
+             Object.defineProperty(proto, 'hidden', { value: 9, enumerable: false, writable: true }); \
+             var shapes = [ \
+                 { a: 1, b: 2 }, \
+                 { 10: 1, 2: 2, z: 3, a: 4 }, \
+                 Object.assign(Object.create(proto), { own: 1, shared: 'own' }), \
+                 Object.assign(Object.create(proto), { 0: 'z', hidden: 'nowEnum' }), \
+                 { c: 1, d: 2, e: 3 }, \
+                 { f: 1 }, \
+                 { g: 1, h: 2 }, \
+                 { i: 1, j: 2 }, \
+                 { k: 1, l: 2 }, \
+                 Object.create(null), \
+             ]; \
+             shapes[9].m = 1; shapes[9][1] = 2; \
+             Object.defineProperty(shapes[2], 'p1', { value: 0, enumerable: false }); \
+             var first = shapes.map(keysOf).join('|'); \
+             var second = shapes.map(keysOf).join('|'); \
+             proto.added = 42; \
+             var afterProto = keysOf(shapes[2]); \
+             (first === second) + ':' + first + '||' + afterProto;"
+        ),
+        Ok(Value::string(
+            "true:a,b|2,10,z,a|own,shared,2|0,hidden,2,p1,shared|c,d,e|f|g,h|i,j|k,l|1,m||own,shared,2,added"
+                .to_owned()
+                .into()
+        ))
+    );
+}
+
+#[test]
 fn for_in_cached_keys_keep_the_existing_live_per_key_check() {
     assert_eq!(
         eval(

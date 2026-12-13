@@ -10,7 +10,9 @@ use crate::{
     to_number_with_env, to_primitive_with_hint, value::JsStringBuilder,
 };
 
-use super::vm_props::{enumerable_keys, fast_number_binary, fast_number_unary};
+use super::vm_props::{
+    enumerable_keys, enumerable_keys_ordinary_fast, fast_number_binary, fast_number_unary,
+};
 use super::{enumerate_keys_cache::EnumerateKeysCache, vm::Vm};
 
 impl Vm<'_, '_> {
@@ -214,7 +216,15 @@ impl Vm<'_, '_> {
         cache: &EnumerateKeysCache,
     ) -> Result<(), RuntimeError> {
         let value = self.take_reg(src);
-        let keys = self.with_context(|env| enumerate_keys_cached(&value, cache, env))?;
+        let keys = if let Some(keys) = enumerate_keys_from_cache(&value, cache) {
+            keys
+        } else if let Some(values) = enumerable_keys_ordinary_fast(&value) {
+            let keys = ArrayRef::new(self.realm(), values);
+            cache.record(&value, keys.clone());
+            keys
+        } else {
+            self.with_context(|env| enumerate_keys_cached(&value, cache, env))?
+        };
         self.write_reg(dst, Value::array(keys));
         Ok(())
     }

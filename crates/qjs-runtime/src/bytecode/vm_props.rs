@@ -1406,12 +1406,106 @@ fn delete_symbol_property(
     }
 }
 
+#[inline(always)]
+fn is_fast_enumerable_ordinary(object: &ObjectRef) -> bool {
+    !object.is_module_namespace_exotic()
+        && !crate::typed_array::is_typed_array_object(object)
+        && !crate::symbol::is_symbol_primitive(object)
+        && !object.has_string_indices()
+}
+
+/// Fast path for `EnumerateObjectProperties` on ordinary objects whose
+/// prototype chain contains only ordinary objects (no Proxy, TypedArray,
+/// module namespace, Array, Function, or String wrapper).
+///
+/// - When every prototype above `object` has zero enumerable string keys
+///   (e.g. `Object.prototype -> null` or `null`), returns `object`'s own
+///   enumerable string keys directly without allocating `NameSet<JsString>`.
+/// - When a prototype in the ordinary chain has enumerable string keys and all
+///   layers share one `AtomDomain`, deduplicates by integer `KeyId`.
+pub(super) fn enumerable_keys_ordinary_fast(value: &Value) -> Option<Vec<Value>> {
+    let object = value.as_object()?;
+    if !is_fast_enumerable_ordinary(object) {
+        return None;
+    }
+    let mut has_proto_enumerable = false;
+    let mut current = object.prototype_slot();
+    let mut depth = 0usize;
+    while let Some(proto) = current {
+        depth += 1;
+        if depth > 64 {
+            return None;
+        }
+        let crate::Prototype::Object(node) = proto else {
+            return None;
+        };
+        if !is_fast_enumerable_ordinary(&node) {
+            return None;
+        }
+        if node.has_any_enumerable_string_key() {
+            has_proto_enumerable = true;
+        }
+        current = node.prototype_slot();
+    }
+    if !has_proto_enumerable {
+        return Some(object.own_enumerable_string_values());
+    }
+    enumerable_keys_ordinary_chain_key_id(object)
+}
+
+#[cold]
+#[inline(never)]
+fn enumerable_keys_ordinary_chain_key_id(object: &ObjectRef) -> Option<Vec<Value>> {
+    let domain = object.domain();
+    let mut check = object.prototype_slot();
+    while let Some(crate::Prototype::Object(node)) = check {
+        if !node.with_named(|store| store.domain().ptr_eq(&domain)) {
+            return None;
+        }
+        check = node.prototype_slot();
+    }
+    let mut keys: Vec<Value> = Vec::new();
+    let mut seen: crate::value::name_hash::NameSet<crate::property::atom::KeyId> = <_>::default();
+    let mut current = Some(object.clone());
+    while let Some(node) = current {
+        let next = match node.prototype_slot() {
+            Some(crate::Prototype::Object(parent)) => Some(parent),
+            None => None,
+            Some(_) => return None,
+        };
+        if next.is_none() {
+            if node.has_any_enumerable_string_key() {
+                node.with_named(|store| {
+                    store.for_each_own_string_key_ordered(|key_id, text, enumerable| {
+                        if enumerable && !seen.contains(&key_id) {
+                            keys.push(Value::string(text.clone()));
+                        }
+                    });
+                });
+            }
+            break;
+        }
+        node.with_named(|store| {
+            store.for_each_own_string_key_ordered(|key_id, text, enumerable| {
+                if seen.insert(key_id) && enumerable {
+                    keys.push(Value::string(text.clone()));
+                }
+            });
+        });
+        current = next;
+    }
+    Some(keys)
+}
+
 // JsString Eq/Hash depend solely on immutable code units, never on memoized caches.
 #[allow(clippy::mutable_key_type)]
 pub(super) fn enumerable_keys(
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Vec<Value>, RuntimeError> {
+    if let Some(fast) = enumerable_keys_ordinary_fast(&value) {
+        return Ok(fast);
+    }
     // EnumerateObjectProperties walks the prototype chain, collecting each
     // layer's enumerable own string keys (shadowing already-seen names). An
     // exotic Proxy in the chain is consulted through its ownKeys /

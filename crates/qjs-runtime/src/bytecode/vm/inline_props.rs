@@ -1295,18 +1295,24 @@ fn try_fast_set_string_prop(
     if realm.is_global_object(object) {
         return false;
     }
-    // Match `prop_ops::set_prop_values`: `write_or_create_computed_data_key`
-    // routes newly created dynamic keys through `define_dynamic` (preventing
-    // shared-layout fragmentation on prototype-inheriting objects) and checks
-    // all exotic/prototype/extensibility invariants in one pass.
-    let lease = key.intern_property_key_lease(realm.atoms());
+    // Fast overwrite of an existing own writable data property using lock-free
+    // cached `KeyId` resolution (avoiding `WeakKeyLease::upgrade`). On miss or
+    // property creation, fall back to `write_or_create_computed_data_key`, which
+    // routes newly created dynamic keys through `define_dynamic` and checks all
+    // exotic/prototype/extensibility invariants in one pass.
     if !matches!(
-        object
-            .write_or_create_computed_data_key(&lease, &regs[val_reg as usize])
-            .result,
+        object.write_existing_own_data_property_js(key, &regs[val_reg as usize]),
         OwnDataPropertyWrite::Written
     ) {
-        return false;
+        let lease = key.intern_property_key_lease(realm.atoms());
+        if !matches!(
+            object
+                .write_or_create_computed_data_key(&lease, &regs[val_reg as usize])
+                .result,
+            OwnDataPropertyWrite::Written
+        ) {
+            return false;
+        }
     }
     let obj_is_local = (flags & FLAG_SET_OBJ_LOCAL) != 0;
     let key_is_local = (flags & FLAG_SET_KEY_LOCAL) != 0;

@@ -269,6 +269,11 @@ fn enumerable_property_keys(
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Vec<JsString>, RuntimeError> {
+    if let crate::ValueView::Object(object) = value.view()
+        && object.named_kind() == Some(0)
+    {
+        return Ok(object.own_property_keys());
+    }
     let keys = own_property_keys_for_enumeration(value.clone(), false, env)?;
     let mut enumerable = Vec::with_capacity(keys.len());
     for key in keys {

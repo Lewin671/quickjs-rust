@@ -402,7 +402,10 @@ impl Drop for Layout {
         {
             edges.remove(label, self as *const Layout);
         }
-        if self.links.get().is_some() {
+        if let Some(links) = self.links.get() {
+            if let Some(keys) = links.own_enum_keys.get() {
+                self.budget.sub(keys.len() * size_of::<crate::JsString>());
+            }
             self.budget.sub(size_of::<LayoutLinks>());
         }
         self.budget.sub(size_of::<Self>());

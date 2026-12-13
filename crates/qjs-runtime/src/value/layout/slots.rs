@@ -150,11 +150,29 @@ impl NamedStore {
         Some(&mut self.values[slot])
     }
     pub(crate) fn get_text(&self, key: &str) -> Option<Property> {
+        if self.layout.len == 0 {
+            return None;
+        }
         self.get(&self.domain().find(key)?).expect("same domain")
     }
     pub(crate) fn get_js_string(&self, key: &crate::JsString) -> Option<Property> {
-        self.get(&key.property_key_lease(self.domain())?)
-            .expect("same domain")
+        if self.layout.len == 0 {
+            return None;
+        }
+        let key_id = key.property_key_id(self.domain())?;
+        let entry = self.layout.entry_for_key(key_id)?;
+        Some(self.descriptor(entry.slot as usize))
+    }
+    /// Returns the `enumerable` flag of an own string-keyed property without
+    /// cloning the property's value or upgrading `WeakKeyLease`.
+    #[inline(always)]
+    pub(crate) fn is_enumerable_js_string(&self, key: &crate::JsString) -> Option<bool> {
+        if self.layout.len == 0 {
+            return None;
+        }
+        let key_id = key.property_key_id(self.domain())?;
+        let entry = self.layout.entry_for_key(key_id)?;
+        Some(entry.attrs.has(Attributes::ENUMERABLE))
     }
     pub(crate) fn descriptors(&self) -> impl Iterator<Item = Property> + '_ {
         (0..self.len()).map(|slot| self.descriptor(slot))

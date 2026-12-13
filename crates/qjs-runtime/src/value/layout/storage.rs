@@ -24,6 +24,7 @@ pub(super) struct LayoutData {
     budget: Budget,
     key_bytes: usize,
     pub(super) next_order: u32,
+    pub(super) index_count: u32,
     pub(super) entries: Vec<ShapeEntry>,
     pub(super) keys: Vec<KeyLease>,
     pub(super) index: IdIndex,
@@ -34,6 +35,7 @@ impl LayoutData {
             budget,
             key_bytes: 0,
             next_order: 0,
+            index_count: 0,
             entries: Vec::new(),
             keys: Vec::new(),
             index: IdIndex::unallocated(),
@@ -56,6 +58,14 @@ impl LayoutData {
             }
             index
         };
+        let index_count = if len == self.keys.len() {
+            self.index_count
+        } else {
+            self.keys[..len]
+                .iter()
+                .filter(|key| key.array_index().is_some())
+                .count() as u32
+        };
         let data = Self {
             budget: self.budget.clone(),
             key_bytes: self.keys[..len].iter().map(Self::key_bytes).sum(),
@@ -64,6 +74,7 @@ impl LayoutData {
             } else {
                 len as u32
             },
+            index_count,
             entries: self.entries[..len].to_vec(),
             keys: self.keys[..len].to_vec(),
             index,
@@ -118,6 +129,9 @@ impl LayoutData {
             reserved: 0,
         });
         self.keys.push(key.clone());
+        if key.array_index().is_some() {
+            self.index_count += 1;
+        }
         self.key_bytes += Self::key_bytes(key);
         if self.index.allocated() {
             self.index.insert_at(proof, slot as usize);
@@ -126,6 +140,11 @@ impl LayoutData {
         self.budget.add(self.bytes() - before);
     }
     pub(super) fn reaccount(&mut self, before: usize) {
+        self.index_count = self
+            .keys
+            .iter()
+            .filter(|key| key.array_index().is_some())
+            .count() as u32;
         self.key_bytes = self.keys.iter().map(Self::key_bytes).sum();
         self.budget.sub(before);
         self.budget.add(self.bytes());
@@ -133,6 +152,11 @@ impl LayoutData {
     pub(super) fn edit(&mut self, edit: impl FnOnce(&mut Self)) {
         let before = self.bytes();
         edit(self);
+        self.index_count = self
+            .keys
+            .iter()
+            .filter(|key| key.array_index().is_some())
+            .count() as u32;
         self.key_bytes = self.keys.iter().map(Self::key_bytes).sum();
         self.budget.sub(before);
         self.budget.add(self.bytes());

@@ -156,9 +156,12 @@ impl ObjectRef {
         Some(result)
     }
     pub(crate) fn own_property(&self, key: &str) -> Option<Property> {
-        let mut property = self
-            .virtual_index_property(key)
-            .or_else(|| self.0.properties.borrow().get_text(key))?;
+        let mut property = if self.0.flag(super::flags::STRING_INDICES) {
+            self.virtual_index_property(key)
+                .or_else(|| self.0.properties.borrow().get_text(key))
+        } else {
+            self.0.properties.borrow().get_text(key)
+        }?;
         if self.0.flag(super::flags::MODULE_NAMESPACE)
             && let Some(cold) = self.0.cold_if_present()
             && let Some(bindings) = cold.module_namespace_bindings.borrow().as_ref()
@@ -171,9 +174,12 @@ impl ObjectRef {
         Some(property)
     }
     pub(crate) fn own_property_js(&self, key: &crate::JsString) -> Option<Property> {
-        let mut property = self
-            .virtual_index_property_js(key)
-            .or_else(|| self.0.properties.borrow().get_js_string(key))?;
+        let mut property = if self.0.flag(super::flags::STRING_INDICES) {
+            self.virtual_index_property_js(key)
+                .or_else(|| self.0.properties.borrow().get_js_string(key))
+        } else {
+            self.0.properties.borrow().get_js_string(key)
+        }?;
         if self.0.flag(super::flags::MODULE_NAMESPACE)
             && let Some(cold) = self.0.cold_if_present()
             && let Some(bindings) = cold.module_namespace_bindings.borrow().as_ref()

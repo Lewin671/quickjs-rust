@@ -25,6 +25,11 @@ const MIN_SWEEP_LEN: usize = 64;
 /// Marks an atom whose key is not a canonical array index.
 const NO_ARRAY_INDEX: u32 = u32::MAX;
 
+/// Inclusive bounds of per-domain cached small-integer property key strings.
+const SMALL_INT_KEY_MIN: i32 = -512;
+const SMALL_INT_KEY_MAX: i32 = 511;
+const SMALL_INT_KEY_LEN: usize = (SMALL_INT_KEY_MAX - SMALL_INT_KEY_MIN + 1) as usize;
+
 /// An ID borrowed from a live lease. Recycling cannot outlive that lease.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct KeyId(NonZeroU32);
@@ -45,8 +50,14 @@ impl LayoutId {
 pub(crate) type AtomId = KeyId;
 
 impl KeyId {
+    #[inline(always)]
     pub(crate) fn get(self) -> u32 {
         self.0.get()
+    }
+
+    #[inline(always)]
+    pub(crate) fn from_raw(raw: u32) -> Option<Self> {
+        NonZeroU32::new(raw).map(Self)
     }
 }
 
@@ -178,6 +189,9 @@ struct AtomTable {
     latin1_entries: NameMap<Box<[u8]>, Weak<KeyRecord>>,
     wide_entries: NameMap<Box<[u16]>, Weak<KeyRecord>>,
     symbols: NameMap<usize, Weak<KeyRecord>>,
+    /// Direct O(1) lookup by `KeyId` (`by_id[id.get() as usize]`) so cached
+    /// `KeyId`s on `JsString` can upgrade to a `KeyLease` without hashing.
+    by_id: Vec<Weak<KeyRecord>>,
     #[cfg(test)]
     directory: HashMap<KeyId, Weak<KeyRecord>>,
     /// The next id to hand out; `None` once `u32::MAX` has been issued.
@@ -190,6 +204,15 @@ struct AtomTable {
 impl AtomTable {
     fn total_len(&self) -> usize {
         self.latin1_entries.len() + self.wide_entries.len() + self.symbols.len()
+    }
+
+    #[inline]
+    fn record_by_id(&mut self, id: KeyId, entry: &Rc<KeyRecord>) {
+        let idx = id.get() as usize;
+        if idx >= self.by_id.len() {
+            self.by_id.resize_with(idx + 1, Weak::new);
+        }
+        self.by_id[idx] = Rc::downgrade(entry);
     }
 
     fn allocate_id(&mut self) -> Result<AtomId, AtomDomainExhausted> {
@@ -229,6 +252,9 @@ struct DomainState {
     next_layout_id: Cell<u64>,
     /// Incremented whenever a numeric `KeyId` is popped from `free_ids`.
     key_recycle_gen: Cell<u32>,
+    /// Incremented (saturating at `u32::MAX`) whenever a new atom is interned.
+    /// Guards negative (`Absent`) key caches on [`JsString`].
+    intern_gen: Cell<u32>,
     /// Bumped whenever any extensible variable holder in the domain gains or
     /// loses a binding (`binding::VarHolder`); scope proofs cache it.
     holder_epoch: Cell<u64>,
@@ -245,6 +271,9 @@ struct DomainState {
     mega_cache: OnceCell<RefCell<Box<crate::property::mega_cache::MegaTable>>>,
     /// Lazily interned string keys for the iteration protocol (`done`, `value`, `next`, `return`).
     iter_keys: OnceCell<Box<WellKnownIterKeys>>,
+    /// Lazily allocated cache of canonical `JsString`s for small integer property keys
+    /// (`-512..=511`) so repeated numeric-to-string key coercions reuse cached `KeyId`s.
+    small_int_strings: OnceCell<RefCell<Box<[Option<JsString>; SMALL_INT_KEY_LEN]>>>,
 }
 
 pub(crate) struct WellKnownIterKeys {
@@ -277,6 +306,53 @@ impl AtomDomain {
     #[inline(always)]
     pub(crate) fn key_recycle_gen(&self) -> u32 {
         self.0.key_recycle_gen.get()
+    }
+
+    /// Generation incremented whenever a new atom is interned in this domain.
+    #[inline(always)]
+    pub(crate) fn intern_gen(&self) -> u32 {
+        self.0.intern_gen.get()
+    }
+
+    /// O(1) upgrade of a validated `KeyId` to a live `KeyLease` without hashing.
+    #[inline]
+    pub(crate) fn lease_by_id(&self, id: KeyId) -> Option<KeyLease> {
+        self.0
+            .table
+            .borrow()
+            .by_id
+            .get(id.get() as usize)
+            .and_then(Weak::upgrade)
+            .map(KeyLease)
+    }
+
+    #[inline(always)]
+    fn bump_intern_gen(&self) {
+        self.0
+            .intern_gen
+            .set(self.0.intern_gen.get().saturating_add(1));
+    }
+
+    /// Returns a domain-cached canonical [`JsString`] for small integers
+    /// (`-512..=511`) so repeated numeric property-key coercions avoid string
+    /// formatting and preserve cached `KeyId` / absence metadata.
+    #[inline]
+    pub(crate) fn small_int_string(&self, value: i32) -> Option<JsString> {
+        if !(SMALL_INT_KEY_MIN..=SMALL_INT_KEY_MAX).contains(&value) {
+            return None;
+        }
+        let idx = (value - SMALL_INT_KEY_MIN) as usize;
+        let cell = self
+            .0
+            .small_int_strings
+            .get_or_init(|| RefCell::new(Box::new(std::array::from_fn(|_| None))));
+        let mut table = cell.borrow_mut();
+        if let Some(existing) = &table[idx] {
+            return Some(existing.clone());
+        }
+        let text = JsString::from(value.to_string());
+        table[idx] = Some(text.clone());
+        Some(text)
     }
 
     /// Probes the domain's bounded megamorphic cache for an ordinary object in
@@ -391,7 +467,8 @@ impl AtomDomain {
     }
 
     pub(crate) fn new() -> Self {
-        Self::with_limit(u32::MAX)
+        // Reserve `u32::MAX` as the absent sentinel in `JsString`'s key cache.
+        Self::with_limit(u32::MAX - 1)
     }
 
     #[cfg(test)]
@@ -400,10 +477,12 @@ impl AtomDomain {
     }
 
     fn with_limit(limit: u32) -> Self {
+        let limit = limit.min(u32::MAX - 1);
         Self(Rc::new(DomainState {
             next_variable: Cell::new(1),
             next_layout_id: Cell::new(1),
             key_recycle_gen: Cell::new(0),
+            intern_gen: Cell::new(1),
             holder_epoch: Cell::new(0),
             runtime_group: RefCell::new(Weak::new()),
             gc: crate::gc::GcWeakLists::default(),
@@ -417,10 +496,12 @@ impl AtomDomain {
             shape_owner: RefCell::new(Weak::new()),
             mega_cache: OnceCell::new(),
             iter_keys: OnceCell::new(),
+            small_int_strings: OnceCell::new(),
             table: RefCell::new(AtomTable {
                 latin1_entries: NameMap::default(),
                 wide_entries: NameMap::default(),
                 symbols: NameMap::default(),
+                by_id: Vec::new(),
                 #[cfg(test)]
                 directory: HashMap::new(),
                 next_id: Some(NonZeroU32::MIN),
@@ -467,14 +548,19 @@ impl AtomDomain {
             array_index,
             domain: Rc::downgrade(&self.0),
         });
+        if let KeyKind::String(ref text) = entry.kind {
+            text.pre_populate_key_cache(self, id);
+        }
         table.latin1_entries.remove(bytes);
         table.sweep_if_due();
         table
             .latin1_entries
             .insert(Box::from(bytes), Rc::downgrade(&entry));
+        table.record_by_id(id, &entry);
         #[cfg(test)]
         table.directory.insert(id, Rc::downgrade(&entry));
         table.created += 1;
+        self.bump_intern_gen();
         crate::diagnostics::count!(property_atoms_created);
         Ok(KeyLease(entry))
     }
@@ -499,14 +585,19 @@ impl AtomDomain {
             array_index: NO_ARRAY_INDEX,
             domain: Rc::downgrade(&self.0),
         });
+        if let KeyKind::String(ref text) = entry.kind {
+            text.pre_populate_key_cache(self, id);
+        }
         table.wide_entries.remove(units);
         table.sweep_if_due();
         table
             .wide_entries
             .insert(Box::from(units), Rc::downgrade(&entry));
+        table.record_by_id(id, &entry);
         #[cfg(test)]
         table.directory.insert(id, Rc::downgrade(&entry));
         table.created += 1;
+        self.bump_intern_gen();
         crate::diagnostics::count!(property_atoms_created);
         Ok(KeyLease(entry))
     }
@@ -621,9 +712,11 @@ impl AtomDomain {
         table
             .symbols
             .insert(symbol.address(), Rc::downgrade(&entry));
+        table.record_by_id(id, &entry);
         #[cfg(test)]
         table.directory.insert(id, Rc::downgrade(&entry));
         table.created += 1;
+        self.bump_intern_gen();
         crate::diagnostics::count!(property_atoms_created);
         Ok(KeyLease(entry))
     }

@@ -249,7 +249,7 @@ impl ArrayData {
     #[inline(never)]
     fn named_property_at_index(&self, index: usize) -> bool {
         self.named_store().is_some_and(|properties| {
-            if properties.is_empty() {
+            if !properties.has_any_array_index() {
                 return false;
             }
             let mut digits = [0_u8; std::mem::size_of::<usize>() * 3];
@@ -516,6 +516,11 @@ impl ArrayRef {
 
     pub(crate) fn has_index(&self, index: usize) -> bool {
         index < self.0.elements.borrow().len() && !self.0.has_hole(index)
+    }
+
+    #[inline(always)]
+    pub(crate) fn has_property_at_index(&self, index: usize) -> bool {
+        self.0.has_property_at_index(index)
     }
 
     pub(crate) fn present_indices(&self) -> Vec<usize> {

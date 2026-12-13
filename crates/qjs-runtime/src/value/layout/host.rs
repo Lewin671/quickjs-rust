@@ -108,7 +108,14 @@ impl NamedStore {
     }
     pub(crate) fn read_data_slot(&self, key: &KeyLease) -> (OwnDataPropertyRead, Option<usize>) {
         assert!(key.belongs_to(self.domain()), "own domain");
-        let Some(entry) = self.layout.entry_for_key(key.id()) else {
+        self.read_data_slot_by_id(key.id())
+    }
+    #[inline(always)]
+    pub(crate) fn read_data_slot_by_id(
+        &self,
+        key_id: KeyId,
+    ) -> (OwnDataPropertyRead, Option<usize>) {
+        let Some(entry) = self.layout.entry_for_key(key_id) else {
             return (OwnDataPropertyRead::Missing, None);
         };
         let position = entry.slot as usize;
@@ -122,6 +129,9 @@ impl NamedStore {
         }
     }
     pub(crate) fn own_data_read(&self, key: &str) -> OwnDataPropertyRead {
+        if self.layout.len == 0 {
+            return OwnDataPropertyRead::Missing;
+        }
         let Some(key) = self.domain().find(key) else {
             return OwnDataPropertyRead::Missing;
         };
@@ -133,6 +143,9 @@ impl NamedStore {
         value: &Value,
         guard: impl FnOnce(&Value) -> bool,
     ) -> OwnDataPropertyWrite {
+        if self.layout.len == 0 {
+            return OwnDataPropertyWrite::NeedsSlowPath;
+        }
         let Some(key) = self.domain().find(key) else {
             return OwnDataPropertyWrite::NeedsSlowPath;
         };
@@ -144,10 +157,13 @@ impl NamedStore {
         value: &Value,
         guard: impl FnOnce(&Value) -> bool,
     ) -> OwnDataPropertyWrite {
-        let Some(key) = key.property_key_lease(self.domain()) else {
+        if self.layout.len == 0 {
+            return OwnDataPropertyWrite::NeedsSlowPath;
+        }
+        let Some(key_id) = key.property_key_id(self.domain()) else {
             return OwnDataPropertyWrite::NeedsSlowPath;
         };
-        self.write_existing_key(&key, value, guard)
+        self.write_existing_key_id(key_id, value, guard)
     }
     pub(crate) fn write_existing_key(
         &mut self,
@@ -156,7 +172,15 @@ impl NamedStore {
         guard: impl FnOnce(&Value) -> bool,
     ) -> OwnDataPropertyWrite {
         assert!(key.belongs_to(self.domain()), "own domain");
-        let Some(entry) = self.layout.entry_for_key(key.id()) else {
+        self.write_existing_key_id(key.id(), value, guard)
+    }
+    pub(crate) fn write_existing_key_id(
+        &mut self,
+        key_id: KeyId,
+        value: &Value,
+        guard: impl FnOnce(&Value) -> bool,
+    ) -> OwnDataPropertyWrite {
+        let Some(entry) = self.layout.entry_for_key(key_id) else {
             return OwnDataPropertyWrite::NeedsSlowPath;
         };
         if entry.attrs.has(Attributes::ACCESSOR) {
@@ -231,15 +255,24 @@ impl NamedStore {
         self.len() == 0
     }
     pub(crate) fn contains_text(&self, key: &str) -> bool {
+        if self.layout.len == 0 {
+            return false;
+        }
         self.domain()
             .find(key)
             .is_some_and(|k| self.position(&k).expect("own domain").is_some())
     }
     pub(crate) fn remove_text(&mut self, key: &str) -> Option<Property> {
+        if self.layout.len == 0 {
+            return None;
+        }
         let key = self.domain().find(key)?;
         self.remove(&key).expect("own domain")
     }
     pub(crate) fn remove_js_string(&mut self, key: &crate::JsString) -> Option<Property> {
+        if self.layout.len == 0 {
+            return None;
+        }
         let key = key.property_key_lease(self.domain())?;
         self.remove(&key).expect("own domain")
     }

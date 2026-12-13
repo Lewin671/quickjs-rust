@@ -4,13 +4,31 @@ use super::ObjectRef;
 use std::collections::BTreeMap;
 impl ObjectRef {
     pub(crate) fn own_property_keys(&self) -> Vec<crate::JsString> {
+        if !self.0.flag(super::flags::STRING_INDICES) {
+            return self.0.properties.borrow().own_enumerable_string_keys();
+        }
         self.own_string_keys_with_enumerability()
             .into_iter()
             .filter(|(_, enumerable)| *enumerable)
             .map(|(key, _)| key)
             .collect()
     }
+    pub(crate) fn own_enumerable_string_values(&self) -> Vec<crate::Value> {
+        if !self.0.flag(super::flags::STRING_INDICES) {
+            return self.0.properties.borrow().own_enumerable_string_values();
+        }
+        self.own_property_keys()
+            .into_iter()
+            .map(crate::Value::string)
+            .collect()
+    }
     pub(crate) fn own_property_names(&self) -> Vec<crate::JsString> {
+        if !self.0.flag(super::flags::STRING_INDICES) {
+            let store = self.0.properties.borrow();
+            let mut out = Vec::with_capacity(store.len());
+            store.for_each_own_string_key_ordered(|_, text, _| out.push(text.clone()));
+            return out;
+        }
         self.own_string_keys_with_enumerability()
             .into_iter()
             .map(|(key, _)| key)
@@ -22,6 +40,14 @@ impl ObjectRef {
         } else {
             0
         };
+        if virtual_len == 0 {
+            let store = self.0.properties.borrow();
+            let mut out = Vec::with_capacity(store.len());
+            store.for_each_own_string_key_ordered(|_, text, enumerable| {
+                out.push((text.clone(), enumerable));
+            });
+            return out;
+        }
         let store = self.0.properties.borrow();
         let mut indices = BTreeMap::new();
         let mut strings = Vec::new();

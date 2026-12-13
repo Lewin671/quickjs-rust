@@ -47,10 +47,13 @@ impl ObjectRef {
             return OwnDataPropertyRead::Data(property.value);
         }
         let store = self.0.properties.borrow();
-        let Some(key) = key.property_key_lease(store.domain()) else {
+        if store.is_empty() {
+            return OwnDataPropertyRead::Missing;
+        }
+        let Some(key_id) = key.property_key_id(store.domain()) else {
             return OwnDataPropertyRead::Missing;
         };
-        store.read_data_slot(&key).0
+        store.read_data_slot_by_id(key_id).0
     }
     pub(crate) fn own_data_slot(&self, key: &str) -> Option<usize> {
         if self.0.flag(super::flags::MODULE_NAMESPACE) || self.virtual_index_property(key).is_some()

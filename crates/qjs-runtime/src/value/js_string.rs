@@ -23,6 +23,16 @@ const ASCII_UNKNOWN: u8 = 0;
 const ASCII_YES: u8 = 1;
 const ASCII_NO: u8 = 2;
 
+/// Bits `30..32` of `StringData::key_gen_and_ascii` store the 2-bit ASCII flag;
+/// bits `0..30` store the domain generation (`key_recycle_gen` or `intern_gen`).
+const ASCII_SHIFT: u32 = 30;
+const KEY_GEN_MASK: u32 = (1 << ASCII_SHIFT) - 1;
+
+/// Sentinel in [`StringData::key_id`] recording that this string was absent
+/// from `key_domain` at `intern_gen == key_gen`. `AtomDomain` caps live `KeyId`
+/// values at `u32::MAX - 1`, so this sentinel never aliases a live atom.
+const KEY_ID_ABSENT: u32 = u32::MAX;
+
 const SURROGATE_ESCAPE_SENTINEL_BASE: u32 = 0xF0000;
 
 /// Borrowed code-unit view of a [`JsString`].
@@ -397,16 +407,58 @@ impl UnitStorage {
     }
 }
 
-#[derive(Debug)]
 pub(crate) struct StringData {
     units: UnitStorage,
-    key: RefCell<Option<crate::property::atom::WeakKeyLease>>,
-    ascii: Cell<u8>,
+    /// Allocation identity of the `AtomDomain` owning `key_id`/`key_gen`,
+    /// pinned by `key_owner`'s `WeakAtomDomain` while non-zero so the address
+    /// cannot be freed and reused by a later domain.
+    key_domain: Cell<usize>,
+    /// `0` = uncached, `1..u32::MAX` = cached `KeyId`, `u32::MAX` = cached absent.
+    key_id: Cell<u32>,
+    /// Top 2 bits: ASCII memo (`0..=2`). Low 30 bits: `key_recycle_gen` when
+    /// `key_id` is a live `KeyId`, or `intern_gen` when `key_id == KEY_ID_ABSENT`.
+    key_gen_and_ascii: Cell<u32>,
+    key_owner: RefCell<Option<crate::property::atom::WeakAtomDomain>>,
     #[cfg(test)]
     ascii_scans: Cell<usize>,
 }
 
+impl fmt::Debug for StringData {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StringData")
+            .field("units", &self.units)
+            .field("key_id", &self.key_id.get())
+            .field("ascii", &self.ascii_state())
+            .finish()
+    }
+}
+
 impl StringData {
+    #[inline(always)]
+    fn ascii_state(&self) -> u8 {
+        (self.key_gen_and_ascii.get() >> ASCII_SHIFT) as u8
+    }
+
+    #[inline(always)]
+    fn set_ascii_state(&self, ascii: u8) {
+        let gen_bits = self.key_gen_and_ascii.get() & KEY_GEN_MASK;
+        self.key_gen_and_ascii
+            .set((u32::from(ascii) << ASCII_SHIFT) | gen_bits);
+    }
+
+    #[inline(always)]
+    fn key_gen(&self) -> u32 {
+        self.key_gen_and_ascii.get() & KEY_GEN_MASK
+    }
+
+    #[inline(always)]
+    fn set_key_gen(&self, key_gen: u32) {
+        debug_assert!(key_gen <= KEY_GEN_MASK);
+        let ascii_bits = self.key_gen_and_ascii.get() & !KEY_GEN_MASK;
+        self.key_gen_and_ascii
+            .set(ascii_bits | (key_gen & KEY_GEN_MASK));
+    }
+
     #[inline]
     fn from_storage(units: UnitStorage, ascii: u8) -> Self {
         debug_assert!(
@@ -425,8 +477,10 @@ impl StringData {
         );
         Self {
             units,
-            key: RefCell::new(None),
-            ascii: Cell::new(ascii),
+            key_domain: Cell::new(0),
+            key_id: Cell::new(0),
+            key_gen_and_ascii: Cell::new(u32::from(ascii) << ASCII_SHIFT),
+            key_owner: RefCell::new(None),
             #[cfg(test)]
             ascii_scans: Cell::new(0),
         }
@@ -434,8 +488,11 @@ impl StringData {
 
     #[inline]
     fn invalidate_on_mutate(&mut self, next_ascii: u8) {
-        self.ascii.set(next_ascii);
-        *self.key.get_mut() = None;
+        self.key_domain.set(0);
+        self.key_id.set(0);
+        self.key_gen_and_ascii
+            .set(u32::from(next_ascii) << ASCII_SHIFT);
+        *self.key_owner.get_mut() = None;
     }
 }
 
@@ -443,8 +500,10 @@ impl Clone for StringData {
     fn clone(&self) -> Self {
         Self {
             units: self.units.clone(),
-            key: RefCell::new(None),
-            ascii: Cell::new(self.ascii.get()),
+            key_domain: Cell::new(0),
+            key_id: Cell::new(0),
+            key_gen_and_ascii: Cell::new(u32::from(self.ascii_state()) << ASCII_SHIFT),
+            key_owner: RefCell::new(None),
             #[cfg(test)]
             ascii_scans: Cell::new(0),
         }
@@ -651,7 +710,7 @@ impl JsStringBuilder {
                 if src.is_empty() {
                     return;
                 }
-                match suffix.0.ascii.get() {
+                match suffix.0.ascii_state() {
                     ASCII_YES => {}
                     ASCII_NO => {
                         if self.ascii == ASCII_YES {
@@ -1076,7 +1135,7 @@ impl JsString {
         }
         match &self.0.units {
             UnitStorage::Latin1(bytes) => {
-                let ascii = if self.0.ascii.get() == ASCII_YES {
+                let ascii = if self.0.ascii_state() == ASCII_YES {
                     ASCII_YES
                 } else {
                     ASCII_UNKNOWN
@@ -1102,7 +1161,7 @@ impl JsString {
         match &self.0.units {
             UnitStorage::Latin1(bytes) => Self(HeapRc::new(StringData::from_storage(
                 UnitStorage::Latin1(bytes.repeat(count)),
-                self.0.ascii.get(),
+                self.0.ascii_state(),
             ))),
             UnitStorage::Wide(units) => Self(HeapRc::new(StringData::from_storage(
                 UnitStorage::Wide(units.repeat(count)),
@@ -1115,7 +1174,7 @@ impl JsString {
     #[inline]
     #[must_use]
     pub fn is_ascii(&self) -> bool {
-        match self.0.ascii.get() {
+        match self.0.ascii_state() {
             ASCII_YES => true,
             ASCII_NO => false,
             _ => match &self.0.units {
@@ -1123,11 +1182,12 @@ impl JsString {
                     #[cfg(test)]
                     self.0.ascii_scans.set(self.0.ascii_scans.get() + 1);
                     let ascii = bytes.is_ascii();
-                    self.0.ascii.set(if ascii { ASCII_YES } else { ASCII_NO });
+                    self.0
+                        .set_ascii_state(if ascii { ASCII_YES } else { ASCII_NO });
                     ascii
                 }
                 UnitStorage::Wide(_) => {
-                    self.0.ascii.set(ASCII_NO);
+                    self.0.set_ascii_state(ASCII_NO);
                     false
                 }
             },
@@ -1176,7 +1236,7 @@ impl JsString {
                 UnitStorage::Wide(_) => false,
             };
         }
-        if self.0.ascii.get() == ASCII_YES {
+        if self.0.ascii_state() == ASCII_YES {
             return false;
         }
         self.code_units_iter().eq(other.encode_utf16())
@@ -1326,8 +1386,8 @@ impl JsString {
         // Handle `s.append_in_place(&s)` safely by cloning the Rc handle (O(1))
         // before `Rc::make_mut` detaches `self.0`.
         let suffix = suffix.clone();
-        let prev_ascii = self.0.ascii.get();
-        let suffix_ascii = suffix.0.ascii.get();
+        let prev_ascii = self.0.ascii_state();
+        let suffix_ascii = suffix.0.ascii_state();
         let data = HeapRc::make_mut(&mut self.0);
         let next_ascii = match (&data.units, &suffix.0.units) {
             (UnitStorage::Latin1(_), UnitStorage::Latin1(_)) => match (prev_ascii, suffix_ascii) {
@@ -1359,7 +1419,7 @@ impl JsString {
         if suffix.is_empty() {
             return;
         }
-        let prev_ascii = self.0.ascii.get();
+        let prev_ascii = self.0.ascii_state();
         let data = HeapRc::make_mut(&mut self.0);
         if suffix.is_ascii() {
             let next_ascii = match (&data.units, prev_ascii) {
@@ -1398,7 +1458,7 @@ impl JsString {
         if suffix.is_empty() {
             return;
         }
-        let prev_ascii = self.0.ascii.get();
+        let prev_ascii = self.0.ascii_state();
         let data = HeapRc::make_mut(&mut self.0);
         let next_ascii = match (&data.units, prev_ascii) {
             (UnitStorage::Latin1(_), ASCII_YES) => ASCII_YES,
@@ -1418,6 +1478,91 @@ impl JsString {
         HeapRc::as_ptr(&self.0) as usize
     }
 
+    /// Pre-populates this string's cached `KeyId` when constructed inside an
+    /// `AtomDomain`'s `KeyRecord`. Stores only a weak domain anchor, creating
+    /// no reference cycle.
+    #[inline]
+    pub(crate) fn pre_populate_key_cache(
+        &self,
+        domain: &crate::property::atom::AtomDomain,
+        id: crate::property::atom::KeyId,
+    ) {
+        self.store_present_cache(domain, id);
+    }
+
+    #[inline]
+    fn store_present_cache(
+        &self,
+        domain: &crate::property::atom::AtomDomain,
+        id: crate::property::atom::KeyId,
+    ) {
+        debug_assert_ne!(id.get(), KEY_ID_ABSENT);
+        let recycle_gen = domain.key_recycle_gen();
+        if recycle_gen >= KEY_GEN_MASK {
+            return;
+        }
+        // Clear `key_domain` before swapping `key_owner` so `key_domain` never
+        // observes a domain whose `WeakAtomDomain` is not live in `key_owner`.
+        self.0.key_domain.set(0);
+        *self.0.key_owner.borrow_mut() = Some(domain.downgrade());
+        self.0.key_id.set(id.get());
+        self.0.set_key_gen(recycle_gen);
+        self.0.key_domain.set(domain.identity_ptr());
+    }
+
+    #[inline]
+    fn store_absent_cache(&self, domain: &crate::property::atom::AtomDomain) {
+        let intern_gen = domain.intern_gen();
+        if intern_gen >= KEY_GEN_MASK {
+            return;
+        }
+        self.0.key_domain.set(0);
+        *self.0.key_owner.borrow_mut() = Some(domain.downgrade());
+        self.0.key_id.set(KEY_ID_ABSENT);
+        self.0.set_key_gen(intern_gen);
+        self.0.key_domain.set(domain.identity_ptr());
+    }
+
+    /// Lock-free (`Cell`-only) lookup of this string's `KeyId` in `domain`.
+    ///
+    /// On hit (present or absent), performs zero `RefCell` borrows, zero
+    /// `Weak::upgrade()` calls, zero `Rc` refcount traffic, and zero `AtomTable`
+    /// probes. Sound because `key_owner` pins `domain`'s allocation address via
+    /// `WeakAtomDomain`, `key_recycle_gen` guards live-id reassignment, and
+    /// `intern_gen` guards negative (`Absent`) entries.
+    #[inline(always)]
+    pub(crate) fn property_key_id(
+        &self,
+        domain: &crate::property::atom::AtomDomain,
+    ) -> Option<crate::property::atom::KeyId> {
+        if self.0.key_domain.get() == domain.identity_ptr() {
+            let raw = self.0.key_id.get();
+            if raw != KEY_ID_ABSENT {
+                if self.0.key_gen() == domain.key_recycle_gen() {
+                    return crate::property::atom::KeyId::from_raw(raw);
+                }
+            } else if self.0.key_gen() == domain.intern_gen() {
+                return None;
+            }
+        }
+        self.property_key_id_miss(domain)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn property_key_id_miss(
+        &self,
+        domain: &crate::property::atom::AtomDomain,
+    ) -> Option<crate::property::atom::KeyId> {
+        let Some(key) = domain.find_js_string(self) else {
+            self.store_absent_cache(domain);
+            return None;
+        };
+        let id = key.id();
+        self.store_present_cache(domain, id);
+        Some(id)
+    }
+
     /// Memoized non-owning lease for a computed string property key. Reads never
     /// intern or pin dead atoms; COW mutation clears this metadata and foreign
     /// domains cannot hit.
@@ -1426,11 +1571,22 @@ impl JsString {
         &self,
         domain: &crate::property::atom::AtomDomain,
     ) -> Option<crate::property::atom::KeyLease> {
-        if let Some(weak) = &*self.0.key.borrow()
-            && let Some(key) = weak.upgrade()
-            && key.belongs_to(domain)
-        {
-            return Some(key);
+        if self.0.key_domain.get() == domain.identity_ptr() {
+            let raw = self.0.key_id.get();
+            if raw != KEY_ID_ABSENT {
+                if self.0.key_gen() == domain.key_recycle_gen()
+                    && let Some(id) = crate::property::atom::KeyId::from_raw(raw)
+                {
+                    if let Some(lease) = domain.lease_by_id(id) {
+                        return Some(lease);
+                    }
+                    // The atom died and has not yet been recycled, so it cannot
+                    // currently exist in `domain`.
+                    return None;
+                }
+            } else if self.0.key_gen() == domain.intern_gen() {
+                return None;
+            }
         }
         self.property_key_lease_miss(domain)
     }
@@ -1441,24 +1597,32 @@ impl JsString {
         &self,
         domain: &crate::property::atom::AtomDomain,
     ) -> Option<crate::property::atom::KeyLease> {
-        let key = domain.find_js_string(self)?;
-        *self.0.key.borrow_mut() = Some(key.downgrade());
+        let Some(key) = domain.find_js_string(self) else {
+            self.store_absent_cache(domain);
+            return None;
+        };
+        self.store_present_cache(domain, key.id());
         Some(key)
     }
 
     /// Memoized interning lease for write/define paths. Reuses an already-live
     /// lease in `domain` without probing the hash table, and stores a non-owning
-    /// weak lease on miss.
+    /// weak domain anchor + cached `KeyId` on miss.
     #[inline(always)]
     pub(crate) fn intern_property_key_lease(
         &self,
         domain: &crate::property::atom::AtomDomain,
     ) -> crate::property::atom::KeyLease {
-        if let Some(weak) = &*self.0.key.borrow()
-            && let Some(key) = weak.upgrade()
-            && key.belongs_to(domain)
-        {
-            return key;
+        if self.0.key_domain.get() == domain.identity_ptr() {
+            let raw = self.0.key_id.get();
+            if raw != 0
+                && raw != KEY_ID_ABSENT
+                && self.0.key_gen() == domain.key_recycle_gen()
+                && let Some(id) = crate::property::atom::KeyId::from_raw(raw)
+                && let Some(lease) = domain.lease_by_id(id)
+            {
+                return lease;
+            }
         }
         self.intern_property_key_lease_miss(domain)
     }
@@ -1470,7 +1634,7 @@ impl JsString {
         domain: &crate::property::atom::AtomDomain,
     ) -> crate::property::atom::KeyLease {
         let key = domain.intern_js_string(self);
-        *self.0.key.borrow_mut() = Some(key.downgrade());
+        self.store_present_cache(domain, key.id());
         key
     }
 
@@ -1680,149 +1844,11 @@ impl fmt::Display for JsString {
 #[cfg(all(target_pointer_width = "64", not(test)))]
 const _: () = {
     assert!(std::mem::size_of::<UnitStorage>() == 32);
-    assert!(std::mem::size_of::<StringData>() == 56);
+    // 64 B `StringData` + 16 B `HeapHeader` = 80 B, staying in the exact same
+    // 80 B allocator size class as the prior 56 B layout.
+    assert!(std::mem::size_of::<StringData>() == 64);
 };
 
 #[cfg(test)]
-mod tests {
-    use super::{JsString, StringUnits};
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
-
-    fn hash_of(value: &JsString) -> u64 {
-        let mut hasher = DefaultHasher::new();
-        value.hash(&mut hasher);
-        hasher.finish()
-    }
-
-    #[test]
-    fn latin1_and_wide_storage_enforce_canonical_width_and_slice_narrowing() {
-        let ascii = JsString::from("abc");
-        assert!(ascii.is_ascii());
-        assert_eq!(ascii.as_ascii(), Some("abc"));
-        assert!(matches!(ascii.units(), StringUnits::Latin1(b"abc")));
-
-        let latin1 = JsString::from("café\u{00FF}");
-        assert!(!latin1.is_ascii());
-        assert_eq!(latin1.as_ascii(), None);
-        assert!(matches!(latin1.units(), StringUnits::Latin1(_)));
-        assert_eq!(latin1.len_units(), 5);
-        assert_eq!(latin1.unit_at(3), Some(0x00E9));
-        assert_eq!(latin1.unit_at(4), Some(0x00FF));
-
-        let wide = JsString::from("café😀");
-        assert!(!wide.is_ascii());
-        assert!(matches!(wide.units(), StringUnits::Wide(_)));
-        assert_eq!(wide.len_units(), 6);
-        assert_eq!(wide.code_point_at(4), Some(0x1F600));
-        assert_eq!(wide.code_point_at(5), Some(0xDE00));
-
-        let narrowed = wide.slice_units(0, 4);
-        assert!(matches!(narrowed.units(), StringUnits::Latin1(_)));
-        assert_eq!(narrowed, JsString::from("café"));
-        assert_eq!(hash_of(&narrowed), hash_of(&JsString::from("café")));
-    }
-
-    #[test]
-    fn sentinel_range_scalars_and_lone_surrogates_never_collide() {
-        let pua_scalar = JsString::from("\u{F0000}");
-        let lone_high = JsString::from_code_unit(0xD800);
-        let lone_pua_high = JsString::from_code_unit(0xDB80);
-        assert_eq!(pua_scalar.len_units(), 2);
-        assert_eq!(pua_scalar.to_code_units(), vec![0xDB80, 0xDC00]);
-        assert_eq!(lone_high.len_units(), 1);
-        assert_eq!(lone_high.to_code_units(), vec![0xD800]);
-        assert_ne!(pua_scalar, lone_high);
-        assert_ne!(pua_scalar, lone_pua_high);
-        assert_eq!(pua_scalar.to_utf8_lossy(), "\u{F0000}");
-        assert_eq!(lone_high.to_utf8_lossy(), "\u{FFFD}");
-
-        // Lexer WTF-16 round-trip preserves both losslessly.
-        assert_eq!(
-            JsString::from_lexer_wtf16(&pua_scalar.to_lexer_wtf16()),
-            pua_scalar
-        );
-        assert_eq!(
-            JsString::from_lexer_wtf16(&lone_high.to_lexer_wtf16()),
-            lone_high
-        );
-    }
-
-    #[test]
-    fn cow_append_preserves_aliases_and_upgrades_latin1_to_wide() {
-        let original = JsString::from("abc");
-        let mut copy = original.clone();
-        assert!(JsString::ptr_eq(&original, &copy));
-        copy.append_str_in_place("d");
-        assert!(!JsString::ptr_eq(&original, &copy));
-        assert_eq!(original.as_ascii(), Some("abc"));
-        assert_eq!(copy.as_ascii(), Some("abcd"));
-
-        copy.append_in_place(&JsString::from_code_unit(0xD800));
-        assert!(matches!(copy.units(), StringUnits::Wide(_)));
-        assert_eq!(copy.len_units(), 5);
-        assert_eq!(copy.unit_at(4), Some(0xD800));
-    }
-
-    #[test]
-    fn ordering_and_hashing_match_utf16_code_units_across_encodings() {
-        let latin1 = JsString::from("\u{00FF}");
-        let bmp = JsString::from("\u{0100}");
-        let astral = JsString::from("\u{10000}"); // [0xD800, 0xDC00]
-        let fffd = JsString::from("\u{FFFD}"); // [0xFFFD]
-        assert!(latin1 < bmp);
-        assert!(bmp < astral);
-        // In UTF-16 code-unit order, U+10000 (0xD800 0xDC00) < U+FFFD (0xFFFD)!
-        assert!(astral < fffd);
-
-        let mut built = JsString::from_code_unit(0xD83D);
-        built.append_in_place(&JsString::from_code_unit(0xDE00));
-        let direct = JsString::from("😀");
-        assert_eq!(built, direct);
-        assert_eq!(hash_of(&built), hash_of(&direct));
-    }
-}
-
-#[cfg(test)]
-mod property_key_tests {
-    use super::*;
-    use crate::property::atom::AtomDomain;
-
-    #[test]
-    fn property_key_memo_is_find_only_domain_checked_and_cleared_on_mutation() {
-        let a = AtomDomain::new();
-        let b = AtomDomain::new();
-        let mut text = JsString::from("key");
-        assert!(text.property_key_lease(&a).is_none());
-        assert!(a.find("key").is_none());
-        let ak = a.intern("key");
-        let bk = b.intern("key");
-        assert_eq!(text.property_key_lease(&a), Some(ak.clone()));
-        assert_eq!(text.property_key_lease(&b), Some(bk));
-        let alias = text.clone();
-        text.append_str_in_place("2");
-        assert!(text.property_key_lease(&a).is_none());
-        assert_eq!(alias.property_key_lease(&a), Some(ak));
-        drop(alias);
-        text.append_str_in_place("3");
-        assert!(text.0.key.borrow().is_none());
-    }
-
-    #[test]
-    fn intern_property_key_lease_reuses_live_lease_and_clears_on_mutation() {
-        let a = AtomDomain::new();
-        let b = AtomDomain::new();
-        let mut text = JsString::from("dynamicKey");
-        let ak = text.intern_property_key_lease(&a);
-        assert_eq!(text.property_key_lease(&a), Some(ak.clone()));
-        assert_eq!(text.intern_property_key_lease(&a), ak);
-        let bk = text.intern_property_key_lease(&b);
-        assert!(bk.belongs_to(&b));
-        assert_eq!(text.property_key_lease(&b), Some(bk.clone()));
-        text.append_str_in_place("_mut");
-        assert!(text.0.key.borrow().is_none());
-        assert!(text.property_key_lease(&a).is_none());
-        let ak2 = text.intern_property_key_lease(&a);
-        assert_ne!(ak2, ak);
-    }
-}
+#[path = "js_string_tests.rs"]
+mod tests;

@@ -574,6 +574,9 @@ impl ObjectRef {
     #[cold]
     #[inline(never)]
     fn virtual_index_property_js(&self, key: &crate::JsString) -> Option<Property> {
+        if !self.0.flag(flags::STRING_INDICES) {
+            return None;
+        }
         let crate::value::StringUnits::Latin1(bytes) = key.units() else {
             return None;
         };
@@ -872,12 +875,31 @@ impl ObjectRef {
         self.0.flag(flags::MODULE_NAMESPACE)
     }
 
+    #[inline(always)]
+    pub(crate) fn has_string_indices(&self) -> bool {
+        self.0.flag(flags::STRING_INDICES)
+    }
+
+    #[inline]
+    pub(crate) fn has_any_enumerable_string_key(&self) -> bool {
+        if self.0.flag(flags::STRING_INDICES)
+            && self.string_data().is_some_and(|text| text.len_units() > 0)
+        {
+            return true;
+        }
+        self.0.properties.borrow().has_any_enumerable_string_key()
+    }
+
     /// The enumerable flag of an own string-keyed property of an ordinary
     /// object, or `None` when the property is absent. Exotic own-property
     /// behaviour (a module namespace, a typed array) is not answered here;
     /// callers check for it first.
+    #[inline]
     pub(crate) fn own_property_enumerable_js(&self, key: &crate::JsString) -> Option<bool> {
-        self.own_property_js(key).map(|p| p.enumerable)
+        if self.0.flag(flags::STRING_INDICES) && self.virtual_index_property_js(key).is_some() {
+            return Some(true);
+        }
+        self.0.properties.borrow().is_enumerable_js_string(key)
     }
 
     pub(crate) fn set_module_namespace_bindings(&self, bindings: ModuleNamespaceBindings) {

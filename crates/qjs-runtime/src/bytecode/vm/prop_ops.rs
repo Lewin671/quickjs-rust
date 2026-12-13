@@ -6,6 +6,19 @@ use super::{
 };
 
 impl Vm<'_, '_> {
+    #[inline]
+    fn coerce_property_key_cached(&mut self, value: Value) -> Result<PropertyKey, RuntimeError> {
+        if let Some(number) = value.as_number() {
+            let idx = number as i32;
+            if f64::from(idx) == number
+                && let Some(text) = self.realm().atoms().small_int_string(idx)
+            {
+                return Ok(PropertyKey::String(text));
+            }
+        }
+        self.coerce_property_key(value)
+    }
+
     pub(super) fn get_prop_values(
         &mut self,
         object: Value,
@@ -37,10 +50,19 @@ impl Vm<'_, '_> {
             && let Some(index) = array_index_from_number(number)
             && index < crate::value::MAX_DENSE_STORAGE_LENGTH
         {
-            if let Some(elements) = (object).as_array()
-                && let Some(value) = elements.direct_dense_index_value(index)
-            {
-                return Ok(value);
+            if let Some(elements) = (object).as_array() {
+                if let Some(value) = elements.direct_dense_index_value(index) {
+                    return Ok(value);
+                }
+                if !elements.has_index(index)
+                    && !elements.has_property_at_index(index)
+                    && self.array_uses_realm_prototype(elements)
+                    && !self
+                        .array_prototype_chain_has_index_hazard()
+                        .unwrap_or(true)
+                {
+                    return Ok(Value::undefined());
+                }
             }
             if let Some(object) = (object).as_object()
                 && crate::typed_array::is_typed_array_object(object)
@@ -65,7 +87,7 @@ impl Vm<'_, '_> {
                 return Ok(value);
             }
         }
-        let key = self.coerce_property_key(key_value)?;
+        let key = self.coerce_property_key_cached(key_value)?;
         let value = if let Some(value) = self.try_direct_get(&object, &key) {
             value
         } else if let PropertyKey::String(key) = &key
@@ -291,12 +313,8 @@ impl Vm<'_, '_> {
         if let Some(name) = (key_value).as_js_string()
             && let Some(target) = (object).as_object()
             && !self.is_global_object(&object)
-            && let Some(lease) = name.property_key_lease(self.realm().atoms())
         {
-            match target
-                .write_or_create_computed_data_key(&lease, &value)
-                .result
-            {
+            match target.write_existing_own_data_property_js(name, &value) {
                 OwnDataPropertyWrite::Written => {
                     if !discard {
                         self.write_reg(dst, value);
@@ -317,8 +335,34 @@ impl Vm<'_, '_> {
                 }
                 OwnDataPropertyWrite::NeedsSlowPath => {}
             }
+            if let Some(lease) = name.property_key_lease(self.realm().atoms()) {
+                match target
+                    .write_or_create_computed_data_key(&lease, &value)
+                    .result
+                {
+                    OwnDataPropertyWrite::Written => {
+                        if !discard {
+                            self.write_reg(dst, value);
+                        }
+                        return Ok(());
+                    }
+                    OwnDataPropertyWrite::ReadOnly => {
+                        if is_strict {
+                            return Err(RuntimeError {
+                                thrown: None,
+                                message: "TypeError: cannot set property".to_owned(),
+                            });
+                        }
+                        if !discard {
+                            self.write_reg(dst, value);
+                        }
+                        return Ok(());
+                    }
+                    OwnDataPropertyWrite::NeedsSlowPath => {}
+                }
+            }
         }
-        let key = self.coerce_property_key(key_value)?;
+        let key = self.coerce_property_key_cached(key_value)?;
         let written = self.set_property_value(object, key, value, is_strict)?;
         if !discard {
             self.write_reg(dst, written);
