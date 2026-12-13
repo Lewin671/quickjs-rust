@@ -1105,31 +1105,6 @@ fn try_binary_const_miss_cold<'s, 'c>(
     let fast_ok = (!lhs_local || active.fast_read_slot_hot(raw.b as usize))
         && (!assign_dst || active.fast_assign_slot_hot(raw.a as usize));
     if fast_ok {
-        if raw.op == RegOp::AddConst
-            && let (Some(left), Some(right)) = (
-                regs[raw.b as usize].as_number(),
-                constants.get(raw.c as usize).and_then(Value::as_number),
-            )
-        {
-            store_number_slot(&mut regs[raw.a as usize], left + right);
-            if assign_dst {
-                crate::diagnostics::count!(authoritative_assign_local_hits);
-            }
-            return true;
-        }
-        if raw.op == RegOp::StrictEqConst
-            && let Some(rhs) = constants.get(raw.c as usize)
-            && let Some(eq) = try_strict_eq_fast(&regs[raw.b as usize], rhs)
-        {
-            if !lhs_local && raw.a != raw.b {
-                clear_slot(&mut regs[raw.b as usize]);
-            }
-            if assign_dst {
-                crate::diagnostics::count!(authoritative_assign_local_hits);
-            }
-            store_bool_slot(&mut regs[raw.a as usize], eq);
-            return true;
-        }
         try_binary_const_non_number(regs, constants, raw.a, raw.b, raw.c as usize, flags)
     } else {
         try_binary_const_slow_inline(
@@ -1527,23 +1502,23 @@ fn try_compare_const_numbers_slow(
 }
 
 #[inline(never)]
-pub(super) fn try_compare_global_const_numbers(
-    active: &ActiveFrameCache,
-    meta: FrameMeta<'_>,
-    constants: &[Value],
-    cache: &GlobalBindingCache,
-    const_idx: usize,
-    op: qjs_ast::BinaryOp,
+pub(super) fn try_compare_global_const_numbers<'s, 'c>(
+    frame: FrameRef<'s, 'c>,
+    inst: OpInst<'s, 'c, { RegOp::CompareGlobalConstJumpFalse as u8 }>,
 ) -> Option<bool> {
-    if !meta.can_fast_read_global(active, cache) {
-        return None;
-    }
+    let meta = frame.meta();
     if (meta.header_flags() & crate::bytecode::frame_bank::PROMOTED_GLOBALS) != 0 {
         return None;
     }
-    let right = constants.get(const_idx).and_then(crate::Value::as_number)?;
+    let active = frame.active_ref().get();
+    let tables = frame.tables();
+    let cache = tables.global_cache_at(inst.global_cache_b());
+    if !meta.can_fast_read_global(active, cache) {
+        return None;
+    }
+    let right = tables.const_at(inst.const_c()).as_number()?;
     let left = cache.try_load_number(meta.realm())?;
-    eval_number_compare(left, right, op)
+    eval_number_compare(left, right, decode_binary_op(inst.flags()))
 }
 
 #[cfg_attr(debug_assertions, inline(never))]
@@ -1601,18 +1576,22 @@ fn try_fast_clear_local_high(
 }
 
 #[inline(never)]
-pub(super) fn try_fast_clear_local(
-    regs: &mut [Value],
-    mut active: ActiveAccess<'_>,
-    header_flags: u32,
-    slot: usize,
+pub(super) fn try_fast_clear_local<'s, 'c>(
+    mut regs: RegWindow<'s, '_>,
+    frame: FrameRef<'s, 'c>,
+    inst: NonTermInst<'s, 'c>,
 ) -> bool {
+    let header_flags = frame.header_flags();
     if (header_flags & crate::bytecode::frame_bank::PROMOTED_GLOBALS) != 0 {
         return false;
     }
+    let mut active = frame.active_access();
     let Some(active_mut) = active.get_mut() else {
         return false;
     };
+    let tables = frame.tables();
+    let regs = regs.as_slice_mut(&tables);
+    let slot = inst.raw().a as usize;
     if slot >= 64 {
         return try_fast_clear_local_high(regs, active_mut, header_flags, slot);
     }
@@ -1691,17 +1670,27 @@ pub(super) fn try_inline_general_op<'s, 'c>(
     inst: NonTermInst<'s, 'c>,
 ) -> bool {
     let raw = inst.raw();
+    if raw.op == RegOp::IteratorStep {
+        let tables = frame.tables();
+        return crate::bytecode::vm_iter_fast::try_fast_iterator_step_in_regs(
+            regs.as_slice_mut(&tables),
+            frame.active_ref().get(),
+            frame.realm(),
+            raw,
+            frame.header_flags(),
+        );
+    }
+    try_inline_general_op_rest(regs, frame, inst)
+}
+
+#[inline(never)]
+fn try_inline_general_op_rest<'s, 'c>(
+    mut regs: RegWindow<'s, '_>,
+    frame: FrameRef<'s, 'c>,
+    inst: NonTermInst<'s, 'c>,
+) -> bool {
+    let raw = inst.raw();
     match raw.op {
-        RegOp::IteratorStep => {
-            let tables = frame.tables();
-            crate::bytecode::vm_iter_fast::try_fast_iterator_step_in_regs(
-                regs.as_slice_mut(&tables),
-                frame.active_ref().get(),
-                frame.realm(),
-                raw,
-                frame.header_flags(),
-            )
-        }
         RegOp::BindingBoundary => {
             crate::diagnostics::count!(binding_boundary_events);
             if (raw.flags & crate::bytecode::reg_code::FLAG_BOUNDARY_HAS_STARTS) != 0
@@ -1932,20 +1921,25 @@ pub(super) fn verify_dispatch_interval_inner<const SLOW: bool>(
     );
 }
 
-/// Evaluates a branch condition (`0` = JumpIfFalse, `1` = JumpIfTrue,
-/// `2` = JumpIfNotNullish) for a local slot that missed `fast_read_slot_hot`
+/// Evaluates a branch condition (`JumpIfFalse`, `JumpIfTrue`,
+/// `JumpIfNotNullish`) for a local slot that missed `fast_read_slot_hot`
 /// (slots `64..128` or warm captured cells).
 #[inline(never)]
-pub(super) fn try_jump_cond_slow(
-    regs: &[Value],
-    active: &ActiveFrameCache,
-    meta: FrameMeta<'_>,
-    slot: usize,
-    kind: u8,
+pub(super) fn try_jump_cond_slow<'s, 'c>(
+    mut regs: RegWindow<'s, '_>,
+    frame: FrameRef<'s, 'c>,
+    inst: NonTermInst<'s, 'c>,
 ) -> Option<bool> {
-    let eval = |val: &Value| match kind {
-        0 => !crate::conversion::is_truthy(val),
-        1 => crate::conversion::is_truthy(val),
+    let tables = frame.tables();
+    let regs = regs.as_slice_mut(&tables);
+    let active = frame.active_ref().get();
+    let meta = frame.meta();
+    let raw = inst.raw();
+    let slot = raw.a as usize;
+    let op = raw.op;
+    let eval = |val: &Value| match op {
+        RegOp::JumpIfFalse => !crate::conversion::is_truthy(val),
+        RegOp::JumpIfTrue => crate::conversion::is_truthy(val),
         _ => !val.is_nullish(),
     };
     if (64..128).contains(&slot)
@@ -1958,13 +1952,18 @@ pub(super) fn try_jump_cond_slow(
 
 /// Callback-free fast path for `LoadLocalOrUndefined` inside `run_frame_dispatch`.
 #[inline(never)]
-pub(super) fn try_load_local_or_undefined(
-    regs: &mut [Value],
-    active: &ActiveFrameCache,
-    meta: FrameMeta<'_>,
-    dst: u16,
-    slot: usize,
+pub(super) fn try_load_local_or_undefined<'s, 'c>(
+    mut regs: RegWindow<'s, '_>,
+    frame: FrameRef<'s, 'c>,
+    inst: NonTermInst<'s, 'c>,
 ) -> bool {
+    let tables = frame.tables();
+    let regs = regs.as_slice_mut(&tables);
+    let active = frame.active_ref().get();
+    let meta = frame.meta();
+    let raw = inst.raw();
+    let dst = raw.a;
+    let slot = raw.b as usize;
     if slot < 128 && (active.authoritative_slots & (1_u128 << slot)) != 0 {
         if (active.local_init_mask & (1_u128 << slot)) != 0 {
             copy_reg_slot_fast(regs, dst as usize, slot);

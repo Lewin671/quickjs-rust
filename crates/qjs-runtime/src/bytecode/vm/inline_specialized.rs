@@ -174,15 +174,12 @@ pub(super) fn try_add_const<'s, 'c, const SLOW: bool>(
     let const_idx = inst.const_c();
     let lhs_local = (flags & FLAG_BIN_LHS_LOCAL) != 0;
     let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
-    let fast_ok = if !SLOW {
-        if (flags & FLAG_SPEC_BIN_STATIC) != 0 {
-            #[cfg(debug_assertions)]
-            debug_check_spec_bin(active, dst.idx(), lhs.idx(), None, flags);
-            true
-        } else {
-            false
-        }
+    let fast_ok = if !SLOW && (flags & FLAG_SPEC_BIN_STATIC) != 0 {
+        #[cfg(debug_assertions)]
+        debug_check_spec_bin(active, dst.idx(), lhs.idx(), None, flags);
+        true
     } else {
+        cold_if_fast::<SLOW>();
         (!lhs_local || active.fast_read_slot_hot(lhs.idx()))
             && (!assign_dst || active.fast_assign_slot_hot(dst.idx()))
     };
@@ -217,15 +214,12 @@ pub(super) fn try_strict_eq_const<'s, 'c, const SLOW: bool>(
     let const_idx = inst.const_c();
     let lhs_local = (flags & FLAG_BIN_LHS_LOCAL) != 0;
     let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
-    let fast_ok = if !SLOW {
-        if (flags & FLAG_SPEC_BIN_STATIC) != 0 {
-            #[cfg(debug_assertions)]
-            debug_check_spec_bin(active, dst.idx(), lhs.idx(), None, flags);
-            true
-        } else {
-            false
-        }
+    let fast_ok = if !SLOW && (flags & FLAG_SPEC_BIN_STATIC) != 0 {
+        #[cfg(debug_assertions)]
+        debug_check_spec_bin(active, dst.idx(), lhs.idx(), None, flags);
+        true
     } else {
+        cold_if_fast::<SLOW>();
         (!lhs_local || active.fast_read_slot_hot(lhs.idx()))
             && (!assign_dst || active.fast_assign_slot_hot(dst.idx()))
     };

@@ -171,12 +171,10 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                             RegOp::ClearLocal => {
                                 let inst = fetched.narrow::<{ RegOp::ClearLocal as u8 }>();
                                 crate::diagnostics::count!(dispatched_general_ops);
-                                let tables = frame.tables();
                                 if inline_data::try_fast_clear_local(
-                                    regs.as_slice_mut(&tables),
-                                    frame.active_access(),
-                                    frame.header_flags(),
-                                    inst.reg_a().idx(),
+                                    regs.reborrow(),
+                                    frame,
+                                    inst.as_non_term(),
                                 ) {
                                     break 'seq inst.step();
                                 }
@@ -327,17 +325,10 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                 let inst = fetched.narrow::<{ RegOp::GetMethodNamed as u8 }>();
                                 crate::diagnostics::count!(dispatched_named_property_ops);
                                 crate::diagnostics::count!(named_property_reads);
-                                let tables = frame.tables();
-                                let site = tables.named_get_site_at(inst.named_get_site_imm());
-                                let raw = inst.raw();
                                 if inline_props::try_fast_get_method_named(
-                                    regs.as_slice_mut(&tables),
-                                    active,
-                                    frame.meta(),
-                                    raw.a,
-                                    raw.b,
-                                    raw.c,
-                                    site,
+                                    regs.reborrow(),
+                                    frame,
+                                    inst,
                                 ) {
                                     break 'seq inst.step();
                                 }
@@ -935,17 +926,9 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                 let inst = fetched
                                     .narrow::<{ RegOp::CompareGlobalConstJumpFalse as u8 }>();
                                 crate::diagnostics::count!(dispatched_branch_return_ops);
-                                let op = decode_binary_op(inst.flags());
-                                let tables = frame.tables();
-                                let cache = tables.global_cache_at(inst.global_cache_b());
-                                if let Some(cond) = inline_data::try_compare_global_const_numbers(
-                                    active,
-                                    frame.meta(),
-                                    tables.constants(),
-                                    cache,
-                                    inst.const_c().idx(),
-                                    op,
-                                ) {
+                                if let Some(cond) =
+                                    inline_data::try_compare_global_const_numbers(frame, inst)
+                                {
                                     if !cond {
                                         frame_bank::store_bool_slot(
                                             regs.get_mut(inst.reg_a()),
@@ -965,14 +948,10 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                             RegOp::NewFunction => {
                                 let inst = fetched.narrow::<{ RegOp::NewFunction as u8 }>();
                                 crate::diagnostics::count!(dispatched_general_ops);
-                                let raw = inst.raw();
-                                let tables = frame.tables();
                                 if frame_meta::try_fast_new_function(
-                                    regs.as_slice_mut(&tables),
-                                    active,
-                                    frame.meta(),
-                                    raw.a,
-                                    raw.imm as usize,
+                                    regs.reborrow(),
+                                    frame,
+                                    inst.as_non_term(),
                                 ) {
                                     break 'seq inst.step();
                                 }
@@ -983,14 +962,10 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                     fetched.narrow::<{ RegOp::LoadLocalOrUndefined as u8 }>();
                                 crate::diagnostics::count!(dispatched_local_binding_ops);
                                 crate::diagnostics::count!(dispatched_load_local_ops);
-                                let raw = inst.raw();
-                                let tables = frame.tables();
                                 if inline_data::try_load_local_or_undefined(
-                                    regs.as_slice_mut(&tables),
-                                    active,
-                                    frame.meta(),
-                                    raw.a,
-                                    raw.b as usize,
+                                    regs.reborrow(),
+                                    frame,
+                                    inst.as_non_term(),
                                 ) {
                                     break 'seq inst.step();
                                 }
@@ -1007,13 +982,10 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                 } else if (flags & FLAG_SRC_LOCAL) != 0 {
                                     cold_if_fast::<SLOW>();
                                     if !active.fast_read_slot_hot(src.idx()) {
-                                        let tables = frame.tables();
                                         let Some(t) = inline_data::try_jump_cond_slow(
-                                            regs.as_slice_mut(&tables),
-                                            active,
-                                            frame.meta(),
-                                            src.idx(),
-                                            0,
+                                            regs.reborrow(),
+                                            frame,
+                                            inst.as_non_term(),
                                         ) else {
                                             break 'dispatch;
                                         };

@@ -222,13 +222,18 @@ impl<'r> FrameMeta<'r> {
 /// created inside `CLEAN_SIMPLE` fast frames (no upvalues, no `with`/eval
 /// scope cursor, no generator/async intrinsic wiring, no lexical call owner).
 #[inline(never)]
-pub(super) fn try_fast_new_function(
-    regs: &mut [Value],
-    active: &ActiveFrameCache,
-    meta: FrameMeta<'_>,
-    dst: u16,
-    fn_idx: usize,
+pub(super) fn try_fast_new_function<'s, 'c>(
+    mut regs: super::unchecked::RegWindow<'s, '_>,
+    frame: super::unchecked::FrameRef<'s, 'c>,
+    inst: super::unchecked::NonTermInst<'s, 'c>,
 ) -> bool {
+    let active = frame.active_ref().get();
+    let meta = frame.meta();
+    let raw = inst.raw();
+    let dst = raw.a;
+    let fn_idx = raw.imm as usize;
+    let tables = frame.tables();
+    let regs = regs.as_slice_mut(&tables);
     if (meta.header_flags() & crate::bytecode::frame_bank::CLEAN_SIMPLE) == 0
         || active.has_binding_scope()
         || !meta.scope_cursor_is_none()

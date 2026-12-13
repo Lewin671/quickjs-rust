@@ -619,7 +619,6 @@ impl<'c> FastCtx<'c> {
     /// depth indexes a valid disjoint slot in `storage.fast_actives`,
     /// `next_ptr.sub(1)` is the caller `FastFrame`, and
     /// `caller.regs_ptr + caller.width + PREFIX + tpl.num_registers <= self.regs_end`.
-    #[cold]
     #[inline(never)]
     unsafe fn install_owned_callee_active(
         &self,
@@ -634,8 +633,13 @@ impl<'c> FastCtx<'c> {
             let next_depth = next_ptr.offset_from(self.frame_base) as usize;
             let slot = self.fast_actives_base.add(next_depth);
             *slot = tpl.clean_active;
+            debug_assert_eq!(tpl.clean_active.initialized_mutable_slots, 0);
+            debug_assert_eq!(tpl.clean_active.realm_binding_slots, 0);
             if (callee_flags & READONLY_UPVALUES) != 0 {
-                (*slot).realm_binding_slots = func.realm_upvalue_slots & tpl.received_upvalue_mask;
+                if func.realm_upvalue_slots != 0 {
+                    (*slot).realm_binding_slots =
+                        func.realm_upvalue_slots & tpl.received_upvalue_mask;
+                }
                 if tpl.ro_upvalue_promotion_enabled() {
                     return self.try_promote_callee_ro_upvalues_cold(
                         next_ptr,
@@ -646,12 +650,13 @@ impl<'c> FastCtx<'c> {
                     );
                 }
             } else if (callee_flags & DIRECT_MUTABLE_UPVALUES) != 0 {
-                (*slot).initialized_mutable_slots = if func.has_initialized_mutable_upvalues() {
-                    tpl.initialized_mutable_cells
-                } else {
-                    0_u128
-                };
-                (*slot).realm_binding_slots = func.realm_upvalue_slots & tpl.received_upvalue_mask;
+                if func.has_initialized_mutable_upvalues() {
+                    (*slot).initialized_mutable_slots = tpl.initialized_mutable_cells;
+                }
+                if func.realm_upvalue_slots != 0 {
+                    (*slot).realm_binding_slots =
+                        func.realm_upvalue_slots & tpl.received_upvalue_mask;
+                }
             }
             // Pack `(flags, fast_flags)` into one `u64` so the return value fits
             // in two machine registers (`<= 16 B`) with zero `sret` stack slot.

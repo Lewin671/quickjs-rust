@@ -546,18 +546,21 @@ fn try_fast_get_method_named_captured(
 /// Method lookup helper (`obj.m(...)`): keeps prototype-method IC lookup
 /// out-of-line in a single helper with one expansion of
 /// `fast_get_named_method_into`.
-#[allow(clippy::too_many_arguments)]
 #[inline(never)]
-pub(super) fn try_fast_get_method_named(
-    regs: &mut [Value],
-    active: &ActiveFrameCache,
-    meta: FrameMeta<'_>,
-    dst: u16,
-    recv_reg: u16,
-    local_slot_reg: u16,
-    site: &NamedGetSite,
+pub(super) fn try_fast_get_method_named<'s, 'c>(
+    mut regs: RegWindow<'s, '_>,
+    frame: super::unchecked::FrameRef<'s, 'c>,
+    inst: OpInst<'s, 'c, { RegOp::GetMethodNamed as u8 }>,
 ) -> bool {
-    let dst_idx = dst as usize;
+    let tables = frame.tables();
+    let regs = regs.as_slice_mut(&tables);
+    let active = frame.active_ref().get();
+    let meta = frame.meta();
+    let site = tables.named_get_site_at(inst.named_get_site_imm());
+    let raw = inst.raw();
+    let dst_idx = raw.a as usize;
+    let recv_reg = raw.b;
+    let local_slot_reg = raw.c;
     let (recv_idx, out_idx, copy_recv_to_dst) = if local_slot_reg != NO_REG {
         let slot = local_slot_reg as usize;
         if !active.fast_read_slot_hot(slot) {

@@ -269,7 +269,6 @@ fn try_fast_global_op_unpromoted<'s, 'c>(
     }
 }
 
-#[cold]
 #[inline(never)]
 fn try_fast_global_op_promoted<'s, 'c>(
     mut regs: RegWindow<'s, '_>,
