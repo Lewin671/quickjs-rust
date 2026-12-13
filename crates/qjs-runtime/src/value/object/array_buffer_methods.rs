@@ -1,39 +1,128 @@
+use std::{cell::Cell, rc::Rc};
+
 use super::{ArrayBufferKind, ObjectRef};
+
+/// Single-allocation backing for fixed-length non-resizable ordinary
+/// `ArrayBuffer` objects: an 8-byte aligned header (`[0]` = state bitflags)
+/// followed directly by the buffer's byte payload.
+pub(crate) type FixedBufferBacking = Rc<[Cell<u8>]>;
+
+/// Header size in bytes preceding payload bytes in [`FixedBufferBacking`].
+/// Keeps element payloads 8-byte aligned for 64-bit TypedArray views.
+pub(crate) const FIXED_BACKING_HEADER_LEN: usize = 8;
+pub(crate) const FIXED_BACKING_DETACHED: u8 = 1 << 0;
+pub(crate) const FIXED_BACKING_IMMUTABLE: u8 = 1 << 1;
+
+fn new_fixed_backing(bytes: &[u8], state: u8) -> FixedBufferBacking {
+    let mut storage = Vec::with_capacity(FIXED_BACKING_HEADER_LEN + bytes.len());
+    storage.push(Cell::new(state));
+    storage.extend(std::iter::repeat_n(0u8, FIXED_BACKING_HEADER_LEN - 1).map(Cell::new));
+    storage.extend(bytes.iter().copied().map(Cell::new));
+    Rc::from(storage)
+}
+
+fn snapshot_fixed_backing(backing: &[Cell<u8>]) -> Vec<u8> {
+    backing
+        .get(FIXED_BACKING_HEADER_LEN..)
+        .unwrap_or_default()
+        .iter()
+        .map(Cell::get)
+        .collect()
+}
+
+fn write_fixed_backing_in_place(backing: &[Cell<u8>], bytes: &[u8]) {
+    if let Some(payload) = backing.get(FIXED_BACKING_HEADER_LEN..) {
+        for (dst, &src) in payload.iter().zip(bytes.iter()) {
+            dst.set(src);
+        }
+    }
+}
 
 impl ObjectRef {
     pub(crate) fn internal_bytes(&self) -> Option<Vec<u8>> {
-        self.0
-            .cold_if_present()
-            .and_then(|cold| cold.internal_bytes.borrow().clone())
+        let cold = self.0.cold_if_present()?;
+        if cold.array_buffer_detached.get() {
+            return None;
+        }
+        if let Some(backing) = cold.fixed_backing.borrow().as_ref() {
+            return Some(snapshot_fixed_backing(backing));
+        }
+        cold.internal_bytes.borrow().clone()
     }
 
     pub(crate) fn with_internal_bytes<T>(&self, f: impl FnOnce(Option<&[u8]>) -> T) -> T {
         let Some(cold) = self.0.cold_if_present() else {
             return f(None);
         };
+        let fixed = cold.fixed_backing.borrow().clone();
+        if let Some(backing) = fixed {
+            if cold.array_buffer_detached.get()
+                || backing
+                    .first()
+                    .is_some_and(|s| (s.get() & FIXED_BACKING_DETACHED) != 0)
+            {
+                return f(None);
+            }
+            let copy = snapshot_fixed_backing(&backing);
+            return f(Some(&copy));
+        }
         let bytes = cold.internal_bytes.borrow();
         f(bytes.as_deref())
     }
 
     pub(crate) fn set_internal_bytes(&self, bytes: Vec<u8>) {
-        *self.0.cold().internal_bytes.borrow_mut() = Some(bytes);
+        let cold = self.0.cold();
+        if cold.array_buffer_kind.get() == ArrayBufferKind::Ordinary
+            && cold.array_buffer_max_byte_length.get().is_none()
+            && !cold.array_buffer_detached.get()
+        {
+            let mut fixed = cold.fixed_backing.borrow_mut();
+            if let Some(existing) = fixed.as_ref()
+                && existing.len() == FIXED_BACKING_HEADER_LEN + bytes.len()
+            {
+                write_fixed_backing_in_place(existing, &bytes);
+                return;
+            }
+            let state = if cold.array_buffer_immutable.get() {
+                FIXED_BACKING_IMMUTABLE
+            } else {
+                0
+            };
+            *fixed = Some(new_fixed_backing(&bytes, state));
+            *cold.internal_bytes.borrow_mut() = None;
+            return;
+        }
+        *cold.internal_bytes.borrow_mut() = Some(bytes);
     }
 
     pub(crate) fn clear_internal_bytes(&self) {
         if let Some(cold) = self.0.cold_if_present() {
             *cold.internal_bytes.borrow_mut() = None;
+            if let Some(backing) = cold.fixed_backing.borrow_mut().take()
+                && let Some(state) = backing.first()
+            {
+                state.set(state.get() | FIXED_BACKING_DETACHED);
+            }
         }
     }
 
     pub(crate) fn mark_array_buffer_immutable(&self) {
-        self.0.cold().array_buffer_immutable.set(true);
+        let cold = self.0.cold();
+        cold.array_buffer_immutable.set(true);
+        if let Some(backing) = cold.fixed_backing.borrow().as_ref()
+            && let Some(state) = backing.first()
+        {
+            state.set(state.get() | FIXED_BACKING_IMMUTABLE);
+        }
     }
 
     pub(crate) fn install_array_buffer_state(&self, max_byte_length: Option<usize>) {
         let cold = self.0.cold();
         cold.array_buffer_kind.set(ArrayBufferKind::Ordinary);
         cold.array_buffer_detached.set(false);
+        cold.array_buffer_immutable.set(false);
         cold.array_buffer_max_byte_length.set(max_byte_length);
+        *cold.fixed_backing.borrow_mut() = None;
     }
 
     pub(crate) fn install_shared_array_buffer_state(&self, max_byte_length: Option<usize>) {
@@ -41,6 +130,7 @@ impl ObjectRef {
         cold.array_buffer_kind.set(ArrayBufferKind::Shared);
         cold.array_buffer_detached.set(false);
         cold.array_buffer_max_byte_length.set(max_byte_length);
+        *cold.fixed_backing.borrow_mut() = None;
     }
 
     pub(crate) fn is_array_buffer_object(&self) -> bool {
@@ -60,6 +150,11 @@ impl ObjectRef {
             && cold.array_buffer_kind.get() == ArrayBufferKind::Ordinary
         {
             cold.array_buffer_detached.set(true);
+            if let Some(backing) = cold.fixed_backing.borrow_mut().take()
+                && let Some(state) = backing.first()
+            {
+                state.set(state.get() | FIXED_BACKING_DETACHED);
+            }
         }
     }
 
@@ -77,16 +172,49 @@ impl ObjectRef {
     }
 
     pub(crate) fn set_array_buffer_max_byte_length(&self, max_byte_length: usize) {
-        self.0
-            .cold()
-            .array_buffer_max_byte_length
-            .set(Some(max_byte_length));
+        let cold = self.0.cold();
+        cold.array_buffer_max_byte_length.set(Some(max_byte_length));
+        if let Some(backing) = cold.fixed_backing.borrow_mut().take() {
+            *cold.internal_bytes.borrow_mut() = Some(snapshot_fixed_backing(&backing));
+        }
     }
 
     pub(crate) fn is_array_buffer_immutable(&self) -> bool {
         self.0
             .cold_if_present()
             .is_some_and(|cold| cold.array_buffer_immutable.get())
+    }
+
+    /// Returns a cloned handle to this ordinary ArrayBuffer's fixed-length
+    /// backing when it is non-resizable, non-shared, and currently attached.
+    pub(crate) fn fixed_ordinary_buffer_backing(&self) -> Option<FixedBufferBacking> {
+        let cold = self.0.cold_if_present()?;
+        if cold.array_buffer_kind.get() != ArrayBufferKind::Ordinary
+            || cold.array_buffer_max_byte_length.get().is_some()
+            || cold.array_buffer_detached.get()
+        {
+            return None;
+        }
+        cold.fixed_backing.borrow().clone()
+    }
+
+    /// O(1) attached byte length without copying fixed backing storage.
+    #[inline]
+    pub(crate) fn attached_buffer_byte_length(&self) -> Option<usize> {
+        let cold = self.0.cold_if_present()?;
+        match cold.array_buffer_kind.get() {
+            ArrayBufferKind::Ordinary => {
+                if cold.array_buffer_detached.get() {
+                    return None;
+                }
+                if let Some(backing) = cold.fixed_backing.borrow().as_ref() {
+                    return Some(backing.len().saturating_sub(FIXED_BACKING_HEADER_LEN));
+                }
+                Some(cold.internal_bytes.borrow().as_ref().map_or(0, Vec::len))
+            }
+            ArrayBufferKind::Shared => Some(self.with_shared_buffer_bytes_cold(cold, <[u8]>::len)),
+            ArrayBufferKind::None => None,
+        }
     }
 
     /// Single-lookup read access to an attached ordinary or shared ArrayBuffer's
@@ -99,6 +227,11 @@ impl ObjectRef {
             ArrayBufferKind::Ordinary => {
                 if cold.array_buffer_detached.get() {
                     return None;
+                }
+                let fixed = cold.fixed_backing.borrow().clone();
+                if let Some(backing) = fixed {
+                    let copy = snapshot_fixed_backing(&backing);
+                    return Some(f(&copy));
                 }
                 let bytes = cold.internal_bytes.borrow();
                 Some(f(bytes.as_deref().unwrap_or_default()))
@@ -148,9 +281,16 @@ impl ObjectRef {
         match cold.array_buffer_kind.get() {
             ArrayBufferKind::Ordinary => {
                 if !cold.array_buffer_detached.get() {
-                    let mut bytes = cold.internal_bytes.borrow_mut();
-                    if let Some(bytes) = bytes.as_deref_mut() {
-                        f(bytes);
+                    let fixed = cold.fixed_backing.borrow().clone();
+                    if let Some(backing) = fixed {
+                        let mut copy = snapshot_fixed_backing(&backing);
+                        f(&mut copy);
+                        write_fixed_backing_in_place(&backing, &copy);
+                    } else {
+                        let mut bytes = cold.internal_bytes.borrow_mut();
+                        if let Some(bytes) = bytes.as_deref_mut() {
+                            f(bytes);
+                        }
                     }
                 }
             }
