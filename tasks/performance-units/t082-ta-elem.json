@@ -1,0 +1,63 @@
+{
+  "schema_version": 3,
+  "unit_kind": "leaf",
+  "artifact_type": "quickjs-performance-unit",
+  "unit_id": "t082-ta-elem",
+  "base_sha": "79e35502a75448739a15645b0fb38223dcd6332f",
+  "queue": {
+    "candidate_sha": "79e35502a75448739a15645b0fb38223dcd6332f",
+    "sha256": "950f54f2e40f45e1349e2b6b52ab41d341439666b3e006cbf011b652d8204ee2"
+  },
+  "priority": {
+    "mode": "override",
+    "opportunity_ids": [
+      "development/d3-delaunay/tessellate"
+    ],
+    "rank_ceiling": 10,
+    "override_reason": "T082 U1 selected from the fresh attribution at 79e35502 (tasks/diagnostics/T082-stageb/README.md sections 5 and 6.3): development/d3-delaunay/tessellate is rank #2 in the Q2 development queue (1.6534x QuickJS-NG, ~24% of Dev11 net gap) and TypedArray indexed element access consumes 27.17% of authoritative iMac x86_64 samples (29.32% including write_element and cached_typed_array_length). Queue from Q2 formal baseline (20261213T140756Z-t082-q2-79e35502 / 20261213T144439Z-t082-q2-prep2), profile receipt from exact Q2 candidate binary (371dd554...) on iMac x86_64."
+  },
+  "mechanism": {
+    "summary": "T082 U1 (100% safe Rust, zero dispatch.rs changes): store TypedArraySlots directly in ColdPayload::TypedArray (preserving ObjectData <= 88 B) and back fixed-length non-resizable ordinary ArrayBuffers with a single-allocation FixedBufferBacking (Rc<[Cell<u8>]> with an 8-byte aligned state header carrying detached and immutable bitflags). Add #[inline(always)] hot-first TypedArray read/write fast paths (try_read_index_fast, try_set_integer_indexed_primitive_element_fast) invoked from out-of-line inline_props.rs helpers with single bounds check and zero RefCell borrow overhead, plus fast accessor lookup in vm_props::cached_typed_array_length. Resizable, length-tracking, detached, immutable, BigInt, and SharedArrayBuffer views fall back to existing slow paths with exact ECMA-262 semantics.",
+    "generality": "Admission depends strictly on ArrayBuffer kind (ordinary fixed-length non-resizable non-detached non-immutable) and TypedArray element kind (non-BigInt), with live bitflag invalidation on detach, transfer, resize, and immutable transitions. Zero benchmark names, source shapes, bytecode templates, unsafe code, dispatch.rs changes, or new dependencies.",
+    "semantic_risks": [
+      "ArrayBuffer detach/transfer (transfer, transferToFixedLength, transferToImmutable, host detach) must immediately set FIXED_BACKING_DETACHED so any surviving TypedArray view observes detached semantics (undefined on read, no-op on write, 0 length).",
+      "Resizable ArrayBuffers (max_byte_length) and length-tracking views must never admit fixed_backing and must always route through dynamic byte-length checks so mid-loop shrink immediately yields undefined / ignores writes.",
+      "Immutable ArrayBuffers (transferToImmutable / create_immutable_uint8_array) must set FIXED_BACKING_IMMUTABLE and reject writes before value coercion.",
+      "Float32 NaN/rounding, Uint8Clamped half-to-even clamping, negative/-0/non-integer/out-of-bounds indices, BigInt64/BigUint64 views, and SharedArrayBuffer views must preserve exact ECMA-262 IntegerIndexedElementGet/Set behavior."
+    ]
+  },
+  "profile_evidence": [
+    {
+      "source": "dev-d3-delaunay-tessellate/receipt.json",
+      "sha256": "d29de2c244f46225f3217d2d039177153740c947da20208b703c9c5b663a042a",
+      "base_sha": "79e35502a75448739a15645b0fb38223dcd6332f",
+      "opportunity_ids": [
+        "development/d3-delaunay/tessellate"
+      ],
+      "inclusive_fraction": 0.272,
+      "shared_cost": "Exact Q2 candidate (79e35502, bin 371dd554...) macOS sample receipt on iMac x86_64 + T082-stageb section 6.3: TypedArray indexed element read core (try_fast_get_prop 13.29% + get_view_element 9.50% + read_element 4.38%) accounts for 27.17% of x86_64 samples on development/d3-delaunay/tessellate (29.32% including write_element 1.10% and cached_typed_array_length 1.05%)."
+    }
+  ],
+  "fast_gate": {
+    "target_ids": [
+      "development/d3-delaunay/tessellate"
+    ],
+    "target_max_candidate_over_base": 0.93,
+    "max_attempts": 2
+  },
+  "promotion_gate": {
+    "require_complete_broad": true,
+    "require_complete_external": true,
+    "require_test262_zero_gap": true
+  },
+  "layout_gate": {
+    "policy_path": "benchmarks/policies/imac-x86_64-rust1.95-fat1-layout-v8.json",
+    "policy_sha256": "639016daf92c61fb3b4c4c16030148127627fa819bf4441465313cf5701bebb5",
+    "mechanism_class": "cpu-work",
+    "memory_wall_targets": [],
+    "panel_required": true,
+    "panel_pairs": 5,
+    "held_out_pairs": 30,
+    "formal_blocks": 30
+  }
+}

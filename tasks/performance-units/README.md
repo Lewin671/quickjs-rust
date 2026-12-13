@@ -35,6 +35,7 @@ nothing about whether the code exists.
 
 | Plan (`<name>.json`) | Task | Base | Recorded outcome |
 | --- | --- | --- | --- |
+| `t082-ta-elem` | T082 | `79e35502` 2026-12-13 | frozen Policy v8 plan for U1 safe Rust TypedArray element read/write & length fast path (`d3-delaunay/tessellate`); validated on iMac (`20261213T155801Z-t082-ta-validate`), K=6 panel / formal / held-out queued |
 | `t082-d1-gc` | T082 | `00b4a03b` 2026-12-12 | frozen plan for Stage D1 safe Rust cycle GC threshold and exit double-GC fix; pending lead iMac screening |
 | `executor-bundle` | T076 | `19125d48` 2026-10-23 | All three instruction-filter misses retained; U1 target 1.008294/14 control breaches, U2 target 0.997339, U3 target 0.987715/audio control 1.010866; runtime restored, no survivor, 0/2 screens spent; lead decision reserved |
 | `live-named-property-proof` | T072 | `6e899d24` 2026-10-23 | Closed without promotion: candidate 6c122407, triage 0.949774 / 0.913469, zero exact gaps; both screens incomplete on collection failures, 2/2 spent |
