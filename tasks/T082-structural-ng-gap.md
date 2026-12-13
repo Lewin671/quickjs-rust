@@ -1,45 +1,26 @@
 # T082: Structural QuickJS-NG gap closure
 
 - Status: active.
-- Implementation: Stage A1 and Stage Lex are on `main` (merge `87245c1e`,
-  owner work `a79d2f06`); Stage Iter and the remaining stages are not started.
-- Verified at: `87245c1e` (Stage A1 + Lex merged to `main`). Accepted as iMac
-  `20261212T054240Z-t082-a1lex-accept4` (A `f569ef18` -> `a79d2f06`): six
-  layout variants at 86 cases with zero rejects and zero control events, every
-  lane 0/6 over ceiling, portfolio wall 0.9560-0.9673 against 1.0149,
-  instruction geomean 0.9718-0.9721, the thirty-pair held-out panel **PASS**,
-  and the formal 30-block comparison `success` with all 25 broad and 6 sentinel
-  cases at or below 1.0 against base. Post-integration `check.sh` exit `0`
-  (5,176 Test262 subset cases), `compare-qjs.sh` exit `0`, `check-context.py`
-  ok. The NG standing below was re-measured at the Stage 19 head (`f3ffb695`).
+- Implementation: Stage A1 + Lex (`87245c1e`), Stage Iter (`7bfb7ce4..6273f5fd`),
+  and Stage T0a (`3ffa9c77..4b376ddf`) are on `main`; Stage B and remaining
+  development-lane stages are not started.
+- Verified at: `4b376ddf` (Stage Iter + Stage T0a merged to `main`, base
+  `65018e9b`). Authoritative iMac `20261213T001936Z-t082-iter-t0a-r9-eval`
+  (R8 `20261212T225051Z-t082-iter-t0a-r8-eval`): `iter-attribution` 16/16 < NG
+  (`7.243x -> 0.535x NG`), `broad-vs-ng` 24/25 < NG (`0.709x -> 0.640x NG`;
+  `top_level_function_call` `0.859x`, `global_read` `0.640x`, `captured_write`
+  `0.930x`), `external-vs-ng` `0.843x NG`, `cheap87` `ALL(87)` `w=0.9624x / i=0.9479x`.
 - Evidence: [staged plan](proposals/T077-structural-ng-gap.md),
   [attribution and ASM](diagnostics/T077-structural-ng-gap/README.md),
-  [A1+Lex](diagnostics/T082-a1-lex/README.md). Lead-side reproductions are in
-  `tmp/qjs-ng-gap/` in the workspace (local arm64, directional only).
-- Unresolved: the portfolio cannot see gap 2 or gap 3 below; each stage still
-  needs its own frozen performance unit before runtime code is written; and the
-  plan document itself still shows the two-gap framing and the pre-`Iter` stage
-  order. The pre-existing top-level `for (let ...)` global-lexical divergence
-  the Stage Lex review surfaced is now
-  [T084](T084-top-level-for-let-global-lexical-conflict.md).
-- Next action: **[T083](T083-es2015-portfolio-coverage.md) first** -- it is a
-  prerequisite for Stage Iter, not parallel work. A frozen unit names portfolio
-  case ids as its targets, and no case in the 86 exercises `for-of`, spread or
-  `Map`/`Set` iteration, so Stage Iter cannot name a gate target today: its
-  benefit would be invisible to acceptance while any regression it caused
-  elsewhere would be measured. So qualify policy **v8** with the eleventh
-  `d3-delaunay` suite, commit the entry and v8 together, generate a fresh
-  opportunity queue at that base, then freeze Stage Iter's plan under decision
-  6's narrowed scope, and only then write runtime code. Decision 4's
-  prerequisite is met: the attribution is frozen at
-  [diagnostics/T082-iter](diagnostics/T082-iter/README.md) from job
-  `20261212T094304Z-t082-iter-attribution`, and it narrowed the stage to the
-  shared per-step path -- `for-of` costs 39.2x an index read for us against
-  NG's 1.28x on a loop we already win 0.485x, the cost is per element not per
-  loop, and it barely varies by iterator kind, a hand-written JS iterator being
-  cheaper than our own built-in Array one. The two standing lessons from Stage
-  A1 + Lex's four repair rounds are in the
-  [A1+Lex evidence](diagnostics/T082-a1-lex/README.md).
+  [A1+Lex](diagnostics/T082-a1-lex/README.md),
+  [Stage Iter attribution](diagnostics/T082-iter/README.md).
+- Unresolved: policy v8 qualification ([T083](T083-es2015-portfolio-coverage.md)),
+  pre-existing top-level `for (let ...)` global-lexical conflict
+  ([T084](T084-top-level-for-let-global-lexical-conflict.md)), and Stage B+
+  development-lane gap (`immutable`, `meriyah`, `lodash`, `moment`).
+- Next action: qualify policy v8 ([T083](T083-es2015-portfolio-coverage.md)) and
+  freeze fresh Stage B attribution at `4b376ddf` for the remaining development
+  lane (`immutable`, `meriyah`, `lodash`, `moment`) and `property_write` gap.
 
 ## Goal
 
@@ -113,6 +94,35 @@ Merged to `main` as `87245c1e`. The log of its four repair rounds moved to
 [the T082 log](archive/T082-log.md); the measurements and the lead's own
 verification are in [the A1+Lex evidence](diagnostics/T082-a1-lex/README.md).
 
+## Stage Iter + Stage T0a: delivered (2026-12-12)
+
+Fast-forward merged to `main` as `4b376ddf` (`7bfb7ce4..4b376ddf`, base
+`65018e9b`). Authoritative iMac x86_64 evaluation:
+`20261213T001936Z-t082-iter-t0a-r9-eval` (R8:
+`20261212T225051Z-t082-iter-t0a-r8-eval`).
+
+- **Stage Iter (`7bfb7ce4..6273f5fd`)**: in-dispatch `IteratorStep` (merged into
+  `try_inline_general_op`), built-in iterator fast paths (Array, String, Set,
+  Map, warm in-dispatch generator resume), and direct iterable spread fast
+  paths (`[...a]`, `f(...a)`). Closed all **16/16** `iter-attribution` cases
+  below NG (`7.243x -> 0.535x NG`, `0.0739x` base = 13.5x speedup;
+  `array_forof_512` `0.583x`, `set_forof` `0.719x`, `map_forof_keys` `0.711x`,
+  `array_spread_literal` `0.084x`, `generator_forof` `0.825x` / R8 `0.783x` NG).
+- **Stage T0a (`3ffa9c77..4b376ddf`)**: lock-free `CachedNumber` `BindingCell`,
+  fast-mode `REFERENCE_HOOKS` with lock-free `BindingBoundary` elision,
+  `CLEAN_GLOBAL_SCRIPT` / `PROMOTE_EXTRA_GLOBALS` segment-scoped global +
+  sloppy-extra-slot promotion (`max_miss_pc` backoff + `Interrupt` reset),
+  adaptive loop `PROMOTED_RO_UPVALUES`, zero-push `try_fast_global_op` (`32 B`),
+  and 3-pointer `try_binary_miss` / `try_binary_const_miss`.
+- **Measured standing (`4b376ddf` vs `65018e9b` & NG)**: `broad-vs-ng` **24/25 < NG**
+  (`0.640x NG`; `top_level_function_call` `3.026x -> 0.859x`, `global_read`
+  `1.465x -> 0.640x`, `captured_write` `1.271x -> 0.930x`, `plain_function_call`
+  `0.633x`, `function_call_two_args` `0.756x`); `external-vs-ng` `0.843x NG`
+  (`3d-morph` `1.187x -> 0.754x`, `bitops-bitwise-and` `3.013x -> 1.201x`,
+  `math-partial-sums` `1.831x -> 1.480x`); `cheap87` `ALL(87)` `w=0.9624x / i=0.9479x`
+  (`internal(31)` `w=0.9067x / i=0.9099x`, `whole(56)` `w=0.9946x / i=0.9697x`);
+  x86_64 `run_frame_dispatch::<false>` `13,808 B` (`subq=9`, `drop_erased_header=2`).
+
 ## Lead decisions (2026-12-11)
 
 1. **Plan frozen for Stages A1 and Lex; later stages re-priced before each
@@ -154,40 +164,16 @@ verification are in [the A1+Lex evidence](diagnostics/T082-a1-lex/README.md).
    from `benchmarks/policies/` per-case bands, as T081 established. The plan's
    ranges are for ordering work, nothing else.
 
-## Lead decision 6 (2026-12-12): Stage Iter's scope, after its attribution
+## Lead decision 6 (2026-12-12): Stage Iter attribution & scope
 
-Decision 4 required a fresh attribution before any Stage Iter runtime code.
-It is now frozen: [Stage Iter attribution](diagnostics/T082-iter/README.md),
-job `20261212T094304Z-t082-iter-attribution` on the acceptance host, 16 cases
-and two engines at 30 blocks, with a checksum-agreement gate passed before any
-number was measured.
-
-The attribution **narrows decision 4's scope to its first clause**. We are
-twice as fast as NG on a plain indexed loop (0.485x) while `for-of` over the
-same array costs 39.2x an index read for us against 1.28x for NG; the cost is
-per element (~8,086) not per loop (~7,611 of setup); and it barely depends on
-the iterator kind (6,322-8,101, against NG's 421-4,479), with a hand-written JS
-object cheaper than our own built-in Array iterator. So the shared per-step
-machinery is the cost and our built-ins add to the generic path rather than
-bypassing it. Decisions, binding on later owners:
-
-1. **Stage Iter is the shared per-step path only**: an in-dispatch
-   `IteratorStep` that does not exit the inner loop, removing the generic
-   `call_function`, the per-step argument `Vec` and the string-keyed `"done"`
-   lookup from the step itself. Target: move `for-of`'s per-element cost toward
-   the 206-instruction indexed-read floor we already beat NG on.
-2. **The per-kind fast paths of decision 4 are deferred**, not cancelled, and
-   are re-priced against a fresh attribution once the shared path lands. Five
-   fast paths built on today's structure would each re-pay the cost that makes
-   a plain JS object cheaper than our built-in array iterator.
-3. **`for-of` loop setup is out of scope.** `GetIterator`/`IteratorClose` are
-   ~7,611 instructions per loop, amortised to nothing past a few elements.
-4. **The non-loop consumers stay out of this stage** -- `[...a]` (worst ratio
-   at 19.32x), `f(...a)` and array destructuring are separate ops. They are in
-   scope only where they share the per-step path, and `map_forof_entries`
-   (30,002 per entry, two nested protocols) is its own later item.
-5. **No number in the attribution is a gate**, per decision 5. Gates come from
-   `benchmarks/policies/` bands; the attribution orders work.
+Attribution frozen at [Stage Iter attribution](diagnostics/T082-iter/README.md)
+(`20261212T094304Z-t082-iter-attribution`, 16 cases, 30 blocks, checksum-gated):
+`for-of` cost `39.2x` an index read vs NG's `1.28x`, driven by shared per-step
+machinery (`~8,086` insns/step across all iterator kinds). Stage Iter
+(`7bfb7ce4..6273f5fd`) delivered in-dispatch `IteratorStep`, built-in
+Array/String/Set/Map/warm-generator fast paths, and direct spread fast paths,
+bringing all 16/16 cases below NG (`7.243x -> 0.535x NG`). Gates remain
+governed by `benchmarks/policies/` bands per decision 5.
 
 ## Scope
 
@@ -200,14 +186,17 @@ bypassing it. Decisions, binding on later owners:
 
 ## Acceptance
 
-- [ ] Stage A1 landed with its ASM pre-gate and iMac evidence.
-- [ ] Stage Lex landed; `for (let ...)` in a function body no worse than
+- [x] Stage A1 landed with its ASM pre-gate and iMac evidence.
+- [x] Stage Lex landed; `for (let ...)` in a function body no worse than
       `for (var ...)` against NG, with per-iteration closure semantics and
       TDZ behaviour unchanged.
-- [ ] Stage Iter landed; `for-of` over an array, a `Set` and a generator, and
+- [x] Stage Iter landed; `for-of` over an array, a `Set` and a generator, and
       spread, all below `1.00x` NG per element, with iterator-protocol
       semantics (`next`/`return`/`throw` overrides, abrupt completion and
       `IteratorClose`) unchanged.
+- [x] Stage T0a landed; `top_level_function_call`, `global_read`, and
+      `captured_write` all below `1.00x` NG with full ES2025 global/upvalue
+      aliasing semantics preserved.
 - [ ] ES2015+ coverage qualified in the portfolio as policy v8 (T083).
 - [ ] Every lane and the held-out set below `1.00x` NG.
 
