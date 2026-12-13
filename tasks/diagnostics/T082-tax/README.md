@@ -299,3 +299,22 @@ The regression is **not** a single-benchmark artifact; it is the combination of 
   - **Sentinel 6**: `0.9911x` vs base / `0.9555x` vs NG.
   - **All 87**: `0.9654x` vs base / `0.8269x` vs NG.
 - **Tooling pitfall recorded**: `performance-decision.sh`'s raw-replay check requires bit-exact floating-point equality (`rebuilt == report`). Replaying an iMac x86_64 (Python 3.13) bundle on arm64 macOS (Python 3.15) can fail by 1 ULP in `libm` (observed on Q1 `broad/array_dynamic_read` `confidence_interval.upper`: `...828` vs `...829`). All `performance-decision.sh` commands (`queue`, `validate-unit`, `decide`) must run on the iMac that produced the bundle (via non-timing queued jobs).
+
+---
+
+## 9. `t082-tax-fix` Formal Policy v8 Promotion (`65018e9b → 9b51fcae`, Retained)
+
+- **Unit**: `tasks/performance-units/t082-tax-fix.json` (schema 3, `leaf`, `mode: queue`, base `65018e9b`, Q0 queue `8a7aa1ad...`, Policy v8 `639016da...`, combined formal adjudication of Stage Iter + Stage T0a + `t082-tax-fix` R1–R3, includes T084 `1b4bf41b`, excludes Stage D1).
+- **Authoritative iMac Policy v8 evidence (all zero disturbance)**:
+  - **R3 x86_64 instruction & ASM screen** (`20261213T113913Z-t082-tax-fix-r3-screen`): Dev10 insns **`0.9971x`** (Dev11 **`0.9950x`**), Ext18 insns **`0.9980x`**, Iter4 insns **`0.0791x`**; `run_frame_dispatch::<false>` **`13,600 B`** (`-352 B` vs BASE, `code=12,852 B`, `to_retq=12,654 B`, `rbp=191`), `Vm::dispatch::<false>` **`2,832 B`**, `try_captured_cell_load` **`304 B / subq 0`**.
+  - **K=6 Layout Panel** (`20261213T120212Z-t082-taxfix-v8-panel`): `passed: True`, `failures: []`. Targets (6-layout agg): `top_level_function_call` **`0.2848x`**, `global_read` **`0.4418x`**, `captured_write` **`0.6999x`**. **K=6 Dev11 lane ratios**: `[1.0010, 0.9952, 0.9982, 0.9975, 1.0072, 0.9980]` (**6-layout geomean `0.9995x`**, 4/6 layouts `< 1.000x`, all well below v8 ceiling `1.0120x`).
+  - **30-Block `workers-4` Formal** (`20261213T125355Z-t082-taxfix-v8-formal`) + **Continuation** (`20261213T133610Z-t082-taxfix-v8-cont` for `sentinel/polymorphic_call_site`):
+    - **Ext45**: **`0.9648x`** vs base / **`0.8293x`** vs NG.
+    - **Broad25**: **`0.8869x`** vs base / **`0.6291x`** vs NG (`top_level_function_call` **`0.8398x` NG**, `global_read` **`0.6386x` NG**, `captured_write` **`0.9188x` NG** — all 3 `< 1.0x` NG).
+    - **Sentinel6**: **`0.9691x`** vs base / **`0.9374x`** vs NG.
+    - **All87**: **`0.9465x`** vs base / **`0.8098x`** vs NG.
+    - **Dev11 (single natural layout 0)**: **`1.0015x`** vs base (down from Q1 `1.0426x`: repaid 96.5% of single-layout wall regression and >100% of instruction regression; 10 non-`big.js` Dev cases geomean **`0.9970x`**).
+  - **30-Pair Held-Out** (`20261213T125356Z-t082-taxfix-v8-heldout`): **`0.9062x`** (`-9.4%`, 9/9 `pass`, 0 events).
+  - **Test262 Coverage** (CI run `49112033106`): **42,672 / 42,672**, `actionable_gap: 0`.
+  - **Official Decision** (`20261213T134205Z-t082-taxfix-v8-decide`, iMac native): **`decision = "retained"`**, `reasons: []`, SHA-256 `90518dac792529cd4d3b64f7b4ba8bf093d60a124eefd0fbd523b2f2fdbef93c`.
+- **Ruling & residual**: Recovery obligation is **paid** (K=6 Dev11 `0.9995x`, Dev11 insns `0.9950x`, Ext45 `0.9648x`, All87 `0.9465x`, Held-out `0.9062x`, `decide == retained`). Residual to watch in Stage B: `development/big.js/arith` (`1.0474x` natural / `1.0084–1.0526x` across K=6 layouts on `1.0065x` insns — layout-sensitive, already `0.8443x` NG).
