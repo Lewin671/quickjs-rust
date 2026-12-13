@@ -640,7 +640,7 @@ impl Vm<'_, '_> {
         // never clones the `Local` (its owned `name` would be a heap
         // allocation on every assignment); the binding name is resolved by
         // reference, and only on the cold capture/global-sync paths.
-        let (mutable, from_env, hoisted, module_import) = {
+        let (mutable, from_env, hoisted, module_import, upvalue_initialized) = {
             let local_meta =
                 self.current_bytecode()
                     .locals
@@ -649,13 +649,15 @@ impl Vm<'_, '_> {
                         thrown: None,
                         message: "bytecode local index out of bounds".to_owned(),
                     })?;
+            let upvalue = self.local_upvalue_cell(slot);
             (
                 local_meta.mutable,
                 local_meta.from_env,
                 local_meta.hoisted,
                 self.module_import_cell(&local_meta.name)
-                    .zip(self.local_upvalue_cell(slot))
+                    .zip(upvalue)
                     .is_some_and(|(import, selected)| import.ptr_eq(selected)),
+                upvalue.is_some_and(BindingCell::is_initialized),
             )
         };
         if module_import {
@@ -664,9 +666,6 @@ impl Vm<'_, '_> {
                 message: "TypeError: assignment to constant variable".to_owned(),
             });
         }
-        let upvalue_initialized = self
-            .local_upvalue_cell(slot)
-            .is_some_and(BindingCell::is_initialized);
         if slot >= self.num_locals() {
             return Err(RuntimeError {
                 thrown: None,

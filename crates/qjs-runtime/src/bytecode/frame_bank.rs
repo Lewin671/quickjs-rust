@@ -313,17 +313,27 @@ pub(crate) struct FrameStorage {
     pub(crate) has_unflagged_owner: Cell<bool>,
     pub(in crate::bytecode) poison: bool,
 }
-pub(in crate::bytecode) fn owner_at_in(
-    owners: &OnceCell<Box<OwnerChunk>>,
-    idx: usize,
-) -> Option<&ActivationContext> {
-    let mut chunk = owners.get()?;
-    let mut rem = idx;
+#[cold]
+#[inline(never)]
+fn owner_at_deep_cold(mut chunk: &OwnerChunk, mut rem: usize) -> Option<&ActivationContext> {
     while rem >= OWNER_CHUNK_LEN {
         chunk = chunk.next.get()?;
         rem -= OWNER_CHUNK_LEN;
     }
     chunk.entries[rem].get().map(|b| &**b)
+}
+
+#[inline(always)]
+pub(in crate::bytecode) fn owner_at_in(
+    owners: &OnceCell<Box<OwnerChunk>>,
+    idx: usize,
+) -> Option<&ActivationContext> {
+    let chunk = owners.get()?;
+    if idx < OWNER_CHUNK_LEN {
+        chunk.entries[idx].get().map(|b| &**b)
+    } else {
+        owner_at_deep_cold(chunk, idx)
+    }
 }
 
 impl FrameStorage {
@@ -375,11 +385,22 @@ impl FrameStorage {
         chunk.entries[rem] = OnceCell::from(owner);
     }
 
+    #[inline]
+    pub(crate) fn owner_mut(&mut self, idx: usize) -> Option<&mut ActivationContext> {
+        let chunk = self.owners.get_mut()?;
+        if idx < OWNER_CHUNK_LEN {
+            chunk.entries[idx].get_mut().map(|b| &mut **b)
+        } else {
+            Self::owner_mut_deep_cold(chunk, idx)
+        }
+    }
+
     #[cold]
     #[inline(never)]
-    pub(crate) fn owner_mut(&mut self, idx: usize) -> Option<&mut ActivationContext> {
-        let mut chunk = self.owners.get_mut()?;
-        let mut rem = idx;
+    fn owner_mut_deep_cold(
+        mut chunk: &mut OwnerChunk,
+        mut rem: usize,
+    ) -> Option<&mut ActivationContext> {
         while rem >= OWNER_CHUNK_LEN {
             chunk = chunk.next.get_mut()?;
             rem -= OWNER_CHUNK_LEN;
