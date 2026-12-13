@@ -167,6 +167,14 @@ impl Value {
         Self(encoded.into_raw_value())
     }
 
+    /// Extracts the pre-encoded canonical [`super::repr::EncodedNumber`] directly
+    /// without unboxing/reboxing when this value is a JS `Number`.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[must_use]
+    pub(crate) fn as_encoded_number(&self) -> Option<super::repr::EncodedNumber> {
+        self.0.as_encoded_number()
+    }
+
     /// Internal debug poison sentinel used by `frame_bank.rs` released-slot
     /// poisoning. Never exposed to JavaScript.
     #[cfg_attr(not(debug_assertions), inline(always))]

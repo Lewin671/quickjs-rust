@@ -17,8 +17,9 @@ use std::{
 
 #[inline(always)]
 fn state_and_cached(value: Value) -> (BindingState, Option<EncodedNumber>) {
-    if let Some(n) = value.as_number() {
-        (BindingState::CachedNumber, Some(EncodedNumber::from_f64(n)))
+    if let Some(encoded) = value.as_encoded_number() {
+        std::mem::forget(value);
+        (BindingState::CachedNumber, Some(encoded))
     } else {
         (BindingState::Initialized(value), None)
     }
@@ -134,11 +135,12 @@ impl BindingCell {
     #[inline(always)]
     pub(crate) fn replace_initialized_mutable(&self, value: Value) {
         debug_assert!(self.validates_initialized_mutable(&self.metadata().name));
-        if let Some(n) = value.as_number()
+        if let Some(encoded) = value.as_encoded_number()
             && self.0.cached_number.get().is_some()
         {
             debug_assert!(matches!(*self.0.state.borrow(), BindingState::CachedNumber));
-            self.0.cached_number.set(Some(EncodedNumber::from_f64(n)));
+            self.0.cached_number.set(Some(encoded));
+            std::mem::forget(value);
             crate::diagnostics::count!(initialized_mutable_writes);
             return;
         }
@@ -172,11 +174,12 @@ impl BindingCell {
         {
             return Err(value);
         }
-        if let Some(n) = value.as_number()
+        if let Some(encoded) = value.as_encoded_number()
             && self.0.cached_number.get().is_some()
         {
             debug_assert!(matches!(*self.0.state.borrow(), BindingState::CachedNumber));
-            self.0.cached_number.set(Some(EncodedNumber::from_f64(n)));
+            self.0.cached_number.set(Some(encoded));
+            std::mem::forget(value);
             return Ok(());
         }
         let mut state = self.0.state.borrow_mut();
@@ -340,13 +343,14 @@ impl BindingCell {
     /// SetMutableBinding: the dead-zone check, then the write policy, then
     /// the write, lock-free when both existing and new values are numbers.
     pub(crate) fn assign(&self, value: Value, strict: bool) -> Result<(), RuntimeError> {
-        if let Some(n) = value.as_number()
+        if let Some(encoded) = value.as_encoded_number()
             && self.0.cached_number.get().is_some()
         {
             debug_assert!(matches!(*self.0.state.borrow(), BindingState::CachedNumber));
+            std::mem::forget(value);
             return match self.metadata().strict_write {
                 WritePolicy::Mutable | WritePolicy::InitializedMutable => {
-                    self.0.cached_number.set(Some(EncodedNumber::from_f64(n)));
+                    self.0.cached_number.set(Some(encoded));
                     Ok(())
                 }
                 WritePolicy::IgnoreSloppy if !strict => Ok(()),

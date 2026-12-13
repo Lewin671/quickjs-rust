@@ -113,7 +113,28 @@ pub(in crate::bytecode::vm) fn try_fast_global_op<'s, 'c>(
     if (frame.header_flags() & (PROMOTED_GLOBALS | PROMOTED_RO_UPVALUES)) != 0 {
         return try_fast_global_op_promoted(regs, frame, inst);
     }
+    if inst.raw().op == RegOp::LoadGlobal {
+        return try_fast_load_global_unpromoted(regs, frame, inst);
+    }
     try_fast_global_op_unpromoted(regs, frame, inst)
+}
+
+#[inline(never)]
+fn try_fast_load_global_unpromoted<'s, 'c>(
+    mut regs: RegWindow<'s, '_>,
+    frame: FrameRef<'s, 'c>,
+    inst: NonTermInst<'s, 'c>,
+) -> bool {
+    let tables = frame.tables();
+    let regs = regs.as_slice_mut(&tables);
+    let active = frame.active_ref().get();
+    let meta = frame.meta();
+    let raw = inst.raw();
+    let cache = &frame.bytecode().reg_code.global_caches()[raw.imm as usize];
+    if !meta.can_fast_read_global(active, cache) {
+        return false;
+    }
+    cache.try_load_into(meta.realm(), &mut regs[raw.a as usize])
 }
 
 #[inline(never)]
@@ -142,13 +163,6 @@ fn try_fast_global_op_unpromoted<'s, 'c>(
         return try_binary_global_op(regs, active.get(), meta, reg_code, tables.constants(), raw);
     }
     match raw.op {
-        RegOp::LoadGlobal => {
-            let cache = &reg_code.global_caches()[raw.imm as usize];
-            if !meta.can_fast_read_global(active.get(), cache) {
-                return false;
-            }
-            cache.try_load_into(meta.realm(), &mut regs[raw.a as usize])
-        }
         RegOp::StoreGlobalStrict | RegOp::StoreGlobalSloppy | RegOp::StoreLocalOrGlobalSloppy => {
             let cache = &reg_code.global_caches()[raw.imm as usize];
             if !meta.fast_global_guards(active.get()) {

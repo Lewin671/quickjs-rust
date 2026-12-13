@@ -567,6 +567,47 @@ impl<'c> FastCtx<'c> {
         depth as usize
     }
 
+    /// Cold tail-call helper for `install_owned_callee_active` when
+    /// `tpl.ro_upvalue_promotion_enabled()` is true. Keeping the
+    /// `try_promote_ro_upvalues_slice` call in a sibling tail-call lets
+    /// `install_owned_callee_active` stay a leaf function with zero
+    /// callee-saved register pushes on ordinary mutable-upvalue calls.
+    ///
+    /// # Safety
+    /// Same preconditions as [`Self::install_owned_callee_active`], plus `slot`
+    /// points to the initialized `storage.fast_actives[next_depth]` entry.
+    #[cold]
+    #[inline(never)]
+    unsafe fn try_promote_callee_ro_upvalues_cold(
+        &self,
+        next_ptr: *mut FastFrame,
+        slot: *mut ActiveFrameCache,
+        func: &Function,
+        tpl: &DirectLeafTemplate,
+        callee_flags: u32,
+    ) -> (u64, *mut ActiveFrameCache) {
+        // SAFETY: Caller verified `next_ptr` and `slot` bounds and live callee registers.
+        unsafe {
+            let mut flags = callee_flags;
+            let mut fast_flags = FAST_OWNED_ACTIVE;
+            let caller_ptr = next_ptr.sub(1);
+            let callee_regs_ptr = (*caller_ptr)
+                .regs_ptr
+                .add(usize::from((*caller_ptr).width) + PREFIX);
+            debug_assert!(
+                self.regs_end.offset_from(callee_regs_ptr)
+                    >= usize::from(tpl.num_registers) as isize
+            );
+            let regs_slice =
+                std::slice::from_raw_parts_mut(callee_regs_ptr, usize::from(tpl.num_registers));
+            if try_promote_ro_upvalues_slice(regs_slice, &mut *slot, func, tpl) != 0 {
+                flags |= PROMOTE_RO_UPVALUES | PROMOTED_RO_UPVALUES;
+                fast_flags |= FAST_PROMOTED_GUARD;
+            }
+            ((u64::from(fast_flags) << 32) | u64::from(flags), slot)
+        }
+    }
+
     /// Cold path for `install_callee_active_and_flags`: populates the per-depth
     /// `storage.fast_actives` slot for frames needing owned `ActiveFrameCache`
     /// state (`!static_active_safe`, `DIRECT_MUTABLE_UPVALUES`,
@@ -593,29 +634,18 @@ impl<'c> FastCtx<'c> {
             let next_depth = next_ptr.offset_from(self.frame_base) as usize;
             let slot = self.fast_actives_base.add(next_depth);
             *slot = tpl.clean_active;
-            let mut flags = callee_flags;
-            let mut fast_flags = FAST_OWNED_ACTIVE;
-            if (flags & READONLY_UPVALUES) != 0 {
+            if (callee_flags & READONLY_UPVALUES) != 0 {
                 (*slot).realm_binding_slots = func.realm_upvalue_slots & tpl.received_upvalue_mask;
                 if tpl.ro_upvalue_promotion_enabled() {
-                    let caller_ptr = next_ptr.sub(1);
-                    let callee_regs_ptr = (*caller_ptr)
-                        .regs_ptr
-                        .add(usize::from((*caller_ptr).width) + PREFIX);
-                    debug_assert!(
-                        self.regs_end.offset_from(callee_regs_ptr)
-                            >= usize::from(tpl.num_registers) as isize
+                    return self.try_promote_callee_ro_upvalues_cold(
+                        next_ptr,
+                        slot,
+                        func,
+                        tpl,
+                        callee_flags,
                     );
-                    let regs_slice = std::slice::from_raw_parts_mut(
-                        callee_regs_ptr,
-                        usize::from(tpl.num_registers),
-                    );
-                    if try_promote_ro_upvalues_slice(regs_slice, &mut *slot, func, tpl) != 0 {
-                        flags |= PROMOTE_RO_UPVALUES | PROMOTED_RO_UPVALUES;
-                        fast_flags |= FAST_PROMOTED_GUARD;
-                    }
                 }
-            } else if (flags & DIRECT_MUTABLE_UPVALUES) != 0 {
+            } else if (callee_flags & DIRECT_MUTABLE_UPVALUES) != 0 {
                 (*slot).initialized_mutable_slots = if func.has_initialized_mutable_upvalues() {
                     tpl.initialized_mutable_cells
                 } else {
@@ -625,7 +655,10 @@ impl<'c> FastCtx<'c> {
             }
             // Pack `(flags, fast_flags)` into one `u64` so the return value fits
             // in two machine registers (`<= 16 B`) with zero `sret` stack slot.
-            ((u64::from(fast_flags) << 32) | u64::from(flags), slot)
+            (
+                (u64::from(FAST_OWNED_ACTIVE) << 32) | u64::from(callee_flags),
+                slot,
+            )
         }
     }
 

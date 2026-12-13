@@ -37,6 +37,7 @@ pub(in crate::bytecode) fn materialize_fast_frames(
     storage.frames[base_top_idx].pc = f0_pc;
 
     // 2. Push `FrameHeader`s for fast depths `1..=fast_depth`.
+    let mut any_promoted_ro = false;
     for d in 1..=fast_depth {
         let ff = storage.fast_frames[d];
         let base = ff.regs_base_idx as usize;
@@ -45,6 +46,7 @@ pub(in crate::bytecode) fn materialize_fast_frames(
             let callee_clone = storage.registers[src_slot].clone();
             store_into_undefined_slot(&mut storage.registers[base - PREFIX], callee_clone);
         }
+        any_promoted_ro |= (ff.header_flags & PROMOTED_RO_UPVALUES) != 0;
         let strip_flags = if is_miss {
             LEXICAL_THIS | PROMOTED_RO_UPVALUES | PROMOTE_RO_UPVALUES
         } else {
@@ -64,7 +66,7 @@ pub(in crate::bytecode) fn materialize_fast_frames(
             exit_pc as u32
         } else {
             debug_assert!(!ff.resume_pc.is_null());
-            // SAFETY: `ff.resume_pc` was derived from `(*ff.bytecode).reg_code.insts.as_ptr()`.
+            // SAFETY: `ff.resume_pc` was derived from `(*f0.bytecode).reg_code.insts.as_ptr()`.
             unsafe {
                 ff.resume_pc
                     .offset_from((*ff.bytecode).reg_code.insts.as_ptr()) as u32
@@ -96,6 +98,18 @@ pub(in crate::bytecode) fn materialize_fast_frames(
 
     // 3. Demote any `PROMOTED_RO_UPVALUES` frames AFTER all `FAST_BORROWED_CALLEE`
     //    clones above have read caller registers, then install top `ActiveFrameCache`.
+    if any_promoted_ro {
+        demote_materialized_ro_upvalues(storage, fast_depth, is_miss);
+    }
+    let top_ff = storage.fast_frames[fast_depth];
+    // SAFETY: `top_ff.active_ptr` points either to `storage.fast_actives[fast_depth]`
+    // (demoted above if `PROMOTED_RO_UPVALUES`) or immutable `DirectLeafTemplate::clean_active`.
+    *vm_active = unsafe { *top_ff.active_ptr };
+}
+
+#[cold]
+#[inline(never)]
+fn demote_materialized_ro_upvalues(storage: &mut FrameStorage, fast_depth: usize, is_miss: bool) {
     for d in 1..=fast_depth {
         let ff = storage.fast_frames[d];
         if (ff.header_flags & PROMOTED_RO_UPVALUES) != 0 {
@@ -116,8 +130,4 @@ pub(in crate::bytecode) fn materialize_fast_frames(
             }
         }
     }
-    let top_ff = storage.fast_frames[fast_depth];
-    // SAFETY: `top_ff.active_ptr` points either to `storage.fast_actives[fast_depth]`
-    // (demoted above if `PROMOTED_RO_UPVALUES`) or immutable `DirectLeafTemplate::clean_active`.
-    *vm_active = unsafe { *top_ff.active_ptr };
 }

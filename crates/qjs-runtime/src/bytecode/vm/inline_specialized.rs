@@ -10,7 +10,7 @@
 use super::cold_if_fast;
 use super::frame_access::ActiveFrameCache;
 use super::inline_data::{self, FrameMeta};
-use super::unchecked::{OpInst, RegWindow, VerifiedTables};
+use super::unchecked::{FrameRef, OpInst, RegWindow, VerifiedTables};
 use crate::Value;
 use crate::bytecode::frame_bank::{clear_slot_cold, store_bool_slot, store_number_slot};
 use crate::bytecode::reg_code::{
@@ -44,12 +44,11 @@ fn debug_check_spec_bin(
 
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn try_add<'s, const SLOW: bool>(
+pub(super) fn try_add<'s, 'c, const SLOW: bool>(
     regs: &mut RegWindow<'s, '_>,
-    tables: &VerifiedTables<'s, '_>,
+    frame: FrameRef<'s, 'c>,
     active: &ActiveFrameCache,
-    meta: FrameMeta<'_>,
-    inst: OpInst<'s, '_, { RegOp::Add as u8 }>,
+    inst: OpInst<'s, 'c, { RegOp::Add as u8 }>,
 ) -> bool {
     let flags = inst.flags();
     let dst = inst.reg_a();
@@ -79,17 +78,16 @@ pub(super) fn try_add<'s, const SLOW: bool>(
         }
         return true;
     }
-    inline_data::try_binary_miss(regs.as_slice_mut(tables), active, meta, inst.raw())
+    inline_data::try_binary_miss(regs.reborrow(), frame, inst.as_non_term())
 }
 
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn try_sub<'s, const SLOW: bool>(
+pub(super) fn try_sub<'s, 'c, const SLOW: bool>(
     regs: &mut RegWindow<'s, '_>,
-    tables: &VerifiedTables<'s, '_>,
+    frame: FrameRef<'s, 'c>,
     active: &ActiveFrameCache,
-    meta: FrameMeta<'_>,
-    inst: OpInst<'s, '_, { RegOp::Sub as u8 }>,
+    inst: OpInst<'s, 'c, { RegOp::Sub as u8 }>,
 ) -> bool {
     let flags = inst.flags();
     let dst = inst.reg_a();
@@ -119,17 +117,16 @@ pub(super) fn try_sub<'s, const SLOW: bool>(
         }
         return true;
     }
-    inline_data::try_binary_miss(regs.as_slice_mut(tables), active, meta, inst.raw())
+    inline_data::try_binary_miss(regs.reborrow(), frame, inst.as_non_term())
 }
 
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn try_mul<'s, const SLOW: bool>(
+pub(super) fn try_mul<'s, 'c, const SLOW: bool>(
     regs: &mut RegWindow<'s, '_>,
-    tables: &VerifiedTables<'s, '_>,
+    frame: FrameRef<'s, 'c>,
     active: &ActiveFrameCache,
-    meta: FrameMeta<'_>,
-    inst: OpInst<'s, '_, { RegOp::Mul as u8 }>,
+    inst: OpInst<'s, 'c, { RegOp::Mul as u8 }>,
 ) -> bool {
     let flags = inst.flags();
     let dst = inst.reg_a();
@@ -159,18 +156,17 @@ pub(super) fn try_mul<'s, const SLOW: bool>(
         }
         return true;
     }
-    inline_data::try_binary_miss(regs.as_slice_mut(tables), active, meta, inst.raw())
+    inline_data::try_binary_miss(regs.reborrow(), frame, inst.as_non_term())
 }
 
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn try_add_const<'s, const SLOW: bool>(
+pub(super) fn try_add_const<'s, 'c, const SLOW: bool>(
     regs: &mut RegWindow<'s, '_>,
-    tables: &VerifiedTables<'s, '_>,
+    tables: &VerifiedTables<'s, 'c>,
+    frame: FrameRef<'s, 'c>,
     active: &ActiveFrameCache,
-    meta: FrameMeta<'_>,
-    constants: &[Value],
-    inst: OpInst<'s, '_, { RegOp::AddConst as u8 }>,
+    inst: OpInst<'s, 'c, { RegOp::AddConst as u8 }>,
 ) -> bool {
     let flags = inst.flags();
     let dst = inst.reg_a();
@@ -178,12 +174,15 @@ pub(super) fn try_add_const<'s, const SLOW: bool>(
     let const_idx = inst.const_c();
     let lhs_local = (flags & FLAG_BIN_LHS_LOCAL) != 0;
     let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
-    let fast_ok = if !SLOW && (flags & FLAG_SPEC_BIN_STATIC) != 0 {
-        #[cfg(debug_assertions)]
-        debug_check_spec_bin(active, dst.idx(), lhs.idx(), None, flags);
-        true
+    let fast_ok = if !SLOW {
+        if (flags & FLAG_SPEC_BIN_STATIC) != 0 {
+            #[cfg(debug_assertions)]
+            debug_check_spec_bin(active, dst.idx(), lhs.idx(), None, flags);
+            true
+        } else {
+            false
+        }
     } else {
-        cold_if_fast::<SLOW>();
         (!lhs_local || active.fast_read_slot_hot(lhs.idx()))
             && (!assign_dst || active.fast_assign_slot_hot(dst.idx()))
     };
@@ -200,24 +199,17 @@ pub(super) fn try_add_const<'s, const SLOW: bool>(
         }
         return true;
     }
-    inline_data::try_binary_const_miss(
-        regs.as_slice_mut(tables),
-        active,
-        meta,
-        constants,
-        inst.raw(),
-    )
+    inline_data::try_binary_const_miss(regs.reborrow(), frame, inst.as_non_term())
 }
 
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn try_strict_eq_const<'s, const SLOW: bool>(
+pub(super) fn try_strict_eq_const<'s, 'c, const SLOW: bool>(
     regs: &mut RegWindow<'s, '_>,
-    tables: &VerifiedTables<'s, '_>,
+    tables: &VerifiedTables<'s, 'c>,
+    frame: FrameRef<'s, 'c>,
     active: &ActiveFrameCache,
-    meta: FrameMeta<'_>,
-    constants: &[Value],
-    inst: OpInst<'s, '_, { RegOp::StrictEqConst as u8 }>,
+    inst: OpInst<'s, 'c, { RegOp::StrictEqConst as u8 }>,
 ) -> bool {
     let flags = inst.flags();
     let dst = inst.reg_a();
@@ -225,12 +217,15 @@ pub(super) fn try_strict_eq_const<'s, const SLOW: bool>(
     let const_idx = inst.const_c();
     let lhs_local = (flags & FLAG_BIN_LHS_LOCAL) != 0;
     let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
-    let fast_ok = if !SLOW && (flags & FLAG_SPEC_BIN_STATIC) != 0 {
-        #[cfg(debug_assertions)]
-        debug_check_spec_bin(active, dst.idx(), lhs.idx(), None, flags);
-        true
+    let fast_ok = if !SLOW {
+        if (flags & FLAG_SPEC_BIN_STATIC) != 0 {
+            #[cfg(debug_assertions)]
+            debug_check_spec_bin(active, dst.idx(), lhs.idx(), None, flags);
+            true
+        } else {
+            false
+        }
     } else {
-        cold_if_fast::<SLOW>();
         (!lhs_local || active.fast_read_slot_hot(lhs.idx()))
             && (!assign_dst || active.fast_assign_slot_hot(dst.idx()))
     };
@@ -246,13 +241,7 @@ pub(super) fn try_strict_eq_const<'s, const SLOW: bool>(
         store_bool_slot(regs.get_mut(dst), eq);
         return true;
     }
-    inline_data::try_binary_const_miss(
-        regs.as_slice_mut(tables),
-        active,
-        meta,
-        constants,
-        inst.raw(),
-    )
+    inline_data::try_binary_const_miss(regs.reborrow(), frame, inst.as_non_term())
 }
 
 #[cfg_attr(debug_assertions, inline(never))]

@@ -75,6 +75,14 @@ const _: () = {
 
 impl RawValue {
     #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(crate) fn as_encoded_number(&self) -> Option<EncodedNumber> {
+        match *self {
+            Self::Number(n) => Some(EncodedNumber::from_f64(n)),
+            _ => None,
+        }
+    }
+
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) const fn undefined() -> Self {
         Self::Undefined
     }

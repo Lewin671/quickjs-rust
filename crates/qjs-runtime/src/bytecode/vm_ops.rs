@@ -284,15 +284,35 @@ pub(in crate::bytecode) fn enumerate_keys_from_cache(
 
 /// `for_in_property_is_enumerable` for an object whose chain, up to the
 /// holder of `key` or its end, is ordinary: answered from storage without an
-/// environment. `None` at the first exotic layer.
+/// environment. `None` at the first exotic or promoted-global layer.
+#[inline(always)]
 pub(in crate::bytecode) fn for_in_ordinary_property_is_enumerable(
     target: &Value,
     key: &JsString,
 ) -> Option<bool> {
     let object = target.as_object()?;
-    let mut current = object.clone();
+    if object.blocks_inline_object_props() || object.is_module_namespace_exotic() {
+        return None;
+    }
+    if let Some(enumerable) = object.own_property_enumerable_js(key) {
+        return Some(enumerable);
+    }
+    for_in_ordinary_prototype_is_enumerable_cold(object, key)
+}
+
+#[cold]
+#[inline(never)]
+fn for_in_ordinary_prototype_is_enumerable_cold(
+    object: &crate::ObjectRef,
+    key: &JsString,
+) -> Option<bool> {
+    let mut current = match object.prototype_slot() {
+        None => return Some(false),
+        Some(crate::value::Prototype::Object(prototype)) => prototype,
+        Some(_) => return None,
+    };
     loop {
-        if current.is_module_namespace_exotic() || current.is_typed_array_exotic() {
+        if current.blocks_inline_object_props() || current.is_module_namespace_exotic() {
             return None;
         }
         if let Some(enumerable) = current.own_property_enumerable_js(key) {

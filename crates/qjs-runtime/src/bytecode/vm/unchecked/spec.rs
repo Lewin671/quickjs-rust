@@ -7,7 +7,6 @@ use crate::bytecode::reg_code::RegOp;
 /// Complete ordered table of all [`RegOp`] discriminants, statically checked
 /// below so `ALL_REG_OPS[op as usize] == op` for every variant.
 pub(in crate::bytecode) const ALL_REG_OPS: &[RegOp] = &[
-    RegOp::BindingBoundary,
     RegOp::LoadConst,
     RegOp::Dup,
     RegOp::ClearReg,
@@ -58,6 +57,8 @@ pub(in crate::bytecode) const ALL_REG_OPS: &[RegOp] = &[
     RegOp::CopyObjectSpread,
     RegOp::EnumerateKeys,
     RegOp::ForInKeyIsEnumerable,
+    RegOp::BindingBoundary,
+    RegOp::Typeof,
     RegOp::GetPropNamed,
     RegOp::GetMethodNamed,
     RegOp::GetPropIndex,
@@ -103,7 +104,6 @@ pub(in crate::bytecode) const ALL_REG_OPS: &[RegOp] = &[
     RegOp::SuperSetComputed,
     RegOp::SuperMethod,
     RegOp::SuperMethodComputed,
-    RegOp::Typeof,
     RegOp::ToString,
     RegOp::ToPropertyKey,
     RegOp::ToPropertyKeyForAccess,

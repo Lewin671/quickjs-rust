@@ -102,7 +102,6 @@ pub(super) const FLAG_UPDATE_STATIC: u8 = 0x80;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub(super) enum RegOp {
-    BindingBoundary,
     LoadConst,
     Dup,
     ClearReg,
@@ -153,6 +152,8 @@ pub(super) enum RegOp {
     CopyObjectSpread,
     EnumerateKeys,
     ForInKeyIsEnumerable,
+    BindingBoundary,
+    Typeof,
     GetPropNamed,
     GetMethodNamed,
     GetPropIndex,
@@ -198,7 +199,6 @@ pub(super) enum RegOp {
     SuperSetComputed,
     SuperMethod,
     SuperMethodComputed,
-    Typeof,
     ToString,
     ToPropertyKey,
     ToPropertyKeyForAccess,

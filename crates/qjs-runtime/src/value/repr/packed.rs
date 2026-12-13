@@ -164,6 +164,21 @@ impl RawValue {
     }
 
     #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(crate) fn as_encoded_number(&self) -> Option<EncodedNumber> {
+        let bits = self.raw_bits();
+        if (bits >> 49) != 0 {
+            debug_assert!(is_valid_encoded_number(bits));
+            // SAFETY: `(bits >> 49) != 0` guarantees `bits >= DOUBLE_OFFSET > 0`
+            // and holds a canonical NaN-boxed `Number` payload.
+            Some(EncodedNumber(unsafe {
+                std::num::NonZeroU64::new_unchecked(bits)
+            }))
+        } else {
+            None
+        }
+    }
+
+    #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) const fn undefined() -> Self {
         non_heap_from_bits(RAW_UNDEFINED)
     }

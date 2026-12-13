@@ -672,13 +672,8 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                             RegOp::Add => {
                                 let inst = fetched.narrow::<{ RegOp::Add as u8 }>();
                                 crate::diagnostics::count!(dispatched_numeric_ops);
-                                let tables = frame.tables();
                                 if inline_specialized::try_add::<SLOW>(
-                                    &mut regs,
-                                    &tables,
-                                    active,
-                                    frame.meta(),
-                                    inst,
+                                    &mut regs, frame, active, inst,
                                 ) {
                                     break 'seq inst.step();
                                 }
@@ -687,13 +682,8 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                             RegOp::Sub => {
                                 let inst = fetched.narrow::<{ RegOp::Sub as u8 }>();
                                 crate::diagnostics::count!(dispatched_numeric_ops);
-                                let tables = frame.tables();
                                 if inline_specialized::try_sub::<SLOW>(
-                                    &mut regs,
-                                    &tables,
-                                    active,
-                                    frame.meta(),
-                                    inst,
+                                    &mut regs, frame, active, inst,
                                 ) {
                                     break 'seq inst.step();
                                 }
@@ -702,13 +692,8 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                             RegOp::Mul => {
                                 let inst = fetched.narrow::<{ RegOp::Mul as u8 }>();
                                 crate::diagnostics::count!(dispatched_numeric_ops);
-                                let tables = frame.tables();
                                 if inline_specialized::try_mul::<SLOW>(
-                                    &mut regs,
-                                    &tables,
-                                    active,
-                                    frame.meta(),
-                                    inst,
+                                    &mut regs, frame, active, inst,
                                 ) {
                                     break 'seq inst.step();
                                 }
@@ -719,12 +704,7 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                 crate::diagnostics::count!(dispatched_numeric_ops);
                                 let tables = frame.tables();
                                 if inline_specialized::try_add_const::<SLOW>(
-                                    &mut regs,
-                                    &tables,
-                                    active,
-                                    frame.meta(),
-                                    tables.constants(),
-                                    inst,
+                                    &mut regs, &tables, frame, active, inst,
                                 ) {
                                     break 'seq inst.step();
                                 }
@@ -735,12 +715,7 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                 crate::diagnostics::count!(dispatched_numeric_ops);
                                 let tables = frame.tables();
                                 if inline_specialized::try_strict_eq_const::<SLOW>(
-                                    &mut regs,
-                                    &tables,
-                                    active,
-                                    frame.meta(),
-                                    tables.constants(),
-                                    inst,
+                                    &mut regs, &tables, frame, active, inst,
                                 ) {
                                     break 'seq inst.step();
                                 }
