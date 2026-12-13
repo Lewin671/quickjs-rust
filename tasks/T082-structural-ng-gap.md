@@ -17,14 +17,15 @@
   [attribution and ASM](diagnostics/T077-structural-ng-gap/README.md),
   [A1+Lex](diagnostics/T082-a1-lex/README.md),
   [Stage Iter](diagnostics/T082-iter/README.md),
-  [Iter+T0a regression & tax-fix](diagnostics/T082-tax/README.md).
-- Unresolved: Stage B+ development-lane gap (`immutable` `1.71x`, `lodash`
-  `1.57x`, `meriyah` `1.55x` pre-D1 / `1.37x` post-D1, `moment` `1.39x` vs NG),
-  plus layout-sensitive `big.js` residual (`1.0474x` natural / `1.008–1.053x`
-  K=6 on `1.0065x` insns, `0.844x` NG) to watch during Stage B. (Iter+T0a
-  recovery obligation repaid.)
-- Next action: run a fresh Policy v8 formal queue on merged `main` (combining
-  D1 + tax-fix), then start Stage B (`ExecFrame`) attribution and freeze.
+  [Iter+T0a regression & tax-fix](diagnostics/T082-tax/README.md),
+  [Stage B attribution & Q2 baseline](diagnostics/T082-stageb/README.md).
+- Unresolved: Stage B+ development-lane gap (`immutable` `1.708x`, `d3-delaunay`
+  `1.653x`, `lodash` `1.522x`, `moment` `1.382x`, `meriyah` `1.347x` vs NG in Q2
+  formal `20261213T140756Z-t082-q2-79e35502`, Dev11 `1.1868x` NG), plus U1
+  `t082-ta-elem` attempt 1 non-TypedArray ~1% layout wall tax on held-out/broad.
+- Next action: finish Stage B1 (`ExecFrame`) peer verification and iMac screen,
+  then decide whether to combine U1+B1 or run U1 attempt 2 after removing
+  non-TypedArray `inline_props.rs` hot-path edits.
 
 ## Goal
 
@@ -178,6 +179,10 @@ machinery (`~8,086` insns/step across all iterator kinds). Stage Iter
 Array/String/Set/Map/warm-generator fast paths, and direct spread fast paths,
 bringing all 16/16 cases below NG (`7.243x -> 0.535x NG`). Gates remain
 governed by `benchmarks/policies/` bands per decision 5.
+
+## U1: TypedArray element fast path (`t082-ta-elem`, attempt 1 rejected)
+
+Frozen [t082-ta-elem.json](performance-units/t082-ta-elem.json) (`f175c6ae...`, cand `33c8ecb7`, review `APPROVE`, Test262 `42,672/42,672` 0 gap): formal (`20261213T160333Z-t082-ta-v8-formal`) hit `d3-delaunay 0.8082x` (`1.3349x` NG), Dev11 `0.9893x`, Ext45 `1.0001x`, Broad25 `1.0166x`, Sent6 `1.0147x`, All87 `1.0044x`; K=6 panel (`20261213T160332Z-t082-ta-v8-panel`) faster 6/6 Dev11 (`0.9776–0.9942x`), sole fail `audio-beat-detection` instruction cap proven Case A layout artifact (`20261213T165839Z-t082-ta-abd-diag`, base spread `1.0285x` vs cand `1.0159x`); held-out (`20261213T160334Z-t082-ta-v8-heldout`) `d3-array 0.9702x` but geomean `1.0106x` (`0.999–1.000x` insns, ~1% non-TypedArray `inline_props.rs` layout tax). Decision `20261213T173842Z-t082-ta-v8-decide` (`da54e259...`) `rejected` (also `sha256-iter` precision, `ramda`/held-out upper CI); held on `agent/t082-ta-elem/agy` (1 attempt left) pending B1.
 
 ## Scope
 
