@@ -468,6 +468,11 @@ impl Vm<'_, '_> {
 
     #[inline(never)]
     fn load_local_slow(&mut self, slot: usize) -> Result<Value, RuntimeError> {
+        if (self.top_header().flags & super::frame_bank::LAZY_ARGUMENTS) != 0
+            && self.current_bytecode().binding_plan.arguments_slot == Some(slot)
+        {
+            self.ensure_lazy_arguments_materialized();
+        }
         let bc = self.current_bytecode();
         if slot < 128
             && !self.has_global_binding_root()
@@ -568,7 +573,12 @@ impl Vm<'_, '_> {
             .and_then(BindingCell::value_if_initialized)
     }
 
-    pub(super) fn load_local_or_undefined(&self, slot: usize) -> Result<Value, RuntimeError> {
+    pub(super) fn load_local_or_undefined(&mut self, slot: usize) -> Result<Value, RuntimeError> {
+        if (self.top_header().flags & super::frame_bank::LAZY_ARGUMENTS) != 0
+            && self.current_bytecode().binding_plan.arguments_slot == Some(slot)
+        {
+            self.ensure_lazy_arguments_materialized();
+        }
         if let Some(value) = self.upvalue_slot_value(slot) {
             return Ok(value);
         }
@@ -598,6 +608,11 @@ impl Vm<'_, '_> {
 
     #[inline(never)]
     fn store_local_slow(&mut self, slot: usize, value: Value) -> Result<(), RuntimeError> {
+        if (self.top_header().flags & super::frame_bank::LAZY_ARGUMENTS) != 0
+            && self.current_bytecode().binding_plan.arguments_slot == Some(slot)
+        {
+            self.ensure_lazy_arguments_materialized();
+        }
         if self.has_global_binding_root()
             && self
                 .current_bytecode()
@@ -773,6 +788,11 @@ impl Vm<'_, '_> {
 
     #[inline(never)]
     fn assign_local_slow(&mut self, slot: usize, value: Value) -> Result<(), RuntimeError> {
+        if (self.top_header().flags & super::frame_bank::LAZY_ARGUMENTS) != 0
+            && self.current_bytecode().binding_plan.arguments_slot == Some(slot)
+        {
+            self.ensure_lazy_arguments_materialized();
+        }
         if slot < 128
             && self.active.initialized_mutable_slots & (1_u128 << slot) != 0
             && let Some(cell) = self.local_upvalue_cell(slot)
@@ -952,11 +972,15 @@ impl Vm<'_, '_> {
                         .is_some_and(|canonical| canonical.ptr_eq(cell))
             });
         self.clear_local_slot(slot);
-        if refresh_upvalue
-            && let Some(cold) = self.cold_opt_mut()
-            && let Some(upvalue) = cold.local_upvalues.get_mut(slot)
-        {
-            *upvalue = upvalue.as_ref().map(BindingCell::fresh_uninitialized);
+        if refresh_upvalue {
+            if (self.top_header().flags & super::frame_bank::HAS_INLINE_CELLS) != 0 {
+                self.demote_clean_simple_to_cold();
+            }
+            if let Some(cold) = self.cold_opt_mut()
+                && let Some(upvalue) = cold.local_upvalues.get_mut(slot)
+            {
+                *upvalue = upvalue.as_ref().map(BindingCell::fresh_uninitialized);
+            }
         }
         Ok(())
     }

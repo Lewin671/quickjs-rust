@@ -241,7 +241,7 @@ impl VerifiedInsts {
             // in-dispatch call trampolines (`try_fast_call_*`) can index caller
             // registers and global caches without per-call bounds branches.
             match inst.op {
-                RegOp::Call | RegOp::CallResolved => {
+                RegOp::Call | RegOp::CallResolved | RegOp::New => {
                     if (inst.flags & 0x40) == 0 && inst.a >= num_registers {
                         return Err(VerifyError::RegOutOfBounds {
                             pc,
@@ -341,13 +341,6 @@ impl VerifiedInsts {
                             num_registers,
                         });
                     }
-                }
-                RegOp::New if (inst.flags & 0x40) == 0 && inst.a >= num_registers => {
-                    return Err(VerifyError::RegOutOfBounds {
-                        pc,
-                        reg: inst.a,
-                        num_registers,
-                    });
                 }
                 RegOp::CallDirectEval
                 | RegOp::CallSpread
@@ -833,6 +826,19 @@ impl<'s, 'c, const OP: u8> OpInst<'s, 'c, OP> {
     }
 
     #[inline(always)]
+    pub(super) fn callee_reg(&self) -> Reg<'s> {
+        const {
+            assert!(
+                OP == RegOp::CallResolved as u8,
+                "callee_reg requires RegOp::CallResolved"
+            );
+        }
+        // `VerifiedInsts::verify_with_static_proof` proved `b + 2 + argc <= num_registers`
+        // for every `RegOp::CallResolved`, so `b + 1` is strictly `< num_registers`.
+        Reg(usize::from(self.raw().b) + 1, self.brand)
+    }
+
+    #[inline(always)]
     pub(super) fn reg_a(&self) -> Reg<'s> {
         const {
             assert!(
@@ -1280,6 +1286,7 @@ impl<'s, 'c> FetchedInst<'s, 'c> {
             assert!(!op_spec(RegOp::GetIterator).terminator);
             assert!(!op_spec(RegOp::IteratorClose).terminator);
             assert!(!op_spec(RegOp::IteratorStep).terminator);
+            assert!(!op_spec(RegOp::RequireCallable).terminator);
         }
         assert!(
             matches!(
@@ -1294,6 +1301,7 @@ impl<'s, 'c> FetchedInst<'s, 'c> {
                     | RegOp::GetIterator
                     | RegOp::IteratorClose
                     | RegOp::IteratorStep
+                    | RegOp::RequireCallable
             ),
             "narrow_inline_general opcode mismatch"
         );
@@ -1460,7 +1468,27 @@ pub(in crate::bytecode::vm) fn pin_dispatch_regs<'s, 'r>(regs: &RegWindow<'s, 'r
     }
 }
 
+/// Classification of a verified call instruction's callee register.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::bytecode::vm) enum CalleeCheck {
+    Native,
+    Js,
+    NonCallable,
+}
+
 impl<'s, 'r> RegWindow<'s, 'r> {
+    /// Classifies `regs[reg]` once in `dispatch.rs` so native calls enter
+    /// `try_fast_native_slice_call_in_regs` directly while JS calls route to
+    /// `try_fast_call` / `try_fast_call_resolved`.
+    #[inline(always)]
+    pub(in crate::bytecode::vm) fn classify_callee(&self, reg: Reg<'s>) -> CalleeCheck {
+        match self.get(reg).as_function() {
+            Some(f) if f.native_entry.is_some() => CalleeCheck::Native,
+            Some(_) => CalleeCheck::Js,
+            None => CalleeCheck::NonCallable,
+        }
+    }
+
     /// Reborrows this register window by value (a single pointer in release
     /// builds) so `#[inline(never)]` helpers receive `regs` in a register
     /// instead of taking `&mut regs` and spilling `regs` to the stack.
@@ -1506,6 +1534,7 @@ impl<'s, 'r> RegWindow<'s, 'r> {
 
     /// Checked accessor for any computed index outside a verified operand field
     /// (for example `CallResolved`'s `inst.b + 1`).
+    #[cfg(test)]
     #[inline(always)]
     pub(super) fn get_checked(
         &self,
@@ -1747,12 +1776,13 @@ pub(super) fn enter_segment<
 mod exec_frame;
 mod exec_frame_calls;
 mod exec_frame_entry;
+mod exec_frame_extended;
 mod generator_fast;
 pub(super) use exec_frame::{
     ActiveAccess, ActiveRef, ExecCtx, ExecFramePtr, ExecFrameRef, FastSegmentRunner, FrameRef,
     SegmentOutcome, exec_frame_bytecode, exec_frame_callee_fn, exec_frame_cold,
-    exec_frame_copy_static_active, exec_frame_is_root, exec_frame_owner, exec_frame_prefix,
-    exec_frame_realm, exec_frame_root_env,
+    exec_frame_copy_static_active, exec_frame_inline_cell, exec_frame_is_root, exec_frame_owner,
+    exec_frame_prefix, exec_frame_realm, exec_frame_root_env,
 };
 pub(super) use exec_frame_entry::enter_fast_segment;
 pub(super) use generator_fast::resume_fast_generator_segment;

@@ -231,13 +231,13 @@ pub(crate) fn eval_call_bytecode(
 }
 
 #[inline(always)]
-pub(crate) fn fast_call_kind_if_admitted(func: &crate::Function) -> Option<u8> {
-    vm_call_fast::fast_call_kind_if_admitted(func)
+pub(crate) fn frame_call_plan_if_admitted(func: &crate::Function) -> Option<u16> {
+    vm_call_fast::frame_call_plan_if_admitted(func)
 }
 
 #[inline(always)]
-pub(crate) fn fast_construct_kind_if_admitted(func: &crate::Function) -> Option<u8> {
-    vm_call_fast::fast_construct_kind_if_admitted(func)
+pub(crate) fn frame_construct_plan_if_admitted(func: &crate::Function) -> Option<u16> {
+    vm_call_fast::frame_construct_plan_if_admitted(func)
 }
 
 pub(crate) fn eval_shared_stack_direct_leaf(
@@ -246,7 +246,7 @@ pub(crate) fn eval_shared_stack_direct_leaf(
     target: Option<Value>,
     arguments: &[Value],
     runtime: &mut crate::context::RuntimeServices,
-    raw_kind: u8,
+    call_plan: u16,
     is_construct: bool,
 ) -> Result<Value, RuntimeError> {
     vm::eval_shared_stack_direct_leaf(
@@ -255,7 +255,7 @@ pub(crate) fn eval_shared_stack_direct_leaf(
         target,
         arguments,
         runtime,
-        raw_kind,
+        call_plan,
         is_construct,
     )
 }

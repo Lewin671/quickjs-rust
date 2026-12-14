@@ -5,14 +5,17 @@ use std::rc::Rc;
 
 use super::DirectCallSlots;
 use super::frame_bank::{
-    CLEAN_GLOBAL_SCRIPT, CLEAN_SIMPLE, CONSTRUCT, CONSTRUCT_DERIVED, DIRECT_EVAL_WITH_STACK,
-    DIRECT_MUTABLE_UPVALUES, EXEC_STATIC_ACTIVE, FAST_CAPTURED_CELLS, HAS_AUX, HAS_GLOBAL_ROOT,
-    HAS_MODULE_IMPORTS, HAS_OWNER, HAS_REALM_LEXICALS, PREFIX, PROMOTE_EXTRA_GLOBALS,
-    PROMOTE_GLOBAL_SLOTS, PROMOTE_RO_UPVALUES, READONLY_UPVALUES, RECEIVER, REFERENCE_HOOKS,
-    ROOT_FULL_ENV, STRICT, TARGET, store_slot,
+    CLEAN_GLOBAL_SCRIPT, CLEAN_SIMPLE, CONSTRUCT, DIRECT_EVAL_WITH_STACK, DIRECT_MUTABLE_UPVALUES,
+    EXEC_STATIC_ACTIVE, FAST_CAPTURED_CELLS, HAS_AUX, HAS_GLOBAL_ROOT, HAS_INLINE_CELLS,
+    HAS_MODULE_IMPORTS, HAS_OWNER, HAS_REALM_LEXICALS, LAZY_ARGUMENTS, PREFIX,
+    PROMOTE_EXTRA_GLOBALS, PROMOTE_GLOBAL_SLOTS, PROMOTE_RO_UPVALUES, READONLY_UPVALUES, RECEIVER,
+    REFERENCE_HOOKS, ROOT_FULL_ENV, STRICT, TARGET, store_slot,
 };
 use super::frame_program::FrameBytecode;
-use super::ir::Bytecode;
+use super::ir::{
+    Bytecode, FrameTemplate, TPL_FULL_FRAME_DIRECT_MUTABLE, TPL_HAS_DYNAMIC_HIGH_LOCALS,
+    TPL_PROMOTE_EXTRA_GLOBALS,
+};
 use super::vm::{ActiveFrameCache, NO_BINDING_SCOPE, Vm};
 use super::vm_frame_bindings::{
     clear_local_initialized, is_slot_initialized, mark_local_initialized,
@@ -23,7 +26,7 @@ use crate::{RuntimeError, Value, function::BindingCell};
 #[inline(never)]
 fn can_use_direct_mutable_full_upvalues(
     bytecode: &Bytecode,
-    tpl: &super::ir::DirectLeafTemplate,
+    tpl: &FrameTemplate,
     owner: &crate::Function,
     runtime: &crate::context::RuntimeServices,
     env: &crate::context::ActivationContext,
@@ -32,14 +35,12 @@ fn can_use_direct_mutable_full_upvalues(
     derived_this_cell: &Option<BindingCell>,
     extra_flags: u32,
 ) -> bool {
-    if !tpl.full_frame_direct_mutable_eligible
+    if !tpl.has_flag(TPL_FULL_FRAME_DIRECT_MUTABLE)
         || owner.upvalues.is_empty()
         || owner.has_name_binding
         || owner.upvalues.len() != bytecode.received_upvalue_slots().len()
         || upvalues.len() != owner.upvalues.len()
-        || (extra_flags
-            & (CONSTRUCT_DERIVED | HAS_GLOBAL_ROOT | HAS_MODULE_IMPORTS | DIRECT_EVAL_WITH_STACK))
-            != 0
+        || (extra_flags & (HAS_GLOBAL_ROOT | HAS_MODULE_IMPORTS | DIRECT_EVAL_WITH_STACK)) != 0
         || derived_this_cell.is_some()
         || !with_stack.is_empty()
         || runtime.binding_debug.forcing()
@@ -150,9 +151,6 @@ fn prepare_full_frame_into_storage(
     if !bytecode.binding_plan.references.can_skip(&*env) {
         extra_flags |= REFERENCE_HOOKS;
     }
-    if derived_this_cell.is_some() {
-        extra_flags |= CONSTRUCT_DERIVED;
-    }
 
     let direct_upvalue_source = direct_call_slots
         .as_ref()
@@ -173,8 +171,8 @@ fn prepare_full_frame_into_storage(
         .map_or((None, 0), |(owner, slots)| (Some(owner), slots));
 
     if direct_readonly_upvalue_owner.is_none()
-        && let Some(tpl) = bytecode.direct_leaf_template()
-        && tpl.full_frame_direct_mutable_eligible
+        && let Some(tpl) = bytecode.frame_template()
+        && tpl.has_flag(TPL_FULL_FRAME_DIRECT_MUTABLE)
         && let Some(owner) = callee_prefix.as_function()
         && can_use_direct_mutable_full_upvalues(
             bytecode,
@@ -238,9 +236,7 @@ fn prepare_full_frame_into_storage(
                 }
             }
         } else if (extra_flags & DIRECT_MUTABLE_UPVALUES) != 0 {
-            let tpl = bytecode
-                .direct_leaf_template()
-                .expect("checked direct leaf template");
+            let tpl = bytecode.frame_template().expect("checked frame template");
             Vm::initial_slots_direct_mutable(
                 bytecode,
                 env,
@@ -293,9 +289,7 @@ fn prepare_full_frame_into_storage(
     }
 
     let direct_realm_binding_slots = if (extra_flags & DIRECT_MUTABLE_UPVALUES) != 0 {
-        let tpl = bytecode
-            .direct_leaf_template()
-            .expect("checked direct leaf template");
+        let tpl = bytecode.frame_template().expect("checked frame template");
         let owner = runtime.active_storage.registers[base - PREFIX]
             .as_function()
             .expect("checked callee function");
@@ -370,9 +364,7 @@ fn prepare_full_frame_into_storage(
         & DIRECT_MUTABLE_UPVALUES)
         != 0
     {
-        let tpl = bytecode
-            .direct_leaf_template()
-            .expect("checked direct leaf template");
+        let tpl = bytecode.frame_template().expect("checked frame template");
         let owner = runtime.active_storage.registers[base - PREFIX]
             .as_function()
             .expect("checked callee function");
@@ -718,11 +710,7 @@ impl<'a, 's> Vm<'a, 's> {
         let (receiver_prefix, derived_this_cell, mut extra_flags) =
             match construct_instance_or_derived {
                 Some(Ok(instance)) => (Value::object(instance), None, construct_flags | CONSTRUCT),
-                Some(Err(cell)) => (
-                    Value::undefined(),
-                    Some(cell),
-                    construct_flags | CONSTRUCT_DERIVED,
-                ),
+                Some(Err(cell)) => (Value::undefined(), Some(cell), construct_flags),
                 None => (Value::undefined(), None, construct_flags),
             };
         let program_rc = if matches!((callee_value).view(), crate::ValueView::Function(f) if f.bytecode.is_some())
@@ -776,57 +764,66 @@ impl<'a, 's> Vm<'a, 's> {
     pub(super) fn install_clean_direct_leaf_active_into(
         active: &mut ActiveFrameCache,
         func: &crate::Function,
-        tpl: &super::ir::DirectLeafTemplate,
-        raw_kind: u8,
+        tpl: &FrameTemplate,
+        call_plan: u16,
         forcing: bool,
     ) -> Option<(u32, u32)> {
         use super::vm_call_fast::{
-            FAST_CALL_CLEAN_SIMPLE, FAST_CALL_DIRECT_MUTABLE_UPVALUES, FAST_CALL_KIND_MASK,
-            FAST_CALL_NO_UPVALUES, FAST_CALL_READONLY_UPVALUES, FAST_CALL_SLOPPY_DIRECT,
+            PLAN_CLEAN_SIMPLE, PLAN_DIRECT_MUTABLE_UPVALUES, PLAN_HAS_INLINE_CELLS,
+            PLAN_LAZY_ARGUMENTS, PLAN_NO_UPVALUES, PLAN_READONLY_UPVALUES, PLAN_SLOPPY_DIRECT,
+            PLAN_UPVALUE_KIND_MASK,
         };
-        if forcing || (raw_kind & FAST_CALL_CLEAN_SIMPLE) == 0 {
+        if forcing || (call_plan & PLAN_CLEAN_SIMPLE) == 0 {
             return None;
         }
-        let kind = raw_kind & FAST_CALL_KIND_MASK;
+        let kind = call_plan & PLAN_UPVALUE_KIND_MASK;
         debug_assert!(matches!(
             kind,
-            FAST_CALL_NO_UPVALUES
-                | FAST_CALL_READONLY_UPVALUES
-                | FAST_CALL_DIRECT_MUTABLE_UPVALUES
-                | FAST_CALL_SLOPPY_DIRECT
+            PLAN_NO_UPVALUES
+                | PLAN_READONLY_UPVALUES
+                | PLAN_DIRECT_MUTABLE_UPVALUES
+                | PLAN_SLOPPY_DIRECT
         ));
-        let (kind_flag, init_mutable, realm_binding_slots) = if kind == FAST_CALL_READONLY_UPVALUES
-        {
+        let (kind_flag, init_mutable, realm_binding_slots) = if kind == PLAN_READONLY_UPVALUES {
             (
                 READONLY_UPVALUES | FAST_CAPTURED_CELLS,
-                0_u128,
+                tpl.cell_init_mutable_mask,
                 func.realm_upvalue_slots & tpl.received_upvalue_mask,
             )
-        } else if kind >= FAST_CALL_DIRECT_MUTABLE_UPVALUES {
+        } else if kind >= PLAN_DIRECT_MUTABLE_UPVALUES {
             (
                 DIRECT_MUTABLE_UPVALUES | FAST_CAPTURED_CELLS,
-                if func.has_initialized_mutable_upvalues() {
-                    tpl.initialized_mutable_cells
-                } else {
-                    0_u128
-                },
+                tpl.cell_init_mutable_mask
+                    | if func.has_initialized_mutable_upvalues() {
+                        tpl.initialized_mutable_cells
+                    } else {
+                        0_u128
+                    },
                 func.realm_upvalue_slots & tpl.received_upvalue_mask,
             )
         } else {
-            (0_u32, 0_u128, 0_u128)
+            (0_u32, tpl.cell_init_mutable_mask, 0_u128)
         };
         let strict_flag = if func.is_strict { STRICT } else { 0 };
-        let promo_flag =
-            if kind == FAST_CALL_READONLY_UPVALUES && tpl.ro_upvalue_promotion_enabled() {
-                PROMOTE_RO_UPVALUES
-            } else if matches!(kind, FAST_CALL_NO_UPVALUES | FAST_CALL_SLOPPY_DIRECT)
-                && tpl.promote_extra_globals
-                && func.creation_context().imports().is_empty()
-            {
-                PROMOTE_EXTRA_GLOBALS
-            } else {
-                0
-            };
+        let promo_flag = if kind == PLAN_READONLY_UPVALUES && tpl.ro_upvalue_promotion_enabled() {
+            PROMOTE_RO_UPVALUES
+        } else if matches!(kind, PLAN_NO_UPVALUES | PLAN_SLOPPY_DIRECT)
+            && tpl.has_flag(TPL_PROMOTE_EXTRA_GLOBALS)
+            && func.creation_context().imports().is_empty()
+        {
+            PROMOTE_EXTRA_GLOBALS
+        } else {
+            0
+        };
+        let extra_tpl_flags = if (call_plan & PLAN_HAS_INLINE_CELLS) != 0 {
+            HAS_INLINE_CELLS
+        } else {
+            0
+        } | if (call_plan & PLAN_LAZY_ARGUMENTS) != 0 {
+            LAZY_ARGUMENTS
+        } else {
+            0
+        };
         active.slow_flags = 0;
         active.fast_local_flags = tpl.fast_local_flags;
         active.active_reference_count = 0;
@@ -840,7 +837,7 @@ impl<'a, 's> Vm<'a, 's> {
         active.realm_binding_slots = realm_binding_slots;
         active.realm_binding_generation = u64::MAX;
         Some((
-            kind_flag | strict_flag | promo_flag | CLEAN_SIMPLE,
+            kind_flag | strict_flag | promo_flag | extra_tpl_flags | CLEAN_SIMPLE,
             tpl.local_init_mask as u32,
         ))
     }
@@ -849,15 +846,15 @@ impl<'a, 's> Vm<'a, 's> {
     pub(super) fn install_clean_direct_leaf_active(
         &mut self,
         func: &crate::Function,
-        tpl: &super::ir::DirectLeafTemplate,
-        raw_kind: u8,
+        tpl: &FrameTemplate,
+        call_plan: u16,
         forcing: bool,
     ) -> Option<(u32, u32)> {
-        Self::install_clean_direct_leaf_active_into(&mut self.active, func, tpl, raw_kind, forcing)
+        Self::install_clean_direct_leaf_active_into(&mut self.active, func, tpl, call_plan, forcing)
     }
 
     #[inline(always)]
-    pub(super) fn finish_direct_leaf_push(&mut self, is_clean: bool, raw_kind: u8) {
+    pub(super) fn finish_direct_leaf_push(&mut self, is_clean: bool, call_plan: u16) {
         if is_clean {
             #[cfg(feature = "perf-counters")]
             if self.active.initialized_mutable_slots != 0 {
@@ -868,35 +865,39 @@ impl<'a, 's> Vm<'a, 's> {
             }
             self.verify_binding_authority();
         } else {
-            self.finalize_direct_leaf_push_cold(raw_kind);
+            self.finalize_direct_leaf_push_cold(call_plan);
         }
     }
 
     /// Finalizes a newly pushed shared-stack direct-leaf frame by populating
     /// `self.active` in place from `prefix[0]` without a second stack copy.
     #[inline(always)]
-    pub(super) fn finalize_direct_leaf_push_from_top(&mut self, raw_kind: u8) {
+    pub(super) fn finalize_direct_leaf_push_from_top(&mut self, call_plan: u16) {
         let top = self.runtime.active_storage.frames.len() - 1;
         let base = self.runtime.active_storage.frames[top].base as usize;
         let forcing = self.runtime.binding_debug.forcing();
+        let inline_overflow = (call_plan & super::vm_call_fast::PLAN_HAS_INLINE_CELLS) != 0
+            && (self.runtime.active_storage.frames[top].flags & HAS_INLINE_CELLS) == 0;
+        if inline_overflow {
+            self.finish_direct_leaf_push(false, call_plan);
+            return;
+        }
         let clean_meta = {
             let Some(func) = (self.runtime.active_storage.registers[base - PREFIX]).as_function()
             else {
                 unreachable!("direct-leaf frame carries callee function in prefix[0]");
             };
             let bc = func.bytecode.as_deref().expect("checked bytecode");
-            let tpl = bc
-                .direct_leaf_template()
-                .expect("checked direct leaf template");
+            let tpl = bc.frame_template().expect("checked frame template");
             Self::install_clean_direct_leaf_active_into(
                 &mut self.active,
                 func,
                 tpl,
-                raw_kind,
+                call_plan,
                 forcing,
             )
             .map(|(add_flags, written)| {
-                let (act_ptr, act_flag) = if tpl.static_active_base {
+                let (act_ptr, act_flag) = if tpl.static_active_base() {
                     let src = if (add_flags & DIRECT_MUTABLE_UPVALUES) != 0
                         && func.has_initialized_mutable_upvalues()
                     {
@@ -913,9 +914,7 @@ impl<'a, 's> Vm<'a, 's> {
         };
         if let Some((add_flags, act_flag, written, act_ptr)) = clean_meta {
             let header = &mut self.runtime.active_storage.frames[top];
-            let can_static = act_flag != 0
-                && (header.flags & (CONSTRUCT | CONSTRUCT_DERIVED | TARGET | HAS_OWNER | HAS_AUX))
-                    == 0;
+            let can_static = act_flag != 0 && (header.flags & (TARGET | HAS_OWNER | HAS_AUX)) == 0;
             header.flags |= add_flags | if can_static { EXEC_STATIC_ACTIVE } else { 0 };
             header.set_aux_or_written(if can_static {
                 super::frame_bank::NO_AUX
@@ -927,27 +926,29 @@ impl<'a, 's> Vm<'a, 's> {
             } else {
                 std::ptr::null_mut()
             };
-            self.finish_direct_leaf_push(true, raw_kind);
+            self.finish_direct_leaf_push(true, call_plan);
         } else {
-            self.finish_direct_leaf_push(false, raw_kind);
+            self.finish_direct_leaf_push(false, call_plan);
         }
     }
 
     #[cold]
     #[inline(never)]
-    pub(super) fn finalize_direct_leaf_push_cold(&mut self, raw_kind: u8) {
+    pub(super) fn finalize_direct_leaf_push_cold(&mut self, call_plan: u16) {
         use super::vm_call_fast::{
-            FAST_CALL_DIRECT_MUTABLE_UPVALUES, FAST_CALL_KIND_MASK, FAST_CALL_NEEDS_REF_HOOKS,
-            FAST_CALL_NO_UPVALUES, FAST_CALL_READONLY_UPVALUES, FAST_CALL_SLOPPY_DIRECT,
+            PLAN_DIRECT_MUTABLE_UPVALUES, PLAN_HAS_INLINE_CELLS, PLAN_NEEDS_REF_HOOKS,
+            PLAN_NO_UPVALUES, PLAN_READONLY_UPVALUES, PLAN_SLOPPY_DIRECT, PLAN_UPVALUE_KIND_MASK,
         };
-        let kind = raw_kind & FAST_CALL_KIND_MASK;
-        let reference_hooks = (raw_kind & FAST_CALL_NEEDS_REF_HOOKS) != 0;
+        let kind = call_plan & PLAN_UPVALUE_KIND_MASK;
+        let reference_hooks = (call_plan & PLAN_NEEDS_REF_HOOKS) != 0;
         let top = self.runtime.active_storage.frames.len() - 1;
         let base = self.runtime.active_storage.frames[top].base as usize;
         let forcing = self.runtime.binding_debug.forcing();
         let mut flags = self.runtime.active_storage.frames[top].flags;
+        let inline_overflow =
+            (call_plan & PLAN_HAS_INLINE_CELLS) != 0 && (flags & HAS_INLINE_CELLS) == 0;
 
-        if kind == FAST_CALL_SLOPPY_DIRECT {
+        if kind == PLAN_SLOPPY_DIRECT {
             let mut cold = self.runtime.frame_stacks.general().take_cold();
             let (
                 tpl_init_mask,
@@ -967,9 +968,7 @@ impl<'a, 's> Vm<'a, 's> {
                     unreachable!("direct-leaf frame carries callee function in prefix[0]");
                 };
                 let bytecode = func.bytecode.as_deref().expect("checked bytecode");
-                let tpl = bytecode
-                    .direct_leaf_template()
-                    .expect("checked direct leaf template");
+                let tpl = bytecode.frame_template().expect("checked frame template");
                 if func.is_strict {
                     flags |= STRICT;
                 }
@@ -977,7 +976,7 @@ impl<'a, 's> Vm<'a, 's> {
                     flags |= REFERENCE_HOOKS;
                 }
                 if !forcing
-                    && tpl.promote_extra_globals
+                    && tpl.has_flag(TPL_PROMOTE_EXTRA_GLOBALS)
                     && func.creation_context().imports().is_empty()
                 {
                     flags |= PROMOTE_EXTRA_GLOBALS;
@@ -1046,7 +1045,6 @@ impl<'a, 's> Vm<'a, 's> {
             cold.active_reference_count = 0;
             cold.binding_scope_raw = NO_BINDING_SCOPE;
             self.runtime.active_storage.frames[top].flags = flags;
-            self.runtime.active_storage.set_frame_cold(top, Some(cold));
             self.active = ActiveFrameCache {
                 slow_flags: 0,
                 fast_local_flags: tpl_fast_flags,
@@ -1063,6 +1061,8 @@ impl<'a, 's> Vm<'a, 's> {
                 #[cfg(debug_assertions)]
                 authority_changed_in_segment: false,
             };
+            self.migrate_special_template_state_to_cold(top, &mut cold);
+            self.runtime.active_storage.set_frame_cold(top, Some(cold));
             if forcing {
                 self.force_binding_exposure(first_scope);
             }
@@ -1089,27 +1089,28 @@ impl<'a, 's> Vm<'a, 's> {
                 unreachable!("direct-leaf frame carries callee function in prefix[0]");
             };
             let bytecode = func.bytecode.as_deref().expect("checked bytecode");
-            let tpl = bytecode
-                .direct_leaf_template()
-                .expect("checked direct leaf template");
+            let tpl = bytecode.frame_template().expect("checked frame template");
             if func.is_strict {
                 flags |= STRICT;
             }
             if reference_hooks {
                 flags |= REFERENCE_HOOKS;
             }
-            let clean_eligible = !tpl.has_dynamic_high_locals && !reference_hooks && !forcing;
+            let clean_eligible = !tpl.has_flag(TPL_HAS_DYNAMIC_HIGH_LOCALS)
+                && !reference_hooks
+                && !forcing
+                && !inline_overflow;
             let (clean, ims, rbs) = match kind {
-                FAST_CALL_NO_UPVALUES => {
+                PLAN_NO_UPVALUES => {
                     if !forcing
-                        && tpl.promote_extra_globals
+                        && tpl.has_flag(TPL_PROMOTE_EXTRA_GLOBALS)
                         && func.creation_context().imports().is_empty()
                     {
                         flags |= PROMOTE_EXTRA_GLOBALS;
                     }
-                    (clean_eligible, 0_u128, 0_u128)
+                    (clean_eligible, tpl.cell_init_mutable_mask, 0_u128)
                 }
-                FAST_CALL_READONLY_UPVALUES => {
+                PLAN_READONLY_UPVALUES => {
                     flags |= READONLY_UPVALUES;
                     if clean_eligible && tpl.ro_upvalue_promotion_enabled() {
                         flags |= PROMOTE_RO_UPVALUES;
@@ -1118,21 +1119,22 @@ impl<'a, 's> Vm<'a, 's> {
                         .direct_readonly_received_upvalue_slots()
                         .expect("verified readonly upvalue slots");
                     let rbs = func.realm_upvalue_slots & ro_slots;
-                    (clean_eligible, 0_u128, rbs)
+                    (clean_eligible, tpl.cell_init_mutable_mask, rbs)
                 }
-                FAST_CALL_DIRECT_MUTABLE_UPVALUES => {
+                PLAN_DIRECT_MUTABLE_UPVALUES => {
                     flags |= DIRECT_MUTABLE_UPVALUES;
                     let has_all_init = func.has_initialized_mutable_upvalues();
-                    let ims = if has_all_init {
-                        tpl.initialized_mutable_cells
-                    } else if tpl.initialized_mutable_cells != 0 {
-                        bytecode.link_direct_upvalue_write_capabilities(
-                            &func.upvalues,
-                            tpl.received_upvalue_mask,
-                        )
-                    } else {
-                        0
-                    };
+                    let ims = tpl.cell_init_mutable_mask
+                        | if has_all_init {
+                            tpl.initialized_mutable_cells
+                        } else if tpl.initialized_mutable_cells != 0 {
+                            bytecode.link_direct_upvalue_write_capabilities(
+                                &func.upvalues,
+                                tpl.received_upvalue_mask,
+                            )
+                        } else {
+                            0
+                        };
                     #[cfg(feature = "perf-counters")]
                     crate::diagnostics::update(|c| {
                         c.initialized_mutable_frame_routes += u64::from(ims.count_ones())
@@ -1144,7 +1146,7 @@ impl<'a, 's> Vm<'a, 's> {
                         rbs,
                     )
                 }
-                _ => unreachable!("verified fast call kind"),
+                _ => unreachable!("verified fast call plan"),
             };
             let realm_gen = u64::MAX;
             let can_fast_captured =
@@ -1175,6 +1177,23 @@ impl<'a, 's> Vm<'a, 's> {
             )
         };
 
+        self.active = ActiveFrameCache {
+            slow_flags: 0,
+            fast_local_flags: tpl_fast_flags,
+            active_reference_count: 0,
+            binding_scope_raw: NO_BINDING_SCOPE,
+            local_init_mask: tpl_init_mask,
+            fast_read_locals: tpl_fast_read,
+            fast_store_locals: tpl_fast_store,
+            fast_assign_locals: tpl_fast_assign,
+            authoritative_slots: tpl_auth,
+            initialized_mutable_slots: init_mutable,
+            realm_binding_slots,
+            realm_binding_generation: realm_gen,
+            #[cfg(debug_assertions)]
+            authority_changed_in_segment: false,
+        };
+
         if can_be_clean_simple {
             flags |= CLEAN_SIMPLE;
             if (flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0 {
@@ -1190,11 +1209,9 @@ impl<'a, 's> Vm<'a, 's> {
                     .bytecode
                     .as_deref()
                     .expect("checked bytecode")
-                    .direct_leaf_template()
-                    .expect("checked direct leaf template");
-                if tpl.static_active_base
-                    && (flags & (CONSTRUCT | CONSTRUCT_DERIVED | TARGET | HAS_OWNER | HAS_AUX)) == 0
-                {
+                    .frame_template()
+                    .expect("checked frame template");
+                if tpl.static_active_base() && (flags & (TARGET | HAS_OWNER | HAS_AUX)) == 0 {
                     let src = if (flags & DIRECT_MUTABLE_UPVALUES) != 0
                         && func.has_initialized_mutable_upvalues()
                     {
@@ -1227,26 +1244,27 @@ impl<'a, 's> Vm<'a, 's> {
             cold.realm_binding_generation = realm_gen;
             cold.active_reference_count = 0;
             cold.binding_scope_raw = NO_BINDING_SCOPE;
-            self.runtime.active_storage.frames[top].flags = flags;
+            self.runtime.active_storage.frames[top].flags =
+                flags & !(CLEAN_SIMPLE | EXEC_STATIC_ACTIVE);
+            if inline_overflow {
+                let bc = {
+                    let func = self.runtime.active_storage.registers[base - PREFIX]
+                        .as_function()
+                        .expect("checked callee function");
+                    std::rc::Rc::clone(func.bytecode.as_ref().expect("checked bytecode"))
+                };
+                let tpl = bc.frame_template().expect("checked frame template");
+                super::vm_call_fast::populate_cold_cells_for_frame(
+                    &mut self.runtime.active_storage,
+                    &mut cold,
+                    base,
+                    tpl,
+                    &bc,
+                );
+            }
+            self.migrate_special_template_state_to_cold(top, &mut cold);
             self.runtime.active_storage.set_frame_cold(top, Some(cold));
         }
-
-        self.active = ActiveFrameCache {
-            slow_flags: 0,
-            fast_local_flags: tpl_fast_flags,
-            active_reference_count: 0,
-            binding_scope_raw: NO_BINDING_SCOPE,
-            local_init_mask: tpl_init_mask,
-            fast_read_locals: tpl_fast_read,
-            fast_store_locals: tpl_fast_store,
-            fast_assign_locals: tpl_fast_assign,
-            authoritative_slots: tpl_auth,
-            initialized_mutable_slots: init_mutable,
-            realm_binding_slots,
-            realm_binding_generation: realm_gen,
-            #[cfg(debug_assertions)]
-            authority_changed_in_segment: false,
-        };
 
         if forcing {
             self.force_binding_exposure(first_scope);

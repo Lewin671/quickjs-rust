@@ -25,6 +25,10 @@ pub(super) use super::linked_code::PropertyNameId;
 use super::linked_code::{AtomLinks, IcDomainGuard, PropertyNamePool};
 pub(super) use super::named_property_cache::NamedPropertyCache;
 
+#[path = "ir/frame_template.rs"]
+mod frame_template;
+pub(in crate::bytecode) use frame_template::*;
+
 /// Packs a statically indexed property read together with an optional local
 /// receiver slot. The packed form is available only when the host word has a
 /// spare upper half; callers must retain the ordinary stack receiver when
@@ -584,80 +588,6 @@ impl Local {
     }
 }
 
-#[derive(Clone, Debug)]
-pub(super) struct DirectLeafTemplate {
-    pub(super) num_registers: u16,
-    pub(super) uses_this: bool,
-    pub(super) reads_new_target: bool,
-    pub(super) creates_closures: bool,
-    pub(super) has_sloppy_global_fallback: bool,
-    pub(super) contiguous_param_base: u16,
-    pub(super) has_dynamic_high_locals: bool,
-    /// True when every authoritative local is initialized at entry and no
-    /// `ClearLocal` exists, so `local_init_mask` never mutates at runtime.
-    pub(super) static_active_base: bool,
-    pub(super) static_active_safe: bool,
-    pub(super) written_ranges_hi: u64,
-    pub(super) base_exec_flags: u32,
-    pub(super) written_range_count: u8,
-    pub(super) param_count: u16,
-    pub(super) param_slots: Box<[u16]>,
-    pub(super) received_upvalues: Box<[(u16, u16)]>,
-    pub(super) received_upvalue_mask: u128,
-    pub(super) initialized_mutable_cells: u128,
-    pub(super) local_init_mask: u128,
-    pub(super) fast_read_locals: u128,
-    pub(super) fast_store_locals: u128,
-    pub(super) fast_assign_locals: u128,
-    pub(super) base_authoritative_slots: u128,
-    pub(super) all_locals_mask: u128,
-    pub(super) fast_local_flags: u8,
-    pub(super) can_skip_references: bool,
-    pub(super) full_frame_direct_mutable_eligible: bool,
-    pub(super) is_global_isolated: bool,
-    /// True when this direct-leaf function has 1..=8 received upvalues all
-    /// `< 64`, contains a backward-branch loop whose span reads at least one
-    /// received upvalue, and that loop span performs no global-binding writes
-    /// or allocation/construct/iteration/exception ops. Admits segment-scoped
-    /// `PROMOTED_RO_UPVALUES` promotion when classified
-    /// `FAST_CALL_READONLY_UPVALUES`.
-    pub(super) promote_ro_upvalues: bool,
-    /// True when this direct-leaf function has no received upvalues and
-    /// contains a backward-branch loop mutating unresolved globals. Admits
-    /// depth-0 `PROMOTE_EXTRA_GLOBALS` numeric global slot promotion.
-    pub(super) promote_extra_globals: bool,
-    /// Adaptive saturation counter of mid-segment `PROMOTED_RO_UPVALUES`
-    /// demotions on this bytecode; once it reaches [`RO_UPVALUE_DEMOTE_LIMIT`],
-    /// RO-upvalue promotion is skipped on future calls to eliminate thrashing.
-    pub(super) ro_upvalue_demotes: std::cell::Cell<u8>,
-    pub(super) clean_active: super::vm::ActiveFrameCache,
-    /// Static `ActiveFrameCache` for `DIRECT_MUTABLE_UPVALUES` calls whose
-    /// captured cells are all initialized mutable (`initialized_mutable_slots`
-    /// pre-populated, zero per-call copy).
-    pub(super) clean_active_init_mutable: super::vm::ActiveFrameCache,
-    /// Static `ActiveFrameCache` for `PROMOTED_RO_UPVALUES` calls when all
-    /// received upvalues `< 64` are promoted into registers (zero per-call copy).
-    pub(super) clean_active_promoted_ro: super::vm::ActiveFrameCache,
-}
-
-pub(in crate::bytecode) const RO_UPVALUE_DEMOTE_LIMIT: u8 = 4;
-
-impl DirectLeafTemplate {
-    #[inline(always)]
-    pub(in crate::bytecode) fn ro_upvalue_promotion_enabled(&self) -> bool {
-        self.promote_ro_upvalues && self.ro_upvalue_demotes.get() < RO_UPVALUE_DEMOTE_LIMIT
-    }
-
-    #[inline(always)]
-    pub(in crate::bytecode) fn note_ro_upvalue_demote(&self, delta: u8) {
-        let cur = self.ro_upvalue_demotes.get();
-        if cur < RO_UPVALUE_DEMOTE_LIMIT {
-            self.ro_upvalue_demotes
-                .set(cur.saturating_add(delta).min(RO_UPVALUE_DEMOTE_LIMIT));
-        }
-    }
-}
-
 /// Compiled bytecode for a script.
 /// Cached frozen template object keyed by `(site, realm)`.
 ///
@@ -755,7 +685,7 @@ pub struct Bytecode {
     /// name-keyed binding. Deciding this per local used to ask the environment
     /// about every name on every call.
     cached_authoritative_mask_clean: u128,
-    direct_leaf_template: Option<Box<DirectLeafTemplate>>,
+    frame_template: Option<Box<FrameTemplate>>,
     /// The top level of a direct eval's code (not a function inside it).
     direct_eval_code: bool,
 }
@@ -810,7 +740,7 @@ impl Bytecode {
             cached_hoisted_mask: self.cached_hoisted_mask,
             cached_mutable_mask: self.cached_mutable_mask,
             cached_authoritative_mask_clean: self.cached_authoritative_mask_clean,
-            direct_leaf_template: self.direct_leaf_template.clone(),
+            frame_template: self.frame_template.clone(),
             direct_eval_code: self.direct_eval_code,
         }
     }
@@ -897,7 +827,7 @@ impl Bytecode {
             cached_hoisted_mask: 0,
             cached_mutable_mask: 0,
             cached_authoritative_mask_clean: 0,
-            direct_leaf_template: None,
+            frame_template: None,
             direct_eval_code: false,
         };
         bytecode.cached_closure_referenced_global_names =
@@ -1058,7 +988,7 @@ impl Bytecode {
             || !bytecode.reg_code.local_global_caches.is_empty()
             || !bytecode.reg_code.enum_caches.is_empty()
             || !bytecode.reg_code.templates.is_empty();
-        bytecode.direct_leaf_template = bytecode.compute_direct_leaf_template();
+        bytecode.frame_template = FrameTemplate::compute(&bytecode);
         bytecode
     }
 
@@ -1068,221 +998,17 @@ impl Bytecode {
     }
 
     #[inline(always)]
-    pub(super) fn direct_leaf_template(&self) -> Option<&DirectLeafTemplate> {
-        self.direct_leaf_template.as_deref()
+    pub(super) fn frame_template(&self) -> Option<&FrameTemplate> {
+        self.frame_template.as_deref()
     }
 
-    pub(super) fn refresh_direct_leaf_write_capabilities(&mut self) {
-        if let Some(tpl) = self.direct_leaf_template.as_deref_mut() {
+    pub(super) fn refresh_frame_template_write_capabilities(&mut self) {
+        if let Some(tpl) = self.frame_template.as_deref_mut() {
             tpl.initialized_mutable_cells =
                 self.binding_plan.initialized_mutable_cells & tpl.received_upvalue_mask;
-            tpl.clean_active_init_mutable.initialized_mutable_slots = tpl.initialized_mutable_cells;
+            tpl.clean_active_init_mutable.initialized_mutable_slots =
+                tpl.cell_init_mutable_mask | tpl.initialized_mutable_cells;
         }
-    }
-
-    fn compute_direct_leaf_template(&self) -> Option<Box<DirectLeafTemplate>> {
-        if self.global_scope
-            || self.locals.len() > u128::BITS as usize
-            || usize::from(self.reg_code.num_locals) != self.locals.len()
-            || self.binding_plan.has_realm_lexicals
-            || self
-                .locals
-                .iter()
-                .any(|local| local.compiler_temporary && local.is_received_upvalue())
-        {
-            return None;
-        }
-        let mut all_param_mask = 0_u128;
-        let mut param_slots = Vec::with_capacity(self.parameter_slots.len());
-        for &slot in &self.parameter_slots {
-            if slot >= u128::BITS as usize {
-                return None;
-            }
-            let bit = 1_u128 << slot;
-            if all_param_mask & bit != 0 {
-                return None;
-            }
-            all_param_mask |= bit;
-            param_slots.push(slot as u16);
-        }
-        let has_sloppy_global_fallback =
-            self.locals.iter().any(|local| local.sloppy_global_fallback);
-        let mut received_upvalue_mask = 0_u128;
-        let mut received_upvalues = Vec::with_capacity(self.received_upvalue_slots.len());
-        for (idx, &slot) in self.received_upvalue_slots.iter().enumerate() {
-            if slot >= u128::BITS as usize || idx > u16::MAX as usize {
-                return None;
-            }
-            received_upvalue_mask |= 1_u128 << slot;
-            received_upvalues.push((slot as u16, idx as u16));
-        }
-        if ((self.cached_hoisted_mask | all_param_mask) & received_upvalue_mask) != 0 {
-            return None;
-        }
-        let base_authoritative_slots =
-            self.locals
-                .iter()
-                .enumerate()
-                .fold(0_u128, |mask, (slot, local)| {
-                    if local.sloppy_global_fallback || local.is_received_upvalue() {
-                        mask
-                    } else {
-                        mask | (1_u128 << slot)
-                    }
-                });
-        let can_skip_references =
-            !self.binding_plan.references.dynamic && self.binding_plan.references.sites.is_empty();
-        let creates_closures = self.creates_closures();
-        let reads_new_target = self.reads_new_target();
-        let local_init_mask =
-            self.cached_hoisted_mask | all_param_mask | self.binding_plan.preinit_non_tdz_mask;
-        let fast_store_locals = base_authoritative_slots & self.cached_mutable_mask;
-        let fast_read_locals = base_authoritative_slots & local_init_mask;
-        let fast_assign_locals = fast_store_locals & local_init_mask;
-        let all_locals_mask = super::vm::frame_access::all_locals_mask(self.locals.len());
-        let fast_local_flags = super::vm::frame_access::compute_fast_local_flags(
-            all_locals_mask,
-            fast_read_locals,
-            fast_assign_locals,
-        );
-        let contiguous_param_base = match param_slots.first().copied() {
-            None => 0,
-            Some(base)
-                if param_slots
-                    .iter()
-                    .enumerate()
-                    .all(|(idx, &slot)| usize::from(slot) == usize::from(base) + idx) =>
-            {
-                base
-            }
-            Some(_) => super::reg_code::NO_REG,
-        };
-        let has_dynamic_high_locals = (32..self.locals.len()).any(|slot| {
-            ((base_authoritative_slots & (1_u128 << slot)) != 0
-                || self.locals[slot].sloppy_global_fallback)
-                && (local_init_mask & (1_u128 << slot)) == 0
-        });
-        let has_clear_local = self
-            .reg_code
-            .insts
-            .iter()
-            .any(|inst| inst.op == super::reg_code::RegOp::ClearLocal);
-        let static_active_base = (local_init_mask & base_authoritative_slots)
-            == base_authoritative_slots
-            && !has_clear_local
-            && !has_sloppy_global_fallback;
-        let (written_ranges_u8, written_range_count) = match self.reg_code.written_ranges.as_ref() {
-            [] => ([0, 0, 0, 0], 0_u8),
-            [r0] if r0.end <= u16::from(u8::MAX) => ([r0.start as u8, r0.end as u8, 0, 0], 1_u8),
-            [r0, r1] if r0.end <= u16::from(u8::MAX) && r1.end <= u16::from(u8::MAX) => (
-                [r0.start as u8, r0.end as u8, r1.start as u8, r1.end as u8],
-                2_u8,
-            ),
-            _ => ([0, 0, 0, 0], u8::MAX),
-        };
-        let written_ranges_hi = u64::from(u32::from_ne_bytes(written_ranges_u8)) << 32;
-        let base_exec_flags = super::frame_bank::CLEAN_SIMPLE
-            | super::frame_bank::EXEC_IN_SEGMENT
-            | super::frame_bank::encode_written_range_count(written_range_count)
-            | if self.strict {
-                super::frame_bank::STRICT
-            } else {
-                0
-            };
-        let param_count = param_slots.len() as u16;
-        let initialized_mutable_cells =
-            self.binding_plan.initialized_mutable_cells & received_upvalue_mask;
-        let clean_active = super::vm::ActiveFrameCache {
-            slow_flags: 0,
-            fast_local_flags,
-            active_reference_count: 0,
-            binding_scope_raw: super::vm::NO_BINDING_SCOPE,
-            local_init_mask,
-            fast_read_locals,
-            fast_store_locals,
-            fast_assign_locals,
-            authoritative_slots: base_authoritative_slots,
-            initialized_mutable_slots: 0,
-            realm_binding_slots: 0,
-            realm_binding_generation: u64::MAX,
-            #[cfg(debug_assertions)]
-            authority_changed_in_segment: false,
-        };
-        let mut clean_active_init_mutable = clean_active;
-        clean_active_init_mutable.initialized_mutable_slots = initialized_mutable_cells;
-        let mut clean_active_promoted_ro = clean_active;
-        let promoted_read = fast_read_locals | received_upvalue_mask;
-        clean_active_promoted_ro.fast_read_locals = promoted_read;
-        clean_active_promoted_ro.fast_local_flags =
-            super::vm::frame_access::compute_fast_local_flags(
-                all_locals_mask,
-                promoted_read,
-                fast_assign_locals,
-            );
-        let full_frame_direct_mutable_eligible = !has_sloppy_global_fallback
-            && !creates_closures
-            && !self.cached_contains_direct_eval
-            && !self.binding_plan.dynamic_scope_tree
-            && !self.direct_eval_code
-            && self.binding_plan.cell_slots.is_empty()
-            && self.binding_plan.arguments_slot.is_none()
-            && self.binding_plan.sloppy_global_slots.is_empty()
-            && self.has_direct_local_upvalue_routes();
-        let is_global_isolated = !self.cached_uses_lexical_this
-            && !creates_closures
-            && !reads_new_target
-            && !self.cached_contains_direct_eval
-            && !self.binding_plan.dynamic_scope_tree
-            && !self.direct_eval_code
-            && slot_access::is_reg_code_global_isolated(&self.reg_code.insts);
-        let promote_ro_upvalues = slot_access::compute_promote_ro_upvalues(
-            &self.reg_code.insts,
-            received_upvalues.len(),
-            received_upvalue_mask,
-        );
-        let static_active_safe = static_active_base && !promote_ro_upvalues;
-        let promote_extra_globals = !self.cached_contains_direct_eval
-            && !self.binding_plan.dynamic_scope_tree
-            && !self.direct_eval_code
-            && slot_access::compute_promote_extra_globals(
-                &self.reg_code.insts,
-                received_upvalues.len(),
-            );
-        Some(Box::new(DirectLeafTemplate {
-            num_registers: self.reg_code.num_registers,
-            uses_this: self.cached_uses_lexical_this,
-            reads_new_target,
-            creates_closures,
-            has_sloppy_global_fallback,
-            contiguous_param_base,
-            has_dynamic_high_locals,
-            static_active_base,
-            static_active_safe,
-            written_ranges_hi,
-            base_exec_flags,
-            written_range_count,
-            param_count,
-            param_slots: param_slots.into_boxed_slice(),
-            received_upvalues: received_upvalues.into_boxed_slice(),
-            received_upvalue_mask,
-            initialized_mutable_cells,
-            local_init_mask,
-            fast_read_locals,
-            fast_store_locals,
-            fast_assign_locals,
-            base_authoritative_slots,
-            all_locals_mask,
-            fast_local_flags,
-            can_skip_references,
-            full_frame_direct_mutable_eligible,
-            is_global_isolated,
-            promote_ro_upvalues,
-            promote_extra_globals,
-            ro_upvalue_demotes: std::cell::Cell::new(0),
-            clean_active,
-            clean_active_init_mutable,
-            clean_active_promoted_ro,
-        }))
     }
 
     pub(crate) fn self_name_binding(&self) -> Option<&crate::binding::FunctionNamePlan> {
@@ -1636,7 +1362,7 @@ impl Bytecode {
 
     pub(super) fn mark_direct_eval_code(&mut self) {
         self.direct_eval_code = true;
-        self.direct_leaf_template = None;
+        self.frame_template = None;
     }
 
     /// Whether this is the top level of a direct eval's code.

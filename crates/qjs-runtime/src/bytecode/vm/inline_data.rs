@@ -21,8 +21,8 @@ use super::*;
 use crate::bytecode::frame_bank::{
     CLEAN_GLOBAL_SCRIPT, CLEAN_SIMPLE, CLEAN_SIMPLE_INIT_MASK_BITS, DIRECT_EVAL_WITH_STACK,
     DIRECT_MUTABLE_UPVALUES, FAST_CAPTURED_CELLS, FAST_RECEIVED_INDEX_BITS, HAS_GLOBAL_ROOT,
-    HAS_MODULE_IMPORTS, HAS_REALM_LEXICALS, READONLY_UPVALUES, clear_slot, copy_reg_slot_fast,
-    store_bool_slot, store_into_undefined_slot, store_number_slot, store_slot,
+    HAS_INLINE_CELLS, HAS_MODULE_IMPORTS, HAS_REALM_LEXICALS, READONLY_UPVALUES, clear_slot,
+    copy_reg_slot_fast, store_bool_slot, store_into_undefined_slot, store_number_slot, store_slot,
 };
 use crate::bytecode::global_binding_cache::GlobalBindingCache;
 use crate::bytecode::reg_code::{
@@ -75,7 +75,7 @@ fn init_authoritative_local_under_128(
             meta.direct_eval_with_stack(),
         );
         if (meta.header_flags() & crate::bytecode::frame_bank::PROMOTED_RO_UPVALUES) != 0
-            && let Some(tpl) = meta.bytecode().direct_leaf_template()
+            && let Some(tpl) = meta.bytecode().frame_template()
         {
             expected.fast_read_locals |= active_mut.fast_read_locals & tpl.received_upvalue_mask;
             expected.fast_local_flags = super::frame_access::compute_fast_local_flags(
@@ -155,11 +155,13 @@ pub(super) fn try_private_load<'s, const SLOW: bool>(
 #[path = "inline_data_captured.rs"]
 mod captured;
 
+pub(super) use captured::try_load_local_or_undefined;
 use captured::{
     can_write_lexical_cell_raw, read_captured_number_cold, try_assign_lexical_cell_value,
     try_captured_cell_assign_slow, try_captured_cell_load_cold, try_load_realm_lexical,
-    try_store_const_captured_cell, try_store_const_local_global_cache,
-    try_store_local_global_cache, warm_captured_cell_core, warm_captured_cell_core_inline,
+    try_store_const_captured_cell, try_store_const_inline_cell, try_store_const_local_global_cache,
+    try_store_inline_cell_reg, try_store_inline_cell_value, try_store_local_global_cache,
+    warm_captured_cell_core, warm_captured_cell_core_inline,
 };
 
 #[inline(always)]
@@ -280,6 +282,13 @@ fn try_captured_cell_load_slow(
     slot: usize,
 ) -> bool {
     let flags = meta.header_flags();
+    if (flags & HAS_INLINE_CELLS) != 0
+        && slot < 64
+        && let Some(cell) = meta.local_upvalue_cell(slot)
+        && let Some(dst_slot) = regs.get_mut(dst as usize)
+    {
+        return cell.copy_value_into(dst_slot);
+    }
     if (flags & HAS_GLOBAL_ROOT) != 0
         && let Some(cell) = realm_binding_cell_fast(active, meta, slot, flags)
         && cell.copy_value_into(&mut regs[dst as usize])
@@ -436,6 +445,10 @@ fn try_private_store_local_src(
             return true;
         }
     }
+    if (meta.header_flags() & HAS_INLINE_CELLS) != 0 && slot < 64 {
+        let value = crate::bytecode::vm_bindings::clone_local_value(&regs[src_idx]);
+        return try_store_inline_cell_value(active.get(), meta, slot, value).is_ok();
+    }
     false
 }
 
@@ -472,6 +485,9 @@ fn try_store_local_slow(
             store_slot(&mut regs[slot], value);
         }
         crate::diagnostics::count!(authoritative_store_local_hits);
+        return true;
+    }
+    if try_store_inline_cell_reg(regs, act, meta, slot, src) {
         return true;
     }
     try_store_local_global_cache(regs, act, meta, slot, src)
@@ -598,6 +614,9 @@ fn try_store_const_local_slow(
             return true;
         }
         return false;
+    }
+    if try_store_const_inline_cell(act, meta, constants, slot, const_idx) {
+        return true;
     }
     try_store_const_local_global_cache(act, meta, constants, slot, const_idx)
 }
@@ -1763,6 +1782,7 @@ fn try_inline_general_op_other<'s, 'c>(
     let realm = frame.realm();
     let reg_code = &frame.bytecode().reg_code;
     match raw.op {
+        RegOp::RequireCallable => regs[raw.a as usize].as_function().is_some(),
         RegOp::Typeof => {
             let value = std::mem::replace(&mut regs[raw.b as usize], Value::undefined());
             store_slot(
@@ -1948,38 +1968,6 @@ pub(super) fn try_jump_cond_slow<'s, 'c>(
         return Some(eval(&regs[slot]));
     }
     with_captured_local_ref(active, meta, slot, |val| Some(eval(val)))
-}
-
-/// Callback-free fast path for `LoadLocalOrUndefined` inside `run_frame_dispatch`.
-#[inline(never)]
-pub(super) fn try_load_local_or_undefined<'s, 'c>(
-    mut regs: RegWindow<'s, '_>,
-    frame: FrameRef<'s, 'c>,
-    inst: NonTermInst<'s, 'c>,
-) -> bool {
-    let tables = frame.tables();
-    let regs = regs.as_slice_mut(&tables);
-    let active = frame.active_ref().get();
-    let meta = frame.meta();
-    let raw = inst.raw();
-    let dst = raw.a;
-    let slot = raw.b as usize;
-    if slot < 128 && (active.authoritative_slots & (1_u128 << slot)) != 0 {
-        if (active.local_init_mask & (1_u128 << slot)) != 0 {
-            copy_reg_slot_fast(regs, dst as usize, slot);
-        } else {
-            clear_slot(&mut regs[dst as usize]);
-        }
-        return true;
-    }
-    if let Some(cell) = warm_captured_cell::<false>(active, meta, slot, true) {
-        if cell.copy_value_into(&mut regs[dst as usize]) {
-            return true;
-        }
-        clear_slot(&mut regs[dst as usize]);
-        return true;
-    }
-    false
 }
 
 #[cfg(test)]

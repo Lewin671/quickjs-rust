@@ -68,9 +68,9 @@ fn recursion_reports_one_call_attempt_and_runs_on_single_vm_frame_stack() {
 fn every_call_attempt_is_attributed_to_exactly_one_frame_shape() {
     let (_, counters) = counted(
         "function leaf(value) { return value + 1; }
-         function withArgs(value) { return leaf(value) + arguments.length; }
+         function withRest(value, ...rest) { return leaf(value) + rest.length; }
          var total = 0;
-         for (var i = 0; i < 20; i++) { total += withArgs(i); }
+         for (var i = 0; i < 20; i++) { total += withRest(i, 1); }
          total;",
     );
     let attributed = counters.direct_leaf_frames + counters.generic_call_frames;
@@ -82,6 +82,21 @@ fn every_call_attempt_is_attributed_to_exactly_one_frame_shape() {
     assert_eq!(counters.generic_call_frames, 20);
     assert_eq!(counters.same_vm_frame_entries, 40);
     assert_eq!(counters.nested_vm_constructions, 1);
+
+    // Stage B2: functions referencing `arguments` now run on `FrameTemplate`
+    // via the lazy `arguments` sentinel rather than falling back to generic frames.
+    let (args_total, args_counters) = counted(
+        "function leaf(value) { return value + 1; }
+         function withArgs(value) { return leaf(value) + arguments.length; }
+         var total = 0;
+         for (var i = 0; i < 20; i++) { total += withArgs(i); }
+         total;",
+    );
+    assert_eq!(args_total, Value::number(230.0));
+    assert_eq!(args_counters.ordinary_call_attempts, 40);
+    assert_eq!(args_counters.direct_leaf_frames, 40);
+    assert_eq!(args_counters.generic_call_frames, 0);
+    assert_eq!(args_counters.same_vm_frame_entries, 40);
 }
 
 #[test]

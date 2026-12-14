@@ -18,10 +18,11 @@ use super::exec_frame::{
 use super::{Brand, Pc, RegWindow, SegmentTag};
 use crate::Value;
 use crate::bytecode::frame_bank::{
-    CLEAN_SIMPLE, DIRECT_MUTABLE_UPVALUES, EXEC_ENTRY_FRAME, EXEC_HAS_COLD_ENV, EXEC_IN_SEGMENT,
-    EXEC_IS_ROOT, EXEC_STATIC_ACTIVE, EXEC_TRANSIENT_FLAGS, EntryColdEnv, ExecFrame, FrameStorage,
-    HAS_AUX, HAS_OWNER, NO_AUX, PREFIX, PROMOTE_RO_UPVALUES, PROMOTED_RO_UPVALUES,
-    READONLY_UPVALUES, store_into_undefined_slot,
+    BORROWED_ANCESTOR_DELTA_MASK, BORROWED_ANCESTOR_FLAG, CLEAN_SIMPLE, DIRECT_MUTABLE_UPVALUES,
+    EXEC_ENTRY_FRAME, EXEC_HAS_COLD_ENV, EXEC_IN_SEGMENT, EXEC_IS_ROOT, EXEC_STATIC_ACTIVE,
+    EXEC_TRANSIENT_FLAGS, EntryColdEnv, ExecFrame, FrameStorage, HAS_AUX, HAS_INLINE_CELLS,
+    HAS_OWNER, NO_AUX, PREFIX, PROMOTE_RO_UPVALUES, PROMOTED_RO_UPVALUES, READONLY_UPVALUES,
+    pack_exec_tail, pack_inline_cell_prefix3, store_into_undefined_slot, unpack_inline_cell_base,
 };
 use crate::bytecode::ir::Bytecode;
 use crate::bytecode::reg_code::{RegInst, RegOp};
@@ -35,6 +36,7 @@ use crate::context::{ActivationContext, Realm};
 
 pub(super) const MIN_FRAME_HEADROOM: usize = 32;
 pub(super) const MIN_REG_HEADROOM: usize = 256;
+pub(super) const MIN_CELL_HEADROOM: usize = 64;
 
 #[cold]
 #[inline(never)]
@@ -46,6 +48,10 @@ pub(super) fn reserve_fast_headroom(storage: &mut FrameStorage, top_end: usize) 
     let min_regs = top_end.saturating_add(MIN_REG_HEADROOM);
     if storage.registers.len() < min_regs {
         storage.registers.resize(min_regs, Value::undefined());
+    }
+    let min_cells = storage.cell_top.saturating_add(MIN_CELL_HEADROOM);
+    if storage.cells.len() < min_cells {
+        storage.cells.resize_with(min_cells, || None);
     }
 }
 
@@ -81,23 +87,41 @@ pub(super) unsafe fn commit_switched_frames_cold(
             if i < end_idx && !f.resume_pc.is_null() {
                 f.pc = pc_ptr_to_index(f.bytecode, f.resume_pc);
             }
-            if i > boundary_depth
+            if (f.flags & HAS_INLINE_CELLS) != 0 {
+                // Never retain a raw `cells_ptr` past Phase 1; `cell_base` persists in `prefix[3]`.
+                f.tail = pack_exec_tail(0, NO_AUX);
+            } else if i > boundary_depth
                 && (f.flags & (CLEAN_SIMPLE | EXEC_STATIC_ACTIVE | EXEC_HAS_COLD_ENV))
                     == (CLEAN_SIMPLE | EXEC_STATIC_ACTIVE)
             {
                 let callee_slot = f.aux_or_written();
                 if callee_slot != NO_AUX {
-                    let caller = &*frame_base.add(i - 1);
-                    let caller_regs = if (caller.flags & EXEC_IN_SEGMENT) != 0 {
-                        caller.regs_ptr
-                    } else {
-                        regs_base.add(caller.base as usize)
-                    };
                     let callee_regs = f.regs_ptr;
-                    store_into_undefined_slot(
-                        &mut *callee_regs.sub(PREFIX),
-                        clone_local_value(&*caller_regs.add(callee_slot as usize)),
-                    );
+                    if (callee_slot & BORROWED_ANCESTOR_FLAG) != 0 {
+                        let delta = (callee_slot & BORROWED_ANCESTOR_DELTA_MASK) as usize;
+                        debug_assert!(delta > 0 && i >= delta);
+                        let ancestor = &*frame_base.add(i - delta);
+                        let ancestor_regs = if (ancestor.flags & EXEC_IN_SEGMENT) != 0 {
+                            ancestor.regs_ptr
+                        } else {
+                            regs_base.add(ancestor.base as usize)
+                        };
+                        store_into_undefined_slot(
+                            &mut *callee_regs.sub(PREFIX),
+                            clone_local_value(&*ancestor_regs.sub(PREFIX)),
+                        );
+                    } else {
+                        let caller = &*frame_base.add(i - 1);
+                        let caller_regs = if (caller.flags & EXEC_IN_SEGMENT) != 0 {
+                            caller.regs_ptr
+                        } else {
+                            regs_base.add(caller.base as usize)
+                        };
+                        store_into_undefined_slot(
+                            &mut *callee_regs.sub(PREFIX),
+                            clone_local_value(&*caller_regs.add(callee_slot as usize)),
+                        );
+                    }
                     f.set_aux_or_written(NO_AUX);
                 }
             }
@@ -135,7 +159,7 @@ pub(super) fn demote_promoted_ro_frames(
         let bc_ptr = storage.frames[idx].bytecode;
         debug_assert!(!bc_ptr.is_null());
         // SAFETY: `bc_ptr` is rooted by `prefix[0]` on this live frame (Invariant 3).
-        let tpl = unsafe { (&*bc_ptr).direct_leaf_template() };
+        let tpl = unsafe { (&*bc_ptr).frame_template() };
         if let Some(tpl) = tpl {
             clear_ro_upvalues_slice(&mut storage.registers[base..base + width], tpl);
             let strip = if is_miss {
@@ -265,18 +289,22 @@ pub(in crate::bytecode::vm) fn enter_fast_segment<
         let top_end = base + width;
         if storage.frames.capacity() - storage.frames.len() < MIN_FRAME_HEADROOM
             || storage.registers.len() - top_end < MIN_REG_HEADROOM
+            || storage.cells.len() - storage.cell_top < MIN_CELL_HEADROOM
         {
             reserve_fast_headroom(storage, top_end);
         }
     }
 
     // Mint all Phase-1 raw buffer roots BEFORE deriving any `EntryColdEnv`
-    // pointers so `EntryColdEnv::{cold,owner}` and cross-segment R0 accesses
-    // share identical provenance under Miri Stacked Borrows (Invariant B7).
+    // pointers so `EntryColdEnv::{cold,owner,cells_ptr}` and cross-segment R0
+    // accesses share identical provenance under Miri Stacked Borrows (Invariant B7).
     let frames_cap = storage.frames.capacity();
     let frame_base = storage.frames.as_mut_ptr();
     let regs_total_len = storage.registers.len();
     let regs_base = storage.registers.as_mut_ptr();
+    let cells_total_len = storage.cells.len();
+    let cells_base = storage.cells.as_mut_ptr();
+    let entry_cell_top = storage.cell_top;
     #[cfg(debug_assertions)]
     let aux_len = storage.aux.len();
     let aux_base = storage.aux.as_mut_ptr();
@@ -287,6 +315,18 @@ pub(in crate::bytecode::vm) fn enter_fast_segment<
     let root_env_ptr = root_env.map_or(std::ptr::null(), std::ptr::from_ref);
     debug_assert!(entry_idx < storage.frames.len() && storage.frames.len() <= frames_cap);
     debug_assert!(boundary_depth <= entry_idx);
+
+    let entry_cells_ptr = if (entry_flags & HAS_INLINE_CELLS) != 0 {
+        // SAFETY: `entry_flags & HAS_INLINE_CELLS != 0` stores `cell_base` in `prefix[3]`
+        // within `storage.cells[..cells_total_len]`.
+        unsafe {
+            let cell_base = unpack_inline_cell_base(&*regs_base.add(base - PREFIX + 3));
+            debug_assert!(cell_base <= cells_total_len);
+            cells_base.add(cell_base).cast_const()
+        }
+    } else {
+        std::ptr::null()
+    };
 
     let mut cold_env_slot = std::mem::MaybeUninit::<EntryColdEnv>::uninit();
     let cold_env_ptr = cold_env_slot.as_mut_ptr();
@@ -331,6 +371,7 @@ pub(in crate::bytecode::vm) fn enter_fast_segment<
                         cold: cold_ptr,
                         owner: owner_ptr,
                         root_env: entry_root_env,
+                        cells_ptr: entry_cells_ptr,
                     });
                 }
                 true
@@ -351,9 +392,18 @@ pub(in crate::bytecode::vm) fn enter_fast_segment<
     } else {
         0
     };
-    // SAFETY: All indices verified against `frames_cap` and `regs_total_len`;
-    // neither Vec is touched through `storage` until `runner.run` returns.
-    let (frame_limit, entry_ptr, boundary_ptr, min_return_ptr, regs_ptr, regs_end) = unsafe {
+    // SAFETY: All indices verified against `frames_cap`, `regs_total_len`, and `cells_total_len`;
+    // no Vec is touched through `storage` until `runner.run` returns.
+    let (
+        frame_limit,
+        entry_ptr,
+        boundary_ptr,
+        min_return_ptr,
+        regs_ptr,
+        regs_end,
+        cells_end,
+        cells_next_init,
+    ) = unsafe {
         let boundary_ptr = frame_base.add(boundary_depth);
         (
             frame_base.add(limit_idx),
@@ -366,8 +416,11 @@ pub(in crate::bytecode::vm) fn enter_fast_segment<
             },
             regs_base.add(base),
             regs_base.add(regs_total_len),
+            cells_base.add(cells_total_len),
+            cells_base.add(entry_cell_top),
         )
     };
+    let cells_next = Cell::new(cells_next_init);
 
     let vm_active_ptr = vm_active as *mut ActiveFrameCache;
     let mut scratch_active_slot = std::mem::MaybeUninit::<ActiveFrameCache>::uninit();
@@ -385,6 +438,8 @@ pub(in crate::bytecode::vm) fn enter_fast_segment<
         f.realm = realm_ptr;
         if needs_cold_env {
             f.tail = cold_env_ptr.cast_const();
+        } else if !entry_cells_ptr.is_null() {
+            f.tail = entry_cells_ptr.cast::<EntryColdEnv>();
         }
         f.flags = (f.flags & !EXEC_TRANSIENT_FLAGS)
             | EXEC_ENTRY_FRAME
@@ -414,6 +469,9 @@ pub(in crate::bytecode::vm) fn enter_fast_segment<
         min_return_ptr,
         regs_base,
         regs_end,
+        cells_base,
+        cells_end,
+        cells_next: &cells_next as *const Cell<*mut Option<crate::binding::BindingCell>>,
         aux_base,
         #[cfg(debug_assertions)]
         aux_len,
@@ -490,7 +548,13 @@ pub(in crate::bytecode::vm) fn enter_fast_segment<
                 == CLEAN_SIMPLE
             {
                 let mask = (*(*end_ptr).active_ptr).local_init_mask as u32;
-                (*end_ptr).set_aux_or_written(mask);
+                if (end_flags & HAS_INLINE_CELLS) != 0 {
+                    let prefix3 = &mut *(*end_ptr).regs_ptr.sub(PREFIX).add(3);
+                    let cell_base = unpack_inline_cell_base(prefix3);
+                    *prefix3 = pack_inline_cell_prefix3(cell_base, mask);
+                } else {
+                    (*end_ptr).set_aux_or_written(mask);
+                }
                 (*end_ptr).active_ptr = std::ptr::null_mut();
             } else if (end_flags & (HAS_AUX | EXEC_ENTRY_FRAME | EXEC_HAS_COLD_ENV)) == HAS_AUX {
                 flush_cold_active_cold(end_ptr, aux_base);
@@ -503,6 +567,9 @@ pub(in crate::bytecode::vm) fn enter_fast_segment<
             let ef = &mut *entry_ptr;
             ef.flags &= !EXEC_TRANSIENT_FLAGS;
             ef.active_ptr = saved_active_ptr;
+            if (ef.flags & HAS_INLINE_CELLS) != 0 {
+                ef.tail = saved_tail;
+            }
         }
         let synced = !still
             && promoted_ro_count.get() == 0
@@ -513,7 +580,7 @@ pub(in crate::bytecode::vm) fn enter_fast_segment<
             if (end_flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0
                 && let Some(func) = exec_frame_callee_fn(ExecFramePtr::from_ptr(end_ptr))
                 && func.realm_upvalue_slots != 0
-                && let Some(tpl) = (&*(*end_ptr).bytecode).direct_leaf_template()
+                && let Some(tpl) = (&*(*end_ptr).bytecode).frame_template()
             {
                 act.realm_binding_slots = func.realm_upvalue_slots & tpl.received_upvalue_mask;
             }
@@ -522,10 +589,13 @@ pub(in crate::bytecode::vm) fn enter_fast_segment<
         (still, survived, synced)
     };
 
-    // All Phase-1 handles are now dead. Commit `storage.frames` length (Invariant B7).
-    // SAFETY: `new_len <= frames_cap`, `ExecFrame: Copy`, and `0..new_len` are initialized.
+    // All Phase-1 handles are now dead. Commit `storage.frames` length and
+    // `storage.cell_top` (Invariant B7).
+    // SAFETY: `new_len <= frames_cap`, `ExecFrame: Copy`, `0..new_len` are initialized,
+    // and `cells_next` lies within `storage.cells[..cells_total_len]`.
     unsafe {
         storage.frames.set_len(new_len);
+        storage.cell_top = cells_next.get().offset_from(cells_base) as usize;
     }
 
     // Invariant B7 post-condition checks: zero Vec reallocation inside Phase 1
@@ -549,6 +619,16 @@ pub(in crate::bytecode::vm) fn enter_fast_segment<
         storage.registers.len(),
         regs_total_len,
         "storage.registers length changed during fast segment"
+    );
+    debug_assert_eq!(
+        storage.cells.as_mut_ptr(),
+        cells_base,
+        "storage.cells reallocated during fast segment"
+    );
+    debug_assert_eq!(
+        storage.cells.len(),
+        cells_total_len,
+        "storage.cells length changed during fast segment"
     );
     debug_assert!(
         storage

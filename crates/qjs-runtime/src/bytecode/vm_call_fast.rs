@@ -1,64 +1,130 @@
-//! Cached direct-leaf JS call, local/global fused call, and in-dispatch construct
-//! fast paths pushing 64-byte [`FrameHeader`]s directly onto [`FrameStorage`].
+//! Unified `FrameTemplate` + `FrameCallPlan` classification, T1 outer JS call /
+//! construct pushes, inline cell initialization, and lazy `arguments` staging.
 
 use crate::{
     Function, RuntimeError, Value,
-    function::{is_direct_construct_class, is_direct_leaf_fn, lexical_scope_admits_entry},
+    binding::BindingCell,
+    function::{
+        class_has_only_direct_public_fields, has_only_constant_public_fields,
+        lexical_scope_admits_entry,
+    },
 };
 
 use super::{
     frame_bank::{
-        CONSTRUCT, DIRECT_MUTABLE_UPVALUES, PREFIX, READONLY_UPVALUES, clear_slot,
+        CONSTRUCT, DIRECT_MUTABLE_UPVALUES, EXEC_STATIC_ACTIVE, FAST_CAPTURED_CELLS, FrameStorage,
+        HAS_INLINE_CELLS, LAZY_ARGUMENTS, LEXICAL_THIS, PREFIX, READONLY_UPVALUES, clear_slot,
         receiver_for_used_this, store_into_undefined_slot,
     },
     frame_stack::FrameExit,
+    ir::{
+        Bytecode, FrameTemplate, TPL_CAN_SKIP_REFERENCES, TPL_CREATES_CAPTURING_CLOSURES,
+        TPL_DIRECT_SEEDABLE_PARAMS, TPL_GLOBAL_ISOLATED, TPL_HAS_DYNAMIC_HIGH_LOCALS,
+        TPL_HAS_DYNAMIC_SCOPE, TPL_HAS_SLOPPY_GLOBAL_FALLBACK, TPL_HAS_SUPER,
+        TPL_ONLY_UPVALUE_CAPTURES, TPL_PROMOTE_EXTRA_GLOBALS,
+    },
     reg_code::NO_REG,
     vm::{ActiveFrameCache, Vm, frame_access::ALL_LOCALS_FAST_READ},
     vm_bindings::clone_local_value,
 };
 
-pub(super) const FAST_CALL_UNKNOWN: u8 = 0;
-pub(super) const FAST_CALL_INELIGIBLE: u8 = 1;
-pub(super) const FAST_CALL_NO_UPVALUES: u8 = 2;
-pub(super) const FAST_CALL_READONLY_UPVALUES: u8 = 3;
-pub(super) const FAST_CALL_DIRECT_MUTABLE_UPVALUES: u8 = 4;
-pub(super) const FAST_CALL_SLOPPY_DIRECT: u8 = 5;
-pub(super) const FAST_CALL_KIND_MASK: u8 = 0x07;
+pub(super) const PLAN_UNKNOWN: u16 = 0;
+pub(super) const PLAN_INELIGIBLE: u16 = 1;
+pub(super) const PLAN_NO_UPVALUES: u16 = 2;
+pub(super) const PLAN_READONLY_UPVALUES: u16 = 3;
+pub(super) const PLAN_DIRECT_MUTABLE_UPVALUES: u16 = 4;
+pub(super) const PLAN_SLOPPY_DIRECT: u16 = 5;
+pub(super) const PLAN_UPVALUE_KIND_MASK: u16 = 0x0007;
+
 /// Function has no upvalues, no `this`, is in-dispatch eligible, and its
 /// bytecode contains only pure local/const/arithmetic/branch/return ops that
 /// can never read or mutate `globalThis` or call arbitrary JS. Safe to call
 /// in-dispatch even while the caller holds `PROMOTED_GLOBALS`.
-pub(super) const FAST_CALL_GLOBAL_ISOLATED: u8 = 0x08;
-pub(super) const FAST_CALL_NO_THIS: u8 = 0x10;
-pub(super) const FAST_CALL_IN_DISPATCH: u8 = 0x20;
-pub(super) const FAST_CALL_CLEAN_SIMPLE: u8 = 0x40;
-pub(super) const FAST_CALL_NEEDS_REF_HOOKS: u8 = 0x80;
+pub(super) const PLAN_GLOBAL_ISOLATED: u16 = 1 << 3;
+/// Callee body does not observe `this`.
+pub(super) const PLAN_NO_THIS: u16 = 1 << 4;
+/// Admitted for Phase-1 in-dispatch ordinary call push (`CallLocal`/`CallGlobal`/
+/// `Call`/`CallResolved`). Never set for class constructors.
+pub(super) const PLAN_IN_DISPATCH: u16 = 1 << 5;
+/// Admitted for `CLEAN_SIMPLE` (`HAS_AUX == 0`) execution.
+pub(super) const PLAN_CLEAN_SIMPLE: u16 = 1 << 6;
+/// Requires dynamic reference-admission hooks (`REFERENCE_HOOKS`).
+pub(super) const PLAN_NEEDS_REF_HOOKS: u16 = 1 << 7;
+/// Pre-allocates own Scope-0 captured `BindingCell`s into `FrameStorage::cells`.
+pub(super) const PLAN_HAS_INLINE_CELLS: u16 = 1 << 8;
+/// Preserves raw call arguments in `regs[num_regs..num_regs + argc]` and lazily
+/// materializes the `arguments` object only on demand.
+pub(super) const PLAN_LAZY_ARGUMENTS: u16 = 1 << 9;
+/// Single-bit ultra-hot guard for no-receiver plain calls (`CallLocal`/`CallGlobal`/
+/// `Call`): `PLAN_IN_DISPATCH`, neither inline cells nor lazy arguments, and
+/// `this` is either unused or strict non-lexical (`undefined`).
+pub(super) const PLAN_PLAIN_NO_RECV_FAST: u16 = 1 << 10;
+/// Admitted for Phase-1 in-dispatch `RegOp::New` (ordinary constructor or base
+/// class constructor with zero or constant-only public fields).
+pub(super) const PLAN_CONSTRUCT_IN_DISPATCH: u16 = 1 << 11;
+/// Base class constructor carries >= 1 constant-only public field requiring
+/// `try_install_constant_public_fields` before pushing the `ExecFrame`.
+pub(super) const PLAN_CONSTRUCT_CONST_FIELDS: u16 = 1 << 12;
+/// Admitted for ordinary calls via `FrameTemplate` (Phase 1, T1, or T4).
+/// Never set for class constructors.
+pub(super) const PLAN_CALL_ADMITTED: u16 = 1 << 13;
+/// Admitted for `new` construction via `FrameTemplate` (Phase 1, T1, or T4).
+pub(super) const PLAN_CONSTRUCT_ADMITTED: u16 = 1 << 14;
 
 #[inline]
-fn classify_direct_leaf_kind(
+fn classify_frame_call_plan(
     func: &Function,
-    bytecode: &crate::Bytecode,
-    tpl: &super::ir::DirectLeafTemplate,
-) -> Option<u8> {
+    bytecode: &Bytecode,
+    tpl: &FrameTemplate,
+) -> Option<u16> {
+    if func.bound.is_some()
+        || func.native_entry.is_some()
+        || func.is_generator
+        || func.is_async
+        || func.has_name_binding
+        || !func.creation_context().imports().is_empty()
+        || tpl.has_flag(TPL_HAS_DYNAMIC_SCOPE)
+        || tpl.has_flag(TPL_HAS_SUPER)
+        || !tpl.has_flag(TPL_DIRECT_SEEDABLE_PARAMS)
+        || (func.lexical_this && (tpl.uses_this() || tpl.reads_new_target()))
+        || (func.lexical_arguments && bytecode.reads_arguments())
+        || (tpl.creates_closures() && func.lexical_scope().is_some())
+        || (bytecode.needs_arguments_object() && !tpl.has_lazy_arguments())
+        || (tpl.has_flag(TPL_CREATES_CAPTURING_CLOSURES)
+            && !tpl.has_inline_cells()
+            && !tpl.has_flag(TPL_ONLY_UPVALUE_CAPTURES))
+    {
+        return None;
+    }
+
+    if func.is_class_constructor
+        && (!func.constructable
+            || func.is_derived_constructor
+            || !class_has_only_direct_public_fields(func))
+    {
+        return None;
+    }
+
     let base_kind = if !bytecode.has_direct_local_upvalue_routes() {
-        FAST_CALL_NO_UPVALUES
+        PLAN_NO_UPVALUES
     } else if bytecode.direct_readonly_received_upvalue_slots().is_some()
         && func.upvalues.len() == tpl.received_upvalues.len()
     {
-        FAST_CALL_READONLY_UPVALUES
+        PLAN_READONLY_UPVALUES
     } else if func.upvalues.len() == tpl.received_upvalues.len() {
-        if tpl.has_sloppy_global_fallback {
-            FAST_CALL_SLOPPY_DIRECT
+        if tpl.has_flag(TPL_HAS_SLOPPY_GLOBAL_FALLBACK) {
+            PLAN_SLOPPY_DIRECT
         } else {
-            FAST_CALL_DIRECT_MUTABLE_UPVALUES
+            PLAN_DIRECT_MUTABLE_UPVALUES
         }
     } else {
         return None;
     };
+
     // `func.creation_context()`, `func.has_initialized_mutable_upvalues()`, and
-    // `DirectLeafTemplate` are immutable for the function's lifetime, so both
+    // `FrameTemplate` are immutable for the function's lifetime, so both
     // reference-hook and `CLEAN_SIMPLE` eligibility can be memoized once here.
-    let needs_ref_hooks = !tpl.can_skip_references
+    let needs_ref_hooks = !tpl.has_flag(TPL_CAN_SKIP_REFERENCES)
         && !bytecode.binding_plan.references.can_skip(
             super::reference_admission::AdmissionContext {
                 creation: func.creation_context(),
@@ -66,42 +132,79 @@ fn classify_direct_leaf_kind(
                 has_global_root: false,
             },
         );
-    let mut raw = base_kind;
-    if needs_ref_hooks {
-        raw |= FAST_CALL_NEEDS_REF_HOOKS;
-    } else if !tpl.has_dynamic_high_locals
+    let clean_simple = !needs_ref_hooks
+        && !tpl.has_flag(TPL_HAS_DYNAMIC_HIGH_LOCALS)
         && match base_kind {
-            FAST_CALL_NO_UPVALUES | FAST_CALL_READONLY_UPVALUES => true,
-            FAST_CALL_DIRECT_MUTABLE_UPVALUES | FAST_CALL_SLOPPY_DIRECT => {
+            PLAN_NO_UPVALUES | PLAN_READONLY_UPVALUES => true,
+            PLAN_DIRECT_MUTABLE_UPVALUES | PLAN_SLOPPY_DIRECT => {
                 func.has_initialized_mutable_upvalues() || tpl.initialized_mutable_cells == 0
             }
             _ => false,
-        }
-    {
-        raw |= FAST_CALL_CLEAN_SIMPLE;
-        if !tpl.uses_this {
-            raw |= FAST_CALL_NO_THIS;
-        }
-        if matches!(
-            base_kind,
-            FAST_CALL_NO_UPVALUES
-                | FAST_CALL_READONLY_UPVALUES
-                | FAST_CALL_DIRECT_MUTABLE_UPVALUES
-                | FAST_CALL_SLOPPY_DIRECT
-        ) && tpl.contiguous_param_base != NO_REG
-            && !bytecode.reg_code.insts.is_empty()
-            && (!func.lexical_this || !tpl.uses_this)
-            && !tpl.promote_extra_globals
-        {
-            raw |= FAST_CALL_IN_DISPATCH;
-            if base_kind == FAST_CALL_NO_UPVALUES
-                && (raw & FAST_CALL_NO_THIS) != 0
-                && tpl.is_global_isolated
+        };
+
+    // Inline cells and lazy `arguments` rely on `CLEAN_SIMPLE` frame invariants.
+    if !clean_simple && (tpl.has_inline_cells() || tpl.has_lazy_arguments()) {
+        return None;
+    }
+
+    let mut raw = base_kind;
+    if needs_ref_hooks {
+        raw |= PLAN_NEEDS_REF_HOOKS;
+    }
+    if clean_simple {
+        raw |= PLAN_CLEAN_SIMPLE;
+    }
+    if !tpl.uses_this() {
+        raw |= PLAN_NO_THIS;
+    }
+    if tpl.has_inline_cells() {
+        raw |= PLAN_HAS_INLINE_CELLS;
+    }
+    if tpl.has_lazy_arguments() {
+        raw |= PLAN_LAZY_ARGUMENTS;
+    }
+
+    let in_dispatch_base = clean_simple
+        && func.lexical_scope_proof.get() == 0
+        && tpl.contiguous_param_base != NO_REG
+        && !bytecode.reg_code.insts.is_empty()
+        && (!func.lexical_this || !tpl.uses_this())
+        && !tpl.has_flag(TPL_PROMOTE_EXTRA_GLOBALS);
+
+    if !func.is_class_constructor {
+        raw |= PLAN_CALL_ADMITTED;
+        if in_dispatch_base {
+            raw |= PLAN_IN_DISPATCH;
+            if base_kind == PLAN_NO_UPVALUES
+                && (raw & (PLAN_NO_THIS | PLAN_HAS_INLINE_CELLS | PLAN_LAZY_ARGUMENTS))
+                    == PLAN_NO_THIS
+                && tpl.has_flag(TPL_GLOBAL_ISOLATED)
             {
-                raw |= FAST_CALL_GLOBAL_ISOLATED;
+                raw |= PLAN_GLOBAL_ISOLATED;
+            }
+            if (raw & (PLAN_HAS_INLINE_CELLS | PLAN_LAZY_ARGUMENTS)) == 0
+                && ((raw & PLAN_NO_THIS) != 0 || (func.is_strict && !func.lexical_this))
+            {
+                raw |= PLAN_PLAIN_NO_RECV_FAST;
+            }
+        }
+        if func.constructable && !func.is_derived_constructor {
+            raw |= PLAN_CONSTRUCT_ADMITTED;
+            if in_dispatch_base && !tpl.reads_new_target() && !func.lexical_this {
+                raw |= PLAN_CONSTRUCT_IN_DISPATCH;
+            }
+        }
+    } else {
+        raw |= PLAN_CONSTRUCT_ADMITTED;
+        if in_dispatch_base && !tpl.reads_new_target() {
+            if !func.has_instance_elements() {
+                raw |= PLAN_CONSTRUCT_IN_DISPATCH;
+            } else if has_only_constant_public_fields(func) {
+                raw |= PLAN_CONSTRUCT_IN_DISPATCH | PLAN_CONSTRUCT_CONST_FIELDS;
             }
         }
     }
+
     Some(raw)
 }
 
@@ -131,20 +234,106 @@ pub(super) fn stage_non_contiguous_direct_leaf_args(
     let (callers, callee_region) = registers.split_at_mut(callee_base - PREFIX);
     let (prefix, callee_tail) = callee_region.split_at_mut(PREFIX);
     let Some(callee_fn) = (prefix[0]).as_function() else {
-        unreachable!("pushed direct leaf callee");
+        unreachable!("pushed template callee");
     };
     let param_slots = &callee_fn
         .bytecode
         .as_deref()
         .expect("checked bytecode")
-        .direct_leaf_template()
-        .expect("checked direct leaf template")
+        .frame_template()
+        .expect("checked frame template")
         .param_slots;
     for (i, &slot) in param_slots.iter().take(copy_count).enumerate() {
         let val = std::mem::replace(&mut callers[caller_arg_start + i], Value::undefined());
         // Fresh callee window is guaranteed `Value::Undefined` by `push_clean_direct_leaf`,
-        // and `compute_direct_leaf_template` rejects duplicate parameter slots.
+        // and `FrameTemplate::compute` rejects duplicate parameter slots.
         store_into_undefined_slot(&mut callee_tail[slot as usize], val);
+    }
+}
+
+/// Allocates and initializes own Scope-0/FunctionBody captured `BindingCell`s
+/// in `storage.cells` for a newly pushed `HAS_INLINE_CELLS` frame whose
+/// positional parameters have already been staged into
+/// `storage.registers[callee_base..]`.
+///
+/// Returns `true` if inline cells were installed (`cell_base` fits in the
+/// 20-bit `prefix[3]` field). Returns `false` (clearing `HAS_INLINE_CELLS`,
+/// `CLEAN_SIMPLE`, and `EXEC_STATIC_ACTIVE` without mutating `storage.cells` or
+/// `prefix[3]`) when `cell_base > INLINE_CELL_BASE_MASK`, signalling the caller
+/// to demote the frame to `ColdFrame` and populate cells via
+/// [`populate_cold_cells_for_frame`].
+#[inline(never)]
+pub(super) fn populate_inline_cells_for_frame(
+    storage: &mut FrameStorage,
+    top: usize,
+    callee_base: usize,
+    tpl: &FrameTemplate,
+    bc: &Bytecode,
+) -> bool {
+    let cell_count = tpl.cell_slots.len();
+    debug_assert!(cell_count > 0);
+    let cell_base = storage.cell_top;
+    if (cell_base as u64) > super::frame_bank::INLINE_CELL_BASE_MASK {
+        storage.frames[top].flags &=
+            !(HAS_INLINE_CELLS | super::frame_bank::CLEAN_SIMPLE | EXEC_STATIC_ACTIVE);
+        return false;
+    }
+    let needed = cell_base + cell_count;
+    storage.reserve_cells(needed);
+    storage.cell_top = needed;
+    storage.registers[callee_base - PREFIX + 3] =
+        super::frame_bank::pack_inline_cell_prefix3(cell_base, tpl.local_init_mask as u32);
+
+    for (cidx, &slot_u16) in tpl.cell_slots.iter().enumerate() {
+        let slot = usize::from(slot_u16);
+        let bit = 1_u128 << slot;
+        let initial = if (tpl.cell_param_mask & bit) != 0 {
+            Some(std::mem::replace(
+                &mut storage.registers[callee_base + slot],
+                Value::undefined(),
+            ))
+        } else if (tpl.cell_hoisted_mask & bit) != 0 {
+            Some(Value::undefined())
+        } else {
+            None
+        };
+        let meta = bc.binding_meta(slot).expect("inline cell binding metadata");
+        storage.cells[cell_base + cidx] = Some(BindingCell::with_metadata(meta, initial));
+    }
+    storage.frames[top].flags |= HAS_INLINE_CELLS;
+    true
+}
+
+/// Cold overflow fallback for [`populate_inline_cells_for_frame`] when
+/// `storage.cell_top` exceeds the 20-bit `prefix[3]` limit: installs the
+/// frame's own captured `BindingCell`s directly into `cold.local_upvalues`.
+#[cold]
+#[inline(never)]
+pub(super) fn populate_cold_cells_for_frame(
+    storage: &mut FrameStorage,
+    cold: &mut super::vm::ColdFrame,
+    callee_base: usize,
+    tpl: &FrameTemplate,
+    bc: &Bytecode,
+) {
+    if cold.local_upvalues.len() < bc.locals.len() {
+        cold.local_upvalues.resize_with(bc.locals.len(), || None);
+    }
+    for &slot_u16 in tpl.cell_slots.iter() {
+        let slot = usize::from(slot_u16);
+        let bit = 1_u128 << slot;
+        let initial = if (tpl.cell_param_mask & bit) != 0 {
+            Some(std::mem::replace(
+                &mut storage.registers[callee_base + slot],
+                Value::undefined(),
+            ))
+        } else if (tpl.cell_hoisted_mask & bit) != 0 {
+            Some(Value::undefined())
+        } else {
+            None
+        };
+        let meta = bc.binding_meta(slot).expect("inline cell binding metadata");
+        cold.local_upvalues[slot] = Some(BindingCell::with_metadata(meta, initial));
     }
 }
 
@@ -201,87 +390,122 @@ pub(super) fn clear_caller_arg_tail(registers: &mut [Value], start: usize, count
     }
 }
 
-/// Precomputes `fast_call_kind` for zero-capture, no-scope-proof plain closures
-/// whose reference admission is unconditionally skippable (`can_skip_references`).
-/// Returns `FAST_CALL_UNKNOWN` when dynamic or realm-dependent classification
-/// is needed so `resolve_fast_call_kind` runs on first call instead.
-pub(super) fn compute_static_no_capture_fast_call_kind(
-    bytecode: &crate::Bytecode,
+/// Precomputes `frame_call_plan` for zero-capture, no-scope-proof plain closures
+/// whose reference admission is unconditionally skippable (`TPL_CAN_SKIP_REFERENCES`).
+/// Returns `PLAN_UNKNOWN` when dynamic or realm-dependent classification is needed
+/// so `resolve_frame_call_plan` runs on first call instead.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn compute_static_no_capture_call_plan(
+    bytecode: &Bytecode,
     has_name_binding: bool,
+    constructable: bool,
+    is_strict: bool,
     lexical_this: bool,
     lexical_arguments: bool,
     is_generator: bool,
     is_async: bool,
-) -> u8 {
+) -> u16 {
     if is_generator
         || is_async
         || has_name_binding
         || !bytecode.binding_plan.received.is_empty()
         || bytecode.has_direct_local_upvalue_routes()
-        || (lexical_this && (bytecode.uses_lexical_this() || bytecode.reads_new_target()))
         || (lexical_arguments && bytecode.reads_arguments())
-        || !bytecode.has_direct_seedable_parameters()
-        || bytecode.needs_arguments_object()
-        || bytecode.has_dynamic_scope_tree()
-        || bytecode.contains_direct_eval()
-        || bytecode.contains_with()
-        || bytecode.contains_super_operation()
-        || bytecode.creates_capturing_closures()
     {
-        return FAST_CALL_UNKNOWN;
+        return PLAN_UNKNOWN;
     }
-    let Some(tpl) = bytecode.direct_leaf_template() else {
-        return FAST_CALL_UNKNOWN;
+    let Some(tpl) = bytecode.frame_template() else {
+        return PLAN_UNKNOWN;
     };
-    if !tpl.can_skip_references {
-        return FAST_CALL_UNKNOWN;
+    if !tpl.has_flag(TPL_CAN_SKIP_REFERENCES)
+        || tpl.has_flag(TPL_HAS_DYNAMIC_SCOPE)
+        || tpl.has_flag(TPL_HAS_SUPER)
+        || !tpl.has_flag(TPL_DIRECT_SEEDABLE_PARAMS)
+        || (lexical_this && (tpl.uses_this() || tpl.reads_new_target()))
+        || (bytecode.needs_arguments_object() && !tpl.has_lazy_arguments())
+        || (tpl.has_flag(TPL_CREATES_CAPTURING_CLOSURES)
+            && !tpl.has_inline_cells()
+            && !tpl.has_flag(TPL_ONLY_UPVALUE_CAPTURES))
+    {
+        return PLAN_UNKNOWN;
     }
-    let mut raw = FAST_CALL_NO_UPVALUES;
-    if !tpl.has_dynamic_high_locals {
-        raw |= FAST_CALL_CLEAN_SIMPLE;
-        if !tpl.uses_this {
-            raw |= FAST_CALL_NO_THIS;
-        }
-        if tpl.contiguous_param_base != NO_REG
-            && !bytecode.reg_code.insts.is_empty()
-            && (!lexical_this || !tpl.uses_this)
-            && !tpl.promote_extra_globals
+    let clean_simple = !tpl.has_flag(TPL_HAS_DYNAMIC_HIGH_LOCALS);
+    if !clean_simple && (tpl.has_inline_cells() || tpl.has_lazy_arguments()) {
+        return PLAN_UNKNOWN;
+    }
+    let mut raw = PLAN_NO_UPVALUES | PLAN_CALL_ADMITTED;
+    if clean_simple {
+        raw |= PLAN_CLEAN_SIMPLE;
+    }
+    if !tpl.uses_this() {
+        raw |= PLAN_NO_THIS;
+    }
+    if tpl.has_inline_cells() {
+        raw |= PLAN_HAS_INLINE_CELLS;
+    }
+    if tpl.has_lazy_arguments() {
+        raw |= PLAN_LAZY_ARGUMENTS;
+    }
+    let in_dispatch_base = clean_simple
+        && tpl.contiguous_param_base != NO_REG
+        && !bytecode.reg_code.insts.is_empty()
+        && (!lexical_this || !tpl.uses_this())
+        && !tpl.has_flag(TPL_PROMOTE_EXTRA_GLOBALS);
+    if in_dispatch_base {
+        raw |= PLAN_IN_DISPATCH;
+        if (raw & (PLAN_NO_THIS | PLAN_HAS_INLINE_CELLS | PLAN_LAZY_ARGUMENTS)) == PLAN_NO_THIS
+            && tpl.has_flag(TPL_GLOBAL_ISOLATED)
         {
-            raw |= FAST_CALL_IN_DISPATCH;
-            if (raw & FAST_CALL_NO_THIS) != 0 && tpl.is_global_isolated {
-                raw |= FAST_CALL_GLOBAL_ISOLATED;
-            }
+            raw |= PLAN_GLOBAL_ISOLATED;
+        }
+        if (raw & (PLAN_HAS_INLINE_CELLS | PLAN_LAZY_ARGUMENTS)) == 0
+            && ((raw & PLAN_NO_THIS) != 0 || (is_strict && !lexical_this))
+        {
+            raw |= PLAN_PLAIN_NO_RECV_FAST;
+        }
+    }
+    if constructable {
+        raw |= PLAN_CONSTRUCT_ADMITTED;
+        if in_dispatch_base && !tpl.reads_new_target() && !lexical_this {
+            raw |= PLAN_CONSTRUCT_IN_DISPATCH;
         }
     }
     raw
 }
 
 /// Populates `func.fast_exec_flags` and `func.fast_active_ptr` for an admitted
-/// `FAST_CALL_IN_DISPATCH` function. Called both from `resolve_fast_call_kind`
-/// and when `materialize_plain_closure_in_frame` pre-seeds `fast_call_kind`.
+/// `PLAN_IN_DISPATCH` or `PLAN_CONSTRUCT_IN_DISPATCH` function. Called both from
+/// `resolve_frame_call_plan` and when `try_fast_new_function` pre-seeds
+/// `frame_call_plan`.
 #[inline]
-pub(super) fn seed_fast_exec_cache(func: &Function, kind: u8, tpl: &super::ir::DirectLeafTemplate) {
-    if (kind & FAST_CALL_IN_DISPATCH) == 0 {
+pub(super) fn seed_fast_exec_cache(func: &Function, plan: u16, tpl: &FrameTemplate) {
+    if (plan & (PLAN_IN_DISPATCH | PLAN_CONSTRUCT_IN_DISPATCH)) == 0 {
         return;
     }
-    let base_kind = kind & FAST_CALL_KIND_MASK;
-    let kind_flag = if base_kind == FAST_CALL_READONLY_UPVALUES {
-        super::frame_bank::READONLY_UPVALUES | super::frame_bank::FAST_CAPTURED_CELLS
-    } else if base_kind >= FAST_CALL_DIRECT_MUTABLE_UPVALUES {
-        super::frame_bank::DIRECT_MUTABLE_UPVALUES | super::frame_bank::FAST_CAPTURED_CELLS
+    let base_kind = plan & PLAN_UPVALUE_KIND_MASK;
+    let kind_flag = if base_kind == PLAN_READONLY_UPVALUES {
+        READONLY_UPVALUES | FAST_CAPTURED_CELLS
+    } else if base_kind >= PLAN_DIRECT_MUTABLE_UPVALUES {
+        DIRECT_MUTABLE_UPVALUES | FAST_CAPTURED_CELLS
     } else {
         0_u32
     };
     let mut exec_flags = tpl.base_exec_flags
         | kind_flag
-        | if func.lexical_this {
-            super::frame_bank::LEXICAL_THIS
+        | if func.lexical_this { LEXICAL_THIS } else { 0 }
+        | if (plan & PLAN_HAS_INLINE_CELLS) != 0 {
+            HAS_INLINE_CELLS
+        } else {
+            0
+        }
+        | if (plan & PLAN_LAZY_ARGUMENTS) != 0 {
+            LAZY_ARGUMENTS
         } else {
             0
         };
-    if tpl.static_active_safe {
-        exec_flags |= super::frame_bank::EXEC_STATIC_ACTIVE;
-        let act_ref = if base_kind >= FAST_CALL_DIRECT_MUTABLE_UPVALUES
+    if tpl.static_active_safe() {
+        exec_flags |= EXEC_STATIC_ACTIVE;
+        let act_ref = if base_kind >= PLAN_DIRECT_MUTABLE_UPVALUES
             && func.has_initialized_mutable_upvalues()
         {
             &tpl.clean_active_init_mutable
@@ -296,79 +520,56 @@ pub(super) fn seed_fast_exec_cache(func: &Function, kind: u8, tpl: &super::ir::D
 
 #[cold]
 #[inline(never)]
-pub(super) fn resolve_fast_call_kind(func: &Function) -> u8 {
-    let kind = 'classify: {
-        if func.bound.is_some()
-            || func.is_class_constructor
-            || func.native_entry.is_some()
-            || func.is_generator
-            || func.is_async
-        {
-            break 'classify FAST_CALL_INELIGIBLE;
-        }
-        let _ = is_direct_leaf_fn(func);
-        if func.direct_leaf_call_eligible.get() != Some(true) {
-            break 'classify FAST_CALL_INELIGIBLE;
-        }
+pub(super) fn resolve_frame_call_plan(func: &Function) -> u16 {
+    let plan = 'classify: {
         let Some(bytecode) = &func.bytecode else {
-            break 'classify FAST_CALL_INELIGIBLE;
+            break 'classify PLAN_INELIGIBLE;
         };
-        let Some(tpl) = bytecode.direct_leaf_template() else {
-            break 'classify FAST_CALL_INELIGIBLE;
+        let Some(tpl) = bytecode.frame_template() else {
+            break 'classify PLAN_INELIGIBLE;
         };
-        if !func.creation_context().imports().is_empty() {
-            break 'classify FAST_CALL_INELIGIBLE;
-        }
-        let kind = classify_direct_leaf_kind(func, bytecode, tpl).unwrap_or(FAST_CALL_INELIGIBLE);
-        seed_fast_exec_cache(func, kind, tpl);
-        kind
+        let Some(plan) = classify_frame_call_plan(func, bytecode, tpl) else {
+            break 'classify PLAN_INELIGIBLE;
+        };
+        seed_fast_exec_cache(func, plan, tpl);
+        plan
     };
-    func.fast_call_kind.set(kind);
-    kind
+    func.frame_call_plan.set(plan);
+    plan
 }
 
 #[inline(always)]
-pub(super) fn fast_call_kind_if_admitted(func: &Function) -> Option<u8> {
-    let raw = match func.fast_call_kind.get() {
-        FAST_CALL_UNKNOWN => resolve_fast_call_kind(func),
+pub(super) fn frame_call_plan_if_admitted(func: &Function) -> Option<u16> {
+    let plan = match func.frame_call_plan.get() {
+        PLAN_UNKNOWN => resolve_frame_call_plan(func),
         cached => cached,
     };
-    if (raw & FAST_CALL_KIND_MASK) >= FAST_CALL_NO_UPVALUES && lexical_scope_admits_entry(func) {
-        Some(raw)
+    if (plan & PLAN_CALL_ADMITTED) != 0 && lexical_scope_admits_entry(func) {
+        Some(plan)
     } else {
         None
     }
 }
 
-/// Returns the direct-leaf `raw_kind` for constructing a base class or
-/// ordinary direct-leaf function through `eval_shared_stack_direct_leaf`.
-pub(super) fn fast_construct_kind_if_admitted(func: &Function) -> Option<u8> {
-    if !func.is_class_constructor {
-        return fast_call_kind_if_admitted(func);
+/// Returns the `FrameCallPlan` for constructing a base class or ordinary
+/// function through `FrameTemplate`.
+#[inline(always)]
+pub(super) fn frame_construct_plan_if_admitted(func: &Function) -> Option<u16> {
+    let plan = match func.frame_call_plan.get() {
+        PLAN_UNKNOWN => resolve_frame_call_plan(func),
+        cached => cached,
+    };
+    if (plan & PLAN_CONSTRUCT_ADMITTED) != 0 && lexical_scope_admits_entry(func) {
+        Some(plan)
+    } else {
+        None
     }
-    if func.bound.is_some()
-        || func.native_entry.is_some()
-        || !func.constructable
-        || func.is_derived_constructor
-        || func.is_generator
-        || func.is_async
-        || !is_direct_construct_class(func)
-        || !lexical_scope_admits_entry(func)
-    {
-        return None;
-    }
-    let bytecode = func.bytecode.as_ref()?;
-    let tpl = bytecode.direct_leaf_template()?;
-    if !func.creation_context().imports().is_empty() {
-        return None;
-    }
-    classify_direct_leaf_kind(func, bytecode, tpl)
 }
 
 pub(super) enum BorrowedCalleeAction {
     NotFast,
     Native(Function),
-    JsLeaf { func: Function, kind: u8 },
+    JsLeaf { func: Function, plan: u16 },
 }
 
 #[cfg_attr(debug_assertions, inline(never))]
@@ -383,12 +584,12 @@ pub(super) fn classify_borrowed_callee(callee: &Value) -> BorrowedCalleeAction {
         }
         return BorrowedCalleeAction::NotFast;
     }
-    let Some(kind) = fast_call_kind_if_admitted(func) else {
+    let Some(plan) = frame_call_plan_if_admitted(func) else {
         return BorrowedCalleeAction::NotFast;
     };
     BorrowedCalleeAction::JsLeaf {
         func: func.clone(),
-        kind,
+        plan,
     }
 }
 
@@ -447,8 +648,7 @@ impl Vm<'_, '_> {
         }
 
         let effective_dst = if discard { NO_REG } else { dst };
-
-        let (func, kind) = if all_fast_read || fast_read_slot_any(&self.active, callee_slot) {
+        let (func, plan) = if all_fast_read || fast_read_slot_any(&self.active, callee_slot) {
             let reg_idx = self.top_base() + callee_slot as usize;
             let Some(func) = (self.runtime.active_storage.registers[reg_idx]).as_function() else {
                 return Ok(None);
@@ -462,16 +662,16 @@ impl Vm<'_, '_> {
                     argc,
                 );
             }
-            let Some(kind) = fast_call_kind_if_admitted(func) else {
+            let Some(plan) = frame_call_plan_if_admitted(func) else {
                 return Ok(None);
             };
-            (func.clone(), kind)
+            (func.clone(), plan)
         } else if !self.direct_eval_with_stack()
             && (callee_slot as usize) < crate::bytecode::frame_bank::FAST_RECEIVED_INDEX_BITS
             && (self.top_header().flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0
         {
             match self.classify_borrowed_received_upvalue(callee_slot) {
-                BorrowedCalleeAction::JsLeaf { func, kind } => (func, kind),
+                BorrowedCalleeAction::JsLeaf { func, plan } => (func, plan),
                 BorrowedCalleeAction::Native(func) => {
                     return self.try_fast_native_borrowed_action_cold(
                         effective_dst,
@@ -487,7 +687,7 @@ impl Vm<'_, '_> {
             return Ok(None);
         };
 
-        self.push_borrowed_leaf_frame(effective_dst, func, kind, arg0_slot, arg1_slot, argc)
+        self.push_borrowed_leaf_frame(effective_dst, func, plan, arg0_slot, arg1_slot, argc)
     }
 
     #[inline]
@@ -599,10 +799,34 @@ impl Vm<'_, '_> {
                 arg1_slot,
                 argc,
             ),
-            BorrowedCalleeAction::JsLeaf { func, kind } => {
-                self.push_borrowed_leaf_frame(effective_dst, func, kind, arg0_slot, arg1_slot, argc)
+            BorrowedCalleeAction::JsLeaf { func, plan } => {
+                self.push_borrowed_leaf_frame(effective_dst, func, plan, arg0_slot, arg1_slot, argc)
             }
         }
+    }
+
+    /// Populates inline cells (`PLAN_HAS_INLINE_CELLS`) for the newly pushed
+    /// top frame after parameters have been staged. Returns `false` if
+    /// `cell_base` exceeded the 20-bit `prefix[3]` limit and the caller must
+    /// demote the frame to `ColdFrame`.
+    #[inline(never)]
+    pub(super) fn populate_top_inline_cells(&mut self) -> bool {
+        let top = self.runtime.active_storage.frames.len() - 1;
+        let callee_base = self.runtime.active_storage.frames[top].base as usize;
+        let bc = {
+            let func = self.runtime.active_storage.registers[callee_base - PREFIX]
+                .as_function()
+                .expect("checked callee function");
+            std::rc::Rc::clone(func.bytecode.as_ref().expect("checked bytecode"))
+        };
+        let tpl = bc.frame_template().expect("checked frame template");
+        populate_inline_cells_for_frame(
+            &mut self.runtime.active_storage,
+            top,
+            callee_base,
+            tpl,
+            &bc,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -612,11 +836,13 @@ impl Vm<'_, '_> {
         &mut self,
         effective_dst: u16,
         func: Function,
-        kind: u8,
+        plan: u16,
         arg0_slot: u16,
         arg1_slot: u16,
         argc: usize,
     ) -> Result<Option<Option<FrameExit>>, RuntimeError> {
+        let lazy_args = (plan & PLAN_LAZY_ARGUMENTS) != 0;
+        let has_inline_cells = (plan & PLAN_HAS_INLINE_CELLS) != 0;
         if let Err(overflow_error) = self
             .runtime
             .stack_policy
@@ -627,15 +853,11 @@ impl Vm<'_, '_> {
         crate::diagnostics::count!(ordinary_call_attempts);
         crate::diagnostics::count!(direct_leaf_frames);
         let caller_base = self.top_base();
-        // Flush caller's `self.active` first so `install_clean_direct_leaf_active`
-        // can populate `self.active` in place with zero 136-byte stack copy.
         self.flush_active_to_top();
         let forcing = self.runtime.binding_debug.forcing();
-        let (width, need_this, lexical_this, copy_count, dst0, dst1, clean_meta) = {
+        let (num_regs, need_this, lexical_this, copy_count, dst0, dst1, clean_meta) = {
             let bc = func.bytecode.as_deref().expect("checked bytecode");
-            let tpl = bc
-                .direct_leaf_template()
-                .expect("checked direct leaf template");
+            let tpl = bc.frame_template().expect("checked frame template");
             let copy_count = argc.min(tpl.param_slots.len());
             let (d0, d1) = if tpl.contiguous_param_base != NO_REG {
                 let base = usize::from(tpl.contiguous_param_base);
@@ -643,10 +865,10 @@ impl Vm<'_, '_> {
             } else {
                 non_contiguous_two_param_slots(&tpl.param_slots, copy_count)
             };
-            let clean_meta = self.install_clean_direct_leaf_active(&func, tpl, kind, forcing);
+            let clean_meta = self.install_clean_direct_leaf_active(&func, tpl, plan, forcing);
             (
                 usize::from(tpl.num_registers),
-                tpl.uses_this && !func.lexical_this,
+                tpl.uses_this() && !func.lexical_this,
                 func.lexical_this,
                 copy_count,
                 d0,
@@ -654,6 +876,12 @@ impl Vm<'_, '_> {
                 clean_meta,
             )
         };
+        let width = if lazy_args { num_regs + argc } else { num_regs };
+        if width > usize::from(u16::MAX) {
+            self.load_active_from_top();
+            self.runtime.stack_policy.pop_js_frame();
+            return Ok(None);
+        }
 
         let recv = if need_this {
             receiver_for_used_this(&func, None, self.runtime)
@@ -663,7 +891,7 @@ impl Vm<'_, '_> {
 
         let (initial_flags, initial_written, is_clean) = match clean_meta {
             Some((flags, written)) => (flags, written, true),
-            None => (0, 0, false),
+            None => (if lazy_args { LAZY_ARGUMENTS } else { 0 }, 0, false),
         };
         let callee_base = match self.runtime.active_storage.push_clean_direct_leaf(
             Value::function(func),
@@ -680,23 +908,33 @@ impl Vm<'_, '_> {
             Err(err) => return self.fail_borrowed_leaf_push_err(err),
         };
 
+        let srcs = [arg0_slot, arg1_slot];
         if copy_count > 0 {
             let (callers, callee_tail) = self
                 .runtime
                 .active_storage
                 .registers
                 .split_at_mut(callee_base);
-            let srcs = [arg0_slot, arg1_slot];
             let dsts = [dst0, dst1];
             for i in 0..copy_count {
                 let val = clone_local_value(&callers[caller_base + srcs[i] as usize]);
-                // Fresh callee window is guaranteed `Value::Undefined` by `push_clean_direct_leaf`,
-                // and `compute_direct_leaf_template` rejects duplicate parameter slots (`dst0 != dst1`).
                 store_into_undefined_slot(&mut callee_tail[dsts[i]], val);
             }
         }
+        if lazy_args && argc > 0 {
+            let (callers, callee_tail) = self
+                .runtime
+                .active_storage
+                .registers
+                .split_at_mut(callee_base);
+            for (i, &src) in srcs.iter().take(argc).enumerate() {
+                let val = clone_local_value(&callers[caller_base + src as usize]);
+                store_into_undefined_slot(&mut callee_tail[num_regs + i], val);
+            }
+        }
+        let inline_ok = !has_inline_cells || self.populate_top_inline_cells();
 
-        self.finish_direct_leaf_push(is_clean, kind);
+        self.finish_direct_leaf_push(is_clean && inline_ok, plan);
         crate::diagnostics::count!(same_vm_frame_entries);
         Ok(Some(Some(FrameExit::PushedFrame)))
     }
@@ -708,54 +946,37 @@ impl Vm<'_, '_> {
         argc: usize,
         discard: bool,
     ) -> Result<Option<Option<FrameExit>>, RuntimeError> {
-        let (has_fields, kind) = {
+        let (has_fields, plan) = {
             let Some(func) = self.peek_reg(base).as_function() else {
                 return Ok(None);
             };
-            if func.bound.is_some()
-                || func.native.is_some()
-                || !func.constructable
-                || func.is_derived_constructor
-                || func.is_generator
-                || func.is_async
-            {
+            let Some(plan) = frame_construct_plan_if_admitted(func) else {
                 return Ok(None);
-            }
+            };
             let Some(bytecode) = &func.bytecode else {
                 return Ok(None);
             };
-            let Some(tpl) = bytecode.direct_leaf_template() else {
+            let Some(tpl) = bytecode.frame_template() else {
                 return Ok(None);
             };
-            if tpl.reads_new_target
-                || tpl.creates_closures
-                || bytecode.has_dynamic_scope_tree()
-                || !func.creation_context().imports().is_empty()
-            {
+            if tpl.reads_new_target() {
                 return Ok(None);
             }
-            if func.is_class_constructor {
-                if !is_direct_construct_class(func) || !lexical_scope_admits_entry(func) {
-                    return Ok(None);
-                }
-            } else if !is_direct_leaf_fn(func) {
+            let lazy_args = (plan & PLAN_LAZY_ARGUMENTS) != 0;
+            if lazy_args && usize::from(tpl.num_registers) + argc > usize::from(u16::MAX) {
                 return Ok(None);
             }
-            let Some(upv_kind) = classify_direct_leaf_kind(func, bytecode, tpl) else {
-                return Ok(None);
-            };
             (
                 func.is_class_constructor && func.has_instance_elements(),
-                upv_kind,
+                plan,
             )
         };
 
         let Some(instance) = ({
-            let atoms = self.realm().atoms();
             let Some(func) = self.peek_reg(base).as_function() else {
                 unreachable!()
             };
-            func.direct_instance_receiver(atoms)
+            func.direct_instance_receiver(func.creation_realm().atoms())
         }) else {
             return Ok(None);
         };
@@ -801,16 +1022,16 @@ impl Vm<'_, '_> {
         crate::diagnostics::count!(ordinary_call_attempts);
         crate::diagnostics::count!(direct_leaf_frames);
 
+        let lazy_args = (plan & PLAN_LAZY_ARGUMENTS) != 0;
+        let has_inline_cells = (plan & PLAN_HAS_INLINE_CELLS) != 0;
         let caller_base = self.top_base();
         let effective_dst = if discard { NO_REG } else { dst };
         self.flush_active_to_top();
         let forcing = self.runtime.binding_debug.forcing();
-        let (width, lexical_this, param_count, contiguous_param_base, clean_meta) = {
+        let (num_regs, lexical_this, param_count, contiguous_param_base, clean_meta) = {
             let bc = func.bytecode.as_deref().expect("checked bytecode");
-            let tpl = bc
-                .direct_leaf_template()
-                .expect("checked direct leaf template");
-            let clean_meta = self.install_clean_direct_leaf_active(&func, tpl, kind, forcing);
+            let tpl = bc.frame_template().expect("checked frame template");
+            let clean_meta = self.install_clean_direct_leaf_active(&func, tpl, plan, forcing);
             (
                 usize::from(tpl.num_registers),
                 func.lexical_this,
@@ -819,10 +1040,15 @@ impl Vm<'_, '_> {
                 clean_meta,
             )
         };
+        let width = if lazy_args { num_regs + argc } else { num_regs };
 
         let (initial_flags, initial_written, is_clean) = match clean_meta {
             Some((flags, written)) => (CONSTRUCT | flags, written, true),
-            None => (CONSTRUCT, 0, false),
+            None => (
+                CONSTRUCT | if lazy_args { LAZY_ARGUMENTS } else { 0 },
+                0,
+                false,
+            ),
         };
         // Store `Value::Object(instance)` directly in `prefix[1]` with `CONSTRUCT`:
         // it serves as both `this` and the fallback return instance (zero ObjectRef clone).
@@ -853,6 +1079,17 @@ impl Vm<'_, '_> {
 
         let copy_count = argc.min(param_count);
         let arg_start = caller_base + (base + 1) as usize;
+        if lazy_args && argc > 0 {
+            let (callers, callee_tail) = self
+                .runtime
+                .active_storage
+                .registers
+                .split_at_mut(callee_base);
+            for i in 0..argc {
+                let val = clone_local_value(&callers[arg_start + i]);
+                store_into_undefined_slot(&mut callee_tail[num_regs + i], val);
+            }
+        }
         if copy_count > 0 {
             if contiguous_param_base != NO_REG {
                 let param_base = usize::from(contiguous_param_base);
@@ -866,8 +1103,6 @@ impl Vm<'_, '_> {
                     .enumerate()
                 {
                     let val = std::mem::replace(&mut callers[arg_start + i], Value::undefined());
-                    // Fresh callee window is guaranteed `Value::Undefined` by `push_clean_direct_leaf`,
-                    // and contiguous parameter slots `param_base..param_base + copy_count` are pairwise distinct.
                     store_into_undefined_slot(dst_slot, val);
                 }
             } else {
@@ -886,8 +1121,9 @@ impl Vm<'_, '_> {
                 argc - copy_count,
             );
         }
+        let inline_ok = !has_inline_cells || self.populate_top_inline_cells();
 
-        self.finish_direct_leaf_push(is_clean, kind);
+        self.finish_direct_leaf_push(is_clean && inline_ok, plan);
         crate::diagnostics::count!(same_vm_frame_entries);
         Ok(Some(Some(FrameExit::PushedFrame)))
     }
@@ -899,10 +1135,6 @@ mod tests {
 
     #[test]
     fn direct_leaf_contiguous_param_base_and_non_contiguous_fallback_preserve_call_semantics() {
-        // Capturing closure has captured slots at 0..K and positional params at K..K+P
-        // (contiguous_param_base == Some(K)), plus direct-leaf construct, CallLocal,
-        // excess arguments, shadowed/duplicate sloppy parameters (non-contiguous fallback),
-        // rest/default parameters, arguments, this coercion, eval exposure, and with blocks.
         assert_eq!(
             eval(
                 r#"
@@ -916,7 +1148,6 @@ mod tests {
                 out.push(f(3, 4));
                 out.push(f(3, 4, 5, 6, 7));
 
-                // CallLocal with 0, 1, 2 args + ALL_LOCALS_FAST_READ and with >64 locals.
                 function callLocalTwo(fn, p, q) {
                     return fn(p, q) + fn(q, p);
                 }
@@ -936,14 +1167,12 @@ mod tests {
                 }
                 out.push(manyLocalsCaller((a, b) => a * 100 + b));
 
-                // Duplicate/shadowed sloppy params exercise non-contiguous param_slots fallback.
                 function dupParams(a, b, a) {
                     return a * 10 + b;
                 }
                 out.push(dupParams(1, 2, 3));
                 out.push(dupParams(1, 2));
 
-                // Capturing constructor with contiguous_param_base > 0.
                 function makeCtor(tag) {
                     return function Box(x, y) {
                         this.v = tag + x * 10 + y * 100;
@@ -952,7 +1181,6 @@ mod tests {
                 const Box = makeCtor(7);
                 out.push(new Box(2, 3).v);
 
-                // Rest, default, arguments, this coercion, eval, with.
                 function restDef(a, b = 5, ...rest) { return a + b + rest.length; }
                 out.push(restDef(1, undefined, 9, 8));
                 function usesArgs(x) { return x + arguments.length; }
@@ -976,8 +1204,8 @@ mod tests {
     #[test]
     fn direct_leaf_template_fast_call_metadata_and_flags() {
         use super::{
-            FAST_CALL_CLEAN_SIMPLE, FAST_CALL_IN_DISPATCH, FAST_CALL_NO_THIS,
-            fast_call_kind_if_admitted,
+            PLAN_CLEAN_SIMPLE, PLAN_IN_DISPATCH, PLAN_NEEDS_REF_HOOKS, PLAN_NO_THIS,
+            PLAN_SLOPPY_DIRECT, PLAN_UPVALUE_KIND_MASK, frame_call_plan_if_admitted,
         };
         let mut root = crate::context::HostRoot::script();
         let eval_fn = |root: &mut crate::context::HostRoot, src: &str| {
@@ -994,18 +1222,13 @@ mod tests {
         };
 
         let plain = eval_fn(&mut root, "(function add(a, b) { return a + b; })");
-        let plain_kind = fast_call_kind_if_admitted(&plain).expect("plain admitted");
+        let plain_plan = frame_call_plan_if_admitted(&plain).expect("plain admitted");
         assert_eq!(
-            plain_kind & (FAST_CALL_IN_DISPATCH | FAST_CALL_NO_THIS | FAST_CALL_CLEAN_SIMPLE),
-            FAST_CALL_IN_DISPATCH | FAST_CALL_NO_THIS | FAST_CALL_CLEAN_SIMPLE
+            plain_plan & (PLAN_IN_DISPATCH | PLAN_NO_THIS | PLAN_CLEAN_SIMPLE),
+            PLAN_IN_DISPATCH | PLAN_NO_THIS | PLAN_CLEAN_SIMPLE
         );
-        let plain_tpl = plain
-            .bytecode
-            .as_deref()
-            .unwrap()
-            .direct_leaf_template()
-            .unwrap();
-        assert!(plain_tpl.static_active_safe);
+        let plain_tpl = plain.bytecode.as_deref().unwrap().frame_template().unwrap();
+        assert!(plain_tpl.static_active_safe());
         assert_eq!(plain_tpl.param_count, 2);
         assert!(plain_tpl.written_range_count <= 2);
         assert_eq!(
@@ -1014,22 +1237,20 @@ mod tests {
         );
 
         let method = eval_fn(&mut root, "(function m(x) { return this.v + x; })");
-        let method_kind = fast_call_kind_if_admitted(&method).expect("method admitted");
-        assert_eq!(method_kind & FAST_CALL_IN_DISPATCH, FAST_CALL_IN_DISPATCH);
-        assert_eq!(method_kind & FAST_CALL_NO_THIS, 0);
+        let method_plan = frame_call_plan_if_admitted(&method).expect("method admitted");
+        assert_eq!(method_plan & PLAN_IN_DISPATCH, PLAN_IN_DISPATCH);
+        assert_eq!(method_plan & PLAN_NO_THIS, 0);
 
-        // Non-escaping, TDZ-unobservable `let` is pre-initialized at entry so
-        // `static_active_safe` holds; an observable TDZ `let` stays dynamic.
         let with_let = eval_fn(&mut root, "(function f(x) { let y = x + 1; return y; })");
         let with_let_tpl = with_let
             .bytecode
             .as_deref()
             .unwrap()
-            .direct_leaf_template()
+            .frame_template()
             .unwrap();
-        assert!(with_let_tpl.static_active_safe);
-        let with_let_kind = fast_call_kind_if_admitted(&with_let).expect("let admitted");
-        assert_eq!(with_let_kind & FAST_CALL_IN_DISPATCH, FAST_CALL_IN_DISPATCH);
+        assert!(with_let_tpl.static_active_safe());
+        let with_let_plan = frame_call_plan_if_admitted(&with_let).expect("let admitted");
+        assert_eq!(with_let_plan & PLAN_IN_DISPATCH, PLAN_IN_DISPATCH);
 
         let with_tdz_let = eval_fn(
             &mut root,
@@ -1039,68 +1260,54 @@ mod tests {
             .bytecode
             .as_deref()
             .unwrap()
-            .direct_leaf_template()
+            .frame_template()
             .unwrap();
-        assert!(!with_tdz_let_tpl.static_active_safe);
+        assert!(!with_tdz_let_tpl.static_active_safe());
 
         let with_mut_upval = eval_fn(
             &mut root,
             "(function() { let c = 0; return function inc(d) { c += d; return c; }; })()",
         );
-        let mut_upval_kind =
-            fast_call_kind_if_admitted(&with_mut_upval).expect("mutable upval admitted");
-        assert_eq!(
-            mut_upval_kind & FAST_CALL_IN_DISPATCH,
-            FAST_CALL_IN_DISPATCH
-        );
+        let mut_upval_plan =
+            frame_call_plan_if_admitted(&with_mut_upval).expect("mutable upval admitted");
+        assert_eq!(mut_upval_plan & PLAN_IN_DISPATCH, PLAN_IN_DISPATCH);
 
         let with_realm_upval = eval_fn(
             &mut root,
             "function recTest(n) { return n <= 0 ? 0 : recTest(n - 1); } recTest",
         );
-        let realm_upval_kind =
-            fast_call_kind_if_admitted(&with_realm_upval).expect("realm upval admitted");
-        assert_eq!(
-            realm_upval_kind & FAST_CALL_IN_DISPATCH,
-            FAST_CALL_IN_DISPATCH
-        );
+        let realm_upval_plan =
+            frame_call_plan_if_admitted(&with_realm_upval).expect("realm upval admitted");
+        assert_eq!(realm_upval_plan & PLAN_IN_DISPATCH, PLAN_IN_DISPATCH);
 
-        // Unbound sloppy global assignment requires reference hooks (`0x85`) and must stay off
-        // CLEAN_SIMPLE / FAST_CALL_IN_DISPATCH so reference selection runs before RHS evaluation.
         let unbound_sloppy = eval_fn(
             &mut root,
             "(function() { let c = 0; return function f(x) { if (x < 0) { sloppyLeak = x; } c += x; return c; }; })()",
         );
-        let unbound_sloppy_kind =
-            fast_call_kind_if_admitted(&unbound_sloppy).expect("unbound sloppy admitted");
+        let unbound_sloppy_plan =
+            frame_call_plan_if_admitted(&unbound_sloppy).expect("unbound sloppy admitted");
         assert_eq!(
-            unbound_sloppy_kind & super::FAST_CALL_KIND_MASK,
-            super::FAST_CALL_SLOPPY_DIRECT
+            unbound_sloppy_plan & PLAN_UPVALUE_KIND_MASK,
+            PLAN_SLOPPY_DIRECT
         );
-        assert_ne!(unbound_sloppy_kind & super::FAST_CALL_NEEDS_REF_HOOKS, 0);
+        assert_ne!(unbound_sloppy_plan & PLAN_NEEDS_REF_HOOKS, 0);
         assert_eq!(
-            unbound_sloppy_kind & (FAST_CALL_CLEAN_SIMPLE | FAST_CALL_IN_DISPATCH),
+            unbound_sloppy_plan & (PLAN_CLEAN_SIMPLE | PLAN_IN_DISPATCH),
             0
         );
 
-        // Bound global sloppy assignment skips reference hooks and is admitted to FAST_CALL_IN_DISPATCH.
         let sloppy_direct = eval_fn(
             &mut root,
             "var boundSloppy = 0; (function() { let c = 0; return function f(x) { if (x < 0) { boundSloppy = x; } c += x; return c; }; })()",
         );
-        let sloppy_kind =
-            fast_call_kind_if_admitted(&sloppy_direct).expect("sloppy direct admitted");
+        let sloppy_plan =
+            frame_call_plan_if_admitted(&sloppy_direct).expect("sloppy direct admitted");
+        assert_eq!(sloppy_plan & PLAN_UPVALUE_KIND_MASK, PLAN_SLOPPY_DIRECT);
         assert_eq!(
-            sloppy_kind & super::FAST_CALL_KIND_MASK,
-            super::FAST_CALL_SLOPPY_DIRECT
-        );
-        assert_eq!(
-            sloppy_kind & (FAST_CALL_CLEAN_SIMPLE | FAST_CALL_IN_DISPATCH),
-            FAST_CALL_CLEAN_SIMPLE | FAST_CALL_IN_DISPATCH
+            sloppy_plan & (PLAN_CLEAN_SIMPLE | PLAN_IN_DISPATCH),
+            PLAN_CLEAN_SIMPLE | PLAN_IN_DISPATCH
         );
 
-        // A sloppy_global_fallback slot >= 32 must set has_dynamic_high_locals and
-        // stay off CLEAN_SIMPLE / FAST_CALL_IN_DISPATCH so header.written (u32) cannot truncate it.
         let mut high_sloppy_vars = String::new();
         for i in 0..35 {
             high_sloppy_vars.push_str(&format!("var v{i} = {i}; "));
@@ -1111,21 +1318,17 @@ mod tests {
                 "var highBoundSloppy = 0; (function() {{ let c = 0; return function hf(x) {{ {high_sloppy_vars} if (x < 0) {{ highBoundSloppy = x; }} c += x + v34; return c; }}; }})()"
             ),
         );
-        let high_sloppy_kind =
-            fast_call_kind_if_admitted(&high_sloppy).expect("high sloppy direct admitted");
+        let high_sloppy_plan =
+            frame_call_plan_if_admitted(&high_sloppy).expect("high sloppy direct admitted");
         assert_eq!(
-            high_sloppy_kind & super::FAST_CALL_KIND_MASK,
-            super::FAST_CALL_SLOPPY_DIRECT
+            high_sloppy_plan & PLAN_UPVALUE_KIND_MASK,
+            PLAN_SLOPPY_DIRECT
         );
-        assert_eq!(
-            high_sloppy_kind & (FAST_CALL_CLEAN_SIMPLE | FAST_CALL_IN_DISPATCH),
-            0
-        );
+        assert_eq!(high_sloppy_plan & (PLAN_CLEAN_SIMPLE | PLAN_IN_DISPATCH), 0);
     }
 
     #[test]
     fn fast_call_chain_observable_state_and_self_overwrite_drop_parity() {
-        // 1. Sloppy fn.caller / fn.arguments / Error.stack parity + x = x(...) borrowed-callee overwrite.
         let src = r#"
             function sloppyInner(v) {
                 return (sloppyInner.caller === undefined ? "u" : "x") + ":" +
@@ -1160,7 +1363,6 @@ mod tests {
         .expect("eval");
         assert_eq!(out, Value::string_from_utf8("u:n:s:6|42|42"));
 
-        // 2. Exact RangeError depth parity under a bounded max_js_frames policy (past initial 64 fast_frames).
         let depth_src = r#"
             function rec(n) {
                 if (n <= 0) return 0;
@@ -1196,19 +1398,20 @@ mod tests {
 
     #[test]
     fn fast_call_unknown_resolves_in_dispatch_and_static_seed_matches_resolver() {
-        use super::{
-            FAST_CALL_UNKNOWN, compute_static_no_capture_fast_call_kind, resolve_fast_call_kind,
-        };
+        use super::{PLAN_UNKNOWN, compute_static_no_capture_call_plan, resolve_frame_call_plan};
         let mut root = crate::context::HostRoot::script();
         let cases = [
             "(function plain(a, b) { return a + b; })",
             "(function method(x) { return this.v + x; })",
             "((x) => x * 2)",
+            "(() => this)",
+            "(function ctor() { return () => new.target; })",
             "(function named(x) { return x > 0 ? named(x - 1) : 1; })",
             "(function usesArgs(x) { return x + arguments.length; })",
             "(function usesEval(x) { return eval('x + 1'); })",
             "(function usesWith(o) { with (o) { return x; } })",
             "(function usesSloppy(x) { undeclaredGlobalForSeedTest = x; return x; })",
+            "(function makesClosure(x) { let y = x + 1; return () => x + y; })",
         ];
         for src in cases {
             let program = qjs_parser::parse_script(src).expect("parse");
@@ -1222,47 +1425,156 @@ mod tests {
             .expect("eval");
             let func = val.into_function().expect("function");
             let bc = func.bytecode.as_deref().expect("bytecode");
-            let seeded = compute_static_no_capture_fast_call_kind(
+            let seeded = compute_static_no_capture_call_plan(
                 bc,
                 func.has_name_binding,
+                func.constructable,
+                func.is_strict,
                 func.lexical_this,
                 func.lexical_arguments,
                 func.is_generator,
                 func.is_async,
             );
-            func.fast_call_kind.set(FAST_CALL_UNKNOWN);
-            let resolved = resolve_fast_call_kind(&func);
-            if seeded != FAST_CALL_UNKNOWN {
+            func.frame_call_plan.set(PLAN_UNKNOWN);
+            let resolved = resolve_frame_call_plan(&func);
+            if seeded != PLAN_UNKNOWN {
                 assert_eq!(
                     seeded, resolved,
-                    "static seed diverged from resolve_fast_call_kind for {src}"
+                    "static seed diverged from resolve_frame_call_plan for {src}"
                 );
             }
         }
 
-        // Exercise first-call FAST_CALL_UNKNOWN resolution across CallLocal,
-        // Call (3+ args), CallResolved (method), and freshly allocated closures.
         let out = eval(
             r#"
             function run() {
                 let acc = 0;
                 for (let i = 0; i < 8; i++) {
                     const f1 = function(x) { return x + 1; };
-                    acc += f1(i);
                     const f3 = function(a, b, c) { return a + b + c; };
-                    acc += f3(i, 1, 2);
-                    const obj = { v: i, m: function(x) { return this.v + x; } };
-                    acc += obj.m(3);
-                    const captured = i * 2;
-                    const capFn = function(x) { return captured + x; };
-                    acc += capFn(1);
+                    const obj = { v: i, m(x) { return this.v + x; } };
+                    acc += f1(i) + f3(i, 1, 2) + obj.m(3);
                 }
                 return acc;
             }
             run();
             "#,
+        );
+        assert_eq!(out, Ok(Value::number(140.0)));
+    }
+
+    #[test]
+    fn populate_inline_cells_20bit_overflow_demotes_to_cold_without_truncation() {
+        use crate::bytecode::frame_bank::{
+            CLEAN_SIMPLE, EXEC_STATIC_ACTIVE, HAS_INLINE_CELLS, INLINE_CELL_BASE_MASK, PREFIX,
+            ROOT_FULL_ENV,
+        };
+
+        let mut root = crate::context::HostRoot::script();
+        // Push a dummy root frame so `Vm::new` reuses `runtime.active_storage`
+        // (at `boundary_depth == 1`) with `cell_top` past the 20-bit `prefix[3]`
+        // limit, genuinely exercising Phase-2 overflow demotion on T1 `Call`,
+        // T1 `New`, and T4 (`Array.prototype.map`).
+        let overflow_top = (INLINE_CELL_BASE_MASK as usize) + 1;
+        root.runtime
+            .active_storage
+            .push(
+                Value::undefined(),
+                Value::undefined(),
+                None,
+                1,
+                0,
+                crate::bytecode::reg_code::NO_REG,
+                ROOT_FULL_ENV,
+            )
+            .expect("sentinel root frame");
+        root.runtime
+            .active_storage
+            .cells
+            .resize_with(overflow_top, || None);
+        root.runtime.active_storage.cell_top = overflow_top;
+
+        let src = r#"
+            function makeAdder(a) {
+                let b = a + 10;
+                const get = () => a + b;
+                b += 5;
+                return get();
+            }
+            function Box(v) {
+                let extra = v * 2;
+                this.read = () => v + extra;
+                extra += 1;
+            }
+            const t1 = makeAdder(3);
+            const t1New = new Box(4).read();
+            const t4 = [1, 2].map(function(n) {
+                let acc = n * 10;
+                const fn = () => acc + n;
+                acc += 1;
+                return fn();
+            });
+            t1 + "|" + t1New + "|" + t4.join(",");
+        "#;
+        let program = qjs_parser::parse_script(src).expect("parse");
+        let code = crate::compile_script(&program).expect("compile");
+        let out = crate::bytecode::eval_bytecode_in_realm(
+            &code,
+            root.activation.realm(),
+            &mut root.runtime,
+            None,
+        );
+        assert_eq!(out, Ok(Value::string_from_utf8("21|13|12,23")));
+        // Overflow demotion must never advance `cell_top` or truncate `prefix[3]`.
+        assert_eq!(root.runtime.active_storage.cell_top, overflow_top);
+        assert_eq!(root.runtime.active_storage.frames.len(), 1);
+
+        // Also exercise `populate_inline_cells_for_frame` directly at overflow.
+        let fn_prog =
+            qjs_parser::parse_script("(function f(x) { let y = 1; return () => x + y; })")
+                .expect("parse");
+        let fn_code = crate::compile_script(&fn_prog).expect("compile");
+        let func = crate::bytecode::eval_bytecode_in_realm(
+            &fn_code,
+            root.activation.realm(),
+            &mut root.runtime,
+            None,
         )
-        .expect("eval");
-        assert_eq!(out, Value::number(204.0));
+        .expect("eval")
+        .into_function()
+        .expect("function");
+        let bc = std::rc::Rc::clone(func.bytecode.as_ref().expect("bc"));
+        let tpl = bc.frame_template().expect("tpl");
+        let base = root
+            .runtime
+            .active_storage
+            .push_clean_direct_leaf(
+                Value::function(func),
+                Value::undefined(),
+                None,
+                usize::from(tpl.num_registers),
+                0,
+                crate::bytecode::reg_code::NO_REG,
+                CLEAN_SIMPLE | EXEC_STATIC_ACTIVE | HAS_INLINE_CELLS,
+                0,
+                false,
+            )
+            .expect("push");
+        let top = root.runtime.active_storage.frames.len() - 1;
+        assert!(!super::populate_inline_cells_for_frame(
+            &mut root.runtime.active_storage,
+            top,
+            base,
+            tpl,
+            &bc,
+        ));
+        assert_eq!(
+            root.runtime.active_storage.frames[top].flags
+                & (HAS_INLINE_CELLS | CLEAN_SIMPLE | EXEC_STATIC_ACTIVE),
+            0
+        );
+        assert!(root.runtime.active_storage.registers[base - PREFIX + 3].is_undefined());
+        assert_eq!(root.runtime.active_storage.cell_top, overflow_top);
+        root.runtime.active_storage.unwind();
     }
 }

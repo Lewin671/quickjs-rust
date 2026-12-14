@@ -864,6 +864,46 @@ impl Vm<'_, '_> {
         }
     }
 
+    #[cold]
+    #[inline(never)]
+    fn try_op_get_elem_lazy_arguments_cold(
+        &mut self,
+        dst: u16,
+        obj_reg: u16,
+        key_reg: u16,
+        temp_key: Option<&Value>,
+        assign_dst: bool,
+    ) -> Result<bool, RuntimeError> {
+        let lazy_val = {
+            let key_ref = temp_key.unwrap_or_else(|| &self.regs()[key_reg as usize]);
+            match key_ref.view() {
+                crate::ValueView::Number(n) => super::array_index_from_number(n)
+                    .and_then(|idx| self.try_read_lazy_arguments_index(obj_reg as usize, idx)),
+                crate::ValueView::String(s) if s.eq_str("length") => {
+                    self.try_read_lazy_arguments_length(obj_reg as usize)
+                }
+                _ => None,
+            }
+        };
+        let Some(value) = lazy_val else {
+            return Ok(false);
+        };
+        if assign_dst {
+            if dst < 128 && (self.active.fast_assign_locals & (1_u128 << dst)) != 0 {
+                self.write_reg(dst, value);
+                crate::diagnostics::count!(authoritative_assign_local_hits);
+            } else {
+                let res = self.eval_assign_local_op(dst as usize, value);
+                if self.handle_runtime_result(res)?.is_some() {
+                    self.populate_local_global_store_cache(dst as usize);
+                }
+            }
+        } else {
+            self.write_reg(dst, value);
+        }
+        Ok(true)
+    }
+
     #[inline(never)]
     pub(super) fn op_get_prop(
         &mut self,
@@ -883,6 +923,20 @@ impl Vm<'_, '_> {
             && (self.active.fast_read_locals & (1_u128 << key_reg)) != 0;
         let temp_key = (!key_is_local).then(|| self.take_reg(key_reg));
         let temp_obj = (!obj_is_local).then(|| self.take_reg(obj_reg));
+        if obj_is_local
+            && !obj_fast_local
+            && (self.top_header().flags & super::super::frame_bank::LAZY_ARGUMENTS) != 0
+            && (!key_is_local || key_fast_local)
+            && self.try_op_get_elem_lazy_arguments_cold(
+                dst,
+                obj_reg,
+                key_reg,
+                temp_key.as_ref(),
+                assign_dst,
+            )?
+        {
+            return Ok(());
+        }
         if (!obj_is_local || obj_fast_local) && (!key_is_local || key_fast_local) {
             let direct = {
                 let regs = self.regs();

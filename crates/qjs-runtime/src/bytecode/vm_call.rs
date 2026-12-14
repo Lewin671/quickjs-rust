@@ -505,14 +505,22 @@ impl Vm<'_, '_> {
         arg_start: u16,
         argc: usize,
     ) -> Result<Option<Option<FrameExit>>, RuntimeError> {
-        let kind = {
+        let plan = {
             let Some(func) = self.peek_reg(callee_reg).as_function() else {
                 return Ok(None);
             };
-            let Some(k) = super::vm_call_fast::fast_call_kind_if_admitted(func) else {
+            let Some(p) = super::vm_call_fast::frame_call_plan_if_admitted(func) else {
                 return Ok(None);
             };
-            k
+            if (p & super::vm_call_fast::PLAN_LAZY_ARGUMENTS) != 0 {
+                let Some(tpl) = func.bytecode.as_deref().and_then(|b| b.frame_template()) else {
+                    return Ok(None);
+                };
+                if usize::from(tpl.num_registers) + argc > usize::from(u16::MAX) {
+                    return Ok(None);
+                }
+            }
+            p
         };
 
         let Some(func) = self.take_reg(callee_reg).into_function() else {
@@ -537,25 +545,24 @@ impl Vm<'_, '_> {
             );
         }
 
-        // Flush caller's `self.active` first so `install_clean_direct_leaf_active`
-        // can populate `self.active` in place with zero 136-byte stack copy.
+        let lazy_args = (plan & super::vm_call_fast::PLAN_LAZY_ARGUMENTS) != 0;
+        let has_inline_cells = (plan & super::vm_call_fast::PLAN_HAS_INLINE_CELLS) != 0;
         self.flush_active_to_top();
         let forcing = self.runtime.binding_debug.forcing();
-        let (width, need_this, lexical_this, param_count, contiguous_param_base, clean_meta) = {
+        let (num_regs, need_this, lexical_this, param_count, contiguous_param_base, clean_meta) = {
             let bc = func.bytecode.as_deref().expect("checked bytecode");
-            let tpl = bc
-                .direct_leaf_template()
-                .expect("checked direct leaf template");
-            let clean_meta = self.install_clean_direct_leaf_active(&func, tpl, kind, forcing);
+            let tpl = bc.frame_template().expect("checked frame template");
+            let clean_meta = self.install_clean_direct_leaf_active(&func, tpl, plan, forcing);
             (
                 usize::from(tpl.num_registers),
-                tpl.uses_this && !func.lexical_this,
+                tpl.uses_this() && !func.lexical_this,
                 func.lexical_this,
                 tpl.param_slots.len(),
                 tpl.contiguous_param_base,
                 clean_meta,
             )
         };
+        let width = if lazy_args { num_regs + argc } else { num_regs };
 
         let recv = if need_this {
             let raw_this = this_reg.map(|r| self.take_reg(r));
@@ -569,7 +576,15 @@ impl Vm<'_, '_> {
 
         let (initial_flags, initial_written, is_clean) = match clean_meta {
             Some((flags, written)) => (flags, written, true),
-            None => (0, 0, false),
+            None => (
+                if lazy_args {
+                    super::frame_bank::LAZY_ARGUMENTS
+                } else {
+                    0
+                },
+                0,
+                false,
+            ),
         };
         let callee_base = match self.runtime.active_storage.push_clean_direct_leaf(
             Value::function(func),
@@ -588,6 +603,17 @@ impl Vm<'_, '_> {
 
         let copy_count = argc.min(param_count);
         let start = caller_base + arg_start as usize;
+        if lazy_args && argc > 0 {
+            let (callers, callee_tail) = self
+                .runtime
+                .active_storage
+                .registers
+                .split_at_mut(callee_base);
+            for i in 0..argc {
+                let val = super::vm_bindings::clone_local_value(&callers[start + i]);
+                store_into_undefined_slot(&mut callee_tail[num_regs + i], val);
+            }
+        }
         if copy_count > 0 {
             if contiguous_param_base != super::reg_code::NO_REG {
                 let param_base = usize::from(contiguous_param_base);
@@ -601,8 +627,6 @@ impl Vm<'_, '_> {
                     .enumerate()
                 {
                     let val = std::mem::replace(&mut callers[start + i], Value::undefined());
-                    // Fresh callee window is guaranteed `Value::Undefined` by `push_clean_direct_leaf`,
-                    // and contiguous parameter slots `param_base..param_base + copy_count` are pairwise distinct.
                     store_into_undefined_slot(dst_slot, val);
                 }
             } else {
@@ -621,8 +645,9 @@ impl Vm<'_, '_> {
                 argc - copy_count,
             );
         }
+        let inline_ok = !has_inline_cells || self.populate_top_inline_cells();
 
-        self.finish_direct_leaf_push(is_clean, kind);
+        self.finish_direct_leaf_push(is_clean && inline_ok, plan);
         crate::diagnostics::count!(same_vm_frame_entries);
         Ok(Some(Some(FrameExit::PushedFrame)))
     }

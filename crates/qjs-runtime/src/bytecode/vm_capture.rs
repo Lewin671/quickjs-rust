@@ -51,7 +51,11 @@ impl Vm<'_, '_> {
             self.active.authoritative_slots &= !(1_u128 << slot);
         }
         self.recompute_fast_local_masks();
-        if !self.has_binding_scope() {
+        if !self.has_binding_scope()
+            && (self.current_bytecode().binding_plan.scopes.len() > 1
+                || self.runtime.binding_debug.forcing()
+                || self.runtime.binding_debug.poisoning())
+        {
             let ip = self.ip();
             let scope = self
                 .current_bytecode()

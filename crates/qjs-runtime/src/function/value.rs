@@ -247,13 +247,13 @@ pub struct FunctionData {
     /// loop. Resolved on the first construction, after class definition has
     /// recorded every instance element.
     pub(crate) direct_construct_eligible: Cell<Option<bool>>,
-    /// Memoized fast direct-leaf VM call classification (`0 = Unknown`,
-    /// `1 = Ineligible`, `2..=5 = Admitted`).
-    pub(crate) fast_call_kind: Cell<u8>,
-    /// Precomputed Phase-1 `ExecFrame::flags` for admitted `FAST_CALL_IN_DISPATCH`
-    /// functions (set once inside `resolve_fast_call_kind`).
+    /// Memoized unified `FrameTemplate` call & construct admission plan
+    /// (`0 = PLAN_UNRESOLVED`, bit 0 = `PLAN_RESOLVED`, bits 1..=15 = mode/flags).
+    pub(crate) frame_call_plan: Cell<u16>,
+    /// Precomputed Phase-1 `ExecFrame::flags` for admitted in-dispatch
+    /// functions (set once inside `resolve_frame_call_plan`).
     pub(crate) fast_exec_flags: Cell<u32>,
-    /// Precomputed static `&DirectLeafTemplate::clean_active*` pointer for
+    /// Precomputed static `&FrameTemplate::clean_active*` pointer for
     /// admitted `static_active_safe` functions (`null` when dynamic or RO-promotable).
     pub(crate) fast_active_ptr: Cell<*mut crate::bytecode::ActiveFrameCache>,
     /// Enables the body's shared capture-write mask only after all selected
@@ -600,7 +600,7 @@ impl Function {
             direct_leaf_call_eligible: Cell::new(None),
             lexical_scope_proof: Cell::new(u64::from(needs_scope_proof)),
             direct_construct_eligible: Cell::new(None),
-            fast_call_kind: Cell::new(0),
+            frame_call_plan: Cell::new(0),
             fast_exec_flags: Cell::new(0),
             fast_active_ptr: Cell::new(std::ptr::null_mut()),
             upvalues,
@@ -764,7 +764,7 @@ impl Function {
             direct_leaf_call_eligible: Cell::new(Some(false)),
             lexical_scope_proof: Cell::new(0),
             direct_construct_eligible: Cell::new(Some(false)),
-            fast_call_kind: Cell::new(1),
+            frame_call_plan: Cell::new(1),
             fast_exec_flags: Cell::new(0),
             fast_active_ptr: Cell::new(std::ptr::null_mut()),
             upvalues: Vec::new(),
@@ -822,7 +822,7 @@ impl Function {
             direct_leaf_call_eligible: Cell::new(Some(false)),
             lexical_scope_proof: Cell::new(0),
             direct_construct_eligible: Cell::new(Some(false)),
-            fast_call_kind: Cell::new(1),
+            frame_call_plan: Cell::new(1),
             fast_exec_flags: Cell::new(0),
             fast_active_ptr: Cell::new(std::ptr::null_mut()),
             upvalues: Vec::new(),

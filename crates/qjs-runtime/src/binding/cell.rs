@@ -311,6 +311,21 @@ impl BindingCell {
         *self.0.state.borrow_mut() = next_state;
     }
 
+    /// Fallible initialization that returns the original `value` untouched on
+    /// failure (when the cell is not in `BindingState::Uninitialized`) so
+    /// callers can restore source registers cleanly before slow-path fallback.
+    #[inline]
+    pub(crate) fn try_initialize(&self, value: Value) -> Result<(), Value> {
+        let mut state = self.0.state.borrow_mut();
+        if !matches!(*state, BindingState::Uninitialized) {
+            return Err(value);
+        }
+        let (next_state, next_cached) = state_and_cached(value);
+        self.0.cached_number.set(next_cached);
+        *state = next_state;
+        Ok(())
+    }
+
     pub(crate) fn initialize(&self, value: Value) -> Result<(), RuntimeError> {
         let mut state = self.0.state.borrow_mut();
         if !matches!(*state, BindingState::Uninitialized) {

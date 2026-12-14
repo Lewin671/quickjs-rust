@@ -550,11 +550,599 @@ fn sloppy_global_fallback_never_uses_static_active_across_nested_calls() {
     let program = qjs_parser::parse_script("function f(x) { g = x; return g; }").unwrap();
     let bc = crate::bytecode::compile_script(&program).unwrap();
     let fn_bc = &bc.reg_code.functions[0].bytecode;
-    if let Some(tpl) = fn_bc.direct_leaf_template() {
-        assert!(tpl.has_sloppy_global_fallback);
+    if let Some(tpl) = fn_bc.frame_template() {
+        assert!(tpl.has_flag(crate::bytecode::ir::TPL_HAS_SLOPPY_GLOBAL_FALLBACK));
         assert!(
-            !tpl.static_active_base,
+            !tpl.static_active_base(),
             "sloppy_global_fallback function must not set static_active_base"
         );
     }
+}
+
+#[test]
+fn stage_b2_in_dispatch_new_and_const_class_fields_under_miri() {
+    let src = r#"
+        function Point(x, y) {
+            this.x = x;
+            this.y = y;
+        }
+        function PrimRet(v) {
+            this.v = v;
+            return 999;
+        }
+        function ObjRet(v) {
+            this.ignored = v;
+            return { ok: v * 3 };
+        }
+        function ThrowCtor(n) {
+            this.n = n;
+            if (n === 0) throw "boom-ctor";
+            return new ThrowCtor(n - 1);
+        }
+        function CtorWithArgs(a) {
+            this.sum = a + arguments.length;
+        }
+        function CtorWithClosure(base) {
+            let acc = base;
+            this.inc = function(d) { acc += d; return acc; };
+        }
+        function run() {
+            let sum = 0;
+            for (let i = 0; i < 12; i++) {
+                const p = new Point(i, i + 1);
+                const pr = new PrimRet(i);
+                const or = new ObjRet(i);
+                sum += p.x + p.y + pr.v + or.ok;
+            }
+            let caught = "";
+            try {
+                new ThrowCtor(5);
+            } catch (e) {
+                caught = e;
+            }
+            const ca = new CtorWithArgs(10, 20, 30);
+            const cc = new CtorWithClosure(5);
+            return sum + "|" + caught + "|" + ca.sum + "|" + cc.inc(3) + "|" + cc.inc(4);
+        }
+        run();
+    "#;
+    // sum: for i=0..12: i + (i+1) + i + 3*i = 6*i + 1 -> 6*(66) + 12 = 408
+    let (res, _, _) = eval_under_miri(src, 128);
+    assert_eq!(
+        res.expect("in-dispatch new succeeds"),
+        Value::string_from_utf8("408|boom-ctor|13|8|12")
+    );
+}
+
+#[test]
+fn stage_b2_inline_cells_capturing_closures_and_overflow_under_miri() {
+    // Exercises `HAS_INLINE_CELLS` across:
+    // - Scope-0 captured param, var, let, const, and `ParentUpvalue` forwarding,
+    // - `storage.cells` overflow & reallocation past `MIN_CELL_HEADROOM = 64` (depth > 40 with 2 cells/frame),
+    // - TDZ ReferenceError & const TypeError fallback without losing inline cells,
+    // - throw/unwind across nested `HAS_INLINE_CELLS` frames verifying escaped closures survive.
+    let src = r#"
+        function makeCounter(start) {
+            var v = start;
+            let l = start + 1;
+            const c = 10;
+            return function step(d) {
+                v += d;
+                l += d * 2;
+                return function read() {
+                    return v + l + c;
+                };
+            };
+        }
+        function deepCells(n, acc) {
+            let a = n;
+            const b = acc;
+            const f = function() { return a + b; };
+            if (n <= 0) return f();
+            return deepCells(n - 1, f() - n + 1);
+        }
+        function unwindCells(n, out) {
+            let tag = n;
+            out.saved = function() { return tag; };
+            if (n === 0) throw "unwind-cells";
+            return unwindCells(n - 1, out);
+        }
+        function tdzCheck() {
+            let ok = 0;
+            try {
+                let r = x;
+                ok += r;
+            } catch (e) {
+                ok += 1;
+            }
+            let x = 7;
+            const fn = () => x;
+            try {
+                const k = 1;
+                const kf = () => k;
+                k = 2;
+                ok += kf();
+            } catch (e) {
+                ok += 10;
+            }
+            return ok + fn();
+        }
+        const s = makeCounter(1);
+        const r1 = s(2)();
+        const r2 = s(3)();
+        const d = deepCells(42, 0);
+        const box = { saved: null };
+        let caught = "";
+        try {
+            unwindCells(10, box);
+        } catch (e) {
+            caught = e;
+        }
+        r1 + "|" + r2 + "|" + d + "|" + caught + ":" + box.saved() + "|" + tdzCheck();
+    "#;
+    // makeCounter(1): v=1, l=2, c=10
+    //   s(2): v=3, l=6 -> 3+6+10 = 19
+    //   s(3): v=6, l=12 -> 6+12+10 = 28
+    // deepCells(42, 0): each step acc -> (n + acc) - n + 1 = acc + 1 -> at n=0: 0 + 42 = 42
+    // unwindCells(10, box): box.saved() at n=0 returns 0
+    // tdzCheck(): 1 + 10 + 7 = 18
+    let (res, _, _) = eval_under_miri(src, 128);
+    assert_eq!(
+        res.expect("inline cells succeed"),
+        Value::string_from_utf8("19|28|42|unwind-cells:0|18")
+    );
+}
+
+#[test]
+fn stage_b2_lazy_arguments_mapped_strict_and_materialization_under_miri() {
+    let src = r#"
+        function unusedArgs(x, y) {
+            if (x < 0) return arguments.length;
+            return x + y;
+        }
+        function sloppyMapped(a, b) {
+            var before = arguments[0] + ":" + arguments[1] + ":" + arguments[2] + ":" + arguments.length;
+            a = 99;
+            var after = arguments[0] + ":" + arguments[1];
+            return before + "/" + after;
+        }
+        function strictUnmapped(a, b) {
+            "use strict";
+            var before = arguments[0] + ":" + arguments[2] + ":" + arguments.length;
+            a = 99;
+            return before + "/" + arguments[0] + ":" + a;
+        }
+        function materializeAndReassign(a) {
+            var t = typeof arguments;
+            var obj = arguments;
+            obj[0] = 55;
+            var mapped = a;
+            arguments = 7;
+            return t + ":" + mapped + ":" + arguments;
+        }
+        function loopArgs() {
+            var s = 0;
+            for (var i = 0; i < arguments.length; i++) {
+                s += arguments[i];
+            }
+            return s;
+        }
+        function throwLazy(a) {
+            if (a === 0) throw "lazy-boom:" + arguments.length;
+            return throwLazy(a - 1, a);
+        }
+        var caught = "";
+        try {
+            throwLazy(3, 10, 20);
+        } catch (e) {
+            caught = e;
+        }
+        unusedArgs(3, 4, 5, 6) + "|" +
+        sloppyMapped(1, 2, 3) + "|" +
+        strictUnmapped(1, 2, 3) + "|" +
+        materializeAndReassign(4) + "|" +
+        loopArgs(1, 2, 3, 4, 5) + "|" +
+        caught;
+    "#;
+    let (res, _, _) = eval_under_miri(src, 128);
+    assert_eq!(
+        res.expect("lazy arguments succeed"),
+        Value::string_from_utf8("7|1:2:3:3/99:2|1:3:3/1:99|object:55:7|15|lazy-boom:2")
+    );
+}
+
+#[test]
+fn stage_b2_self_recursive_call_global_and_unwind_under_miri() {
+    // Deep self-recursive `CallGlobal` exceeding `MIN_FRAME_HEADROOM = 32`
+    // exercises `BORROWED_ANCESTOR_FLAG | delta` across segment exits and
+    // `commit_switched_frames_cold` materialization + exception unwind.
+    let src = r#"
+        function sumDown(n) {
+            if (n <= 0) return 0;
+            return n + sumDown(n - 1);
+        }
+        function throwAtZero(n) {
+            if (n <= 0) throw "rec-boom";
+            return throwAtZero(n - 1);
+        }
+        var caught = "";
+        try {
+            throwAtZero(45);
+        } catch (e) {
+            caught = e;
+        }
+        sumDown(45) + "|" + caught;
+    "#;
+    // sumDown(45) = 45 * 46 / 2 = 1035
+    let (res, _, _) = eval_under_miri(src, 128);
+    assert_eq!(
+        res.expect("self-recursive CallGlobal succeeds"),
+        Value::string_from_utf8("1035|rec-boom")
+    );
+}
+
+#[test]
+fn stage_b2_t4_unified_single_segment_and_fallback_under_miri() {
+    // Directly exercises `eval_shared_stack_direct_leaf` (T4) with an active
+    // outer frame (`boundary_depth == 1`) for plain, capturing-closure
+    // (`HAS_INLINE_CELLS`), lazy-`arguments` (`LAZY_ARGUMENTS`), and
+    // multi-segment fallback callbacks under Miri.
+    let root = minimal_root();
+    let src = r#"
+        [
+            function(x) { return x * 2; },
+            function(x) {
+                let captured = x + 1;
+                const inner = function() { return captured * 3; };
+                return inner();
+            },
+            function(x) {
+                return x + arguments.length + arguments[0];
+            },
+            function(x) {
+                var obj = { v: x };
+                return obj.v + 5;
+            }
+        ]
+    "#;
+    let program = qjs_parser::parse_script(src).expect("parse");
+    let bc = crate::compile_script(&program).expect("compile");
+    let (mut runtime, activation) = root.into_parts();
+    runtime.stack_policy = std::rc::Rc::new(crate::stack_policy::StackPolicy::new(
+        crate::RuntimeOptions {
+            max_js_frames: 128,
+            #[cfg(miri)]
+            native_stack_bytes: usize::MAX,
+            ..crate::RuntimeOptions::default()
+        },
+    ));
+    let fns_val = {
+        let mut vm = crate::bytecode::vm::Vm::new(&bc, &mut runtime, activation).expect("vm");
+        vm.run().expect("compile callbacks")
+    };
+    let fns = fns_val.as_array().expect("callback array").to_vec();
+
+    // Push a live outer frame onto `runtime.active_storage` so T4 runs with
+    // `boundary_depth == 1` (the exact nested native-callback entry condition).
+    runtime
+        .active_storage
+        .push(
+            Value::undefined(),
+            Value::undefined(),
+            None,
+            4,
+            0,
+            NO_REG,
+            0,
+        )
+        .expect("outer frame");
+    let expected = [6.0, 12.0, 11.0, 12.0];
+    let inputs = [3.0, 3.0, 5.0, 7.0];
+    for (idx, ((cb, &arg), &exp)) in fns.iter().zip(&inputs).zip(&expected).enumerate() {
+        let func = cb.as_function().expect("cb function");
+        let plan = crate::bytecode::frame_call_plan_if_admitted(func).unwrap_or_else(|| {
+            let bc = func.bytecode.as_deref().unwrap();
+            panic!(
+                "cb {idx} not admitted: tpl={:?} cell_slots={:?} escaping={:?} has_clear={:?} preinit={:#x} arg_slot={:?}",
+                bc.frame_template().map(|t| (t.flags, t.static_active_base(), t.has_inline_cells(), t.has_lazy_arguments())),
+                bc.binding_plan.cell_slots,
+                bc.binding_plan.escaping_slots,
+                bc.reg_code.insts.iter().any(|i| matches!(i.op, RegOp::ClearLocal)),
+                bc.binding_plan.preinit_non_tdz_mask,
+                bc.binding_plan.arguments_slot,
+            )
+        });
+        let out = crate::bytecode::eval_shared_stack_direct_leaf(
+            cb.clone(),
+            Value::undefined(),
+            None,
+            &[Value::number(arg)],
+            &mut runtime,
+            plan,
+            false,
+        )
+        .expect("T4 callback succeeds");
+        assert_eq!(out, Value::number(exp));
+        assert_eq!(runtime.active_storage.frames.len(), 1);
+    }
+    let _ = runtime.active_storage.pop();
+    assert!(runtime.active_storage.frames.is_empty());
+    assert_eq!(runtime.active_storage.cell_top, 0);
+}
+
+#[cfg(not(miri))]
+#[test]
+fn stage_b2_class_const_fields_symbol_return_and_array_t4_callbacks() {
+    let out = crate::eval(
+        r#"
+        class Vec3 {
+            x = 0;
+            y = 1;
+            z = 2;
+            constructor(a, b) {
+                this.x = a;
+                this.y = b;
+            }
+        }
+        class DynField {
+            x = 1 + Math.abs(-2);
+            constructor(v) { this.v = v; }
+        }
+        class Derived extends Vec3 {
+            constructor(a, b) {
+                super(a, b);
+                this.extra = 9;
+            }
+        }
+        function SymRet(v) {
+            this.v = v;
+            return Symbol("ignored");
+        }
+        const v = new Vec3(10, 20);
+        const df = new DynField(4);
+        const dv = new Derived(3, 4);
+        const sr = new SymRet(7);
+        const mapped = [1, 2, 3].map(function(n) {
+            let k = n * 2;
+            const fn = () => k + 1;
+            return fn();
+        });
+        const lazyMapped = [10, 20].map(function(n) {
+            return n + arguments.length + arguments[1];
+        });
+        [v.x, v.y, v.z, df.x, df.v, dv.x, dv.extra, sr.v, mapped.join(","), lazyMapped.join(",")].join("|");
+        "#,
+    );
+    assert_eq!(
+        out,
+        Ok(Value::string_from_utf8("10|20|2|3|4|3|9|7|3,5,7|13,24"))
+    );
+}
+
+#[test]
+fn stage_b2_self_recursive_entry_frame_segment_exit_under_miri() {
+    // Regression for P0-1: `GlobalCallTarget::SelfRecursive` must never copy
+    // `EXEC_ENTRY_FRAME`'s stack-scoped `vm_active_ptr` into a child
+    // `EXEC_STATIC_ACTIVE` frame. Exercise both T4 (`eval_shared_stack_direct_leaf`
+    // at `boundary_depth == 1`) and `Vm::dispatch` where `recExit` enters as
+    // `EXEC_ENTRY_FRAME` and a recursive child triggers a Phase-2 segment exit
+    // (`delete o.a`) before resuming and returning.
+    let root = minimal_root();
+    let src = r#"
+        function recExit(n) {
+            if (n <= 0) {
+                var o = { a: 1 };
+                delete o.a;
+                return 2;
+            }
+            var sub = recExit(n - 1);
+            return sub + n;
+        }
+        recExit;
+    "#;
+    let program = qjs_parser::parse_script(src).expect("parse");
+    let bc = crate::compile_script(&program).expect("compile");
+    let (mut runtime, activation) = root.into_parts();
+    runtime.stack_policy = std::rc::Rc::new(crate::stack_policy::StackPolicy::new(
+        crate::RuntimeOptions {
+            max_js_frames: 64,
+            #[cfg(miri)]
+            native_stack_bytes: usize::MAX,
+            ..crate::RuntimeOptions::default()
+        },
+    ));
+    let rec_val = {
+        let mut vm = crate::bytecode::vm::Vm::new(&bc, &mut runtime, activation).expect("vm");
+        vm.run().expect("define recExit")
+    };
+    let rec_fn = rec_val.as_function().expect("recExit function");
+    let plan = crate::bytecode::frame_call_plan_if_admitted(rec_fn).expect("recExit admitted");
+
+    // Push an outer frame so T4 runs at `boundary_depth == 1` (`recExit` is
+    // `EXEC_ENTRY_FRAME` with `EXEC_STATIC_ACTIVE` and calls itself via `CallGlobal`).
+    runtime
+        .active_storage
+        .push(
+            Value::undefined(),
+            Value::undefined(),
+            None,
+            4,
+            0,
+            NO_REG,
+            0,
+        )
+        .expect("outer frame");
+    for &(input, expected) in &[(0.0, 2.0), (1.0, 3.0), (3.0, 8.0)] {
+        let out = crate::bytecode::eval_shared_stack_direct_leaf(
+            rec_val.clone(),
+            Value::undefined(),
+            None,
+            &[Value::number(input)],
+            &mut runtime,
+            plan,
+            false,
+        )
+        .expect("T4 self-recursive callback succeeds");
+        assert_eq!(out, Value::number(expected));
+        assert_eq!(runtime.active_storage.frames.len(), 1);
+    }
+    let _ = runtime.active_storage.pop();
+
+    // Also exercise via `Vm::dispatch` (direct script invocation + recursive segment exit).
+    let (direct_out, _, _) = eval_under_miri(
+        r#"
+        function recExit(n) {
+            if (n <= 0) {
+                var o = { a: 1 };
+                delete o.a;
+                return 2;
+            }
+            return recExit(n - 1) + n;
+        }
+        recExit(3) + recExit(2);
+        "#,
+        64,
+    );
+    assert_eq!(direct_out, Ok(Value::number(13.0)));
+}
+
+#[test]
+fn stage_b2_lazy_arguments_non_simple_default_params_unmapped_under_miri() {
+    // Regression for P0-2: sloppy functions with non-simple (default)
+    // parameters have unmapped `arguments` per ECMA-262 10.2.11.
+    let (out, _, _) = eval_under_miri(
+        r#"
+        function fDefault(x = 10) {
+            var idx = 0;
+            return (arguments[0] === undefined ? "u" : "x") + ":" + (arguments[idx] === undefined ? "u" : "x") + ":" + x;
+        }
+        function fMutate(x, y = 1) {
+            x = 99;
+            var idx = 0;
+            return arguments[0] + ":" + arguments[idx] + ":" + x + ":" + y;
+        }
+        function fReadThenMaterialize(x = 10) {
+            var a = arguments[0];
+            var o = arguments;
+            return (a === undefined ? "u" : "x") + ":" + (o[0] === undefined ? "u" : "x") + ":" + x;
+        }
+        function fSimpleMapped(x) {
+            x = 42;
+            return arguments[0];
+        }
+        function fDupParams(a, a) {
+            a = 7;
+            return arguments[0] + ":" + arguments[1];
+        }
+        fDefault(undefined)
+            + "|" + fMutate(1)
+            + "|" + fReadThenMaterialize(undefined)
+            + "|" + fSimpleMapped(1)
+            + "|" + fDupParams(1, 2);
+        "#,
+        64,
+    );
+    assert_eq!(
+        out,
+        Ok(Value::string_from_utf8("u:u:10|1:1:99:1|u:u:10|42|1:7"))
+    );
+}
+
+#[test]
+fn stage_b2_inline_cell_store_fallback_preserves_src_register_under_miri() {
+    // Regression for P1-4: failed inline-cell `StoreLocal` / `AssignLocal`
+    // fallback on a `const` or TDZ inline cell must never clobber `regs[src]`
+    // with `undefined` before Phase 2 / error handling runs.
+    let (out, _, _) = eval_under_miri(
+        r#"
+        function testConstFallback() {
+            const k = 10;
+            const read = () => k;
+            let rhs = 99;
+            let caught = 0;
+            try {
+                k = rhs;
+            } catch (e) {
+                caught = 1;
+            }
+            return read() + ":" + rhs + ":" + caught;
+        }
+        function testTdzFallback() {
+            let rhs = 77;
+            let caught = 0;
+            try {
+                v = rhs;
+            } catch (e) {
+                caught = 1;
+            }
+            let v = 5;
+            const read = () => v;
+            return read() + ":" + rhs + ":" + caught;
+        }
+        function testStrictConstFallback() {
+            "use strict";
+            const c = 3;
+            const read = () => c;
+            let rhs = { tag: 55 };
+            let caught = 0;
+            try {
+                c = rhs;
+            } catch (e) {
+                caught = 1;
+            }
+            return read() + ":" + rhs.tag + ":" + caught;
+        }
+        testConstFallback() + "|" + testTdzFallback() + "|" + testStrictConstFallback();
+        "#,
+        64,
+    );
+    assert_eq!(out, Ok(Value::string_from_utf8("10:99:1|5:77:1|3:55:1")));
+}
+
+#[cfg(not(miri))]
+#[test]
+fn stage_b2_review_regressions_full_runtime() {
+    // Full-runtime companion covering P0-1 (`Array.prototype.map` T4 +
+    // `Function.prototype.call`), P0-2 (non-simple default-parameter unmapped
+    // `arguments`), and P1-4 (inline-cell fallback error types & register preservation).
+    let out = crate::eval(
+        r#"
+        function recExit(n) {
+            if (n <= 0) {
+                return Object.keys({ a: 1, b: 2 }).length;
+            }
+            return recExit(n - 1) + n;
+        }
+        const p01 = [0, 1, 2, 3].map(recExit).join(",") + ":" + recExit.call(null, 3);
+
+        const p02a = (function f(x = 10) { return arguments[0]; })(undefined);
+        const p02b = (function f(x, y = 1) { x = 99; return arguments[0]; })(1);
+        const p02c = (function f(x = 10) {
+            const a = arguments[0];
+            const o = arguments;
+            return String(a) + "," + String(o[0]);
+        })(undefined);
+
+        const p14 = (function() {
+            const k = 10;
+            const read = () => k;
+            let rhs = 99;
+            let err1 = "none";
+            try { k = rhs; } catch (e) { err1 = e.name; }
+            let err2 = "none";
+            try { tdz = rhs; } catch (e) { err2 = e.name; }
+            let tdz = 4;
+            const read2 = () => tdz;
+            return read() + ":" + read2() + ":" + rhs + ":" + err1 + ":" + err2;
+        })();
+
+        [p01, String(p02a), p02b, p02c, p14].join("|");
+        "#,
+    );
+    assert_eq!(
+        out,
+        Ok(Value::string_from_utf8(
+            "2,3,5,8:8|undefined|1|undefined,undefined|10:4:99:TypeError:ReferenceError"
+        ))
+    );
 }

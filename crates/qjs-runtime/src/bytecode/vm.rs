@@ -152,28 +152,267 @@ pub(super) fn eval_call_bytecode(
 }
 
 /// Executes an admitted direct-leaf JS function (or direct-construct class/fn)
-/// on the parked shared `FrameStorage` when active, or on a pooled
-/// `FrameStorage` at depth 0 for host entry — using the same `CLEAN_SIMPLE`
-/// frame push as JS->JS calls with zero `ActivationContext`, `DirectCallSlots`,
-/// or `ColdFrame` allocation.
-#[inline]
+/// Runs an admitted `FrameTemplate` callee directly on the active shared
+/// `FrameStorage` (or a pooled `FrameStorage` at depth 0 for host entry) —
+/// using the unified `FrameTemplate` + `ExecFrame` push with zero
+/// `ActivationContext`, `DirectCallSlots`, or `ColdFrame` allocation, and a
+/// direct single-segment fast path for non-construct callbacks (`boundary_depth > 0`).
+#[inline(never)]
 pub(super) fn eval_shared_stack_direct_leaf(
     callee: Value,
     this_value: Value,
     target: Option<Value>,
     arguments: &[Value],
     runtime: &mut crate::context::RuntimeServices,
-    raw_kind: u8,
+    call_plan: u16,
     is_construct: bool,
 ) -> Result<Value, RuntimeError> {
+    use super::vm_call_fast::{PLAN_CLEAN_SIMPLE, PLAN_HAS_INLINE_CELLS, PLAN_LAZY_ARGUMENTS};
+
+    let lazy_args = (call_plan & PLAN_LAZY_ARGUMENTS) != 0;
+    let has_inline_cells = (call_plan & PLAN_HAS_INLINE_CELLS) != 0;
+    let Some(func) = callee.as_function() else {
+        unreachable!("eval_shared_stack_direct_leaf requires a Function callee");
+    };
+    let (num_regs, uses_this, lexical_this, copy_count, contiguous_param_base) = {
+        let bc = func.bytecode.as_deref().expect("checked template bytecode");
+        let tpl = bc.frame_template().expect("checked frame template");
+        (
+            usize::from(tpl.num_registers),
+            tpl.uses_this(),
+            func.lexical_this,
+            arguments.len().min(tpl.param_slots.len()),
+            tpl.contiguous_param_base,
+        )
+    };
+    let width = if lazy_args {
+        num_regs + arguments.len()
+    } else {
+        num_regs
+    };
+    let recv = if is_construct {
+        this_value
+    } else {
+        super::frame_bank::receiver(func, Some(this_value), uses_this, runtime)
+    };
+    let boundary_depth = Vm::prepare_active_storage(runtime);
+    let forcing = runtime.binding_debug.forcing();
+
+    // Fast unified single-segment T4 path for nested callbacks (`boundary_depth > 0`,
+    // `CLEAN_SIMPLE`, non-construct, non-forcing, non-poison, unpromoted).
+    if boundary_depth > 0
+        && !is_construct
+        && !forcing
+        && !runtime.active_storage.poison
+        && (call_plan & PLAN_CLEAN_SIMPLE) != 0
+        && width <= usize::from(u16::MAX)
+        && runtime.stack_policy.interrupt_state_cell().get() == 0
+        && runtime.stack_policy.js_frames() < runtime.stack_policy.max_js_frames()
+        && !runtime.stack_policy.is_native_stack_exhausted()
+    {
+        use super::vm_call_fast::{
+            PLAN_DIRECT_MUTABLE_UPVALUES, PLAN_READONLY_UPVALUES, PLAN_UPVALUE_KIND_MASK,
+        };
+        let mut active = ActiveFrameCache::default();
+        let (add_flags, written, act_ptr, can_static, static_fast_read_locals) = {
+            let bc = func.bytecode.as_deref().expect("checked template bytecode");
+            let tpl = bc.frame_template().expect("checked frame template");
+            let kind = call_plan & PLAN_UPVALUE_KIND_MASK;
+            let promote_ro = kind == PLAN_READONLY_UPVALUES && tpl.ro_upvalue_promotion_enabled();
+            let promote_extra_globals = matches!(
+                kind,
+                super::vm_call_fast::PLAN_NO_UPVALUES | super::vm_call_fast::PLAN_SLOPPY_DIRECT
+            ) && tpl.has_flag(super::ir::TPL_PROMOTE_EXTRA_GLOBALS)
+                && func.creation_context().imports().is_empty();
+            if promote_ro || promote_extra_globals {
+                (
+                    super::frame_bank::PROMOTE_EXTRA_GLOBALS,
+                    0,
+                    std::ptr::null_mut(),
+                    false,
+                    0,
+                )
+            } else if tpl.static_active_base() && target.is_none() {
+                let kind_flag = if kind == PLAN_READONLY_UPVALUES {
+                    super::frame_bank::READONLY_UPVALUES | super::frame_bank::FAST_CAPTURED_CELLS
+                } else if kind >= PLAN_DIRECT_MUTABLE_UPVALUES {
+                    super::frame_bank::DIRECT_MUTABLE_UPVALUES
+                        | super::frame_bank::FAST_CAPTURED_CELLS
+                } else {
+                    0_u32
+                };
+                let src = if kind >= PLAN_DIRECT_MUTABLE_UPVALUES
+                    && func.has_initialized_mutable_upvalues()
+                {
+                    &tpl.clean_active_init_mutable
+                } else {
+                    &tpl.clean_active
+                };
+                let flags = super::frame_bank::CLEAN_SIMPLE
+                    | kind_flag
+                    | if func.is_strict {
+                        super::frame_bank::STRICT
+                    } else {
+                        0
+                    }
+                    | if has_inline_cells {
+                        super::frame_bank::HAS_INLINE_CELLS
+                    } else {
+                        0
+                    }
+                    | if lazy_args {
+                        super::frame_bank::LAZY_ARGUMENTS
+                    } else {
+                        0
+                    };
+                active = *src;
+                if kind != super::vm_call_fast::PLAN_NO_UPVALUES && func.realm_upvalue_slots != 0 {
+                    active.realm_binding_slots =
+                        func.realm_upvalue_slots & tpl.received_upvalue_mask;
+                }
+                (
+                    flags,
+                    super::frame_bank::NO_AUX,
+                    std::ptr::from_ref(src).cast_mut(),
+                    true,
+                    src.fast_read_locals,
+                )
+            } else {
+                let (add_flags, written) = Vm::install_clean_direct_leaf_active_into(
+                    &mut active,
+                    func,
+                    tpl,
+                    call_plan,
+                    false,
+                )
+                .expect("PLAN_CLEAN_SIMPLE without forcing always installs active");
+                (add_flags, written, std::ptr::null_mut(), false, 0)
+            }
+        };
+        if (add_flags & SEGMENT_PROMOTABLE) == 0
+            && (!has_inline_cells
+                || (runtime.active_storage.cell_top as u64)
+                    <= super::frame_bank::INLINE_CELL_BASE_MASK)
+        {
+            let initial_flags = add_flags
+                | if can_static {
+                    super::frame_bank::EXEC_STATIC_ACTIVE
+                } else {
+                    0
+                };
+            let initial_written = if can_static {
+                super::frame_bank::NO_AUX
+            } else {
+                written
+            };
+            let callee_base = runtime.active_storage.push_clean_direct_leaf(
+                callee,
+                recv,
+                target,
+                width,
+                arguments.len(),
+                NO_REG,
+                initial_flags,
+                initial_written,
+                lexical_this,
+            )?;
+            let top = runtime.active_storage.frames.len() - 1;
+            runtime.active_storage.frames[top].active_ptr = act_ptr;
+            let inline_ok = stage_t4_arguments(
+                &mut runtime.active_storage,
+                top,
+                callee_base,
+                num_regs,
+                copy_count,
+                contiguous_param_base,
+                arguments,
+                lazy_args,
+                has_inline_cells,
+            );
+            debug_assert!(inline_ok);
+            let saved_js_frames = runtime.stack_policy.js_frames_cell().get();
+            runtime
+                .stack_policy
+                .js_frames_cell()
+                .set(saved_js_frames + 1);
+            let outcome = unchecked::enter_fast_segment(
+                &mut runtime.active_storage,
+                top,
+                boundary_depth,
+                &mut active,
+                None,
+                None,
+                true,
+                &runtime.stack_policy,
+                true,
+                0,
+                DispatchSegment::<false>,
+            );
+            let fast_ret_readable = (outcome.inst.flags & FLAG_SRC_LOCAL) == 0
+                || if can_static {
+                    let s = outcome.inst.a as usize;
+                    s < 128 && (static_fast_read_locals & (1_u128 << s)) != 0
+                } else {
+                    active.fast_read_slot_hot(outcome.inst.a as usize)
+                };
+            if outcome.still_entry
+                && outcome.tag == unchecked::SegmentTag::Miss
+                && outcome.inst.op == RegOp::Return
+                && runtime.stack_policy.interrupt_state_cell().get() == 0
+                && fast_ret_readable
+            {
+                let storage = &mut runtime.active_storage;
+                let ret_val = std::mem::replace(
+                    &mut storage.registers[callee_base + outcome.inst.a as usize],
+                    Value::undefined(),
+                );
+                let (before_frame, frame_tail) = storage.registers.split_at_mut(callee_base);
+                let bc = before_frame[callee_base - PREFIX]
+                    .as_function()
+                    .expect("T4 callee function")
+                    .bytecode
+                    .as_deref()
+                    .expect("T4 callee bytecode");
+                super::frame_bank::clear_written(
+                    &mut frame_tail[..num_regs],
+                    &bc.reg_code.written_ranges,
+                    false,
+                );
+                if lazy_args && width > num_regs {
+                    for slot in &mut frame_tail[num_regs..width] {
+                        super::frame_bank::clear_slot(slot);
+                    }
+                }
+                let _ = storage.pop_clean_simple();
+                runtime.stack_policy.js_frames_cell().set(saved_js_frames);
+                return Ok(ret_val);
+            }
+            return finish_t4_after_segment_exit(
+                runtime,
+                active,
+                boundary_depth,
+                top,
+                initial_flags,
+                saved_js_frames,
+                outcome,
+            );
+        }
+    }
+
     let mut vm = push_shared_stack_direct_leaf(
         callee,
-        this_value,
+        recv,
         target,
         arguments,
         runtime,
-        raw_kind,
+        call_plan,
         is_construct,
+        boundary_depth,
+        num_regs,
+        width,
+        lexical_this,
+        copy_count,
+        contiguous_param_base,
     )?;
     let result = vm.run();
     if result.is_ok() {
@@ -182,44 +421,243 @@ pub(super) fn eval_shared_stack_direct_leaf(
     result
 }
 
+/// Cold handoff when a T4 single-segment fast entry exits on a non-Return miss,
+/// frame switch, or interrupt: dispatches `outcome` directly without rewinding
+/// `pc` or re-entering `enter_fast_segment` for the same missed instruction.
+#[cold]
+#[inline(never)]
+fn finish_t4_after_segment_exit(
+    runtime: &mut crate::context::RuntimeServices,
+    active: ActiveFrameCache,
+    boundary_depth: usize,
+    top: usize,
+    initial_flags: u32,
+    saved_js_frames: usize,
+    outcome: unchecked::SegmentOutcome,
+) -> Result<Value, RuntimeError> {
+    let mut vm = Vm {
+        runtime,
+        root_bytecode: None,
+        root_env: None,
+        active,
+        boundary_depth,
+    };
+    let authority_at_entry = if outcome.still_entry || outcome.active_synced {
+        vm.active.authoritative_slots
+    } else {
+        vm.finish_switched_fast_segment(top, 0, outcome)
+    };
+    let base_len = boundary_depth + 1;
+    match outcome.tag {
+        unchecked::SegmentTag::OutOfBounds => {
+            let mut err = RuntimeError {
+                thrown: None,
+                message: "bytecode instruction pointer out of bounds".to_owned(),
+            };
+            vm.refine_segment_oob_error(&mut err);
+            vm.runtime
+                .stack_policy
+                .js_frames_cell()
+                .set(saved_js_frames);
+            return Err(err);
+        }
+        unchecked::SegmentTag::Interrupt => {
+            if let Err(err) =
+                vm.handle_segment_interrupt(top, 0, outcome.still_entry, initial_flags)
+            {
+                vm.runtime
+                    .stack_policy
+                    .js_frames_cell()
+                    .set(saved_js_frames);
+                return Err(err);
+            }
+        }
+        unchecked::SegmentTag::Miss => {
+            crate::diagnostics::count!(fast_segment_miss_exits);
+            let miss_res = vm.dispatch_segment_miss::<false>(outcome.inst, authority_at_entry);
+            match miss_res {
+                Ok(None) => {}
+                Ok(Some(FrameExit::Completed(completion)))
+                    if vm.runtime.active_storage.frames.len() == base_len =>
+                {
+                    if vm.runtime.stack_policy.is_interrupted() {
+                        vm.runtime
+                            .stack_policy
+                            .js_frames_cell()
+                            .set(saved_js_frames);
+                        return Err(RuntimeError::interrupted());
+                    }
+                    let out = match completion {
+                        super::vm_result::Completion::Return(v) => Ok(v),
+                        _ => Err(RuntimeError {
+                            thrown: None,
+                            message: "unexpected suspension in non-generator frame".to_owned(),
+                        }),
+                    };
+                    if out.is_ok() {
+                        finish_shared_stack_direct_leaf(&mut vm);
+                    }
+                    vm.runtime
+                        .stack_policy
+                        .js_frames_cell()
+                        .set(saved_js_frames);
+                    return out;
+                }
+                Err(mut error) if vm.runtime.active_storage.frames.len() == base_len => {
+                    if vm.runtime.stack_policy.is_interrupted() {
+                        vm.runtime
+                            .stack_policy
+                            .js_frames_cell()
+                            .set(saved_js_frames);
+                        return Err(RuntimeError::interrupted());
+                    }
+                    vm.refine_segment_oob_error(&mut error);
+                    vm.runtime
+                        .stack_policy
+                        .js_frames_cell()
+                        .set(saved_js_frames);
+                    return Err(error);
+                }
+                Ok(Some(exit)) => {
+                    let policy = std::rc::Rc::clone(&vm.runtime.stack_policy);
+                    if let Err(err) = vm.settle_stacked_exit(Ok(exit), &policy) {
+                        vm.runtime
+                            .stack_policy
+                            .js_frames_cell()
+                            .set(saved_js_frames);
+                        return Err(err);
+                    }
+                }
+                Err(error) => {
+                    let policy = std::rc::Rc::clone(&vm.runtime.stack_policy);
+                    if let Err(err) = vm.settle_stacked_exit(Err(error), &policy) {
+                        vm.runtime
+                            .stack_policy
+                            .js_frames_cell()
+                            .set(saved_js_frames);
+                        return Err(err);
+                    }
+                }
+            }
+        }
+    }
+    // `vm.run()` -> `run_completion()` saves/restores `js_frames` via
+    // `scoped_js_frames()` and pushes every frame in `boundary_depth..frames.len()`;
+    // restore `saved_js_frames` so `run_completion` accounts for all live frames exactly once.
+    vm.runtime
+        .stack_policy
+        .js_frames_cell()
+        .set(saved_js_frames);
+    let result = vm.run();
+    if result.is_ok() {
+        finish_shared_stack_direct_leaf(&mut vm);
+    }
+    debug_assert_eq!(
+        vm.runtime.stack_policy.js_frames_cell().get(),
+        saved_js_frames
+    );
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn stage_t4_arguments(
+    storage: &mut super::frame_bank::FrameStorage,
+    top: usize,
+    callee_base: usize,
+    num_regs: usize,
+    copy_count: usize,
+    contiguous_param_base: u16,
+    arguments: &[Value],
+    lazy_args: bool,
+    has_inline_cells: bool,
+) -> bool {
+    if copy_count > 0 {
+        if contiguous_param_base != NO_REG {
+            let param_base = usize::from(contiguous_param_base);
+            let callee_regs = &mut storage.registers
+                [callee_base + param_base..callee_base + param_base + copy_count];
+            for (dst_slot, arg) in callee_regs.iter_mut().zip(arguments.iter()) {
+                super::frame_bank::store_into_undefined_slot(
+                    dst_slot,
+                    super::vm_bindings::clone_local_value(arg),
+                );
+            }
+        } else {
+            let (before, callee_tail) = storage.registers.split_at_mut(callee_base);
+            let Some(callee_fn) = (before[callee_base - PREFIX]).as_function() else {
+                unreachable!("pushed template callee");
+            };
+            let param_slots = &callee_fn
+                .bytecode
+                .as_deref()
+                .expect("checked bytecode")
+                .frame_template()
+                .expect("checked template")
+                .param_slots;
+            for (slot, arg) in param_slots.iter().take(copy_count).zip(arguments.iter()) {
+                super::frame_bank::store_into_undefined_slot(
+                    &mut callee_tail[*slot as usize],
+                    super::vm_bindings::clone_local_value(arg),
+                );
+            }
+        }
+    }
+    if lazy_args && !arguments.is_empty() {
+        let raw_dst = &mut storage.registers
+            [callee_base + num_regs..callee_base + num_regs + arguments.len()];
+        for (dst_slot, arg) in raw_dst.iter_mut().zip(arguments.iter()) {
+            super::frame_bank::store_into_undefined_slot(
+                dst_slot,
+                super::vm_bindings::clone_local_value(arg),
+            );
+        }
+    }
+    if has_inline_cells {
+        let bc = {
+            let func = storage.registers[callee_base - PREFIX]
+                .as_function()
+                .expect("checked callee function");
+            std::rc::Rc::clone(func.bytecode.as_ref().expect("checked bytecode"))
+        };
+        let tpl = bc.frame_template().expect("checked frame template");
+        return super::vm_call_fast::populate_inline_cells_for_frame(
+            storage,
+            top,
+            callee_base,
+            tpl,
+            &bc,
+        );
+    }
+    true
+}
+
+#[allow(clippy::too_many_arguments)]
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline)]
 fn push_shared_stack_direct_leaf<'s>(
     callee: Value,
-    this_value: Value,
+    recv: Value,
     target: Option<Value>,
     arguments: &[Value],
     runtime: &'s mut crate::context::RuntimeServices,
-    raw_kind: u8,
+    call_plan: u16,
     is_construct: bool,
+    boundary_depth: usize,
+    num_regs: usize,
+    width: usize,
+    lexical_this: bool,
+    copy_count: usize,
+    contiguous_param_base: u16,
 ) -> Result<Vm<'static, 's>, RuntimeError> {
-    let Some(func) = callee.as_function() else {
-        unreachable!("eval_shared_stack_direct_leaf requires a Function callee");
-    };
-    let (width, uses_this, lexical_this, copy_count, contiguous_param_base) = {
-        let bc = func
-            .bytecode
-            .as_deref()
-            .expect("checked direct-leaf bytecode");
-        let tpl = bc
-            .direct_leaf_template()
-            .expect("checked direct-leaf template");
-        (
-            usize::from(tpl.num_registers),
-            tpl.uses_this,
-            func.lexical_this,
-            arguments.len().min(tpl.param_slots.len()),
-            tpl.contiguous_param_base,
-        )
-    };
-    let recv = if is_construct {
-        this_value
-    } else {
-        super::frame_bank::receiver(func, Some(this_value), uses_this, runtime)
-    };
-    let boundary_depth = Vm::prepare_active_storage(runtime);
+    let lazy_args = (call_plan & super::vm_call_fast::PLAN_LAZY_ARGUMENTS) != 0;
+    let has_inline_cells = (call_plan & super::vm_call_fast::PLAN_HAS_INLINE_CELLS) != 0;
     let base_flags = if is_construct {
         super::frame_bank::CONSTRUCT
+    } else {
+        0
+    } | if lazy_args {
+        super::frame_bank::LAZY_ARGUMENTS
     } else {
         0
     };
@@ -243,41 +681,18 @@ fn push_shared_stack_direct_leaf<'s>(
             return Err(err);
         }
     };
-    if copy_count > 0 {
-        if contiguous_param_base != NO_REG {
-            let param_base = usize::from(contiguous_param_base);
-            let callee_regs = &mut runtime.active_storage.registers
-                [callee_base + param_base..callee_base + param_base + copy_count];
-            for (dst_slot, arg) in callee_regs.iter_mut().zip(arguments.iter()) {
-                // Fresh callee window is guaranteed `Value::Undefined` by `push_clean_direct_leaf`,
-                // and contiguous parameter slots `param_base..param_base + copy_count` are pairwise distinct.
-                super::frame_bank::store_into_undefined_slot(
-                    dst_slot,
-                    super::vm_bindings::clone_local_value(arg),
-                );
-            }
-        } else {
-            let (before, callee_tail) = runtime.active_storage.registers.split_at_mut(callee_base);
-            let Some(callee_fn) = (before[callee_base - PREFIX]).as_function() else {
-                unreachable!("pushed direct-leaf callee");
-            };
-            let param_slots = &callee_fn
-                .bytecode
-                .as_deref()
-                .expect("checked bytecode")
-                .direct_leaf_template()
-                .expect("checked template")
-                .param_slots;
-            for (slot, arg) in param_slots.iter().take(copy_count).zip(arguments.iter()) {
-                // Fresh callee window is guaranteed `Value::Undefined` by `push_clean_direct_leaf`,
-                // and `compute_direct_leaf_template` rejects duplicate parameter slots.
-                super::frame_bank::store_into_undefined_slot(
-                    &mut callee_tail[*slot as usize],
-                    super::vm_bindings::clone_local_value(arg),
-                );
-            }
-        }
-    }
+    let top = runtime.active_storage.frames.len() - 1;
+    let _ = stage_t4_arguments(
+        &mut runtime.active_storage,
+        top,
+        callee_base,
+        num_regs,
+        copy_count,
+        contiguous_param_base,
+        arguments,
+        lazy_args,
+        has_inline_cells,
+    );
     let mut vm = Vm {
         runtime,
         root_bytecode: None,
@@ -285,7 +700,7 @@ fn push_shared_stack_direct_leaf<'s>(
         active: ActiveFrameCache::default(),
         boundary_depth,
     };
-    vm.finalize_direct_leaf_push_from_top(raw_kind);
+    vm.finalize_direct_leaf_push_from_top(call_plan);
     Ok(vm)
 }
 
@@ -297,6 +712,7 @@ fn finish_shared_stack_direct_leaf(vm: &mut Vm<'_, '_>) {
     if storage.frames.len() == boundary_depth + 1
         && (storage.frames[boundary_depth].flags & super::frame_bank::CLEAN_SIMPLE) != 0
     {
+        let flags = storage.frames[boundary_depth].flags;
         let base = storage.frames[boundary_depth].base as usize;
         let frame_width = usize::from(storage.frames[boundary_depth].width);
         let aux_idx = storage.frames[boundary_depth].aux_idx();
@@ -310,11 +726,17 @@ fn finish_shared_stack_direct_leaf(vm: &mut Vm<'_, '_>) {
         let (before_frame, frame_tail) = storage.registers.split_at_mut(base);
         let prefix = &before_frame[base - PREFIX..base];
         let bc = frame_access::resolve_frame_bytecode(false, None, prefix, program);
+        let num_regs = usize::from(bc.reg_code.num_registers);
         super::frame_bank::clear_written(
-            &mut frame_tail[..frame_width],
+            &mut frame_tail[..num_regs.min(frame_width)],
             &bc.reg_code.written_ranges,
             storage.poison,
         );
+        if (flags & super::frame_bank::LAZY_ARGUMENTS) != 0 && frame_width > num_regs {
+            for slot in &mut frame_tail[num_regs..frame_width] {
+                super::frame_bank::clear_slot(slot);
+            }
+        }
         let _ = storage.pop();
     }
 }

@@ -21,8 +21,9 @@ use crate::{
 use super::super::frame_bank::{
     CLEAN_GLOBAL_SCRIPT, CLEAN_SIMPLE, DIRECT_EVAL_WITH_STACK, DIRECT_MUTABLE_UPVALUES,
     EXEC_STATIC_ACTIVE, ExecFrame, FAST_CAPTURED_CELLS, FAST_RECEIVED_INDEX_BITS, HAS_GLOBAL_ROOT,
-    HAS_MODULE_IMPORTS, LEXICAL_THIS, PREFIX, PROMOTE_GLOBAL_SLOTS, PROMOTE_RO_UPVALUES,
-    READONLY_UPVALUES, REFERENCE_HOOKS, ROOT_FULL_ENV, STOP_AT_PROLOGUE, STRICT, store_slot,
+    HAS_INLINE_CELLS, HAS_MODULE_IMPORTS, LAZY_ARGUMENTS, LEXICAL_THIS, PREFIX,
+    PROMOTE_GLOBAL_SLOTS, PROMOTE_RO_UPVALUES, READONLY_UPVALUES, REFERENCE_HOOKS, ROOT_FULL_ENV,
+    STRICT, clear_slot, store_slot,
 };
 use super::super::frame_program::FrameBytecode;
 use super::super::reference_admission::AdmissionContext;
@@ -292,6 +293,7 @@ pub(in crate::bytecode) struct ColdFrame {
     pub(in crate::bytecode) realm_binding_generation: u64,
     pub(in crate::bytecode) active_reference_count: u16,
     pub(in crate::bytecode) binding_scope_raw: u16,
+    pub(in crate::bytecode) stop_at_prologue: bool,
     pub(in crate::bytecode) local_upvalues: Vec<Option<BindingCell>>,
     pub(in crate::bytecode) local_init_extra: Vec<bool>,
     pub(in crate::bytecode) upvalues: Vec<BindingCell>,
@@ -323,6 +325,7 @@ impl Default for ColdFrame {
             realm_binding_generation: 0,
             active_reference_count: 0,
             binding_scope_raw: NO_BINDING_SCOPE,
+            stop_at_prologue: false,
             local_upvalues: Vec::new(),
             local_init_extra: Vec::new(),
             upvalues: Vec::new(),
@@ -414,6 +417,7 @@ impl ColdFrame {
         self.realm_binding_generation = 0;
         self.active_reference_count = 0;
         self.binding_scope_raw = NO_BINDING_SCOPE;
+        self.stop_at_prologue = false;
         self.local_upvalues.clear();
         self.local_init_extra.clear();
         self.upvalues.clear();
@@ -824,16 +828,15 @@ impl<'a> Vm<'a, '_> {
 
     #[inline(always)]
     pub(in crate::bytecode) fn stop_at_prologue(&self) -> bool {
-        (self.top_header().flags & STOP_AT_PROLOGUE) != 0
+        self.cold().is_some_and(|cold| cold.stop_at_prologue)
     }
 
     #[inline(always)]
     pub(in crate::bytecode) fn set_stop_at_prologue(&mut self, value: bool) {
-        let flags = &mut self.top_header_mut().flags;
         if value {
-            *flags |= STOP_AT_PROLOGUE;
-        } else {
-            *flags &= !STOP_AT_PROLOGUE;
+            self.cold_mut().stop_at_prologue = true;
+        } else if let Some(cold) = self.cold_opt_mut() {
+            cold.stop_at_prologue = false;
         }
     }
 
@@ -1036,7 +1039,7 @@ impl<'a> Vm<'a, '_> {
     pub(in crate::bytecode) fn direct_readonly_upvalue_slots(&self) -> u128 {
         if (self.top_header().flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0 {
             let bc = self.current_bytecode();
-            bc.direct_leaf_template().map_or_else(
+            bc.frame_template().map_or_else(
                 || bc.direct_readonly_received_upvalue_slots().unwrap_or(0),
                 |tpl| tpl.received_upvalue_mask,
             )
@@ -1051,7 +1054,7 @@ impl<'a> Vm<'a, '_> {
         let storage = &self.runtime.active_storage;
         let header = &storage.frames[top];
         let flags = header.flags;
-        if (flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0 {
+        if (flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES | HAS_INLINE_CELLS)) != 0 {
             let base = header.base as usize;
             let prefix = &storage.registers[base - PREFIX..base];
             if let Some(owner) = (prefix[0]).as_function() {
@@ -1065,14 +1068,31 @@ impl<'a> Vm<'a, '_> {
                         storage.frame_program(top),
                     )
                 };
-                if slot < FAST_RECEIVED_INDEX_BITS {
-                    let idx = bytecode.fast_received_index[slot];
-                    if idx != u8::MAX {
-                        return owner.upvalues.get(idx as usize);
+                if (flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0 {
+                    if slot < FAST_RECEIVED_INDEX_BITS {
+                        let idx = bytecode.fast_received_index[slot];
+                        if idx != u8::MAX {
+                            return owner.upvalues.get(idx as usize);
+                        }
+                    } else if let Some(&Some(index)) =
+                        bytecode.binding_plan.received_indices.get(slot)
+                    {
+                        return owner.upvalues.get(index);
                     }
-                } else if let Some(&Some(index)) = bytecode.binding_plan.received_indices.get(slot)
+                }
+                if (flags & HAS_INLINE_CELLS) != 0
+                    && slot < 64
+                    && let Some(tpl) = bytecode.frame_template()
                 {
-                    return owner.upvalues.get(index);
+                    let cidx = tpl.fast_cell_index[slot];
+                    if cidx != u8::MAX && prefix[3].as_number().is_some() {
+                        let cell_base =
+                            crate::bytecode::frame_bank::unpack_inline_cell_base(&prefix[3]);
+                        return storage
+                            .cells
+                            .get(cell_base + usize::from(cidx))
+                            .and_then(Option::as_ref);
+                    }
                 }
             }
         }
@@ -1128,10 +1148,147 @@ impl<'a> Vm<'a, '_> {
             cold.local_init_extra.resize(num_locals - 128, false);
         }
         let top = self.top_index();
-        self.runtime.active_storage.frames[top].flags &=
-            !(CLEAN_SIMPLE | FAST_CAPTURED_CELLS | PROMOTE_RO_UPVALUES | EXEC_STATIC_ACTIVE);
+        self.migrate_special_template_state_to_cold(top, &mut cold);
+        self.runtime.active_storage.frames[top].flags &= !(CLEAN_SIMPLE
+            | FAST_CAPTURED_CELLS
+            | PROMOTE_RO_UPVALUES
+            | EXEC_STATIC_ACTIVE
+            | HAS_INLINE_CELLS
+            | LAZY_ARGUMENTS);
         self.runtime.active_storage.frames[top].active_ptr = std::ptr::null_mut();
         self.runtime.active_storage.set_frame_cold(top, Some(cold));
+    }
+
+    /// Migrates any `HAS_INLINE_CELLS` cells and/or `LAZY_ARGUMENTS` raw-arg
+    /// tail on frame `top` into `cold`, clearing `prefix[3]` / raw-arg tail and
+    /// stripping `HAS_INLINE_CELLS | LAZY_ARGUMENTS` from `frames[top].flags`.
+    #[cold]
+    #[inline(never)]
+    pub(in crate::bytecode) fn migrate_special_template_state_to_cold(
+        &mut self,
+        top: usize,
+        cold: &mut ColdFrame,
+    ) {
+        let flags = self.runtime.active_storage.frames[top].flags;
+        let base = self.runtime.active_storage.frames[top].base as usize;
+
+        if (flags & HAS_INLINE_CELLS) != 0 {
+            let cell_base = crate::bytecode::frame_bank::unpack_inline_cell_base(
+                &self.runtime.active_storage.registers[base - PREFIX + 3],
+            );
+            let callee = self.runtime.active_storage.registers[base - PREFIX]
+                .as_function()
+                .expect("HAS_INLINE_CELLS frame carries callee")
+                .clone();
+            let bc = callee.bytecode.as_deref().expect("callee bytecode");
+            let tpl = bc.frame_template().expect("HAS_INLINE_CELLS template");
+            if cold.local_upvalues.len() < bc.locals.len() {
+                cold.local_upvalues.resize_with(bc.locals.len(), || None);
+            }
+            for (cidx, &slot) in tpl.cell_slots.iter().enumerate() {
+                let cell = self.runtime.active_storage.cells[cell_base + cidx].take();
+                cold.local_upvalues[usize::from(slot)] = cell;
+            }
+            clear_slot(&mut self.runtime.active_storage.registers[base - PREFIX + 3]);
+            if self.runtime.active_storage.cell_top == cell_base + tpl.cell_slots.len() {
+                self.runtime.active_storage.cell_top = cell_base;
+            }
+            self.runtime.active_storage.frames[top].flags &= !HAS_INLINE_CELLS;
+        }
+
+        if (flags & LAZY_ARGUMENTS) != 0 {
+            self.materialize_lazy_arguments_into_cold(top, cold);
+            self.runtime.active_storage.frames[top].flags &= !LAZY_ARGUMENTS;
+        }
+    }
+
+    /// Materializes a `LAZY_ARGUMENTS` frame's deferred `Arguments` object and
+    /// any sloppy mapped-parameter `BindingCell`s directly into `cold`.
+    #[cold]
+    #[inline(never)]
+    fn materialize_lazy_arguments_into_cold(&mut self, top: usize, cold: &mut ColdFrame) {
+        let base = self.runtime.active_storage.frames[top].base as usize;
+        let full_width = usize::from(self.runtime.active_storage.frames[top].width);
+        let callee = self.runtime.active_storage.registers[base - PREFIX]
+            .as_function()
+            .expect("LAZY_ARGUMENTS frame carries callee")
+            .clone();
+        let bc = callee.bytecode.as_deref().expect("callee bytecode");
+        let num_regs = usize::from(bc.reg_code.num_registers);
+        let arg_slot = bc
+            .binding_plan
+            .arguments_slot
+            .expect("LAZY_ARGUMENTS frame has arguments_slot");
+        let argc = full_width.saturating_sub(num_regs);
+        let mut raw_args = Vec::with_capacity(argc);
+        for slot in &mut self.runtime.active_storage.registers[base + num_regs..base + full_width] {
+            raw_args.push(std::mem::replace(slot, Value::undefined()));
+        }
+        self.runtime.active_storage.frames[top].width = num_regs as u16;
+        if cold.local_upvalues.len() < bc.locals.len() {
+            cold.local_upvalues.resize_with(bc.locals.len(), || None);
+        }
+        let sloppy_mapped = !callee.is_strict && callee.params.is_simple();
+        let mut mapped: Vec<Option<BindingCell>> = Vec::with_capacity(argc);
+        for (index, val_slot) in raw_args.iter_mut().enumerate() {
+            if sloppy_mapped && let Some(pslot) = bc.mapped_argument_slot(index) {
+                let cell = cold.local_upvalues[pslot]
+                    .get_or_insert_with(|| {
+                        let cur_val = std::mem::replace(
+                            &mut self.runtime.active_storage.registers[base + pslot],
+                            Value::undefined(),
+                        );
+                        let meta = bc
+                            .binding_meta(pslot)
+                            .expect("mapped parameter binding metadata");
+                        let c = BindingCell::with_metadata(meta, Some(cur_val));
+                        if pslot < 128 {
+                            let bit = 1_u128 << pslot;
+                            self.active.authoritative_slots &= !bit;
+                            self.active.local_init_mask &= !bit;
+                            if c.validates_initialized_mutable(&bc.locals[pslot].name) {
+                                self.active.initialized_mutable_slots |= bit;
+                            }
+                        }
+                        c
+                    })
+                    .clone();
+                *val_slot = Value::undefined();
+                mapped.push(Some(cell));
+            } else {
+                mapped.push(None);
+            }
+        }
+        let args_value =
+            crate::function::ArgumentsRecipe::materialize_direct(&callee, raw_args, mapped);
+        let args_cell = BindingCell::with_metadata(
+            bc.binding_meta(arg_slot)
+                .expect("arguments binding metadata"),
+            Some(args_value),
+        );
+        cold.local_upvalues[arg_slot] = Some(args_cell);
+        if arg_slot < 128 {
+            let bit = 1_u128 << arg_slot;
+            self.active.authoritative_slots &= !bit;
+            self.active.local_init_mask &= !bit;
+        }
+        self.active
+            .recompute_fast_local_masks(bc.mutable_mask(), bc.locals.len(), false);
+        cold.local_init_mask = self.active.local_init_mask;
+        cold.authoritative_slots = self.active.authoritative_slots;
+        cold.initialized_mutable_slots = self.active.initialized_mutable_slots;
+        self.active.slow_flags |= super::SLOW_AUTHORITY;
+        #[cfg(debug_assertions)]
+        {
+            self.active.authority_changed_in_segment = true;
+        }
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn ensure_lazy_arguments_materialized(&mut self) {
+        if (self.top_header().flags & LAZY_ARGUMENTS) != 0 {
+            self.demote_clean_simple_to_cold();
+        }
     }
 
     /// Saves hot `self.active` state back into the active top frame's header or
@@ -1148,8 +1305,17 @@ impl<'a> Vm<'a, '_> {
         if (flags & CLEAN_SIMPLE) != 0 {
             debug_assert!(self.runtime.active_storage.frame_cold(idx).is_none());
             if (flags & EXEC_STATIC_ACTIVE) == 0 {
-                self.runtime.active_storage.frames[idx]
-                    .set_aux_or_written(self.active.local_init_mask as u32);
+                let mask = self.active.local_init_mask as u32;
+                if (flags & HAS_INLINE_CELLS) != 0 {
+                    let base = self.runtime.active_storage.frames[idx].base as usize;
+                    let cell_base = crate::bytecode::frame_bank::unpack_inline_cell_base(
+                        &self.runtime.active_storage.registers[base - PREFIX + 3],
+                    );
+                    self.runtime.active_storage.registers[base - PREFIX + 3] =
+                        crate::bytecode::frame_bank::pack_inline_cell_prefix3(cell_base, mask);
+                } else {
+                    self.runtime.active_storage.frames[idx].set_aux_or_written(mask);
+                }
             }
         } else {
             self.flush_active_to_cold_at(idx);
@@ -1191,8 +1357,8 @@ impl<'a> Vm<'a, '_> {
                 if func.realm_upvalue_slots != 0 {
                     let bc = func.bytecode.as_deref().expect("active callee bytecode");
                     let tpl = bc
-                        .direct_leaf_template()
-                        .expect("CLEAN_SIMPLE frame has DirectLeafTemplate");
+                        .frame_template()
+                        .expect("CLEAN_SIMPLE frame has FrameTemplate");
                     active.realm_binding_slots =
                         func.realm_upvalue_slots & tpl.received_upvalue_mask;
                 }
@@ -1206,20 +1372,21 @@ impl<'a> Vm<'a, '_> {
             };
             let bc = func.bytecode.as_deref().expect("active callee bytecode");
             let tpl = bc
-                .direct_leaf_template()
-                .expect("CLEAN_SIMPLE frame has DirectLeafTemplate");
+                .frame_template()
+                .expect("CLEAN_SIMPLE frame has FrameTemplate");
             if header.aux_or_written() == tpl.local_init_mask as u32 {
                 let upv_flags = header.flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES);
                 let (initialized_mutable_slots, realm_binding_slots) = if upv_flags == 0 {
-                    (0_u128, 0_u128)
+                    (tpl.cell_init_mutable_mask, 0_u128)
                 } else {
-                    let ims = if (upv_flags & DIRECT_MUTABLE_UPVALUES) != 0
-                        && func.has_initialized_mutable_upvalues()
-                    {
-                        tpl.initialized_mutable_cells
-                    } else {
-                        0
-                    };
+                    let ims = tpl.cell_init_mutable_mask
+                        | if (upv_flags & DIRECT_MUTABLE_UPVALUES) != 0
+                            && func.has_initialized_mutable_upvalues()
+                        {
+                            tpl.initialized_mutable_cells
+                        } else {
+                            0
+                        };
                     (ims, func.realm_upvalue_slots & tpl.received_upvalue_mask)
                 };
                 self.active = ActiveFrameCache {
@@ -1258,22 +1425,30 @@ impl<'a> Vm<'a, '_> {
         };
         let bc = func.bytecode.as_deref().expect("active callee bytecode");
         let tpl = bc
-            .direct_leaf_template()
-            .expect("CLEAN_SIMPLE frame has DirectLeafTemplate");
+            .frame_template()
+            .expect("CLEAN_SIMPLE frame has FrameTemplate");
         let upv_flags = header.flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES);
         let (initialized_mutable_slots, realm_binding_slots) = if upv_flags == 0 {
-            (0_u128, 0_u128)
+            (tpl.cell_init_mutable_mask, 0_u128)
         } else {
-            let ims = if (upv_flags & DIRECT_MUTABLE_UPVALUES) != 0
-                && func.has_initialized_mutable_upvalues()
-            {
-                tpl.initialized_mutable_cells
-            } else {
-                0
-            };
+            let ims = tpl.cell_init_mutable_mask
+                | if (upv_flags & DIRECT_MUTABLE_UPVALUES) != 0
+                    && func.has_initialized_mutable_upvalues()
+                {
+                    tpl.initialized_mutable_cells
+                } else {
+                    0
+                };
             (ims, func.realm_upvalue_slots & tpl.received_upvalue_mask)
         };
-        let init = (tpl.local_init_mask & !0xffff_ffff_u128) | u128::from(header.aux_or_written());
+        let init_lo = if (header.flags & HAS_INLINE_CELLS) != 0 {
+            crate::bytecode::frame_bank::unpack_inline_cell_init_mask(
+                &self.runtime.active_storage.registers[base - PREFIX + 3],
+            )
+        } else {
+            header.aux_or_written()
+        };
+        let init = (tpl.local_init_mask & !0xffff_ffff_u128) | u128::from(init_lo);
         let auth = tpl.base_authoritative_slots;
         let fast_store = tpl.fast_store_locals;
         let fast_read = auth & init;

@@ -12,7 +12,8 @@ use crate::{
     Bytecode, Function, NativeFunction, ObjectRef, RuntimeError, Value,
     bytecode::{
         DirectCallSlots, DirectCallUpvalues, eval_call_bytecode, eval_function_bytecode,
-        eval_shared_stack_direct_leaf, fast_call_kind_if_admitted, fast_construct_kind_if_admitted,
+        eval_shared_stack_direct_leaf, frame_call_plan_if_admitted,
+        frame_construct_plan_if_admitted,
     },
     native::call_native_function,
 };
@@ -205,9 +206,24 @@ pub(crate) fn call_with_arguments(
         // Native callbacks use the same callee-owned direct entry as VM
         // calls. Bodies needing dynamic scope, suspension or a general
         // prologue retain the prepared-frame route below.
-        if !is_construct && is_direct_leaf_function(callee) {
-            crate::diagnostics::count!(ordinary_call_forwardings);
-            return call_direct_leaf_function(callee.clone(), this_value, argument_values, env);
+        if !is_construct {
+            if let Some(plan) = frame_call_plan_if_admitted(function) {
+                crate::diagnostics::count!(ordinary_call_forwardings);
+                crate::diagnostics::count!(direct_leaf_frames);
+                return eval_shared_stack_direct_leaf(
+                    callee.clone(),
+                    this_value,
+                    None,
+                    argument_values,
+                    env.runtime,
+                    plan,
+                    false,
+                );
+            }
+            if is_direct_leaf_function(callee) {
+                crate::diagnostics::count!(ordinary_call_forwardings);
+                return call_direct_leaf_function(callee.clone(), this_value, argument_values, env);
+            }
         }
         crate::diagnostics::count!(generic_call_frames);
         let prepared = prepare_bytecode_call(
@@ -234,8 +250,23 @@ pub(crate) fn call_function_slice(
 ) -> Result<Value, RuntimeError> {
     // Preserve the base callback route: admitted JS bodies never enter the
     // general dispatcher's large generator/async/prepared-frame stack frame.
-    if is_direct_leaf_function(callee) {
-        return call_direct_leaf_function(callee.clone(), this_value, argument_values, env);
+    if let Some(function) = callee.as_function() {
+        if let Some(plan) = frame_call_plan_if_admitted(function) {
+            crate::diagnostics::count!(ordinary_call_attempts);
+            crate::diagnostics::count!(direct_leaf_frames);
+            return eval_shared_stack_direct_leaf(
+                callee.clone(),
+                this_value,
+                None,
+                argument_values,
+                env.runtime,
+                plan,
+                false,
+            );
+        }
+        if is_direct_leaf_fn(function) {
+            return call_direct_leaf_function(callee.clone(), this_value, argument_values, env);
+        }
     }
     call_with_arguments(callee, this_value, argument_values, env, false, None)
 }
@@ -347,14 +378,14 @@ pub(crate) fn call_direct_leaf_function(
         unreachable!("direct leaf predicate only accepts functions");
     };
     crate::diagnostics::count!(direct_leaf_frames);
-    if let Some(raw_kind) = fast_call_kind_if_admitted(function) {
+    if let Some(plan) = frame_call_plan_if_admitted(function) {
         return eval_shared_stack_direct_leaf(
             callee,
             this_value,
             None,
             argument_values,
             env.runtime,
-            raw_kind,
+            plan,
             false,
         );
     }
@@ -405,13 +436,16 @@ pub(crate) fn try_construct_direct_leaf_function(
     if function.native.is_some() || function.bound.is_some() || !function.constructable {
         return None;
     }
+    let construct_plan = frame_construct_plan_if_admitted(function);
     let class_fields = if function.is_class_constructor {
-        if !is_direct_construct_class(function) || !lexical_scope_admits_entry(function) {
+        if construct_plan.is_none()
+            && (!is_direct_construct_class(function) || !lexical_scope_admits_entry(function))
+        {
             return None;
         }
         Some(function.instance_elements())
     } else {
-        if !is_direct_leaf_function(callee) {
+        if construct_plan.is_none() && !is_direct_leaf_function(callee) {
             return None;
         }
         None
@@ -429,14 +463,14 @@ pub(crate) fn try_construct_direct_leaf_function(
     {
         return Some(Err(error));
     }
-    let result = if let Some(raw_kind) = fast_construct_kind_if_admitted(function) {
+    let result = if let Some(plan) = construct_plan {
         eval_shared_stack_direct_leaf(
             callee.clone(),
             Value::object(receiver.clone()),
             Some(callee.clone()),
             argument_values,
             env.runtime,
-            raw_kind,
+            plan,
             true,
         )
     } else {
@@ -482,6 +516,73 @@ pub(crate) fn try_construct_direct_leaf_function(
     })
 }
 
+/// Whether every instance element of a base class is a public string-keyed
+/// field with a constant or direct-leaf initializer (independent of body
+/// `can_seed_base_class_constructor_slots`, so `FrameTemplate` constructors
+/// with inline cells or lazy `arguments` can also reuse this check).
+pub(crate) fn class_has_only_direct_public_fields(function: &Function) -> bool {
+    function
+        .instance_elements()
+        .iter()
+        .all(|element| match element {
+            InstanceElementInitializer::PublicField(field) => {
+                field.shared_string_key().is_some()
+                    && field.initializer.as_ref().is_none_or(|thunk| {
+                        thunk
+                            .bytecode
+                            .as_ref()
+                            .is_some_and(|bytecode| bytecode.constant_return().is_some())
+                            || is_direct_leaf_function(&Value::function(thunk.clone()))
+                    })
+            }
+            InstanceElementInitializer::PrivateElement(_) => false,
+        })
+}
+
+/// Whether every instance element of a base class is a public string-keyed
+/// field with a proven primitive constant initializer, allowing side-effect-free
+/// installation inside Phase-1 `RegOp::New`.
+pub(crate) fn has_only_constant_public_fields(function: &Function) -> bool {
+    function
+        .instance_elements()
+        .iter()
+        .all(|element| constant_public_field(element).is_some())
+}
+
+/// Installs all constant-only public fields of a base class onto a freshly
+/// allocated `receiver` in Phase 1 without running any JS code. Returns
+/// `false` if any field cannot be installed via the fast ordinary-object path
+/// (e.g., duplicate keys or non-ordinary shape), allowing the caller to fall
+/// back to Phase 2 before mutating caller registers.
+#[inline(never)]
+pub(crate) fn try_install_constant_public_fields(
+    function: &Function,
+    receiver: &ObjectRef,
+) -> bool {
+    let elements = function.instance_elements();
+    match elements.len() {
+        0 => true,
+        1 => {
+            let Some((key, value, plan)) = constant_public_field(&elements[0]) else {
+                return false;
+            };
+            receiver.install_shared_class_field(key, value, plan)
+        }
+        _ => {
+            if !elements
+                .iter()
+                .all(|element| constant_public_field(element).is_some())
+            {
+                return false;
+            }
+            let fields = elements
+                .iter()
+                .map(|element| constant_public_field(element).expect("verified constant field"));
+            receiver.install_constant_class_fields(fields)
+        }
+    }
+}
+
 /// Whether `new` on a class constructor may take the direct-leaf construct
 /// path: a base class whose body the slot-seeding predicate admits and whose
 /// instance elements are all public string-keyed fields with initializers
@@ -496,22 +597,7 @@ pub(crate) fn is_direct_construct_class(function: &Function) -> bool {
             .bytecode
             .as_ref()
             .is_some_and(|bytecode| can_seed_base_class_constructor_slots(function, bytecode))
-        && function
-            .instance_elements()
-            .iter()
-            .all(|element| match element {
-                InstanceElementInitializer::PublicField(field) => {
-                    field.shared_string_key().is_some()
-                        && field.initializer.as_ref().is_none_or(|thunk| {
-                            thunk
-                                .bytecode
-                                .as_ref()
-                                .is_some_and(|bytecode| bytecode.constant_return().is_some())
-                                || is_direct_leaf_function(&Value::function(thunk.clone()))
-                        })
-                }
-                InstanceElementInitializer::PrivateElement(_) => false,
-            });
+        && class_has_only_direct_public_fields(function);
     function.direct_construct_eligible.set(Some(eligible));
     eligible
 }

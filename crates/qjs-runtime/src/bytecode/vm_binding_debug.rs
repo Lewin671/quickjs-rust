@@ -63,7 +63,7 @@ impl Vm<'_, '_> {
                 "CLEAN_SIMPLE flag must match cold.is_none()"
             );
             if (self.top_header().flags & super::frame_bank::CLEAN_SIMPLE) != 0
-                && let Some(tpl) = bc.direct_leaf_template()
+                && let Some(tpl) = bc.frame_template()
             {
                 debug_assert_eq!(
                     self.active.local_init_mask >> 32,
@@ -269,7 +269,7 @@ mod tests {
             panic!("expected closure");
         };
         let bc = inc.bytecode.as_ref().expect("closure bytecode");
-        let tpl = bc.direct_leaf_template().expect("direct-leaf template");
+        let tpl = bc.frame_template().expect("frame template");
         assert_ne!(
             tpl.initialized_mutable_cells, 0,
             "propagated initialized_mutable_cells must be reflected in DirectLeafTemplate"

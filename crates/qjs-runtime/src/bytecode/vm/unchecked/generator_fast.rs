@@ -17,13 +17,14 @@ use super::exec_frame::{
     ActiveRef, ExecCtx, ExecFrameRef, FastSegmentRunner, SegmentOutcome, flush_cold_active_cold,
 };
 use super::exec_frame_entry::{
-    MIN_FRAME_HEADROOM, MIN_REG_HEADROOM, commit_switched_frames_cold, demote_promoted_ro_frames,
-    reserve_fast_headroom,
+    MIN_CELL_HEADROOM, MIN_FRAME_HEADROOM, MIN_REG_HEADROOM, commit_switched_frames_cold,
+    demote_promoted_ro_frames, reserve_fast_headroom,
 };
 use super::{Brand, Pc, RegWindow, SegmentTag};
 use crate::bytecode::frame_bank::{
     CLEAN_SIMPLE, EXEC_ENTRY_FRAME, EXEC_HAS_COLD_ENV, EXEC_IN_SEGMENT, EXEC_IS_ROOT,
-    EXEC_STATIC_ACTIVE, EXEC_TRANSIENT_FLAGS, EntryColdEnv, FrameStorage, HAS_AUX, PREFIX,
+    EXEC_STATIC_ACTIVE, EXEC_TRANSIENT_FLAGS, EntryColdEnv, FrameStorage, HAS_AUX,
+    HAS_INLINE_CELLS, PREFIX, pack_inline_cell_prefix3, unpack_inline_cell_base,
 };
 use crate::bytecode::ir::Bytecode;
 use crate::bytecode::reg_code::{RegInst, RegOp};
@@ -170,6 +171,7 @@ pub(in crate::bytecode::vm) fn resume_fast_generator_segment<
         let top_end = base + width;
         if storage.frames.capacity() - storage.frames.len() < MIN_FRAME_HEADROOM
             || storage.registers.len() - top_end < MIN_REG_HEADROOM
+            || storage.cells.len() - storage.cell_top < MIN_CELL_HEADROOM
         {
             reserve_fast_headroom(storage, top_end);
         }
@@ -181,6 +183,8 @@ pub(in crate::bytecode::vm) fn resume_fast_generator_segment<
     let frame_base = storage.frames.as_mut_ptr();
     let regs_total_len = storage.registers.len();
     let regs_base = storage.registers.as_mut_ptr();
+    let cells_total_len = storage.cells.len();
+    let cells_base = storage.cells.as_mut_ptr();
     #[cfg(debug_assertions)]
     let aux_len = storage.aux.len();
     let aux_base = storage.aux.as_mut_ptr();
@@ -217,6 +221,7 @@ pub(in crate::bytecode::vm) fn resume_fast_generator_segment<
         cold: cold_ptr,
         owner: owner_ptr,
         root_env: root_env_ptr,
+        cells_ptr: std::ptr::null(),
     };
     let cold_env_ptr: *mut EntryColdEnv = &mut cold_env_slot;
 
@@ -225,14 +230,17 @@ pub(in crate::bytecode::vm) fn resume_fast_generator_segment<
         .saturating_add(max_js_frames.saturating_sub(entry_js_frames))
         .min(frames_cap);
     // SAFETY: `frames_cap >= 1`, `base + width <= regs_total_len`, `entry_pc < insts_len`.
-    let (frame_limit, regs_ptr, regs_end, entry_pc_ptr) = unsafe {
+    let (frame_limit, regs_ptr, regs_end, cells_end, cells_next_init, entry_pc_ptr) = unsafe {
         (
             frame_base.add(limit_idx),
             regs_base.add(base),
             regs_base.add(regs_total_len),
+            cells_base.add(cells_total_len),
+            cells_base.add(storage.cell_top),
             code_base.add(entry_pc),
         )
     };
+    let cells_next = Cell::new(cells_next_init);
 
     let vm_active_ptr = vm_active as *mut ActiveFrameCache;
     let mut scratch_active_slot = std::mem::MaybeUninit::<ActiveFrameCache>::uninit();
@@ -273,6 +281,9 @@ pub(in crate::bytecode::vm) fn resume_fast_generator_segment<
         min_return_ptr: frame_base,
         regs_base,
         regs_end,
+        cells_base,
+        cells_end,
+        cells_next: &cells_next as *const Cell<*mut Option<crate::binding::BindingCell>>,
         aux_base,
         #[cfg(debug_assertions)]
         aux_len,
@@ -340,7 +351,13 @@ pub(in crate::bytecode::vm) fn resume_fast_generator_segment<
                 == CLEAN_SIMPLE
             {
                 let mask = (*(*end_ptr).active_ptr).local_init_mask as u32;
-                (*end_ptr).set_aux_or_written(mask);
+                if (end_flags & HAS_INLINE_CELLS) != 0 {
+                    let prefix3 = &mut *(*end_ptr).regs_ptr.sub(PREFIX).add(3);
+                    let cell_base = unpack_inline_cell_base(prefix3);
+                    *prefix3 = pack_inline_cell_prefix3(cell_base, mask);
+                } else {
+                    (*end_ptr).set_aux_or_written(mask);
+                }
                 (*end_ptr).active_ptr = std::ptr::null_mut();
             } else if (end_flags & (HAS_AUX | EXEC_ENTRY_FRAME | EXEC_HAS_COLD_ENV)) == HAS_AUX {
                 flush_cold_active_cold(end_ptr, aux_base);
@@ -353,9 +370,11 @@ pub(in crate::bytecode::vm) fn resume_fast_generator_segment<
         f0.active_ptr = saved_active_ptr;
     }
 
-    // SAFETY: `new_len <= frames_cap`, `ExecFrame: Copy`, and `0..new_len` are initialized.
+    // SAFETY: `new_len <= frames_cap`, `ExecFrame: Copy`, `0..new_len` are initialized,
+    // and `cells_next` lies within `storage.cells[..cells_total_len]`.
     unsafe {
         storage.frames.set_len(new_len);
+        storage.cell_top = cells_next.get().offset_from(cells_base) as usize;
     }
 
     if promoted_ro_count.get() != 0 {

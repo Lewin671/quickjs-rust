@@ -429,43 +429,44 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                             RegOp::Call => {
                                 let inst = fetched.narrow::<{ RegOp::Call as u8 }>();
                                 crate::diagnostics::count!(dispatched_call_construct_ops);
-                                let raw = inst.raw();
-                                let argc = raw.imm as usize;
-                                let discard = (raw.flags & 0x40) != 0;
-                                let eff_dst = if discard { NO_REG } else { raw.a };
                                 let callee_reg = inst.reg_b();
-                                if regs
-                                    .get(callee_reg)
-                                    .as_function()
-                                    .is_some_and(|f| f.native_entry.is_some())
-                                {
-                                    let tables = frame.tables();
-                                    if vm_fast_native::try_fast_native_slice_call_in_regs(
-                                        regs.as_slice_mut(&tables),
-                                        frame.realm(),
-                                        eff_dst,
-                                        None,
-                                        callee_reg.raw_u16(),
-                                        callee_reg.raw_u16() + 1,
-                                        argc,
-                                    ) {
-                                        break 'seq inst.step();
+                                match regs.classify_callee(callee_reg) {
+                                    unchecked::CalleeCheck::Native => {
+                                        let raw = inst.raw();
+                                        let argc = raw.imm as usize;
+                                        let discard = (raw.flags & 0x40) != 0;
+                                        let eff_dst = if discard { NO_REG } else { raw.a };
+                                        let tables = frame.tables();
+                                        if vm_fast_native::try_fast_native_slice_call_in_regs(
+                                            regs.as_slice_mut(&tables),
+                                            frame.realm(),
+                                            eff_dst,
+                                            None,
+                                            callee_reg.raw_u16(),
+                                            callee_reg.raw_u16() + 1,
+                                            argc,
+                                        ) {
+                                            break 'seq inst.step();
+                                        }
                                     }
-                                } else if !SLOW {
-                                    if let Some(nf) = ctx.try_fast_call(frame, pc.after_pc(), inst)
-                                    {
-                                        apply_frame_switch(
-                                            nf,
-                                            &mut frame,
-                                            &mut regs,
-                                            &mut active_ref,
-                                            &mut pc,
-                                            #[cfg(debug_assertions)]
-                                            &mut authority_at_entry,
-                                        );
-                                        continue 'frame;
+                                    unchecked::CalleeCheck::Js if !SLOW => {
+                                        if let Some(nf) =
+                                            ctx.try_fast_call(frame, pc.after_pc(), inst)
+                                        {
+                                            apply_frame_switch(
+                                                nf,
+                                                &mut frame,
+                                                &mut regs,
+                                                &mut active_ref,
+                                                &mut pc,
+                                                #[cfg(debug_assertions)]
+                                                &mut authority_at_entry,
+                                            );
+                                            continue 'frame;
+                                        }
+                                        crate::diagnostics::count!(in_dispatch_fast_call_fallbacks);
                                     }
-                                    crate::diagnostics::count!(in_dispatch_fast_call_fallbacks);
+                                    _ => {}
                                 }
                                 break 'dispatch;
                             }
@@ -515,36 +516,9 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                             }
                             RegOp::New => {
                                 crate::diagnostics::count!(dispatched_call_construct_ops);
-                                break 'dispatch;
-                            }
-                            RegOp::CallResolved => {
-                                let inst = fetched.narrow::<{ RegOp::CallResolved as u8 }>();
-                                crate::diagnostics::count!(dispatched_call_construct_ops);
-                                let raw = inst.raw();
-                                let argc = raw.imm as usize;
-                                let discard = (raw.flags & 0x40) != 0;
-                                let eff_dst = if discard { NO_REG } else { raw.a };
-                                let tables = frame.tables();
-                                if regs
-                                    .get_checked(raw.b as usize + 1, &tables)
-                                    .and_then(Value::as_function)
-                                    .is_some_and(|f| f.native_entry.is_some())
-                                {
-                                    if vm_fast_native::try_fast_native_slice_call_in_regs(
-                                        regs.as_slice_mut(&tables),
-                                        frame.realm(),
-                                        eff_dst,
-                                        Some(raw.b),
-                                        raw.b + 1,
-                                        raw.b + 2,
-                                        argc,
-                                    ) {
-                                        break 'seq inst.step();
-                                    }
-                                } else if !SLOW {
-                                    if let Some(nf) =
-                                        ctx.try_fast_call_resolved(frame, pc.after_pc(), inst)
-                                    {
+                                if !SLOW {
+                                    let inst = fetched.narrow::<{ RegOp::New as u8 }>();
+                                    if let Some(nf) = ctx.try_fast_new(frame, pc.after_pc(), inst) {
                                         apply_frame_switch(
                                             nf,
                                             &mut frame,
@@ -557,6 +531,49 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                         continue 'frame;
                                     }
                                     crate::diagnostics::count!(in_dispatch_fast_call_fallbacks);
+                                }
+                                break 'dispatch;
+                            }
+                            RegOp::CallResolved => {
+                                let inst = fetched.narrow::<{ RegOp::CallResolved as u8 }>();
+                                crate::diagnostics::count!(dispatched_call_construct_ops);
+                                match regs.classify_callee(inst.callee_reg()) {
+                                    unchecked::CalleeCheck::Native => {
+                                        let raw = inst.raw();
+                                        let argc = raw.imm as usize;
+                                        let discard = (raw.flags & 0x40) != 0;
+                                        let eff_dst = if discard { NO_REG } else { raw.a };
+                                        let tables = frame.tables();
+                                        if vm_fast_native::try_fast_native_slice_call_in_regs(
+                                            regs.as_slice_mut(&tables),
+                                            frame.realm(),
+                                            eff_dst,
+                                            Some(raw.b),
+                                            raw.b + 1,
+                                            raw.b + 2,
+                                            argc,
+                                        ) {
+                                            break 'seq inst.step();
+                                        }
+                                    }
+                                    unchecked::CalleeCheck::Js if !SLOW => {
+                                        if let Some(nf) =
+                                            ctx.try_fast_call_resolved(frame, pc.after_pc(), inst)
+                                        {
+                                            apply_frame_switch(
+                                                nf,
+                                                &mut frame,
+                                                &mut regs,
+                                                &mut active_ref,
+                                                &mut pc,
+                                                #[cfg(debug_assertions)]
+                                                &mut authority_at_entry,
+                                            );
+                                            continue 'frame;
+                                        }
+                                        crate::diagnostics::count!(in_dispatch_fast_call_fallbacks);
+                                    }
+                                    _ => {}
                                 }
                                 break 'dispatch;
                             }
@@ -1037,14 +1054,6 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                 }
                                 break 'dispatch;
                             }
-                            RegOp::RequireCallable => {
-                                let inst = fetched.narrow::<{ RegOp::RequireCallable as u8 }>();
-                                crate::diagnostics::count!(dispatched_general_ops);
-                                if regs.get(inst.reg_a()).as_function().is_some() {
-                                    break 'seq inst.step();
-                                }
-                                break 'dispatch;
-                            }
                             RegOp::BindingBoundary
                             | RegOp::Typeof
                             | RegOp::NewArray
@@ -1054,7 +1063,8 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                             | RegOp::ForInKeyIsEnumerable
                             | RegOp::GetIterator
                             | RegOp::IteratorClose
-                            | RegOp::IteratorStep => {
+                            | RegOp::IteratorStep
+                            | RegOp::RequireCallable => {
                                 crate::diagnostics::count!(dispatched_general_ops);
                                 let inst = fetched.narrow_inline_general();
                                 if inline_data::try_inline_general_op(regs.reborrow(), frame, inst)

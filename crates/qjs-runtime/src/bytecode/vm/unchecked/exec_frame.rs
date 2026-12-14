@@ -40,16 +40,17 @@ use std::ptr::NonNull;
 
 use super::{AfterPc, Brand, CodeRef, Pc, RegWindow, SegmentTag, VerifiedInsts, VerifiedTables};
 use crate::bytecode::frame_bank::{
-    CLEAN_SIMPLE, CONSTRUCT, CONSTRUCT_DERIVED, DIRECT_EVAL_WITH_STACK, DIRECT_MUTABLE_UPVALUES,
-    EXEC_ENTRY_FRAME, EXEC_HAS_COLD_ENV, EXEC_IN_SEGMENT, EXEC_IS_ROOT, EXEC_STATIC_ACTIVE,
-    EntryColdEnv, ExecFrame, FAST_CAPTURED_CELLS, FAST_RECEIVED_INDEX_BITS, FrameAux, HAS_AUX,
-    HAS_GLOBAL_ROOT, HAS_OWNER, NO_AUX, OwnerChunk, PREFIX, PROMOTE_EXTRA_GLOBALS,
-    PROMOTE_GLOBAL_SLOTS, PROMOTE_RO_UPVALUES, PROMOTED_GLOBALS, PROMOTED_RO_UPVALUES,
-    READONLY_UPVALUES, RECEIVER, TARGET, WRITTEN_RANGE_COUNT_MANY, WRITTEN_RANGE_COUNT_SHIFT,
-    clear_slot, store_slot,
+    BORROWED_ANCESTOR_DELTA_MASK, CLEAN_SIMPLE, CONSTRUCT, DIRECT_EVAL_WITH_STACK,
+    DIRECT_MUTABLE_UPVALUES, EXEC_ENTRY_FRAME, EXEC_HAS_COLD_ENV, EXEC_IN_SEGMENT, EXEC_IS_ROOT,
+    EXEC_STATIC_ACTIVE, EntryColdEnv, ExecFrame, FAST_CAPTURED_CELLS, FAST_RECEIVED_INDEX_BITS,
+    FrameAux, HAS_AUX, HAS_GLOBAL_ROOT, HAS_INLINE_CELLS, HAS_OWNER, LAZY_ARGUMENTS, NO_AUX,
+    OwnerChunk, PREFIX, PROMOTE_EXTRA_GLOBALS, PROMOTE_GLOBAL_SLOTS, PROMOTE_RO_UPVALUES,
+    PROMOTED_GLOBALS, PROMOTED_RO_UPVALUES, READONLY_UPVALUES, RECEIVER, TARGET,
+    WRITTEN_RANGE_COUNT_MANY, WRITTEN_RANGE_COUNT_SHIFT, clear_slot, pack_inline_cell_prefix3,
+    store_slot, unpack_inline_cell_base, unpack_inline_cell_init_mask,
 };
 use crate::bytecode::frame_stack::is_constructor_return_object;
-use crate::bytecode::ir::{Bytecode, DirectLeafTemplate};
+use crate::bytecode::ir::{Bytecode, FrameTemplate};
 use crate::bytecode::reg_code::{FLAG_SRC_LOCAL, NO_REG, RegInst};
 use crate::bytecode::vm::frame_access::{ALL_LOCALS_FAST_READ, compute_fast_local_flags};
 use crate::bytecode::vm::inline_data::FrameMeta;
@@ -58,9 +59,7 @@ use crate::bytecode::vm::promoted_globals::{
 };
 use crate::bytecode::vm::{ActiveFrameCache, ColdFrame, NO_BINDING_SCOPE};
 use crate::bytecode::vm_bindings::clone_local_value;
-use crate::bytecode::vm_call_fast::{
-    FAST_CALL_GLOBAL_ISOLATED, FAST_CALL_IN_DISPATCH, FAST_CALL_NO_THIS,
-};
+use crate::bytecode::vm_call_fast::{PLAN_GLOBAL_ISOLATED, PLAN_IN_DISPATCH, PLAN_NO_THIS};
 use crate::bytecode::vm_fast_native::try_fast_native_borrowed_args_values;
 use crate::context::{ActivationContext, Realm};
 use crate::property::atom::AtomDomain;
@@ -69,13 +68,19 @@ use crate::{Function, Value};
 pub(super) const PROMOTED_CALL_GUARD: u32 = PROMOTED_GLOBALS | PROMOTED_RO_UPVALUES;
 
 /// Single-bitmask gate for hot `EXEC_STATIC_ACTIVE` R0 return invariant.
-const R0_REQUIRE_MASK: u32 =
-    CLEAN_SIMPLE | CONSTRUCT | CONSTRUCT_DERIVED | TARGET | HAS_OWNER | HAS_AUX | EXEC_HAS_COLD_ENV;
+const R0_REQUIRE_MASK: u32 = CLEAN_SIMPLE
+    | CONSTRUCT
+    | TARGET
+    | HAS_OWNER
+    | HAS_AUX
+    | EXEC_HAS_COLD_ENV
+    | HAS_INLINE_CELLS
+    | LAZY_ARGUMENTS;
 
 /// Single-bitmask gate for general R0 return eligibility on `cur.flags` inside
-/// `try_fast_return_slow_cold` (admits `CONSTRUCT`, `TARGET`, `HAS_OWNER`, and
-/// `EXEC_HAS_COLD_ENV` on `CLEAN_SIMPLE` frames).
-const R0_SLOW_REQUIRE_MASK: u32 = CLEAN_SIMPLE | CONSTRUCT_DERIVED | HAS_AUX;
+/// `try_fast_return_slow_cold` (admits `CONSTRUCT`, `TARGET`, `HAS_OWNER`,
+/// `EXEC_HAS_COLD_ENV`, `HAS_INLINE_CELLS`, and `LAZY_ARGUMENTS` on `CLEAN_SIMPLE` frames).
+const R0_SLOW_REQUIRE_MASK: u32 = CLEAN_SIMPLE | HAS_AUX;
 
 /// Flags disqualifying a `HAS_AUX` `ColdFrame` caller from cross-segment R0
 /// return without exiting Phase 1 (active promotion, pending global promotion,
@@ -87,8 +92,8 @@ const COLD_CALLER_DISQUALIFY_MASK: u32 = DIRECT_EVAL_WITH_STACK
     | PROMOTE_EXTRA_GLOBALS;
 
 #[inline(always)]
-pub(super) fn pack_call_meta(raw_kind: u8, argc: usize, dst: u16) -> u64 {
-    u64::from(raw_kind) | (u64::from(argc as u8) << 8) | (u64::from(dst) << 16)
+pub(super) fn pack_call_meta(call_plan: u16, argc: usize, dst: u16) -> u64 {
+    u64::from(call_plan) | (u64::from(argc as u16) << 16) | (u64::from(dst) << 32)
 }
 
 /// Outcome returned by `enter_fast_segment` / `resume_fast_generator_segment`
@@ -108,14 +113,12 @@ pub(in crate::bytecode) struct SegmentOutcome {
 #[inline(always)]
 pub(super) fn plain_call_admits_in_dispatch(
     func: &Function,
-    raw_kind: u8,
+    call_plan: u16,
     caller_flags: u32,
 ) -> bool {
-    (raw_kind & FAST_CALL_IN_DISPATCH) != 0
-        && ((caller_flags & PROMOTED_CALL_GUARD) == 0
-            || (raw_kind & FAST_CALL_GLOBAL_ISOLATED) != 0)
-        && ((raw_kind & FAST_CALL_NO_THIS) != 0 || (func.is_strict && !func.lexical_this))
-        && func.lexical_scope_proof.get() == 0
+    (call_plan & PLAN_IN_DISPATCH) != 0
+        && ((caller_flags & PROMOTED_CALL_GUARD) == 0 || (call_plan & PLAN_GLOBAL_ISOLATED) != 0)
+        && ((call_plan & PLAN_NO_THIS) != 0 || (func.is_strict && !func.lexical_this))
 }
 
 #[inline(always)]
@@ -216,11 +219,19 @@ pub(super) unsafe fn exec_frame_callee_fn_raw<'r>(
             return Some(func);
         }
         if (f.flags & (EXEC_STATIC_ACTIVE | EXEC_HAS_COLD_ENV)) == EXEC_STATIC_ACTIVE {
+            debug_assert_eq!(f.flags & HAS_INLINE_CELLS, 0);
             let slot = f.aux_or_written();
-            if slot != NO_AUX {
+            if (slot as i32) >= 0 {
                 let caller = &*frame_ptr.sub(1);
                 debug_assert!(!caller.regs_ptr.is_null());
                 return (*caller.regs_ptr.add(slot as usize)).as_function();
+            }
+            if slot != NO_AUX {
+                let delta = (slot & BORROWED_ANCESTOR_DELTA_MASK) as usize;
+                debug_assert!(delta > 0);
+                let ancestor = &*frame_ptr.sub(delta);
+                debug_assert!(!ancestor.regs_ptr.is_null());
+                return (*ancestor.regs_ptr.sub(PREFIX)).as_function();
             }
         }
         None
@@ -233,6 +244,38 @@ pub(in crate::bytecode::vm) fn exec_frame_callee_fn<'r>(
 ) -> Option<&'r Function> {
     // SAFETY: `frame.ptr` retains full `storage.frames` provenance for `'r`.
     unsafe { exec_frame_callee_fn_raw(frame.ptr.as_ptr()) }
+}
+
+/// Resolves an own Scope-0 captured `BindingCell` stored inline in
+/// `FrameStorage::cells` for a `HAS_INLINE_CELLS` Phase-1 frame.
+#[inline(always)]
+pub(in crate::bytecode::vm) fn exec_frame_inline_cell<'r>(
+    frame: ExecFramePtr<'r>,
+    slot: usize,
+) -> Option<&'r crate::binding::BindingCell> {
+    let f = frame.as_ref();
+    if (f.flags & HAS_INLINE_CELLS) == 0 || slot >= 64 {
+        return None;
+    }
+    // SAFETY: `HAS_INLINE_CELLS` guarantees `f.bytecode` has a `FrameTemplate`
+    // and either `(*f.tail).cells_ptr` (when `EXEC_HAS_COLD_ENV`) or `f.tail`
+    // points to the live inline cell slice inside `storage.cells` for `'r`.
+    unsafe {
+        let tpl = (&*f.bytecode).frame_template()?;
+        let cidx = tpl.fast_cell_index[slot];
+        if cidx == u8::MAX {
+            return None;
+        }
+        let cells_ptr = if (f.flags & EXEC_HAS_COLD_ENV) != 0 {
+            (*f.tail).cells_ptr
+        } else {
+            f.tail.cast::<Option<crate::binding::BindingCell>>()
+        };
+        if cells_ptr.is_null() {
+            return None;
+        }
+        (*cells_ptr.add(usize::from(cidx))).as_ref()
+    }
 }
 
 #[inline(always)]
@@ -620,6 +663,9 @@ pub(in crate::bytecode::vm) struct ExecCtx<'c> {
     pub(super) min_return_ptr: *mut ExecFrame,
     pub(super) regs_base: *mut Value,
     pub(super) regs_end: *mut Value,
+    pub(super) cells_base: *mut Option<crate::binding::BindingCell>,
+    pub(super) cells_end: *mut Option<crate::binding::BindingCell>,
+    pub(super) cells_next: *const Cell<*mut Option<crate::binding::BindingCell>>,
     pub(super) aux_base: *mut Option<FrameAux>,
     #[cfg(debug_assertions)]
     pub(super) aux_len: usize,
@@ -659,17 +705,17 @@ impl<'c> ExecCtx<'c> {
     /// `Value::undefined()` register slots inside `storage.registers`.
     #[cold]
     #[inline(never)]
-    unsafe fn install_dynamic_or_promoted_callee_active(
+    pub(super) unsafe fn install_dynamic_or_promoted_callee_active(
         &self,
         callee_regs_ptr: *mut Value,
         func: &Function,
-        tpl: &DirectLeafTemplate,
+        tpl: &FrameTemplate,
         callee_flags: u32,
     ) -> (u32, *mut ActiveFrameCache) {
         // SAFETY: Caller verified `callee_regs_ptr` bounds and live `func`/`tpl`.
         unsafe {
             if (callee_flags & READONLY_UPVALUES) != 0 && tpl.ro_upvalue_promotion_enabled() {
-                if tpl.static_active_base {
+                if tpl.static_active_base() {
                     // Attempt zero-copy static promotion: promote every received
                     // upvalue `< 64` into `callee_regs_ptr` and point straight at
                     // `&tpl.clean_active_promoted_ro`.
@@ -722,7 +768,7 @@ impl<'c> ExecCtx<'c> {
                 return (flags, slot);
             }
 
-            if tpl.static_active_base {
+            if tpl.static_active_base() {
                 let active_ref = if (callee_flags & DIRECT_MUTABLE_UPVALUES) != 0
                     && func.has_initialized_mutable_upvalues()
                 {
@@ -761,8 +807,8 @@ impl<'c> ExecCtx<'c> {
         &self,
         callee_regs_ptr: *mut Value,
         func: &Function,
-        tpl: &DirectLeafTemplate,
-        _raw_kind: u8,
+        tpl: &FrameTemplate,
+        _call_plan: u16,
     ) -> (u32, *mut ActiveFrameCache) {
         let callee_flags = func.fast_exec_flags.get();
         let callee_active_ptr = func.fast_active_ptr.get();
@@ -900,11 +946,19 @@ impl<'c> ExecCtx<'c> {
             } else {
                 std::ptr::null()
             };
+            let cells_ptr = if (caller_flags & HAS_INLINE_CELLS) != 0 {
+                let caller_regs = (*caller_ptr).regs_ptr;
+                let cell_base = unpack_inline_cell_base(&*caller_regs.sub(PREFIX).add(3));
+                self.cells_base.add(cell_base).cast_const()
+            } else {
+                std::ptr::null()
+            };
             if !cold_ptr.is_null() || !owner_ptr.is_null() || !root_env.is_null() {
                 self.cold_env_slot.write(EntryColdEnv {
                     cold: cold_ptr,
                     owner: owner_ptr,
                     root_env,
+                    cells_ptr,
                 });
                 (*self.active_cold_saved_tail).set((*caller_ptr).tail);
                 (*self.active_cold_frame).set(caller_ptr);
@@ -930,7 +984,13 @@ impl<'c> ExecCtx<'c> {
             let flags = (*frame_ptr).flags;
             if (flags & (CLEAN_SIMPLE | HAS_AUX)) == CLEAN_SIMPLE {
                 let mask = (*(*frame_ptr).active_ptr).local_init_mask as u32;
-                (*frame_ptr).set_aux_or_written(mask);
+                if (flags & HAS_INLINE_CELLS) != 0 {
+                    let prefix3 = &mut *(*frame_ptr).regs_ptr.sub(PREFIX).add(3);
+                    let cell_base = unpack_inline_cell_base(prefix3);
+                    *prefix3 = pack_inline_cell_prefix3(cell_base, mask);
+                } else {
+                    (*frame_ptr).set_aux_or_written(mask);
+                }
                 (*frame_ptr).active_ptr = std::ptr::null_mut();
             } else if (flags & HAS_AUX) != 0 {
                 flush_cold_active_cold(frame_ptr, self.aux_base);
@@ -1019,7 +1079,12 @@ impl<'c> ExecCtx<'c> {
                 raw_ret
             };
             let wrc = (cur_flags >> WRITTEN_RANGE_COUNT_SHIFT) & 0x3;
-            if wrc != 0 {
+            if (cur_flags & HAS_INLINE_CELLS) != 0 {
+                if wrc != 0 {
+                    clear_written_ranges_cold(cur, regs_base);
+                }
+                self.release_inline_cells_on_return(cur, regs_base);
+            } else if wrc != 0 {
                 if wrc == WRITTEN_RANGE_COUNT_MANY {
                     clear_written_ranges_cold(cur, regs_base);
                 } else {
@@ -1041,7 +1106,17 @@ impl<'c> ExecCtx<'c> {
                     }
                 }
             }
-            if (cur_flags & EXEC_STATIC_ACTIVE) == 0 || (cur.tail.addr() as u32) == NO_AUX {
+            if (cur_flags & LAZY_ARGUMENTS) != 0 {
+                let num_regs = usize::from((&*cur.bytecode).reg_code.num_registers);
+                let full_width = usize::from(cur.width);
+                if full_width > num_regs {
+                    clear_reg_range_cold(regs_base, num_regs, full_width);
+                }
+            }
+            if (cur_flags & HAS_INLINE_CELLS) != 0
+                || (cur_flags & EXEC_STATIC_ACTIVE) == 0
+                || (cur.tail.addr() as u32) == NO_AUX
+            {
                 clear_slot(&mut *regs_base.sub(PREFIX));
             }
             if (cur_flags & RECEIVER) != 0 {
@@ -1072,6 +1147,14 @@ impl<'c> ExecCtx<'c> {
                 (*caller_ptr).regs_ptr = r;
                 (*caller_ptr).flags =
                     caller_flags | EXEC_IN_SEGMENT | if caller_is_root { EXEC_IS_ROOT } else { 0 };
+                if (caller_flags & HAS_INLINE_CELLS) != 0 {
+                    let cell_base = unpack_inline_cell_base(&*r.sub(PREFIX).add(3));
+                    (*caller_ptr).tail = self
+                        .cells_base
+                        .add(cell_base)
+                        .cast_const()
+                        .cast::<EntryColdEnv>();
+                }
                 if (*caller_ptr).resume_pc.is_null() {
                     refresh_caller_resume_pc_cold(caller_ptr);
                 }
@@ -1135,13 +1218,18 @@ impl<'c> ExecCtx<'c> {
         unsafe {
             let cur_flags = (*frame_ptr).flags;
             let caller_ptr = frame_ptr.sub(1);
-            if (cur_flags & EXEC_STATIC_ACTIVE) == 0
+            if (cur_flags & (EXEC_STATIC_ACTIVE | CONSTRUCT | LAZY_ARGUMENTS | HAS_INLINE_CELLS))
+                != EXEC_STATIC_ACTIVE
                 || ((*caller_ptr).flags & (EXEC_STATIC_ACTIVE | EXEC_ENTRY_FRAME)) == 0
             {
                 return self.try_fast_return_slow_cold(frame_ptr, raw);
             }
             let cur = &*frame_ptr;
             debug_assert_eq!(cur_flags & R0_REQUIRE_MASK, CLEAN_SIMPLE);
+            debug_assert_eq!(
+                cur_flags & (CONSTRUCT | HAS_INLINE_CELLS | LAZY_ARGUMENTS),
+                0
+            );
             let src_reg = usize::from(raw.a);
             debug_assert!(src_reg < usize::from(cur.width));
             if (raw.flags & FLAG_SRC_LOCAL) != 0 && !(*cur.active_ptr).fast_read_slot_hot(src_reg) {
@@ -1186,7 +1274,7 @@ impl<'c> ExecCtx<'c> {
             let caller_regs = if ((*caller_ptr).flags & EXEC_IN_SEGMENT) != 0 {
                 (*caller_ptr).regs_ptr
             } else {
-                refresh_cross_segment_caller_cold(caller_ptr, self.regs_base)
+                refresh_cross_segment_caller_cold(caller_ptr, self.regs_base, self.cells_base)
             };
             let dst = cur.dst;
             if (dst as i16) != -1 {
@@ -1226,12 +1314,21 @@ pub(in crate::bytecode::vm) trait FastSegmentRunner<'r, 'c> {
 unsafe fn refresh_cross_segment_caller_cold(
     caller_ptr: *mut ExecFrame,
     regs_base: *mut Value,
+    cells_base: *mut Option<crate::binding::BindingCell>,
 ) -> *mut Value {
-    // SAFETY: Caller guarantees `caller_ptr` and `regs_base` validity.
+    // SAFETY: Caller guarantees `caller_ptr`, `regs_base`, and `cells_base` validity.
     unsafe {
         let r = regs_base.add((*caller_ptr).base as usize);
         (*caller_ptr).regs_ptr = r;
-        (*caller_ptr).flags |= EXEC_IN_SEGMENT;
+        let flags = (*caller_ptr).flags | EXEC_IN_SEGMENT;
+        (*caller_ptr).flags = flags;
+        if (flags & HAS_INLINE_CELLS) != 0 {
+            let cell_base = unpack_inline_cell_base(&*r.sub(PREFIX).add(3));
+            (*caller_ptr).tail = cells_base
+                .add(cell_base)
+                .cast_const()
+                .cast::<EntryColdEnv>();
+        }
         if (*caller_ptr).resume_pc.is_null() {
             refresh_caller_resume_pc_cold(caller_ptr);
         }
@@ -1275,10 +1372,14 @@ unsafe fn reload_dynamic_caller_active_cold(
         let caller_flags = (*caller_ptr).flags;
         let bc = &*(*caller_ptr).bytecode;
         let tpl = bc
-            .direct_leaf_template()
-            .expect("CLEAN_SIMPLE caller has DirectLeafTemplate");
-        let init =
-            (tpl.local_init_mask & !0xffff_ffff_u128) | u128::from((*caller_ptr).aux_or_written());
+            .frame_template()
+            .expect("CLEAN_SIMPLE caller has FrameTemplate");
+        let init_lo = if (caller_flags & HAS_INLINE_CELLS) != 0 {
+            unpack_inline_cell_init_mask(&*(*caller_ptr).regs_ptr.sub(PREFIX).add(3))
+        } else {
+            (*caller_ptr).aux_or_written()
+        };
+        let init = (tpl.local_init_mask & !0xffff_ffff_u128) | u128::from(init_lo);
         let auth = tpl.base_authoritative_slots;
         let fast_store = tpl.fast_store_locals;
         let mut fast_read = auth & init;
@@ -1288,13 +1389,14 @@ unsafe fn reload_dynamic_caller_active_cold(
         }
         let fast_assign = fast_store & init;
         let callee = exec_frame_callee_fn_raw(caller_ptr);
-        let ims = if (caller_flags & DIRECT_MUTABLE_UPVALUES) != 0
-            && callee.is_some_and(|f| f.has_initialized_mutable_upvalues())
-        {
-            tpl.initialized_mutable_cells
-        } else {
-            0_u128
-        };
+        let ims = tpl.cell_init_mutable_mask
+            | if (caller_flags & DIRECT_MUTABLE_UPVALUES) != 0
+                && callee.is_some_and(|f| f.has_initialized_mutable_upvalues())
+            {
+                tpl.initialized_mutable_cells
+            } else {
+                0_u128
+            };
         let rbs = callee.map_or(0_u128, |f| {
             f.realm_upvalue_slots & tpl.received_upvalue_mask
         });
@@ -1480,7 +1582,7 @@ unsafe fn clear_promoted_ro_upvalues_on_return(
 ) {
     // SAFETY: Caller verified `cur` is a live `ExecFrame` with valid `bytecode` and `regs_base`.
     unsafe {
-        if let Some(tpl) = (&*cur.bytecode).direct_leaf_template() {
+        if let Some(tpl) = (&*cur.bytecode).frame_template() {
             clear_ro_upvalues_slice(
                 std::slice::from_raw_parts_mut(regs_base, usize::from(cur.width)),
                 tpl,

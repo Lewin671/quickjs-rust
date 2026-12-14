@@ -19,6 +19,80 @@ impl Vm<'_, '_> {
         self.coerce_property_key(value)
     }
 
+    /// Fast read of `arguments.length` on a `LAZY_ARGUMENTS` frame without
+    /// materializing the `Arguments` object.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn try_read_lazy_arguments_length(&self, local_slot: usize) -> Option<Value> {
+        debug_assert_ne!(
+            self.top_header().flags & super::super::frame_bank::LAZY_ARGUMENTS,
+            0
+        );
+        let bc = self.current_bytecode();
+        if bc.binding_plan.arguments_slot != Some(local_slot) {
+            return None;
+        }
+        let num_regs = usize::from(bc.reg_code.num_registers);
+        let argc = usize::from(self.top_header().width).saturating_sub(num_regs);
+        Some(Value::number(argc as f64))
+    }
+
+    /// Cold helper for `arguments.length` on `LAZY_ARGUMENTS` frames, gated by
+    /// the caller's single flag check so ordinary `.length`/named property reads
+    /// never execute `JsString::eq_str("length")`.
+    #[cold]
+    #[inline(never)]
+    fn try_read_lazy_arguments_named_cold(
+        &self,
+        local_slot: usize,
+        key: &crate::JsString,
+    ) -> Option<Value> {
+        if key.eq_str("length") {
+            self.try_read_lazy_arguments_length(local_slot)
+        } else {
+            None
+        }
+    }
+
+    /// Fast read of `arguments[index]` (`index < argc`) on a `LAZY_ARGUMENTS`
+    /// frame without materializing the `Arguments` object.
+    ///
+    /// Out-of-bounds indices (`index >= argc`) return `None` so the caller
+    /// materializes `arguments` and preserves `Object.prototype` lookup.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn try_read_lazy_arguments_index(
+        &self,
+        local_slot: usize,
+        index: usize,
+    ) -> Option<Value> {
+        debug_assert_ne!(
+            self.top_header().flags & super::super::frame_bank::LAZY_ARGUMENTS,
+            0
+        );
+        let bc = self.current_bytecode();
+        if bc.binding_plan.arguments_slot != Some(local_slot) {
+            return None;
+        }
+        let num_regs = usize::from(bc.reg_code.num_registers);
+        let argc = usize::from(self.top_header().width).saturating_sub(num_regs);
+        if index >= argc {
+            return None;
+        }
+        let regs = self.regs();
+        if !self.is_strict()
+            && let Some(pslot) = bc.mapped_argument_slot(index)
+        {
+            Some(crate::bytecode::vm_bindings::clone_local_value(
+                &regs[pslot],
+            ))
+        } else {
+            Some(crate::bytecode::vm_bindings::clone_local_value(
+                &regs[num_regs + index],
+            ))
+        }
+    }
+
     pub(super) fn get_prop_values(
         &mut self,
         object: Value,
@@ -110,6 +184,11 @@ impl Vm<'_, '_> {
         let key = name.js_string();
         let object = if local_slot_reg != NO_REG {
             let slot = local_slot_reg as usize;
+            if (self.top_header().flags & super::super::frame_bank::LAZY_ARGUMENTS) != 0
+                && let Some(value) = self.try_read_lazy_arguments_named_cold(slot, key)
+            {
+                return Ok(value);
+            }
             let direct_eval_lookup =
                 self.direct_eval_with_stack() && self.current_bytecode().local_is_from_env(slot);
             if self.slot_is_authoritative(slot) && !direct_eval_lookup {
@@ -194,6 +273,11 @@ impl Vm<'_, '_> {
     ) -> Result<Value, RuntimeError> {
         let object = if local_slot_reg != NO_REG {
             let slot = local_slot_reg as usize;
+            if (self.top_header().flags & super::super::frame_bank::LAZY_ARGUMENTS) != 0
+                && let Some(value) = self.try_read_lazy_arguments_index(slot, index)
+            {
+                return Ok(value);
+            }
             let direct_eval_lookup =
                 self.direct_eval_with_stack() && self.current_bytecode().local_is_from_env(slot);
             if self.slot_is_authoritative(slot)

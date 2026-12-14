@@ -313,6 +313,55 @@ impl GlobalBindingCache {
             _ => None,
         }
     }
+}
+
+/// Fast global-call target resolved directly from `GlobalBindingCache`.
+///
+/// `SelfRecursive(fn_addr)` avoids cloning `Function` (`Rc::clone`) when a
+/// `CallGlobal` targets the caller's own bytecode and `PLAN_PLAIN_NO_RECV_FAST`
+/// function identity (verified against the owning ancestor's `Function::address()`).
+pub(super) enum GlobalCallTarget {
+    SelfRecursive(usize),
+    Action(super::vm_call_fast::BorrowedCalleeAction),
+}
+
+impl GlobalBindingCache {
+    #[inline(always)]
+    pub(super) fn load_global_call_target(
+        &self,
+        realm: &Realm,
+        cur_bytecode: *const super::ir::Bytecode,
+    ) -> Option<GlobalCallTarget> {
+        let expected_id = self.fast_layout_id.get();
+        if expected_id != 0
+            && self.fast_realm_addr.get() == Rc::as_ptr(realm) as usize
+            && self.fast_realm_gen.get() == realm.binding_cells().generation()
+            && let Some(global_this) = realm.global_object()
+        {
+            let slot = (self.fast_slot_flags.get() & FAST_GLOBAL_SLOT_MASK) as usize;
+            let hit = global_this.with_named(|store| {
+                if store.layout_id().get() != expected_id || !store.domain().ptr_eq(realm.atoms()) {
+                    return None;
+                }
+                let value = store.slot_value(slot)?;
+                if let Some(f) = value.as_function()
+                    && f.bytecode.as_deref().map(std::ptr::from_ref) == Some(cur_bytecode)
+                    && (f.frame_call_plan.get() & super::vm_call_fast::PLAN_PLAIN_NO_RECV_FAST) != 0
+                {
+                    debug_assert_eq!(f.lexical_scope_proof.get(), 0);
+                    return Some(GlobalCallTarget::SelfRecursive(f.address()));
+                }
+                Some(GlobalCallTarget::Action(
+                    super::vm_call_fast::classify_borrowed_callee(value),
+                ))
+            });
+            if hit.is_some() {
+                return hit;
+            }
+        }
+        self.load_borrowed_callee_slow(realm)
+            .map(GlobalCallTarget::Action)
+    }
 
     #[inline(always)]
     pub(super) fn load_borrowed_callee(
@@ -338,6 +387,16 @@ impl GlobalBindingCache {
                 return hit;
             }
         }
+        self.load_borrowed_callee_slow(realm)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn load_borrowed_callee_slow(
+        &self,
+        realm: &Realm,
+    ) -> Option<super::vm_call_fast::BorrowedCalleeAction> {
+        use super::vm_call_fast::classify_borrowed_callee;
         let state = self.state.borrow();
         let realm_addr = Rc::as_ptr(realm) as usize;
         let realm_generation = realm.binding_cells().generation();

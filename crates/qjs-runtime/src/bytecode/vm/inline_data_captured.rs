@@ -6,8 +6,8 @@
 //! `read_captured_number_inline` keep their inline fast paths.
 
 use super::super::super::frame_bank::{
-    DIRECT_EVAL_WITH_STACK, DIRECT_MUTABLE_UPVALUES, HAS_GLOBAL_ROOT, HAS_MODULE_IMPORTS,
-    HAS_REALM_LEXICALS, READONLY_UPVALUES, store_slot,
+    DIRECT_EVAL_WITH_STACK, DIRECT_MUTABLE_UPVALUES, HAS_GLOBAL_ROOT, HAS_INLINE_CELLS,
+    HAS_MODULE_IMPORTS, HAS_REALM_LEXICALS, READONLY_UPVALUES, STRICT, store_slot,
 };
 use super::super::super::ir::Bytecode;
 use super::super::ActiveFrameCache;
@@ -37,7 +37,7 @@ pub(super) fn warm_captured_cell_core_inline<'r, const CHECK_REALM_LEXICAL: bool
         && !meta.bytecode().contains_direct_eval()
         && meta.scope_cursor_is_none()
         && (((flags & HAS_GLOBAL_ROOT) == 0
-            && (flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0)
+            && (flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES | HAS_INLINE_CELLS)) != 0)
             || (active.initialized_mutable_slots & bit) != 0
             || ((active.realm_binding_slots & bit) != 0
                 && meta.realm().binding_cells().generation() == active.realm_binding_generation))
@@ -244,6 +244,139 @@ pub(super) fn try_store_const_captured_cell(
                 return true;
             }
         }
+    }
+    false
+}
+
+#[inline(never)]
+pub(super) fn try_store_inline_cell_value(
+    active: &ActiveFrameCache,
+    meta: FrameMeta<'_>,
+    slot: usize,
+    value: Value,
+) -> Result<(), Value> {
+    let flags = meta.header_flags();
+    if (flags & HAS_INLINE_CELLS) == 0 || slot >= 64 {
+        return Err(value);
+    }
+    let Some(cell) = meta.inline_cell(slot) else {
+        return Err(value);
+    };
+    if (active.initialized_mutable_slots & (1_u128 << slot)) != 0 {
+        cell.replace_initialized_mutable(value);
+        return Ok(());
+    }
+    if !cell.is_initialized() {
+        return cell.try_initialize(value);
+    }
+    if cell.metadata().kind == crate::binding::BindingKind::Lexical {
+        return cell.try_replace_initialized_lexical(value);
+    }
+    let strict = (flags & STRICT) != 0;
+    if cell.check_assignment(strict).is_err() {
+        return Err(value);
+    }
+    let res = cell.assign(value, strict);
+    debug_assert!(res.is_ok());
+    Ok(())
+}
+
+#[inline(never)]
+pub(super) fn try_store_inline_cell_reg(
+    regs: &mut [Value],
+    active: &ActiveFrameCache,
+    meta: FrameMeta<'_>,
+    slot: usize,
+    src: u16,
+) -> bool {
+    let flags = meta.header_flags();
+    if (flags & HAS_INLINE_CELLS) == 0 || slot >= 64 {
+        return false;
+    }
+    let Some(cell) = meta.inline_cell(slot) else {
+        return false;
+    };
+    if (active.initialized_mutable_slots & (1_u128 << slot)) != 0 {
+        let value = std::mem::replace(&mut regs[src as usize], Value::undefined());
+        cell.replace_initialized_mutable(value);
+        return true;
+    }
+    if !cell.is_initialized() {
+        let value = std::mem::replace(&mut regs[src as usize], Value::undefined());
+        match cell.try_initialize(value) {
+            Ok(()) => return true,
+            Err(restored) => {
+                regs[src as usize] = restored;
+                return false;
+            }
+        }
+    }
+    if cell.metadata().kind == crate::binding::BindingKind::Lexical {
+        let value = std::mem::replace(&mut regs[src as usize], Value::undefined());
+        match cell.try_replace_initialized_lexical(value) {
+            Ok(()) => return true,
+            Err(restored) => {
+                regs[src as usize] = restored;
+                return false;
+            }
+        }
+    }
+    let strict = (flags & STRICT) != 0;
+    if cell.check_assignment(strict).is_err() {
+        return false;
+    }
+    let value = std::mem::replace(&mut regs[src as usize], Value::undefined());
+    let res = cell.assign(value, strict);
+    debug_assert!(res.is_ok());
+    true
+}
+
+#[inline(never)]
+pub(super) fn try_store_const_inline_cell(
+    active: &ActiveFrameCache,
+    meta: FrameMeta<'_>,
+    constants: &[Value],
+    slot: usize,
+    const_idx: usize,
+) -> bool {
+    if (meta.header_flags() & HAS_INLINE_CELLS) == 0 || slot >= 64 {
+        return false;
+    }
+    let Some(constant) = constants.get(const_idx) else {
+        return false;
+    };
+    let value = crate::bytecode::vm_bindings::clone_local_value(constant);
+    try_store_inline_cell_value(active, meta, slot, value).is_ok()
+}
+
+/// Callback-free fast path for `LoadLocalOrUndefined` inside `run_frame_dispatch`.
+#[inline(never)]
+pub(in crate::bytecode::vm) fn try_load_local_or_undefined<'s, 'c>(
+    mut regs: super::super::unchecked::RegWindow<'s, '_>,
+    frame: super::super::unchecked::FrameRef<'s, 'c>,
+    inst: super::super::unchecked::NonTermInst<'s, 'c>,
+) -> bool {
+    let tables = frame.tables();
+    let regs = regs.as_slice_mut(&tables);
+    let active = frame.active_ref().get();
+    let meta = frame.meta();
+    let raw = inst.raw();
+    let dst = raw.a;
+    let slot = raw.b as usize;
+    if slot < 128 && (active.authoritative_slots & (1_u128 << slot)) != 0 {
+        if (active.local_init_mask & (1_u128 << slot)) != 0 {
+            crate::bytecode::frame_bank::copy_reg_slot_fast(regs, dst as usize, slot);
+        } else {
+            crate::bytecode::frame_bank::clear_slot(&mut regs[dst as usize]);
+        }
+        return true;
+    }
+    if let Some(cell) = super::warm_captured_cell::<false>(active, meta, slot, true) {
+        if cell.copy_value_into(&mut regs[dst as usize]) {
+            return true;
+        }
+        crate::bytecode::frame_bank::clear_slot(&mut regs[dst as usize]);
+        return true;
     }
     false
 }

@@ -14,19 +14,22 @@ use super::exec_frame::{
 };
 use super::{AfterPc, OpInst};
 use crate::bytecode::frame_bank::{
-    CLEAN_GLOBAL_SCRIPT, EXEC_STATIC_ACTIVE, ExecFrame, FAST_CAPTURED_CELLS, HAS_GLOBAL_ROOT,
-    NO_AUX, PREFIX, PROMOTED_GLOBALS, RECEIVER, clear_slot, pack_exec_tail,
+    BORROWED_ANCESTOR_DELTA_MASK, BORROWED_ANCESTOR_FLAG, CLEAN_GLOBAL_SCRIPT, CONSTRUCT,
+    EXEC_ENTRY_FRAME, EXEC_HAS_COLD_ENV, EXEC_IS_ROOT, EXEC_STATIC_ACTIVE, EntryColdEnv, ExecFrame,
+    FAST_CAPTURED_CELLS, HAS_GLOBAL_ROOT, HAS_INLINE_CELLS, HAS_OWNER, LAZY_ARGUMENTS, NO_AUX,
+    PREFIX, PROMOTED_GLOBALS, RECEIVER, TARGET, clear_slot, pack_exec_tail,
     store_into_undefined_slot,
 };
-use crate::bytecode::ir::{Bytecode, DirectLeafTemplate};
+use crate::bytecode::ir::{Bytecode, FrameTemplate};
 use crate::bytecode::reg_code::{NO_REG, RegInst, RegOp};
 use crate::bytecode::vm::frame_access::ALL_LOCALS_FAST_READ;
 use crate::bytecode::vm::inline_data::FrameMeta;
 use crate::bytecode::vm::promoted_globals::promoted_slots_mask;
 use crate::bytecode::vm_bindings::clone_local_value;
 use crate::bytecode::vm_call_fast::{
-    BorrowedCalleeAction, FAST_CALL_GLOBAL_ISOLATED, FAST_CALL_IN_DISPATCH, FAST_CALL_NO_THIS,
-    FAST_CALL_UNKNOWN, classify_borrowed_callee, resolve_fast_call_kind,
+    BorrowedCalleeAction, PLAN_GLOBAL_ISOLATED, PLAN_HAS_INLINE_CELLS, PLAN_IN_DISPATCH,
+    PLAN_LAZY_ARGUMENTS, PLAN_NO_THIS, PLAN_PLAIN_NO_RECV_FAST, PLAN_UNKNOWN,
+    classify_borrowed_callee, resolve_frame_call_plan,
 };
 use crate::context::Realm;
 use crate::{Function, Value};
@@ -87,27 +90,35 @@ impl<'c> ExecCtx<'c> {
                         frame_ptr, after_pc, func, arg0, arg1, argc, dst,
                     );
                 }
-                let raw_kind = func.fast_call_kind.get();
-                if (raw_kind & FAST_CALL_IN_DISPATCH) == 0 {
-                    if raw_kind == FAST_CALL_UNKNOWN {
+                let plan = func.frame_call_plan.get();
+                if (plan & PLAN_PLAIN_NO_RECV_FAST) == 0 {
+                    if plan == PLAN_UNKNOWN {
                         return self.try_fast_call_local_slow(frame_ptr, after_pc, raw);
+                    }
+                    if plain_call_admits_in_dispatch(func, plan, cur.flags) {
+                        return self.push_extended_call_local_or_global(
+                            frame_ptr,
+                            after_pc,
+                            func.clone(),
+                            plan,
+                            arg0,
+                            arg1,
+                            argc,
+                            dst,
+                        );
                     }
                     return None;
                 }
-                if ((cur.flags & PROMOTED_CALL_GUARD) != 0
-                    && (raw_kind & FAST_CALL_GLOBAL_ISOLATED) == 0)
-                    || ((raw_kind & FAST_CALL_NO_THIS) == 0
-                        && (!func.is_strict || func.lexical_this))
-                    || func.lexical_scope_proof.get() != 0
-                {
+                if (cur.flags & PROMOTED_CALL_GUARD) != 0 && (plan & PLAN_GLOBAL_ISOLATED) == 0 {
                     return None;
                 }
+                debug_assert_eq!(func.lexical_scope_proof.get(), 0);
                 debug_assert!(func.bytecode.is_some());
-                // SAFETY: `FAST_CALL_IN_DISPATCH` is set only when `func.bytecode` and
-                // `DirectLeafTemplate` are both present (`resolve_fast_call_kind`).
+                // SAFETY: `PLAN_PLAIN_NO_RECV_FAST` implies `PLAN_IN_DISPATCH`, so
+                // `func.bytecode` and `FrameTemplate` are both present (`resolve_frame_call_plan`).
                 let bc = func.bytecode.as_deref().unwrap_unchecked();
-                debug_assert!(bc.direct_leaf_template().is_some());
-                let tpl = bc.direct_leaf_template().unwrap_unchecked();
+                debug_assert!(bc.frame_template().is_some());
+                let tpl = bc.frame_template().unwrap_unchecked();
                 let callee_width = usize::from(tpl.num_registers);
                 let avail_slots = self.regs_end.offset_from(regs_base) as usize;
                 let callee_rel = cur_width + PREFIX;
@@ -117,7 +128,7 @@ impl<'c> ExecCtx<'c> {
                 self.flush_caller_active_before_push(frame_ptr);
                 let callee_regs_ptr = regs_base.add(callee_rel);
                 let (callee_flags, callee_active_ptr) =
-                    self.install_callee_active_and_flags(callee_regs_ptr, func, tpl, raw_kind);
+                    self.install_callee_active_and_flags(callee_regs_ptr, func, tpl, plan);
                 (*frame_ptr).resume_pc = after_pc.0;
                 // Borrow `callee` from `caller.regs[callee_slot]` (zero `Rc::clone`
                 // on call, zero `Rc::drop` on return) for ALL `EXEC_STATIC_ACTIVE`
@@ -181,9 +192,9 @@ impl<'c> ExecCtx<'c> {
                     if let crate::binding::BindingState::Initialized(val) = &*guard
                         && let Some(f) = val.as_function()
                     {
-                        let rk = f.fast_call_kind.get();
-                        if plain_call_admits_in_dispatch(f, rk, cur.flags) {
-                            Some((f.clone(), rk))
+                        let plan = f.frame_call_plan.get();
+                        if plain_call_admits_in_dispatch(f, plan, cur.flags) {
+                            Some((f.clone(), plan))
                         } else {
                             None
                         }
@@ -191,14 +202,19 @@ impl<'c> ExecCtx<'c> {
                         None
                     }
                 };
-                if let Some((func, raw_kind)) = maybe_func {
+                if let Some((func, plan)) = maybe_func {
+                    if (plan & (PLAN_HAS_INLINE_CELLS | PLAN_LAZY_ARGUMENTS)) != 0 {
+                        return self.push_extended_call_local_or_global(
+                            frame_ptr, after_pc, func, plan, arg0, arg1, argc, dst,
+                        );
+                    }
                     return self.push_owned_borrowed_args_frame(
                         frame_ptr,
                         after_pc,
                         func,
                         arg0,
                         arg1,
-                        pack_call_meta(raw_kind, argc, dst),
+                        pack_call_meta(plan, argc, dst),
                     );
                 }
             }
@@ -246,15 +262,17 @@ impl<'c> ExecCtx<'c> {
                     if let crate::binding::BindingState::Initialized(val) = &*guard
                         && let Some(f) = val.as_function()
                     {
-                        let rk = f.fast_call_kind.get();
-                        plain_call_admits_in_dispatch(f, rk, cur.flags).then(|| (f.clone(), rk))
+                        let plan = f.frame_call_plan.get();
+                        ((plan & (PLAN_HAS_INLINE_CELLS | PLAN_LAZY_ARGUMENTS)) == 0
+                            && plain_call_admits_in_dispatch(f, plan, cur.flags))
+                        .then(|| (f.clone(), plan))
                     } else {
                         None
                     }
                 };
-                if let Some((func, raw_kind)) = maybe_func
+                if let Some((func, plan)) = maybe_func
                     && let Some(bc) = func.bytecode.as_deref()
-                    && let Some(tpl) = bc.direct_leaf_template()
+                    && let Some(tpl) = bc.frame_template()
                 {
                     let cur_width = usize::from((*frame_ptr).width);
                     let regs_base = (*frame_ptr).regs_ptr;
@@ -300,12 +318,7 @@ impl<'c> ExecCtx<'c> {
                             self.flush_caller_active_before_push(frame_ptr);
                             let next_ptr = frame_ptr.add(1);
                             let (callee_flags, callee_active_ptr) = self
-                                .install_callee_active_and_flags(
-                                    callee_regs_ptr,
-                                    &func,
-                                    tpl,
-                                    raw_kind,
-                                );
+                                .install_callee_active_and_flags(callee_regs_ptr, &func, tpl, plan);
                             let callee_bc_ptr = bc as *const Bytecode;
                             let callee_resume_pc = bc.reg_code.insts.as_ptr();
                             let callee_realm_ptr = func.creation_realm() as *const Realm;
@@ -421,12 +434,12 @@ impl<'c> ExecCtx<'c> {
                     &mut arg_vals[..argc],
                     dst,
                 ),
-                BorrowedCalleeAction::JsLeaf { func, kind } => {
-                    if !plain_call_admits_in_dispatch(&func, kind, cur.flags) {
+                BorrowedCalleeAction::JsLeaf { func, plan } => {
+                    if !plain_call_admits_in_dispatch(&func, plan, cur.flags) {
                         return None;
                     }
                     self.push_owned_values_frame(
-                        frame_ptr, after_pc, func, kind, arg_vals, argc, dst,
+                        frame_ptr, after_pc, func, plan, arg_vals, argc, dst,
                     )
                 }
                 BorrowedCalleeAction::NotFast => None,
@@ -486,28 +499,131 @@ impl<'c> ExecCtx<'c> {
             {
                 return None;
             }
-            let action = cache.load_borrowed_callee(exec_frame_realm(cur))?;
             let args_fast = (active_ref.fast_local_flags & ALL_LOCALS_FAST_READ) != 0
                 || (argc == 0
                     || (fast_read_slot_128(active_ref, arg0)
                         && (argc < 2 || fast_read_slot_128(active_ref, arg1))));
+            let realm = exec_frame_realm(cur);
+            let action = if args_fast {
+                match cache.load_global_call_target(realm, cur.bytecode)? {
+                    crate::bytecode::global_binding_cache::GlobalCallTarget::SelfRecursive(
+                        fn_addr,
+                    ) => {
+                        // Exclude `EXEC_ENTRY_FRAME`: on segment entry `entry_frame.active_ptr`
+                        // points to the stack-scoped `vm_active` (`&mut ActiveFrameCache`),
+                        // never `&tpl.clean_active*`. Hop 1 from `entry_frame` must go through
+                        // `push_owned_borrowed_args_frame` so child frames hold a rooted
+                        // immutable `&tpl.clean_active*`, while hops 2..N use this fast path.
+                        const SELF_REC_MASK: u32 = EXEC_STATIC_ACTIVE
+                            | EXEC_ENTRY_FRAME
+                            | EXEC_HAS_COLD_ENV
+                            | HAS_INLINE_CELLS
+                            | LAZY_ARGUMENTS
+                            | CONSTRUCT
+                            | HAS_OWNER
+                            | PROMOTED_CALL_GUARD;
+                        if (cur.flags & SELF_REC_MASK) == EXEC_STATIC_ACTIVE {
+                            let cur_slot = cur.aux_or_written();
+                            let borrowed_slot = if cur_slot == NO_AUX {
+                                (*cur.regs_ptr.sub(PREFIX))
+                                    .as_function()
+                                    .is_some_and(|anc| anc.address() == fn_addr)
+                                    .then_some(BORROWED_ANCESTOR_FLAG | 1)
+                            } else if (cur_slot & BORROWED_ANCESTOR_FLAG) != 0 {
+                                let d = cur_slot & BORROWED_ANCESTOR_DELTA_MASK;
+                                let next_d = d + 1;
+                                if next_d < BORROWED_ANCESTOR_FLAG {
+                                    let anc = &*frame_ptr.sub(d as usize);
+                                    (*anc.regs_ptr.sub(PREFIX))
+                                        .as_function()
+                                        .is_some_and(|af| af.address() == fn_addr)
+                                        .then_some(BORROWED_ANCESTOR_FLAG | next_d)
+                                } else {
+                                    None
+                                }
+                            } else {
+                                None
+                            };
+                            if let Some(borrowed_slot) = borrowed_slot {
+                                let tpl = cur_bc.frame_template().unwrap_unchecked();
+                                let regs_base = cur.regs_ptr;
+                                let callee_width = usize::from(cur.width);
+                                let avail_slots = self.regs_end.offset_from(regs_base) as usize;
+                                let callee_rel = callee_width + PREFIX;
+                                if callee_rel + callee_width > avail_slots {
+                                    return None;
+                                }
+                                let callee_regs_ptr = regs_base.add(callee_rel);
+                                (*frame_ptr).resume_pc = after_pc.0;
+                                let copy_count = argc.min(usize::from(tpl.param_count));
+                                if copy_count >= 1 {
+                                    let param_base = usize::from(tpl.contiguous_param_base);
+                                    debug_assert!(param_base + copy_count <= callee_width);
+                                    store_into_undefined_slot(
+                                        &mut *callee_regs_ptr.add(param_base),
+                                        clone_local_value(&*regs_base.add(arg0)),
+                                    );
+                                    if copy_count >= 2 {
+                                        store_into_undefined_slot(
+                                            &mut *callee_regs_ptr.add(param_base + 1),
+                                            clone_local_value(&*regs_base.add(arg1)),
+                                        );
+                                    }
+                                }
+                                debug_assert_eq!(cur.flags & EXEC_ENTRY_FRAME, 0);
+                                let wr_hi = (cur.tail.addr() as u64) & !0xFFFF_FFFF_u64;
+                                next_ptr.write(ExecFrame {
+                                    regs_ptr: callee_regs_ptr,
+                                    active_ptr: cur.active_ptr,
+                                    resume_pc: cur_bc.reg_code.insts.as_ptr(),
+                                    bytecode: cur.bytecode,
+                                    realm: cur.realm,
+                                    tail: pack_exec_tail(wr_hi, borrowed_slot),
+                                    base: 0,
+                                    pc: 0,
+                                    flags: cur.flags & !(EXEC_IS_ROOT | RECEIVER | TARGET),
+                                    width: cur.width,
+                                    dst,
+                                });
+                                crate::diagnostics::count!(ordinary_call_attempts);
+                                crate::diagnostics::count!(direct_leaf_frames);
+                                crate::diagnostics::count!(same_vm_frame_entries);
+                                crate::diagnostics::count!(in_dispatch_fast_calls);
+                                return Some(ExecFrameRef::from_ptr(next_ptr));
+                            }
+                        }
+                        cache.load_borrowed_callee(realm)?
+                    }
+                    crate::bytecode::global_binding_cache::GlobalCallTarget::Action(action) => {
+                        action
+                    }
+                }
+            } else {
+                cache.load_borrowed_callee(realm)?
+            };
             match action {
-                BorrowedCalleeAction::JsLeaf { func, kind } => {
-                    if !plain_call_admits_in_dispatch(&func, kind, cur.flags) {
+                BorrowedCalleeAction::JsLeaf { func, plan } => {
+                    if !plain_call_admits_in_dispatch(&func, plan, cur.flags) {
                         return None;
                     }
                     if args_fast {
-                        self.push_owned_borrowed_args_frame(
-                            frame_ptr,
-                            after_pc,
-                            func,
-                            arg0,
-                            arg1,
-                            pack_call_meta(kind, argc, dst),
-                        )
+                        if (plan & (PLAN_HAS_INLINE_CELLS | PLAN_LAZY_ARGUMENTS)) != 0 {
+                            self.push_extended_call_local_or_global(
+                                frame_ptr, after_pc, func, plan, arg0, arg1, argc, dst,
+                            )
+                        } else {
+                            self.push_owned_borrowed_args_frame(
+                                frame_ptr,
+                                after_pc,
+                                func,
+                                arg0,
+                                arg1,
+                                pack_call_meta(plan, argc, dst),
+                            )
+                        }
                     } else {
                         self.try_fast_call_global_cold_args(
-                            frame_ptr, after_pc, func, kind, arg0, arg1, argc, dst,
+                            frame_ptr, after_pc, func, plan, arg0, arg1, argc, dst,
                         )
                     }
                 }
@@ -545,9 +661,9 @@ impl<'c> ExecCtx<'c> {
         arg1: usize,
         packed_meta: u64,
     ) -> Option<ExecFrameRef<'s, 'c>> {
-        let raw_kind = packed_meta as u8;
-        let argc = ((packed_meta >> 8) & 0xff) as usize;
-        let dst = (packed_meta >> 16) as u16;
+        let call_plan = packed_meta as u16;
+        let argc = ((packed_meta >> 16) & 0xffff) as usize;
+        let dst = (packed_meta >> 32) as u16;
         // SAFETY: Preconditions established by caller; `avail_slots` checked before `add`.
         unsafe {
             let cur = &*frame_ptr;
@@ -567,11 +683,11 @@ impl<'c> ExecCtx<'c> {
                 aux_or_written,
             ) = {
                 debug_assert!(func.bytecode.is_some());
-                // SAFETY: `FAST_CALL_IN_DISPATCH` is set only when `func.bytecode` and
-                // `DirectLeafTemplate` are both present (`resolve_fast_call_kind`).
+                // SAFETY: `PLAN_IN_DISPATCH` is set only when `func.bytecode` and
+                // `FrameTemplate` are both present (`resolve_frame_call_plan`).
                 let bc = func.bytecode.as_deref().unwrap_unchecked();
-                debug_assert!(bc.direct_leaf_template().is_some());
-                let tpl = bc.direct_leaf_template().unwrap_unchecked();
+                debug_assert!(bc.frame_template().is_some());
+                let tpl = bc.frame_template().unwrap_unchecked();
                 let callee_width = usize::from(tpl.num_registers);
                 let avail_slots = self.regs_end.offset_from(regs_base) as usize;
                 if cur_width + PREFIX + callee_width > avail_slots {
@@ -580,7 +696,7 @@ impl<'c> ExecCtx<'c> {
                 self.flush_caller_active_before_push(frame_ptr);
                 let callee_regs_ptr = regs_base.add(cur_width + PREFIX);
                 let (callee_flags, callee_active_ptr) =
-                    self.install_callee_active_and_flags(callee_regs_ptr, &func, tpl, raw_kind);
+                    self.install_callee_active_and_flags(callee_regs_ptr, &func, tpl, call_plan);
                 let realm = func.creation_realm();
                 (
                     callee_width,
@@ -649,7 +765,7 @@ impl<'c> ExecCtx<'c> {
         frame_ptr: *mut ExecFrame,
         after_pc: AfterPc<'s>,
         func: Function,
-        kind: u8,
+        plan: u16,
         arg0: usize,
         arg1: usize,
         argc: usize,
@@ -669,7 +785,7 @@ impl<'c> ExecCtx<'c> {
             {
                 return None;
             }
-            self.push_owned_values_frame(frame_ptr, after_pc, func, kind, arg_vals, argc, dst)
+            self.push_owned_values_frame(frame_ptr, after_pc, func, plan, arg_vals, argc, dst)
         }
     }
 
@@ -722,11 +838,13 @@ impl<'c> ExecCtx<'c> {
         frame_ptr: *mut ExecFrame,
         after_pc: AfterPc<'s>,
         func: Function,
-        raw_kind: u8,
+        call_plan: u16,
         mut arg_vals: [Value; 2],
         argc: usize,
         dst: u16,
     ) -> Option<ExecFrameRef<'s, 'c>> {
+        let has_inline_cells = (call_plan & PLAN_HAS_INLINE_CELLS) != 0;
+        let lazy_args = (call_plan & PLAN_LAZY_ARGUMENTS) != 0;
         // SAFETY: Preconditions established by caller; `avail_slots` checked before `add`.
         unsafe {
             let cur = &*frame_ptr;
@@ -734,40 +852,57 @@ impl<'c> ExecCtx<'c> {
             let regs_base = cur.regs_ptr;
             let next_ptr = frame_ptr.add(1);
             let (
+                num_regs,
                 callee_width,
                 callee_bc_ptr,
                 callee_resume_pc,
                 callee_realm_ptr,
                 callee_flags,
                 callee_active_ptr,
+                tpl_ptr,
                 param_count,
                 param_base,
                 written_ranges_hi,
                 aux_or_written,
             ) = {
                 debug_assert!(func.bytecode.is_some());
-                // SAFETY: `FAST_CALL_IN_DISPATCH` is set only when `func.bytecode` and
-                // `DirectLeafTemplate` are both present (`resolve_fast_call_kind`).
+                // SAFETY: `PLAN_IN_DISPATCH` is set only when `func.bytecode` and
+                // `FrameTemplate` are both present (`resolve_frame_call_plan`).
                 let bc = func.bytecode.as_deref().unwrap_unchecked();
-                debug_assert!(bc.direct_leaf_template().is_some());
-                let tpl = bc.direct_leaf_template().unwrap_unchecked();
-                let callee_width = usize::from(tpl.num_registers);
+                debug_assert!(bc.frame_template().is_some());
+                let tpl = bc.frame_template().unwrap_unchecked();
+                let num_regs = usize::from(tpl.num_registers);
+                let callee_width = if lazy_args { num_regs + argc } else { num_regs };
+                if callee_width > usize::from(u16::MAX) {
+                    return None;
+                }
                 let avail_slots = self.regs_end.offset_from(regs_base) as usize;
                 if cur_width + PREFIX + callee_width > avail_slots {
                     return None;
                 }
+                if has_inline_cells {
+                    let next_cell = (*self.cells_next).get();
+                    let cell_base = next_cell.offset_from(self.cells_base) as usize;
+                    if self.cells_end.offset_from(next_cell) < tpl.cell_slots.len() as isize
+                        || (cell_base as u64) > crate::bytecode::frame_bank::INLINE_CELL_BASE_MASK
+                    {
+                        return None;
+                    }
+                }
                 self.flush_caller_active_before_push(frame_ptr);
                 let callee_regs_ptr = regs_base.add(cur_width + PREFIX);
                 let (callee_flags, callee_active_ptr) =
-                    self.install_callee_active_and_flags(callee_regs_ptr, &func, tpl, raw_kind);
+                    self.install_callee_active_and_flags(callee_regs_ptr, &func, tpl, call_plan);
                 let realm = func.creation_realm();
                 (
+                    num_regs,
                     callee_width,
                     bc as *const Bytecode,
                     bc.reg_code.insts.as_ptr(),
                     realm as *const Realm,
                     callee_flags,
                     callee_active_ptr,
+                    tpl as *const FrameTemplate,
                     usize::from(tpl.param_count),
                     usize::from(tpl.contiguous_param_base),
                     tpl.written_ranges_hi,
@@ -783,9 +918,21 @@ impl<'c> ExecCtx<'c> {
             let prefix0_ptr = callee_regs_ptr.sub(PREFIX);
             store_into_undefined_slot(&mut *prefix0_ptr, Value::function(func));
 
+            if lazy_args && argc >= 1 {
+                store_into_undefined_slot(
+                    &mut *callee_regs_ptr.add(num_regs),
+                    clone_local_value(&arg_vals[0]),
+                );
+                if argc >= 2 {
+                    store_into_undefined_slot(
+                        &mut *callee_regs_ptr.add(num_regs + 1),
+                        clone_local_value(&arg_vals[1]),
+                    );
+                }
+            }
             let copy_count = argc.min(param_count);
             if copy_count >= 1 {
-                debug_assert!(param_base + copy_count <= callee_width);
+                debug_assert!(param_base + copy_count <= num_regs);
                 let v0 = std::mem::replace(&mut arg_vals[0], Value::undefined());
                 store_into_undefined_slot(&mut *callee_regs_ptr.add(param_base), v0);
                 if copy_count >= 2 {
@@ -793,13 +940,19 @@ impl<'c> ExecCtx<'c> {
                     store_into_undefined_slot(&mut *callee_regs_ptr.add(param_base + 1), v1);
                 }
             }
+            let tail = if has_inline_cells {
+                self.init_inline_cells_unchecked(callee_regs_ptr, &*tpl_ptr, &*callee_bc_ptr)
+                    .cast::<EntryColdEnv>()
+            } else {
+                pack_exec_tail(written_ranges_hi, aux_or_written)
+            };
             next_ptr.write(ExecFrame {
                 regs_ptr: callee_regs_ptr,
                 active_ptr: callee_active_ptr,
                 resume_pc: callee_resume_pc,
                 bytecode: callee_bc_ptr,
                 realm: callee_realm_ptr,
-                tail: pack_exec_tail(written_ranges_hi, aux_or_written),
+                tail,
                 base: 0,
                 pc: 0,
                 flags: callee_flags,
@@ -814,38 +967,36 @@ impl<'c> ExecCtx<'c> {
         }
     }
 
-    /// Cold `FAST_CALL_UNKNOWN` resolution + retry for `try_fast_call_or_resolved`.
+    /// Cold `PLAN_UNKNOWN` resolution + retry for `try_fast_call_or_resolved`.
     ///
     /// # Safety
     /// `raw` must come from a verified `OpInst` belonging to `frame`'s active
-    /// `VerifiedInsts` slice with opcode `Call` (`!resolved`) or `CallResolved` (`resolved`).
+    /// `VerifiedInsts` slice with opcode `Call` (`!RESOLVED`) or `CallResolved` (`RESOLVED`).
     #[cold]
     #[inline(never)]
-    unsafe fn resolve_and_retry_call_or_resolved<'s>(
+    unsafe fn resolve_and_retry_call_or_resolved<'s, const RESOLVED: bool>(
         &self,
         frame: ExecFrameRef<'s, 'c>,
         after_pc: AfterPc<'s>,
         raw: &RegInst,
-        resolved: bool,
     ) -> Option<ExecFrameRef<'s, 'c>> {
         let base_reg = usize::from(raw.b);
-        let callee_reg = if resolved { base_reg + 1 } else { base_reg };
-        let kind = {
-            // SAFETY: Caller verified `callee_reg < cur.width` and that
-            // `regs_ptr[callee_reg]` holds a live `Value::Function`.
+        let callee_reg = if RESOLVED { base_reg + 1 } else { base_reg };
+        let plan = {
+            // SAFETY: Caller verified `callee_reg < cur.width`.
             let func = unsafe { (*frame.get().regs_ptr.add(callee_reg)).as_function()? };
-            resolve_fast_call_kind(func)
+            resolve_frame_call_plan(func)
         };
-        debug_assert_ne!(kind, FAST_CALL_UNKNOWN);
-        if (kind & FAST_CALL_IN_DISPATCH) == 0 {
+        debug_assert_ne!(plan, PLAN_UNKNOWN);
+        if (plan & PLAN_IN_DISPATCH) == 0 {
             return None;
         }
         // SAFETY: `raw` provenance and opcode match caller's preconditions.
-        unsafe { self.try_fast_call_or_resolved(frame, after_pc, raw, resolved) }
+        unsafe { self.try_fast_call_or_resolved::<RESOLVED>(frame, after_pc, raw) }
     }
 
-    /// Branded in-dispatch `Call` trampoline delegating to the shared
-    /// non-generic `try_fast_call_or_resolved` body.
+    /// Branded in-dispatch `Call` trampoline delegating to the specialized
+    /// `try_fast_call_or_resolved::<false>` body.
     #[inline(always)]
     pub(in crate::bytecode::vm) fn try_fast_call<'s>(
         &self,
@@ -854,11 +1005,11 @@ impl<'c> ExecCtx<'c> {
         inst: OpInst<'s, 'c, { RegOp::Call as u8 }>,
     ) -> Option<ExecFrameRef<'s, 'c>> {
         // SAFETY: `inst` is a verified `RegOp::Call` instruction for segment `'s`.
-        unsafe { self.try_fast_call_or_resolved(frame, after_pc, inst.raw(), false) }
+        unsafe { self.try_fast_call_or_resolved::<false>(frame, after_pc, inst.raw()) }
     }
 
-    /// Branded in-dispatch `CallResolved` trampoline delegating to the shared
-    /// non-generic `try_fast_call_or_resolved` body.
+    /// Branded in-dispatch `CallResolved` trampoline delegating to the specialized
+    /// `try_fast_call_or_resolved::<true>` body.
     #[inline(always)]
     pub(in crate::bytecode::vm) fn try_fast_call_resolved<'s>(
         &self,
@@ -867,22 +1018,22 @@ impl<'c> ExecCtx<'c> {
         inst: OpInst<'s, 'c, { RegOp::CallResolved as u8 }>,
     ) -> Option<ExecFrameRef<'s, 'c>> {
         // SAFETY: `inst` is a verified `RegOp::CallResolved` instruction for segment `'s`.
-        unsafe { self.try_fast_call_or_resolved(frame, after_pc, inst.raw(), true) }
+        unsafe { self.try_fast_call_or_resolved::<true>(frame, after_pc, inst.raw()) }
     }
 
-    /// Out-of-line in-dispatch `Call` / `CallResolved` trampoline pushing
-    /// directly onto `storage.frames` (Invariant B7).
+    /// Specialized out-of-line in-dispatch `Call` (`RESOLVED == false`) /
+    /// `CallResolved` (`RESOLVED == true`) trampoline pushing directly onto
+    /// `storage.frames` (Invariant B7).
     ///
     /// # Safety
     /// `raw` must come from a verified `OpInst` for `frame`'s active bytecode
-    /// matching `Call` (`!resolved`) or `CallResolved` (`resolved`).
+    /// matching `Call` (`!RESOLVED`) or `CallResolved` (`RESOLVED`).
     #[inline(never)]
-    unsafe fn try_fast_call_or_resolved<'s>(
+    unsafe fn try_fast_call_or_resolved<'s, const RESOLVED: bool>(
         &self,
         frame: ExecFrameRef<'s, 'c>,
         after_pc: AfterPc<'s>,
         raw: &RegInst,
-        resolved: bool,
     ) -> Option<ExecFrameRef<'s, 'c>> {
         let frame_ptr = frame.ptr.as_ptr();
         #[cfg(debug_assertions)]
@@ -899,7 +1050,7 @@ impl<'c> ExecCtx<'c> {
         let discard = (raw.flags & 0x40) != 0;
         let dst = if discard { NO_REG } else { raw.a };
         let base_reg = usize::from(raw.b);
-        let callee_reg = if resolved { base_reg + 1 } else { base_reg };
+        let callee_reg = if RESOLVED { base_reg + 1 } else { base_reg };
         let arg_start = callee_reg + 1;
         // SAFETY: `next_ptr < self.frame_limit` lies in `storage.frames` spare
         // capacity and enforces `allow_fast_calls` & `max_js_frames`; caller
@@ -912,69 +1063,87 @@ impl<'c> ExecCtx<'c> {
             debug_assert!(dst == NO_REG || usize::from(dst) < cur_width);
             let regs_base = cur.regs_ptr;
             let func = (*regs_base.add(callee_reg)).as_function()?;
-            let raw_kind = func.fast_call_kind.get();
-            if (raw_kind & FAST_CALL_IN_DISPATCH) == 0 {
-                if raw_kind == FAST_CALL_UNKNOWN {
-                    return self.resolve_and_retry_call_or_resolved(frame, after_pc, raw, resolved);
+            let plan = func.frame_call_plan.get();
+            if !RESOLVED {
+                if (plan & PLAN_PLAIN_NO_RECV_FAST) == 0 {
+                    if plan == PLAN_UNKNOWN {
+                        return self
+                            .resolve_and_retry_call_or_resolved::<false>(frame, after_pc, raw);
+                    }
+                    if plain_call_admits_in_dispatch(func, plan, cur.flags) {
+                        return self
+                            .push_extended_call_or_resolved(frame_ptr, after_pc, raw, false, plan);
+                    }
+                    return None;
                 }
-                return None;
-            }
-            if func.lexical_scope_proof.get() != 0
-                || ((cur.flags & PROMOTED_CALL_GUARD) != 0
-                    && (raw_kind & FAST_CALL_GLOBAL_ISOLATED) == 0)
-            {
-                return None;
-            }
-            if resolved {
-                if (raw_kind & FAST_CALL_NO_THIS) == 0
+                if (cur.flags & PROMOTED_CALL_GUARD) != 0 && (plan & PLAN_GLOBAL_ISOLATED) == 0 {
+                    return None;
+                }
+                debug_assert_eq!(func.lexical_scope_proof.get(), 0);
+            } else {
+                if (plan & PLAN_IN_DISPATCH) == 0 {
+                    if plan == PLAN_UNKNOWN {
+                        return self
+                            .resolve_and_retry_call_or_resolved::<true>(frame, after_pc, raw);
+                    }
+                    return None;
+                }
+                if (cur.flags & PROMOTED_CALL_GUARD) != 0 && (plan & PLAN_GLOBAL_ISOLATED) == 0 {
+                    return None;
+                }
+                debug_assert_eq!(func.lexical_scope_proof.get(), 0);
+                if (plan & PLAN_NO_THIS) == 0
                     && !func.is_strict
                     && !is_fast_object_receiver(&*regs_base.add(base_reg))
                 {
                     return None;
                 }
-            } else if (raw_kind & FAST_CALL_NO_THIS) == 0 && (!func.is_strict || func.lexical_this)
-            {
-                return None;
+                if (plan & (PLAN_HAS_INLINE_CELLS | PLAN_LAZY_ARGUMENTS)) != 0 {
+                    return self
+                        .push_extended_call_or_resolved(frame_ptr, after_pc, raw, true, plan);
+                }
             }
             debug_assert!(func.bytecode.is_some());
-            // SAFETY: `FAST_CALL_IN_DISPATCH` is set only when `func.bytecode` and
-            // `DirectLeafTemplate` are both present (`resolve_fast_call_kind`).
+            // SAFETY: `PLAN_IN_DISPATCH` is set only when `func.bytecode` and
+            // `FrameTemplate` are both present (`resolve_frame_call_plan`).
             let bc = func.bytecode.as_deref().unwrap_unchecked();
-            debug_assert!(bc.direct_leaf_template().is_some());
-            let tpl = bc.direct_leaf_template().unwrap_unchecked();
+            debug_assert!(bc.frame_template().is_some());
+            let tpl = bc.frame_template().unwrap_unchecked();
             let callee_width = usize::from(tpl.num_registers);
             let avail_slots = self.regs_end.offset_from(regs_base) as usize;
             let callee_rel = cur_width + PREFIX;
             if callee_rel + callee_width > avail_slots {
                 return None;
             }
+            let callee_bc_ptr = bc as *const Bytecode;
+            let tpl_ptr = tpl as *const FrameTemplate;
             self.flush_caller_active_before_push(frame_ptr);
             let callee_regs_ptr = regs_base.add(callee_rel);
-            let callee_bc_ptr = bc as *const Bytecode;
-            let callee_resume_pc = bc.reg_code.insts.as_ptr();
-            let tpl_ptr = tpl as *const DirectLeafTemplate;
-            let param_count = usize::from(tpl.param_count);
-            let param_base = usize::from(tpl.contiguous_param_base);
-
+            let callee_resume_pc = (*callee_bc_ptr).reg_code.insts.as_ptr();
+            let param_count = usize::from((*tpl_ptr).param_count);
+            let param_base = usize::from((*tpl_ptr).contiguous_param_base);
             (*frame_ptr).resume_pc = after_pc.0;
             let callee_val = std::ptr::replace(regs_base.add(callee_reg), Value::undefined());
             let prefix0_ptr = callee_regs_ptr.sub(PREFIX);
             store_into_undefined_slot(&mut *prefix0_ptr, callee_val);
 
-            let mut recv_flag = 0_u32;
-            if resolved {
-                if (raw_kind & FAST_CALL_NO_THIS) == 0 {
+            let recv_flag = if RESOLVED {
+                if (plan & PLAN_NO_THIS) == 0 {
                     let recv = std::ptr::replace(regs_base.add(base_reg), Value::undefined());
                     if !recv.is_undefined() {
                         store_into_undefined_slot(&mut *callee_regs_ptr.sub(PREFIX - 1), recv);
-                        recv_flag = RECEIVER;
+                        RECEIVER
                     } else {
                         std::mem::forget(recv);
+                        0_u32
                     }
                 } else {
                     crate::bytecode::frame_bank::clear_slot_cold(&mut *regs_base.add(base_reg));
+                    0_u32
                 }
-            }
+            } else {
+                0_u32
+            };
 
             let copy_count = argc.min(param_count);
             debug_assert!(param_base + copy_count <= callee_width);
@@ -1004,20 +1173,30 @@ impl<'c> ExecCtx<'c> {
                 clear_extra_args_cold(src_args.add(copy_count), argc - copy_count);
             }
 
-            debug_assert!((*prefix0_ptr).as_function().is_some());
-            // SAFETY: `prefix0_ptr` holds the live `Value::Function` moved above,
-            // and `tpl_ptr` points into its immutable `Bytecode` (Invariant 3).
+            // Re-read `func` from `prefix[0]` after argument moves so all
+            // live values during argument copy fit in caller-saved registers
+            // (`x0..x17`, zero callee-saved register spills on arm64).
             let func_ref = (*prefix0_ptr).as_function().unwrap_unchecked();
-            let tpl_ref = &*tpl_ptr;
-            let (callee_flags, callee_active_ptr) =
-                self.install_callee_active_and_flags(callee_regs_ptr, func_ref, tpl_ref, raw_kind);
-            let callee_realm_ptr = func_ref.creation_realm() as *const Realm;
-            let written_ranges_hi = tpl_ref.written_ranges_hi;
-            let aux_or_written = if (callee_flags & EXEC_STATIC_ACTIVE) != 0 {
-                NO_AUX
+            let fast_flags = func_ref.fast_exec_flags.get();
+            let fast_active_ptr = func_ref.fast_active_ptr.get();
+            let (callee_flags, callee_active_ptr, aux_or_written) = if !fast_active_ptr.is_null() {
+                (fast_flags, fast_active_ptr, NO_AUX)
             } else {
-                tpl_ref.local_init_mask as u32
+                let (cf, ap) = self.install_dynamic_or_promoted_callee_active(
+                    callee_regs_ptr,
+                    func_ref,
+                    &*tpl_ptr,
+                    fast_flags,
+                );
+                let aux = if (cf & EXEC_STATIC_ACTIVE) != 0 {
+                    NO_AUX
+                } else {
+                    (*tpl_ptr).local_init_mask as u32
+                };
+                (cf, ap, aux)
             };
+            let callee_realm_ptr = func_ref.creation_realm() as *const Realm;
+            let written_ranges_hi = (*tpl_ptr).written_ranges_hi;
             next_ptr.write(ExecFrame {
                 regs_ptr: callee_regs_ptr,
                 active_ptr: callee_active_ptr,

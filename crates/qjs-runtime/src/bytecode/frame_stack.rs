@@ -7,7 +7,8 @@
 use crate::{RuntimeError, Value};
 
 use super::frame_bank::{
-    CLEAN_SIMPLE, CONSTRUCT, CONSTRUCT_DERIVED, ExecFrame, PREFIX, clear_written, store_slot,
+    CLEAN_SIMPLE, CONSTRUCT, ExecFrame, LAZY_ARGUMENTS, PREFIX, clear_slot, clear_written,
+    store_slot,
 };
 use super::reg_code::NO_REG;
 use super::vm::Vm;
@@ -71,7 +72,7 @@ impl Vm<'_, '_> {
         }
         let top = len - 1;
         let flags = storage.frames[top].flags;
-        if (flags & CLEAN_SIMPLE) == 0 || (flags & CONSTRUCT_DERIVED) != 0 {
+        if (flags & CLEAN_SIMPLE) == 0 {
             return false;
         }
         if src_is_local && !self.active.fast_read_slot_hot(reg as usize) {
@@ -100,11 +101,22 @@ impl Vm<'_, '_> {
                 .bytecode
                 .as_deref()
                 .expect("CLEAN_SIMPLE callee bytecode");
+            let num_regs = usize::from(bc.reg_code.num_registers);
+            if (flags & LAZY_ARGUMENTS) != 0 && width > num_regs {
+                for slot in &mut frame_tail[num_regs..width] {
+                    clear_slot(slot);
+                }
+            }
             clear_written(
-                &mut frame_tail[..width],
+                &mut frame_tail[..num_regs],
                 &bc.reg_code.written_ranges,
                 storage.poison,
             );
+            if cfg!(debug_assertions) && storage.poison && width > num_regs {
+                for slot in &mut frame_tail[num_regs..width] {
+                    *slot = Value::debug_poison();
+                }
+            }
         }
         let dst = storage.pop_clean_simple();
         self.runtime.stack_policy.pop_js_frame();
@@ -180,7 +192,7 @@ impl Vm<'_, '_> {
 
     #[cold]
     #[inline(never)]
-    fn settle_stacked_exit(
+    pub(super) fn settle_stacked_exit(
         &mut self,
         exit: Result<FrameExit, RuntimeError>,
         stack_policy: &crate::stack_policy::StackPolicy,
@@ -271,14 +283,12 @@ impl Vm<'_, '_> {
             } else {
                 None
             };
-        let derived_this_cell = if (flags & CONSTRUCT_DERIVED) != 0 {
-            self.runtime
-                .active_storage
-                .frame_cold_mut(top)
-                .and_then(|cold| cold.derived_this_cell.take())
-        } else {
-            None
-        };
+        let derived_this_cell = self
+            .runtime
+            .active_storage
+            .frame_cold_mut(top)
+            .and_then(|cold| cold.derived_this_cell.take());
+        let is_derived_construct = derived_this_cell.is_some();
 
         self.runtime.active_storage.clear_full_window(base, width);
         let (popped, aux) = self.runtime.active_storage.pop_header();
@@ -290,7 +300,7 @@ impl Vm<'_, '_> {
         self.load_active_from_top();
 
         let dst = popped.dst;
-        if (flags & CONSTRUCT_DERIVED) != 0 {
+        if is_derived_construct {
             if is_constructor_return_object(&value) {
                 if dst != NO_REG {
                     self.write_reg(dst, value);

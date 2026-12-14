@@ -19,7 +19,7 @@ use crate::bytecode::frame_bank::{
     CLEAN_GLOBAL_SCRIPT, PROMOTE_EXTRA_GLOBALS, PROMOTE_GLOBAL_SLOTS, PROMOTE_RO_UPVALUES,
     PROMOTED_GLOBALS, PROMOTED_RO_UPVALUES, SEGMENT_GLOBAL_PROMOTABLE, clear_slot,
 };
-use crate::bytecode::ir::{DirectLeafTemplate, backward_branch_loop_span};
+use crate::bytecode::ir::{FrameTemplate, backward_branch_loop_span};
 use crate::bytecode::reg_code::{NO_REG, RegOp};
 use crate::bytecode::vm::unchecked::SegmentTag;
 use crate::{Function, ObjectRef, Value};
@@ -89,7 +89,7 @@ pub(in crate::bytecode) fn try_promote_ro_upvalues_slice(
     regs: &mut [Value],
     active: &mut ActiveFrameCache,
     func: &Function,
-    tpl: &DirectLeafTemplate,
+    tpl: &FrameTemplate,
 ) -> u64 {
     let mut promoted_mask = 0_u64;
     for &(slot, upvalue_idx) in tpl.received_upvalues.iter() {
@@ -119,7 +119,7 @@ pub(in crate::bytecode) fn try_promote_ro_upvalues_slice(
 /// `Value::undefined()`. Safe to call even if some slots were never promoted.
 #[cold]
 #[inline(never)]
-pub(in crate::bytecode) fn clear_ro_upvalues_slice(regs: &mut [Value], tpl: &DirectLeafTemplate) {
+pub(in crate::bytecode) fn clear_ro_upvalues_slice(regs: &mut [Value], tpl: &FrameTemplate) {
     for &(slot, _) in tpl.received_upvalues.iter() {
         let s = usize::from(slot);
         if s < regs.len() {
@@ -134,7 +134,7 @@ pub(in crate::bytecode) fn clear_ro_upvalues_slice(regs: &mut [Value], tpl: &Dir
 #[inline(never)]
 pub(in crate::bytecode) fn demote_ro_upvalues_state(
     active: &mut ActiveFrameCache,
-    tpl: &DirectLeafTemplate,
+    tpl: &FrameTemplate,
 ) {
     active.fast_read_locals &= !tpl.received_upvalue_mask;
     active.fast_local_flags = compute_fast_local_flags(
@@ -505,7 +505,7 @@ impl Vm<'_, '_> {
         let Some(bc) = func.bytecode.as_deref() else {
             return false;
         };
-        let Some(tpl) = bc.direct_leaf_template() else {
+        let Some(tpl) = bc.frame_template() else {
             return false;
         };
         if !tpl.ro_upvalue_promotion_enabled() {
@@ -580,7 +580,7 @@ impl Vm<'_, '_> {
             if frame_base >= super::PREFIX
                 && let Some(func) = storage.registers[frame_base - super::PREFIX].as_function()
                 && let Some(bc) = func.bytecode.as_deref()
-                && let Some(tpl) = bc.direct_leaf_template()
+                && let Some(tpl) = bc.frame_template()
             {
                 demote_ro_upvalues_state(&mut self.active, tpl);
             }
@@ -649,7 +649,7 @@ impl Vm<'_, '_> {
             let (before, frame_tail) = storage.registers.split_at_mut(frame_base);
             if let Some(func) = before[frame_base - super::PREFIX].as_function()
                 && let Some(bc) = func.bytecode.as_deref()
-                && let Some(tpl) = bc.direct_leaf_template()
+                && let Some(tpl) = bc.frame_template()
             {
                 clear_ro_upvalues_slice(&mut frame_tail[..frame_width], tpl);
                 if exit_tag == SegmentTag::Miss && !nested_exit {
@@ -670,6 +670,9 @@ pub(in crate::bytecode) fn promoted_slots_mask(active: &ActiveFrameCache) -> u64
 #[cfg(test)]
 mod tests {
     use super::TEST_MAX_PROMOTED_EXTRA_SLOTS;
+    use crate::bytecode::ir::{
+        TPL_GLOBAL_ISOLATED, TPL_PROMOTE_EXTRA_GLOBALS, TPL_PROMOTE_RO_UPVALUES,
+    };
     use crate::{Runtime, Value};
     use std::cell::Cell;
 
@@ -695,13 +698,16 @@ mod tests {
             .expect("addOne");
         let f = add_one.as_function().expect("function");
         let bc = f.bytecode.as_deref().expect("bytecode");
-        let tpl = bc.direct_leaf_template().expect("direct leaf template");
-        assert!(tpl.is_global_isolated, "addOne must be global_isolated");
-        let kind = crate::bytecode::vm_call_fast::resolve_fast_call_kind(f);
+        let tpl = bc.frame_template().expect("frame template");
+        assert!(
+            tpl.has_flag(TPL_GLOBAL_ISOLATED),
+            "addOne must be global_isolated"
+        );
+        let plan = crate::bytecode::vm_call_fast::resolve_frame_call_plan(f);
         assert_ne!(
-            kind & crate::bytecode::vm_call_fast::FAST_CALL_GLOBAL_ISOLATED,
+            plan & crate::bytecode::vm_call_fast::PLAN_GLOBAL_ISOLATED,
             0,
-            "addOne must carry FAST_CALL_GLOBAL_ISOLATED"
+            "addOne must carry PLAN_GLOBAL_ISOLATED"
         );
         // Verify loop function reading read-only upvalue gets promote_ro_upvalues = true.
         let gr = realm
@@ -722,10 +728,10 @@ mod tests {
             .bytecode
             .as_deref()
             .expect("bc")
-            .direct_leaf_template()
+            .frame_template()
             .expect("tpl");
         assert!(
-            gr_tpl.promote_ro_upvalues,
+            gr_tpl.has_flag(TPL_PROMOTE_RO_UPVALUES),
             "runGR must admit promote_ro_upvalues"
         );
         // Verify function with undeclared sloppy numeric globals in a loop gets promote_extra_globals.
@@ -750,10 +756,10 @@ mod tests {
             .bytecode
             .as_deref()
             .expect("bc")
-            .direct_leaf_template()
+            .frame_template()
             .expect("tpl");
         assert!(
-            p_tpl.promote_extra_globals,
+            p_tpl.has_flag(TPL_PROMOTE_EXTRA_GLOBALS),
             "partialLike must admit promote_extra_globals"
         );
 
@@ -1087,7 +1093,7 @@ mod tests {
                 .bytecode
                 .as_deref()
                 .expect("bc")
-                .direct_leaf_template()
+                .frame_template()
                 .expect("tpl");
             assert!(
                 !tpl.ro_upvalue_promotion_enabled(),

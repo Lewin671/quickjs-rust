@@ -4,7 +4,7 @@
 use super::*;
 use crate::bytecode::frame_bank::{
     DIRECT_EVAL_WITH_STACK, DIRECT_MUTABLE_UPVALUES, FAST_RECEIVED_INDEX_BITS, HAS_GLOBAL_ROOT,
-    HAS_MODULE_IMPORTS, HAS_OWNER, LEXICAL_THIS, READONLY_UPVALUES,
+    HAS_INLINE_CELLS, HAS_MODULE_IMPORTS, HAS_OWNER, LEXICAL_THIS, READONLY_UPVALUES,
 };
 use crate::bytecode::global_binding_cache::GlobalBindingCache;
 use crate::bytecode::vm::frame_access::{
@@ -113,9 +113,17 @@ impl<'r> FrameMeta<'r> {
         self.cold().map(|cold| cold.local_upvalues.as_slice())
     }
 
+    /// Resolves an own Scope-0/FunctionBody captured `BindingCell` stored
+    /// inline in `FrameStorage::cells` for a `HAS_INLINE_CELLS` Phase-1 frame.
+    #[inline(always)]
+    pub(super) fn inline_cell(&self, slot: usize) -> Option<&'r BindingCell> {
+        unchecked::exec_frame_inline_cell(self.0, slot)
+    }
+
     #[inline(always)]
     pub(super) fn local_upvalue_cell(&self, slot: usize) -> Option<&'r BindingCell> {
-        if (self.header_flags() & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0
+        let hf = self.header_flags();
+        if (hf & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)) != 0
             && let Some(owner) = self.callee_fn()
         {
             if slot < FAST_RECEIVED_INDEX_BITS {
@@ -128,15 +136,15 @@ impl<'r> FrameMeta<'r> {
             {
                 return owner.upvalues.get(index);
             }
+            if (hf & HAS_INLINE_CELLS) != 0 {
+                return unchecked::exec_frame_inline_cell(self.0, slot);
+            }
             return None;
         }
-        resolve_local_upvalue_cell(
-            self.prefix(),
-            self.header_flags(),
-            self.cold(),
-            self.bytecode(),
-            slot,
-        )
+        if (hf & HAS_INLINE_CELLS) != 0 {
+            return unchecked::exec_frame_inline_cell(self.0, slot);
+        }
+        resolve_local_upvalue_cell(self.prefix(), hf, self.cold(), self.bytecode(), slot)
     }
 
     #[inline(always)]
@@ -217,9 +225,10 @@ impl<'r> FrameMeta<'r> {
     }
 }
 
-/// Non-materializing `NewFunction` fast path for zero-capture plain closures
-/// created inside `CLEAN_SIMPLE` fast frames (no upvalues, no `with`/eval
-/// scope cursor, no generator/async intrinsic wiring, no lexical call owner).
+/// Non-materializing `NewFunction` fast path for plain and capturing closures
+/// created inside `CLEAN_SIMPLE` fast frames (`ParentLocal` via `HAS_INLINE_CELLS`
+/// and `ParentUpvalue` via `callee.upvalues`, with no `with`/eval scope cursor,
+/// no generator/async intrinsic wiring, and no lexical call owner).
 #[inline(never)]
 pub(super) fn try_fast_new_function<'s, 'c>(
     mut regs: super::unchecked::RegWindow<'s, '_>,
@@ -244,8 +253,7 @@ pub(super) fn try_fast_new_function<'s, 'c>(
     let Some(tpl) = meta.bytecode().reg_code.functions.get(fn_idx) else {
         return false;
     };
-    if !tpl.bytecode.binding_plan.received.is_empty()
-        || tpl.is_generator
+    if tpl.is_generator
         || tpl.is_async
         || (tpl.lexical_this && tpl.bytecode.needs_lexical_owner())
         || tpl.bytecode.has_dynamic_scope_tree()
@@ -254,6 +262,30 @@ pub(super) fn try_fast_new_function<'s, 'c>(
     }
     let Some(callee) = meta.callee_fn() else {
         return false;
+    };
+    let received = &tpl.bytecode.binding_plan.received;
+    let upvalues = if received.is_empty() {
+        Vec::new()
+    } else {
+        let mut cells = Vec::with_capacity(received.len());
+        for route in received {
+            match *route {
+                crate::bytecode::binding_captures::CaptureRoute::ParentLocal(slot) => {
+                    let Some(cell) = meta.local_upvalue_cell(slot.0) else {
+                        return false;
+                    };
+                    cells.push(cell.clone());
+                }
+                crate::bytecode::binding_captures::CaptureRoute::ParentUpvalue(upv_idx) => {
+                    let Some(cell) = callee.upvalues.get(upv_idx) else {
+                        return false;
+                    };
+                    cells.push(cell.clone());
+                }
+                crate::bytecode::binding_captures::CaptureRoute::Named => return false,
+            }
+        }
+        cells
     };
     let creation = callee.creation_context();
     let function = crate::Function::new_user_compiled(crate::function::CompiledUserFunction {
@@ -277,17 +309,17 @@ pub(super) fn try_fast_new_function<'s, 'c>(
         home_object: None,
         super_constructor: None,
         lexical_scope: None,
-        upvalues: Vec::new(),
+        upvalues,
     });
-    if tpl.static_no_capture_fast_call_kind != 0 && creation.imports().is_empty() {
+    if tpl.static_no_capture_call_plan != 0 && creation.imports().is_empty() {
         function
-            .fast_call_kind
-            .set(tpl.static_no_capture_fast_call_kind);
-        if let Some(leaf_tpl) = tpl.bytecode.direct_leaf_template() {
+            .frame_call_plan
+            .set(tpl.static_no_capture_call_plan);
+        if let Some(frame_tpl) = tpl.bytecode.frame_template() {
             crate::bytecode::vm_call_fast::seed_fast_exec_cache(
                 &function,
-                tpl.static_no_capture_fast_call_kind,
-                leaf_tpl,
+                tpl.static_no_capture_call_plan,
+                frame_tpl,
             );
         }
     }

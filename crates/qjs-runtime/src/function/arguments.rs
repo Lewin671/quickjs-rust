@@ -163,44 +163,108 @@ impl ArgumentsRecipe {
     pub(crate) fn materialize(self) -> Value {
         crate::diagnostics::count!(arguments_materializations);
         let realm = &self.creation.realm;
-        let width = self.values.len() + 2 + usize::from(self.iterator.is_some());
-        let prediction = realm.predict_arguments_layout(width, self.prototype.as_ref());
-        let mut sequence =
-            crate::value::layout::DataSequence::new(prediction, realm.atoms(), self.prototype);
-        sequence.insert_property(
-            "length",
-            Property::data(Value::number(self.values.len() as f64), false, true, true),
-        );
-        for (index, (value, mapped)) in self
-            .values
-            .into_vec()
-            .into_iter()
-            .zip(self.mapped.into_vec())
-            .enumerate()
-        {
-            if let Some(parameter) = mapped {
-                sequence.insert_property(
-                    &index.to_string(),
-                    mapped_argument_property(realm, parameter, realm.atoms()),
-                );
-            } else {
-                sequence.insert(&index.to_string(), value);
-            }
-        }
-        let callee = if self.restricted {
-            Property::accessor(Some(self.callee.clone()), Some(self.callee), false, false)
-        } else {
-            Property::non_enumerable(self.callee)
-        };
-        sequence.insert_property("callee", callee);
-        if let Some((key, property)) = self.iterator {
-            sequence.insert_symbol(&key, property);
-        }
-        let object = crate::value::OrderedDataPropertyBuilder::finish_unobserved(sequence);
-        object.set_to_string_tag("Arguments");
-        realm.retain_arguments_layout(&object);
-        Value::object(object)
+        materialize_arguments_object(
+            realm,
+            self.values.into_vec(),
+            self.mapped.into_vec(),
+            self.prototype,
+            self.iterator,
+            self.callee,
+            self.restricted,
+        )
     }
+
+    /// Materializes a spec-compliant `Arguments` object directly for a
+    /// `LAZY_ARGUMENTS` `ExecFrame` without allocating an `ActivationContext`
+    /// or intermediate `LazyArguments` / `ArgumentsRecipe` wrapper.
+    pub(crate) fn materialize_direct(
+        function: &Function,
+        values: Vec<Value>,
+        mapped: Vec<Option<BindingCell>>,
+    ) -> Value {
+        crate::diagnostics::count!(arguments_materializations);
+        let realm = function.creation_realm();
+        let restricted = function.is_strict || !function.params.is_simple();
+        let prototype = realm.object_prototype().map(Prototype::Object);
+        let iterator = realm
+            .well_known_symbol(symbol::ITERATOR_SYMBOL_INDEX)
+            .map(|key| {
+                let values_fn = realm
+                    .array_proto_values()
+                    .map(Value::function)
+                    .unwrap_or_else(|| {
+                        Value::function(Function::new_native(
+                            Some("[Symbol.iterator]"),
+                            0,
+                            NativeFunction::ArrayPrototypeValues,
+                            false,
+                            realm,
+                        ))
+                    });
+                (key, Property::non_enumerable(values_fn))
+            });
+        let callee = if restricted {
+            realm
+                .throw_type_error()
+                .map(Value::function)
+                .unwrap_or_else(|| {
+                    Value::function(Function::new_native(
+                        Some("ThrowTypeError"),
+                        0,
+                        NativeFunction::ThrowTypeError,
+                        false,
+                        realm,
+                    ))
+                })
+        } else {
+            Value::function(function.clone())
+        };
+        materialize_arguments_object(
+            realm, values, mapped, prototype, iterator, callee, restricted,
+        )
+    }
+}
+
+fn materialize_arguments_object(
+    realm: &crate::function::Realm,
+    values: Vec<Value>,
+    mapped: Vec<Option<BindingCell>>,
+    prototype: Option<Prototype>,
+    iterator: Option<(crate::ObjectRef, Property)>,
+    callee: Value,
+    restricted: bool,
+) -> Value {
+    let width = values.len() + 2 + usize::from(iterator.is_some());
+    let prediction = realm.predict_arguments_layout(width, prototype.as_ref());
+    let mut sequence =
+        crate::value::layout::DataSequence::new(prediction, realm.atoms(), prototype);
+    sequence.insert_property(
+        "length",
+        Property::data(Value::number(values.len() as f64), false, true, true),
+    );
+    for (index, (value, mapped)) in values.into_iter().zip(mapped).enumerate() {
+        if let Some(parameter) = mapped {
+            sequence.insert_property(
+                &index.to_string(),
+                mapped_argument_property(realm, parameter, realm.atoms()),
+            );
+        } else {
+            sequence.insert(&index.to_string(), value);
+        }
+    }
+    let callee = if restricted {
+        Property::accessor(Some(callee.clone()), Some(callee), false, false)
+    } else {
+        Property::non_enumerable(callee)
+    };
+    sequence.insert_property("callee", callee);
+    if let Some((key, property)) = iterator {
+        sequence.insert_symbol(&key, property);
+    }
+    let object = crate::value::OrderedDataPropertyBuilder::finish_unobserved(sequence);
+    object.set_to_string_tag("Arguments");
+    realm.retain_arguments_layout(&object);
+    Value::object(object)
 }
 
 fn mapped_argument_parameter(function: &Function, index: usize) -> Option<usize> {

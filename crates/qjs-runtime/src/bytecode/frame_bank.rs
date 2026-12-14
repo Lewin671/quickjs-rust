@@ -11,15 +11,66 @@ use std::rc::Rc;
 
 pub(crate) const PREFIX: usize = 4;
 pub(in crate::bytecode) const NO_AUX: u32 = u32::MAX;
+/// High-bit tag in `ExecFrame::tail`'s low 32 bits for self-recursive
+/// `EXEC_STATIC_ACTIVE` frames borrowing an ancestor frame's `prefix[0]`
+/// callee `Function` (`ancestor = frame.sub(delta)`, where `delta` is stored
+/// in the low 31 bits), avoiding `Rc::clone` on push and `Rc::drop` on return.
+/// Materialized into `prefix[0]` in `commit_switched_frames_cold` on exit.
+pub(in crate::bytecode) const BORROWED_ANCESTOR_FLAG: u32 = 1_u32 << 31;
+pub(in crate::bytecode) const BORROWED_ANCESTOR_DELTA_MASK: u32 = !BORROWED_ANCESTOR_FLAG;
+/// Bitmask for the 20-bit `cell_base` packed in `prefix[3]` alongside the
+/// 32-bit dynamic `local_init_mask` (`20 + 32 = 52 <= 53` exact `f64` bits).
+pub(in crate::bytecode) const INLINE_CELL_BASE_MASK: u64 = (1_u64 << 20) - 1;
+
+#[inline(always)]
+pub(in crate::bytecode) fn pack_inline_cell_prefix3(cell_base: usize, init_mask_lo: u32) -> Value {
+    debug_assert!((cell_base as u64) <= INLINE_CELL_BASE_MASK);
+    Value::number(((u64::from(init_mask_lo) << 20) | (cell_base as u64)) as f64)
+}
+
+#[inline(always)]
+pub(in crate::bytecode) fn unpack_inline_cell_base(prefix3: &Value) -> usize {
+    let packed = prefix3
+        .as_number()
+        .expect("HAS_INLINE_CELLS frame carries packed cell_base in prefix[3]")
+        as u64;
+    (packed & INLINE_CELL_BASE_MASK) as usize
+}
+
+#[inline(always)]
+pub(in crate::bytecode) fn unpack_inline_cell_init_mask(prefix3: &Value) -> u32 {
+    let packed = prefix3
+        .as_number()
+        .expect("HAS_INLINE_CELLS frame carries packed init_mask in prefix[3]")
+        as u64;
+    (packed >> 20) as u32
+}
 pub(in crate::bytecode) const CONSTRUCT: u32 = 1;
-pub(in crate::bytecode) const TARGET: u32 = 2;
-pub(in crate::bytecode) const RECEIVER: u32 = 4;
-pub(in crate::bytecode) const CONSTRUCT_DERIVED: u32 = 1 << 3;
-pub(in crate::bytecode) const CLEAN_SIMPLE: u32 = 1 << 4;
+/// Frame carries unmaterialized raw call arguments in
+/// `registers[base + bc.reg_code.num_registers .. base + frame.width]`.
+/// Invariant: always `CLEAN_SIMPLE` (`HAS_AUX == 0`); demoting to `ColdFrame`
+/// or reading `arguments` as a value materializes into `cold.local_upvalues`.
+pub(in crate::bytecode) const LAZY_ARGUMENTS: u32 = 1 << 1;
+/// Frame owns inline Scope-0 captured `BindingCell`s in `FrameStorage::cells`
+/// starting at `cell_base` (encoded in `prefix[3]` alongside `local_init_mask`).
+/// During Phase 1 (when `EXEC_HAS_COLD_ENV == 0`), `ExecFrame::tail` caches
+/// `*const Option<BindingCell>` pointing directly to `storage.cells[cell_base]`.
+///
+/// Placed contiguously with `CONSTRUCT` (`1 << 0`) and `LAZY_ARGUMENTS` (`1 << 1`)
+/// so `try_fast_return` rejects all three in a single `tst flags, #0x7` instruction.
+pub(in crate::bytecode) const HAS_INLINE_CELLS: u32 = 1 << 2;
+/// `active_ptr` points to an immutable `&FrameTemplate::clean_active*`.
+/// Placed contiguously with `CONSTRUCT`, `LAZY_ARGUMENTS`, and `HAS_INLINE_CELLS`
+/// (`0xf`) so `try_fast_return` validates all four bits in a single `and #0xf; cmp #0x8`.
+pub(in crate::bytecode) const EXEC_STATIC_ACTIVE: u32 = 1 << 3;
+/// Set exclusively on the segment's entry frame for the duration of one
+/// `enter_fast_segment` / `resume_fast_generator_segment` call; cleared on exit.
+/// Placed adjacent to `EXEC_STATIC_ACTIVE` (`0x18`) for single-byte caller checks.
+pub(in crate::bytecode) const EXEC_ENTRY_FRAME: u32 = 1 << 4;
 pub(in crate::bytecode) const READONLY_UPVALUES: u32 = 1 << 5;
 pub(in crate::bytecode) const DIRECT_MUTABLE_UPVALUES: u32 = 1 << 6;
 pub(in crate::bytecode) const REFERENCE_HOOKS: u32 = 1 << 7;
-pub(in crate::bytecode) const STOP_AT_PROLOGUE: u32 = 1 << 8;
+pub(in crate::bytecode) const RECEIVER: u32 = 1 << 8;
 /// Structural capability for clean top-level global-root script frames:
 /// guarantees `HAS_GLOBAL_ROOT`, `!DIRECT_EVAL_WITH_STACK`,
 /// `!HAS_MODULE_IMPORTS`, `!bytecode.contains_direct_eval()`,
@@ -71,11 +122,8 @@ pub(in crate::bytecode) const PROMOTE_GLOBAL_SLOTS: u32 = 1 << 22;
 /// 2-bit inline written-range count (`0`, `1`, `2`, or `3` = many/cold fallback).
 pub(in crate::bytecode) const WRITTEN_RANGE_COUNT_SHIFT: u32 = 23;
 pub(in crate::bytecode) const WRITTEN_RANGE_COUNT_MANY: u32 = 0x3;
-/// `active_ptr` points to an immutable `&DirectLeafTemplate::clean_active*`.
-pub(in crate::bytecode) const EXEC_STATIC_ACTIVE: u32 = 1 << 25;
-/// Set exclusively on the segment's entry frame for the duration of one
-/// `enter_fast_segment` / `resume_fast_generator_segment` call; cleared on exit.
-pub(in crate::bytecode) const EXEC_ENTRY_FRAME: u32 = 1 << 26;
+pub(in crate::bytecode) const CLEAN_SIMPLE: u32 = 1 << 25;
+pub(in crate::bytecode) const TARGET: u32 = 1 << 26;
 /// Set on the `boundary_depth` root frame during Phase 1.
 pub(in crate::bytecode) const EXEC_IS_ROOT: u32 = 1 << 27;
 /// Set on `entry_frame` on segment entry, baked into `tpl.base_exec_flags` for
@@ -119,7 +167,8 @@ pub(in crate::bytecode) const fn encode_written_range_count(count: u8) -> u32 {
 }
 
 /// Stack-scoped Phase-1 metadata sidecar for `entry_frame` when it carries a
-/// `ColdFrame`, materialized `ActivationContext` owner, or `root_env`.
+/// `ColdFrame`, materialized `ActivationContext` owner, `root_env`, or
+/// inline cell slice pointer alongside `EXEC_HAS_COLD_ENV`.
 /// Dereferenced exclusively inside `vm::unchecked` and cleared from `ExecFrame`
 /// on Phase-1 exit.
 #[repr(C)]
@@ -128,6 +177,7 @@ pub(in crate::bytecode) struct EntryColdEnv {
     pub(in crate::bytecode) cold: *const super::vm::ColdFrame,
     pub(in crate::bytecode) owner: *const ActivationContext,
     pub(in crate::bytecode) root_env: *const ActivationContext,
+    pub(in crate::bytecode) cells_ptr: *const Option<crate::function::BindingCell>,
 }
 
 #[inline(always)]
@@ -145,11 +195,15 @@ pub(in crate::bytecode) fn pack_exec_tail(
 /// Field `tail` is strictly partitioned by flags:
 /// - `EXEC_HAS_COLD_ENV != 0` (Phase-1 `entry_frame` only): live `*const EntryColdEnv`
 ///   with full stack provenance (restored on Phase-1 exit).
-/// - `EXEC_HAS_COLD_ENV == 0`: `without_provenance` packed `(written_ranges_hi | aux_or_written)`:
+/// - `EXEC_HAS_COLD_ENV == 0 && HAS_INLINE_CELLS != 0` (during Phase 1): live
+///   `*const Option<BindingCell>` into `FrameStorage::cells[cell_base]` (cleared to
+///   `pack_exec_tail(0, NO_AUX)` on Phase-1 exit; `cell_base` persists in `prefix[3]`).
+/// - `EXEC_HAS_COLD_ENV == 0 && HAS_INLINE_CELLS == 0`: `without_provenance` packed
+///   `(written_ranges_hi | aux_or_written)`:
 ///   - `HAS_AUX != 0`: low 32 bits = side-table index into `FrameStorage::aux`.
 ///   - `(CLEAN_SIMPLE | EXEC_STATIC_ACTIVE) == CLEAN_SIMPLE`: low 32 bits = `local_init_mask as u32`.
-///   - `EXEC_STATIC_ACTIVE != 0`: low 32 bits = `NO_AUX` (owned `prefix[0]`) or caller `callee_slot`
-///     (borrowed `FAST_CALL_NO_UPVALUES` callee in Phase 1, materialized on exit).
+///   - `EXEC_STATIC_ACTIVE != 0`: low 32 bits = `NO_AUX` (owned `prefix[0]`), caller `callee_slot`
+///     (`< BORROWED_ANCESTOR_FLAG`), or `BORROWED_ANCESTOR_FLAG | delta` (ancestor `prefix[0]`).
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub(crate) struct ExecFrame {
@@ -309,6 +363,8 @@ pub(in crate::bytecode) const UNFLAGGED_OWNER_MANY: u32 = u32::MAX - 1;
 pub(crate) struct FrameStorage {
     pub(crate) registers: Vec<Value>,
     pub(crate) frames: Vec<ExecFrame>,
+    pub(crate) cells: Vec<Option<crate::function::BindingCell>>,
+    pub(in crate::bytecode) cell_top: usize,
     pub(crate) aux: Vec<Option<FrameAux>>,
     pub(crate) aux_free: Vec<u32>,
     pub(crate) owners: OnceCell<Box<OwnerChunk>>,
@@ -321,6 +377,8 @@ impl Default for FrameStorage {
         Self {
             registers: Vec::new(),
             frames: Vec::new(),
+            cells: Vec::new(),
+            cell_top: 0,
             aux: Vec::new(),
             aux_free: Vec::new(),
             owners: OnceCell::new(),
@@ -357,9 +415,38 @@ impl FrameStorage {
         std::mem::size_of::<Self>()
             + self.registers.capacity() * std::mem::size_of::<Value>()
             + self.frames.capacity() * std::mem::size_of::<ExecFrame>()
+            + self.cells.capacity() * std::mem::size_of::<Option<crate::function::BindingCell>>()
             + self.aux.capacity() * std::mem::size_of::<Option<FrameAux>>()
             + self.aux_free.capacity() * std::mem::size_of::<u32>()
             + self.owners.get().map_or(0, |chunk| chunk.retained_bytes())
+    }
+
+    #[inline]
+    pub(in crate::bytecode) fn reserve_cells(&mut self, needed: usize) {
+        if self.cells.len() < needed {
+            let target = needed.max(self.cells.len().saturating_add(64));
+            self.cells.resize_with(target, || None);
+        }
+    }
+
+    /// Releases inline captured cells owned by the frame at `base`, clearing
+    /// `cells[cell_base..cell_base + count]` and `prefix[3]` before register
+    /// teardown drops `prefix[0]`.
+    #[cold]
+    #[inline(never)]
+    pub(in crate::bytecode) fn release_inline_cells_for_frame(&mut self, base: usize) {
+        let cell_base = unpack_inline_cell_base(&self.registers[base - PREFIX + 3]);
+        let count = self.registers[base - PREFIX]
+            .as_function()
+            .and_then(|f| f.bytecode.as_deref())
+            .and_then(|bc| bc.frame_template())
+            .map_or(0, |tpl| tpl.cell_slots.len());
+        let end = (cell_base + count).min(self.cells.len());
+        for slot in &mut self.cells[cell_base..end] {
+            *slot = None;
+        }
+        clear_slot(&mut self.registers[base - PREFIX + 3]);
+        self.cell_top = self.cell_top.min(cell_base);
     }
 
     #[inline(always)]
@@ -781,16 +868,16 @@ impl FrameStorage {
         if lexical_this {
             flags |= LEXICAL_THIS;
         }
-        let (bc_ptr, realm_ptr, active_ptr, written_ranges_hi, extra_flags) =
-            if let Some(f) = self.registers[start].as_function() {
-                let bc = f.bytecode.as_deref();
-                let (wr_hi, wrc, act_ptr, act_flag) = bc
-                    .and_then(|b| b.direct_leaf_template())
-                    .map_or((0_u64, 0_u32, std::ptr::null_mut(), 0_u32), |tpl| {
-                        let (act_ptr, act_flag) = if (flags
-                            & (CLEAN_SIMPLE | CONSTRUCT | CONSTRUCT_DERIVED | TARGET))
-                            == CLEAN_SIMPLE
-                            && tpl.static_active_base
+        let (bc_ptr, realm_ptr, active_ptr, written_ranges_hi, extra_flags) = if let Some(f) =
+            self.registers[start].as_function()
+        {
+            let bc = f.bytecode.as_deref();
+            let (wr_hi, wrc, act_ptr, act_flag) = bc.and_then(|b| b.frame_template()).map_or(
+                (0_u64, 0_u32, std::ptr::null_mut(), 0_u32),
+                |tpl| {
+                    let (act_ptr, act_flag) =
+                        if (flags & (CLEAN_SIMPLE | TARGET | HAS_AUX | HAS_OWNER)) == CLEAN_SIMPLE
+                            && tpl.static_active_base()
                         {
                             let src = if (flags & DIRECT_MUTABLE_UPVALUES) != 0
                                 && f.has_initialized_mutable_upvalues()
@@ -803,29 +890,30 @@ impl FrameStorage {
                         } else {
                             (std::ptr::null_mut(), 0)
                         };
-                        (
-                            tpl.written_ranges_hi,
-                            encode_written_range_count(tpl.written_range_count),
-                            act_ptr,
-                            act_flag,
-                        )
-                    });
-                (
-                    bc.map_or(std::ptr::null(), |b| b as *const Bytecode),
-                    f.creation_realm() as *const Realm,
-                    act_ptr,
-                    wr_hi,
-                    wrc | act_flag,
-                )
-            } else {
-                (
-                    std::ptr::null(),
-                    std::ptr::null(),
-                    std::ptr::null_mut(),
-                    0_u64,
-                    0_u32,
-                )
-            };
+                    (
+                        tpl.written_ranges_hi,
+                        encode_written_range_count(tpl.written_range_count),
+                        act_ptr,
+                        act_flag,
+                    )
+                },
+            );
+            (
+                bc.map_or(std::ptr::null(), |b| b as *const Bytecode),
+                f.creation_realm() as *const Realm,
+                act_ptr,
+                wr_hi,
+                wrc | act_flag,
+            )
+        } else {
+            (
+                std::ptr::null(),
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                0_u64,
+                0_u32,
+            )
+        };
         let mut frame = ExecFrame::new(base, width, dst, flags | extra_flags);
         let aux_or_written = if (extra_flags & EXEC_STATIC_ACTIVE) != 0 {
             NO_AUX
@@ -849,6 +937,10 @@ impl FrameStorage {
         for value in &mut self.registers[..end] {
             crate::value::teardown::clear_value(value);
         }
+        for cell in &mut self.cells[..self.cell_top] {
+            *cell = None;
+        }
+        self.cell_top = 0;
         self.frames.clear();
         self.aux.clear();
         self.aux_free.clear();
@@ -866,6 +958,14 @@ impl FrameStorage {
         debug_assert!(self.frames.len() >= boundary_depth);
         if self.frames.len() <= boundary_depth {
             return;
+        }
+        // Release inline cells BEFORE clearing register prefixes so `prefix[0]`
+        // and `prefix[3]` remain readable.
+        for idx in (boundary_depth..self.frames.len()).rev() {
+            if (self.frames[idx].flags & HAS_INLINE_CELLS) != 0 {
+                let base = self.frames[idx].base as usize;
+                self.release_inline_cells_for_frame(base);
+            }
         }
         let keep_end = if boundary_depth == 0 {
             0
@@ -904,6 +1004,10 @@ impl FrameStorage {
             }
         }
         if boundary_depth == 0 {
+            for cell in &mut self.cells[..self.cell_top] {
+                *cell = None;
+            }
+            self.cell_top = 0;
             self.aux.clear();
             self.aux_free.clear();
             let _ = self.owners.take();
@@ -928,6 +1032,9 @@ impl FrameStorage {
         let idx = self.frames.len() - 1;
         let frame = self.frames.pop().expect("current frame");
         let base = frame.base as usize;
+        if (frame.flags & HAS_INLINE_CELLS) != 0 {
+            self.release_inline_cells_for_frame(base);
+        }
         clear_slot(&mut self.registers[base - PREFIX]);
         if frame.flags & RECEIVER != 0 {
             clear_slot(&mut self.registers[base - PREFIX + 1]);
@@ -965,6 +1072,9 @@ impl FrameStorage {
             .map_or(0, |f| f.base as usize + usize::from(f.width));
         for value in &self.registers[..active_end] {
             visitor.visit_value(value);
+        }
+        for cell in self.cells[..self.cell_top].iter().flatten() {
+            visitor.visit_binding_cell(cell);
         }
         debug_assert!(
             self.registers[active_end..]
@@ -1130,6 +1240,9 @@ impl FrameStorage {
         let idx = self.frames.len() - 1;
         let frame = self.frames.pop().expect("current frame");
         let base = frame.base as usize;
+        if (frame.flags & HAS_INLINE_CELLS) != 0 {
+            self.release_inline_cells_for_frame(base);
+        }
         clear_slot(&mut self.registers[base - PREFIX]);
         if frame.flags & RECEIVER != 0 {
             clear_slot(&mut self.registers[base - PREFIX + 1]);
@@ -1648,37 +1761,44 @@ mod owner_tests {
         drop(root);
     }
 
-    #[test]
-    fn pop_clean_simple_fast_and_cold_drop_paths() {
-        let mut storage = FrameStorage::default();
+    fn eval_script(src: &str) -> Value {
+        let mut root = crate::context::HostRoot::script();
+        let script = qjs_parser::parse_script(src).expect("parses");
+        let code = crate::compile_script(&script).expect("compiles");
+        crate::bytecode::eval_bytecode_in_realm(
+            &code,
+            root.activation.realm(),
+            &mut root.runtime,
+            None,
+        )
+        .expect("evaluates")
+    }
+
+    fn push_undef(storage: &mut FrameStorage, width: usize, dst: u16, flags: u32) {
         storage
             .push(
                 Value::undefined(),
                 Value::undefined(),
                 None,
-                2,
+                width,
                 0,
-                7,
-                CLEAN_SIMPLE,
+                dst,
+                flags,
             )
-            .expect("push clean frame");
+            .expect("push");
+    }
+
+    #[test]
+    fn pop_clean_simple_fast_and_cold_drop_paths() {
+        let mut storage = FrameStorage::default();
+        push_undef(&mut storage, 2, 7, CLEAN_SIMPLE);
         assert_eq!(storage.pop_clean_simple(), 7);
         assert!(storage.frames.is_empty());
 
         // Non-empty `program` field must take the cold drop path and release the Rc.
         let program = qjs_parser::parse_script("1 + 2;").expect("script parses");
         let bc = Rc::new(crate::compile_script(&program).expect("script compiles"));
-        storage
-            .push(
-                Value::undefined(),
-                Value::undefined(),
-                None,
-                2,
-                0,
-                9,
-                CLEAN_SIMPLE,
-            )
-            .expect("push frame with program");
+        push_undef(&mut storage, 2, 9, CLEAN_SIMPLE);
         let top_idx = storage.frames.len() - 1;
         storage.set_frame_program(top_idx, Some(Rc::clone(&bc)));
         assert_eq!(Rc::strong_count(&bc), 2);
@@ -1689,17 +1809,12 @@ mod owner_tests {
     #[test]
     fn push_and_push_clean_direct_leaf_validate_caller_dst_bounds() {
         let mut storage = FrameStorage::default();
-        storage
-            .push(
-                Value::undefined(),
-                Value::undefined(),
-                None,
-                3,
-                0,
-                crate::bytecode::reg_code::NO_REG,
-                ROOT_FULL_ENV,
-            )
-            .expect("root push");
+        push_undef(
+            &mut storage,
+            3,
+            crate::bytecode::reg_code::NO_REG,
+            ROOT_FULL_ENV,
+        );
         // Caller width is 3: dst == 3 must be rejected by both push methods.
         assert!(
             storage
@@ -1736,17 +1851,7 @@ mod owner_tests {
             )
             .expect("in-bounds dst");
         assert_eq!(storage.pop_clean_simple(), 2);
-        storage
-            .push(
-                Value::undefined(),
-                Value::undefined(),
-                None,
-                2,
-                0,
-                crate::bytecode::reg_code::NO_REG,
-                0,
-            )
-            .expect("NO_REG dst");
+        push_undef(&mut storage, 2, crate::bytecode::reg_code::NO_REG, 0);
         let _ = storage.pop_header();
         let _ = storage.pop_header();
     }
@@ -1757,17 +1862,7 @@ mod owner_tests {
         let script = qjs_parser::parse_script("1;").expect("parses");
         let bc = Rc::new(crate::compile_script(&script).expect("compiles"));
         for _ in 0..3 {
-            storage
-                .push(
-                    Value::undefined(),
-                    Value::undefined(),
-                    None,
-                    2,
-                    0,
-                    crate::bytecode::reg_code::NO_REG,
-                    0,
-                )
-                .expect("push");
+            push_undef(&mut storage, 2, crate::bytecode::reg_code::NO_REG, 0);
             let idx = storage.frames.len() - 1;
             storage.set_frame_program(idx, Some(Rc::clone(&bc)));
         }
@@ -1796,17 +1891,12 @@ mod owner_tests {
         let mut storage = FrameStorage::default();
         let depth = OWNER_CHUNK_LEN * 3 + 5;
         for _ in 0..depth {
-            storage
-                .push(
-                    Value::undefined(),
-                    Value::undefined(),
-                    None,
-                    1,
-                    0,
-                    crate::bytecode::reg_code::NO_REG,
-                    CLEAN_SIMPLE | EXEC_STATIC_ACTIVE,
-                )
-                .expect("push");
+            push_undef(
+                &mut storage,
+                1,
+                crate::bytecode::reg_code::NO_REG,
+                CLEAN_SIMPLE | EXEC_STATIC_ACTIVE,
+            );
         }
         // Single unflagged owner -> O(1) fast path.
         let single_idx = OWNER_CHUNK_LEN + 3;
@@ -1843,26 +1933,15 @@ mod owner_tests {
         storage.unwind();
 
         // End-to-end recursion calling `Function('return 1')()` exercises lazy owner sync.
-        let mut root = crate::context::HostRoot::script();
-        let script = qjs_parser::parse_script(
+        let val = eval_script(
             "function rec(n) { if (n <= 0) return 0; return Function('return 1')() + rec(n - 1); } rec(150);",
-        )
-        .expect("parses");
-        let code = crate::compile_script(&script).expect("compiles");
-        let val = crate::bytecode::eval_bytecode_in_realm(
-            &code,
-            root.activation.realm(),
-            &mut root.runtime,
-            None,
-        )
-        .expect("evaluates");
+        );
         assert_eq!(val, Value::number(150.0));
     }
 
     #[test]
     fn unwind_to_clears_stale_unflagged_owner_before_frame_slot_reuse() {
-        let mut root = crate::context::HostRoot::script();
-        let script = qjs_parser::parse_script(
+        let val = eval_script(
             "let dup = 1;\n\
              function mapFn() { (0, eval)('var dup = 2;'); }\n\
              function retFn() { var t = typeof totallyUndeclaredVar; return { value: t, done: true }; }\n\
@@ -1873,16 +1952,7 @@ mod owner_tests {
              let caught = '';\n\
              try { Array.from(iter, mapFn); } catch (e) { caught = e.name; }\n\
              caught;",
-        )
-        .expect("parses");
-        let code = crate::compile_script(&script).expect("compiles");
-        let val = crate::bytecode::eval_bytecode_in_realm(
-            &code,
-            root.activation.realm(),
-            &mut root.runtime,
-            None,
-        )
-        .expect("evaluates without panic");
+        );
         assert_eq!(val, Value::string_from_utf8("SyntaxError"));
     }
 }
