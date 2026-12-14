@@ -114,92 +114,262 @@ pub(super) fn parse_iso_string(source: &str) -> Option<f64> {
     )
 }
 
-pub(super) fn format_iso_string(millis: f64) -> String {
-    let components = utc_date_time(millis);
-    format!(
-        "{}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
-        format_iso_year(components.year),
-        components.month + 1,
-        components.date,
-        components.hours,
-        components.minutes,
-        components.seconds,
-        components.milliseconds
-    )
+const MS_PER_DAY_I64: i64 = 86_400_000;
+const MS_PER_HOUR_I64: i64 = 3_600_000;
+const MS_PER_MINUTE_I64: i64 = 60_000;
+const MS_PER_SECOND_I64: i64 = 1_000;
+
+const WEEKDAY_BYTES: [&[u8; 3]; 7] = [b"Sun", b"Mon", b"Tue", b"Wed", b"Thu", b"Fri", b"Sat"];
+const MONTH_BYTES: [&[u8; 3]; 12] = [
+    b"Jan", b"Feb", b"Mar", b"Apr", b"May", b"Jun", b"Jul", b"Aug", b"Sep", b"Oct", b"Nov", b"Dec",
+];
+
+struct AsciiBuf<const N: usize> {
+    buf: [u8; N],
+    len: usize,
 }
 
-pub(super) fn format_utc_string(millis: f64) -> String {
-    const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
+impl<const N: usize> AsciiBuf<N> {
+    #[inline(always)]
+    fn new() -> Self {
+        Self {
+            buf: [0u8; N],
+            len: 0,
+        }
+    }
 
-    let components = utc_date_time(millis);
-    format!(
-        "{}, {:02} {} {} {:02}:{:02}:{:02} GMT",
-        WEEKDAYS[components.day as usize],
-        components.date,
-        MONTHS[components.month as usize],
-        format_local_year(components.year),
-        components.hours,
-        components.minutes,
-        components.seconds
-    )
+    #[inline(always)]
+    fn push_byte(&mut self, b: u8) {
+        self.buf[self.len] = b;
+        self.len += 1;
+    }
+
+    #[inline(always)]
+    fn push_bytes(&mut self, bytes: &[u8]) {
+        let end = self.len + bytes.len();
+        self.buf[self.len..end].copy_from_slice(bytes);
+        self.len = end;
+    }
+
+    #[inline(always)]
+    fn push_2(&mut self, n: u32) {
+        self.push_byte(b'0' + (n / 10) as u8);
+        self.push_byte(b'0' + (n % 10) as u8);
+    }
+
+    #[inline(always)]
+    fn push_3(&mut self, n: u32) {
+        self.push_byte(b'0' + (n / 100) as u8);
+        self.push_2(n % 100);
+    }
+
+    #[inline(always)]
+    fn push_4(&mut self, n: u32) {
+        self.push_2(n / 100);
+        self.push_2(n % 100);
+    }
+
+    #[inline(always)]
+    fn push_6(&mut self, n: u32) {
+        self.push_2(n / 10_000);
+        self.push_4(n % 10_000);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn push_decimal_u32(&mut self, mut n: u32) {
+        let mut tmp = [0u8; 10];
+        let mut i = tmp.len();
+        loop {
+            i -= 1;
+            tmp[i] = b'0' + (n % 10) as u8;
+            n /= 10;
+            if n == 0 {
+                break;
+            }
+        }
+        self.push_bytes(&tmp[i..]);
+    }
+
+    #[inline(always)]
+    fn push_iso_year(&mut self, year: i32) {
+        if (0..=9999).contains(&year) {
+            self.push_4(year as u32);
+        } else {
+            self.push_byte(if year < 0 { b'-' } else { b'+' });
+            let abs = year.unsigned_abs();
+            if abs < 1_000_000 {
+                self.push_6(abs);
+            } else {
+                self.push_decimal_u32(abs);
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn push_local_year(&mut self, year: i32) {
+        let abs = if year < 0 {
+            self.push_byte(b'-');
+            year.unsigned_abs()
+        } else {
+            year as u32
+        };
+        if abs < 10_000 {
+            self.push_4(abs);
+        } else {
+            self.push_decimal_u32(abs);
+        }
+    }
+
+    #[inline(always)]
+    fn push_hms(&mut self, hours: i32, minutes: i32, seconds: i32) {
+        self.push_2(hours as u32);
+        self.push_byte(b':');
+        self.push_2(minutes as u32);
+        self.push_byte(b':');
+        self.push_2(seconds as u32);
+    }
+
+    #[inline(always)]
+    fn into_js_string(self) -> crate::JsString {
+        let text = std::str::from_utf8(&self.buf[..self.len]).expect("ASCII date format");
+        crate::JsString::from_utf8_str(text)
+    }
 }
 
-pub(super) fn format_date_string(millis: f64) -> String {
-    const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-
-    let components = utc_date_time(millis);
-    format!(
-        "{} {} {:02} {}",
-        WEEKDAYS[components.day as usize],
-        MONTHS[components.month as usize],
-        components.date,
-        format_local_year(components.year)
-    )
+pub(super) fn format_iso_string(millis: f64) -> crate::JsString {
+    let c = utc_date_time(millis);
+    let mut out = AsciiBuf::<36>::new();
+    out.push_iso_year(c.year);
+    out.push_byte(b'-');
+    out.push_2((c.month + 1) as u32);
+    out.push_byte(b'-');
+    out.push_2(c.date as u32);
+    out.push_byte(b'T');
+    out.push_hms(c.hours, c.minutes, c.seconds);
+    out.push_byte(b'.');
+    out.push_3(c.milliseconds as u32);
+    out.push_byte(b'Z');
+    out.into_js_string()
 }
 
-pub(super) fn format_time_string(millis: f64) -> String {
-    let components = utc_date_time(millis);
-    format!(
-        "{:02}:{:02}:{:02} GMT+0000",
-        components.hours, components.minutes, components.seconds
-    )
+pub(super) fn format_utc_string(millis: f64) -> crate::JsString {
+    let c = utc_date_time(millis);
+    let mut out = AsciiBuf::<40>::new();
+    out.push_bytes(WEEKDAY_BYTES[c.day as usize]);
+    out.push_bytes(b", ");
+    out.push_2(c.date as u32);
+    out.push_byte(b' ');
+    out.push_bytes(MONTH_BYTES[c.month as usize]);
+    out.push_byte(b' ');
+    out.push_local_year(c.year);
+    out.push_byte(b' ');
+    out.push_hms(c.hours, c.minutes, c.seconds);
+    out.push_bytes(b" GMT");
+    out.into_js_string()
 }
 
-pub(super) fn format_local_string(millis: f64) -> String {
-    format!(
-        "{} {}",
-        format_date_string(millis),
-        format_time_string(millis)
-    )
+pub(super) fn format_date_string(millis: f64) -> crate::JsString {
+    let days = (millis.trunc() as i64).div_euclid(MS_PER_DAY_I64);
+    let (year, month, date) = civil_from_days(days);
+    let day = (days + 4).rem_euclid(7) as usize;
+    let mut out = AsciiBuf::<28>::new();
+    out.push_bytes(WEEKDAY_BYTES[day]);
+    out.push_byte(b' ');
+    out.push_bytes(MONTH_BYTES[(month - 1) as usize]);
+    out.push_byte(b' ');
+    out.push_2(date as u32);
+    out.push_byte(b' ');
+    out.push_local_year(year);
+    out.into_js_string()
+}
+
+pub(super) fn format_time_string(millis: f64) -> crate::JsString {
+    let within_day = (millis.trunc() as i64).rem_euclid(MS_PER_DAY_I64) as u32;
+    let total_sec = within_day / 1_000;
+    let seconds = (total_sec % 60) as i32;
+    let total_min = total_sec / 60;
+    let minutes = (total_min % 60) as i32;
+    let hours = (total_min / 60) as i32;
+    let mut out = AsciiBuf::<20>::new();
+    out.push_hms(hours, minutes, seconds);
+    out.push_bytes(b" GMT+0000");
+    out.into_js_string()
+}
+
+pub(super) fn format_local_string(millis: f64) -> crate::JsString {
+    let c = utc_date_time(millis);
+    let mut out = AsciiBuf::<48>::new();
+    out.push_bytes(WEEKDAY_BYTES[c.day as usize]);
+    out.push_byte(b' ');
+    out.push_bytes(MONTH_BYTES[c.month as usize]);
+    out.push_byte(b' ');
+    out.push_2(c.date as u32);
+    out.push_byte(b' ');
+    out.push_local_year(c.year);
+    out.push_byte(b' ');
+    out.push_hms(c.hours, c.minutes, c.seconds);
+    out.push_bytes(b" GMT+0000");
+    out.into_js_string()
 }
 
 pub(super) fn parse_formatted_string(source: &str) -> Option<f64> {
     parse_utc_string(source).or_else(|| parse_local_string(source))
 }
 
+#[inline(always)]
+pub(super) fn utc_day_from_millis(millis: f64) -> i32 {
+    let days = (millis.trunc() as i64).div_euclid(MS_PER_DAY_I64);
+    (days + 4).rem_euclid(7) as i32
+}
+
+#[inline(always)]
+pub(super) fn utc_civil_from_millis(millis: f64) -> (i32, i32, i32) {
+    let days = (millis.trunc() as i64).div_euclid(MS_PER_DAY_I64);
+    let (year, month, day) = civil_from_days(days);
+    (year, month - 1, day)
+}
+
+#[inline(always)]
+pub(super) fn utc_hours_from_millis(millis: f64) -> i32 {
+    ((millis.trunc() as i64).rem_euclid(MS_PER_DAY_I64) / MS_PER_HOUR_I64) as i32
+}
+
+#[inline(always)]
+pub(super) fn utc_minutes_from_millis(millis: f64) -> i32 {
+    ((millis.trunc() as i64).rem_euclid(MS_PER_HOUR_I64) / MS_PER_MINUTE_I64) as i32
+}
+
+#[inline(always)]
+pub(super) fn utc_seconds_from_millis(millis: f64) -> i32 {
+    ((millis.trunc() as i64).rem_euclid(MS_PER_MINUTE_I64) / MS_PER_SECOND_I64) as i32
+}
+
+#[inline(always)]
+pub(super) fn utc_milliseconds_from_millis(millis: f64) -> i32 {
+    (millis.trunc() as i64).rem_euclid(MS_PER_SECOND_I64) as i32
+}
+
 pub(super) fn utc_date_time(millis: f64) -> UtcDateTime {
-    let time = millis.trunc();
-    let days = (time / MS_PER_DAY).floor() as i64;
-    let mut within_day = time - days as f64 * MS_PER_DAY;
-    if within_day < 0.0 {
-        within_day += MS_PER_DAY;
-    }
+    let time_ms = millis.trunc() as i64;
+    let days = time_ms.div_euclid(MS_PER_DAY_I64);
+    let within_day = time_ms.rem_euclid(MS_PER_DAY_I64) as u32;
+    let total_sec = within_day / 1_000;
+    let milliseconds = (within_day % 1_000) as i32;
+    let seconds = (total_sec % 60) as i32;
+    let total_min = total_sec / 60;
+    let minutes = (total_min % 60) as i32;
+    let hours = (total_min / 60) as i32;
     let (year, month, day) = civil_from_days(days);
     UtcDateTime {
         year,
         month: month - 1,
         date: day,
         day: (days + 4).rem_euclid(7) as i32,
-        hours: (within_day / MS_PER_HOUR).floor() as i32,
-        minutes: ((within_day % MS_PER_HOUR) / MS_PER_MINUTE).floor() as i32,
-        seconds: ((within_day % MS_PER_MINUTE) / MS_PER_SECOND).floor() as i32,
-        milliseconds: (within_day % MS_PER_SECOND).floor() as i32,
+        hours,
+        minutes,
+        seconds,
+        milliseconds,
     }
 }
 
@@ -324,24 +494,6 @@ fn parse_month(source: &str) -> Option<i32> {
         "Nov" => Some(11),
         "Dec" => Some(12),
         _ => None,
-    }
-}
-
-fn format_iso_year(year: i32) -> String {
-    if (0..=9999).contains(&year) {
-        format!("{year:04}")
-    } else if year < 0 {
-        format!("-{:06}", year.abs())
-    } else {
-        format!("+{year:06}")
-    }
-}
-
-fn format_local_year(year: i32) -> String {
-    if year < 0 {
-        format!("-{:04}", year.abs())
-    } else {
-        format!("{year:04}")
     }
 }
 

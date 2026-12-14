@@ -34,17 +34,20 @@ impl ObjectRef {
         }
         self.0.properties.borrow().own_data_read(key)
     }
+    #[inline]
     pub(crate) fn own_data_property_read_string(
         &self,
         key: &crate::JsString,
     ) -> OwnDataPropertyRead {
-        if self.is_module_namespace_exotic() {
-            return OwnDataPropertyRead::NeedsSlowPath;
-        }
-        if self.0.flag(super::flags::STRING_INDICES)
-            && let Some(property) = self.virtual_index_property_js(key)
-        {
-            return OwnDataPropertyRead::Data(property.value);
+        const SPECIAL_MASK: u16 = super::flags::MODULE_NAMESPACE | super::flags::STRING_INDICES;
+        let flags = self.0.flags.get();
+        if (flags & SPECIAL_MASK) != 0 {
+            if (flags & super::flags::MODULE_NAMESPACE) != 0 {
+                return OwnDataPropertyRead::NeedsSlowPath;
+            }
+            if let Some(property) = self.virtual_index_property_js(key) {
+                return OwnDataPropertyRead::Data(property.value);
+            }
         }
         let store = self.0.properties.borrow();
         if store.is_empty() {
@@ -54,6 +57,100 @@ impl ObjectRef {
             return OwnDataPropertyRead::Missing;
         };
         store.read_data_slot_by_id(key_id).0
+    }
+
+    /// Direct-into-`dst` computed string property read for ordinary objects
+    /// (and own hits on String wrapper objects), writing own data hits or
+    /// proven-missing `undefined` straight into `dst` after releasing all
+    /// `RefCell` borrows.
+    ///
+    /// Declines (`false`) exotics, primitive symbols, temporarily promoted
+    /// `globalThis`, accessors, and missing properties on objects with
+    /// non-trivial prototype chains so the full slow path handles them.
+    #[inline]
+    pub(crate) fn read_computed_string_prop_into(
+        &self,
+        key: &crate::JsString,
+        dst: &mut Value,
+    ) -> bool {
+        const SYMBOL_PRIMITIVE_BIT: u16 = 1 << 7;
+        const DECLINE_MASK: u16 = super::flags::TYPED_ARRAY
+            | super::flags::GLOBAL_PROMOTED
+            | SYMBOL_PRIMITIVE_BIT
+            | super::flags::MODULE_NAMESPACE;
+        const FAST_ORDINARY_MASK: u16 = DECLINE_MASK | super::flags::STRING_INDICES;
+        debug_assert_eq!(
+            self.is_symbol_primitive(),
+            (self.0.flags.get() & SYMBOL_PRIMITIVE_BIT) != 0
+        );
+        let flags = self.0.flags.get();
+        if (flags & FAST_ORDINARY_MASK) != 0 {
+            if (flags & DECLINE_MASK) != 0 {
+                return false;
+            }
+            if let Some(property) = self.virtual_index_property_js(key) {
+                crate::bytecode::frame_bank::store_slot(dst, property.value);
+                return true;
+            }
+        }
+        let store = self.0.properties.borrow();
+        if !store.is_empty()
+            && let Some(key_id) = key.property_key_id(store.domain())
+        {
+            match store.read_data_slot_by_id(key_id).0 {
+                OwnDataPropertyRead::Data(value) => {
+                    drop(store);
+                    crate::bytecode::frame_bank::store_slot(dst, value);
+                    return true;
+                }
+                OwnDataPropertyRead::NeedsSlowPath => return false,
+                OwnDataPropertyRead::Missing => {}
+            }
+        }
+        if self.has_string_data() {
+            return false;
+        }
+        match store.prototype_ref() {
+            None => {
+                drop(store);
+                crate::bytecode::frame_bank::clear_slot(dst);
+                true
+            }
+            Some(crate::Prototype::Object(proto)) => {
+                const PROTO_BLOCK_MASK: u16 = super::flags::TYPED_ARRAY
+                    | super::flags::GLOBAL_PROMOTED
+                    | super::flags::MODULE_NAMESPACE
+                    | super::flags::STRING_INDICES;
+                if (proto.0.flags.get() & PROTO_BLOCK_MASK) != 0 || proto.has_string_data() {
+                    return false;
+                }
+                let Ok(proto_store) = proto.0.properties.try_borrow() else {
+                    return false;
+                };
+                if proto_store.prototype_ref().is_some() {
+                    return false;
+                }
+                let missing_on_proto = if proto_store.is_empty() {
+                    true
+                } else if let Some(key_id) = key.property_key_id(proto_store.domain()) {
+                    matches!(
+                        proto_store.read_data_slot_by_id(key_id).0,
+                        OwnDataPropertyRead::Missing
+                    )
+                } else {
+                    true
+                };
+                drop(proto_store);
+                drop(store);
+                if missing_on_proto {
+                    crate::bytecode::frame_bank::clear_slot(dst);
+                    true
+                } else {
+                    false
+                }
+            }
+            Some(_) => false,
+        }
     }
     pub(crate) fn own_data_slot(&self, key: &str) -> Option<usize> {
         if self.0.flag(super::flags::MODULE_NAMESPACE) || self.virtual_index_property(key).is_some()
@@ -162,7 +259,7 @@ impl ObjectRef {
         let Some(value) = store.slot_value(slot) else {
             return false;
         };
-        let cloned = value.clone();
+        let cloned = crate::bytecode::frame_bank::clone_value_fast(value);
         drop(store);
         crate::bytecode::frame_bank::store_slot(dst, cloned);
         true
@@ -242,9 +339,9 @@ impl ObjectRef {
             let Some(value) = store.slot_value((raw & POLY_SLOT_MASK) as usize) else {
                 return PolySharedMatch::Miss;
             };
-            let cloned = value.clone();
+            let cloned = crate::bytecode::frame_bank::clone_value_fast(value);
             drop(store);
-            *dst = cloned;
+            crate::bytecode::frame_bank::store_slot(dst, cloned);
             return PolySharedMatch::Loaded(way);
         }
         drop(store);
@@ -280,22 +377,14 @@ impl ObjectRef {
         if (raw & POLY_WRITABLE_BIT) != 0 {
             store.prepare_guarded_write();
             let target = store.slot_value_mut((raw & POLY_SLOT_MASK) as usize)?;
-            if let Some(src_n) = value.as_number()
-                && target.overwrite_if_number(src_n)
-            {
-                return Some(crate::value::OwnDataPropertyWrite::Written);
-            }
-            if !value.is_heap_value() && !target.is_heap_value() {
-                let old =
-                    std::mem::replace(target, crate::bytecode::frame_bank::clone_value_fast(value));
-                debug_assert!(!old.is_heap_value());
+            let cloned = crate::bytecode::frame_bank::clone_value_fast(value);
+            let old = std::mem::replace(target, cloned);
+            if !old.is_heap_value() {
                 std::mem::forget(old);
                 return Some(crate::value::OwnDataPropertyWrite::Written);
             }
-            let cloned = crate::bytecode::frame_bank::clone_value_fast(value);
-            let old = std::mem::replace(target, cloned);
             drop(store);
-            crate::bytecode::frame_bank::discard(old);
+            crate::bytecode::frame_bank::drop_heap_value_cold(old);
             return Some(crate::value::OwnDataPropertyWrite::Written);
         }
         if (raw & POLY_READONLY_BIT) != 0 {
@@ -334,25 +423,18 @@ impl ObjectRef {
         let Some(target) = store.slot_value_mut((raw & POLY_SLOT_MASK) as usize) else {
             return Err(value);
         };
-        if let Some(src_n) = value.as_number()
-            && target.overwrite_if_number(src_n)
-        {
-            return Ok(());
-        }
-        if !target.is_heap_value() {
-            let old = std::mem::replace(target, value);
-            debug_assert!(!old.is_heap_value());
+        let old = std::mem::replace(target, value);
+        if !old.is_heap_value() {
             std::mem::forget(old);
             return Ok(());
         }
-        let old = std::mem::replace(target, value);
         drop(store);
-        crate::bytecode::frame_bank::discard(old);
+        crate::bytecode::frame_bank::drop_heap_value_cold(old);
         Ok(())
     }
 
     /// Direct monomorphic own-shared writable slot overwrite moving `value`
-    /// without closure indirection or holding `RefMut` across `discard(old)`.
+    /// without closure indirection or holding `RefMut` across `drop_heap_value_cold(old)`.
     #[inline(always)]
     pub(crate) fn write_shared_slot_by_id_owned(
         &self,
@@ -369,25 +451,18 @@ impl ObjectRef {
         let Some(target) = store.slot_value_mut(slot) else {
             return Err(value);
         };
-        if let Some(src_n) = value.as_number()
-            && target.overwrite_if_number(src_n)
-        {
-            return Ok(());
-        }
-        if !target.is_heap_value() {
-            let old = std::mem::replace(target, value);
-            debug_assert!(!old.is_heap_value());
+        let old = std::mem::replace(target, value);
+        if !old.is_heap_value() {
             std::mem::forget(old);
             return Ok(());
         }
-        let old = std::mem::replace(target, value);
         drop(store);
-        crate::bytecode::frame_bank::discard(old);
+        crate::bytecode::frame_bank::drop_heap_value_cold(old);
         Ok(())
     }
 
     /// Direct monomorphic own-shared writable slot overwrite from `&Value`,
-    /// avoiding `Value::clone` on miss or primitive-to-primitive overwrite.
+    /// avoiding `Value::clone` on miss or drop glue on primitive overwrites.
     #[inline(always)]
     pub(crate) fn write_shared_slot_by_id_ref(
         &self,
@@ -404,22 +479,14 @@ impl ObjectRef {
         let Some(target) = store.slot_value_mut(slot) else {
             return false;
         };
-        if let Some(src_n) = value.as_number()
-            && target.overwrite_if_number(src_n)
-        {
-            return true;
-        }
-        if !value.is_heap_value() && !target.is_heap_value() {
-            let old =
-                std::mem::replace(target, crate::bytecode::frame_bank::clone_value_fast(value));
-            debug_assert!(!old.is_heap_value());
+        let cloned = crate::bytecode::frame_bank::clone_value_fast(value);
+        let old = std::mem::replace(target, cloned);
+        if !old.is_heap_value() {
             std::mem::forget(old);
             return true;
         }
-        let cloned = crate::bytecode::frame_bank::clone_value_fast(value);
-        let old = std::mem::replace(target, cloned);
         drop(store);
-        crate::bytecode::frame_bank::discard(old);
+        crate::bytecode::frame_bank::drop_heap_value_cold(old);
         true
     }
 
@@ -442,6 +509,21 @@ impl ObjectRef {
 }
 
 impl ObjectRef {
+    /// Single-bitmask check equivalent to `self.named_kind() == Some(0)`.
+    #[inline(always)]
+    pub(crate) fn is_ordinary_named(&self) -> bool {
+        const SYMBOL_PRIMITIVE_BIT: u16 = 1 << 7;
+        const NON_ORDINARY_NAMED_MASK: u16 = super::flags::ARRAY_PROTOTYPE
+            | super::flags::TYPED_ARRAY
+            | super::flags::MODULE_NAMESPACE
+            | super::flags::STRING_INDICES
+            | SYMBOL_PRIMITIVE_BIT
+            | super::flags::GLOBAL_PROMOTED;
+        let res = (self.0.flags.get() & NON_ORDINARY_NAMED_MASK) == 0;
+        debug_assert_eq!(res, self.named_kind() == Some(0));
+        res
+    }
+
     #[inline(always)]
     pub(crate) fn named_kind(&self) -> Option<u8> {
         if self.is_module_namespace_exotic()

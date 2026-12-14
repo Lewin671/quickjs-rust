@@ -20,9 +20,9 @@ pub(crate) fn native_date(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     if !is_construct {
-        return Ok(Value::string(
-            super::iso::format_local_string(current_time_ms()).into(),
-        ));
+        return Ok(Value::string(super::iso::format_local_string(
+            current_time_ms(),
+        )));
     }
 
     let date_value = construct_date_value(argument_values, env)?;

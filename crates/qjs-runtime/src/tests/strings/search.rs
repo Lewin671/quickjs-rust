@@ -597,3 +597,71 @@ fn index_of_searches_from_a_byte_offset() {
         Ok(Value::string("1:4:-1:0:3:0:0:1".to_owned().into()))
     );
 }
+
+#[test]
+fn string_replace_fast_path_and_spec_fallbacks() {
+    assert_eq!(
+        eval(
+            r##"
+            function run() {
+                // Fast path: plain primitive strings (ASCII, Latin-1, UTF-16/surrogates)
+                const basic = "foo-bar-foo".replace("foo", "baz");
+                const prefix = "abcdef".replace("ab", "");
+                const suffix = "abcdef".replace("ef", "");
+                const whole = "abc".replace("abc", "XY");
+                const toEmpty = "a".replace("a", "");
+                const toSingle = "ab".replace("b", "");
+                const notFound = "hello".replace("zzz", "!");
+                const emptySearchEmpty = "".replace("", "x");
+                const emptySearchNonEmpty = "abc".replace("", "x");
+                const emptyBoth = "abc".replace("", "");
+                const latin1 = "caf\u00e9 latte".replace("\u00e9", "e");
+                const wideMatch = "a\u{1F600}b\u{1F600}c".replace("\u{1F600}", "!");
+                const wideReplace = "a-b".replace("-", "\u{1F600}");
+                const viaCall = String.prototype.replace.call("hello", "ell", "i");
+
+                // Fallbacks: '$' substitution patterns must run full spec
+                const dollarEsc = "abc".replace("b", "$$");
+                const dollarMatch = "abc".replace("b", "[$&]");
+                const dollarPre = "abc".replace("b", "[$`]");
+                const dollarPost = "abc".replace("b", "[$']");
+                const dollarWide = "a\u{1F600}c".replace("\u{1F600}", "[$&]");
+
+                // Fallbacks: RegExp, custom Symbol.replace, function replacer, non-string args
+                const rxGlobal = "a1b2c3".replace(/\d/g, "#");
+                let symCalls = 0;
+                const customSearch = {
+                    [Symbol.replace](s, r) {
+                        symCalls++;
+                        return s + ":" + r;
+                    }
+                };
+                const symRes = "hi".replace(customSearch, "ok");
+                const fnRes = "a1b".replace("1", (m, off, s) => m + "@" + off + "/" + s);
+                const undefSearch = "xundefinedy".replace(undefined, "Z");
+                const omittedRep = "abc".replace("b");
+                const objRecv = String.prototype.replace.call({ toString() { return "obj"; } }, "b", "B");
+
+                // Receiver null/undefined throws TypeError
+                let nullErr = false, undefErr = false;
+                try { String.prototype.replace.call(null, "a", "b"); } catch (e) { nullErr = e instanceof TypeError; }
+                try { String.prototype.replace.call(undefined, "a", "b"); } catch (e) { undefErr = e instanceof TypeError; }
+
+                return [
+                    basic, prefix, suffix, whole, toEmpty, toSingle, notFound,
+                    emptySearchEmpty, emptySearchNonEmpty, emptyBoth,
+                    latin1, wideMatch, wideReplace, viaCall,
+                    dollarEsc, dollarMatch, dollarPre, dollarPost, dollarWide,
+                    rxGlobal, symCalls, symRes, fnRes, undefSearch, omittedRep, objRecv,
+                    nullErr, undefErr
+                ].join("|");
+            }
+            run();
+            "##
+        ),
+        Ok(Value::string(
+            "baz-bar-foo|cdef|abcd|XY||a|hello|x|xabc|abc|cafe latte|a!b\u{1F600}c|a\u{1F600}b|hio|a$c|a[b]c|a[a]c|a[c]c|a[\u{1F600}]c|a#b#c#|1|hi:ok|a1@1/a1bb|xZy|aundefinedc|oBj|true|true"
+                .into()
+        ))
+    );
+}

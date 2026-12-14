@@ -557,6 +557,9 @@ fn eval_fast_native_in_place<'a>(
                 Some(Value::string(text.clone()))
             }
             NativeFunction::StringPrototypeConcat => string_ops::fast_string_concat(this_val, args),
+            NativeFunction::StringPrototypeReplace => {
+                string_ops::fast_string_replace(this_val, args)
+            }
             NativeFunction::StringPrototypeSplit => {
                 string_ops::fast_string_split(realm, this_val, args)
             }
