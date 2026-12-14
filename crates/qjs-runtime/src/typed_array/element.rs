@@ -772,10 +772,9 @@ fn write_coerced_number_element(
     }
 }
 
-/// Out-of-line TypedArray indexed read helper used by `inline_props.rs` so
-/// `try_fast_get_prop` and `try_fast_get_index` stay compact on non-TypedArray
-/// paths while fixed-length ordinary numeric views still take the lock-free
-/// `try_read_index_fast` path before falling back to `get_view_element`.
+/// Out-of-line TypedArray indexed read helper used by `integer_indexed_value`
+/// and unit tests, taking the lock-free `try_read_index_fast` path for
+/// fixed-length ordinary numeric views before falling back to `get_view_element`.
 #[inline(never)]
 pub(crate) fn read_index_value(object: &ObjectRef, index: usize) -> Value {
     try_read_index_fast(object, index).unwrap_or_else(|| get_view_element(object, index))

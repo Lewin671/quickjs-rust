@@ -327,16 +327,6 @@ pub(super) fn fast_string_replace(this_val: &Value, args: &[Value]) -> Option<Va
         }
     }
     if let (StringUnits::Latin1(hay), StringUnits::Latin1(rep)) = (input.units(), replace.units()) {
-        if total == 1 {
-            let b = if pos > 0 {
-                hay[0]
-            } else if !rep.is_empty() {
-                rep[0]
-            } else {
-                hay[end]
-            };
-            return Some(Value::string(JsString::from_code_unit(u16::from(b))));
-        }
         let mut out = Vec::with_capacity(total);
         out.extend_from_slice(&hay[..pos]);
         out.extend_from_slice(rep);
