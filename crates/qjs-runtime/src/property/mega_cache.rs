@@ -8,68 +8,66 @@
 //!   `epoch` is `0` for published immutable shared layouts and `>= 1` (bumped
 //!   on every structural edit, with fresh `LayoutId` on rollover/dissociation)
 //!   for dictionary layouts.
-//! - Only ordinary objects (`named_kind() == Some(0)`) with published layouts
+//! - Only ordinary objects (`is_ordinary_named()`) with published layouts
 //!   belonging to this domain are admitted or matched.
 //! - Never admits accessors, virtual properties, exotics, Proxies, or outcomes
 //!   over untrackable prototype chains (`chain_dependency().is_none()`).
 //! - Pins NO JS object, key lease, or layout: entries carry only numeric IDs,
 //!   a `StructuralDependency` (`Rc<Cell<bool>>`), and weak-only [`Constant`]s.
-//! - Every `RefCell` borrow (`ObjectData::properties` and `MegaTable`) is
-//!   released **before** writing `dst`, so `drop_value_cold(old)` never runs
-//!   under any borrow.
+//! - Hot entry metadata (`layout_id`, `epoch`, `key_id`, `slot_and_kind`) lives
+//!   in `Cell`-backed 24-byte slots with zero `RefCell` borrowing on `OwnData`
+//!   hits and misses; prototype-chain metadata (`Missing` / `InheritedConstant`)
+//!   lives in a lazily allocated `chains` side table.
+//! - Every `RefCell` borrow (`ObjectData::properties` and `chains`) is released
+//!   **before** writing `dst`, so `drop_heap_value_cold(old)` never runs under
+//!   any borrow.
+
+use std::cell::{Cell, OnceCell, RefCell};
 
 use crate::bytecode::named_property_cache::Constant;
-use crate::property::atom::{AtomDomain, KeyId, KeyLease, LayoutId};
+use crate::property::atom::{AtomDomain, KeyId, LayoutId};
 use crate::value::layout::StructuralDependency;
 use crate::{ObjectRef, Value};
 
 /// Fixed direct-mapped table capacity per `AtomDomain` (power of two).
 pub(crate) const MEGA_TABLE_LEN: usize = 1024;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
-enum MegaKind {
-    Empty = 0,
-    OwnData = 1,
-    Missing = 2,
-    InheritedConstant = 3,
+const MEGA_KIND_SHIFT: u32 = 30;
+const MEGA_SLOT_MASK: u32 = (1 << MEGA_KIND_SHIFT) - 1;
+const MEGA_KIND_OWN_DATA: u32 = 1;
+const MEGA_KIND_MISSING: u32 = 2;
+const MEGA_KIND_INHERITED_CONSTANT: u32 = 3;
+const _: () = assert!(crate::value::layout::MAX_LAYOUT_SLOT <= MEGA_SLOT_MASK);
+
+#[derive(Default)]
+struct MegaHotEntry {
+    layout_id: Cell<u64>,
+    epoch: Cell<u64>,
+    key_id: Cell<u32>,
+    /// Top 2 bits = kind (`0 = Empty`, `1 = OwnData`, `2 = Missing`,
+    /// `3 = InheritedConstant`); low 30 bits = own-data slot index.
+    slot_and_kind: Cell<u32>,
 }
 
-#[derive(Clone)]
-struct MegaEntry {
-    layout_id: u64,
-    epoch: u64,
-    key_id: u32,
+const _: () = assert!(std::mem::size_of::<MegaHotEntry>() == 24);
+
+#[derive(Default)]
+struct MegaChainEntry {
     key_recycle_gen: u32,
-    slot: u32,
-    kind: MegaKind,
     validity: Option<StructuralDependency>,
     constant: Option<Constant>,
 }
 
-impl Default for MegaEntry {
-    fn default() -> Self {
-        Self {
-            layout_id: 0,
-            epoch: 0,
-            key_id: 0,
-            key_recycle_gen: 0,
-            slot: 0,
-            kind: MegaKind::Empty,
-            validity: None,
-            constant: None,
-        }
-    }
-}
-
 pub(crate) struct MegaTable {
-    entries: [MegaEntry; MEGA_TABLE_LEN],
+    hot: [MegaHotEntry; MEGA_TABLE_LEN],
+    chains: OnceCell<RefCell<Box<[MegaChainEntry; MEGA_TABLE_LEN]>>>,
 }
 
 impl Default for MegaTable {
     fn default() -> Self {
         Self {
-            entries: std::array::from_fn(|_| MegaEntry::default()),
+            hot: std::array::from_fn(|_| MegaHotEntry::default()),
+            chains: OnceCell::new(),
         }
     }
 }
@@ -96,13 +94,9 @@ pub(crate) enum MegaAdmission {
     },
 }
 
-/// Extracted hit payload returned after dropping both `NamedStore` and
-/// Probes the table under a single `NamedStore` borrow on `object` and returns
-/// an 8-byte `Option<Value>` in a single register so callers release all
-/// `RefCell` borrows before dropping any overwritten value in `dst`.
 impl MegaTable {
     pub(crate) fn insert(
-        &mut self,
+        &self,
         layout_id: LayoutId,
         epoch: u64,
         key_id: KeyId,
@@ -112,117 +106,196 @@ impl MegaTable {
         let lid = layout_id.get();
         let kid = key_id.get();
         let idx = mega_index(lid, kid);
-        let prev = &self.entries[idx];
-        if prev.kind != MegaKind::Empty
-            && (prev.layout_id != lid || prev.epoch != epoch || prev.key_id != kid)
+        let entry = &self.hot[idx];
+        let prev_packed = entry.slot_and_kind.get();
+        let prev_kind = prev_packed >> MEGA_KIND_SHIFT;
+        if prev_packed != 0
+            && (entry.layout_id.get() != lid
+                || entry.epoch.get() != epoch
+                || entry.key_id.get() != kid)
         {
             crate::diagnostics::count!(ic_mega_insert_evictions);
         }
-        let entry = match admission {
-            MegaAdmission::OwnData { slot } => MegaEntry {
-                layout_id: lid,
-                epoch,
-                key_id: kid,
-                key_recycle_gen: 0,
-                slot,
-                kind: MegaKind::OwnData,
-                validity: None,
-                constant: None,
-            },
-            MegaAdmission::Missing { validity } => MegaEntry {
-                layout_id: lid,
-                epoch,
-                key_id: kid,
-                key_recycle_gen,
-                slot: 0,
-                kind: MegaKind::Missing,
-                validity,
-                constant: None,
-            },
-            MegaAdmission::InheritedConstant { validity, constant } => MegaEntry {
-                layout_id: lid,
-                epoch,
-                key_id: kid,
-                key_recycle_gen,
-                slot: 0,
-                kind: MegaKind::InheritedConstant,
-                validity: Some(validity),
-                constant: Some(constant),
-            },
-        };
-        self.entries[idx] = entry;
+        entry.slot_and_kind.set(0);
+        match admission {
+            MegaAdmission::OwnData { slot } => {
+                debug_assert!(slot <= MEGA_SLOT_MASK);
+                if prev_kind >= MEGA_KIND_MISSING
+                    && let Some(chains) = self.chains.get()
+                    && let Ok(mut chains) = chains.try_borrow_mut()
+                {
+                    chains[idx] = MegaChainEntry::default();
+                }
+                entry.layout_id.set(lid);
+                entry.epoch.set(epoch);
+                entry.key_id.set(kid);
+                entry
+                    .slot_and_kind
+                    .set((MEGA_KIND_OWN_DATA << MEGA_KIND_SHIFT) | (slot & MEGA_SLOT_MASK));
+            }
+            MegaAdmission::Missing { validity } => {
+                let chains = self.chains.get_or_init(|| {
+                    RefCell::new(Box::new(std::array::from_fn(|_| MegaChainEntry::default())))
+                });
+                if let Ok(mut chains) = chains.try_borrow_mut() {
+                    chains[idx] = MegaChainEntry {
+                        key_recycle_gen,
+                        validity,
+                        constant: None,
+                    };
+                    entry.layout_id.set(lid);
+                    entry.epoch.set(epoch);
+                    entry.key_id.set(kid);
+                    entry
+                        .slot_and_kind
+                        .set(MEGA_KIND_MISSING << MEGA_KIND_SHIFT);
+                }
+            }
+            MegaAdmission::InheritedConstant { validity, constant } => {
+                let chains = self.chains.get_or_init(|| {
+                    RefCell::new(Box::new(std::array::from_fn(|_| MegaChainEntry::default())))
+                });
+                if let Ok(mut chains) = chains.try_borrow_mut() {
+                    chains[idx] = MegaChainEntry {
+                        key_recycle_gen,
+                        validity: Some(validity),
+                        constant: Some(constant),
+                    };
+                    entry.layout_id.set(lid);
+                    entry.epoch.set(epoch);
+                    entry.key_id.set(kid);
+                    entry
+                        .slot_and_kind
+                        .set(MEGA_KIND_INHERITED_CONSTANT << MEGA_KIND_SHIFT);
+                }
+            }
+        }
     }
 
-    /// Probes the table under a single `NamedStore` borrow on `object` and
-    /// returns the extracted `Option<Value>` so callers release all `RefCell`
-    /// borrows before overwriting `dst`.
+    /// Probes the table under a single `NamedStore` borrow on `object` (zero
+    /// `RefCell` borrow on `MegaTable` for own-data hits and misses) and writes
+    /// the hit directly into `dst` after releasing all borrows.
     #[inline]
-    pub(crate) fn probe(
+    pub(crate) fn probe_into(
         &self,
         domain: &AtomDomain,
         object: &ObjectRef,
-        key: &KeyLease,
-    ) -> Option<Value> {
-        let key_id = key.id().get();
-        object.with_named(|store| {
+        key_id: u32,
+        dst: &mut Value,
+    ) -> bool {
+        enum ProbeStep {
+            Miss,
+            OwnValue(Value),
+            CheckMissing(usize),
+            CheckInherited(usize),
+        }
+        let step = object.with_named(|store| {
             if !store.domain().ptr_eq(domain) || !store.is_published() {
                 crate::diagnostics::count!(ic_mega_misses_invalid);
-                return None;
+                return ProbeStep::Miss;
             }
             let layout_id = store.layout_id().get();
-            let epoch = store.mega_epoch();
-            let entry = &self.entries[mega_index(layout_id, key_id)];
-            if entry.kind == MegaKind::Empty {
+            let idx = mega_index(layout_id, key_id);
+            let entry = &self.hot[idx];
+            let packed = entry.slot_and_kind.get();
+            if packed == 0 {
                 crate::diagnostics::count!(ic_mega_misses_empty);
-                return None;
+                return ProbeStep::Miss;
             }
-            if entry.layout_id != layout_id || entry.epoch != epoch || entry.key_id != key_id {
+            if entry.layout_id.get() != layout_id
+                || entry.key_id.get() != key_id
+                || entry.epoch.get() != store.mega_epoch()
+            {
                 crate::diagnostics::count!(ic_mega_misses_conflict);
-                return None;
+                return ProbeStep::Miss;
             }
-            let hit = match entry.kind {
-                MegaKind::Empty => return None,
-                MegaKind::OwnData => {
-                    if let Some(value) = store.slot_value(entry.slot as usize) {
-                        value.clone()
+            match packed >> MEGA_KIND_SHIFT {
+                MEGA_KIND_OWN_DATA => {
+                    let slot = (packed & MEGA_SLOT_MASK) as usize;
+                    if let Some(value) = store.slot_value(slot) {
+                        ProbeStep::OwnValue(crate::bytecode::frame_bank::clone_value_fast(value))
                     } else {
                         crate::diagnostics::count!(ic_mega_misses_invalid);
-                        return None;
+                        ProbeStep::Miss
                     }
                 }
-                MegaKind::Missing => {
-                    if entry.key_recycle_gen != domain.key_recycle_gen()
-                        || !entry
-                            .validity
-                            .as_ref()
-                            .is_none_or(StructuralDependency::is_valid)
-                    {
-                        crate::diagnostics::count!(ic_mega_misses_invalid);
-                        return None;
-                    }
-                    Value::undefined()
-                }
-                MegaKind::InheritedConstant => {
-                    if entry.key_recycle_gen != domain.key_recycle_gen()
-                        || !entry
-                            .validity
-                            .as_ref()
-                            .is_some_and(StructuralDependency::is_valid)
-                    {
-                        crate::diagnostics::count!(ic_mega_misses_invalid);
-                        return None;
-                    }
-                    match entry.constant.as_ref().and_then(Constant::data) {
-                        Some(v) => v,
-                        None => {
-                            crate::diagnostics::count!(ic_mega_misses_invalid);
-                            return None;
-                        }
-                    }
-                }
+                MEGA_KIND_MISSING => ProbeStep::CheckMissing(idx),
+                MEGA_KIND_INHERITED_CONSTANT => ProbeStep::CheckInherited(idx),
+                _ => ProbeStep::Miss,
+            }
+        });
+        match step {
+            ProbeStep::OwnValue(value) => {
+                crate::diagnostics::count!(ic_mega_hits);
+                crate::bytecode::frame_bank::store_slot(dst, value);
+                true
+            }
+            ProbeStep::CheckMissing(idx) => self.probe_missing_into_cold(domain, idx, dst),
+            ProbeStep::CheckInherited(idx) => self.probe_inherited_into_cold(domain, idx, dst),
+            ProbeStep::Miss => false,
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn probe_missing_into_cold(&self, domain: &AtomDomain, idx: usize, dst: &mut Value) -> bool {
+        let Some(chains) = self.chains.get() else {
+            crate::diagnostics::count!(ic_mega_misses_invalid);
+            return false;
+        };
+        let valid = {
+            let Ok(chains) = chains.try_borrow() else {
+                crate::diagnostics::count!(ic_mega_misses_invalid);
+                return false;
             };
-            crate::diagnostics::count!(ic_mega_hits);
-            Some(hit)
-        })
+            let chain = &chains[idx];
+            chain.key_recycle_gen == domain.key_recycle_gen()
+                && chain
+                    .validity
+                    .as_ref()
+                    .is_none_or(StructuralDependency::is_valid)
+        };
+        if !valid {
+            crate::diagnostics::count!(ic_mega_misses_invalid);
+            return false;
+        }
+        crate::diagnostics::count!(ic_mega_hits);
+        crate::bytecode::frame_bank::clear_slot(dst);
+        true
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn probe_inherited_into_cold(&self, domain: &AtomDomain, idx: usize, dst: &mut Value) -> bool {
+        let Some(chains) = self.chains.get() else {
+            crate::diagnostics::count!(ic_mega_misses_invalid);
+            return false;
+        };
+        let value = {
+            let Ok(chains) = chains.try_borrow() else {
+                crate::diagnostics::count!(ic_mega_misses_invalid);
+                return false;
+            };
+            let chain = &chains[idx];
+            if chain.key_recycle_gen != domain.key_recycle_gen()
+                || !chain
+                    .validity
+                    .as_ref()
+                    .is_some_and(StructuralDependency::is_valid)
+            {
+                crate::diagnostics::count!(ic_mega_misses_invalid);
+                return false;
+            }
+            match chain.constant.as_ref().and_then(Constant::data) {
+                Some(v) => v,
+                None => {
+                    crate::diagnostics::count!(ic_mega_misses_invalid);
+                    return false;
+                }
+            }
+        };
+        crate::diagnostics::count!(ic_mega_hits);
+        crate::bytecode::frame_bank::store_slot(dst, value);
+        true
     }
 }

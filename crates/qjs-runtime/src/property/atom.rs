@@ -268,7 +268,7 @@ struct DomainState {
     // Only an attachment, never a strong root: layout owners retain the domain.
     shape_owner: RefCell<Weak<crate::value::layout::OwnerState>>,
     /// Lazily allocated bounded megamorphic cache (0 B until first megamorphic site).
-    mega_cache: OnceCell<RefCell<Box<crate::property::mega_cache::MegaTable>>>,
+    mega_cache: OnceCell<Box<crate::property::mega_cache::MegaTable>>,
     /// Lazily interned string keys for the iteration protocol (`done`, `value`, `next`, `return`).
     iter_keys: OnceCell<Box<WellKnownIterKeys>>,
     /// Lazily allocated cache of canonical `JsString`s for small integer property keys
@@ -356,7 +356,33 @@ impl AtomDomain {
     }
 
     /// Probes the domain's bounded megamorphic cache for an ordinary object in
+    /// this domain when `key` is already proven to belong to `self` (e.g., from
+    /// `Bytecode::linked_property_name_if_linked`), writing directly into `dst`
+    /// after releasing all `RefCell` borrows.
+    #[inline]
+    pub(crate) fn mega_lookup_linked_into(
+        &self,
+        object: &ObjectRef,
+        key: &KeyLease,
+        dst: &mut Value,
+    ) -> bool {
+        crate::diagnostics::count!(ic_mega_lookups);
+        let Some(table) = self.0.mega_cache.get() else {
+            crate::diagnostics::count!(ic_mega_misses_empty);
+            return false;
+        };
+        debug_assert!(self.0.ic_policy.enabled);
+        debug_assert!(key.belongs_to(self));
+        if !object.is_ordinary_named() {
+            crate::diagnostics::count!(ic_mega_misses_invalid);
+            return false;
+        }
+        table.probe_into(self, object, key.id().get(), dst)
+    }
+
+    /// Probes the domain's bounded megamorphic cache for an ordinary object in
     /// this domain, releasing all `RefCell` borrows before writing `dst`.
+    #[cfg(test)]
     #[inline]
     pub(crate) fn mega_lookup_into(
         &self,
@@ -365,27 +391,15 @@ impl AtomDomain {
         dst: &mut Value,
     ) -> bool {
         crate::diagnostics::count!(ic_mega_lookups);
-        let Some(cell) = self.0.mega_cache.get() else {
+        let Some(table) = self.0.mega_cache.get() else {
             crate::diagnostics::count!(ic_mega_misses_empty);
             return false;
         };
-        if !self.0.ic_policy.enabled || !key.belongs_to(self) || object.named_kind() != Some(0) {
+        if !self.0.ic_policy.enabled || !key.belongs_to(self) || !object.is_ordinary_named() {
             crate::diagnostics::count!(ic_mega_misses_invalid);
             return false;
         }
-        let hit = {
-            let Ok(table) = cell.try_borrow() else {
-                crate::diagnostics::count!(ic_mega_misses_invalid);
-                return false;
-            };
-            table.probe(self, object, key)
-        };
-        if let Some(value) = hit {
-            *dst = value;
-            true
-        } else {
-            false
-        }
+        table.probe_into(self, object, key.id().get(), dst)
     }
 
     /// Inserts a verified pure megamorphic resolution into this domain's
@@ -400,18 +414,17 @@ impl AtomDomain {
         if !self.0.ic_policy.enabled || !key.belongs_to(self) {
             return;
         }
-        let cell = self.0.mega_cache.get_or_init(|| {
-            RefCell::new(Box::new(crate::property::mega_cache::MegaTable::default()))
-        });
-        if let Ok(mut table) = cell.try_borrow_mut() {
-            table.insert(
-                layout_id,
-                epoch,
-                key.id(),
-                self.key_recycle_gen(),
-                admission,
-            );
-        }
+        let table = self
+            .0
+            .mega_cache
+            .get_or_init(|| Box::new(crate::property::mega_cache::MegaTable::default()));
+        table.insert(
+            layout_id,
+            epoch,
+            key.id(),
+            self.key_recycle_gen(),
+            admission,
+        );
     }
 
     #[cfg(test)]

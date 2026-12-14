@@ -24,10 +24,11 @@ pub(crate) use constructor::{
     native_date_parse, native_date_utc,
 };
 pub(crate) use format::{
-    native_date_prototype_to_date_string, native_date_prototype_to_iso_string,
-    native_date_prototype_to_json, native_date_prototype_to_primitive,
-    native_date_prototype_to_string, native_date_prototype_to_time_string,
-    native_date_prototype_to_utc_string,
+    fast_date_to_date_string, fast_date_to_iso_string, fast_date_to_string,
+    fast_date_to_time_string, fast_date_to_utc_string, native_date_prototype_to_date_string,
+    native_date_prototype_to_iso_string, native_date_prototype_to_json,
+    native_date_prototype_to_primitive, native_date_prototype_to_string,
+    native_date_prototype_to_time_string, native_date_prototype_to_utc_string,
 };
 pub(crate) use install::install_date;
 pub(crate) use mutation::{
@@ -110,6 +111,19 @@ pub(crate) fn try_fast_date_native(
         }
         NativeFunction::DatePrototypeSetUtcMilliseconds => {
             fast_date_set_utc_milliseconds(this_value.as_object()?, argument_values)
+        }
+        NativeFunction::DatePrototypeToISOString => {
+            fast_date_to_iso_string(this_value.as_object()?)
+        }
+        NativeFunction::DatePrototypeToUtcString => {
+            fast_date_to_utc_string(this_value.as_object()?)
+        }
+        NativeFunction::DatePrototypeToDateString => {
+            fast_date_to_date_string(this_value.as_object()?)
+        }
+        NativeFunction::DatePrototypeToString => fast_date_to_string(this_value.as_object()?),
+        NativeFunction::DatePrototypeToTimeString => {
+            fast_date_to_time_string(this_value.as_object()?)
         }
         _ => None,
     }

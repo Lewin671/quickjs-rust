@@ -131,3 +131,84 @@ fn evaluates_date_local_format_builtins() {
     assert!(eval("Date.prototype.toString.call({});").is_err());
     assert!(eval("Date.prototype.getTimezoneOffset.call({});").is_err());
 }
+
+#[test]
+fn fast_date_formatting_and_getters_handle_extreme_years_negative_epochs_and_invalid_dates() {
+    assert_eq!(
+        eval(
+            r#"
+            function run() {
+                const epoch = new Date(0);
+                const preEpoch = new Date(-1);
+                const yearZero = new Date("0000-01-01T00:00:00.000Z");
+                const negOne = new Date("-000001-07-01T12:34:56.789Z");
+                const minDate = new Date(-8640000000000000);
+                const maxDate = new Date(8640000000000000);
+                const year10000 = new Date("+010000-03-04T05:06:07.008Z");
+                const leap = new Date("2000-02-29T23:59:59.999Z");
+                const inv = new Date(NaN);
+
+                let invIsoRangeErr = false;
+                try { inv.toISOString(); } catch (e) { invIsoRangeErr = e instanceof RangeError; }
+                let badRecvErrs = 0;
+                for (const fn of [
+                    Date.prototype.toISOString,
+                    Date.prototype.toUTCString,
+                    Date.prototype.toDateString,
+                    Date.prototype.toString,
+                    Date.prototype.toTimeString,
+                ]) {
+                    try { fn.call({}); } catch (e) { if (e instanceof TypeError) badRecvErrs++; }
+                }
+
+                const preComps = [
+                    preEpoch.getUTCFullYear(), preEpoch.getUTCMonth(), preEpoch.getUTCDate(),
+                    preEpoch.getUTCDay(), preEpoch.getUTCHours(), preEpoch.getUTCMinutes(),
+                    preEpoch.getUTCSeconds(), preEpoch.getUTCMilliseconds(),
+                ].join(",");
+                const leapComps = [
+                    leap.getFullYear(), leap.getMonth(), leap.getDate(), leap.getDay(),
+                    leap.getHours(), leap.getMinutes(), leap.getSeconds(), leap.getMilliseconds(),
+                ].join(",");
+                const invComps = [
+                    Number.isNaN(inv.getUTCFullYear()), Number.isNaN(inv.getUTCMonth()),
+                    Number.isNaN(inv.getUTCDate()), Number.isNaN(inv.getUTCDay()),
+                    Number.isNaN(inv.getUTCHours()), Number.isNaN(inv.getUTCMinutes()),
+                    Number.isNaN(inv.getUTCSeconds()), Number.isNaN(inv.getUTCMilliseconds()),
+                ].every(Boolean);
+
+                return [
+                    epoch.toISOString(),
+                    epoch.toUTCString(),
+                    yearZero.toISOString(),
+                    yearZero.toUTCString(),
+                    negOne.toISOString(),
+                    negOne.toUTCString(),
+                    negOne.toDateString(),
+                    negOne.toTimeString(),
+                    negOne.toString(),
+                    year10000.toISOString(),
+                    year10000.toUTCString(),
+                    year10000.toDateString(),
+                    minDate.toISOString(),
+                    maxDate.toISOString(),
+                    inv.toUTCString(),
+                    inv.toString(),
+                    inv.toDateString(),
+                    inv.toTimeString(),
+                    invIsoRangeErr,
+                    badRecvErrs,
+                    preComps,
+                    leapComps,
+                    invComps,
+                ].join("|");
+            }
+            run();
+            "#
+        ),
+        Ok(Value::string(
+            "1970-01-01T00:00:00.000Z|Thu, 01 Jan 1970 00:00:00 GMT|0000-01-01T00:00:00.000Z|Sat, 01 Jan 0000 00:00:00 GMT|-000001-07-01T12:34:56.789Z|Thu, 01 Jul -0001 12:34:56 GMT|Thu Jul 01 -0001|12:34:56 GMT+0000|Thu Jul 01 -0001 12:34:56 GMT+0000|+010000-03-04T05:06:07.008Z|Sat, 04 Mar 10000 05:06:07 GMT|Sat Mar 04 10000|-271821-04-20T00:00:00.000Z|+275760-09-13T00:00:00.000Z|Invalid Date|Invalid Date|Invalid Date|Invalid Date|true|5|1969,11,31,3,23,59,59,999|2000,1,29,2,23,59,59,999|true"
+                .into()
+        ))
+    );
+}

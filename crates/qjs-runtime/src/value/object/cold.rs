@@ -309,6 +309,12 @@ impl ObjectRef {
 }
 
 impl ObjectRef {
+    /// Whether this object carries private `[[StringData]]` without borrowing or
+    /// cloning the string payload.
+    #[inline(always)]
+    pub(crate) fn has_string_data(&self) -> bool {
+        matches!(self.0.cold.get(), Some(ColdPayload::String(_)))
+    }
     /// Own private StringData never materializes indexed or general metadata.
     pub(crate) fn string_data(&self) -> Option<crate::JsString> {
         match self.0.cold.get()? {

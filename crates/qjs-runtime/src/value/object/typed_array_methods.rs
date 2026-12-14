@@ -48,6 +48,9 @@ impl ObjectRef {
     #[cold]
     #[inline(never)]
     fn typed_array_slots_cold(&self) -> Option<&crate::typed_array::TypedArraySlots> {
+        if !self.is_typed_array_exotic() {
+            return None;
+        }
         self.0
             .cold_if_present()
             .and_then(|cold| cold.typed_array_slots.get())

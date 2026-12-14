@@ -265,6 +265,97 @@ fn split_code_units_fast(input: &JsString, separator: &JsString, limit: usize) -
     parts
 }
 
+/// Evaluates `String.prototype.replace(searchValue, replaceValue)` without VM
+/// re-entry for plain primitive string search and replacement values.
+///
+/// Strict admission:
+/// - Receiver must be a primitive `JsString` (`null`/`undefined` bail so the
+///   slow path throws `TypeError`; objects bail so custom `toString`/`valueOf`
+///   run).
+/// - `searchValue` must be a primitive `JsString` (per ES2025 step 2,
+///   `Symbol.replace` is only consulted when `searchValue` is an Object;
+///   RegExps, boxed `String`, and other Objects bail cleanly).
+/// - `replaceValue` must be a primitive `JsString` containing NO `'$'`
+///   code unit (`0x24`); any `$` substitution pattern or function/object
+///   replacer bails cleanly to the full spec implementation.
+pub(super) fn fast_string_replace(this_val: &Value, args: &[Value]) -> Option<Value> {
+    let input = this_val.as_js_string()?;
+    let search = args.first()?.as_js_string()?;
+    let replace = args.get(1)?.as_js_string()?;
+    let has_dollar = match replace.units() {
+        StringUnits::Latin1(bytes) => bytes.contains(&b'$'),
+        StringUnits::Wide(units) => units.contains(&(b'$' as u16)),
+    };
+    if has_dollar {
+        return None;
+    }
+    if search.is_empty() {
+        if replace.is_empty() {
+            return Some(Value::string(input.clone()));
+        }
+        if input.is_empty() {
+            return Some(Value::string(replace.clone()));
+        }
+        let total = replace.len_units().checked_add(input.len_units())?;
+        if total > MAX_STRING_LENGTH {
+            return None;
+        }
+        return Some(Value::string(concat_two_strings(replace, input, total)));
+    }
+    let Some(pos) = crate::string::find_code_units(input, search, 0) else {
+        return Some(Value::string(input.clone()));
+    };
+    let search_len = search.len_units();
+    let end = pos + search_len;
+    let input_len = input.len_units();
+    let total = (input_len - search_len).checked_add(replace.len_units())?;
+    if total > MAX_STRING_LENGTH {
+        return None;
+    }
+    if total == 0 {
+        return Some(Value::string(JsString::default()));
+    }
+    if pos == 0 && end == input_len {
+        return Some(Value::string(replace.clone()));
+    }
+    if replace.is_empty() {
+        if pos == 0 {
+            return Some(Value::string(input.slice_units(end, input_len)));
+        }
+        if end == input_len {
+            return Some(Value::string(input.slice_units(0, pos)));
+        }
+    }
+    if let (StringUnits::Latin1(hay), StringUnits::Latin1(rep)) = (input.units(), replace.units()) {
+        if total == 1 {
+            let b = if pos > 0 {
+                hay[0]
+            } else if !rep.is_empty() {
+                rep[0]
+            } else {
+                hay[end]
+            };
+            return Some(Value::string(JsString::from_code_unit(u16::from(b))));
+        }
+        let mut out = Vec::with_capacity(total);
+        out.extend_from_slice(&hay[..pos]);
+        out.extend_from_slice(rep);
+        out.extend_from_slice(&hay[end..]);
+        return Some(Value::string(JsString::from_latin1(out)));
+    }
+    let mut units = Vec::with_capacity(total);
+    match input.units() {
+        StringUnits::Latin1(hay) => units.extend(hay[..pos].iter().map(|&b| u16::from(b))),
+        StringUnits::Wide(hay) => units.extend_from_slice(&hay[..pos]),
+    }
+    push_js_string_units_wide(&mut units, replace);
+    match input.units() {
+        StringUnits::Latin1(hay) => units.extend(hay[end..].iter().map(|&b| u16::from(b))),
+        StringUnits::Wide(hay) => units.extend_from_slice(&hay[end..]),
+    }
+    Some(Value::string(JsString::from_u16_vec(units)))
+}
+
 /// Evaluates `String.prototype.split(separator, limit)` without VM re-entry.
 ///
 /// Admits a `JsString` receiver, `undefined` or primitive `JsString` separator

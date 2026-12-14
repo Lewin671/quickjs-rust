@@ -1,5 +1,5 @@
 use crate::{
-    PreferredType, RuntimeError, Value, call_function,
+    JsString, ObjectRef, PreferredType, RuntimeError, Value, call_function,
     date::iso::{
         format_date_string, format_iso_string, format_local_string, format_time_string,
         format_utc_string,
@@ -8,6 +8,47 @@ use crate::{
 };
 
 use super::value::date_value;
+
+#[inline]
+pub(crate) fn fast_date_to_iso_string(object: &ObjectRef) -> Option<Value> {
+    let millis = object.date_value()?;
+    if !millis.is_finite() {
+        return None;
+    }
+    Some(Value::string(format_iso_string(millis)))
+}
+
+#[inline]
+pub(crate) fn fast_date_to_utc_string(object: &ObjectRef) -> Option<Value> {
+    fast_format_date_object(object, format_utc_string)
+}
+
+#[inline]
+pub(crate) fn fast_date_to_date_string(object: &ObjectRef) -> Option<Value> {
+    fast_format_date_object(object, format_date_string)
+}
+
+#[inline]
+pub(crate) fn fast_date_to_string(object: &ObjectRef) -> Option<Value> {
+    fast_format_date_object(object, format_local_string)
+}
+
+#[inline]
+pub(crate) fn fast_date_to_time_string(object: &ObjectRef) -> Option<Value> {
+    fast_format_date_object(object, format_time_string)
+}
+
+#[inline(always)]
+fn fast_format_date_object(
+    object: &ObjectRef,
+    formatter: impl FnOnce(f64) -> JsString,
+) -> Option<Value> {
+    let millis = object.date_value()?;
+    if !millis.is_finite() {
+        return Some(Value::string(JsString::from_utf8_str("Invalid Date")));
+    }
+    Some(Value::string(formatter(millis)))
+}
 
 pub(crate) fn native_date_prototype_to_iso_string(
     this_value: Value,
@@ -19,17 +60,13 @@ pub(crate) fn native_date_prototype_to_iso_string(
             message: "RangeError: Invalid time value".to_owned(),
         });
     }
-    Ok(Value::string(format_iso_string(millis).into()))
+    Ok(Value::string(format_iso_string(millis)))
 }
 
 pub(crate) fn native_date_prototype_to_utc_string(
     this_value: Value,
 ) -> Result<Value, RuntimeError> {
-    let millis = date_value(this_value)?;
-    if !millis.is_finite() {
-        return Ok(Value::string("Invalid Date".to_owned().into()));
-    }
-    Ok(Value::string(format_utc_string(millis).into()))
+    format_date_value(this_value, format_utc_string)
 }
 
 pub(crate) fn native_date_prototype_to_date_string(
@@ -113,11 +150,11 @@ pub(crate) fn native_date_prototype_to_primitive(
 
 fn format_date_value(
     this_value: Value,
-    formatter: impl FnOnce(f64) -> String,
+    formatter: impl FnOnce(f64) -> JsString,
 ) -> Result<Value, RuntimeError> {
     let millis = date_value(this_value)?;
     if !millis.is_finite() {
-        return Ok(Value::string("Invalid Date".to_owned().into()));
+        return Ok(Value::string(JsString::from_utf8_str("Invalid Date")));
     }
-    Ok(Value::string(formatter(millis).into()))
+    Ok(Value::string(formatter(millis)))
 }

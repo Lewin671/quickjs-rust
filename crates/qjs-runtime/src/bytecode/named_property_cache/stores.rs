@@ -47,7 +47,7 @@ impl CacheData {
         );
         if !created
             || !target.policy().enabled
-            || object.named_kind() != Some(0)
+            || !object.is_ordinary_named()
             || object.is_global_object_flagged()
         {
             return;
@@ -312,7 +312,7 @@ impl CacheData {
             return Some(res);
         }
         if let Some(adds) = state.add.as_deref()
-            && object.named_kind() == Some(0)
+            && object.is_ordinary_named()
             && !object.is_global_object_flagged()
             && object.is_extensible()
         {
@@ -411,7 +411,7 @@ impl CacheData {
             value
         };
         if let Some(adds) = state.add.as_deref()
-            && object.named_kind() == Some(0)
+            && object.is_ordinary_named()
             && !object.is_global_object_flagged()
             && object.is_extensible()
         {
@@ -492,6 +492,39 @@ impl CacheData {
         } else {
             Err(cell.unwrap_or(Value::undefined()))
         }
+    }
+
+    /// Boolean fast-path wrapper over `write_non_global_in_domain` for VM
+    /// `SetPropNamed` handlers that only distinguish `Written` from slow-path
+    /// fallback, keeping the monomorphic own-writable-shared-slot hit minimal.
+    #[inline(always)]
+    pub(in crate::bytecode) fn write_non_global_written_in_domain(
+        &self,
+        domain: &AtomDomain,
+        object: &ObjectRef,
+        value: &Value,
+    ) -> bool {
+        debug_assert!(!object.is_global_object_flagged());
+        let raw = self.mono_slot_flags.get();
+        if (raw & MONO_WRITABLE_BIT) != 0 {
+            let expected_id = self.mono_layout_id.get();
+            debug_assert!(expected_id != 0 && expected_id != MONO_MEGA_SENTINEL);
+            if object.write_shared_slot_by_id_ref(
+                domain,
+                expected_id,
+                (raw & MONO_SLOT_MASK) as usize,
+                value,
+            ) {
+                return true;
+            }
+            if !self.has_add.get() {
+                return false;
+            }
+        }
+        matches!(
+            self.write_slow_in_domain(domain, object, value),
+            Some(OwnDataPropertyWrite::Written)
+        )
     }
 
     /// Fast monomorphic/polymorphic write for an `ObjectRef` whose caller
