@@ -11,7 +11,7 @@ use super::cold_if_fast;
 use super::frame_access::ActiveFrameCache;
 use super::inline_data;
 use super::unchecked::{FrameRef, OpInst, RegWindow, VerifiedTables};
-use crate::bytecode::frame_bank::{clear_slot_cold, store_bool_slot, store_number_slot};
+use crate::bytecode::frame_bank::{clear_slot_cold, store_bool_slot, store_number_slot_pinned};
 use crate::bytecode::reg_code::{
     FLAG_BIN_ASSIGN_DST, FLAG_BIN_LHS_LOCAL, FLAG_BIN_RHS_LOCAL, FLAG_CMP_LHS_LOCAL,
     FLAG_CMP_POP_FALLTHROUGH, FLAG_CMP_RHS_LOCAL, FLAG_SPEC_BIN_STATIC, FLAG_SPEC_CMP_STATIC,
@@ -48,6 +48,7 @@ pub(super) fn try_add<'s, 'c, const SLOW: bool>(
     frame: FrameRef<'s, 'c>,
     active: &ActiveFrameCache,
     inst: OpInst<'s, 'c, { RegOp::Add as u8 }>,
+    num_off: crate::value::DoubleOffset,
 ) -> bool {
     let flags = inst.flags();
     let dst = inst.reg_a();
@@ -68,10 +69,13 @@ pub(super) fn try_add<'s, 'c, const SLOW: bool>(
         ) && (!assign_dst || active.fast_assign_slot_hot(dst.idx()))
     };
     if fast_ok
-        && let (Some(left), Some(right)) = (regs.get(lhs).as_number(), regs.get(rhs).as_number())
+        && let (Some(left), Some(right)) = (
+            regs.get(lhs).as_number_pinned(num_off),
+            regs.get(rhs).as_number_pinned(num_off),
+        )
     {
         let result = left + right;
-        store_number_slot(regs.get_mut(dst), result);
+        store_number_slot_pinned(regs.get_mut(dst), result, num_off);
         if assign_dst {
             crate::diagnostics::count!(authoritative_assign_local_hits);
         }
@@ -87,6 +91,7 @@ pub(super) fn try_sub<'s, 'c, const SLOW: bool>(
     frame: FrameRef<'s, 'c>,
     active: &ActiveFrameCache,
     inst: OpInst<'s, 'c, { RegOp::Sub as u8 }>,
+    num_off: crate::value::DoubleOffset,
 ) -> bool {
     let flags = inst.flags();
     let dst = inst.reg_a();
@@ -107,10 +112,13 @@ pub(super) fn try_sub<'s, 'c, const SLOW: bool>(
         ) && (!assign_dst || active.fast_assign_slot_hot(dst.idx()))
     };
     if fast_ok
-        && let (Some(left), Some(right)) = (regs.get(lhs).as_number(), regs.get(rhs).as_number())
+        && let (Some(left), Some(right)) = (
+            regs.get(lhs).as_number_pinned(num_off),
+            regs.get(rhs).as_number_pinned(num_off),
+        )
     {
         let result = left - right;
-        store_number_slot(regs.get_mut(dst), result);
+        store_number_slot_pinned(regs.get_mut(dst), result, num_off);
         if assign_dst {
             crate::diagnostics::count!(authoritative_assign_local_hits);
         }
@@ -126,6 +134,7 @@ pub(super) fn try_mul<'s, 'c, const SLOW: bool>(
     frame: FrameRef<'s, 'c>,
     active: &ActiveFrameCache,
     inst: OpInst<'s, 'c, { RegOp::Mul as u8 }>,
+    num_off: crate::value::DoubleOffset,
 ) -> bool {
     let flags = inst.flags();
     let dst = inst.reg_a();
@@ -146,10 +155,13 @@ pub(super) fn try_mul<'s, 'c, const SLOW: bool>(
         ) && (!assign_dst || active.fast_assign_slot_hot(dst.idx()))
     };
     if fast_ok
-        && let (Some(left), Some(right)) = (regs.get(lhs).as_number(), regs.get(rhs).as_number())
+        && let (Some(left), Some(right)) = (
+            regs.get(lhs).as_number_pinned(num_off),
+            regs.get(rhs).as_number_pinned(num_off),
+        )
     {
         let result = left * right;
-        store_number_slot(regs.get_mut(dst), result);
+        store_number_slot_pinned(regs.get_mut(dst), result, num_off);
         if assign_dst {
             crate::diagnostics::count!(authoritative_assign_local_hits);
         }
@@ -166,6 +178,7 @@ pub(super) fn try_add_const<'s, 'c, const SLOW: bool>(
     frame: FrameRef<'s, 'c>,
     active: &ActiveFrameCache,
     inst: OpInst<'s, 'c, { RegOp::AddConst as u8 }>,
+    num_off: crate::value::DoubleOffset,
 ) -> bool {
     let flags = inst.flags();
     let dst = inst.reg_a();
@@ -184,12 +197,12 @@ pub(super) fn try_add_const<'s, 'c, const SLOW: bool>(
     };
     if fast_ok
         && let (Some(left), Some(right)) = (
-            regs.get(lhs).as_number(),
-            tables.const_at(const_idx).as_number(),
+            regs.get(lhs).as_number_pinned(num_off),
+            tables.const_at(const_idx).as_number_pinned(num_off),
         )
     {
         let result = left + right;
-        store_number_slot(regs.get_mut(dst), result);
+        store_number_slot_pinned(regs.get_mut(dst), result, num_off);
         if assign_dst {
             crate::diagnostics::count!(authoritative_assign_local_hits);
         }
@@ -244,6 +257,7 @@ pub(super) fn try_cmp_lt_jump_false<'s, 'c, const SLOW: bool>(
     frame: FrameRef<'s, 'c>,
     active: &ActiveFrameCache,
     inst: OpInst<'s, 'c, { RegOp::CmpLtJumpFalse as u8 }>,
+    num_off: crate::value::DoubleOffset,
 ) -> Option<bool> {
     let flags = inst.flags();
     let dst = inst.reg_a();
@@ -268,7 +282,12 @@ pub(super) fn try_cmp_lt_jump_false<'s, 'c, const SLOW: bool>(
             (flags & FLAG_CMP_RHS_LOCAL) != 0,
         )
     };
-    if fast_ok && let (Some(l), Some(r)) = (regs.get(lhs).as_number(), regs.get(rhs).as_number()) {
+    if fast_ok
+        && let (Some(l), Some(r)) = (
+            regs.get(lhs).as_number_pinned(num_off),
+            regs.get(rhs).as_number_pinned(num_off),
+        )
+    {
         let cond = l < r;
         if !cond {
             store_bool_slot(regs.get_mut(dst), false);

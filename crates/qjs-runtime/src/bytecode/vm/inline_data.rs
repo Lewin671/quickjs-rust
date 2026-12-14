@@ -18,7 +18,7 @@ use crate::bytecode::frame_bank::{
     CLEAN_GLOBAL_SCRIPT, CLEAN_SIMPLE, CLEAN_SIMPLE_INIT_MASK_BITS, DIRECT_EVAL_WITH_STACK,
     DIRECT_MUTABLE_UPVALUES, FAST_CAPTURED_CELLS, FAST_RECEIVED_INDEX_BITS, HAS_GLOBAL_ROOT,
     HAS_INLINE_CELLS, HAS_MODULE_IMPORTS, HAS_REALM_LEXICALS, READONLY_UPVALUES, clear_slot,
-    copy_reg_slot_fast, store_into_undefined_slot, store_number_slot, store_slot,
+    copy_reg_slot_fast, store_into_undefined_slot, store_number_slot_pinned, store_slot,
 };
 use crate::bytecode::global_binding_cache::GlobalBindingCache;
 use crate::bytecode::reg_code::{
@@ -708,6 +708,7 @@ pub(super) fn try_update_local_number<'s, const SLOW: bool>(
     regs: &mut RegWindow<'s, '_>,
     active: &ActiveFrameCache,
     inst: OpInst<'s, '_, { RegOp::UpdateLocal as u8 }>,
+    num_off: crate::value::DoubleOffset,
 ) -> bool {
     let slot = inst.reg_a();
     let flags = inst.flags();
@@ -720,20 +721,25 @@ pub(super) fn try_update_local_number<'s, const SLOW: bool>(
         active.active_reference_count == 0 && active.fast_assign_slot_hot(slot.idx())
     };
     if fast_ok {
-        if let Some(old) = regs.get(slot).as_number() {
+        if let Some(old) = regs.get(slot).as_number_pinned(num_off) {
             let next = if (flags & FLAG_UPDATE_OP_MASK) == 0 {
                 old + 1.0
             } else {
                 old - 1.0
             };
-            regs.get_mut(slot).overwrite_if_number(next);
+            // `as_number_pinned` above just proved `slot` holds a non-heap JS
+            // Number, so replacing and forgetting it emits a single word store
+            // with zero heap-tag check or drop glue.
+            let prev = std::mem::replace(regs.get_mut(slot), Value::number_pinned(next, num_off));
+            debug_assert!(!prev.is_heap_value());
+            std::mem::forget(prev);
             if let Some(dst) = inst.update_local_dst() {
                 let out = if (flags & FLAG_UPDATE_POSTFIX) != 0 {
                     old
                 } else {
                     next
                 };
-                store_number_slot(regs.get_mut(dst), out);
+                store_number_slot_pinned(regs.get_mut(dst), out, num_off);
             }
             return true;
         }
@@ -750,6 +756,7 @@ pub(super) fn try_number_unary<'s, const SLOW: bool>(
     dst: Reg<'s>,
     src: Reg<'s>,
     flags: u8,
+    num_off: crate::value::DoubleOffset,
 ) -> bool {
     let src_is_local = (flags & FLAG_UNARY_SRC_LOCAL) != 0;
     let assign_dst = (flags & FLAG_DST_ASSIGN_LOCAL) != 0;
@@ -774,7 +781,14 @@ pub(super) fn try_number_unary<'s, const SLOW: bool>(
         return false;
     }
     let op = decode_unary_op(flags & FLAG_UNARY_OP_MASK);
-    let ok = crate::bytecode::vm_props::eval_number_unary_into(regs, dst, src, op, src_is_local);
+    let ok = crate::bytecode::vm_props::eval_number_unary_into(
+        regs,
+        dst,
+        src,
+        op,
+        src_is_local,
+        num_off,
+    );
     if ok && assign_dst {
         crate::diagnostics::count!(authoritative_assign_local_hits);
     }

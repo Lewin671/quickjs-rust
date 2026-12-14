@@ -8,7 +8,6 @@
 use super::super::frame_access::ActiveFrameCache;
 use super::super::inline_compare::{
     eval_non_number_compare_inline, eval_number_compare, eval_number_compare_code,
-    eval_primitive_compare_fast,
 };
 use super::super::unchecked::{FrameRef, NonTermInst, OpInst, Reg, RegWindow, VerifiedTables};
 use super::{
@@ -506,6 +505,7 @@ pub(in crate::bytecode::vm) fn try_compare_jump_false<'s, 'c>(
     frame: FrameRef<'s, 'c>,
     active: &ActiveFrameCache,
     inst: OpInst<'s, 'c, { RegOp::CompareJumpFalse as u8 }>,
+    num_off: crate::value::DoubleOffset,
 ) -> Option<bool> {
     const HOT_LOCAL_CMP: u8 = FLAG_CMP_LHS_LOCAL | FLAG_CMP_RHS_LOCAL | FLAG_CMP_POP_FALLTHROUGH;
     const BOTH_LOCAL_CMP: u8 = FLAG_CMP_LHS_LOCAL | FLAG_CMP_RHS_LOCAL;
@@ -516,8 +516,8 @@ pub(in crate::bytecode::vm) fn try_compare_jump_false<'s, 'c>(
     if flags >= HOT_LOCAL_CMP {
         if active.fast_read_two_hot(left_reg.idx(), right_reg.idx())
             && let (Some(l), Some(r)) = (
-                regs.get(left_reg).as_number(),
-                regs.get(right_reg).as_number(),
+                regs.get(left_reg).as_number_pinned(num_off),
+                regs.get(right_reg).as_number_pinned(num_off),
             )
         {
             let cond = eval_number_compare_code(l, r, flags & FLAG_CMP_OP_MASK)?;
@@ -530,8 +530,8 @@ pub(in crate::bytecode::vm) fn try_compare_jump_false<'s, 'c>(
     } else if (flags & BOTH_LOCAL_CMP) == BOTH_LOCAL_CMP
         && active.fast_read_two_hot(left_reg.idx(), right_reg.idx())
         && let (Some(l), Some(r)) = (
-            regs.get(left_reg).as_number(),
-            regs.get(right_reg).as_number(),
+            regs.get(left_reg).as_number_pinned(num_off),
+            regs.get(right_reg).as_number_pinned(num_off),
         )
     {
         let cond = eval_number_compare_code(l, r, flags & FLAG_CMP_OP_MASK)?;
@@ -638,6 +638,7 @@ pub(in crate::bytecode::vm) fn try_compare_const_jump_false<'s, 'c, const SLOW: 
     frame: FrameRef<'s, 'c>,
     active: &ActiveFrameCache,
     inst: OpInst<'s, 'c, { RegOp::CompareConstJumpFalse as u8 }>,
+    num_off: crate::value::DoubleOffset,
 ) -> Option<bool> {
     let dst = inst.reg_a();
     let left_reg = inst.reg_b();
@@ -663,17 +664,11 @@ pub(in crate::bytecode::vm) fn try_compare_const_jump_false<'s, 'c, const SLOW: 
             let left = regs.get(left_reg);
             let right = tables.const_at(const_idx);
             let op_code = flags & FLAG_CMP_OP_MASK;
-            if let (Some(l), Some(r)) = (left.as_number(), right.as_number()) {
+            if let (Some(l), Some(r)) = (
+                left.as_number_pinned(num_off),
+                right.as_number_pinned(num_off),
+            ) {
                 let cond = eval_number_compare_code(l, r, op_code)?;
-                if !cond {
-                    store_bool_slot(regs.get_mut(dst), false);
-                }
-                return Some(cond);
-            }
-            if lhs_local
-                && let Some(cond) =
-                    eval_primitive_compare_fast(left, right, decode_binary_op(op_code))
-            {
                 if !cond {
                     store_bool_slot(regs.get_mut(dst), false);
                 }
@@ -778,12 +773,14 @@ pub(in crate::bytecode::vm) fn finish_num_bin_hot<'s>(
     num_right: f64,
     num_dst: Reg<'s>,
     num_assign_dst: bool,
+    num_off: crate::value::DoubleOffset,
 ) -> bool {
-    if !crate::bytecode::vm_props::eval_number_binary_code_into(
+    if !crate::bytecode::vm_props::eval_number_binary_code_into_pinned(
         regs.get_mut(num_dst),
         num_left,
         num_op_code,
         num_right,
+        num_off,
     ) {
         return false;
     }

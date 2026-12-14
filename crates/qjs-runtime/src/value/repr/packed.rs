@@ -111,7 +111,39 @@ const fn non_heap_from_bits(bits: u64) -> RawValue {
 #[cold]
 #[inline(never)]
 fn encoded_canon_nan_cold() -> u64 {
-    ENCODED_CANON_NAN
+    std::hint::black_box(ENCODED_CANON_NAN)
+}
+
+/// Opaque register-pinned copy of [`DOUBLE_OFFSET`] (`0x0002_0000_0000_0000`).
+///
+/// The private field ensures callers can only obtain it through
+/// [`DoubleOffset::pinned`], keeping the `std::hint::black_box` barrier so
+/// LLVM pins `DOUBLE_OFFSET` once in a callee-saved register across hot
+/// dispatch loops instead of re-materializing 10-byte `movabsq` immediates in
+/// every numeric arm.
+#[derive(Clone, Copy)]
+pub(crate) struct DoubleOffset(u64);
+
+impl DoubleOffset {
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(crate) fn pinned() -> Self {
+        Self(std::hint::black_box(DOUBLE_OFFSET))
+    }
+}
+
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn encode_f64_bits_pinned(value: f64, off: DoubleOffset) -> u64 {
+    debug_assert_eq!(off.0, DOUBLE_OFFSET);
+    let encoded = if value.is_nan() {
+        encoded_canon_nan_cold()
+    } else {
+        value.to_bits().wrapping_add(off.0)
+    };
+    debug_assert!(
+        is_valid_encoded_number(encoded),
+        "encoded f64 {encoded:#018x} outside canonical range"
+    );
+    encoded
 }
 
 #[cfg_attr(not(debug_assertions), inline(always))]
@@ -201,6 +233,11 @@ impl RawValue {
     #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn number(value: f64) -> Self {
         non_heap_from_bits(encode_f64_bits(value))
+    }
+
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(crate) fn number_pinned(value: f64, off: DoubleOffset) -> Self {
+        non_heap_from_bits(encode_f64_bits_pinned(value, off))
     }
 
     #[cfg_attr(not(debug_assertions), inline(always))]
@@ -308,6 +345,18 @@ impl RawValue {
     pub(crate) fn as_number(&self) -> Option<f64> {
         let bits = self.raw_bits();
         let decoded = bits.checked_sub(DOUBLE_OFFSET)?;
+        debug_assert!(
+            is_valid_encoded_number(bits),
+            "corrupted encoded number {bits:#018x}"
+        );
+        Some(f64::from_bits(decoded))
+    }
+
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(crate) fn as_number_pinned(&self, off: DoubleOffset) -> Option<f64> {
+        debug_assert_eq!(off.0, DOUBLE_OFFSET);
+        let bits = self.raw_bits();
+        let decoded = bits.checked_sub(off.0)?;
         debug_assert!(
             is_valid_encoded_number(bits),
             "corrupted encoded number {bits:#018x}"

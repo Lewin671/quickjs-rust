@@ -160,6 +160,13 @@ impl Value {
         Self(RawValue::number(value))
     }
 
+    /// A Number constructed using a loop-pinned [`super::repr::DoubleOffset`].
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[must_use]
+    pub(crate) fn number_pinned(value: f64, off: super::repr::DoubleOffset) -> Self {
+        Self(RawValue::number_pinned(value, off))
+    }
+
     /// A Number constructed from a pre-encoded canonical [`super::repr::EncodedNumber`].
     #[cfg_attr(not(debug_assertions), inline(always))]
     #[must_use]
@@ -350,6 +357,13 @@ impl Value {
     #[must_use]
     pub fn as_number(&self) -> Option<f64> {
         self.0.as_number()
+    }
+
+    /// The Number, decoded using a loop-pinned [`super::repr::DoubleOffset`].
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[must_use]
+    pub(crate) fn as_number_pinned(&self, off: super::repr::DoubleOffset) -> Option<f64> {
+        self.0.as_number_pinned(off)
     }
 
     /// The Boolean, if this is one.

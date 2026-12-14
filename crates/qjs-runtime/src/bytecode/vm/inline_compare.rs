@@ -82,66 +82,6 @@ pub(super) fn eval_non_number_compare_inline(
     }
 }
 
-/// Compact inline fast path for non-number equality checks that cannot call
-/// user code: `null`/`undefined` loose & strict equality (strictly excluding
-/// `Value::Function` so Annex B `IsHTMLDDA` routes to `abstract_eq`), `Boolean`
-/// equality, and cross-variant `===`/`!==`. Same-variant `String`, `BigInt`,
-/// and object comparisons delegate to `eval_non_number_compare_values`.
-#[cfg_attr(debug_assertions, inline(never))]
-#[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn eval_primitive_compare_fast(
-    left: &Value,
-    right: &Value,
-    op: qjs_ast::BinaryOp,
-) -> Option<bool> {
-    match op {
-        qjs_ast::BinaryOp::StrictEq | qjs_ast::BinaryOp::StrictNe => {
-            let eq = left.strict_eq(right);
-            Some(if op == qjs_ast::BinaryOp::StrictEq {
-                eq
-            } else {
-                !eq
-            })
-        }
-        qjs_ast::BinaryOp::Eq | qjs_ast::BinaryOp::Ne => {
-            let eq = match (left.view(), right.view()) {
-                (
-                    crate::ValueView::Null | crate::ValueView::Undefined,
-                    crate::ValueView::Null | crate::ValueView::Undefined,
-                ) => true,
-                (crate::ValueView::Boolean(l), crate::ValueView::Boolean(r)) => l == r,
-                (
-                    crate::ValueView::Null | crate::ValueView::Undefined,
-                    crate::ValueView::Number(_)
-                    | crate::ValueView::Boolean(_)
-                    | crate::ValueView::String(_)
-                    | crate::ValueView::BigInt(_)
-                    | crate::ValueView::Object(_)
-                    | crate::ValueView::Array(_)
-                    | crate::ValueView::Map(_)
-                    | crate::ValueView::Set(_)
-                    | crate::ValueView::Proxy(_),
-                )
-                | (
-                    crate::ValueView::Number(_)
-                    | crate::ValueView::Boolean(_)
-                    | crate::ValueView::String(_)
-                    | crate::ValueView::BigInt(_)
-                    | crate::ValueView::Object(_)
-                    | crate::ValueView::Array(_)
-                    | crate::ValueView::Map(_)
-                    | crate::ValueView::Set(_)
-                    | crate::ValueView::Proxy(_),
-                    crate::ValueView::Null | crate::ValueView::Undefined,
-                ) => false,
-                _ => return None,
-            };
-            Some(if op == qjs_ast::BinaryOp::Eq { eq } else { !eq })
-        }
-        _ => None,
-    }
-}
-
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn eval_number_compare_code(l: f64, r: f64, op_code: u8) -> Option<bool> {

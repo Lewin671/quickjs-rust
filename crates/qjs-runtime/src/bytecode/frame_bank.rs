@@ -1294,6 +1294,19 @@ pub(crate) fn store_number_slot(dst: &mut Value, number: f64) {
     drop(old);
 }
 
+/// Writes an `f64` into `dst` using a loop-pinned
+/// [`crate::value::DoubleOffset`], writing the number first before dropping
+/// any replaced heap value.
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(crate) fn store_number_slot_pinned(
+    dst: &mut Value,
+    number: f64,
+    off: crate::value::DoubleOffset,
+) {
+    let old = std::mem::replace(dst, Value::number_pinned(number, off));
+    drop(old);
+}
+
 /// Writes a `bool` into `dst`, writing the boolean first before dropping any
 /// replaced heap value.
 #[cfg_attr(not(debug_assertions), inline(always))]

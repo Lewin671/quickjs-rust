@@ -25,6 +25,18 @@ fn canonicalize_f64(value: f64) -> f64 {
     }
 }
 
+/// Zero-sized placeholder mirroring [`super::packed::DoubleOffset`] under the
+/// portable enum representation.
+#[derive(Clone, Copy)]
+pub(crate) struct DoubleOffset;
+
+impl DoubleOffset {
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(crate) const fn pinned() -> Self {
+        Self
+    }
+}
+
 /// Canonicalized JS `Number` payload mirroring [`super::packed::EncodedNumber`]
 /// under the portable enum representation.
 #[derive(Clone, Copy)]
@@ -105,6 +117,11 @@ impl RawValue {
     #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn number(value: f64) -> Self {
         Self::Number(canonicalize_f64(value))
+    }
+
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(crate) fn number_pinned(value: f64, _off: DoubleOffset) -> Self {
+        Self::number(value)
     }
 
     #[cfg_attr(not(debug_assertions), inline(always))]
@@ -206,6 +223,11 @@ impl RawValue {
             Self::Number(n) => Some(*n),
             _ => None,
         }
+    }
+
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    pub(crate) fn as_number_pinned(&self, _off: DoubleOffset) -> Option<f64> {
+        self.as_number()
     }
 
     #[cfg_attr(not(debug_assertions), inline(always))]

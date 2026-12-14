@@ -1697,13 +1697,13 @@ fn fast_number_pow_f64(left: f64, right: f64) -> f64 {
 /// Evaluates a numeric binary op directly from its raw 5-bit `RegInst::flags`
 /// encoding (matching `reg_code::encode_binary_op`), avoiding redundant enum
 /// clamping (`decode_binary_op`) on the hot dispatch path.
-#[cfg_attr(debug_assertions, inline(never))]
-#[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn eval_number_binary_code_into(
+#[inline(always)]
+fn eval_number_binary_code_with(
     dst: &mut Value,
     left: f64,
     op_code: u8,
     right: f64,
+    store_num: impl FnOnce(&mut Value, f64),
 ) -> bool {
     let num = match op_code {
         0 => left + right,
@@ -1760,8 +1760,39 @@ pub(super) fn eval_number_binary_code_into(
         }
         _ => return false,
     };
-    super::frame_bank::store_number_slot(dst, num);
+    store_num(dst, num);
     true
+}
+
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(super) fn eval_number_binary_code_into(
+    dst: &mut Value,
+    left: f64,
+    op_code: u8,
+    right: f64,
+) -> bool {
+    eval_number_binary_code_with(
+        dst,
+        left,
+        op_code,
+        right,
+        super::frame_bank::store_number_slot,
+    )
+}
+
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(super) fn eval_number_binary_code_into_pinned(
+    dst: &mut Value,
+    left: f64,
+    op_code: u8,
+    right: f64,
+    num_off: crate::value::DoubleOffset,
+) -> bool {
+    eval_number_binary_code_with(dst, left, op_code, right, |slot, num| {
+        super::frame_bank::store_number_slot_pinned(slot, num, num_off);
+    })
 }
 
 #[cfg_attr(debug_assertions, inline(never))]
@@ -1794,6 +1825,7 @@ pub(super) fn eval_number_unary_into<'s>(
     src: super::vm::unchecked::Reg<'s>,
     op: UnaryOp,
     src_is_local: bool,
+    num_off: crate::value::DoubleOffset,
 ) -> bool {
     match op {
         UnaryOp::Not => {
@@ -1813,7 +1845,7 @@ pub(super) fn eval_number_unary_into<'s>(
         }
         _ => {}
     }
-    let Some(number) = regs.get(src).as_number() else {
+    let Some(number) = regs.get(src).as_number_pinned(num_off) else {
         return false;
     };
     let result = match op {
@@ -1822,7 +1854,7 @@ pub(super) fn eval_number_unary_into<'s>(
         UnaryOp::BitwiseNot => f64::from(!super::vm::unchecked::to_int32_fast(number)),
         _ => return false,
     };
-    super::frame_bank::store_number_slot(regs.get_mut(dst), result);
+    super::frame_bank::store_number_slot_pinned(regs.get_mut(dst), result, num_off);
     true
 }
 

@@ -101,6 +101,7 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
     mut pc: Pc<'s>,
 ) -> unchecked::SegmentExit<'s> {
     let mut frame = *frame_out;
+    let num_off = crate::value::DoubleOffset::pinned();
     #[cfg(debug_assertions)]
     let mut authority_at_entry = active_ref.get().authoritative_slots;
     'frame: loop {
@@ -557,6 +558,7 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                     inst.reg_a(),
                                     inst.reg_b(),
                                     inst.flags(),
+                                    num_off,
                                 ) {
                                     break 'seq inst.step();
                                 }
@@ -582,9 +584,13 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                 crate::diagnostics::count!(dispatched_numeric_ops);
                                 let dst = inst.reg_a();
                                 let src = inst.reg_b();
-                                if let Some(number) = regs.get(src).as_number() {
+                                if let Some(number) = regs.get(src).as_number_pinned(num_off) {
                                     if dst != src {
-                                        frame_bank::store_number_slot(regs.get_mut(dst), number);
+                                        frame_bank::store_number_slot_pinned(
+                                            regs.get_mut(dst),
+                                            number,
+                                            num_off,
+                                        );
                                     }
                                     break 'seq inst.step();
                                 }
@@ -594,12 +600,18 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                 let inst = fetched.narrow::<{ RegOp::Update as u8 }>();
                                 crate::diagnostics::count!(dispatched_numeric_ops);
                                 let op = decode_update_op(inst.flags());
-                                if let Some(number) = regs.get(inst.reg_b()).as_number() {
+                                if let Some(number) =
+                                    regs.get(inst.reg_b()).as_number_pinned(num_off)
+                                {
                                     let next = match op {
                                         qjs_ast::UpdateOp::Increment => number + 1.0,
                                         qjs_ast::UpdateOp::Decrement => number - 1.0,
                                     };
-                                    frame_bank::store_number_slot(regs.get_mut(inst.reg_a()), next);
+                                    frame_bank::store_number_slot_pinned(
+                                        regs.get_mut(inst.reg_a()),
+                                        next,
+                                        num_off,
+                                    );
                                     break 'seq inst.step();
                                 }
                                 break 'dispatch;
@@ -608,7 +620,7 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                 let inst = fetched.narrow::<{ RegOp::UpdateLocal as u8 }>();
                                 crate::diagnostics::count!(dispatched_numeric_ops);
                                 if inline_data::try_update_local_number::<SLOW>(
-                                    &mut regs, active, inst,
+                                    &mut regs, active, inst, num_off,
                                 ) {
                                     break 'seq inst.step();
                                 }
@@ -618,7 +630,7 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                 let inst = fetched.narrow::<{ RegOp::Add as u8 }>();
                                 crate::diagnostics::count!(dispatched_numeric_ops);
                                 if inline_specialized::try_add::<SLOW>(
-                                    &mut regs, frame, active, inst,
+                                    &mut regs, frame, active, inst, num_off,
                                 ) {
                                     break 'seq inst.step();
                                 }
@@ -628,7 +640,7 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                 let inst = fetched.narrow::<{ RegOp::Sub as u8 }>();
                                 crate::diagnostics::count!(dispatched_numeric_ops);
                                 if inline_specialized::try_sub::<SLOW>(
-                                    &mut regs, frame, active, inst,
+                                    &mut regs, frame, active, inst, num_off,
                                 ) {
                                     break 'seq inst.step();
                                 }
@@ -638,7 +650,7 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                 let inst = fetched.narrow::<{ RegOp::Mul as u8 }>();
                                 crate::diagnostics::count!(dispatched_numeric_ops);
                                 if inline_specialized::try_mul::<SLOW>(
-                                    &mut regs, frame, active, inst,
+                                    &mut regs, frame, active, inst, num_off,
                                 ) {
                                     break 'seq inst.step();
                                 }
@@ -649,7 +661,7 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                 crate::diagnostics::count!(dispatched_numeric_ops);
                                 let tables = frame.tables();
                                 if inline_specialized::try_add_const::<SLOW>(
-                                    &mut regs, &tables, frame, active, inst,
+                                    &mut regs, &tables, frame, active, inst, num_off,
                                 ) {
                                     break 'seq inst.step();
                                 }
@@ -716,9 +728,10 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                     }
                                 };
                                 if fast_ok {
-                                    if let (Some(left), Some(right)) =
-                                        (regs.get(lhs).as_number(), regs.get(rhs).as_number())
-                                    {
+                                    if let (Some(left), Some(right)) = (
+                                        regs.get(lhs).as_number_pinned(num_off),
+                                        regs.get(rhs).as_number_pinned(num_off),
+                                    ) {
                                         break 'num_bin (
                                             left,
                                             right,
@@ -788,8 +801,8 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                 if fast_ok {
                                     let tables = frame.tables();
                                     if let (Some(left), Some(right)) = (
-                                        regs.get(lhs).as_number(),
-                                        tables.const_at(const_idx).as_number(),
+                                        regs.get(lhs).as_number_pinned(num_off),
+                                        tables.const_at(const_idx).as_number_pinned(num_off),
                                     ) {
                                         break 'num_bin (
                                             left,
@@ -825,7 +838,7 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                 let inst = fetched.narrow::<{ RegOp::CmpLtJumpFalse as u8 }>();
                                 crate::diagnostics::count!(dispatched_branch_return_ops);
                                 if let Some(cond) = inline_specialized::try_cmp_lt_jump_false::<SLOW>(
-                                    &mut regs, frame, active, inst,
+                                    &mut regs, frame, active, inst, num_off,
                                 ) {
                                     if !cond {
                                         break 'branch inst.jump_target(frame.code_ref());
@@ -855,7 +868,7 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                 let inst = fetched.narrow::<{ RegOp::CompareJumpFalse as u8 }>();
                                 crate::diagnostics::count!(dispatched_branch_return_ops);
                                 if let Some(cond) = inline_data::try_compare_jump_false(
-                                    &mut regs, frame, active, inst,
+                                    &mut regs, frame, active, inst, num_off,
                                 ) {
                                     if !cond {
                                         break 'branch inst.jump_target(frame.code_ref());
@@ -870,7 +883,7 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                 crate::diagnostics::count!(dispatched_branch_return_ops);
                                 let tables = frame.tables();
                                 if let Some(cond) = inline_data::try_compare_const_jump_false::<SLOW>(
-                                    &mut regs, &tables, frame, active, inst,
+                                    &mut regs, &tables, frame, active, inst, num_off,
                                 ) {
                                     if !cond {
                                         break 'branch inst.jump_target(frame.code_ref());
@@ -1064,6 +1077,7 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                         num_right,
                         num_dst,
                         num_assign_dst,
+                        num_off,
                     ) {
                         break 'dispatch;
                     }
