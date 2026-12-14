@@ -1,0 +1,64 @@
+{
+  "schema_version": 3,
+  "unit_kind": "leaf",
+  "artifact_type": "quickjs-performance-unit",
+  "unit_id": "t082-wave3",
+  "base_sha": "c534c636e680577007826c3f342165290a4955f9",
+  "queue": {
+    "candidate_sha": "c534c636e680577007826c3f342165290a4955f9",
+    "sha256": "728688073c2f4183c7f86ab09a73fd860b3d3a7647e66bbd6050ee7285570e49"
+  },
+  "priority": {
+    "mode": "queue",
+    "opportunity_ids": [
+      "development/d3-delaunay/tessellate"
+    ],
+    "rank_ceiling": 3,
+    "override_reason": null
+  },
+  "mechanism": {
+    "summary": "T082 Wave 3 (100% safe Rust, zero vm/unchecked/ changes) on top of Q4 c534c636: (1) TypedArray & dense-property write/read fast paths: pure-Array dense_hot guard plus 3-GPR RegWindow out-of-line SetPropNamed/GetProp/SetProp/SetPropIndex handlers with TypedArray computed element access & exact integer coercion, in-place numeric/immediate overwrite in write_shared_slot_by_id_ref / write_poly_shared_slot_by_id_ref, and Object flags::GLOBAL_OBJECT bit replacing Realm::is_global_object lookups; (2) ALU, IEEE-754 math, and Date fast natives: single-check to_int32_number / to_uint32_number (abs < 2^32), Bitwise/BitNot fast paths, IEEE-754 algebraic number_exponentiate (+/-0, +/-1, 2, +/-0.5), and zero-exit Date fast natives (Date.now, Date.UTC, getters without Rc clone, setters); (3) Direct-eval & scope-lease fast paths: DirectEvalCache LRU, scoped_eval caller cursor reuse, O(1) ScopeId(0)/FunctionBody ScopeLease cache, closure_immune_to_parent_direct_eval pruning for non-global parents with safe own parameter/hoisted-var captures, and lazy frame.cold() + outlined try_binary_global_promoted in inline_data_global.rs. Shrinks run_frame_dispatch::<false> from 13,392 B / 184 spills to 13,296 B / 163 spills (-96 B / -21 spills).",
+    "generality": "General ECMA-262 runtime optimizations across TypedArray/ordinary property access, IEEE-754 numeric/bitwise/exponentiation conversions, standard Date prototype methods, and non-strict direct-eval scope resolution. Zero benchmark names, source shapes, bytecode templates, unsafe additions, or new dependencies.",
+    "semantic_risks": [
+      "to_int32_number / to_uint32_number must preserve exact ECMA-262 ToInt32/ToUint32 modulo-2^32 truncation for fractional floats, negative numbers, values in [2^31, 2^32), NaN, +/-0, and +/-Infinity.",
+      "number_exponentiate algebraic shortcuts (+/-0, +/-1, 2, +/-0.5) must match IEEE-754 / ECMA-262 Math.pow edge cases including (-0)**0.5 === +0, (-0)**-0.5 === +Infinity, (-Infinity)**0.5 === +Infinity, (-1)**Infinity === NaN, and negative base ** +/-0.5 === NaN.",
+      "TypedArray computed element fast paths must reject detached/out-of-bounds buffers, BigInt TypedArrays, non-canonical numeric index strings, and prototype-chain fallback traps.",
+      "write_shared_slot_by_id_ref / write_poly_shared_slot_by_id_ref in-place numeric/immediate overwrite must keep shape/version/write-barrier invariants intact and fall back on read-only, accessor, or non-extensible descriptors.",
+      "closure_immune_to_parent_direct_eval must reject global_scope, direct_eval_code, self_name_binding, split FunctionBody VarHolders, any child referencing global_names, and any captured received upvalue or sloppy_global_fallback so parent eval('var x') and eval('delete x') remain 100% observable."
+    ]
+  },
+  "profile_evidence": [
+    {
+      "source": "dev-d3-delaunay-tessellate/receipt.json",
+      "sha256": "26c15a195f259ad9dbed6005dfe4d7184ade5105f3af443869783296475addc5",
+      "base_sha": "c534c636e680577007826c3f342165290a4955f9",
+      "opportunity_ids": [
+        "development/d3-delaunay/tessellate"
+      ],
+      "inclusive_fraction": 0.347,
+      "shared_cost": "Q4 #3 development opportunity (1.3281x NG at c534c636, binary aa8f0978...) dominated by TypedArray computed reads/writes and dense property access (34.7% inclusive); pre-freeze iMac screens 20261214T074200Z-t082-wave3-r2-screen and 20261214T081405Z-t082-wave3-r3-quick measured d3-delaunay 0.8829x insns / 0.8875x wall (15-block 0.886x, 1.181x NG), date-format-tofte 0.7695x insns / 0.8546x wall, broad/property_dynamic_read 0.8202x insns / 0.7947x wall, audio-beat-detection 0.9113x insns, and ALL87 0.9790x insns with zero >1.005x instruction alerts."
+    }
+  ],
+  "fast_gate": {
+    "target_ids": [
+      "development/d3-delaunay/tessellate"
+    ],
+    "target_max_candidate_over_base": 0.94,
+    "max_attempts": 2
+  },
+  "promotion_gate": {
+    "require_complete_broad": true,
+    "require_complete_external": true,
+    "require_test262_zero_gap": true
+  },
+  "layout_gate": {
+    "policy_path": "benchmarks/policies/imac-x86_64-rust1.95-fat1-layout-v8.json",
+    "policy_sha256": "639016daf92c61fb3b4c4c16030148127627fa819bf4441465313cf5701bebb5",
+    "mechanism_class": "cpu-work",
+    "memory_wall_targets": [],
+    "panel_required": true,
+    "panel_pairs": 5,
+    "held_out_pairs": 30,
+    "formal_blocks": 30
+  }
+}
