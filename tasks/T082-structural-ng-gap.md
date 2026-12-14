@@ -2,30 +2,30 @@
 
 - Status: active.
 - Implementation: Stage A1+Lex (`87245c1e`), Iter+T0a+`t082-tax-fix` (`9b51fcae`,
-  with T084 `1b4bf41b`), Stage D1 (`e34d11f9`), `t082-b1e` (`455779a9`), and
-  Stage B2 (`t082-b2`, `0da7f45d`, promoted under Lead Promotion Decision
-  overall-first) on `main`.
-- Verified at: `0da7f45d` (Policy v8 decision receipt `20261214T055050Z-t082-b2-v8-decide`
-  `8b7c12e9...`, `failures: []`, base `01cc9acc`: K=6 panel `20261214T040030Z-t082-b2-v8-panel`
-  30/30 lane×layout pass, Dev `0.9271-0.9445x`, Portfolio `0.9654-0.9884x`,
-  targets K=6 `immutable 0.8349x`/`graphlib 0.7687x`; 30-block formal
-  `20261214T040030Z-t082-b2-v8-formal` Dev11 `0.9291x`/`1.0345x` NG (11/11 `<1.0x`
-  base, 6/11 `<1.0x` NG), Broad25 `0.9708x`/`0.5907x` NG, Sent6 `0.9700x`/`0.8440x`
-  NG, Ext45 `0.9710x`/`0.7916x` NG (Kraken 14/14 `<1.0x` NG), All87 `0.9655x`/`0.7561x`
-  NG; 30-pair held-out `20261214T040031Z-t082-b2-v8-heldout` `0.9336x` 9/9 pass,
-  0 events; Test262 `42,672/42,672` 0 gap; see [unit index](performance-units/README.md)).
+  with T084 `1b4bf41b`), Stage D1 (`e34d11f9`), `t082-b1e` (`455779a9`),
+  Stage B2 (`t082-b2`, `0da7f45d`), and Wave 3 (`t082-wave3`, `48138837`,
+  unconditional Policy v8 `retained`) on `main`.
+- Verified at: `48138837` (Policy v8 decision receipt `20261214T101724Z-t082-wave3-v8-decide`
+  `264ecc90...`, `decision: retained`, `reasons: []`, base `c534c636`: K=6 panel
+  `20261214T084228Z-t082-wave3-v8-panel` 30/30 lane×layout & 87/87 pass, Dev
+  `0.9654-0.9800x`, Portfolio `0.9679-0.9884x`, target K=6 `d3-delaunay 0.8938x`;
+  30-block formal `20261214T084231Z-t082-wave3-v8-formal` Dev11 `0.9749x`/`1.0078x`
+  NG (`6/11 <1.0x` NG), Broad25 `0.9863x`/`0.5829x` NG, Sent6 `0.9643x`/`0.8151x`
+  NG, Ext45 `0.9816x`/`0.7770x` NG, All87 `0.9809x`/`0.7418x` NG; 30-pair held-out
+  `20261214T084232Z-t082-wave3-v8-heldout` `0.9864x` wall / `0.9924x` insns, 9/9
+  pass, 0 events; Test262 `42,672/42,672` 0 gap; see [unit index](performance-units/README.md)).
 - Evidence: [staged plan](proposals/T077-structural-ng-gap.md),
   [attribution and ASM](diagnostics/T077-structural-ng-gap/README.md),
   [A1+Lex](diagnostics/T082-a1-lex/README.md),
   [Stage Iter](diagnostics/T082-iter/README.md),
   [Iter+T0a regression & tax-fix](diagnostics/T082-tax/README.md),
   [Stage B attribution & Q2 baseline](diagnostics/T082-stageb/README.md).
-- Unresolved: 21/87 selection cases remain `>=1.00x` NG at `0da7f45d` (Dev11
-  `1.0345x` NG: `lodash 1.375x`, `immutable 1.362x`, `d3-delaunay 1.335x`,
-  `moment 1.211x`, `meriyah 1.173x`; `broad/property_write 1.092x`,
-  `sentinel/recursive_call_tree 1.045x`, 14 Ext: 6 bitwise/ALU, 2 date,
-  `math-partial-sums`, `access-nbody`, `3d-raytrace`, `hash-map`, `controlflow-recursive`, `string-validate-input`).
-- Next action: run Q4 baseline + receipts on iMac; execute Wave 3 (`t082-alu-math-date` & `t082-prop-ta-write`) in parallel, then Stage L1+L2 to reach 87/87 `<1.00x` NG.
+- Unresolved: 21/87 selection cases remain `>=1.00x` NG at `48138837` (Dev11
+  `1.0078x` NG: `lodash 1.361x`, `immutable 1.352x`, `moment 1.189x`,
+  `d3-delaunay 1.177x`, `meriyah 1.160x`; `broad/property_write 1.098x`,
+  `sentinel/recursive_call_tree 1.033x`, 14 Ext incl. `crypto-md5 1.503x`,
+  `math-partial-sums 1.485x`, `bitops-3bit 1.377x`, `crypto-sha1 1.359x`, `date-format-tofte 1.326x`).
+- Next action: run Q5 baseline + receipts on iMac; combine, verify, and screen Wave 4 (`t082-l1l2-call` + `t082-prop-str-native`), then Stage C to reach 87/87 `<1.00x` NG.
 
 ## Goal
 
@@ -180,10 +180,11 @@ Array/String/Set/Map/warm-generator fast paths, and direct spread fast paths,
 bringing all 16/16 cases below NG (`7.243x -> 0.535x NG`). Gates remain
 governed by `benchmarks/policies/` bands per decision 5.
 
-## U1 / B1 / Stage E / Stage B2 (`t082-b1e`, `t082-b2`)
+## U1 / B1 / Stage E / Stage B2 / Wave 3 (`t082-b1e`, `t082-b2`, `t082-wave3`)
 
-- `t082-b1e` (U1′ + Stage B1 + Stage E, `455779a9`, Test262 `42,672/42,672` 0 gap): promoted under Lead Promotion Decision (`20261214T024039Z-t082-b1e-v8-decide` `6ea720ec...`); all lanes & held-out (`0.9570x`, 9/9) improved; 4 disclosed mechanical items (0 real regressions).
-- `t082-b2` (Stage B2 unified `ExecFrame`/`FrameCallPlan`, in-dispatch `New`, `HAS_INLINE_CELLS`, `LAZY_ARGUMENTS`, T4 unification, `0da7f45d`, review `APPROVE`, Miri 28/28, Test262 `42,672/42,672` 0 gap `49209779546`): promoted under Lead Promotion Decision (`20261214T055050Z-t082-b2-v8-decide` `8b7c12e9...`, `failures: []`, sole mechanical item `audio-beat-detection` `Date.getTime()` `1.0131x` `incomplete` with `0.9817x` faster wall); Dev11 `0.9291x`/`1.0345x` NG (6/11 `<1.0x` NG), All87 `0.9655x`/`0.7561x` NG (66/87 `<1.0x` NG), held-out `0.9336x` (9/9, 0 events).
+- `t082-b1e` (`455779a9`, Test262 0 gap): Lead Promotion (`20261214T024039Z`, `6ea720ec...`); all lanes & held-out (`0.9570x`, 9/9) improved; 4 mechanical items.
+- `t082-b2` (`0da7f45d`, review `APPROVE`, Miri 28/28, Test262 0 gap): Lead Promotion (`20261214T055050Z`, `8b7c12e9...`, `failures: []`, sole mechanical item `audio-beat-detection` `1.0131x`); Dev11 `0.9291x`/`1.0345x` NG, All87 `0.9655x`/`0.7561x` NG, held-out `0.9336x` (9/9).
+- `t082-wave3` (`48138837`, 100% safe Rust, reviews `APPROVE`, Test262 0 gap `49246499322`): unconditional Policy v8 `retained` (`20261214T101724Z`, `264ecc90...`, `reasons: []`); K=6 30/30 & 87/87 pass (`d3-delaunay 0.8938x`), Dev11 `0.9749x`/`1.0078x` NG, All87 `0.9809x`/`0.7418x` NG, held-out `0.9864x` (9/9, 0 events).
 
 ## Scope
 
