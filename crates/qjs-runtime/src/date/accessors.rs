@@ -1,6 +1,78 @@
-use crate::{RuntimeError, Value, date::iso::utc_date_time};
+use crate::{ObjectRef, RuntimeError, Value, date::iso::utc_date_time};
 
 use super::value::date_value;
+
+#[inline]
+pub(crate) fn fast_date_get_time(object: &ObjectRef) -> Option<Value> {
+    object.date_value().map(Value::number)
+}
+
+#[inline]
+pub(crate) fn fast_date_get_timezone_offset(object: &ObjectRef) -> Option<Value> {
+    let millis = object.date_value()?;
+    Some(Value::number(if millis.is_finite() {
+        0.0
+    } else {
+        f64::NAN
+    }))
+}
+
+#[inline]
+pub(crate) fn fast_date_get_year(object: &ObjectRef) -> Option<Value> {
+    fast_utc_component(object, |components| components.year - 1900)
+}
+
+#[inline]
+pub(crate) fn fast_date_get_utc_date(object: &ObjectRef) -> Option<Value> {
+    fast_utc_component(object, |components| components.date)
+}
+
+#[inline]
+pub(crate) fn fast_date_get_utc_day(object: &ObjectRef) -> Option<Value> {
+    fast_utc_component(object, |components| components.day)
+}
+
+#[inline]
+pub(crate) fn fast_date_get_utc_full_year(object: &ObjectRef) -> Option<Value> {
+    fast_utc_component(object, |components| components.year)
+}
+
+#[inline]
+pub(crate) fn fast_date_get_utc_hours(object: &ObjectRef) -> Option<Value> {
+    fast_utc_component(object, |components| components.hours)
+}
+
+#[inline]
+pub(crate) fn fast_date_get_utc_milliseconds(object: &ObjectRef) -> Option<Value> {
+    fast_utc_component(object, |components| components.milliseconds)
+}
+
+#[inline]
+pub(crate) fn fast_date_get_utc_minutes(object: &ObjectRef) -> Option<Value> {
+    fast_utc_component(object, |components| components.minutes)
+}
+
+#[inline]
+pub(crate) fn fast_date_get_utc_month(object: &ObjectRef) -> Option<Value> {
+    fast_utc_component(object, |components| components.month)
+}
+
+#[inline]
+pub(crate) fn fast_date_get_utc_seconds(object: &ObjectRef) -> Option<Value> {
+    fast_utc_component(object, |components| components.seconds)
+}
+
+#[inline]
+fn fast_utc_component(
+    object: &ObjectRef,
+    component: impl FnOnce(super::iso::UtcDateTime) -> i32,
+) -> Option<Value> {
+    let millis = object.date_value()?;
+    if !millis.is_finite() {
+        return Some(Value::number(f64::NAN));
+    }
+    Some(Value::number(f64::from(component(utc_date_time(millis)))))
+}
 
 pub(crate) fn native_date_prototype_get_time(this_value: Value) -> Result<Value, RuntimeError> {
     Ok(Value::number(date_value(this_value)?))

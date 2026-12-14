@@ -1772,12 +1772,6 @@ pub(super) fn fast_number_binary_numbers(left: f64, op: BinaryOp, right: f64) ->
     }
 }
 
-#[cold]
-#[inline(never)]
-fn bitwise_not_number_cold(number: f64) -> f64 {
-    f64::from(!to_int32_number(number))
-}
-
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn eval_number_unary_into<'s>(
@@ -1811,7 +1805,7 @@ pub(super) fn eval_number_unary_into<'s>(
     let result = match op {
         UnaryOp::Plus => number,
         UnaryOp::Minus => -number,
-        UnaryOp::BitwiseNot => bitwise_not_number_cold(number),
+        UnaryOp::BitwiseNot => f64::from(!to_int32_number(number)),
         _ => return false,
     };
     super::frame_bank::store_number_slot(regs.get_mut(dst), result);

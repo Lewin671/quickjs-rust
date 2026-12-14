@@ -16,83 +16,99 @@ pub(super) fn evaluate(
 ) -> Result<Value, RuntimeError> {
     let caller = env.scope_cursor().cloned();
     let global = !strict && (env.has_global_binding_root() || caller.is_none());
-    let in_parameters = env
-        .direct_eval_site()
-        .is_some_and(|site| site.in_parameters);
-    if !strict {
-        for meta in bytecode.scope_declarations(ScopeId(0)) {
-            if matches!(meta.kind, BindingKind::Var | BindingKind::Function) {
-                if let Some(cursor) = &caller {
-                    cursor.validate_eval_declaration(&meta.name, in_parameters)?;
-                }
-                if global
-                    && env.can_cache_realm_globals()
-                    && env.is_global_lexical_binding(&meta.name)
-                {
-                    return Err(RuntimeError {
-                        thrown: None,
-                        message: format!(
-                            "SyntaxError: eval declaration conflicts with `{}`",
-                            meta.name
-                        ),
-                    });
+    let has_declarations = bytecode.scope_declarations(ScopeId(0)).next().is_some();
+    if has_declarations {
+        let in_parameters = env
+            .direct_eval_site()
+            .is_some_and(|site| site.in_parameters);
+        if !strict {
+            for meta in bytecode.scope_declarations(ScopeId(0)) {
+                if matches!(meta.kind, BindingKind::Var | BindingKind::Function) {
+                    if let Some(cursor) = &caller {
+                        cursor.validate_eval_declaration(&meta.name, in_parameters)?;
+                    }
+                    if global
+                        && env.can_cache_realm_globals()
+                        && env.is_global_lexical_binding(&meta.name)
+                    {
+                        return Err(RuntimeError {
+                            thrown: None,
+                            message: format!(
+                                "SyntaxError: eval declaration conflicts with `{}`",
+                                meta.name
+                            ),
+                        });
+                    }
                 }
             }
         }
+        if global {
+            prepare_global_declarations(bytecode, env)?;
+        }
     }
-    if global {
-        prepare_global_declarations(bytecode, env)?;
-    }
-    let holder = strict.then(|| {
-        // Eval code cannot suspend; its holder changes only before it runs.
-        Rc::new(VarHolder::new(
-            VariableEnvIdentity {
-                activation: env.realm().next_variable_identity(),
-                boundary: ScopeId(0),
-            },
-            env.realm().atoms().clone(),
-            false,
-        ))
-    });
-    let mut cells = Vec::new();
-    for meta in bytecode.scope_declarations(ScopeId(0)) {
-        let name = meta.name.clone();
-        let cell = match meta.kind {
-            BindingKind::Var | BindingKind::Function if strict => {
-                let cell = BindingCell::with_metadata(meta, Some(Value::undefined()));
-                holder
-                    .as_ref()
-                    .expect("strict eval holder")
-                    .insert_cell(name, cell.clone());
-                cell
-            }
-            BindingKind::Var | BindingKind::Function if !global => caller
-                .as_ref()
-                .expect("function variable cursor")
-                .declare_var(&name),
-            // Global object-record routes never read/write this positional
-            // placeholder; the root descriptor retains its declaration ordinal.
-            _ => BindingCell::with_metadata(meta, None),
-        };
-        cells.push(CellReference {
-            cell,
-            access: AccessPolicy::Mutable,
+    let scope_cursor = if !strict
+        && !has_declarations
+        && let Some(caller_cursor) = caller
+    {
+        caller_cursor
+    } else {
+        let holder = strict.then(|| {
+            // Eval code cannot suspend; its holder changes only before it runs.
+            Rc::new(VarHolder::new(
+                VariableEnvIdentity {
+                    activation: env.realm().next_variable_identity(),
+                    boundary: ScopeId(0),
+                },
+                env.realm().atoms().clone(),
+                false,
+            ))
         });
-    }
-    crate::diagnostics::count!(scope_lease_allocations);
-    let root = Rc::new(ScopeLease {
-        descriptor: ScopeDescriptorRef {
-            owner: bytecode.scope_descriptors(),
-            id: ScopeId(0),
-        },
-        parent: caller.as_ref().map(|cursor| cursor.head.clone()),
-        cells: cells.into_boxed_slice(),
-        object: None,
-        own_vars: holder,
-    });
-    let variable = match (&caller, strict) {
-        (Some(caller), false) => caller.variable.clone(),
-        _ => root.clone(),
+        let mut cells = Vec::new();
+        if has_declarations {
+            for meta in bytecode.scope_declarations(ScopeId(0)) {
+                let name = meta.name.clone();
+                let cell = match meta.kind {
+                    BindingKind::Var | BindingKind::Function if strict => {
+                        let cell = BindingCell::with_metadata(meta, Some(Value::undefined()));
+                        holder
+                            .as_ref()
+                            .expect("strict eval holder")
+                            .insert_cell(name, cell.clone());
+                        cell
+                    }
+                    BindingKind::Var | BindingKind::Function if !global => caller
+                        .as_ref()
+                        .expect("function variable cursor")
+                        .declare_var(&name),
+                    // Global object-record routes never read/write this positional
+                    // placeholder; the root descriptor retains its declaration ordinal.
+                    _ => BindingCell::with_metadata(meta, None),
+                };
+                cells.push(CellReference {
+                    cell,
+                    access: AccessPolicy::Mutable,
+                });
+            }
+        }
+        crate::diagnostics::count!(scope_lease_allocations);
+        let root = Rc::new(ScopeLease {
+            descriptor: ScopeDescriptorRef {
+                owner: bytecode.scope_descriptors(),
+                id: ScopeId(0),
+            },
+            parent: caller.as_ref().map(|cursor| cursor.head.clone()),
+            cells: cells.into_boxed_slice(),
+            object: None,
+            own_vars: holder,
+        });
+        let variable = match (&caller, strict) {
+            (Some(caller), false) => caller.variable.clone(),
+            _ => root.clone(),
+        };
+        ScopeCursor {
+            head: root,
+            variable,
+        }
     };
     let mut creation = env.creation_context();
     let private = env.private_environment();
@@ -111,13 +127,7 @@ pub(super) fn evaluate(
         selected.inherit_call_owner(owner);
     }
     selected.strict = strict;
-    selected.set_eval_scope(
-        ScopeCursor {
-            head: root,
-            variable,
-        },
-        global,
-    );
+    selected.set_eval_scope(scope_cursor, global);
     crate::bytecode::eval_bytecode_with_env_ephemeral_global_lexicals(
         bytecode,
         selected,
