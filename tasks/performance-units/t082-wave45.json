@@ -1,0 +1,65 @@
+{
+  "schema_version": 3,
+  "unit_kind": "leaf",
+  "artifact_type": "quickjs-performance-unit",
+  "unit_id": "t082-wave45",
+  "base_sha": "658939eaf5062d4a57850a2518aca0e1c2b4590f",
+  "queue": {
+    "candidate_sha": "658939eaf5062d4a57850a2518aca0e1c2b4590f",
+    "sha256": "fac1731570e3b1468c8139a7b203dd993ec172f3e1136ba879ae48e3b6cbf8c9"
+  },
+  "priority": {
+    "mode": "queue",
+    "opportunity_ids": [
+      "development/d3-delaunay/tessellate"
+    ],
+    "rank_ceiling": 4,
+    "override_reason": null
+  },
+  "mechanism": {
+    "summary": "T082 Wave 4+5 (combining Wave 4.4c, Wave 5A, Wave 5B, and R2/R3/R3b codegen refinements) on top of Q5 658939ea: (1) Compact inline TypedArray & property/string/Date fast paths: compact 6-kind inline try_read_index_value_fast & write_hot_numeric_cells using to_int32_fast and round_ties_even clamp_uint8_u8 without get_src_dst_mut, lock-free Cell-based MegaTable and streamlined CacheData::{get_slow_into,get_function_into}, direct computed string-key reads (read_computed_string_prop_fast), zero-exit literal String.prototype.replace, and stack-AsciiBuf Date formatters with integer div_euclid/rem_euclid getters; (2) Call, upvalue-call, and ALU/Math fast paths: extended CallLocal/CallGlobal (argc <= 2) accepting temporary/constant arguments with inline arity-matched staging, slot-exact CaptureRoute hoisted-readonly callee fusion (upvalue_call_fuse.rs), zero-Rc::clone BORROWED_ANCESTOR_FLAG self-recursive CallLocal on FAST_CAPTURED_CELLS, outlined <=5-GPR call helpers (ExecCtx::try_fast_call_local 1,392 B), single-hop 0/1-arg native calls, merged 1/2-arg CallResolvedGuardedMathUnary keeping (RegOp::Return as usize) < 128 and single-bounds-check regs.get_mut slices, 1-instruction Miri-verified unchecked::to_int32_fast, and non-cold u32 fast_number_rem_f64. Shrinks run_frame_dispatch::<false> from 13,296 B to 12,800 B (-496 B).",
+    "generality": "General ECMA-262 runtime and register-VM optimizations across TypedArray element access/coercion, property inline caches, string replacement, Date formatting, ordinary/closure/native calls, and IEEE-754 ToInt32/Rem/Math operations. Zero benchmark names, source shapes, bytecode templates, unauthorized unsafe outside bytecode/vm/unchecked/**, or new dependencies.",
+    "semantic_risks": [
+      "unchecked::to_int32_fast must preserve exact ECMA-262 ToInt32/ToUint32/ToUint16/ToInt16/ToUint8/ToInt8 modulo-2^32 truncation across NaN, +/-Infinity, +/-0, fractional values, |x| < 2^32, and |x| >= 2^32 without UB under Miri.",
+      "clamp_uint8_u8 via f64::round_ties_even must preserve exact ECMA-262 ToUint8Clamp semantics for NaN, -0.0, <=0.0, >=255.0, and half-to-even ties (0.5 -> 0, 1.5 -> 2, 254.5 -> 254).",
+      "TypedArray read/write fast paths must preserve detached/out-of-bounds/immutable rejection ordering, BigInt64/BigUint64 TypeError on Number writes (including OOB), and resizable/SharedArrayBuffer fallbacks.",
+      "upvalue_call_fuse.rs must fuse only slot-exact CaptureRoute hoisted-readonly bindings never written by any closure or outer scope, preserving TDZ, shadowing, and direct-eval observability.",
+      "BORROWED_ANCESTOR_FLAG self-recursive CallLocal and inline arity-matched temp-arg staging must preserve callee lifetime across Phase-1 exit, stack-overflow unwind, and excess temp-arg cleanup.",
+      "fast_number_rem_f64 must preserve IEEE-754 remainder sign and special cases (-0.0 % d === -0.0, negative dividend, 0 divisor, NaN, +/-Infinity, i32::MIN)."
+    ]
+  },
+  "profile_evidence": [
+    {
+      "source": "dev-d3-delaunay-tessellate/receipt.json",
+      "sha256": "2078429a5eea55c0cc10b15667639d307183033717aabbe4e3a1fdd8295191c4",
+      "base_sha": "658939eaf5062d4a57850a2518aca0e1c2b4590f",
+      "opportunity_ids": [
+        "development/d3-delaunay/tessellate"
+      ],
+      "inclusive_fraction": 0.271,
+      "shared_cost": "Q5 #4 development opportunity (1.1808x NG at 658939ea, binary bc93ff7f...) with 27.1% inclusive samples across try_fast_get_prop (67), try_fast_native_slice_call_in_regs (31), try_captured_cell_load (21), and fast_number_binary_rem_pow_f64 (20); pre-freeze iMac R3b screen 20261214T202230Z-t082-wave45-r3b-screen (381907f1) measured d3-delaunay 0.9723x insns / 0.9535x wall (max 0.9592, 15-block 0.943x / 1.113x NG), ALL87 0.9727x insns / 0.9938x wall, External(45) 0.9604x insns / 0.9684x wall, Dev(11) 0.9813x insns / 0.9835x wall, and 0/87 cases > 1.03x instructions (max 1.0241x)."
+    }
+  ],
+  "fast_gate": {
+    "target_ids": [
+      "development/d3-delaunay/tessellate"
+    ],
+    "target_max_candidate_over_base": 0.975,
+    "max_attempts": 2
+  },
+  "promotion_gate": {
+    "require_complete_broad": true,
+    "require_complete_external": true,
+    "require_test262_zero_gap": true
+  },
+  "layout_gate": {
+    "policy_path": "benchmarks/policies/imac-x86_64-rust1.95-fat1-layout-v8.json",
+    "policy_sha256": "639016daf92c61fb3b4c4c16030148127627fa819bf4441465313cf5701bebb5",
+    "mechanism_class": "cpu-work",
+    "memory_wall_targets": [],
+    "panel_required": true,
+    "panel_pairs": 5,
+    "held_out_pairs": 30,
+    "formal_blocks": 30
+  }
+}
