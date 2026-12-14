@@ -1,0 +1,76 @@
+{
+  "schema_version": 3,
+  "unit_kind": "leaf",
+  "artifact_type": "quickjs-performance-unit",
+  "unit_id": "t082-b2",
+  "base_sha": "01cc9accadea7f7eaf6bdb5325811a70f03710aa",
+  "queue": {
+    "candidate_sha": "01cc9accadea7f7eaf6bdb5325811a70f03710aa",
+    "sha256": "d3bd05ee2ac1d01ad94f7d5348d54c1d065d96eee1d752588273315386aa8c4f"
+  },
+  "priority": {
+    "mode": "queue",
+    "opportunity_ids": [
+      "development/immutable/persistent",
+      "development/graphlib/paths"
+    ],
+    "rank_ceiling": 1,
+    "override_reason": null
+  },
+  "mechanism": {
+    "summary": "T082 Stage B2 on top of unified 64-byte ExecFrame (01cc9acc): (1) replace DirectLeafTemplate and the 8 FAST_CALL_* bitmasks with a single compile-time FrameTemplate and memoized u16 FrameCallPlan on Function driving Phase-1 in-dispatch calls, T1 outer calls, RegOp::New, capturing closures, lazy arguments, and T4 shared-stack callback entry uniformly (folding lexical_scope_proof == 0 into PLAN_IN_DISPATCH / PLAN_CONSTRUCT_IN_DISPATCH); (2) admit ordinary constructors and base class constructors with zero or constant-only public fields directly into Phase 1 via out-of-line ExecCtx::try_fast_new with ECMA-262 [[DefineOwnProperty]] field installation and CONSTRUCT return override; (3) admit capturing closures directly in Phase 1 via HAS_INLINE_CELLS chunked per-call BindingCells in FrameStorage::cells (bounded by INLINE_CELL_BASE_MASK with ColdFrame demotion on overflow) and pack CONSTRUCT | LAZY_ARGUMENTS | HAS_INLINE_CELLS | EXEC_STATIC_ACTIVE into the low 4 bits of ExecFrame.flags for a 3-instruction try_fast_return hot check; (4) admit lazy arguments (LAZY_ARGUMENTS sentinel, deferring Arguments object allocation and using mapped_argument_slot only for sloppy simple-parameter functions); and (5) unify T4 shared-stack callback entry on FrameTemplate/ExecFrame. 100% of unsafe code stays strictly inside crates/qjs-runtime/src/bytecode/vm/unchecked/ (dispatch.rs remains 100% safe Rust), verified under Miri (28/28 tests, 0 UB, 0 leaks).",
+    "generality": "Pure VM frame-template, call/construct activation, capturing-closure cell allocation, lazy-arguments deferral, and shared-stack callback unification governed strictly by standard ECMA-262 invariants (ordinary/base constructors, simple vs non-simple parameter mapping, lexical capture plans). Zero benchmark names, source shapes, bytecode templates, unsafe code outside vm/unchecked/, or new dependencies.",
+    "semantic_risks": [
+      "GlobalCallTarget::SelfRecursive must exclude EXEC_ENTRY_FRAME from SELF_REC_MASK so entry_frame's vm_active_ptr (including T4 stack-local ActiveFrameCache) is never copied into child EXEC_STATIC_ACTIVE frames.",
+      "LAZY_ARGUMENTS fast indexed reads (try_read_lazy_arguments_index) must consult bc.mapped_argument_slot(index) so sloppy non-simple (default/destructuring/rest) functions keep unmapped arguments semantics matching materialize_lazy_arguments_into_cold.",
+      "In-dispatch RegOp::New must reject non-constructors, derived constructors, Proxies, new.target readers, and non-object/accessor .prototype values (falling back to Phase 2 without executing JS in Phase 1), install constant public fields via [[DefineOwnProperty]] using func.creation_realm().atoms(), and honor object-vs-primitive return overrides.",
+      "HAS_INLINE_CELLS must allocate fresh per-call BindingCells, guard 20-bit INLINE_CELL_BASE_MASK overflow in both Phase 1 and Phase 2 (demoting to ColdFrame on overflow), check strictness/mutability before taking regs[src] on fallback, and demote/release cells cleanly on return and exception unwind.",
+      "T4 shared-stack callback entry and unwind must populate active.realm_binding_slots, check cell_top <= INLINE_CELL_BASE_MASK, and unwind FrameStorage depth, cells, aux, and EXEC_ENTRY_FRAME cleanly across throwing callbacks."
+    ]
+  },
+  "profile_evidence": [
+    {
+      "source": "dev-immutable-persistent/receipt.json",
+      "sha256": "6e0e54e5f4f4c577bdb7dde325bba80d2cb8b57e8ea2474f5fd050149d01dda9",
+      "base_sha": "01cc9accadea7f7eaf6bdb5325811a70f03710aa",
+      "opportunity_ids": [
+        "development/immutable/persistent"
+      ],
+      "inclusive_fraction": 0.22,
+      "shared_cost": "Q3 #1 development opportunity (1.6589x NG at 01cc9acc, binary 4a809516...) with 212k capturing calls, 50k arguments calls, 130k RegOp::New calls, and 362k T4 shared-stack callback entries (T082-stageb section 2.2/4.1); pre-freeze iMac screen 20261214T033936Z-t082-b2-screen measured 0.8261x (15-block) / 0.8315x (5-pair, max 0.8396x)."
+    },
+    {
+      "source": "dev-graphlib-paths/receipt.json",
+      "sha256": "6eed2470dbe79a1e7561d9998712d8bda8402bd37c150ec998b6c3bc14ab5fc6",
+      "base_sha": "01cc9accadea7f7eaf6bdb5325811a70f03710aa",
+      "opportunity_ids": [
+        "development/graphlib/paths"
+      ],
+      "inclusive_fraction": 0.147,
+      "shared_cost": "Q3 #7 development opportunity (1.0317x NG at 01cc9acc, binary 4a809516...) with 18k capturing calls, 33.5k arguments calls, and 75.5k T4 shared-stack callbacks (T082-stageb section 2.2/3.3); pre-freeze iMac screen 20261214T033936Z-t082-b2-screen measured 0.7643x (15-block, 0.7818x NG) / 0.7573x (5-pair, max 0.7841x)."
+    }
+  ],
+  "fast_gate": {
+    "target_ids": [
+      "development/immutable/persistent",
+      "development/graphlib/paths"
+    ],
+    "target_max_candidate_over_base": 0.95,
+    "max_attempts": 2
+  },
+  "promotion_gate": {
+    "require_complete_broad": true,
+    "require_complete_external": true,
+    "require_test262_zero_gap": true
+  },
+  "layout_gate": {
+    "policy_path": "benchmarks/policies/imac-x86_64-rust1.95-fat1-layout-v8.json",
+    "policy_sha256": "639016daf92c61fb3b4c4c16030148127627fa819bf4441465313cf5701bebb5",
+    "mechanism_class": "cpu-work",
+    "memory_wall_targets": [],
+    "panel_required": true,
+    "panel_pairs": 5,
+    "held_out_pairs": 30,
+    "formal_blocks": 30
+  }
+}

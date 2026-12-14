@@ -24,8 +24,8 @@
   `1.1135x` NG: `immutable 1.651x`, `lodash 1.394x`, `d3-delaunay 1.337x`,
   `moment 1.267x`, `meriyah 1.194x`, `js-yaml 1.092x`, `graphlib 1.032x`;
   `broad/property_write 1.103x`, `sentinel/recursive_call_tree 1.109x`, 15 Ext).
-- Next action: run Q3 30-block formal baseline + receipts on new `main`, finish
-  Stage B2 review/rebase/screen/Policy v8 adjudication, then launch Stage L1+L2.
+- Next action: validate [t082-b2.json](performance-units/t082-b2.json) on iMac,
+  run Stage B2 formal Policy v8 adjudication + Test262 CI, then launch Stage L1+L2.
 
 ## Goal
 
