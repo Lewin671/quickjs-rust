@@ -38,6 +38,9 @@ use crate::{JsString, NativeFunction, Value};
 use super::frame_bank::store_slot;
 use super::vm::Vm;
 
+#[path = "vm_fast_native_string.rs"]
+mod string_ops;
+
 /// Proof token that a native callee passed [`admit_fast_native_callee`] (plain,
 /// non-bound, non-constructor, `native_entry.is_some()`, and creation realm
 /// matches the frame's [`Realm`] by `Rc::ptr_eq`).
@@ -549,6 +552,17 @@ fn eval_fast_native_in_place<'a>(
                 let text = this_val.as_js_string()?;
                 Some(Value::string(text.clone()))
             }
+            NativeFunction::StringPrototypeConcat => string_ops::fast_string_concat(this_val, args),
+            NativeFunction::StringPrototypeSplit => {
+                string_ops::fast_string_split(realm, this_val, args)
+            }
+            NativeFunction::StringPrototypeRepeat => string_ops::fast_string_repeat(this_val, args),
+            NativeFunction::StringPrototypePadStart => {
+                string_ops::fast_string_pad(this_val, args, true)
+            }
+            NativeFunction::StringPrototypePadEnd => {
+                string_ops::fast_string_pad(this_val, args, false)
+            }
             NativeFunction::StringPrototypeToUpperCase => crate::string::ascii_case(this_val, true),
             NativeFunction::StringPrototypeLocaleCompare => {
                 let left = this_val.as_js_string()?.as_ascii()?;
@@ -809,6 +823,7 @@ fn eval_fast_native_in_place<'a>(
                         .map_or(Value::number(-1.0), |idx| Value::number(idx as f64))
                 })
             }
+            NativeFunction::ArrayPrototypeJoin => string_ops::fast_array_join(this_val, args),
             NativeFunction::ArrayPrototypeSlice => {
                 let arr = this_val.as_array()?;
                 if !crate::array::species_is_intrinsic_array_in_realm(arr, realm) {

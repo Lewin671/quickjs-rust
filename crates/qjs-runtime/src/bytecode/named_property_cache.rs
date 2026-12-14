@@ -865,7 +865,8 @@ impl CacheData {
             }
         }
         if let Some(val) = self.data_value_other(NamedTarget::Function(func)) {
-            crate::bytecode::frame_bank::store_slot(dst, val);
+            let old = std::mem::replace(dst, val);
+            crate::bytecode::frame_bank::drop_value_cold_if_heap(old);
             true
         } else {
             false
@@ -897,7 +898,8 @@ impl CacheData {
                     }
                     if entry.flags & (7 | OWN) == DATA | OWN {
                         if let Some(val) = self.versioned_own_value(entry, target) {
-                            crate::bytecode::frame_bank::store_slot(dst, val);
+                            let old = std::mem::replace(dst, val);
+                            crate::bytecode::frame_bank::drop_value_cold_if_heap(old);
                             return true;
                         }
                         return false;
@@ -909,12 +911,14 @@ impl CacheData {
                         #[cfg(debug_assertions)]
                         self.verify_hot(entry, target);
                         count_event(target, Event::Hit);
-                        crate::bytecode::frame_bank::store_slot(dst, val);
+                        let old = std::mem::replace(dst, val);
+                        crate::bytecode::frame_bank::drop_value_cold_if_heap(old);
                         return true;
                     }
                 }
                 if let Some(val) = self.data_value_other(target) {
-                    crate::bytecode::frame_bank::store_slot(dst, val);
+                    let old = std::mem::replace(dst, val);
+                    crate::bytecode::frame_bank::drop_value_cold_if_heap(old);
                     true
                 } else {
                     false
@@ -1234,6 +1238,19 @@ impl CacheData {
                 }
                 PolySharedMatch::Miss => {}
             }
+        }
+        if let Entries::Mono(entry) = &state.entries
+            && entry.flags & (7 | OWN) == DATA
+            && entry.matches(target)
+            && let Some(constant) = entry.chain.as_ref().and_then(|c| c.constant.as_ref())
+        {
+            let hit = constant.copy_data_into(dst);
+            #[cfg(debug_assertions)]
+            if hit {
+                self.verify_entry(&state, entry, target);
+            }
+            count_event(target, if hit { Event::Hit } else { Event::Miss });
+            return hit;
         }
         self.get_slow_state_cold(&state, domain, bytecode, site_name, object, dst)
     }

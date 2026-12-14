@@ -234,14 +234,55 @@ pub(in super::super) fn split_code_units(
         return Vec::new();
     }
     if separator.is_empty() {
-        return input
-            .code_units_iter()
-            .take(limit)
-            .map(|unit| Value::string(JsString::from_code_unit(unit)))
-            .collect();
+        return match input.units() {
+            StringUnits::Latin1(bytes) => {
+                let count = bytes.len().min(limit);
+                let mut parts = Vec::with_capacity(count);
+                for &b in &bytes[..count] {
+                    parts.push(Value::string(JsString::from_code_unit(u16::from(b))));
+                }
+                parts
+            }
+            StringUnits::Wide(units) => {
+                let count = units.len().min(limit);
+                let mut parts = Vec::with_capacity(count);
+                for &u in &units[..count] {
+                    parts.push(Value::string(JsString::from_code_unit(u)));
+                }
+                parts
+            }
+        };
     }
     if let (StringUnits::Latin1(hay), StringUnits::Latin1(sep)) = (input.units(), separator.units())
     {
+        if sep.len() == 1 {
+            let delim = sep[0];
+            let mut parts = Vec::new();
+            let mut start = 0;
+            while parts.len() < limit {
+                let Some(offset) = hay[start..].iter().position(|&b| b == delim) else {
+                    break;
+                };
+                let position = start + offset;
+                let piece = match position - start {
+                    0 => JsString::default(),
+                    1 => JsString::from_code_unit(u16::from(hay[start])),
+                    _ => input.slice_units(start, position),
+                };
+                parts.push(Value::string(piece));
+                start = position + 1;
+            }
+            if parts.len() < limit {
+                let piece = match hay.len() - start {
+                    0 => JsString::default(),
+                    1 => JsString::from_code_unit(u16::from(hay[start])),
+                    _ if start == 0 => input.clone(),
+                    _ => input.slice_units(start, hay.len()),
+                };
+                parts.push(Value::string(piece));
+            }
+            return parts;
+        }
         let mut parts = Vec::new();
         let mut start = 0;
         while parts.len() < limit {
@@ -249,11 +290,22 @@ pub(in super::super) fn split_code_units(
                 break;
             };
             let position = start + offset;
-            parts.push(Value::string(input.slice_units(start, position)));
+            let piece = match position - start {
+                0 => JsString::default(),
+                1 => JsString::from_code_unit(u16::from(hay[start])),
+                _ => input.slice_units(start, position),
+            };
+            parts.push(Value::string(piece));
             start = position + sep.len();
         }
         if parts.len() < limit {
-            parts.push(Value::string(input.slice_units(start, hay.len())));
+            let piece = match hay.len() - start {
+                0 => JsString::default(),
+                1 => JsString::from_code_unit(u16::from(hay[start])),
+                _ if start == 0 => input.clone(),
+                _ => input.slice_units(start, hay.len()),
+            };
+            parts.push(Value::string(piece));
         }
         return parts;
     }

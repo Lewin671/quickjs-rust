@@ -87,4 +87,34 @@ impl ObjectRef {
     pub(crate) fn blocks_inline_object_props(&self) -> bool {
         (self.0.flags.get() & (super::flags::TYPED_ARRAY | super::flags::GLOBAL_PROMOTED)) != 0
     }
+
+    /// True when inline object property read ICs must decline this receiver
+    /// (`TYPED_ARRAY`, temporarily promoted `globalThis`, or primitive Symbol)
+    /// in a single 16-bit flag load and bitmask test.
+    #[inline(always)]
+    pub(crate) fn blocks_inline_object_read(&self) -> bool {
+        const SYMBOL_PRIMITIVE_BIT: u16 = 1 << 7;
+        debug_assert_eq!(
+            self.is_symbol_primitive(),
+            (self.0.flags.get() & SYMBOL_PRIMITIVE_BIT) != 0
+        );
+        (self.0.flags.get()
+            & (super::flags::TYPED_ARRAY | super::flags::GLOBAL_PROMOTED | SYMBOL_PRIMITIVE_BIT))
+            != 0
+    }
+
+    /// True when inline object property write ICs must decline this receiver
+    /// (`GLOBAL_OBJECT`, temporarily promoted `globalThis`, or primitive Symbol)
+    /// in a single 16-bit flag load and bitmask test.
+    #[inline(always)]
+    pub(crate) fn blocks_inline_object_write(&self) -> bool {
+        const SYMBOL_PRIMITIVE_BIT: u16 = 1 << 7;
+        debug_assert_eq!(
+            self.is_symbol_primitive(),
+            (self.0.flags.get() & SYMBOL_PRIMITIVE_BIT) != 0
+        );
+        (self.0.flags.get()
+            & (super::flags::GLOBAL_OBJECT | super::flags::GLOBAL_PROMOTED | SYMBOL_PRIMITIVE_BIT))
+            != 0
+    }
 }

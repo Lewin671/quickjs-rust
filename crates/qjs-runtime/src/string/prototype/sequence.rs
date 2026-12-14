@@ -3,9 +3,9 @@
 
 use crate::JsString;
 use crate::{
-    ArrayRef, PropertyKey, RuntimeError, Value, call_function, has_property_key, property_value,
-    property_value_key, regexp, symbol, to_js_string_with_env, to_number_with_env,
-    to_uint32_number, to_uint32_with_env,
+    ArrayRef, PropertyKey, RuntimeError, Value, call_function, property_value, property_value_key,
+    regexp, symbol, to_js_string_with_env, to_number_with_env, to_uint32_number,
+    to_uint32_with_env,
 };
 
 use super::super::indexing::{string_slice_index, string_substring_index, this_js_string_value};
@@ -19,6 +19,16 @@ pub(crate) fn native_string_prototype_concat(
     let mut result = this_js_string_value(this_value, env)?;
     for value in argument_values.iter().cloned() {
         let suffix = to_js_string_with_env(value, env)?;
+        if result
+            .len_units()
+            .checked_add(suffix.len_units())
+            .is_none_or(|len| len > MAX_STRING_LENGTH)
+        {
+            return Err(RuntimeError {
+                thrown: None,
+                message: "RangeError: invalid string length".to_owned(),
+            });
+        }
         result.append_in_place(&suffix);
     }
     Ok(Value::string(result))
@@ -30,24 +40,35 @@ pub(crate) fn native_string_prototype_repeat(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let value = this_js_string_value(this_value, env)?;
-    let count = to_number_with_env(
+    let raw_count = to_number_with_env(
         argument_values
             .first()
             .cloned()
             .unwrap_or(Value::undefined()),
         env,
     )?;
+    let count = if raw_count.is_nan() {
+        0.0
+    } else {
+        raw_count.trunc()
+    };
     if count.is_infinite() || count < 0.0 {
         return Err(RuntimeError {
             thrown: None,
             message: "RangeError: repeat count must be a finite non-negative number".to_owned(),
         });
     }
-    if count.is_nan() || count == 0.0 {
+    if count == 0.0 || value.is_empty() {
         return Ok(Value::string(JsString::default()));
     }
+    if count > MAX_STRING_LENGTH as f64 {
+        return Err(RuntimeError {
+            thrown: None,
+            message: "RangeError: invalid string length".to_owned(),
+        });
+    }
 
-    let count = count.trunc() as usize;
+    let count = count as usize;
     let too_long = value
         .len_units()
         .checked_mul(count)
@@ -171,9 +192,6 @@ fn symbol_split_method(
         return Ok(None);
     };
     let key = PropertyKey::Symbol(split_symbol);
-    if !has_property_key(value.clone(), env, &key)? {
-        return Ok(None);
-    }
     let method = property_value_key(value, &key, env)?;
     if matches!(
         method.view(),
@@ -181,7 +199,7 @@ fn symbol_split_method(
     ) {
         return Ok(None);
     }
-    if !matches!(method.view(), crate::ValueView::Function(_)) {
+    if !crate::function::is_callable_value(&method) {
         return Err(RuntimeError {
             thrown: None,
             message: "TypeError: Symbol.split method is not callable".to_owned(),
@@ -191,14 +209,15 @@ fn symbol_split_method(
 }
 
 fn is_object_value(value: &Value) -> bool {
-    matches!(
-        value.view(),
-        crate::ValueView::Object(_)
-            | crate::ValueView::Array(_)
-            | crate::ValueView::Function(_)
-            | crate::ValueView::Map(_)
-            | crate::ValueView::Set(_)
-    )
+    match value.view() {
+        crate::ValueView::Object(obj) => !symbol::is_symbol_primitive(obj),
+        crate::ValueView::Array(_)
+        | crate::ValueView::Function(_)
+        | crate::ValueView::Map(_)
+        | crate::ValueView::Set(_)
+        | crate::ValueView::Proxy(_) => true,
+        _ => false,
+    }
 }
 
 fn string_split_regexp(

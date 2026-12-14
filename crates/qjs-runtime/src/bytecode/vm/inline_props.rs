@@ -10,7 +10,7 @@ use super::unchecked::{
 };
 use super::*;
 use crate::bytecode::frame_bank::{
-    clear_slot, clear_slot_cold, copy_value_into_slot, store_number_slot, store_slot,
+    clear_slot, clear_slot_cold, drop_value_cold_if_heap, store_number_slot, store_slot,
 };
 use crate::bytecode::reg_code::{
     FLAG_DST_ASSIGN_LOCAL, FLAG_GET_NAMED_STATIC, FLAG_GET_PROP_STATIC, FLAG_SET_DISCARD,
@@ -72,8 +72,7 @@ fn try_fast_get_named_same_reg_slow(
 #[inline(never)]
 fn try_fast_get_named_same_reg(slot: &mut Value, meta: FrameMeta<'_>, site: &NamedGetSite) -> bool {
     if let crate::ValueView::Object(receiver) = slot.view()
-        && !receiver.blocks_inline_object_props()
-        && !crate::symbol::is_symbol_primitive(receiver)
+        && !receiver.blocks_inline_object_read()
     {
         let mut out = Value::undefined();
         if site.cache.get_hot_own_shared_into(
@@ -266,9 +265,7 @@ pub(super) fn try_fast_get_named_op<'s, const SLOW: bool>(
                 }
             }
             if let Some(receiver) = obj_ref.as_object() {
-                if !receiver.blocks_inline_object_props()
-                    && !crate::symbol::is_symbol_primitive(receiver)
-                {
+                if !receiver.blocks_inline_object_read() {
                     match site.cache.get_mono_own_shared(domain, receiver) {
                         MonoOwnSharedGet::Hit(v) => break 'hit v,
                         MonoOwnSharedGet::MonoMiss => return false,
@@ -436,18 +433,9 @@ pub(super) fn fast_get_named_hot_into(
     dst: &mut Value,
 ) -> bool {
     match object.view() {
-        crate::ValueView::Object(receiver)
-            if !receiver.blocks_inline_object_props()
-                && !crate::symbol::is_symbol_primitive(receiver) =>
-        {
-            site.cache.get_hot_own_shared_into(
-                domain,
-                Some(bytecode),
-                Some(site.name),
-                receiver,
-                dst,
-            )
-        }
+        crate::ValueView::Object(receiver) if !receiver.blocks_inline_object_read() => site
+            .cache
+            .get_hot_own_shared_into(domain, Some(bytecode), Some(site.name), receiver, dst),
         crate::ValueView::Array(_)
         | crate::ValueView::Function(_)
         | crate::ValueView::Map(_)
@@ -485,7 +473,8 @@ pub(super) fn try_fast_get_this_method_named(
         site,
         &mut regs[dst as usize + 1],
     ) {
-        copy_value_into_slot(&mut regs[dst as usize], receiver);
+        let old = std::mem::replace(&mut regs[dst as usize], receiver.clone());
+        drop_value_cold_if_heap(old);
         return true;
     }
     false
@@ -592,7 +581,9 @@ pub(super) fn try_fast_get_method_named<'s, 'c>(
         callee_slot,
     ) {
         if copy_recv_to_dst {
-            crate::bytecode::frame_bank::copy_reg_slot_fast(regs, dst_idx, recv_idx);
+            let cloned = regs[recv_idx].clone();
+            let old = std::mem::replace(&mut regs[dst_idx], cloned);
+            drop_value_cold_if_heap(old);
         }
         return true;
     }
@@ -609,12 +600,7 @@ fn fast_get_named_method_into(
     dst: &mut Value,
 ) -> bool {
     let receiver = match object.view() {
-        crate::ValueView::Object(receiver)
-            if !receiver.blocks_inline_object_props()
-                && !crate::symbol::is_symbol_primitive(receiver) =>
-        {
-            receiver
-        }
+        crate::ValueView::Object(receiver) if !receiver.blocks_inline_object_read() => receiver,
         crate::ValueView::String(_) if site.is_non_index => {
             let Some(proto) = realm.string_prototype_ref() else {
                 return false;
@@ -651,57 +637,6 @@ fn realm_array_has_no_index_hazard(realm: &Realm, elements: &crate::ArrayRef) ->
         && !object_prototype.has_own_index_property()
 }
 
-#[inline(never)]
-fn try_fast_set_named_this(
-    regs: &mut [Value],
-    meta: FrameMeta<'_>,
-    dst: u16,
-    val_reg: u16,
-    cache: &NamedPropertyCache,
-    discard_res: bool,
-    val_is_local: bool,
-) -> bool {
-    if meta.direct_eval_with_stack() {
-        return false;
-    }
-    let Some(receiver_val) = meta.initialized_receiver() else {
-        return false;
-    };
-    let Some(receiver) = receiver_val.as_ordinary_object() else {
-        return false;
-    };
-    if receiver.is_global_object_flagged() {
-        return false;
-    }
-    if discard_res && !val_is_local {
-        let value = std::mem::replace(&mut regs[val_reg as usize], Value::undefined());
-        match cache.write_owned_in_domain(meta.domain(), receiver, value) {
-            Ok(OwnDataPropertyWrite::Written) => return true,
-            Ok(_) => unreachable!("write_owned only returns Written"),
-            Err(restored) => {
-                regs[val_reg as usize] = restored;
-                return false;
-            }
-        }
-    }
-    if let Some(OwnDataPropertyWrite::Written) =
-        cache.write_in_domain(meta.domain(), receiver, &regs[val_reg as usize])
-    {
-        if !discard_res {
-            let out = if val_is_local {
-                crate::bytecode::vm_bindings::clone_local_value(&regs[val_reg as usize])
-            } else {
-                std::mem::replace(&mut regs[val_reg as usize], Value::undefined())
-            };
-            store_slot(&mut regs[dst as usize], out);
-        } else if !val_is_local {
-            clear_slot(&mut regs[val_reg as usize]);
-        }
-        return true;
-    }
-    false
-}
-
 #[inline(always)]
 fn fast_read_slot_128(active: &ActiveFrameCache, slot: u16) -> bool {
     if slot < 64 {
@@ -718,7 +653,7 @@ fn finish_set_named_keep_result(
     dst: u16,
     obj_reg: u16,
     val_reg: u16,
-    obj_is_local: bool,
+    clear_obj: bool,
     val_is_local: bool,
 ) {
     let out = if val_is_local {
@@ -726,7 +661,7 @@ fn finish_set_named_keep_result(
     } else {
         std::mem::replace(&mut regs[val_reg as usize], Value::undefined())
     };
-    if !obj_is_local && dst != obj_reg {
+    if clear_obj && dst != obj_reg {
         clear_slot(&mut regs[obj_reg as usize]);
     }
     store_slot(&mut regs[dst as usize], out);
@@ -775,15 +710,40 @@ pub(super) fn try_fast_set_named<'s, 'c, const SLOW: bool>(
             }
         }
         if obj_is_this {
-            return try_fast_set_named_this(
-                regs,
-                meta,
-                dst,
-                val_reg,
-                cache,
-                discard_res,
-                val_is_local,
-            );
+            if (meta.header_flags() & DIRECT_EVAL_WITH_STACK) != 0 {
+                return false;
+            }
+            let Some(receiver_val) = meta.initialized_receiver() else {
+                return false;
+            };
+            let Some(receiver) = receiver_val.as_object() else {
+                return false;
+            };
+            if receiver.blocks_inline_object_write() {
+                return false;
+            }
+            let val_is_heap = regs[val_reg as usize].is_heap_value();
+            if discard_res && !val_is_local && val_is_heap {
+                let value = std::mem::replace(&mut regs[val_reg as usize], Value::undefined());
+                return match cache.write_non_global_owned_in_domain(meta.domain(), receiver, value)
+                {
+                    Ok(OwnDataPropertyWrite::Written) => true,
+                    Ok(_) => unreachable!("write_owned only returns Written"),
+                    Err(restored) => {
+                        regs[val_reg as usize] = restored;
+                        false
+                    }
+                };
+            }
+            if let Some(OwnDataPropertyWrite::Written) =
+                cache.write_non_global_in_domain(meta.domain(), receiver, &regs[val_reg as usize])
+            {
+                if !discard_res {
+                    finish_set_named_keep_result(regs, dst, obj_reg, val_reg, false, val_is_local);
+                }
+                return true;
+            }
+            return false;
         }
         if !is_static && obj_is_local {
             cold_if_fast::<SLOW>();
@@ -805,47 +765,48 @@ pub(super) fn try_fast_set_named<'s, 'c, const SLOW: bool>(
             }
         }
     }
-    if discard_res && !val_is_local && obj_reg < val_reg && regs[val_reg as usize].is_heap_value() {
-        let (head, tail) = regs.split_at_mut(val_reg as usize);
-        let Some(receiver) = head[obj_reg as usize].as_ordinary_object() else {
+    let val_is_heap = regs[val_reg as usize].is_heap_value();
+    if discard_res && !val_is_local && val_is_heap && obj_reg != val_reg {
+        let (obj_ref, val_slot) = regs_src_dst_mut(regs, obj_reg as usize, val_reg as usize);
+        let Some(receiver) = obj_ref.as_object() else {
             return false;
         };
-        if receiver.is_global_object_flagged() {
+        if receiver.blocks_inline_object_write() {
             return false;
         }
-        let value = std::mem::replace(&mut tail[0], Value::undefined());
-        match cache.write_owned_in_domain(meta.domain(), receiver, value) {
+        let value = std::mem::replace(val_slot, Value::undefined());
+        return match cache.write_non_global_owned_in_domain(meta.domain(), receiver, value) {
             Ok(OwnDataPropertyWrite::Written) => {
                 if !obj_is_local {
-                    clear_slot_cold(&mut head[obj_reg as usize]);
+                    clear_slot_cold(&mut regs[obj_reg as usize]);
                 }
-                return true;
+                true
             }
             Ok(_) => unreachable!("write_owned only returns Written"),
             Err(restored) => {
-                tail[0] = restored;
-                return false;
+                regs[val_reg as usize] = restored;
+                false
             }
-        }
+        };
     }
-    let Some(receiver) = regs[obj_reg as usize].as_ordinary_object() else {
+    let Some(receiver) = regs[obj_reg as usize].as_object() else {
         return false;
     };
-    if receiver.is_global_object_flagged() {
+    if receiver.blocks_inline_object_write() {
         return false;
     }
     if let Some(OwnDataPropertyWrite::Written) =
-        cache.write_in_domain(meta.domain(), receiver, &regs[val_reg as usize])
+        cache.write_non_global_in_domain(meta.domain(), receiver, &regs[val_reg as usize])
     {
         if discard_res {
-            if !val_is_local {
+            if !val_is_local && val_is_heap {
                 clear_slot_cold(&mut regs[val_reg as usize]);
             }
             if !obj_is_local {
                 clear_slot_cold(&mut regs[obj_reg as usize]);
             }
         } else {
-            finish_set_named_keep_result(regs, dst, obj_reg, val_reg, obj_is_local, val_is_local);
+            finish_set_named_keep_result(regs, dst, obj_reg, val_reg, !obj_is_local, val_is_local);
         }
         return true;
     }
@@ -1056,12 +1017,12 @@ fn try_fast_set_named_captured(
     let val_is_local = (flags & FLAG_SET_NAMED_VAL_LOCAL) != 0;
     let discard_res = (flags & FLAG_SET_DISCARD) != 0;
     let wrote = with_captured_local_ref(active, meta, obj_reg as usize, |obj_val| {
-        let receiver = obj_val.as_ordinary_object()?;
-        if receiver.is_global_object_flagged() {
+        let receiver = obj_val.as_object()?;
+        if receiver.blocks_inline_object_write() {
             return None;
         }
         matches!(
-            cache.write_in_domain(meta.domain(), receiver, &regs[val_reg as usize]),
+            cache.write_non_global_in_domain(meta.domain(), receiver, &regs[val_reg as usize]),
             Some(OwnDataPropertyWrite::Written)
         )
         .then_some(())

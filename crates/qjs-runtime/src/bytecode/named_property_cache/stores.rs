@@ -494,16 +494,17 @@ impl CacheData {
         }
     }
 
+    /// Fast monomorphic/polymorphic write for an `ObjectRef` whose caller
+    /// already verified `!object.blocks_inline_object_write()` (excluding
+    /// global objects and primitive symbols).
     #[inline(always)]
-    pub(in crate::bytecode) fn write_in_domain(
+    pub(in crate::bytecode) fn write_non_global_in_domain(
         &self,
         domain: &AtomDomain,
         object: &ObjectRef,
         value: &Value,
     ) -> Option<OwnDataPropertyWrite> {
-        if object.is_global_object_flagged() {
-            return None;
-        }
+        debug_assert!(!object.is_global_object_flagged());
         let raw = self.mono_slot_flags.get();
         if (raw & MONO_WRITABLE_BIT) != 0 {
             let expected_id = self.mono_layout_id.get();
@@ -516,8 +517,24 @@ impl CacheData {
             ) {
                 return Some(OwnDataPropertyWrite::Written);
             }
+            if !self.has_add.get() {
+                return None;
+            }
         }
         self.write_slow_in_domain(domain, object, value)
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn write_in_domain(
+        &self,
+        domain: &AtomDomain,
+        object: &ObjectRef,
+        value: &Value,
+    ) -> Option<OwnDataPropertyWrite> {
+        if object.is_global_object_flagged() {
+            return None;
+        }
+        self.write_non_global_in_domain(domain, object, value)
     }
 
     #[cfg(test)]
@@ -549,16 +566,16 @@ impl CacheData {
         self.write_target(NamedTarget::Object(object), value, true, None)
     }
 
+    /// Fast monomorphic/polymorphic owned write for an `ObjectRef` whose
+    /// caller already verified `!object.blocks_inline_object_write()`.
     #[inline(always)]
-    pub(in crate::bytecode) fn write_owned_in_domain(
+    pub(in crate::bytecode) fn write_non_global_owned_in_domain(
         &self,
         domain: &AtomDomain,
         object: &ObjectRef,
         value: Value,
     ) -> Result<OwnDataPropertyWrite, Value> {
-        if object.is_global_object_flagged() {
-            return Err(value);
-        }
+        debug_assert!(!object.is_global_object_flagged());
         let raw = self.mono_slot_flags.get();
         let value = if (raw & MONO_WRITABLE_BIT) != 0 {
             let expected_id = self.mono_layout_id.get();
@@ -570,12 +587,31 @@ impl CacheData {
                 value,
             ) {
                 Ok(()) => return Ok(OwnDataPropertyWrite::Written),
-                Err(restored) => restored,
+                Err(restored) => {
+                    if !self.has_add.get() {
+                        return Err(restored);
+                    }
+                    restored
+                }
             }
         } else {
             value
         };
         self.write_slow_owned_in_domain(domain, object, value)
+    }
+
+    #[cfg(test)]
+    #[inline(always)]
+    pub(in crate::bytecode) fn write_owned_in_domain(
+        &self,
+        domain: &AtomDomain,
+        object: &ObjectRef,
+        value: Value,
+    ) -> Result<OwnDataPropertyWrite, Value> {
+        if object.is_global_object_flagged() {
+            return Err(value);
+        }
+        self.write_non_global_owned_in_domain(domain, object, value)
     }
     #[cfg(test)]
     pub(in crate::bytecode) fn write_hot(

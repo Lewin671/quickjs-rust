@@ -93,3 +93,74 @@ fn pad_beyond_max_length_throws_range_error() {
     assert!(eval("'a'.padStart(1073741824);").is_err());
     assert!(eval("'a'.padEnd(2147483648);").is_err());
 }
+
+#[test]
+fn fast_repeat_and_pad_handle_counts_surrogates_and_bailouts() {
+    assert_eq!(
+        eval(
+            r#"
+            function run() {
+                const r0 = "ab".repeat(0);
+                const rNegZero = "ab".repeat(-0);
+                const rNegFrac = "ab".repeat(-0.5);
+                const rNan = "ab".repeat(NaN);
+                const rUndef = "ab".repeat();
+                const rFrac = "ab".repeat(2.9);
+                const rWide = "😀".repeat(2);
+                const rEmptyHuge = "".repeat(1e30);
+                let rNegErr = false;
+                try { "a".repeat(-1); } catch (e) { rNegErr = e instanceof RangeError; }
+                let rInfErr = false;
+                try { "a".repeat(Infinity); } catch (e) { rInfErr = e instanceof RangeError; }
+                let rObjHits = 0;
+                const rObj = "x".repeat({ valueOf() { rObjHits += 1; return 3; } });
+
+                // padStart / padEnd fast paths and UTF-16 surrogate truncation.
+                const psSpace = "5".padStart(3);
+                const peSpace = "5".padEnd(3);
+                const psZero = "7".padStart(4, "0");
+                const peZero = "7".padEnd(4, "0");
+                const psEmptyFill = "ab".padStart(6, "");
+                const peEmptyFill = "ab".padEnd(6, "");
+                const psNoOp = "abcd".padStart(2, "0");
+                const peUndefLen = "ab".padEnd();
+                const psNegLen = "ab".padStart(-5, "0");
+                const psNanLen = "ab".padStart(NaN, "0");
+                const psFracLen = "a".padStart(4.9, "01");
+                // Surrogate pair "😀" is 2 UTF-16 code units; padding "x" (len 1) to 4 needs 3 units: "😀" + high surrogate 0xD83D.
+                const psWide = "x".padStart(4, "😀");
+                const peWide = "x".padEnd(4, "😀");
+                const psWideText = "😀".padStart(4);
+
+                // ES2025 step 4: when maxLength <= len, fillString is NOT coerced.
+                let skippedCoercion = true;
+                const psSkip = "abc".padStart(2, { toString() { skippedCoercion = false; return "0"; } });
+
+                // Object maxLength/fillString must still coerce via slow path.
+                let padObjHits = 0;
+                const psObj = "a".padStart(
+                    { valueOf() { padObjHits += 1; return 3; } },
+                    { toString() { padObjHits += 10; return "z"; } }
+                );
+
+                return [
+                    r0, rNegZero, rNegFrac, rNan, rUndef, rFrac, rWide, rEmptyHuge,
+                    rNegErr, rInfErr, rObj, rObjHits,
+                    psSpace, peSpace, psZero, peZero, psEmptyFill, peEmptyFill,
+                    psNoOp, peUndefLen, psNegLen, psNanLen, psFracLen,
+                    psWide.length + ":" + psWide.charCodeAt(2),
+                    peWide.length + ":" + peWide.charCodeAt(3),
+                    psWideText,
+                    psSkip, skippedCoercion,
+                    psObj, padObjHits
+                ].join("|");
+            }
+            run();
+            "#
+        ),
+        Ok(Value::string(
+            "|||||abab|😀😀||true|true|xxx|1|  5|5  |0007|7000|ab|ab|abcd|ab|ab|ab|010a|4:55357|4:55357|  😀|abc|true|zza|11"
+                .into()
+        ))
+    );
+}

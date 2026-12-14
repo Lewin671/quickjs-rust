@@ -254,3 +254,114 @@ fn literal_prototype_methods_observe_replacement_and_receiver_shadowing() {
         Ok(Value::string("13,24,22".into()))
     );
 }
+
+#[test]
+fn monomorphic_set_prop_named_and_method_ic_respect_descriptors_setters_and_globals() {
+    assert_eq!(
+        eval(
+            r#"
+            function Body(x, label) {
+                this.x = x;
+                this.label = label;
+            }
+            Body.prototype.step = function(dx, tag) {
+                this.x = this.x + dx;
+                this.label = tag;
+                return this.read();
+            };
+            Body.prototype.read = function() {
+                return this.x + ":" + this.label;
+            };
+
+            function writeObj(o, v) {
+                o.x = v;
+                return o.x;
+            }
+            function writeStrict(o, v) {
+                "use strict";
+                o.x = v;
+            }
+            function writeDiscardedHeap(o, s) {
+                o.label = s + "!";
+            }
+
+            // Warm monomorphic `this.x = ...` and `this.read()` plus `obj.x = ...`.
+            const b = new Body(1, "init");
+            for (let i = 0; i < 40; i++) {
+                b.step(1, "s" + i);
+                writeObj(b, i);
+                writeDiscardedHeap(b, "h" + i);
+            }
+            const afterWarm = b.read();
+
+            // Alternating heap <-> primitive overwrite on the same warmed site.
+            writeObj(b, "str");
+            const asStr = b.x;
+            writeObj(b, 99);
+            const asNum = b.x;
+
+            // Read-only own property on same shape: sloppy no-op, strict TypeError.
+            const ro = new Body(10, "ro");
+            Object.defineProperty(ro, "x", { writable: false });
+            writeObj(ro, 77);
+            let strictRoErr = false;
+            try { writeStrict(ro, 77); } catch (e) { strictRoErr = e instanceof TypeError; }
+
+            // Own and inherited setters after warming on plain data objects.
+            let setterLog = [];
+            const ownSet = { set x(v) { setterLog.push("own:" + v); }, get x() { return -1; } };
+            writeObj(ownSet, 5);
+            const protoSet = { set x(v) { setterLog.push("proto:" + v); } };
+            const inhSet = Object.create(protoSet);
+            writeObj(inhSet, 6);
+
+            // Non-extensible object refuses adding new property.
+            const nonExt = Object.preventExtensions({});
+            writeObj(nonExt, 12);
+            let strictNonExtErr = false;
+            try { writeStrict(nonExt, 12); } catch (e) { strictNonExtErr = e instanceof TypeError; }
+
+            // Global object writes via warmed site must still update global bindings.
+            var globalSentinel = 0;
+            function writeGlobal(o, v) {
+                o.globalSentinel = v;
+            }
+            const dummy = { globalSentinel: 1 };
+            for (let i = 0; i < 20; i++) writeGlobal(dummy, i);
+            writeGlobal(globalThis, 321);
+
+            // Prototype method invalidation (MonoFirst -> Mono) and getter replacement.
+            Body.prototype.read = function() { return "v2:" + this.x; };
+            let v2Res = "";
+            for (let i = 0; i < 20; i++) v2Res = b.read();
+            let getterHits = 0;
+            Object.defineProperty(Body.prototype, "read", {
+                configurable: true,
+                get() {
+                    getterHits += 1;
+                    return function() { return "getter:" + this.x; };
+                }
+            });
+            const getterRes = b.read();
+
+            // Primitive string method call site.
+            function sliceOne(s) { return s.slice(1); }
+            let sliced = "";
+            for (let i = 0; i < 20; i++) sliced = sliceOne("hello");
+
+            [
+                afterWarm, asStr, asNum,
+                ro.x, strictRoErr,
+                setterLog.join(","),
+                "x" in nonExt, strictNonExtErr,
+                globalSentinel,
+                v2Res, getterRes, getterHits,
+                sliced
+            ].join("|");
+            "#
+        ),
+        Ok(Value::string(
+            "39:h39!|str|99|10|true|own:5,proto:6|false|true|321|v2:99|getter:99|1|ello".into()
+        ))
+    );
+}

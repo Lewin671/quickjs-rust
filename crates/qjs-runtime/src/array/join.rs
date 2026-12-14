@@ -73,35 +73,59 @@ pub(crate) fn native_array_prototype_to_locale_string(
     Ok(Value::string(join_js_strings(&parts, &JsString::from(","))))
 }
 
-pub(crate) fn array_join(
-    value: Value,
-    separator: &JsString,
-    env: &mut crate::context::Context<'_>,
-) -> Result<JsString, RuntimeError> {
-    let array_like = array_like_length(value, "Array.prototype.join", env)?;
-    array_join_array_like(array_like, separator, env)
-}
-
 fn array_join_array_like(
     array_like: super::array_like::ArrayLikeLength,
     separator: &JsString,
     env: &mut crate::context::Context<'_>,
 ) -> Result<JsString, RuntimeError> {
-    let comma = JsString::from(",");
-    let mut parts = Vec::with_capacity(array_like.length);
-    for index in 0..array_like.length {
-        let element = property_value(array_like.receiver.clone(), &index.to_string(), env)?;
-        let part = match element.into_owned() {
-            crate::ValueOwned::Null | crate::ValueOwned::Undefined => JsString::default(),
-            crate::ValueOwned::Array(a) => array_join(Value::array(a), &comma, env)?,
-            value => {
-                let value = value.into_value();
-                to_js_string_with_env(value, env)?
-            }
-        };
-        parts.push(part);
+    let mut seen = Vec::new();
+    array_join_array_like_seen(array_like, separator, &mut seen, env)
+}
+
+fn array_join_array_like_seen(
+    array_like: super::array_like::ArrayLikeLength,
+    separator: &JsString,
+    seen: &mut Vec<crate::ArrayRef>,
+    env: &mut crate::context::Context<'_>,
+) -> Result<JsString, RuntimeError> {
+    let pushed = if let Some(arr) = array_like.receiver.as_array() {
+        if seen.iter().any(|prev| prev.ptr_eq(arr)) {
+            return Ok(JsString::default());
+        }
+        seen.push(arr.clone());
+        true
+    } else {
+        false
+    };
+    let result = (|| -> Result<JsString, RuntimeError> {
+        let comma = JsString::from(",");
+        let mut parts = Vec::with_capacity(array_like.length);
+        for index in 0..array_like.length {
+            let element = property_value(array_like.receiver.clone(), &index.to_string(), env)?;
+            let part = match element.into_owned() {
+                crate::ValueOwned::Null | crate::ValueOwned::Undefined => JsString::default(),
+                crate::ValueOwned::Array(a) => {
+                    if seen.iter().any(|prev| prev.ptr_eq(&a)) {
+                        JsString::default()
+                    } else {
+                        let nested =
+                            array_like_length(Value::array(a), "Array.prototype.join", env)?;
+                        array_join_array_like_seen(nested, &comma, seen, env)?
+                    }
+                }
+                value => {
+                    let value = value.into_value();
+                    to_js_string_with_env(value, env)?
+                }
+            };
+            parts.push(part);
+        }
+        Ok(join_js_strings(&parts, separator))
+    })();
+    if pushed {
+        seen.pop();
     }
-    Ok(join_js_strings(&parts, separator))
+    result
 }
 
 fn join_js_strings(parts: &[JsString], separator: &JsString) -> JsString {

@@ -348,3 +348,142 @@ fn slice_and_substring_keep_code_unit_boundaries() {
         Ok(Value::string("ab:abcd".to_owned().into()))
     );
 }
+
+#[test]
+fn fast_string_concat_covers_primitives_wide_and_bailouts() {
+    assert_eq!(
+        eval(
+            r#"
+            function run() {
+                let s = "hi";
+                let zero = s.concat();
+                let one = s.concat("!");
+                let emptyLeft = "".concat("abc");
+                let emptyRight = "abc".concat("");
+                let multi = "a".concat("b", 1, -0, NaN, Infinity, -Infinity, 1.5, true, false, undefined, null);
+                let wide = "a".concat("😀", "b", "文");
+                let numRecv = String.prototype.concat.call(42, "-", true);
+                let boolRecv = String.prototype.concat.call(false, "!");
+
+                // Coercion side-effect order must bail cleanly to slow path.
+                let order = [];
+                let objOut = "x".concat(
+                    { toString() { order.push("s1"); return "A"; } },
+                    { valueOf() { order.push("v2"); return "B"; }, toString: null }
+                );
+                let recvObj = String.prototype.concat.call(
+                    { toString() { order.push("recv"); return "R"; } },
+                    "!"
+                );
+
+                // Symbol arg and null/undefined receiver must throw TypeError.
+                let symErr = false;
+                try { "a".concat(Symbol("s")); } catch (e) { symErr = e instanceof TypeError; }
+                let nullErr = false;
+                try { String.prototype.concat.call(null, "a"); } catch (e) { nullErr = e instanceof TypeError; }
+                let undefErr = false;
+                try { String.prototype.concat.call(undefined, "a"); } catch (e) { undefErr = e instanceof TypeError; }
+
+                return [
+                    zero, one, emptyLeft, emptyRight, multi, wide, numRecv, boolRecv,
+                    objOut, recvObj, order.join(","), symErr, nullErr, undefErr
+                ].join("|");
+            }
+            run();
+            "#
+        ),
+        Ok(Value::string(
+            "hi|hi!|abc|abc|ab10NaNInfinity-Infinity1.5truefalseundefinednull|a😀b文|42-true|false!|xAB|R!|s1,v2,recv|true|true|true"
+                .into()
+        ))
+    );
+}
+
+#[test]
+fn fast_string_split_covers_delimiters_limits_and_symbol_split() {
+    assert_eq!(
+        eval(
+            r#"
+            function run() {
+                const chars = "abc".split("").join(":");
+                const wideChars = "a😀b".split("");
+                const emptyByEmpty = "".split("").length;
+                const emptyByComma = "".split(",");
+                const oneChar = ",a,,b,".split(",").join("|");
+                const multiChar = "xx--yy--".split("--").join("|");
+                const noMatch = "hello".split("z").join("|");
+                const undefSep = "abc".split().join("|");
+                const undefSepZero = "abc".split(undefined, 0).length;
+                const lim0 = "a,b,c".split(",", 0).length;
+                const lim1 = "a,b,c".split(",", 1).join("|");
+                const limFrac = "a,b,c".split(",", 2.9).join("|");
+                const limNeg = "a,b,c".split(",", -1).join("|");
+                const limHuge = "a,b,c".split(",", 0xffffffff).join("|");
+                const limNan = "a,b,c".split(",", NaN).length;
+
+                let limObjHits = 0;
+                const limObj = "a,b,c".split(",", { valueOf() { limObjHits += 1; return 2; } }).join("|");
+
+                // ES2025: primitive string separator does NOT access String.prototype[Symbol.split],
+                // while boxed new String(",") and Proxy separators DO.
+                let protoSplitHits = 0;
+                Object.defineProperty(String.prototype, Symbol.split, {
+                    configurable: true,
+                    value(str, lim) {
+                        protoSplitHits += 1;
+                        return ["patched", str, String(this), String(lim)];
+                    }
+                });
+                const primRes = "a,b".split(",").join("|");
+                const boxedRes = "a,b".split(new String(","), 5).join("|");
+                delete String.prototype[Symbol.split];
+
+                let proxyHits = 0;
+                const proxySep = new Proxy({}, {
+                    get(t, k) {
+                        if (k === Symbol.split) {
+                            return function(str) { proxyHits += 1; return [str, "proxy"]; };
+                        }
+                        return undefined;
+                    }
+                });
+                const proxyRes = "hi".split(proxySep).join("|");
+
+                let nullErr = false;
+                try { String.prototype.split.call(null, ","); } catch (e) { nullErr = e instanceof TypeError; }
+
+                return [
+                    chars,
+                    wideChars.length + ":" + wideChars[1].charCodeAt(0) + ":" + wideChars[2].charCodeAt(0),
+                    emptyByEmpty,
+                    emptyByComma.length + ":" + (emptyByComma[0] === ""),
+                    oneChar,
+                    multiChar,
+                    noMatch,
+                    undefSep,
+                    undefSepZero,
+                    lim0,
+                    lim1,
+                    limFrac,
+                    limNeg,
+                    limHuge,
+                    limNan,
+                    limObj,
+                    limObjHits,
+                    primRes,
+                    boxedRes,
+                    protoSplitHits,
+                    proxyRes,
+                    proxyHits,
+                    nullErr
+                ].join("/");
+            }
+            run();
+            "#
+        ),
+        Ok(Value::string(
+            "a:b:c/4:55357:56832/0/1:true/|a||b|/xx|yy|/hello/abc/0/0/a/a|b/a|b|c/a|b|c/0/a|b/1/a|b/patched|a,b|,|5/1/hi|proxy/1/true"
+                .into()
+        ))
+    );
+}

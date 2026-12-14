@@ -5,6 +5,7 @@ use crate::value::{BigIntWeakRef, WeakAccessorState, WeakJsString, layout::Named
 
 #[derive(Clone, Debug)]
 pub(crate) enum ConstantValue {
+    Function(crate::function::FunctionWeakRef),
     Number(f64),
     Boolean(bool),
     Null,
@@ -17,6 +18,7 @@ pub(crate) enum ConstantValue {
 impl ConstantValue {
     fn new(value: &Value) -> Self {
         match value.view() {
+            crate::ValueView::Function(f) => Self::Function(f.downgrade()),
             crate::ValueView::Number(n) => Self::Number(n),
             crate::ValueView::Boolean(b) => Self::Boolean(b),
             crate::ValueView::Null => Self::Null,
@@ -34,6 +36,7 @@ impl ConstantValue {
     #[inline(always)]
     fn load(&self) -> Option<Value> {
         Some(match self {
+            Self::Function(f) => Value::function(f.upgrade()?),
             Self::Number(n) => Value::number(*n),
             Self::Boolean(b) => Value::boolean(*b),
             Self::Null => Value::null(),
@@ -87,44 +90,35 @@ impl Constant {
         let Self::Data(value) = self else {
             return false;
         };
-        match value {
-            ConstantValue::Number(n) => {
-                crate::bytecode::frame_bank::store_number_slot(dst, *n);
-                true
+        let next = match value {
+            ConstantValue::Function(f) => {
+                let Some(f) = f.upgrade() else { return false };
+                Value::function(f)
             }
-            ConstantValue::Boolean(b) => {
-                crate::bytecode::frame_bank::store_bool_slot(dst, *b);
-                true
-            }
-            ConstantValue::Null => {
-                crate::bytecode::frame_bank::store_slot(dst, Value::null());
-                true
-            }
-            ConstantValue::Undefined => {
-                crate::bytecode::frame_bank::clear_slot(dst);
-                true
-            }
+            ConstantValue::Number(n) => Value::number(*n),
+            ConstantValue::Boolean(b) => Value::boolean(*b),
+            ConstantValue::Null => Value::null(),
+            ConstantValue::Undefined => Value::undefined(),
             ConstantValue::String(s) => {
                 let Some(s) = s.upgrade() else { return false };
-                crate::bytecode::frame_bank::store_slot(dst, Value::string(s));
-                true
+                Value::string(s)
             }
             ConstantValue::BigInt(n) => {
                 let Some(n) = n.upgrade() else { return false };
-                crate::bytecode::frame_bank::store_slot(dst, Value::bigint_ref(n));
-                true
+                Value::bigint_ref(n)
             }
             ConstantValue::Proxy(p) => {
                 let Some(p) = p.upgrade() else { return false };
-                crate::bytecode::frame_bank::store_slot(dst, Value::proxy(p));
-                true
+                Value::proxy(p)
             }
             ConstantValue::Target(t) => {
                 let Some(v) = t.upgrade() else { return false };
-                crate::bytecode::frame_bank::store_slot(dst, v);
-                true
+                v
             }
-        }
+        };
+        let old = std::mem::replace(dst, next);
+        crate::bytecode::frame_bank::drop_value_cold_if_heap(old);
+        true
     }
     pub(super) fn fetch(&self) -> Option<ReadOutcome> {
         Some(match self {

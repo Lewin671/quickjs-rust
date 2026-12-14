@@ -504,3 +504,81 @@ fn dense_slice_and_concat_match_the_element_wise_definitions() {
         ))
     );
 }
+
+#[test]
+fn fast_array_join_covers_primitives_holes_cycles_and_bailouts() {
+    assert_eq!(
+        eval(
+            r##"
+            function run() {
+                const empty = [].join(",");
+                const singleStr = ["only"].join("|");
+                const singleNull = [null].join("|");
+                const singleUndef = [undefined].join("|");
+                const singleNum = [-0].join("|");
+                const strEmptySep = ["a", "b", "c"].join("");
+                const strDefault = ["a", "b", "c"].join();
+                const strMultiSep = ["a", "b", "c"].join("--");
+                const wide = ["a", "😀", "文"].join("•");
+                const nums = [0, -0, 1, -42, 1.5, NaN, Infinity, -Infinity].join(",");
+                const mixed = ["x", null, undefined, true, false, 7].join("|");
+                const primSep = [1, 2, 3].join(0);
+                const nullSep = [1, 2].join(null);
+                const boolSep = [1, 2].join(false);
+
+                // Sparse holes with and without Array.prototype[1].
+                const holey = [1, , 3];
+                const holePlain = holey.join(",");
+                Object.defineProperty(Array.prototype, "1", { value: "P", configurable: true });
+                const holeProto = holey.join(",");
+                delete Array.prototype[1];
+
+                // Object elements with custom toString must bail cleanly.
+                let objHits = 0;
+                const objElem = [1, { toString() { objHits += 1; return "OBJ"; } }, 3].join(":");
+
+                // Cyclic arrays must not infinitely recurse and must render cycle as "".
+                const cyc = [1];
+                cyc.push(cyc);
+                cyc.push(2);
+                const cycRes = cyc.join(",");
+
+                // Custom separator object must be coerced even on an empty array.
+                let sepHits = 0;
+                const emptyObjSep = [].join({ toString() { sepHits += 1; return "/"; } });
+                const nonEmptyObjSep = [1, 2].join({ toString() { sepHits += 10; return "/"; } });
+
+                // Symbol element and Symbol separator (including on empty array) must throw TypeError.
+                let symElemErr = false;
+                try { [1, Symbol("x")].join(","); } catch (e) { symElemErr = e instanceof TypeError; }
+                let symSepErr = false;
+                try { [1, 2].join(Symbol("s")); } catch (e) { symSepErr = e instanceof TypeError; }
+                let symEmptySepErr = false;
+                try { [].join(Symbol("s")); } catch (e) { symEmptySepErr = e instanceof TypeError; }
+
+                // Array-like and null/undefined receivers.
+                const arrLike = Array.prototype.join.call({ 0: "a", 1: "b", length: 2 }, "-");
+                let nullRecvErr = false;
+                try { Array.prototype.join.call(null); } catch (e) { nullRecvErr = e instanceof TypeError; }
+
+                return [
+                    empty, singleStr, singleNull, singleUndef, singleNum,
+                    strEmptySep, strDefault, strMultiSep, wide, nums, mixed,
+                    primSep, nullSep, boolSep,
+                    holePlain, holeProto,
+                    objElem, objHits,
+                    cycRes,
+                    emptyObjSep, nonEmptyObjSep, sepHits,
+                    symElemErr, symSepErr, symEmptySepErr,
+                    arrLike, nullRecvErr
+                ].join("#");
+            }
+            run();
+            "##
+        ),
+        Ok(Value::string(
+            "#only###0#abc#a,b,c#a--b--c#a•😀•文#0,0,1,-42,1.5,NaN,Infinity,-Infinity#x|||true|false|7#10203#1null2#1false2#1,,3#1,P,3#1:OBJ:3#1#1,,2##1/2#11#true#true#true#a-b#true"
+                .into()
+        ))
+    );
+}
