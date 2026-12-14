@@ -112,6 +112,63 @@ pub(super) const FLAG_UPDATE_PRODUCE_VALUE: u8 = 0x02;
 pub(super) const FLAG_UPDATE_POSTFIX: u8 = 0x04;
 pub(super) const FLAG_UPDATE_STATIC: u8 = 0x80;
 
+// Flag bit layout for `RegOp::CallLocal` and `RegOp::CallGlobal`
+// (low 2 bits encode `argc` in `0..=2`, bit 6 (`0x40`) encodes `discard`).
+pub(super) const FLAG_CALL_ARG0_TEMP: u8 = 0x08;
+pub(super) const FLAG_CALL_ARG1_TEMP: u8 = 0x10;
+
+// Flag bit layout for `RegOp::CallResolvedGuardedMathBinary`
+// (low 3 bits encode [`GuardedMathBinaryOp`], bit 6 (`0x40`) encodes `discard`).
+pub(super) const FLAG_MATH_BIN_OP_MASK: u8 = 0x07;
+
+/// Compact 3-bit selector for `RegOp::CallResolvedGuardedMathBinary`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(super) enum GuardedMathBinaryOp {
+    Pow = 0,
+    Imul = 1,
+    Atan2 = 2,
+    Min = 3,
+    Max = 4,
+}
+
+impl GuardedMathBinaryOp {
+    #[inline]
+    pub(super) fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "pow" => Some(Self::Pow),
+            "imul" => Some(Self::Imul),
+            "atan2" => Some(Self::Atan2),
+            "min" => Some(Self::Min),
+            "max" => Some(Self::Max),
+            _ => None,
+        }
+    }
+
+    #[inline(always)]
+    pub(super) const fn from_code(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Self::Pow),
+            1 => Some(Self::Imul),
+            2 => Some(Self::Atan2),
+            3 => Some(Self::Min),
+            4 => Some(Self::Max),
+            _ => None,
+        }
+    }
+
+    #[inline(always)]
+    pub(super) const fn native_function(self) -> crate::NativeFunction {
+        match self {
+            Self::Pow => crate::NativeFunction::MathPow,
+            Self::Imul => crate::NativeFunction::MathImul,
+            Self::Atan2 => crate::NativeFunction::MathAtan2,
+            Self::Min => crate::NativeFunction::MathMin,
+            Self::Max => crate::NativeFunction::MathMax,
+        }
+    }
+}
+
 /// Opcode tag for [`RegInst`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -196,6 +253,7 @@ pub(super) enum RegOp {
     CallDirectEvalSpread,
     CallResolved,
     CallResolvedGuardedMathUnary,
+    CallResolvedGuardedMathBinary,
     CallResolvedSpread,
     New,
     NewSpread,

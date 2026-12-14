@@ -42,8 +42,10 @@ use crate::bytecode::reg_code::{
     NamedSetSite, RegInst, RegOp,
 };
 
+mod num_conv;
 mod spec;
 mod verify_error;
+pub(in crate::bytecode) use num_conv::to_int32_fast;
 #[cfg(test)]
 pub(in crate::bytecode) use spec::ALL_REG_OPS;
 use spec::reg_op_from_u8;
@@ -338,6 +340,22 @@ impl VerifiedInsts {
                         return Err(VerifyError::RegOutOfBounds {
                             pc,
                             reg: inst.c,
+                            num_registers,
+                        });
+                    }
+                }
+                RegOp::CallResolvedGuardedMathBinary => {
+                    if (inst.flags & 0x40) == 0 && inst.a >= num_registers {
+                        return Err(VerifyError::RegOutOfBounds {
+                            pc,
+                            reg: inst.a,
+                            num_registers,
+                        });
+                    }
+                    if usize::from(inst.b).saturating_add(4) > usize::from(num_registers) {
+                        return Err(VerifyError::RegOutOfBounds {
+                            pc,
+                            reg: inst.b.saturating_add(3),
                             num_registers,
                         });
                     }

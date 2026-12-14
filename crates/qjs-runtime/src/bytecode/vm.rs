@@ -16,9 +16,10 @@ use super::frame_stack::FrameExit;
 use super::ir::{Bytecode, NamedPropertyCache};
 use super::reg_code::{
     FLAG_BIN_ASSIGN_DST, FLAG_BIN_CONST_STATIC, FLAG_BIN_LHS_LOCAL, FLAG_BIN_OP_MASK,
-    FLAG_BIN_RHS_LOCAL, FLAG_CMP_CONST_STATIC, FLAG_SPEC_BIN_STATIC, FLAG_SPEC_CMP_STATIC,
-    FLAG_SRC_LOCAL, FLAG_STORE_CONST_ASSIGN, FLAG_UNARY_STATIC, NO_REG, RegInst, RegOp,
-    decode_binary_op, decode_object_property_meta, decode_update_op,
+    FLAG_BIN_RHS_LOCAL, FLAG_CALL_ARG0_TEMP, FLAG_CALL_ARG1_TEMP, FLAG_CMP_CONST_STATIC,
+    FLAG_SPEC_BIN_STATIC, FLAG_SPEC_CMP_STATIC, FLAG_SRC_LOCAL, FLAG_STORE_CONST_ASSIGN,
+    FLAG_UNARY_STATIC, NO_REG, RegInst, RegOp, decode_binary_op, decode_object_property_meta,
+    decode_update_op,
 };
 use super::vm_props::{array_index_from_number, get_property, get_property_key};
 use super::vm_result::{Completion, FunctionBytecodeResult};
@@ -1094,6 +1095,7 @@ static COLD_TABLE: [ColdOpHandler; NUM_REG_OPS] = build_cold_table! {
     CallGlobal => cold_call_global,
     New => cold_new,
     CallResolvedGuardedMathUnary => cold_call_resolved_guarded_math_unary,
+    CallResolvedGuardedMathBinary => cold_call_resolved_guarded_math_binary,
 
     // Register / binding / property / ALU misses needing no `Bytecode` side tables.
     ClearLocal => cold_clear_local,
@@ -1244,13 +1246,28 @@ fn cold_return(vm: &mut Vm<'_, '_>, inst: RegInst) -> Result<Option<FrameExit>, 
 
 fn cold_call_local(vm: &mut Vm<'_, '_>, inst: RegInst) -> Result<Option<FrameExit>, RuntimeError> {
     let argc = (inst.flags & 0x03) as usize;
+    let temp_flags = inst.flags & (FLAG_CALL_ARG0_TEMP | FLAG_CALL_ARG1_TEMP);
     let discard = (inst.flags & 0x40) != 0;
-    if let Some(exit) =
-        vm.try_fast_call_local(inst.a, inst.b, inst.c, inst.imm as u16, argc, discard)?
-    {
+    if let Some(exit) = vm.try_fast_call_local(
+        inst.a,
+        inst.b,
+        inst.c,
+        inst.imm as u16,
+        argc,
+        temp_flags,
+        discard,
+    )? {
         return Ok(exit);
     }
-    vm.op_call_local(inst.a, inst.b, inst.c, inst.imm as u16, argc, discard)
+    vm.op_call_local(
+        inst.a,
+        inst.b,
+        inst.c,
+        inst.imm as u16,
+        argc,
+        temp_flags,
+        discard,
+    )
 }
 
 fn cold_call(vm: &mut Vm<'_, '_>, inst: RegInst) -> Result<Option<FrameExit>, RuntimeError> {
@@ -1266,8 +1283,17 @@ fn cold_call_resolved(
 
 fn cold_call_global(vm: &mut Vm<'_, '_>, inst: RegInst) -> Result<Option<FrameExit>, RuntimeError> {
     let argc = (inst.flags & 0x03) as usize;
+    let temp_flags = inst.flags & (FLAG_CALL_ARG0_TEMP | FLAG_CALL_ARG1_TEMP);
     let discard = (inst.flags & 0x40) != 0;
-    vm.handle_call_global(inst.a, inst.imm as usize, inst.b, inst.c, argc, discard)
+    vm.handle_call_global(
+        inst.a,
+        inst.imm as usize,
+        inst.b,
+        inst.c,
+        argc,
+        temp_flags,
+        discard,
+    )
 }
 
 fn cold_new(vm: &mut Vm<'_, '_>, inst: RegInst) -> Result<Option<FrameExit>, RuntimeError> {
@@ -1279,6 +1305,13 @@ fn cold_call_resolved_guarded_math_unary(
     inst: RegInst,
 ) -> Result<Option<FrameExit>, RuntimeError> {
     vm.call_resolved_guarded_math_unary(inst.a, inst.b)
+}
+
+fn cold_call_resolved_guarded_math_binary(
+    vm: &mut Vm<'_, '_>,
+    inst: RegInst,
+) -> Result<Option<FrameExit>, RuntimeError> {
+    vm.call_resolved_guarded_math_binary(inst)
 }
 
 fn cold_clear_local(vm: &mut Vm<'_, '_>, inst: RegInst) -> Result<Option<FrameExit>, RuntimeError> {

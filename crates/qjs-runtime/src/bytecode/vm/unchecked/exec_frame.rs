@@ -51,7 +51,9 @@ use crate::bytecode::frame_bank::{
 };
 use crate::bytecode::frame_stack::is_constructor_return_object;
 use crate::bytecode::ir::{Bytecode, FrameTemplate};
-use crate::bytecode::reg_code::{FLAG_SRC_LOCAL, NO_REG, RegInst};
+use crate::bytecode::reg_code::{
+    FLAG_CALL_ARG0_TEMP, FLAG_CALL_ARG1_TEMP, FLAG_SRC_LOCAL, NO_REG, RegInst,
+};
 use crate::bytecode::vm::frame_access::{ALL_LOCALS_FAST_READ, compute_fast_local_flags};
 use crate::bytecode::vm::inline_data::FrameMeta;
 use crate::bytecode::vm::promoted_globals::{
@@ -92,8 +94,93 @@ const COLD_CALLER_DISQUALIFY_MASK: u32 = DIRECT_EVAL_WITH_STACK
     | PROMOTE_EXTRA_GLOBALS;
 
 #[inline(always)]
-pub(super) fn pack_call_meta(call_plan: u16, argc: usize, dst: u16) -> u64 {
-    u64::from(call_plan) | (u64::from(argc as u16) << 16) | (u64::from(dst) << 32)
+pub(super) fn pack_call_meta(call_plan: u16, argc: usize, dst: u16, temp_flags: u8) -> u64 {
+    u64::from(call_plan)
+        | (u64::from(argc as u16) << 16)
+        | (u64::from(dst) << 32)
+        | (u64::from(temp_flags) << 48)
+}
+
+/// Clears caller temporary argument slots (`FLAG_CALL_ARG0_TEMP` / `FLAG_CALL_ARG1_TEMP`)
+/// after a `CallLocal` or `CallGlobal` instruction has committed.
+///
+/// # Safety
+/// `arg0` (when `argc >= 1` and `FLAG_CALL_ARG0_TEMP` is set) and `arg1` (when
+/// `argc >= 2` and `FLAG_CALL_ARG1_TEMP` is set) must lie within the caller's live
+/// register window starting at `regs_base`.
+#[inline(always)]
+pub(super) unsafe fn clear_temp_call_args(
+    regs_base: *mut Value,
+    arg0: usize,
+    arg1: usize,
+    argc: usize,
+    temp_flags: u8,
+) {
+    // SAFETY: Caller verified `arg0` and `arg1` are valid in-bounds caller slots.
+    unsafe {
+        if argc >= 1 && (temp_flags & FLAG_CALL_ARG0_TEMP) != 0 {
+            clear_slot(&mut *regs_base.add(arg0));
+        }
+        if argc >= 2 && (temp_flags & FLAG_CALL_ARG1_TEMP) != 0 {
+            clear_slot(&mut *regs_base.add(arg1));
+        }
+    }
+}
+
+/// Stages `0..=2` arguments for a committed `CallLocal` / `CallGlobal` push,
+/// moving temporary arguments out of `regs_base` (leaving them `Undefined`) and
+/// clearing any surplus temporary argument (`argc > param_count`).
+///
+/// # Safety
+/// Caller verified `arg0`/`arg1` bounds in `regs_base`, `param_base + copy_count`
+/// bounds in `callee_regs_ptr`, and that `callee_regs_ptr[param_base..param_base + copy_count]`
+/// are initialized to `Value::undefined()`.
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+pub(super) unsafe fn stage_call_local_args(
+    regs_base: *mut Value,
+    callee_regs_ptr: *mut Value,
+    param_base: usize,
+    arg0: usize,
+    arg1: usize,
+    argc: usize,
+    copy_count: usize,
+    temp_flags: u8,
+) {
+    // SAFETY: Caller verified all source and destination slot bounds and
+    // initialized `Undefined` destination parameter slots.
+    unsafe {
+        if argc >= 1 {
+            if copy_count >= 1 {
+                let v0 = if (temp_flags & FLAG_CALL_ARG0_TEMP) != 0 {
+                    std::ptr::replace(regs_base.add(arg0), Value::undefined())
+                } else {
+                    clone_local_value(&*regs_base.add(arg0))
+                };
+                crate::bytecode::frame_bank::store_into_undefined_slot(
+                    &mut *callee_regs_ptr.add(param_base),
+                    v0,
+                );
+            } else if (temp_flags & FLAG_CALL_ARG0_TEMP) != 0 {
+                clear_slot(&mut *regs_base.add(arg0));
+            }
+            if argc >= 2 {
+                if copy_count >= 2 {
+                    let v1 = if (temp_flags & FLAG_CALL_ARG1_TEMP) != 0 {
+                        std::ptr::replace(regs_base.add(arg1), Value::undefined())
+                    } else {
+                        clone_local_value(&*regs_base.add(arg1))
+                    };
+                    crate::bytecode::frame_bank::store_into_undefined_slot(
+                        &mut *callee_regs_ptr.add(param_base + 1),
+                        v1,
+                    );
+                } else if (temp_flags & FLAG_CALL_ARG1_TEMP) != 0 {
+                    clear_slot(&mut *regs_base.add(arg1));
+                }
+            }
+        }
+    }
 }
 
 /// Outcome returned by `enter_fast_segment` / `resume_fast_generator_segment`
@@ -829,10 +916,12 @@ impl<'c> ExecCtx<'c> {
     }
 
     /// Evaluates a pure native builtin in place without exiting Phase 1,
+    /// clearing any committed temporary argument slots before storing `dst` and
     /// resuming the caller at `after_pc`.
     ///
     /// # Safety
-    /// `frame_ptr` is a live `ExecFrame` and `dst` is either `NO_REG` or `< cur.width`.
+    /// `frame_ptr` is a live `ExecFrame` and `arg0`, `arg1`, `dst` are in bounds.
+    #[allow(clippy::too_many_arguments)]
     #[inline(never)]
     pub(super) unsafe fn try_fast_native_values_in_frame<'s>(
         &self,
@@ -841,11 +930,15 @@ impl<'c> ExecCtx<'c> {
         func: &Function,
         args: &mut [Value],
         dst: u16,
+        arg0: usize,
+        arg1: usize,
+        temp_flags: u8,
     ) -> Option<ExecFrameRef<'s, 'c>> {
-        // SAFETY: Caller verified `frame_ptr` and `dst` bounds.
+        // SAFETY: Caller verified `frame_ptr`, `arg0`, `arg1`, and `dst` bounds.
         unsafe {
             let cur = &mut *frame_ptr;
             let result = try_fast_native_borrowed_args_values(exec_frame_realm(cur), func, args)?;
+            clear_temp_call_args(cur.regs_ptr, arg0, arg1, args.len(), temp_flags);
             if dst != NO_REG {
                 store_slot(&mut *cur.regs_ptr.add(usize::from(dst)), result);
             }
@@ -867,6 +960,7 @@ impl<'c> ExecCtx<'c> {
         arg1: usize,
         argc: usize,
         dst: u16,
+        temp_flags: u8,
     ) -> Option<ExecFrameRef<'s, 'c>> {
         // SAFETY: Caller verified `frame_ptr`, `arg0`, `arg1`, and `dst` bounds.
         unsafe {
@@ -878,7 +972,16 @@ impl<'c> ExecCtx<'c> {
                     buf[1] = clone_local_value(&*cur.regs_ptr.add(arg1));
                 }
             }
-            self.try_fast_native_values_in_frame(frame_ptr, after_pc, func, &mut buf[..argc], dst)
+            self.try_fast_native_values_in_frame(
+                frame_ptr,
+                after_pc,
+                func,
+                &mut buf[..argc],
+                dst,
+                arg0,
+                arg1,
+                temp_flags,
+            )
         }
     }
 

@@ -14,7 +14,7 @@ use super::{
     frame_bank::{
         CONSTRUCT, DIRECT_MUTABLE_UPVALUES, EXEC_STATIC_ACTIVE, FAST_CAPTURED_CELLS, FrameStorage,
         HAS_INLINE_CELLS, LAZY_ARGUMENTS, LEXICAL_THIS, PREFIX, READONLY_UPVALUES, clear_slot,
-        receiver_for_used_this, store_into_undefined_slot,
+        receiver_for_used_this, store_into_undefined_slot, store_number_slot,
     },
     frame_stack::FrameExit,
     ir::{
@@ -23,7 +23,10 @@ use super::{
         TPL_HAS_DYNAMIC_SCOPE, TPL_HAS_SLOPPY_GLOBAL_FALLBACK, TPL_HAS_SUPER,
         TPL_ONLY_UPVALUE_CAPTURES, TPL_PROMOTE_EXTRA_GLOBALS,
     },
-    reg_code::NO_REG,
+    reg_code::{
+        FLAG_CALL_ARG0_TEMP, FLAG_CALL_ARG1_TEMP, FLAG_MATH_BIN_OP_MASK, GuardedMathBinaryOp,
+        NO_REG, RegInst,
+    },
     vm::{ActiveFrameCache, Vm, frame_access::ALL_LOCALS_FAST_READ},
     vm_bindings::clone_local_value,
 };
@@ -343,33 +346,40 @@ fn fast_read_slot_high(active: &ActiveFrameCache, slot: u16) -> bool {
 }
 
 #[inline(always)]
-fn fast_read_args(active: &ActiveFrameCache, arg0_slot: u16, arg1_slot: u16, argc: usize) -> bool {
-    let low = active.fast_read_locals as u64;
-    match argc {
-        0 => true,
-        1 => {
-            if arg0_slot < 64 {
-                (low & (1_u64 << arg0_slot)) != 0
-            } else {
-                fast_read_slot_high(active, arg0_slot)
-            }
-        }
-        _ => {
-            if (arg0_slot | arg1_slot) < 64 {
-                let mask = (1_u64 << arg0_slot) | (1_u64 << arg1_slot);
-                (low & mask) == mask
-            } else {
-                (if arg0_slot < 64 {
-                    (low & (1_u64 << arg0_slot)) != 0
-                } else {
-                    fast_read_slot_high(active, arg0_slot)
-                }) && (if arg1_slot < 64 {
-                    (low & (1_u64 << arg1_slot)) != 0
-                } else {
-                    fast_read_slot_high(active, arg1_slot)
-                })
-            }
-        }
+fn fast_read_args(
+    active: &ActiveFrameCache,
+    arg0_slot: u16,
+    arg1_slot: u16,
+    argc: usize,
+    temp_flags: u8,
+) -> bool {
+    let arg0_fast = argc < 1
+        || (temp_flags & FLAG_CALL_ARG0_TEMP) != 0
+        || fast_read_slot_any(active, arg0_slot);
+    let arg1_fast = argc < 2
+        || (temp_flags & FLAG_CALL_ARG1_TEMP) != 0
+        || fast_read_slot_any(active, arg1_slot);
+    arg0_fast && arg1_fast
+}
+
+#[inline(always)]
+fn clear_temp_call_slots(
+    regs: &mut [Value],
+    caller_base: usize,
+    arg0_slot: u16,
+    arg1_slot: u16,
+    argc: usize,
+    temp_flags: u8,
+    skip_dst: u16,
+) {
+    if temp_flags == 0 {
+        return;
+    }
+    if argc >= 1 && (temp_flags & FLAG_CALL_ARG0_TEMP) != 0 && arg0_slot != skip_dst {
+        clear_slot(&mut regs[caller_base + arg0_slot as usize]);
+    }
+    if argc >= 2 && (temp_flags & FLAG_CALL_ARG1_TEMP) != 0 && arg1_slot != skip_dst {
+        clear_slot(&mut regs[caller_base + arg1_slot as usize]);
     }
 }
 
@@ -610,6 +620,7 @@ impl Vm<'_, '_> {
 
     #[cold]
     #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
     fn try_fast_native_local_slot_cold(
         &mut self,
         effective_dst: u16,
@@ -617,6 +628,7 @@ impl Vm<'_, '_> {
         arg0_slot: u16,
         arg1_slot: u16,
         argc: usize,
+        temp_flags: u8,
     ) -> Result<Option<Option<FrameExit>>, RuntimeError> {
         let Some(func) = (self.runtime.active_storage.registers[callee_reg]).as_function() else {
             return Ok(None);
@@ -626,6 +638,16 @@ impl Vm<'_, '_> {
         }
         let func = func.clone();
         if self.try_fast_native_borrowed_args(effective_dst, &func, arg0_slot, arg1_slot, argc) {
+            let caller_base = self.top_base();
+            clear_temp_call_slots(
+                &mut self.runtime.active_storage.registers,
+                caller_base,
+                arg0_slot,
+                arg1_slot,
+                argc,
+                temp_flags,
+                effective_dst,
+            );
             Ok(Some(None))
         } else {
             Ok(None)
@@ -633,6 +655,7 @@ impl Vm<'_, '_> {
     }
 
     #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn try_fast_call_local(
         &mut self,
         dst: u16,
@@ -640,10 +663,11 @@ impl Vm<'_, '_> {
         arg0_slot: u16,
         arg1_slot: u16,
         argc: usize,
+        temp_flags: u8,
         discard: bool,
     ) -> Result<Option<Option<FrameExit>>, RuntimeError> {
         let all_fast_read = (self.active.fast_local_flags & ALL_LOCALS_FAST_READ) != 0;
-        if !all_fast_read && !fast_read_args(&self.active, arg0_slot, arg1_slot, argc) {
+        if !all_fast_read && !fast_read_args(&self.active, arg0_slot, arg1_slot, argc, temp_flags) {
             return Ok(None);
         }
 
@@ -660,6 +684,7 @@ impl Vm<'_, '_> {
                     arg0_slot,
                     arg1_slot,
                     argc,
+                    temp_flags,
                 );
             }
             let Some(plan) = frame_call_plan_if_admitted(func) else {
@@ -679,6 +704,7 @@ impl Vm<'_, '_> {
                         arg0_slot,
                         arg1_slot,
                         argc,
+                        temp_flags,
                     );
                 }
                 BorrowedCalleeAction::NotFast => return Ok(None),
@@ -687,10 +713,19 @@ impl Vm<'_, '_> {
             return Ok(None);
         };
 
-        self.push_borrowed_leaf_frame(effective_dst, func, plan, arg0_slot, arg1_slot, argc)
+        self.push_borrowed_leaf_frame(
+            effective_dst,
+            func,
+            plan,
+            arg0_slot,
+            arg1_slot,
+            argc,
+            temp_flags,
+        )
     }
 
     #[inline]
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn handle_call_global(
         &mut self,
         dst: u16,
@@ -698,10 +733,11 @@ impl Vm<'_, '_> {
         arg0_slot: u16,
         arg1_slot: u16,
         argc: usize,
+        temp_flags: u8,
         discard: bool,
     ) -> Result<Option<FrameExit>, RuntimeError> {
         let args_fast = (self.active.fast_local_flags & ALL_LOCALS_FAST_READ) != 0
-            || fast_read_args(&self.active, arg0_slot, arg1_slot, argc);
+            || fast_read_args(&self.active, arg0_slot, arg1_slot, argc, temp_flags);
 
         if args_fast {
             let action = {
@@ -721,6 +757,7 @@ impl Vm<'_, '_> {
                     arg0_slot,
                     arg1_slot,
                     argc,
+                    temp_flags,
                 )? {
                     return Ok(exit);
                 }
@@ -736,12 +773,14 @@ impl Vm<'_, '_> {
             arg0_slot,
             arg1_slot,
             argc,
+            temp_flags,
             discard,
         )
     }
 
     #[cold]
     #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
     fn try_fast_native_borrowed_action_cold(
         &mut self,
         effective_dst: u16,
@@ -749,8 +788,19 @@ impl Vm<'_, '_> {
         arg0_slot: u16,
         arg1_slot: u16,
         argc: usize,
+        temp_flags: u8,
     ) -> Result<Option<Option<FrameExit>>, RuntimeError> {
         if self.try_fast_native_borrowed_args(effective_dst, &func, arg0_slot, arg1_slot, argc) {
+            let caller_base = self.top_base();
+            clear_temp_call_slots(
+                &mut self.runtime.active_storage.registers,
+                caller_base,
+                arg0_slot,
+                arg1_slot,
+                argc,
+                temp_flags,
+                effective_dst,
+            );
             Ok(Some(None))
         } else {
             Ok(None)
@@ -759,11 +809,26 @@ impl Vm<'_, '_> {
 
     #[cold]
     #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
     fn fail_borrowed_leaf_overflow(
         &mut self,
         func: Function,
+        arg0_slot: u16,
+        arg1_slot: u16,
+        argc: usize,
+        temp_flags: u8,
         err: RuntimeError,
     ) -> Result<Option<Option<FrameExit>>, RuntimeError> {
+        let caller_base = self.top_base();
+        clear_temp_call_slots(
+            &mut self.runtime.active_storage.registers,
+            caller_base,
+            arg0_slot,
+            arg1_slot,
+            argc,
+            temp_flags,
+            NO_REG,
+        );
         drop(func);
         self.raise_in_current_frame(err)?;
         Ok(Some(None))
@@ -773,15 +838,30 @@ impl Vm<'_, '_> {
     #[inline(never)]
     fn fail_borrowed_leaf_push_err(
         &mut self,
+        arg0_slot: u16,
+        arg1_slot: u16,
+        argc: usize,
+        temp_flags: u8,
         err: RuntimeError,
     ) -> Result<Option<Option<FrameExit>>, RuntimeError> {
         self.load_active_from_top();
+        let caller_base = self.top_base();
+        clear_temp_call_slots(
+            &mut self.runtime.active_storage.registers,
+            caller_base,
+            arg0_slot,
+            arg1_slot,
+            argc,
+            temp_flags,
+            NO_REG,
+        );
         self.runtime.stack_policy.pop_js_frame();
         self.raise_in_current_frame(err)?;
         Ok(Some(None))
     }
 
     #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
     fn execute_borrowed_callee_action(
         &mut self,
         effective_dst: u16,
@@ -789,6 +869,7 @@ impl Vm<'_, '_> {
         arg0_slot: u16,
         arg1_slot: u16,
         argc: usize,
+        temp_flags: u8,
     ) -> Result<Option<Option<FrameExit>>, RuntimeError> {
         match action {
             BorrowedCalleeAction::NotFast => Ok(None),
@@ -798,10 +879,17 @@ impl Vm<'_, '_> {
                 arg0_slot,
                 arg1_slot,
                 argc,
+                temp_flags,
             ),
-            BorrowedCalleeAction::JsLeaf { func, plan } => {
-                self.push_borrowed_leaf_frame(effective_dst, func, plan, arg0_slot, arg1_slot, argc)
-            }
+            BorrowedCalleeAction::JsLeaf { func, plan } => self.push_borrowed_leaf_frame(
+                effective_dst,
+                func,
+                plan,
+                arg0_slot,
+                arg1_slot,
+                argc,
+                temp_flags,
+            ),
         }
     }
 
@@ -840,6 +928,7 @@ impl Vm<'_, '_> {
         arg0_slot: u16,
         arg1_slot: u16,
         argc: usize,
+        temp_flags: u8,
     ) -> Result<Option<Option<FrameExit>>, RuntimeError> {
         let lazy_args = (plan & PLAN_LAZY_ARGUMENTS) != 0;
         let has_inline_cells = (plan & PLAN_HAS_INLINE_CELLS) != 0;
@@ -848,7 +937,14 @@ impl Vm<'_, '_> {
             .stack_policy
             .try_push_js_frame(func.creation_realm())
         {
-            return self.fail_borrowed_leaf_overflow(func, overflow_error);
+            return self.fail_borrowed_leaf_overflow(
+                func,
+                arg0_slot,
+                arg1_slot,
+                argc,
+                temp_flags,
+                overflow_error,
+            );
         }
         crate::diagnostics::count!(ordinary_call_attempts);
         crate::diagnostics::count!(direct_leaf_frames);
@@ -905,22 +1001,17 @@ impl Vm<'_, '_> {
             lexical_this,
         ) {
             Ok(base) => base,
-            Err(err) => return self.fail_borrowed_leaf_push_err(err),
+            Err(err) => {
+                return self
+                    .fail_borrowed_leaf_push_err(arg0_slot, arg1_slot, argc, temp_flags, err);
+            }
         };
 
         let srcs = [arg0_slot, arg1_slot];
-        if copy_count > 0 {
-            let (callers, callee_tail) = self
-                .runtime
-                .active_storage
-                .registers
-                .split_at_mut(callee_base);
-            let dsts = [dst0, dst1];
-            for i in 0..copy_count {
-                let val = clone_local_value(&callers[caller_base + srcs[i] as usize]);
-                store_into_undefined_slot(&mut callee_tail[dsts[i]], val);
-            }
-        }
+        let temps = [
+            (temp_flags & FLAG_CALL_ARG0_TEMP) != 0,
+            (temp_flags & FLAG_CALL_ARG1_TEMP) != 0,
+        ];
         if lazy_args && argc > 0 {
             let (callers, callee_tail) = self
                 .runtime
@@ -930,6 +1021,27 @@ impl Vm<'_, '_> {
             for (i, &src) in srcs.iter().take(argc).enumerate() {
                 let val = clone_local_value(&callers[caller_base + src as usize]);
                 store_into_undefined_slot(&mut callee_tail[num_regs + i], val);
+            }
+        }
+        if copy_count > 0 || temp_flags != 0 {
+            let (callers, callee_tail) = self
+                .runtime
+                .active_storage
+                .registers
+                .split_at_mut(callee_base);
+            let dsts = [dst0, dst1];
+            for i in 0..argc {
+                let src_slot = &mut callers[caller_base + srcs[i] as usize];
+                if i < copy_count {
+                    let val = if temps[i] {
+                        std::mem::replace(src_slot, Value::undefined())
+                    } else {
+                        clone_local_value(src_slot)
+                    };
+                    store_into_undefined_slot(&mut callee_tail[dsts[i]], val);
+                } else if temps[i] {
+                    clear_slot(src_slot);
+                }
             }
         }
         let inline_ok = !has_inline_cells || self.populate_top_inline_cells();
@@ -1127,6 +1239,95 @@ impl Vm<'_, '_> {
         crate::diagnostics::count!(same_vm_frame_entries);
         Ok(Some(Some(FrameExit::PushedFrame)))
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    static GUARDED_MATH_BINARY_HITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn reset_guarded_math_binary_hits() {
+    GUARDED_MATH_BINARY_HITS.with(|hits| hits.set(0));
+}
+
+#[cfg(test)]
+pub(super) fn guarded_math_binary_hits() -> usize {
+    GUARDED_MATH_BINARY_HITS.with(std::cell::Cell::get)
+}
+
+#[inline(always)]
+fn eval_guarded_math_binary(op: GuardedMathBinaryOp, a: f64, b: f64) -> f64 {
+    match op {
+        GuardedMathBinaryOp::Pow => crate::operations::number_exponentiate(a, b),
+        GuardedMathBinaryOp::Imul => f64::from(
+            super::vm::unchecked::to_int32_fast(a)
+                .wrapping_mul(super::vm::unchecked::to_int32_fast(b)),
+        ),
+        GuardedMathBinaryOp::Atan2 => a.atan2(b),
+        GuardedMathBinaryOp::Min => {
+            if a.is_nan() || b.is_nan() {
+                f64::NAN
+            } else if a < b || (a == b && a.is_sign_negative()) {
+                a
+            } else {
+                b
+            }
+        }
+        GuardedMathBinaryOp::Max => {
+            if a.is_nan() || b.is_nan() {
+                f64::NAN
+            } else if a > b || (a == b && a.is_sign_positive()) {
+                a
+            } else {
+                b
+            }
+        }
+    }
+}
+
+/// Out-of-line fast path for `RegOp::CallResolvedGuardedMathBinary` (3 GPR args
+/// so `run_frame_dispatch::<false>` stays compact).
+#[inline(never)]
+pub(super) fn try_guarded_math_binary_in_regs(regs: &mut [Value], inst: &RegInst) -> bool {
+    let Some(op) = GuardedMathBinaryOp::from_code(inst.flags & FLAG_MATH_BIN_OP_MASK) else {
+        return false;
+    };
+    let base = inst.b as usize;
+    let Some(function) = regs[base + 1].as_function() else {
+        return false;
+    };
+    if function.bound.is_some() || function.native_kind() != Some(op.native_function()) {
+        return false;
+    }
+    let Some(a) = regs[base + 2].as_number() else {
+        return false;
+    };
+    let Some(b) = regs[base + 3].as_number() else {
+        return false;
+    };
+    let result = eval_guarded_math_binary(op, a, b);
+    let old_b = std::mem::replace(&mut regs[base + 3], Value::undefined());
+    debug_assert!(!old_b.is_heap_value());
+    std::mem::forget(old_b);
+    let old_a = std::mem::replace(&mut regs[base + 2], Value::undefined());
+    debug_assert!(!old_a.is_heap_value());
+    std::mem::forget(old_a);
+    clear_slot(&mut regs[base + 1]);
+    if (inst.flags & 0x40) != 0 {
+        clear_slot(&mut regs[base]);
+    } else if inst.a == inst.b {
+        store_number_slot(&mut regs[base], result);
+    } else {
+        clear_slot(&mut regs[base]);
+        let dst_slot = &mut regs[inst.a as usize];
+        if !dst_slot.overwrite_if_number(result) {
+            store_number_slot(dst_slot, result);
+        }
+    }
+    #[cfg(test)]
+    GUARDED_MATH_BINARY_HITS.with(|hits| hits.set(hits.get() + 1));
+    true
 }
 
 #[cfg(test)]
@@ -1576,5 +1777,32 @@ mod tests {
         assert!(root.runtime.active_storage.registers[base - PREFIX + 3].is_undefined());
         assert_eq!(root.runtime.active_storage.cell_top, overflow_top);
         root.runtime.active_storage.unwind();
+    }
+
+    #[test]
+    fn guarded_math_binary_hits_fast_path_and_skips_on_fallback() {
+        super::reset_guarded_math_binary_hits();
+        assert_eq!(
+            eval(
+                r#"
+                function run() {
+                    let s = 0;
+                    for (let i = 1; i <= 4; i++) {
+                        s += Math.pow(i, 2) + Math.imul(i, 3) + Math.min(i, 2) + Math.max(i, 2) + Math.round(Math.atan2(i, 1));
+                    }
+                    return s;
+                }
+                run();
+                "#
+            ),
+            Ok(Value::number(82.0))
+        );
+        assert_eq!(super::guarded_math_binary_hits(), 20);
+        super::reset_guarded_math_binary_hits();
+        assert_eq!(
+            eval("Math.pow({ valueOf() { return 2; } }, 3)"),
+            Ok(Value::number(8.0))
+        );
+        assert_eq!(super::guarded_math_binary_hits(), 0);
     }
 }

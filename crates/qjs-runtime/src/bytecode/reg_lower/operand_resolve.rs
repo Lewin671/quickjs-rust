@@ -56,8 +56,8 @@ use crate::bytecode::ir::{Local, Op};
 use crate::bytecode::reg_code::{
     FLAG_BIN_ASSIGN_DST, FLAG_BIN_LHS_LOCAL, FLAG_BIN_RHS_LOCAL, FLAG_CMP_LHS_LOCAL,
     FLAG_CMP_POP_FALLTHROUGH, FLAG_CMP_RHS_LOCAL, FLAG_SRC_LOCAL, FLAG_UPDATE_POSTFIX,
-    FLAG_UPDATE_PRODUCE_VALUE, NO_REG, NamedGetSite, NamedSetSite, RegInst, RegOp,
-    encode_binary_op, encode_update_op,
+    FLAG_UPDATE_PRODUCE_VALUE, GuardedMathBinaryOp, NO_REG, NamedGetSite, NamedSetSite, RegInst,
+    RegOp, encode_binary_op, encode_update_op,
 };
 
 use super::ctmp_forward::analyze_ctmp_forwarding;
@@ -122,6 +122,7 @@ pub(super) struct Lowerer<'a> {
     pub(super) num_registers: u16,
     pub(super) can_short_string_idx: bool,
     pub(super) private_unaliased_mask: u128,
+    pub(super) hoisted_readonly_mask: u128,
     pub(super) this_stable: bool,
     pub(super) insts: Vec<RegInst>,
     pub(super) new_pc_scopes: Vec<ScopeId>,
@@ -134,6 +135,7 @@ pub(super) struct Lowerer<'a> {
     /// basic block was `ClearReg(reg)` and may be overwritten in place by an
     /// immediate unconditional temp write.
     pub(super) last_clear_reg: Option<(usize, u16)>,
+    pub(super) pending_math_binary: Vec<(usize, GuardedMathBinaryOp)>,
 }
 
 impl<'a> Lowerer<'a> {
@@ -180,6 +182,12 @@ impl<'a> Lowerer<'a> {
     pub(super) fn is_stable_local(&self, slot: usize, must_init: u128) -> bool {
         slot < 128
             && (self.private_unaliased_mask & (1_u128 << slot)) != 0
+            && (must_init & (1_u128 << slot)) != 0
+    }
+
+    pub(super) fn is_stable_local_read(&self, slot: usize, must_init: u128) -> bool {
+        slot < 128
+            && ((self.private_unaliased_mask | self.hoisted_readonly_mask) & (1_u128 << slot)) != 0
             && (must_init & (1_u128 << slot)) != 0
     }
 
@@ -365,6 +373,7 @@ impl<'a> Lowerer<'a> {
         }
         self.ctmp_aliases.clear();
         self.last_clear_reg = None;
+        self.pending_math_binary.clear();
     }
 
     pub(super) fn intern_named_get(
@@ -499,6 +508,12 @@ pub(super) fn lower_with_operand_resolution(
     // patched from old_pc -> pc_start[old_pc] in a single pass right after).
     let identity_pc: Vec<usize> = (0..=len).collect();
 
+    let hoisted_readonly_mask = super::upvalue_call_fuse::compute_hoisted_readonly_locals_mask(
+        &code,
+        plan,
+        locals,
+        global_scope,
+    );
     let mut lowerer = Lowerer {
         locals,
         constants,
@@ -507,6 +522,7 @@ pub(super) fn lower_with_operand_resolution(
         num_registers,
         can_short_string_idx: len <= (u16::MAX as usize) / 2,
         private_unaliased_mask,
+        hoisted_readonly_mask,
         this_stable,
         insts: Vec::with_capacity(len),
         new_pc_scopes: Vec::with_capacity(len),
@@ -514,6 +530,7 @@ pub(super) fn lower_with_operand_resolution(
         vstack: Vec::with_capacity(16),
         ctmp_aliases: HashMap::new(),
         last_clear_reg: None,
+        pending_math_binary: Vec::new(),
     };
 
     let mut pc_start = vec![0_usize; len + 1];
@@ -672,6 +689,7 @@ pub(super) fn lower_with_operand_resolution(
             }
         };
 
+        lowerer.prune_pending_math_binary(op_ref, d);
         match op_ref {
             // --- Same-block forwarded `compiler_temporary` loads ---
             Op::LoadLocal(slot) if !is_ref && !is_hard && lowerer.ctmp_alias(*slot).is_some() => {
@@ -700,7 +718,7 @@ pub(super) fn lower_with_operand_resolution(
                 // (`Binary`, `CompareJumpFalse`, `CallLocal`, `CallGlobal`,
                 // `GetProp`, `SetProp`) can fuse them; left-to-right order is
                 // preserved by both the fused op and left-to-right flush!
-                let stable = lowerer.is_stable_local(slot, cur_init);
+                let stable = lowerer.is_stable_local_read(slot, cur_init);
                 let fast_local = lowerer.can_fast_local(slot);
                 lowerer.vstack.push(VirtualOp::Local {
                     slot: slot as u16,
@@ -747,6 +765,9 @@ pub(super) fn lower_with_operand_resolution(
                     let top = lowerer.vstack.pop().expect("Dup operand");
                     lowerer.prepare_effect_below(lowerer.vstack.len(), scope);
                     let base_d = lowerer.vstack.len();
+                    let math_bin_op = matches!(&top, VirtualOp::Global { name } if name == "Math")
+                        .then(|| GuardedMathBinaryOp::from_name(&key))
+                        .flatten();
                     let site_idx = lowerer.intern_named_get(key, name, cache);
                     match top {
                         VirtualOp::This { .. } => {
@@ -795,6 +816,9 @@ pub(super) fn lower_with_operand_resolution(
                             );
                             lowerer.vstack.push(VirtualOp::Reg { reg: recv_reg });
                             lowerer.vstack.push(VirtualOp::Reg { reg: callee_reg });
+                            if let Some(op) = math_bin_op {
+                                lowerer.pending_math_binary.push((base_d, op));
+                            }
                         }
                     }
                     pc_start[pc + 1] = lowerer.insts.len();
@@ -1705,7 +1729,7 @@ pub(super) fn lower_with_operand_resolution(
                     && !pinned[pc + 1]
                     && !hard_barrier[pc + 1]
                     && matches!(code_slots[pc + 1].as_ref(), Some(Op::Pop));
-                lowerer.lower_call_like(RegOp::CallResolved, argc, d - argc - 2, d, discard, scope);
+                lowerer.lower_call_resolved(argc, d - argc - 2, d, discard, scope);
                 if discard {
                     pc_start[pc + 1] = lowerer.insts.len();
                     pc += 2;

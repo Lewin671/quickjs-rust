@@ -10,7 +10,7 @@
 
 #[cfg(debug_assertions)]
 use super::exec_frame::debug_assert_inst_in_frame;
-use super::exec_frame::{ExecCtx, ExecFrameRef, PROMOTED_CALL_GUARD};
+use super::exec_frame::{ExecCtx, ExecFrameRef, PROMOTED_CALL_GUARD, stage_call_local_args};
 use super::exec_frame_calls::{move_args_5_to_8, move_args_many_cold};
 use super::{AfterPc, OpInst};
 use crate::binding::BindingCell;
@@ -134,6 +134,7 @@ impl<'c> ExecCtx<'c> {
         arg1: usize,
         argc: usize,
         dst: u16,
+        temp_flags: u8,
     ) -> Option<ExecFrameRef<'s, 'c>> {
         // SAFETY: Caller verified frame/register bounds and plan eligibility.
         unsafe {
@@ -185,19 +186,6 @@ impl<'c> ExecCtx<'c> {
             store_into_undefined_slot(&mut *callee_regs_ptr.sub(PREFIX), Value::function(func));
 
             let copy_count = argc.min(param_count);
-            if copy_count >= 1 {
-                debug_assert!(param_base + copy_count <= num_regs);
-                store_into_undefined_slot(
-                    &mut *callee_regs_ptr.add(param_base),
-                    clone_local_value(&*regs_base.add(arg0)),
-                );
-                if copy_count >= 2 {
-                    store_into_undefined_slot(
-                        &mut *callee_regs_ptr.add(param_base + 1),
-                        clone_local_value(&*regs_base.add(arg1)),
-                    );
-                }
-            }
             if lazy_args && argc >= 1 {
                 store_into_undefined_slot(
                     &mut *callee_regs_ptr.add(num_regs),
@@ -210,6 +198,17 @@ impl<'c> ExecCtx<'c> {
                     );
                 }
             }
+            debug_assert!(copy_count == 0 || param_base + copy_count <= num_regs);
+            stage_call_local_args(
+                regs_base,
+                callee_regs_ptr,
+                param_base,
+                arg0,
+                arg1,
+                argc,
+                copy_count,
+                temp_flags,
+            );
 
             let tail = if has_inline_cells {
                 self.init_inline_cells_unchecked(callee_regs_ptr, &*tpl_ptr, &*bc_ptr)

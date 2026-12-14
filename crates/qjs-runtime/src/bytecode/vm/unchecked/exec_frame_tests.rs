@@ -1241,3 +1241,31 @@ fn cold_table_reload_reentry_and_storage_growth_under_miri() {
     );
     assert!(matches!(out, Ok(v) if v.as_number().is_some()));
 }
+
+#[test]
+fn wave5a_temp_arg_calls_self_rec_captured_and_alu_under_miri() {
+    let (out, _, _) = eval_under_miri(
+        r#"
+        function outer() {
+            function fib(n) {
+                if (n <= 1) return n;
+                return fib(n - 1) + fib(n - 2);
+            }
+            function pair(a, b) { return a.v + b; }
+            function zero() { return 3; }
+            var notFn = 42;
+            var err = "";
+            try { notFn({ a: 1 }, 2 + 3); } catch (e) { err = "caught"; }
+            var rem = (7 % 3) + (3000000000 % -2147483648) + ((7 | 3) ^ (~2));
+            return fib(7) + ":" + pair({ v: 10 }, 5 + 1) + ":" + zero({ drop: 1 }, { drop: 2 }) + ":" + err + ":" + rem;
+        }
+        function gCall(x, y) { return x + y; }
+        outer() + "|" + gCall(20, 3);
+        "#,
+        64,
+    );
+    assert_eq!(
+        out,
+        Ok(Value::string_from_utf8("13:16:3:caught:852516347|23"))
+    );
+}

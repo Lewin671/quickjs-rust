@@ -8,9 +8,10 @@ use crate::bytecode::ir::{
     ArrayElementKind, ClassDefinition, ObjectRestExclusion, Op, decode_index_receiver,
 };
 use crate::bytecode::reg_code::{
-    AppendGlobalSite, FLAG_UPDATE_PRODUCE_VALUE, FunctionTemplate, NO_REG, NamedGetSite,
-    NamedSetSite, RegInst, RegOp, TemplateSite, TryHandlerDef, WithIdentSite, encode_binary_op,
-    encode_computed_name_kind, encode_object_property_meta, encode_unary_op, encode_update_op,
+    AppendGlobalSite, FLAG_CALL_ARG0_TEMP, FLAG_CALL_ARG1_TEMP, FLAG_UPDATE_PRODUCE_VALUE,
+    FunctionTemplate, NO_REG, NamedGetSite, NamedSetSite, RegInst, RegOp, TemplateSite,
+    TryHandlerDef, WithIdentSite, encode_binary_op, encode_computed_name_kind,
+    encode_object_property_meta, encode_unary_op, encode_update_op,
 };
 
 #[derive(Default)]
@@ -806,10 +807,28 @@ pub(super) fn compute_written_ranges(
                     mark(inst.a.saturating_add(1));
                 }
             }
-            RegOp::CallLocal | RegOp::CallGlobal => {
+            RegOp::CallLocal => {
                 let argc = u16::from(inst.flags & 0x03);
                 for offset in 0..=argc {
                     mark(inst.a.saturating_add(offset));
+                }
+                if argc >= 1 && (inst.flags & FLAG_CALL_ARG0_TEMP) != 0 {
+                    mark(inst.c);
+                }
+                if argc >= 2 && (inst.flags & FLAG_CALL_ARG1_TEMP) != 0 {
+                    mark(inst.imm as u16);
+                }
+            }
+            RegOp::CallGlobal => {
+                let argc = u16::from(inst.flags & 0x03);
+                for offset in 0..=argc {
+                    mark(inst.a.saturating_add(offset));
+                }
+                if argc >= 1 && (inst.flags & FLAG_CALL_ARG0_TEMP) != 0 {
+                    mark(inst.b);
+                }
+                if argc >= 2 && (inst.flags & FLAG_CALL_ARG1_TEMP) != 0 {
+                    mark(inst.c);
                 }
             }
             RegOp::AsyncIteratorComplete => {
@@ -879,6 +898,7 @@ pub(super) fn compute_written_ranges(
             | RegOp::CallDirectEvalSpread
             | RegOp::CallResolved
             | RegOp::CallResolvedGuardedMathUnary
+            | RegOp::CallResolvedGuardedMathBinary
             | RegOp::CallResolvedSpread
             | RegOp::New
             | RegOp::NewSpread

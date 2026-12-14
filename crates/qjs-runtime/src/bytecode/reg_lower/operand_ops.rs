@@ -11,11 +11,11 @@ use qjs_ast::{BinaryOp, UnaryOp};
 use crate::binding::ScopeId;
 use crate::bytecode::ir::{NamedPropertyCache, Op, PropertyNameId, decode_index_receiver};
 use crate::bytecode::reg_code::{
-    FLAG_DST_ASSIGN_LOCAL, FLAG_GET_ASSIGN_DST, FLAG_GET_KEY_LOCAL, FLAG_GET_OBJ_LOCAL,
-    FLAG_SET_DISCARD, FLAG_SET_KEY_LOCAL, FLAG_SET_NAMED_OBJ_LOCAL, FLAG_SET_NAMED_OBJ_THIS,
-    FLAG_SET_NAMED_VAL_LOCAL, FLAG_SET_OBJ_LOCAL, FLAG_SET_STRICT, FLAG_SET_VAL_LOCAL,
-    FLAG_SRC_LOCAL, FLAG_UNARY_SRC_LOCAL, NO_REG, RegInst, RegOp, encode_binary_op,
-    encode_unary_op,
+    FLAG_CALL_ARG0_TEMP, FLAG_CALL_ARG1_TEMP, FLAG_DST_ASSIGN_LOCAL, FLAG_GET_ASSIGN_DST,
+    FLAG_GET_KEY_LOCAL, FLAG_GET_OBJ_LOCAL, FLAG_SET_DISCARD, FLAG_SET_KEY_LOCAL,
+    FLAG_SET_NAMED_OBJ_LOCAL, FLAG_SET_NAMED_OBJ_THIS, FLAG_SET_NAMED_VAL_LOCAL,
+    FLAG_SET_OBJ_LOCAL, FLAG_SET_STRICT, FLAG_SET_VAL_LOCAL, FLAG_SRC_LOCAL, FLAG_UNARY_SRC_LOCAL,
+    NO_REG, RegInst, RegOp, encode_binary_op, encode_unary_op,
 };
 
 use super::operand_resolve::{CtmpAlias, DstTarget, Lowerer, VirtualOp};
@@ -527,42 +527,59 @@ impl Lowerer<'_> {
         let base_d = d - argc - 1;
         let discard_flag = if discard { 0x40 } else { 0 };
         if argc <= 2 {
-            let args_ok = (0..argc).all(|k| {
-                matches!(
-                    self.vstack[base_d + 1 + k],
-                    VirtualOp::Local {
-                        fast_local: true,
-                        ..
-                    }
-                )
-            });
+            let callee_ok = match &self.vstack[base_d] {
+                VirtualOp::Local { slot, .. } => self.can_call_local_callee(*slot as usize),
+                VirtualOp::Global { .. } => true,
+                _ => false,
+            };
+            let args_ok = callee_ok
+                && (0..argc).all(|k| {
+                    matches!(
+                        self.vstack[base_d + 1 + k],
+                        VirtualOp::Local {
+                            fast_local: true,
+                            ..
+                        } | VirtualOp::Reg { .. }
+                            | VirtualOp::Const { .. }
+                    )
+                });
             if args_ok {
-                let arg0 = if argc >= 1 {
-                    let VirtualOp::Local { slot, .. } = self.vstack[base_d + 1] else {
-                        unreachable!();
-                    };
-                    slot
-                } else {
-                    NO_REG
+                let mut raw_args: [Option<VirtualOp>; 2] = [None, None];
+                for k in (0..argc).rev() {
+                    raw_args[k] = self.vstack.pop();
+                }
+                let callee = self.vstack.pop().expect("call callee");
+                debug_assert_eq!(self.vstack.len(), base_d);
+                self.prepare_effect_below(base_d, scope);
+
+                let mut resolve_arg = |k: usize, temp_bit: u8| -> (u16, u8) {
+                    match raw_args[k].take() {
+                        None => (NO_REG, 0),
+                        Some(VirtualOp::Local { slot, .. }) => (slot, 0),
+                        Some(VirtualOp::Reg { reg }) => {
+                            debug_assert!(reg >= self.num_locals as u16);
+                            (reg, temp_bit)
+                        }
+                        Some(VirtualOp::Const { const_idx }) => {
+                            let reg = self.temp(base_d + 1 + k);
+                            self.emit(RegInst::op_a_imm(RegOp::LoadConst, reg, const_idx), scope);
+                            (reg, temp_bit)
+                        }
+                        Some(_) => unreachable!("checked arg kind"),
+                    }
                 };
-                let arg1 = if argc >= 2 {
-                    let VirtualOp::Local { slot, .. } = self.vstack[base_d + 2] else {
-                        unreachable!();
-                    };
-                    slot
-                } else {
-                    NO_REG
-                };
-                match &self.vstack[base_d] {
-                    VirtualOp::Local { slot, .. } if self.can_call_local_callee(*slot as usize) => {
-                        let callee_slot = *slot;
-                        self.vstack.truncate(base_d);
-                        self.prepare_effect_below(base_d, scope);
-                        let dst = self.temp(base_d);
+                let (arg0, arg0_flag) = resolve_arg(0, FLAG_CALL_ARG0_TEMP);
+                let (arg1, arg1_flag) = resolve_arg(1, FLAG_CALL_ARG1_TEMP);
+                let flags = (argc as u8) | discard_flag | arg0_flag | arg1_flag;
+                let dst = self.temp(base_d);
+                match callee {
+                    VirtualOp::Local {
+                        slot: callee_slot, ..
+                    } => {
                         self.emit(
                             RegInst::full(
                                 RegOp::CallLocal,
-                                (argc as u8) | discard_flag,
+                                flags,
                                 dst,
                                 callee_slot,
                                 arg0,
@@ -570,37 +587,20 @@ impl Lowerer<'_> {
                             ),
                             scope,
                         );
-                        if !discard {
-                            self.vstack.push(VirtualOp::Reg { reg: dst });
-                        }
-                        return;
                     }
-                    VirtualOp::Global { .. } => {
-                        self.vstack.truncate(base_d + 1);
-                        let Some(VirtualOp::Global { name }) = self.vstack.pop() else {
-                            unreachable!();
-                        };
-                        self.prepare_effect_below(base_d, scope);
-                        let dst = self.temp(base_d);
+                    VirtualOp::Global { name } => {
                         let sidx = self.tables.intern_string(name);
                         self.emit(
-                            RegInst::full(
-                                RegOp::CallGlobal,
-                                (argc as u8) | discard_flag,
-                                dst,
-                                arg0,
-                                arg1,
-                                sidx,
-                            ),
+                            RegInst::full(RegOp::CallGlobal, flags, dst, arg0, arg1, sidx),
                             scope,
                         );
-                        if !discard {
-                            self.vstack.push(VirtualOp::Reg { reg: dst });
-                        }
-                        return;
                     }
-                    _ => {}
+                    _ => unreachable!("checked callee kind"),
                 }
+                if !discard {
+                    self.vstack.push(VirtualOp::Reg { reg: dst });
+                }
+                return;
             }
         }
 
@@ -624,6 +624,55 @@ impl Lowerer<'_> {
         if !discard {
             self.vstack.push(VirtualOp::Reg { reg: dst });
         }
+    }
+
+    pub(super) fn prune_pending_math_binary(&mut self, op_ref: &Op, d: usize) {
+        if !self.pending_math_binary.is_empty() && !matches!(op_ref, Op::CallResolved(2)) {
+            let effect = super::stack_effect(op_ref);
+            let min_d = d.saturating_sub(effect.pops.max(effect.peek));
+            self.pending_math_binary.retain(|&(b, _)| b + 2 <= min_d);
+        }
+    }
+
+    pub(super) fn lower_call_resolved(
+        &mut self,
+        argc: usize,
+        base_d: usize,
+        d: usize,
+        discard: bool,
+        scope: ScopeId,
+    ) {
+        self.pending_math_binary.retain(|&(b, _)| b <= base_d);
+        if argc == 2
+            && let Some(&(b, math_op)) = self.pending_math_binary.last()
+            && b == base_d
+        {
+            self.pending_math_binary.pop();
+            let discard_flag = if discard { 0x40 } else { 0 };
+            self.prepare_effect_below(base_d, scope);
+            for i in base_d..d {
+                self.materialize_at(i, scope);
+            }
+            self.vstack.truncate(base_d);
+            let dst = self.temp(base_d);
+            self.emit(
+                RegInst::full(
+                    RegOp::CallResolvedGuardedMathBinary,
+                    (math_op as u8) | discard_flag,
+                    dst,
+                    dst,
+                    0,
+                    0,
+                ),
+                scope,
+            );
+            if !discard {
+                self.vstack.push(VirtualOp::Reg { reg: dst });
+            }
+            return;
+        }
+        self.pending_math_binary.retain(|&(b, _)| b < base_d);
+        self.lower_call_like(RegOp::CallResolved, argc, base_d, d, discard, scope);
     }
 
     pub(super) fn lower_call_like(

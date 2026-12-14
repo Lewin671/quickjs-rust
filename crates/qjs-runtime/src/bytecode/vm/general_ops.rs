@@ -124,6 +124,7 @@ impl Vm<'_, '_> {
             | RegOp::CallGlobal
             | RegOp::CallResolved
             | RegOp::CallResolvedGuardedMathUnary
+            | RegOp::CallResolvedGuardedMathBinary
             | RegOp::New
             | RegOp::ToPropertyKeyForAccess
             | RegOp::ToNumeric
@@ -457,6 +458,7 @@ impl Vm<'_, '_> {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     #[inline(never)]
     pub(super) fn op_call_local(
         &mut self,
@@ -465,8 +467,23 @@ impl Vm<'_, '_> {
         arg0_slot: u16,
         arg1_slot: u16,
         argc: usize,
+        temp_flags: u8,
         discard: bool,
     ) -> Result<Option<FrameExit>, RuntimeError> {
+        use super::super::reg_code::{FLAG_CALL_ARG0_TEMP, FLAG_CALL_ARG1_TEMP};
+        // Take any temp arguments out of caller registers first so they are
+        // cleared even if callee/local-arg resolution throws (or if
+        // `scratch_base + 1`/`+ 2` aliases `arg0_slot`/`arg1_slot`).
+        let temp_arg1 = if argc >= 2 && (temp_flags & FLAG_CALL_ARG1_TEMP) != 0 {
+            Some(self.take_reg(arg1_slot))
+        } else {
+            None
+        };
+        let temp_arg0 = if argc >= 1 && (temp_flags & FLAG_CALL_ARG0_TEMP) != 0 {
+            Some(self.take_reg(arg0_slot))
+        } else {
+            None
+        };
         // Load callee and arguments into Rust locals before writing into
         // `scratch_base..`: if a later argument load throws and is caught in
         // this frame, `handle_runtime_result` writes the caught exception into
@@ -477,18 +494,26 @@ impl Vm<'_, '_> {
             return Ok(None);
         };
         let arg0 = if argc >= 1 {
-            let Some(v) = self.load_local_arg_for_call(arg0_slot as usize)? else {
-                return Ok(None);
-            };
-            Some(v)
+            if let Some(v) = temp_arg0 {
+                Some(v)
+            } else {
+                let Some(v) = self.load_local_arg_for_call(arg0_slot as usize)? else {
+                    return Ok(None);
+                };
+                Some(v)
+            }
         } else {
             None
         };
         let arg1 = if argc >= 2 {
-            let Some(v) = self.load_local_arg_for_call(arg1_slot as usize)? else {
-                return Ok(None);
-            };
-            Some(v)
+            if let Some(v) = temp_arg1 {
+                Some(v)
+            } else {
+                let Some(v) = self.load_local_arg_for_call(arg1_slot as usize)? else {
+                    return Ok(None);
+                };
+                Some(v)
+            }
         } else {
             None
         };
@@ -512,24 +537,44 @@ impl Vm<'_, '_> {
         arg0_slot: u16,
         arg1_slot: u16,
         argc: usize,
+        temp_flags: u8,
         discard: bool,
     ) -> Result<Option<FrameExit>, RuntimeError> {
+        use super::super::reg_code::{FLAG_CALL_ARG0_TEMP, FLAG_CALL_ARG1_TEMP};
+        let temp_arg1 = if argc >= 2 && (temp_flags & FLAG_CALL_ARG1_TEMP) != 0 {
+            Some(self.take_reg(arg1_slot))
+        } else {
+            None
+        };
+        let temp_arg0 = if argc >= 1 && (temp_flags & FLAG_CALL_ARG0_TEMP) != 0 {
+            Some(self.take_reg(arg0_slot))
+        } else {
+            None
+        };
         let Some(callee) = self.eval_load_global_value(name, cache)? else {
             return Ok(None);
         };
         let arg0 = if argc >= 1 {
-            let Some(v) = self.load_local_arg_for_call(arg0_slot as usize)? else {
-                return Ok(None);
-            };
-            Some(v)
+            if let Some(v) = temp_arg0 {
+                Some(v)
+            } else {
+                let Some(v) = self.load_local_arg_for_call(arg0_slot as usize)? else {
+                    return Ok(None);
+                };
+                Some(v)
+            }
         } else {
             None
         };
         let arg1 = if argc >= 2 {
-            let Some(v) = self.load_local_arg_for_call(arg1_slot as usize)? else {
-                return Ok(None);
-            };
-            Some(v)
+            if let Some(v) = temp_arg1 {
+                Some(v)
+            } else {
+                let Some(v) = self.load_local_arg_for_call(arg1_slot as usize)? else {
+                    return Ok(None);
+                };
+                Some(v)
+            }
         } else {
             None
         };

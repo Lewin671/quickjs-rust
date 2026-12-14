@@ -99,6 +99,101 @@ fn multi_arg_calls_5_to_12_preserve_primitives_heap_values_and_arity_mismatches(
     );
 }
 
+#[test]
+fn call_local_and_call_global_temp_const_args_self_rec_and_tdz_safety() {
+    // 1. Self-recursive FAST_CAPTURED_CELLS CallLocal with temp args (`fib(n-1) + fib(n-2)`),
+    //    nested 2-level hoisted-readonly closure, const & temp args, heap temps, and extra args.
+    result(
+        "function outer() { \
+           function fib(n) { return n <= 1 ? n : fib(n - 1) + fib(n - 2); } \
+           function take0() { return 7; } \
+           function take1(a) { return a.v + 1; } \
+           function take2(a, b) { return a + b; } \
+           function mid(x) { \
+             function deep(y) { return fib(y - 1) + take2(x + 1, 10); } \
+             return deep(x); \
+           } \
+           var r0 = take0({ drop: 1 }, 99); \
+           var r1 = take1({ v: 40 }, { drop: 2 }); \
+           var r2 = take2(3 + 4, 100); \
+           return fib(12) + ':' + r0 + ':' + r1 + ':' + r2 + ':' + mid(8); \
+         } \
+         outer()",
+        "144:7:41:107:32",
+    );
+
+    // 2. CallGlobal with temp & const args (0, 1, 2 args, extra args, native callee).
+    result(
+        "function g0() { return 5; } \
+         function g1(a) { return a.x * 2; } \
+         function g2(a, b) { return a * 10 + b; } \
+         function runGlobal(k) { \
+           return g0(k + 1, { dead: 1 }) + ':' + g1({ x: k + 2 }, 99) + ':' + g2(k + 1, 7) + ':' + g2(3, k + 4); \
+         } \
+         runGlobal(5)",
+        "5:14:67:39",
+    );
+
+    // 3. Phase-1 bailouts to Phase-2 with temp/const args (non-function, Proxy, generator, stack limit)
+    //    must preserve temp arguments intact on fallback and clear them cleanly after throwing/returning.
+    result(
+        "function bailouts(n) { \
+           var notFn = 123; \
+           var err1 = ''; \
+           try { notFn(n + 1, { a: 2 }); } catch (e) { err1 = e.name; } \
+           var p = new Proxy(function (x, y) { return x + y.v; }, { \
+             apply(target, thisArg, args) { return target(args[0] * 2, args[1]); } \
+           }); \
+           var pr = p(n + 1, { v: 10 }); \
+           function* gen(a, b) { yield a + b; } \
+           var gr = gen(n + 2, 5).next().value; \
+           function boom(k) { return boom(k + 1, { tag: k }); } \
+           var err2 = ''; \
+           try { boom(0); } catch (e) { err2 = e.name; } \
+           var nativeLocal = Math.max; \
+           var nr = nativeLocal(n + 3, 2); \
+           return err1 + ':' + pr + ':' + gr + ':' + err2 + ':' + nr; \
+         } \
+         bailouts(4)",
+        "TypeError:20:11:RangeError:7",
+    );
+
+    // 4. CRITICAL TDZ negative test: calling a lexical `const`/`let` upvalue before its
+    //    declaration MUST throw ReferenceError BEFORE evaluating argument expressions.
+    result(
+        "function outerConst() { \
+           let side = 0; \
+           function inner() { return c((side = 1)); } \
+           let err = ''; \
+           try { inner(); } catch (e) { err = e.name; } \
+           const c = () => 99; \
+           return err + ':' + side + ':' + inner() + ':' + side; \
+         } \
+         function outerLet() { \
+           let side = 0; \
+           function inner() { return l((side = 2), 10); } \
+           let err = ''; \
+           try { inner(); } catch (e) { err = e.name; } \
+           let l = (a, b) => a + b; \
+           return err + ':' + side + ':' + inner() + ':' + side; \
+         } \
+         outerConst() + '|' + outerLet()",
+        "ReferenceError:0:99:1|ReferenceError:0:12:2",
+    );
+
+    // 5. Mutable hoisted function negative test: mutating `f` during argument evaluation
+    //    must still invoke the original `f` fetched before evaluating the argument.
+    result(
+        "function outerMut() { \
+           function f(x) { return x + 1; } \
+           function run() { return f((f = () => 999, 10)); } \
+           return run() + ':' + f(10); \
+         } \
+         outerMut()",
+        "11:999",
+    );
+}
+
 #[cfg(feature = "perf-counters")]
 mod tiers {
     //! Polymorphic method calls push onto the single VM's explicit frame stack.

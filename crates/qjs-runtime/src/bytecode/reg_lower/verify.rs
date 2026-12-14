@@ -45,16 +45,17 @@
 use crate::bytecode::ir::Local;
 use crate::bytecode::reg_code::{
     BIN_STATIC_IMM, FLAG_BIN_ASSIGN_DST, FLAG_BIN_CONST_STATIC, FLAG_BIN_LHS_LOCAL,
-    FLAG_BIN_OP_MASK, FLAG_BIN_RHS_LOCAL, FLAG_CMP_CONST_STATIC, FLAG_CMP_LHS_LOCAL,
-    FLAG_CMP_OP_MASK, FLAG_CMP_POP_FALLTHROUGH, FLAG_CMP_RHS_LOCAL, FLAG_DST_ASSIGN_LOCAL,
-    FLAG_GET_ASSIGN_DST, FLAG_GET_KEY_LOCAL, FLAG_GET_NAMED_STATIC, FLAG_GET_OBJ_LOCAL,
-    FLAG_GET_PROP_STATIC, FLAG_LOCAL_OP_STATIC, FLAG_SET_DISCARD, FLAG_SET_KEY_LOCAL,
-    FLAG_SET_NAMED_OBJ_LOCAL, FLAG_SET_NAMED_OBJ_THIS, FLAG_SET_NAMED_STATIC,
-    FLAG_SET_NAMED_VAL_LOCAL, FLAG_SET_OBJ_LOCAL, FLAG_SET_PROP_STATIC, FLAG_SET_STRICT,
-    FLAG_SET_VAL_LOCAL, FLAG_SPEC_BIN_STATIC, FLAG_SPEC_CMP_STATIC, FLAG_SRC_LOCAL,
-    FLAG_SRC_STATIC, FLAG_STORE_CONST_ASSIGN, FLAG_UNARY_OP_MASK, FLAG_UNARY_SRC_LOCAL,
-    FLAG_UNARY_STATIC, FLAG_UPDATE_OP_MASK, FLAG_UPDATE_POSTFIX, FLAG_UPDATE_PRODUCE_VALUE,
-    FLAG_UPDATE_STATIC, NO_REG, RegInst, RegOp,
+    FLAG_BIN_OP_MASK, FLAG_BIN_RHS_LOCAL, FLAG_CALL_ARG0_TEMP, FLAG_CALL_ARG1_TEMP,
+    FLAG_CMP_CONST_STATIC, FLAG_CMP_LHS_LOCAL, FLAG_CMP_OP_MASK, FLAG_CMP_POP_FALLTHROUGH,
+    FLAG_CMP_RHS_LOCAL, FLAG_DST_ASSIGN_LOCAL, FLAG_GET_ASSIGN_DST, FLAG_GET_KEY_LOCAL,
+    FLAG_GET_NAMED_STATIC, FLAG_GET_OBJ_LOCAL, FLAG_GET_PROP_STATIC, FLAG_LOCAL_OP_STATIC,
+    FLAG_MATH_BIN_OP_MASK, FLAG_SET_DISCARD, FLAG_SET_KEY_LOCAL, FLAG_SET_NAMED_OBJ_LOCAL,
+    FLAG_SET_NAMED_OBJ_THIS, FLAG_SET_NAMED_STATIC, FLAG_SET_NAMED_VAL_LOCAL, FLAG_SET_OBJ_LOCAL,
+    FLAG_SET_PROP_STATIC, FLAG_SET_STRICT, FLAG_SET_VAL_LOCAL, FLAG_SPEC_BIN_STATIC,
+    FLAG_SPEC_CMP_STATIC, FLAG_SRC_LOCAL, FLAG_SRC_STATIC, FLAG_STORE_CONST_ASSIGN,
+    FLAG_UNARY_OP_MASK, FLAG_UNARY_SRC_LOCAL, FLAG_UNARY_STATIC, FLAG_UPDATE_OP_MASK,
+    FLAG_UPDATE_POSTFIX, FLAG_UPDATE_PRODUCE_VALUE, FLAG_UPDATE_STATIC, GuardedMathBinaryOp,
+    NO_REG, RegInst, RegOp,
 };
 
 use super::single_op::SideTables;
@@ -671,39 +672,104 @@ pub(super) fn verify_reg_code(
             }
             RegOp::CallLocal => {
                 assert_eq!(
-                    inst.flags & !(0x03 | 0x40),
+                    inst.flags & !(0x03 | 0x40 | FLAG_CALL_ARG0_TEMP | FLAG_CALL_ARG1_TEMP),
                     0,
                     "reserved flags on CallLocal at pc {pc}: {:#x}",
                     inst.flags
                 );
                 let argc = usize::from(inst.flags & 0x03);
                 assert!(argc <= 2);
+                let arg0_temp = (inst.flags & FLAG_CALL_ARG0_TEMP) != 0;
+                let arg1_temp = (inst.flags & FLAG_CALL_ARG1_TEMP) != 0;
+                assert!(
+                    argc >= 1 || !arg0_temp,
+                    "CallLocal arg0_temp set with argc=0 at pc {pc}"
+                );
+                assert!(
+                    argc >= 2 || !arg1_temp,
+                    "CallLocal arg1_temp set with argc<2 at pc {pc}"
+                );
+                assert!(
+                    !(argc >= 2 && arg0_temp && arg1_temp && inst.c == inst.imm as u16),
+                    "CallLocal duplicate temp args at pc {pc}"
+                );
                 check_local_128(inst.b, "CallLocal callee");
                 if argc >= 1 {
-                    check_local_128(inst.c, "CallLocal arg0");
+                    if arg0_temp {
+                        check_temp_dst(inst.c, reachable, "CallLocal arg0 temp");
+                    } else {
+                        check_local_128(inst.c, "CallLocal arg0");
+                    }
                 }
                 if argc >= 2 {
-                    check_local_128(inst.imm as u16, "CallLocal arg1");
+                    assert!(inst.imm <= u32::from(u16::MAX));
+                    if arg1_temp {
+                        check_temp_dst(inst.imm as u16, reachable, "CallLocal arg1 temp");
+                    } else {
+                        check_local_128(inst.imm as u16, "CallLocal arg1");
+                    }
                 }
                 check_written(inst.a, "CallLocal dst");
             }
             RegOp::CallGlobal => {
                 assert_eq!(
-                    inst.flags & !(0x03 | 0x40),
+                    inst.flags & !(0x03 | 0x40 | FLAG_CALL_ARG0_TEMP | FLAG_CALL_ARG1_TEMP),
                     0,
                     "reserved flags on CallGlobal at pc {pc}: {:#x}",
                     inst.flags
                 );
                 let argc = usize::from(inst.flags & 0x03);
                 assert!(argc <= 2);
+                let arg0_temp = (inst.flags & FLAG_CALL_ARG0_TEMP) != 0;
+                let arg1_temp = (inst.flags & FLAG_CALL_ARG1_TEMP) != 0;
+                assert!(
+                    argc >= 1 || !arg0_temp,
+                    "CallGlobal arg0_temp set with argc=0 at pc {pc}"
+                );
+                assert!(
+                    argc >= 2 || !arg1_temp,
+                    "CallGlobal arg1_temp set with argc<2 at pc {pc}"
+                );
                 assert!((inst.imm as usize) < tables.strings.len());
+                assert!(
+                    !(argc >= 2 && arg0_temp && arg1_temp && inst.b == inst.c),
+                    "CallGlobal duplicate temp args at pc {pc}"
+                );
                 if argc >= 1 {
-                    check_local_128(inst.b, "CallGlobal arg0");
+                    if arg0_temp {
+                        check_temp_dst(inst.b, reachable, "CallGlobal arg0 temp");
+                    } else {
+                        check_local_128(inst.b, "CallGlobal arg0");
+                    }
                 }
                 if argc >= 2 {
-                    check_local_128(inst.c, "CallGlobal arg1");
+                    if arg1_temp {
+                        check_temp_dst(inst.c, reachable, "CallGlobal arg1 temp");
+                    } else {
+                        check_local_128(inst.c, "CallGlobal arg1");
+                    }
                 }
                 check_written(inst.a, "CallGlobal dst");
+            }
+            RegOp::CallResolvedGuardedMathBinary => {
+                assert_eq!(
+                    inst.flags & !(FLAG_MATH_BIN_OP_MASK | 0x40),
+                    0,
+                    "reserved flags on CallResolvedGuardedMathBinary at pc {pc}: {:#x}",
+                    inst.flags
+                );
+                assert!(
+                    GuardedMathBinaryOp::from_code(inst.flags & FLAG_MATH_BIN_OP_MASK).is_some(),
+                    "invalid math binary op on CallResolvedGuardedMathBinary at pc {pc}: {:#x}",
+                    inst.flags
+                );
+                assert!(
+                    usize::from(inst.b).saturating_add(4) <= usize::from(num_registers),
+                    "CallResolvedGuardedMathBinary window out of bounds at pc {pc}: base={} num_registers={num_registers}",
+                    inst.b
+                );
+                check_temp_dst(inst.a, reachable, "CallResolvedGuardedMathBinary dst");
+                check_written(inst.a, "CallResolvedGuardedMathBinary dst");
             }
             RegOp::LoadLocal
             | RegOp::LoadConst

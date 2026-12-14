@@ -554,6 +554,18 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                 }
                                 break 'dispatch;
                             }
+                            RegOp::CallResolvedGuardedMathBinary => {
+                                let inst = fetched
+                                    .narrow::<{ RegOp::CallResolvedGuardedMathBinary as u8 }>();
+                                crate::diagnostics::count!(dispatched_call_construct_ops);
+                                if vm_call::try_guarded_math_binary_in_regs(
+                                    regs.as_slice_mut(&frame.tables()),
+                                    inst.raw(),
+                                ) {
+                                    break 'seq inst.step();
+                                }
+                                break 'dispatch;
+                            }
                             RegOp::Unary => {
                                 let inst = fetched.narrow::<{ RegOp::Unary as u8 }>();
                                 crate::diagnostics::count!(dispatched_numeric_ops);

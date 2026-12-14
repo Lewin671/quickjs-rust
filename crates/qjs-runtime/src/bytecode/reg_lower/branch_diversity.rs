@@ -282,6 +282,7 @@ pub(super) fn executed_path_signature(inst: RegInst) -> u16 {
         | RegOp::CallDirectEvalSpread
         | RegOp::CallResolved
         | RegOp::CallResolvedGuardedMathUnary
+        | RegOp::CallResolvedGuardedMathBinary
         | RegOp::CallResolvedSpread
         | RegOp::New
         | RegOp::NewSpread
@@ -467,6 +468,7 @@ pub(super) fn withhold_cost(inst: RegInst) -> u8 {
         | RegOp::CallDirectEvalSpread
         | RegOp::CallResolved
         | RegOp::CallResolvedGuardedMathUnary
+        | RegOp::CallResolvedGuardedMathBinary
         | RegOp::CallResolvedSpread
         | RegOp::New
         | RegOp::NewSpread

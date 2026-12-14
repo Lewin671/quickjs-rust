@@ -89,8 +89,8 @@ pub(super) fn compute_promote_ro_upvalues(
     received_upvalue_mask: u128,
 ) -> bool {
     use crate::bytecode::reg_code::{
-        FLAG_BIN_LHS_LOCAL, FLAG_BIN_RHS_LOCAL, FLAG_CMP_LHS_LOCAL, FLAG_CMP_RHS_LOCAL,
-        FLAG_SRC_LOCAL, FLAG_UNARY_SRC_LOCAL, RegOp,
+        FLAG_BIN_LHS_LOCAL, FLAG_BIN_RHS_LOCAL, FLAG_CALL_ARG0_TEMP, FLAG_CALL_ARG1_TEMP,
+        FLAG_CMP_LHS_LOCAL, FLAG_CMP_RHS_LOCAL, FLAG_SRC_LOCAL, FLAG_UNARY_SRC_LOCAL, RegOp,
     };
     if received_upvalues_len == 0 || received_upvalues_len > 8 || (received_upvalue_mask >> 64) != 0
     {
@@ -152,8 +152,11 @@ pub(super) fn compute_promote_ro_upvalues(
             RegOp::CallLocal => {
                 let argc = inst.flags & 0x03;
                 if has_ro(inst.b)
-                    || (argc >= 1 && has_ro(inst.c))
-                    || (argc >= 2 && inst.imm < 64 && has_ro(inst.imm as u16))
+                    || (argc >= 1 && (inst.flags & FLAG_CALL_ARG0_TEMP) == 0 && has_ro(inst.c))
+                    || (argc >= 2
+                        && (inst.flags & FLAG_CALL_ARG1_TEMP) == 0
+                        && inst.imm < 64
+                        && has_ro(inst.imm as u16))
                 {
                     reads_ro = true;
                 }

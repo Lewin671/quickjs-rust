@@ -15,7 +15,7 @@ use crate::{
     array_prototype, function_delete_own_js_property, function_delete_own_symbol_property,
     function_own_js_property_descriptor, function_own_property_names,
     inherited_primitive_prototype_js_descriptor, property_value_key,
-    property_value_key_with_receiver, string, symbol, to_int32_number,
+    property_value_key_with_receiver, string, symbol,
 };
 
 use super::vm::Vm;
@@ -1696,11 +1696,19 @@ pub(super) fn eval_number_binary_code_into(
         1 => left - right,
         2 => left * right,
         3 => left / right,
-        4 => fast_number_binary_rem_pow_f64(left, BinaryOp::Rem, right),
+        4 => {
+            let li = left as u32;
+            let ri = right as i32;
+            if left.is_sign_positive() && (li as f64) == left && ri != 0 && (ri as f64) == right {
+                f64::from(li % ri.unsigned_abs())
+            } else {
+                fast_number_binary_rem_pow_f64(left, BinaryOp::Rem, right)
+            }
+        }
         5 => fast_number_binary_rem_pow_f64(left, BinaryOp::Pow, right),
         6 | 7 | 8 | 13 | 14 | 15 => {
-            let l = to_int32_number(left);
-            let r = to_int32_number(right);
+            let l = super::vm::unchecked::to_int32_fast(left);
+            let r = super::vm::unchecked::to_int32_fast(right);
             if op_code >= 13 {
                 if op_code == 13 {
                     f64::from(l & r)
@@ -1805,7 +1813,7 @@ pub(super) fn eval_number_unary_into<'s>(
     let result = match op {
         UnaryOp::Plus => number,
         UnaryOp::Minus => -number,
-        UnaryOp::BitwiseNot => f64::from(!to_int32_number(number)),
+        UnaryOp::BitwiseNot => f64::from(!super::vm::unchecked::to_int32_fast(number)),
         _ => return false,
     };
     super::frame_bank::store_number_slot(regs.get_mut(dst), result);
@@ -1824,7 +1832,9 @@ pub(super) fn fast_number_unary(op: UnaryOp, argument: &Value) -> Option<Value> 
     let value = match op {
         UnaryOp::Plus => Value::number(number),
         UnaryOp::Minus => Value::number(-number),
-        UnaryOp::BitwiseNot => Value::number(f64::from(!to_int32_number(number))),
+        UnaryOp::BitwiseNot => {
+            Value::number(f64::from(!super::vm::unchecked::to_int32_fast(number)))
+        }
         _ => return None,
     };
     Some(value)

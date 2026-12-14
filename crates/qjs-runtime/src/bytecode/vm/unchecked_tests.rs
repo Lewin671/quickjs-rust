@@ -110,12 +110,12 @@ fn walks_every_reg_op_and_enforces_op_spec_table() {
         let valid = RegInst::full(op, 0, 0, 0, 0, 0);
         let stream = vec![valid, RegInst::op_a(RegOp::Return, 0)].into_boxed_slice();
         assert!(
-            verify_with_counts(stream, 2, 1, 1, 1, 1).is_ok(),
+            verify_with_counts(stream, 4, 1, 1, 1, 1).is_ok(),
             "valid instruction for {op:?} failed verification"
         );
 
         let solo = vec![valid].into_boxed_slice();
-        let solo_res = verify_with_counts(solo, 2, 1, 1, 1, 1);
+        let solo_res = verify_with_counts(solo, 4, 1, 1, 1, 1);
         if spec.terminator {
             assert!(solo_res.is_ok(), "terminator {op:?} rejected solo");
         } else {
@@ -1266,4 +1266,72 @@ fn verifies_call_operand_and_cache_bounds() {
             "NO_REG dst should be accepted for {op:?}"
         );
     }
+
+    // CallLocal / CallGlobal with temp-arg flags validate register bounds.
+    use crate::bytecode::reg_code::{FLAG_CALL_ARG0_TEMP, FLAG_CALL_ARG1_TEMP};
+    let ok_temp_calls = vec![
+        RegInst::full(
+            RegOp::CallLocal,
+            2 | FLAG_CALL_ARG0_TEMP | FLAG_CALL_ARG1_TEMP,
+            1,
+            0,
+            2,
+            3,
+        ),
+        RegInst::full(
+            RegOp::CallGlobal,
+            2 | FLAG_CALL_ARG0_TEMP | FLAG_CALL_ARG1_TEMP,
+            1,
+            2,
+            3,
+            0,
+        ),
+        RegInst::op_a(RegOp::Return, 0),
+    ]
+    .into_boxed_slice();
+    assert!(verify_with_counts(ok_temp_calls, 4, 0, 0, 0, 1).is_ok());
+
+    let bad_temp_global = vec![
+        RegInst::full(
+            RegOp::CallGlobal,
+            2 | FLAG_CALL_ARG0_TEMP | FLAG_CALL_ARG1_TEMP,
+            1,
+            2,
+            4,
+            0,
+        ),
+        RegInst::op_a(RegOp::Return, 0),
+    ]
+    .into_boxed_slice();
+    assert_eq!(
+        verify_with_counts(bad_temp_global, 4, 0, 0, 0, 1).unwrap_err(),
+        VerifyError::RegOutOfBounds {
+            pc: 0,
+            reg: 4,
+            num_registers: 4,
+        }
+    );
+
+    // CallResolvedGuardedMathBinary validates dst (when not discarded) and base..base + 4.
+    let ok_math_bin = vec![
+        RegInst::full(RegOp::CallResolvedGuardedMathBinary, 0, 0, 0, 0, 0),
+        RegInst::full(RegOp::CallResolvedGuardedMathBinary, 0x40 | 4, 99, 0, 0, 0),
+        RegInst::op_a(RegOp::Return, 0),
+    ]
+    .into_boxed_slice();
+    assert!(verify_with_counts(ok_math_bin, 4, 0, 0, 0, 0).is_ok());
+
+    let bad_math_bin_window = vec![
+        RegInst::full(RegOp::CallResolvedGuardedMathBinary, 0, 0, 1, 0, 0),
+        RegInst::op_a(RegOp::Return, 0),
+    ]
+    .into_boxed_slice();
+    assert_eq!(
+        verify_with_counts(bad_math_bin_window, 4, 0, 0, 0, 0).unwrap_err(),
+        VerifyError::RegOutOfBounds {
+            pc: 0,
+            reg: 4,
+            num_registers: 4,
+        }
+    );
 }

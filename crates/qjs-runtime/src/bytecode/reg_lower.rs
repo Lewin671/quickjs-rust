@@ -27,6 +27,7 @@ mod operand_ops;
 mod operand_resolve;
 mod single_op;
 mod static_locals;
+mod upvalue_call_fuse;
 #[cfg(any(debug_assertions, test))]
 mod verify;
 use operand_resolve::lower_with_operand_resolution;
@@ -362,7 +363,7 @@ fn is_fusable_compare(op: BinaryOp) -> bool {
 }
 
 pub(super) fn verify_and_lower(
-    code: Vec<Op>,
+    mut code: Vec<Op>,
     plan: &mut BindingPlan,
     locals: &[Local],
     global_scope: bool,
@@ -370,6 +371,7 @@ pub(super) fn verify_and_lower(
     elide_prologue_end: bool,
     static_proof: &StaticLocalProof,
 ) -> RegCode {
+    upvalue_call_fuse::fuse_child_hoisted_readonly_calls(&mut code, plan, locals, global_scope);
     let num_constants = constants.len();
     let num_locals = locals.len();
     let len = code.len();

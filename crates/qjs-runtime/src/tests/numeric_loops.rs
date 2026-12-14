@@ -1116,3 +1116,107 @@ fn partial_mask_binary_compare_and_unary_edge_cases() {
         "19516352|11:8:aaa|-1/0/0/true,-1/0/0/true,-2/-1/1/false,0/1/-1/false,-2/-1.5/1.5/false,-2147483648/-2147483647/2147483647/false,2147483647/-2147483648/2147483648/false,2147483647/2147483648/-2147483648/false,-1/NaN/NaN/true,-1/-Infinity/Infinity/false,-1/Infinity/-Infinity/false",
     );
 }
+
+#[test]
+fn guarded_math_binary_semantics_fallback_and_invalidation() {
+    assert_string(
+        r#"
+        function runNumbers() {
+            let acc = 0;
+            for (let i = 1; i <= 5; i++) {
+                acc += Math.pow(i, 2);
+                acc += Math.imul(i, -3);
+                acc += Math.min(i, 3);
+                acc += Math.max(i, 3);
+                Math.pow(i, 3); // discarded result
+            }
+            const nested = Math.min(Math.max(2, 5), 4);
+            const minZero = Object.is(Math.min(-0, 0), -0) && Object.is(Math.min(0, -0), -0);
+            const maxZero = Object.is(Math.max(-0, 0), 0) && Object.is(Math.max(0, -0), 0);
+            const nanChecks = Number.isNaN(Math.min(NaN, 1))
+                && Number.isNaN(Math.min(1, NaN))
+                && Number.isNaN(Math.max(NaN, 1))
+                && Number.isNaN(Math.max(1, NaN));
+            const atanZero = Object.is(Math.atan2(-0, 0), -0) && Object.is(Math.atan2(0, 0), 0);
+            const atanPi = Math.round(Math.atan2(1, 0) * 1000);
+            const imulBig = Math.imul(0xffffffff, 5);
+            return acc + ":" + nested + ":" + minZero + ":" + maxZero + ":" + nanChecks + ":" + atanZero + ":" + atanPi + ":" + imulBig;
+        }
+        function runValueOfFallback() {
+            const log = [];
+            const a = { valueOf() { log.push("a"); return 2; } };
+            const b = { valueOf() { log.push("b"); return 5; } };
+            const p = Math.pow(a, b);
+            const m = Math.imul(a, 3);
+            const mn = Math.min(10, b);
+            return p + ":" + m + ":" + mn + ":" + log.join(",");
+        }
+        function runMonkeyPatch() {
+            const origPow = Math.pow;
+            const origMax = Math.max;
+            let out = [];
+            Math.pow = (a, b) => a + b;
+            out.push(Math.pow(2, 5));
+            Math.pow = origMax;
+            out.push(Math.pow(2, 5));
+            Math.pow = origPow.bind(null, 2);
+            out.push(Math.pow(3, 999));
+            Math.pow = origPow;
+            out.push(Math.pow(2, 5));
+            return out.join(",");
+        }
+        function runShadowedMath() {
+            const Math = { pow: (a, b) => a - b };
+            return Math.pow(10, 3);
+        }
+        runNumbers() + "|" + runValueOfFallback() + "|" + runMonkeyPatch() + "|" + runShadowedMath();
+        "#,
+        "40:4:true:true:true:true:1571:-5|32:6:5:a,b,a,b|7,5,8,32|7",
+    );
+}
+
+#[test]
+fn fast_int32_bitwise_and_non_negative_integer_rem_edge_cases() {
+    assert_string(
+        r#"
+        function remEdges() {
+            const negZero = -0;
+            const negSix = -6;
+            const posSix = 6;
+            const posSeven = 7;
+            const negThree = -3;
+            const posThree = 3;
+            const minI32 = -2147483648;
+            const bigU32 = 3000000000;
+            const two32 = 4294967296;
+            const zero = 0;
+            return [
+                Object.is(negZero % posThree, -0),
+                Object.is(negSix % posThree, -0),
+                Object.is(posSix % negThree, 0),
+                Object.is(zero % negThree, 0),
+                posSeven % posThree,
+                Number.isNaN(posSeven % zero),
+                Number.isNaN(posSeven % negZero),
+                posSeven % minI32,
+                bigU32 % minI32,
+                two32 % posThree,
+                7.5 % 2,
+                Number.isNaN(Infinity % posThree),
+                posSeven % Infinity,
+            ].join(",");
+        }
+        function bitEdges() {
+            const vals = [NaN, Infinity, -Infinity, 0, -0, 1.9, -1.9, 2147483648, -2147483648, 4294967295, 4294967296, 9007199254740991];
+            const out = [];
+            for (let i = 0; i < vals.length; i++) {
+                const v = vals[i];
+                out.push((v | 0) + "/" + (v & -1) + "/" + (v ^ 0) + "/" + (v << 1) + "/" + (v >> 1) + "/" + (v >>> 1) + "/" + (~v));
+            }
+            return out.join(";");
+        }
+        remEdges() + "|" + bitEdges();
+        "#,
+        "true,true,true,true,1,true,true,7,852516352,1,1.5,true,7|0/0/0/0/0/0/-1;0/0/0/0/0/0/-1;0/0/0/0/0/0/-1;0/0/0/0/0/0/-1;0/0/0/0/0/0/-1;1/1/1/2/0/0/-2;-1/-1/-1/-2/-1/2147483647/0;-2147483648/-2147483648/-2147483648/0/-1073741824/1073741824/2147483647;-2147483648/-2147483648/-2147483648/0/-1073741824/1073741824/2147483647;-1/-1/-1/-2/-1/2147483647/0;0/0/0/0/0/0/-1;-1/-1/-1/-2/-1/2147483647/0",
+    );
+}

@@ -30,6 +30,8 @@ use super::frame_bank::{
 use super::frame_stack::FrameExit;
 use super::vm::Vm;
 
+pub(super) use super::vm_call_fast::try_guarded_math_binary_in_regs;
+
 #[cfg(test)]
 thread_local! {
     static GUARDED_MATH_UNARY_HITS: Cell<usize> = const { Cell::new(0) };
@@ -670,6 +672,16 @@ impl Vm<'_, '_> {
             return Ok(None);
         }
         self.call_resolved(dst, base, 1)
+    }
+
+    pub(super) fn call_resolved_guarded_math_binary(
+        &mut self,
+        inst: super::reg_code::RegInst,
+    ) -> Result<Option<FrameExit>, RuntimeError> {
+        if try_guarded_math_binary_in_regs(self.regs_mut(), &inst) {
+            return Ok(None);
+        }
+        self.call_resolved_with_discard(inst.a, inst.b, 2, (inst.flags & 0x40) != 0)
     }
 
     pub(super) fn call_spread(
