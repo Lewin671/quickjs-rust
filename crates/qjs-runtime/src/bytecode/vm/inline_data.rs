@@ -109,9 +109,9 @@ fn set_local_under_128(
 mod binary;
 
 pub(super) use binary::{
-    finish_num_bin_hot, finish_num_cmp_hot, try_binary_const_miss, try_binary_miss,
+    finish_num_bin_hot, try_binary_const_miss, try_binary_miss, try_compare_const_jump_false,
     try_compare_const_jump_false_general, try_compare_global_const_jump_false,
-    try_compare_jump_false_general, try_strict_eq_fast,
+    try_compare_jump_false, try_compare_jump_false_general, try_strict_eq_fast,
 };
 
 #[path = "inline_data_global.rs"]
@@ -407,7 +407,7 @@ fn try_private_store_miss<'s, 'c>(
     try_store_local_slow(regs_slice, frame.active_access(), meta, slot, src)
 }
 
-#[inline(never)]
+#[inline(always)]
 fn try_private_store_local_src(
     regs: &mut [Value],
     mut active: ActiveAccess<'_>,
@@ -460,7 +460,7 @@ fn try_private_store_local_src(
     false
 }
 
-#[inline(never)]
+#[inline(always)]
 fn try_store_local_slow(
     regs: &mut [Value],
     mut active: ActiveAccess<'_>,
@@ -599,7 +599,7 @@ fn try_store_const_local_miss<'s, 'c>(
     )
 }
 
-#[inline(never)]
+#[inline(always)]
 fn try_store_const_local_slow(
     regs: &mut [Value],
     mut active: ActiveAccess<'_>,
@@ -982,10 +982,9 @@ pub(super) fn try_fast_to_property_key_for_access<'s, 'c>(
 }
 
 /// Zero-push 3-GPR single-level router for secondary Phase-1 non-terminator
-/// opcodes (`IteratorStep`, `BindingBoundary`, `RequireObjectCoercible`,
-/// `NewObjectLiteral`, `NewObjectDataLiteral`, `NewArray`, `NewConstArray`,
-/// `Typeof`, `ForInKeyIsEnumerable`, `GetIterator`, `IteratorClose`,
-/// `RequireCallable`).
+/// opcodes (`IteratorStep`, `BindingBoundary`, `NewObjectLiteral`,
+/// `NewObjectDataLiteral`, `NewArray`, `NewConstArray`, `Typeof`,
+/// `ForInKeyIsEnumerable`, `GetIterator`, `IteratorClose`, `RequireCallable`).
 ///
 /// Takes 3 pointer-sized arguments by value (`regs`, `frame`, `inst`) so x86_64
 /// SysV emits zero stack arguments, never takes `&mut regs`, and keeps `ctx`
@@ -1048,17 +1047,6 @@ pub(super) fn try_inline_general_op<'s, 'c>(
                 raw,
                 &frame.bytecode().reg_code,
             )
-        }
-        RegOp::RequireObjectCoercible => {
-            let inst = inst.narrow::<{ RegOp::RequireObjectCoercible as u8 }>();
-            let src = inst.reg_a();
-            let flags = inst.flags();
-            if (flags & FLAG_SRC_LOCAL) != 0
-                && !frame.active_ref().get().fast_read_slot_hot(src.idx())
-            {
-                return false;
-            }
-            !regs.get(src).is_nullish()
         }
         RegOp::RequireCallable => {
             let tables = frame.tables();

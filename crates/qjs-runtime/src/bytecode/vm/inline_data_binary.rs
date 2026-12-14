@@ -242,9 +242,10 @@ pub(in crate::bytecode::vm) fn try_strict_eq_fast(left: &Value, right: &Value) -
 }
 
 /// Shared 3-GPR out-of-line miss handler for `Add`/`Sub`/`Mul`/`Binary`:
-/// handles `FAST_CAPTURED_CELLS` numeric reads into fast/temp destinations as
-/// a tiny leaf path and sibling-tail-calls `try_binary_miss_cold` for partial
-/// masks, non-number ops, and captured/global fallbacks.
+/// handles `fast_ok` non-number ops (`try_non_number_binary_fast`) and
+/// `FAST_CAPTURED_CELLS` numeric reads in hot text, sibling-tail-calling
+/// `try_binary_miss_cold` only for partial masks and cold captured/global
+/// fallbacks.
 #[inline(never)]
 pub(in crate::bytecode::vm) fn try_binary_miss<'s, 'c>(
     mut regs: RegWindow<'s, '_>,
@@ -252,22 +253,55 @@ pub(in crate::bytecode::vm) fn try_binary_miss<'s, 'c>(
     inst: NonTermInst<'s, 'c>,
 ) -> bool {
     let raw = inst.raw();
+    let is_generic = raw.op == RegOp::Binary;
+    let flags = if is_generic {
+        raw.flags
+    } else {
+        raw.flags & !FLAG_SPEC_BIN_STATIC
+    };
+    let lhs_local = (flags & FLAG_BIN_LHS_LOCAL) != 0;
+    let rhs_local = (flags & FLAG_BIN_RHS_LOCAL) != 0;
+    let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
+    let active = frame.active_ref().get();
+    let fast_ok = if lhs_local && rhs_local {
+        if assign_dst {
+            active.fast_read_two_and_assign_hot(raw.b as usize, raw.c as usize, raw.a as usize)
+        } else {
+            active.fast_read_two_hot(raw.b as usize, raw.c as usize)
+        }
+    } else {
+        active.fast_read_opt_two_hot(raw.b as usize, lhs_local, raw.c as usize, rhs_local)
+            && (!assign_dst || active.fast_assign_slot_hot(raw.a as usize))
+    };
+    if fast_ok {
+        let tables = frame.tables();
+        let regs_slice = regs.as_slice_mut(&tables);
+        if let (Some(l), Some(r)) = (
+            regs_slice[raw.b as usize].as_number(),
+            regs_slice[raw.c as usize].as_number(),
+        ) {
+            if !crate::bytecode::vm_props::eval_number_binary_code_into(
+                &mut regs_slice[raw.a as usize],
+                l,
+                flags & FLAG_BIN_OP_MASK,
+                r,
+            ) {
+                return false;
+            }
+            if assign_dst {
+                crate::diagnostics::count!(authoritative_assign_local_hits);
+            }
+            return true;
+        }
+        return try_non_number_binary_fast(regs_slice, raw.a, raw.b, raw.c, flags);
+    }
     let hf = frame.header_flags();
     if (hf & FAST_CAPTURED_CELLS) != 0 {
         let tables = frame.tables();
         let regs_slice = regs.as_slice_mut(&tables);
-        let active = frame.active_ref().get();
         let meta = frame.meta();
-        let flags = if raw.op == RegOp::Binary {
-            raw.flags
-        } else {
-            raw.flags & !FLAG_SPEC_BIN_STATIC
-        };
-        let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
         let dst = raw.a as usize;
         if !assign_dst || active.fast_assign_slot_hot(dst) {
-            let lhs_local = (flags & FLAG_BIN_LHS_LOCAL) != 0;
-            let rhs_local = (flags & FLAG_BIN_RHS_LOCAL) != 0;
             let b = raw.b as usize;
             let c = raw.c as usize;
             let fast_r = active.fast_read_locals as u64;
@@ -304,33 +338,33 @@ pub(in crate::bytecode::vm) fn try_binary_miss<'s, 'c>(
                         None
                     };
                     if let Some(r) = right {
-                        if raw.op == RegOp::Binary {
-                            if crate::bytecode::vm_props::eval_number_binary_code_into(
+                        if is_generic {
+                            if !crate::bytecode::vm_props::eval_number_binary_code_into(
                                 &mut regs_slice[dst],
                                 l,
                                 flags & FLAG_BIN_OP_MASK,
                                 r,
                             ) {
-                                if assign_dst {
-                                    crate::diagnostics::count!(authoritative_assign_local_hits);
-                                }
-                                return true;
-                            }
-                        } else {
-                            let out = match raw.op {
-                                RegOp::Add => l + r,
-                                RegOp::Sub => l - r,
-                                _ => l * r,
-                            };
-                            let slot = &mut regs_slice[dst];
-                            if !slot.overwrite_if_number(out) {
-                                store_number_slot(slot, out);
+                                return false;
                             }
                             if assign_dst {
                                 crate::diagnostics::count!(authoritative_assign_local_hits);
                             }
                             return true;
                         }
+                        let out = match raw.op {
+                            RegOp::Add => l + r,
+                            RegOp::Sub => l - r,
+                            _ => l * r,
+                        };
+                        let slot = &mut regs_slice[dst];
+                        if !slot.overwrite_if_number(out) {
+                            store_number_slot(slot, out);
+                        }
+                        if assign_dst {
+                            crate::diagnostics::count!(authoritative_assign_local_hits);
+                        }
+                        return true;
                     }
                 }
             }
@@ -360,36 +394,6 @@ fn try_binary_miss_cold<'s, 'c>(
     let lhs_local = (flags & FLAG_BIN_LHS_LOCAL) != 0;
     let rhs_local = (flags & FLAG_BIN_RHS_LOCAL) != 0;
     let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
-    let fast_ok = if lhs_local && rhs_local {
-        if assign_dst {
-            active.fast_read_two_and_assign_hot(raw.b as usize, raw.c as usize, raw.a as usize)
-        } else {
-            active.fast_read_two_hot(raw.b as usize, raw.c as usize)
-        }
-    } else {
-        active.fast_read_opt_two_hot(raw.b as usize, lhs_local, raw.c as usize, rhs_local)
-            && (!assign_dst || active.fast_assign_slot_hot(raw.a as usize))
-    };
-    if fast_ok {
-        if let (Some(l), Some(r)) = (
-            regs[raw.b as usize].as_number(),
-            regs[raw.c as usize].as_number(),
-        ) {
-            if !crate::bytecode::vm_props::eval_number_binary_code_into(
-                &mut regs[raw.a as usize],
-                l,
-                flags & FLAG_BIN_OP_MASK,
-                r,
-            ) {
-                return false;
-            }
-            if assign_dst {
-                crate::diagnostics::count!(authoritative_assign_local_hits);
-            }
-            return true;
-        }
-        return try_non_number_binary_fast(regs, raw.a, raw.b, raw.c, flags);
-    }
     if !is_generic
         && (meta.header_flags() & CLEAN_GLOBAL_SCRIPT) != 0
         && (!assign_dst || active.fast_assign_slot_hot(raw.a as usize))
@@ -436,12 +440,13 @@ fn try_binary_miss_cold<'s, 'c>(
 }
 
 /// Shared 3-GPR out-of-line miss handler for `AddConst`/`StrictEqConst`/
-/// `BinaryConst`: keeps the `AddConst` lock-free captured-cell numeric update
-/// inline on the fast miss path, sibling-tail-calling `try_binary_const_miss_cold`
-/// for partial masks, non-number ops, and captured/global fallbacks.
+/// `BinaryConst`: handles `fast_ok` non-number ops (`try_binary_const_non_number`)
+/// and the `AddConst` lock-free captured-cell numeric update in hot text,
+/// sibling-tail-calling `try_binary_const_miss_cold` only for cold
+/// captured/global fallbacks.
 #[inline(never)]
 pub(in crate::bytecode::vm) fn try_binary_const_miss<'s, 'c>(
-    regs: RegWindow<'s, '_>,
+    mut regs: RegWindow<'s, '_>,
     frame: FrameRef<'s, 'c>,
     inst: NonTermInst<'s, 'c>,
 ) -> bool {
@@ -453,6 +458,43 @@ pub(in crate::bytecode::vm) fn try_binary_const_miss<'s, 'c>(
     };
     let lhs_local = (flags & FLAG_BIN_LHS_LOCAL) != 0;
     let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
+    let active = frame.active_ref().get();
+    let fast_ok = if lhs_local && assign_dst {
+        active.fast_read_one_and_assign_hot(raw.b as usize, raw.a as usize)
+    } else {
+        (!lhs_local || active.fast_read_slot_hot(raw.b as usize))
+            && (!assign_dst || active.fast_assign_slot_hot(raw.a as usize))
+    };
+    if fast_ok {
+        let tables = frame.tables();
+        let regs_slice = regs.as_slice_mut(&tables);
+        let constants = tables.constants();
+        if let (Some(l), Some(r)) = (
+            regs_slice[raw.b as usize].as_number(),
+            constants.get(raw.c as usize).and_then(Value::as_number),
+        ) {
+            if !crate::bytecode::vm_props::eval_number_binary_code_into(
+                &mut regs_slice[raw.a as usize],
+                l,
+                flags & FLAG_BIN_OP_MASK,
+                r,
+            ) {
+                return false;
+            }
+            if assign_dst {
+                crate::diagnostics::count!(authoritative_assign_local_hits);
+            }
+            return true;
+        }
+        return try_binary_const_non_number(
+            regs_slice,
+            constants,
+            raw.a,
+            raw.b,
+            raw.c as usize,
+            flags,
+        );
+    }
     let hf = frame.header_flags();
     if raw.op == RegOp::AddConst
         && assign_dst
@@ -473,7 +515,6 @@ pub(in crate::bytecode::vm) fn try_binary_const_miss<'s, 'c>(
         if idx != u8::MAX
             && let Some(cell) = owner.upvalues.get(usize::from(idx))
         {
-            let active = frame.active_ref().get();
             if has_realm_slot_bit(active.initialized_mutable_slots, slot) {
                 if cell.try_update_initialized_mutable_number(right) {
                     return true;
@@ -507,34 +548,6 @@ fn try_binary_const_miss_cold<'s, 'c>(
     } else {
         raw.flags & !FLAG_SPEC_BIN_STATIC
     };
-    let lhs_local = (flags & FLAG_BIN_LHS_LOCAL) != 0;
-    let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
-    let fast_ok = if lhs_local && assign_dst {
-        active.fast_read_one_and_assign_hot(raw.b as usize, raw.a as usize)
-    } else {
-        (!lhs_local || active.fast_read_slot_hot(raw.b as usize))
-            && (!assign_dst || active.fast_assign_slot_hot(raw.a as usize))
-    };
-    if fast_ok {
-        if let (Some(l), Some(r)) = (
-            regs[raw.b as usize].as_number(),
-            constants.get(raw.c as usize).and_then(Value::as_number),
-        ) {
-            if !crate::bytecode::vm_props::eval_number_binary_code_into(
-                &mut regs[raw.a as usize],
-                l,
-                flags & FLAG_BIN_OP_MASK,
-                r,
-            ) {
-                return false;
-            }
-            if assign_dst {
-                crate::diagnostics::count!(authoritative_assign_local_hits);
-            }
-            return true;
-        }
-        return try_binary_const_non_number(regs, constants, raw.a, raw.b, raw.c as usize, flags);
-    }
     try_binary_const_slow_inline(
         regs,
         active,
@@ -547,27 +560,129 @@ fn try_binary_const_miss_cold<'s, 'c>(
     )
 }
 
-/// Shared numeric compare-jump finish used by `'num_cmp` for both
-/// `CompareJumpFalse` and `CompareConstJumpFalse`, avoiding duplicate
-/// `eval_number_compare_code` jump tables in `run_frame_dispatch`.
+/// Inline fast path for `CompareJumpFalse`: checks `fast_read_two_hot` when
+/// both operands are locals, handles numeric compares and `pop_fallthrough`
+/// primitive compares inline, and falls back to 3-GPR
+/// `try_compare_jump_false_general` on miss.
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(in crate::bytecode::vm) fn finish_num_cmp_hot<'s>(
+pub(in crate::bytecode::vm) fn try_compare_jump_false<'s, 'c>(
     regs: &mut RegWindow<'s, '_>,
-    left: f64,
-    right: f64,
-    flags: u8,
-    dst: Reg<'s>,
+    frame: FrameRef<'s, 'c>,
+    active: &ActiveFrameCache,
+    inst: OpInst<'s, 'c, { RegOp::CompareJumpFalse as u8 }>,
 ) -> Option<bool> {
-    let cond = eval_number_compare_code(left, right, flags & FLAG_CMP_OP_MASK)?;
-    if !cond {
-        store_bool_slot(regs.get_mut(dst), false);
-        return Some(false);
+    const BOTH_LOCAL: u8 = FLAG_CMP_LHS_LOCAL | FLAG_CMP_RHS_LOCAL;
+    let flags = inst.flags();
+    let dst = inst.reg_a();
+    let left_reg = inst.reg_b();
+    let right_reg = inst.reg_c();
+    let pop_fallthrough = (flags & FLAG_CMP_POP_FALLTHROUGH) != 0;
+    let both_local = (flags & BOTH_LOCAL) == BOTH_LOCAL;
+    let fast_ok = if both_local {
+        active.fast_read_two_hot(left_reg.idx(), right_reg.idx())
+    } else {
+        active.fast_read_opt_two_hot(
+            left_reg.idx(),
+            (flags & FLAG_CMP_LHS_LOCAL) != 0,
+            right_reg.idx(),
+            (flags & FLAG_CMP_RHS_LOCAL) != 0,
+        )
+    };
+    if fast_ok {
+        let op_code = flags & FLAG_CMP_OP_MASK;
+        let left = regs.get(left_reg);
+        let right = regs.get(right_reg);
+        if let (Some(l), Some(r)) = (left.as_number(), right.as_number()) {
+            let cond = eval_number_compare_code(l, r, op_code)?;
+            if !cond {
+                store_bool_slot(regs.get_mut(dst), false);
+                return Some(false);
+            }
+            if !pop_fallthrough {
+                store_bool_slot(regs.get_mut(dst), true);
+            }
+            return Some(true);
+        }
+        if pop_fallthrough
+            && let Some(cond) = eval_primitive_compare_fast(left, right, decode_binary_op(op_code))
+        {
+            if !both_local {
+                if (flags & FLAG_CMP_RHS_LOCAL) == 0 && (cond || dst != right_reg) {
+                    clear_slot(regs.get_mut(right_reg));
+                }
+                if (flags & FLAG_CMP_LHS_LOCAL) == 0 && (cond || dst != left_reg) {
+                    clear_slot(regs.get_mut(left_reg));
+                }
+            }
+            if !cond {
+                store_bool_slot(regs.get_mut(dst), false);
+            }
+            return Some(cond);
+        }
     }
-    if (flags & FLAG_CMP_POP_FALLTHROUGH) == 0 {
-        store_bool_slot(regs.get_mut(dst), true);
+    try_compare_jump_false_general(regs.reborrow(), frame, inst.as_non_term())
+}
+
+/// Inline fast path for `CompareConstJumpFalse`: honors `FLAG_CMP_CONST_STATIC`
+/// when `!SLOW`, handles numeric compares and `pop_fallthrough` primitive
+/// compares inline, and falls back to 3-GPR
+/// `try_compare_const_jump_false_general` on miss.
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(in crate::bytecode::vm) fn try_compare_const_jump_false<'s, 'c, const SLOW: bool>(
+    regs: &mut RegWindow<'s, '_>,
+    frame: FrameRef<'s, 'c>,
+    active: &ActiveFrameCache,
+    inst: OpInst<'s, 'c, { RegOp::CompareConstJumpFalse as u8 }>,
+) -> Option<bool> {
+    let flags = inst.flags();
+    let dst = inst.reg_a();
+    let left_reg = inst.reg_b();
+    let const_idx = inst.const_c();
+    let lhs_local = (flags & FLAG_CMP_LHS_LOCAL) != 0;
+    let pop_fallthrough = (flags & FLAG_CMP_POP_FALLTHROUGH) != 0;
+    let fast_ok = if !SLOW && (flags & FLAG_CMP_CONST_STATIC) != 0 {
+        #[cfg(debug_assertions)]
+        {
+            active.debug_assert_segment_authority_intact();
+            if lhs_local {
+                debug_assert!(active.debug_fast_read_slot(left_reg.idx()));
+            }
+        }
+        true
+    } else {
+        super::super::cold_if_fast::<SLOW>();
+        !lhs_local || active.fast_read_slot_hot(left_reg.idx())
+    };
+    if fast_ok {
+        let op_code = flags & FLAG_CMP_OP_MASK;
+        let left = regs.get(left_reg);
+        let right = frame.tables().const_at(const_idx);
+        if let (Some(l), Some(r)) = (left.as_number(), right.as_number()) {
+            let cond = eval_number_compare_code(l, r, op_code)?;
+            if !cond {
+                store_bool_slot(regs.get_mut(dst), false);
+                return Some(false);
+            }
+            if !pop_fallthrough {
+                store_bool_slot(regs.get_mut(dst), true);
+            }
+            return Some(true);
+        }
+        if pop_fallthrough
+            && let Some(cond) = eval_primitive_compare_fast(left, right, decode_binary_op(op_code))
+        {
+            if !lhs_local && (cond || dst != left_reg) {
+                clear_slot(regs.get_mut(left_reg));
+            }
+            if !cond {
+                store_bool_slot(regs.get_mut(dst), false);
+            }
+            return Some(cond);
+        }
     }
-    Some(true)
+    try_compare_const_jump_false_general(regs.reborrow(), frame, inst.as_non_term())
 }
 
 /// 3-GPR out-of-line slow/general handler for `CompareJumpFalse` and

@@ -920,7 +920,13 @@ impl Vm<'_, '_> {
 
     #[inline(always)]
     fn dispatch_cold_op(&mut self, slow_inst: RegInst) -> Result<Option<FrameExit>, RuntimeError> {
-        let exit = COLD_TABLE[slow_inst.op as usize](self, slow_inst)?;
+        let exit = match slow_inst.op {
+            RegOp::Return => cold_return(self, slow_inst)?,
+            RegOp::Call => cold_call(self, slow_inst)?,
+            RegOp::CallResolved => cold_call_resolved(self, slow_inst)?,
+            RegOp::CallLocal => cold_call_local(self, slow_inst)?,
+            _ => COLD_TABLE[slow_inst.op as usize](self, slow_inst)?,
+        };
         match exit {
             None
             | Some(FrameExit::PushedFrame | FrameExit::RefreshBindings | FrameExit::SwitchMode) => {
