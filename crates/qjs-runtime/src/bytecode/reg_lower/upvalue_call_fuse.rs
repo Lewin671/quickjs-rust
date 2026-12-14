@@ -150,7 +150,6 @@ fn reg_inst_written_local_slot(inst: RegInst) -> Option<Option<usize>> {
         | RegOp::CallSpread
         | RegOp::CallResolved
         | RegOp::CallResolvedGuardedMathUnary
-        | RegOp::CallResolvedGuardedMathBinary
         | RegOp::CallResolvedSpread
         | RegOp::New
         | RegOp::NewSpread
@@ -709,7 +708,6 @@ fn inst_may_touch_temp_reg(inst: RegInst, target_reg: u16) -> bool {
         RegOp::Call
         | RegOp::CallResolved
         | RegOp::CallResolvedGuardedMathUnary
-        | RegOp::CallResolvedGuardedMathBinary
         | RegOp::CallSpread
         | RegOp::CallResolvedSpread
         | RegOp::New
@@ -1190,7 +1188,7 @@ mod tests {
         let f_insts = &*code.reg_code.functions[0].bytecode.reg_code.insts;
         let ops: Vec<_> = f_insts
             .iter()
-            .filter(|i| i.op == RegOp::CallResolvedGuardedMathBinary)
+            .filter(|i| i.op == RegOp::CallResolvedGuardedMathUnary && i.imm == 2)
             .map(|i| GuardedMathBinaryOp::from_code(i.flags & FLAG_MATH_BIN_OP_MASK).unwrap())
             .collect();
         assert_eq!(
@@ -1205,7 +1203,7 @@ mod tests {
         );
 
         // Shadowed local Math, wrong arity (1 or 3 args), and compound assignment before unrelated call
-        // must NOT emit CallResolvedGuardedMathBinary.
+        // must NOT emit 2-arg CallResolvedGuardedMathUnary.
         let neg_code = lower_script(
             "function neg(a, b, c, other) { \
                const r1 = Math.pow(a); \
@@ -1219,8 +1217,8 @@ mod tests {
         assert!(
             !neg_insts
                 .iter()
-                .any(|i| i.op == RegOp::CallResolvedGuardedMathBinary),
-            "unexpected CallResolvedGuardedMathBinary in neg: {neg_insts:?}"
+                .any(|i| i.op == RegOp::CallResolvedGuardedMathUnary && i.imm == 2),
+            "unexpected 2-arg CallResolvedGuardedMathUnary in neg: {neg_insts:?}"
         );
     }
 }

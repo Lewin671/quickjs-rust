@@ -656,6 +656,7 @@ pub(in crate::bytecode::vm) fn try_compare_const_jump_false<'s, 'c, const SLOW: 
             }
             true
         } else {
+            super::super::cold_if_fast::<SLOW>();
             !lhs_local || active.fast_read_slot_hot(left_reg.idx())
         };
         if lhs_ok {

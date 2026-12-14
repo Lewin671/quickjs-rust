@@ -59,20 +59,15 @@ impl ObjectRef {
         store.read_data_slot_by_id(key_id).0
     }
 
-    /// Direct-into-`dst` computed string property read for ordinary objects
-    /// (and own hits on String wrapper objects), writing own data hits or
-    /// proven-missing `undefined` straight into `dst` after releasing all
-    /// `RefCell` borrows.
+    /// Computed string property read for ordinary objects (and own hits on
+    /// String wrapper objects), returning own data hits or proven-missing
+    /// `Value::undefined()` in registers after releasing all `RefCell` borrows.
     ///
-    /// Declines (`false`) exotics, primitive symbols, temporarily promoted
+    /// Declines (`None`) exotics, primitive symbols, temporarily promoted
     /// `globalThis`, accessors, and missing properties on objects with
     /// non-trivial prototype chains so the full slow path handles them.
     #[inline]
-    pub(crate) fn read_computed_string_prop_into(
-        &self,
-        key: &crate::JsString,
-        dst: &mut Value,
-    ) -> bool {
+    pub(crate) fn read_computed_string_prop_fast(&self, key: &crate::JsString) -> Option<Value> {
         const SYMBOL_PRIMITIVE_BIT: u16 = 1 << 7;
         const DECLINE_MASK: u16 = super::flags::TYPED_ARRAY
             | super::flags::GLOBAL_PROMOTED
@@ -86,11 +81,10 @@ impl ObjectRef {
         let flags = self.0.flags.get();
         if (flags & FAST_ORDINARY_MASK) != 0 {
             if (flags & DECLINE_MASK) != 0 {
-                return false;
+                return None;
             }
             if let Some(property) = self.virtual_index_property_js(key) {
-                crate::bytecode::frame_bank::store_slot(dst, property.value);
-                return true;
+                return Some(property.value);
             }
         }
         let store = self.0.properties.borrow();
@@ -100,21 +94,19 @@ impl ObjectRef {
             match store.read_data_slot_by_id(key_id).0 {
                 OwnDataPropertyRead::Data(value) => {
                     drop(store);
-                    crate::bytecode::frame_bank::store_slot(dst, value);
-                    return true;
+                    return Some(value);
                 }
-                OwnDataPropertyRead::NeedsSlowPath => return false,
+                OwnDataPropertyRead::NeedsSlowPath => return None,
                 OwnDataPropertyRead::Missing => {}
             }
         }
         if self.has_string_data() {
-            return false;
+            return None;
         }
         match store.prototype_ref() {
             None => {
                 drop(store);
-                crate::bytecode::frame_bank::clear_slot(dst);
-                true
+                Some(Value::undefined())
             }
             Some(crate::Prototype::Object(proto)) => {
                 const PROTO_BLOCK_MASK: u16 = super::flags::TYPED_ARRAY
@@ -122,13 +114,13 @@ impl ObjectRef {
                     | super::flags::MODULE_NAMESPACE
                     | super::flags::STRING_INDICES;
                 if (proto.0.flags.get() & PROTO_BLOCK_MASK) != 0 || proto.has_string_data() {
-                    return false;
+                    return None;
                 }
                 let Ok(proto_store) = proto.0.properties.try_borrow() else {
-                    return false;
+                    return None;
                 };
                 if proto_store.prototype_ref().is_some() {
-                    return false;
+                    return None;
                 }
                 let missing_on_proto = if proto_store.is_empty() {
                     true
@@ -142,14 +134,9 @@ impl ObjectRef {
                 };
                 drop(proto_store);
                 drop(store);
-                if missing_on_proto {
-                    crate::bytecode::frame_bank::clear_slot(dst);
-                    true
-                } else {
-                    false
-                }
+                missing_on_proto.then_some(Value::undefined())
             }
-            Some(_) => false,
+            Some(_) => None,
         }
     }
     pub(crate) fn own_data_slot(&self, key: &str) -> Option<usize> {

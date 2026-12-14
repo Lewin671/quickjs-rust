@@ -48,7 +48,12 @@ pub(super) fn guarded_math_unary_hits() -> usize {
 }
 
 #[inline]
-pub(super) fn try_guarded_math_unary_in_regs(regs: &mut [Value], dst: u16, base: u16) -> bool {
+pub(super) fn try_guarded_math_unary_in_regs(
+    regs: &mut [Value],
+    dst: u16,
+    base: u16,
+    discard: bool,
+) -> bool {
     if let Some(function) = (regs[(base + 1) as usize]).as_function()
         && let Some(native) = function.native_kind()
         && let Some(argument) = (regs[(base + 2) as usize]).as_number()
@@ -58,7 +63,9 @@ pub(super) fn try_guarded_math_unary_in_regs(regs: &mut [Value], dst: u16, base:
         debug_assert!(!old_arg.is_heap_value());
         std::mem::forget(old_arg);
         clear_slot(&mut regs[(base + 1) as usize]);
-        if dst == base {
+        if discard {
+            clear_slot(&mut regs[base as usize]);
+        } else if dst == base {
             store_number_slot(&mut regs[base as usize], result);
         } else {
             clear_slot(&mut regs[base as usize]);
@@ -323,15 +330,6 @@ impl Vm<'_, '_> {
             let args = self.take_arg_vec(base + 1, argc);
             self.dispatch_call_slice(effective_dst, callee, Value::undefined(), &args)
         }
-    }
-
-    pub(super) fn call_resolved(
-        &mut self,
-        dst: u16,
-        base: u16,
-        argc: usize,
-    ) -> Result<Option<FrameExit>, RuntimeError> {
-        self.call_resolved_with_discard(dst, base, argc, false)
     }
 
     #[inline(never)]
@@ -663,25 +661,21 @@ impl Vm<'_, '_> {
         Ok(Some(Some(FrameExit::PushedFrame)))
     }
 
-    pub(super) fn call_resolved_guarded_math_unary(
-        &mut self,
-        dst: u16,
-        base: u16,
-    ) -> Result<Option<FrameExit>, RuntimeError> {
-        if try_guarded_math_unary_in_regs(self.regs_mut(), dst, base) {
-            return Ok(None);
-        }
-        self.call_resolved(dst, base, 1)
-    }
-
-    pub(super) fn call_resolved_guarded_math_binary(
+    pub(super) fn call_resolved_guarded_math(
         &mut self,
         inst: super::reg_code::RegInst,
     ) -> Result<Option<FrameExit>, RuntimeError> {
+        let discard = (inst.flags & 0x40) != 0;
+        if inst.imm == 1 {
+            if try_guarded_math_unary_in_regs(self.regs_mut(), inst.a, inst.b, discard) {
+                return Ok(None);
+            }
+            return self.call_resolved_with_discard(inst.a, inst.b, 1, discard);
+        }
         if try_guarded_math_binary_in_regs(self.regs_mut(), &inst) {
             return Ok(None);
         }
-        self.call_resolved_with_discard(inst.a, inst.b, 2, (inst.flags & 0x40) != 0)
+        self.call_resolved_with_discard(inst.a, inst.b, 2, discard)
     }
 
     pub(super) fn call_spread(

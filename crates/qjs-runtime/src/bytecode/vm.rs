@@ -1095,7 +1095,6 @@ static COLD_TABLE: [ColdOpHandler; NUM_REG_OPS] = build_cold_table! {
     CallGlobal => cold_call_global,
     New => cold_new,
     CallResolvedGuardedMathUnary => cold_call_resolved_guarded_math_unary,
-    CallResolvedGuardedMathBinary => cold_call_resolved_guarded_math_binary,
 
     // Register / binding / property / ALU misses needing no `Bytecode` side tables.
     ClearLocal => cold_clear_local,
@@ -1304,14 +1303,7 @@ fn cold_call_resolved_guarded_math_unary(
     vm: &mut Vm<'_, '_>,
     inst: RegInst,
 ) -> Result<Option<FrameExit>, RuntimeError> {
-    vm.call_resolved_guarded_math_unary(inst.a, inst.b)
-}
-
-fn cold_call_resolved_guarded_math_binary(
-    vm: &mut Vm<'_, '_>,
-    inst: RegInst,
-) -> Result<Option<FrameExit>, RuntimeError> {
-    vm.call_resolved_guarded_math_binary(inst)
+    vm.call_resolved_guarded_math(inst)
 }
 
 fn cold_clear_local(vm: &mut Vm<'_, '_>, inst: RegInst) -> Result<Option<FrameExit>, RuntimeError> {

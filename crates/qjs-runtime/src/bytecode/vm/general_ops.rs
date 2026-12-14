@@ -124,7 +124,6 @@ impl Vm<'_, '_> {
             | RegOp::CallGlobal
             | RegOp::CallResolved
             | RegOp::CallResolvedGuardedMathUnary
-            | RegOp::CallResolvedGuardedMathBinary
             | RegOp::New
             | RegOp::ToPropertyKeyForAccess
             | RegOp::ToNumeric

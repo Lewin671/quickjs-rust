@@ -427,7 +427,7 @@ fn read_fixed_numeric_cell(
 /// zero redundant `is_typed_array_exotic()` check. Resizable, length-tracking,
 /// SharedArrayBuffer, and BigInt64/BigUint64 views fall back cleanly using the
 /// already-resolved `TypedArraySlots`.
-#[inline(always)]
+#[inline(never)]
 pub(crate) fn try_read_index_into(object: &ObjectRef, index: usize, dst: &mut Value) -> bool {
     let Some(slots) = object.typed_array_slots() else {
         debug_assert!(!object.is_typed_array_exotic());
@@ -858,7 +858,7 @@ pub(crate) fn set_integer_indexed_element(
 /// on fixed-length non-resizable ordinary ArrayBuffer views. Rejects immutable
 /// buffers before coercion, handles detached/OOB no-ops, and writes directly to
 /// the shared `Cell<u8>` backing without `RefCell` borrowing.
-#[inline(always)]
+#[inline(never)]
 pub(crate) fn try_set_integer_indexed_primitive_element_fast(
     object: &ObjectRef,
     index: usize,

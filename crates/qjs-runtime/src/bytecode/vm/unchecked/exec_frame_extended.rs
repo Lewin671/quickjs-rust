@@ -10,7 +10,9 @@
 
 #[cfg(debug_assertions)]
 use super::exec_frame::debug_assert_inst_in_frame;
-use super::exec_frame::{ExecCtx, ExecFrameRef, PROMOTED_CALL_GUARD, stage_call_local_args};
+use super::exec_frame::{
+    ExecCtx, ExecFrameRef, PROMOTED_CALL_GUARD, decode_call_local_or_global, stage_call_local_args,
+};
 use super::exec_frame_calls::{move_args_5_to_8, move_args_many_cold};
 use super::{AfterPc, OpInst};
 use crate::binding::BindingCell;
@@ -117,25 +119,22 @@ impl<'c> ExecCtx<'c> {
     }
 
     /// Out-of-line Phase-1 push for `CallLocal` / `CallGlobal` targeting a
-    /// `PLAN_HAS_INLINE_CELLS` or `PLAN_LAZY_ARGUMENTS` callee.
+    /// `PLAN_HAS_INLINE_CELLS` or `PLAN_LAZY_ARGUMENTS` callee (5 GPR args).
     ///
     /// # Safety
-    /// Caller verified `frame_ptr.add(1) < self.frame_limit`, `arg0`/`arg1`/`dst`
+    /// Caller verified `frame_ptr.add(1) < self.frame_limit`, `raw` operand
     /// bounds, `args_fast`, and `plain_call_admits_in_dispatch(&func, plan, cur.flags)`.
-    #[allow(clippy::too_many_arguments)]
     #[inline(never)]
     pub(super) unsafe fn push_extended_call_local_or_global<'s>(
         &self,
         frame_ptr: *mut ExecFrame,
         after_pc: AfterPc<'s>,
         func: Function,
-        plan: u16,
-        arg0: usize,
-        arg1: usize,
-        argc: usize,
-        dst: u16,
-        temp_flags: u8,
+        raw: &RegInst,
     ) -> Option<ExecFrameRef<'s, 'c>> {
+        let (arg0, arg1, argc, dst, _temp_flags) = decode_call_local_or_global(raw);
+        let plan = func.frame_call_plan.get();
+        debug_assert_ne!(plan, PLAN_UNKNOWN);
         // SAFETY: Caller verified frame/register bounds and plan eligibility.
         unsafe {
             let cur = &*frame_ptr;
@@ -205,9 +204,8 @@ impl<'c> ExecCtx<'c> {
                 param_base,
                 arg0,
                 arg1,
-                argc,
                 copy_count,
-                temp_flags,
+                raw,
             );
 
             let tail = if has_inline_cells {

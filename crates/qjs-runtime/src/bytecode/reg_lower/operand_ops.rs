@@ -657,12 +657,12 @@ impl Lowerer<'_> {
             let dst = self.temp(base_d);
             self.emit(
                 RegInst::full(
-                    RegOp::CallResolvedGuardedMathBinary,
+                    RegOp::CallResolvedGuardedMathUnary,
                     (math_op as u8) | discard_flag,
                     dst,
                     dst,
                     0,
-                    0,
+                    2,
                 ),
                 scope,
             );

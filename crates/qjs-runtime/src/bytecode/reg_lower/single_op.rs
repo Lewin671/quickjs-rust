@@ -482,7 +482,7 @@ pub(super) fn lower_single_op(
             u32::try_from(argc).expect("call argc u32"),
         ),
         Op::CallResolvedGuardedMathUnary => {
-            RegInst::op_ab(RegOp::CallResolvedGuardedMathUnary, t(d - 3), t(d - 3))
+            RegInst::op_ab_imm(RegOp::CallResolvedGuardedMathUnary, t(d - 3), t(d - 3), 1)
         }
         Op::CallResolvedSpread => {
             RegInst::op_abc(RegOp::CallResolvedSpread, t(d - 3), t(d - 3), t(d - 2))
@@ -898,7 +898,6 @@ pub(super) fn compute_written_ranges(
             | RegOp::CallDirectEvalSpread
             | RegOp::CallResolved
             | RegOp::CallResolvedGuardedMathUnary
-            | RegOp::CallResolvedGuardedMathBinary
             | RegOp::CallResolvedSpread
             | RegOp::New
             | RegOp::NewSpread

@@ -950,7 +950,7 @@ mod tests {
                 .reg_code
                 .insts
                 .iter()
-                .filter(|inst| inst.op == RegOp::CallResolvedGuardedMathUnary)
+                .filter(|inst| inst.op == RegOp::CallResolvedGuardedMathUnary && inst.imm == 1)
                 .count(),
             2,
             "{:?}",

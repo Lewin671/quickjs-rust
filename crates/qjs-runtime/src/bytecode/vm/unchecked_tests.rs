@@ -107,7 +107,12 @@ fn walks_every_reg_op_and_enforces_op_spec_table() {
         assert_eq!(op as usize, idx, "missing or misordered RegOp at {idx}");
         let spec = op_spec(op);
 
-        let valid = RegInst::full(op, 0, 0, 0, 0, 0);
+        let valid_imm = if op == RegOp::CallResolvedGuardedMathUnary {
+            1
+        } else {
+            0
+        };
+        let valid = RegInst::full(op, 0, 0, 0, 0, valid_imm);
         let stream = vec![valid, RegInst::op_a(RegOp::Return, 0)].into_boxed_slice();
         assert!(
             verify_with_counts(stream, 4, 1, 1, 1, 1).is_ok(),
@@ -1236,7 +1241,6 @@ fn verifies_call_operand_and_cache_bounds() {
         RegOp::CallDirectEval,
         RegOp::CallSpread,
         RegOp::CallDirectEvalSpread,
-        RegOp::CallResolvedGuardedMathUnary,
         RegOp::CallResolvedSpread,
         RegOp::NewSpread,
         RegOp::SuperCall,
@@ -1312,17 +1316,34 @@ fn verifies_call_operand_and_cache_bounds() {
         }
     );
 
-    // CallResolvedGuardedMathBinary validates dst (when not discarded) and base..base + 4.
-    let ok_math_bin = vec![
-        RegInst::full(RegOp::CallResolvedGuardedMathBinary, 0, 0, 0, 0, 0),
-        RegInst::full(RegOp::CallResolvedGuardedMathBinary, 0x40 | 4, 99, 0, 0, 0),
+    // CallResolvedGuardedMathUnary validates imm == 1 (base..base + 3) and
+    // imm == 2 (base..base + 4, valid binary op code, no reserved flag bits).
+    let ok_math = vec![
+        RegInst::full(RegOp::CallResolvedGuardedMathUnary, 0, 0, 0, 0, 1),
+        RegInst::full(RegOp::CallResolvedGuardedMathUnary, 0x40, 99, 1, 0, 1),
+        RegInst::full(RegOp::CallResolvedGuardedMathUnary, 0, 0, 0, 0, 2),
+        RegInst::full(RegOp::CallResolvedGuardedMathUnary, 0x40 | 4, 99, 0, 0, 2),
         RegInst::op_a(RegOp::Return, 0),
     ]
     .into_boxed_slice();
-    assert!(verify_with_counts(ok_math_bin, 4, 0, 0, 0, 0).is_ok());
+    assert!(verify_with_counts(ok_math, 4, 0, 0, 0, 0).is_ok());
+
+    let bad_math_unary_window = vec![
+        RegInst::full(RegOp::CallResolvedGuardedMathUnary, 0, 0, 2, 0, 1),
+        RegInst::op_a(RegOp::Return, 0),
+    ]
+    .into_boxed_slice();
+    assert_eq!(
+        verify_with_counts(bad_math_unary_window, 4, 0, 0, 0, 0).unwrap_err(),
+        VerifyError::RegOutOfBounds {
+            pc: 0,
+            reg: 4,
+            num_registers: 4,
+        }
+    );
 
     let bad_math_bin_window = vec![
-        RegInst::full(RegOp::CallResolvedGuardedMathBinary, 0, 0, 1, 0, 0),
+        RegInst::full(RegOp::CallResolvedGuardedMathUnary, 0, 0, 1, 0, 2),
         RegInst::op_a(RegOp::Return, 0),
     ]
     .into_boxed_slice();
@@ -1332,6 +1353,48 @@ fn verifies_call_operand_and_cache_bounds() {
             pc: 0,
             reg: 4,
             num_registers: 4,
+        }
+    );
+
+    let bad_math_imm = vec![
+        RegInst::full(RegOp::CallResolvedGuardedMathUnary, 0, 0, 0, 0, 3),
+        RegInst::op_a(RegOp::Return, 0),
+    ]
+    .into_boxed_slice();
+    assert_eq!(
+        verify_with_counts(bad_math_imm, 4, 0, 0, 0, 0).unwrap_err(),
+        VerifyError::InvalidCallArgc {
+            pc: 0,
+            op: RegOp::CallResolvedGuardedMathUnary,
+            argc: 3,
+        }
+    );
+
+    let bad_math_bin_op = vec![
+        RegInst::full(RegOp::CallResolvedGuardedMathUnary, 5, 0, 0, 0, 2),
+        RegInst::op_a(RegOp::Return, 0),
+    ]
+    .into_boxed_slice();
+    assert_eq!(
+        verify_with_counts(bad_math_bin_op, 4, 0, 0, 0, 0).unwrap_err(),
+        VerifyError::InvalidCallFlags {
+            pc: 0,
+            op: RegOp::CallResolvedGuardedMathUnary,
+            flags: 5,
+        }
+    );
+
+    let bad_math_bin_reserved = vec![
+        RegInst::full(RegOp::CallResolvedGuardedMathUnary, 0x08, 0, 0, 0, 2),
+        RegInst::op_a(RegOp::Return, 0),
+    ]
+    .into_boxed_slice();
+    assert_eq!(
+        verify_with_counts(bad_math_bin_reserved, 4, 0, 0, 0, 0).unwrap_err(),
+        VerifyError::InvalidCallFlags {
+            pc: 0,
+            op: RegOp::CallResolvedGuardedMathUnary,
+            flags: 0x08,
         }
     );
 

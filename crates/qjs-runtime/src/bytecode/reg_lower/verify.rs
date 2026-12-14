@@ -751,26 +751,47 @@ pub(super) fn verify_reg_code(
                 }
                 check_written(inst.a, "CallGlobal dst");
             }
-            RegOp::CallResolvedGuardedMathBinary => {
-                assert_eq!(
-                    inst.flags & !(FLAG_MATH_BIN_OP_MASK | 0x40),
-                    0,
-                    "reserved flags on CallResolvedGuardedMathBinary at pc {pc}: {:#x}",
-                    inst.flags
-                );
-                assert!(
-                    GuardedMathBinaryOp::from_code(inst.flags & FLAG_MATH_BIN_OP_MASK).is_some(),
-                    "invalid math binary op on CallResolvedGuardedMathBinary at pc {pc}: {:#x}",
-                    inst.flags
-                );
-                assert!(
-                    usize::from(inst.b).saturating_add(4) <= usize::from(num_registers),
-                    "CallResolvedGuardedMathBinary window out of bounds at pc {pc}: base={} num_registers={num_registers}",
-                    inst.b
-                );
-                check_temp_dst(inst.a, reachable, "CallResolvedGuardedMathBinary dst");
-                check_written(inst.a, "CallResolvedGuardedMathBinary dst");
-            }
+            RegOp::CallResolvedGuardedMathUnary => match inst.imm {
+                1 => {
+                    assert_eq!(
+                        inst.flags & !0x40,
+                        0,
+                        "reserved flags on CallResolvedGuardedMathUnary(1) at pc {pc}: {:#x}",
+                        inst.flags
+                    );
+                    assert!(
+                        usize::from(inst.b).saturating_add(3) <= usize::from(num_registers),
+                        "CallResolvedGuardedMathUnary(1) window out of bounds at pc {pc}: base={} num_registers={num_registers}",
+                        inst.b
+                    );
+                    check_temp_dst(inst.a, reachable, "CallResolvedGuardedMathUnary dst");
+                    check_written(inst.a, "CallResolvedGuardedMathUnary dst");
+                }
+                2 => {
+                    assert_eq!(
+                        inst.flags & !(FLAG_MATH_BIN_OP_MASK | 0x40),
+                        0,
+                        "reserved flags on CallResolvedGuardedMathUnary(2) at pc {pc}: {:#x}",
+                        inst.flags
+                    );
+                    assert!(
+                        GuardedMathBinaryOp::from_code(inst.flags & FLAG_MATH_BIN_OP_MASK)
+                            .is_some(),
+                        "invalid math binary op on CallResolvedGuardedMathUnary(2) at pc {pc}: {:#x}",
+                        inst.flags
+                    );
+                    assert!(
+                        usize::from(inst.b).saturating_add(4) <= usize::from(num_registers),
+                        "CallResolvedGuardedMathUnary(2) window out of bounds at pc {pc}: base={} num_registers={num_registers}",
+                        inst.b
+                    );
+                    check_temp_dst(inst.a, reachable, "CallResolvedGuardedMathUnary dst");
+                    check_written(inst.a, "CallResolvedGuardedMathUnary dst");
+                }
+                other => {
+                    panic!("invalid arity imm on CallResolvedGuardedMathUnary at pc {pc}: {other}")
+                }
+            },
             RegOp::LoadLocal
             | RegOp::LoadConst
             | RegOp::LoadThis

@@ -87,7 +87,6 @@ pub(in crate::bytecode) const ALL_REG_OPS: &[RegOp] = &[
     RegOp::CallDirectEvalSpread,
     RegOp::CallResolved,
     RegOp::CallResolvedGuardedMathUnary,
-    RegOp::CallResolvedGuardedMathBinary,
     RegOp::CallResolvedSpread,
     RegOp::New,
     RegOp::NewSpread,
@@ -309,7 +308,6 @@ pub(in crate::bytecode::vm) const fn op_spec(op: RegOp) -> OpSpec {
         | RegOp::CallDirectEvalSpread
         | RegOp::CallResolved
         | RegOp::CallResolvedGuardedMathUnary
-        | RegOp::CallResolvedGuardedMathBinary
         | RegOp::CallResolvedSpread
         | RegOp::New
         | RegOp::NewSpread

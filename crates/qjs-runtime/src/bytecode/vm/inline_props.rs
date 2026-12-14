@@ -31,31 +31,6 @@ fn regs_src_dst_mut(regs: &mut [Value], src: usize, dst: usize) -> (&Value, &mut
     }
 }
 
-#[inline(always)]
-fn regs_two_src_dst_mut(
-    regs: &mut [Value],
-    s1: usize,
-    s2: usize,
-    dst: usize,
-) -> Option<(&Value, &Value, &mut Value)> {
-    if dst == s1 || dst == s2 {
-        return None;
-    }
-    let (before, after) = regs.split_at_mut(dst);
-    let (dst_slot, tail) = after.split_first_mut()?;
-    let r1 = if s1 < dst {
-        &before[s1]
-    } else {
-        &tail[s1 - dst - 1]
-    };
-    let r2 = if s2 < dst {
-        &before[s2]
-    } else {
-        &tail[s2 - dst - 1]
-    };
-    Some((r1, r2, dst_slot))
-}
-
 #[inline(never)]
 fn try_fast_get_named_same_reg_slow(
     slot: &mut Value,
@@ -1561,37 +1536,49 @@ pub(super) fn try_fast_get_index<'s, const SLOW: bool>(
             }
             (slot, None)
         }
-        GetIndexTarget::Obj(obj_reg) => (obj_reg, Some(obj_reg)),
+        GetIndexTarget::Obj(obj_reg) => (obj_reg, (obj_reg != dst).then_some(obj_reg)),
     };
-    let Some((obj_ref, dst_slot)) = regs.get_src_dst_mut(src_reg, dst) else {
-        return try_fast_get_index_same_reg(regs.get_mut(dst), index, assign_dst);
-    };
-    if let Some(elements) = obj_ref.as_array() {
+    let obj_ref = regs.get(src_reg);
+    let value = if let Some(elements) = obj_ref.as_array() {
         let Some(value) = elements
             .direct_dense_index_fast(index)
             .or_else(|| elements.direct_dense_index_value(index))
         else {
             return false;
         };
-        store_slot(dst_slot, value);
-    } else if let Some(object) = obj_ref.as_object() {
-        if !crate::typed_array::try_read_index_into(object, index, dst_slot) {
-            return false;
-        }
+        value
     } else if let Some(text) = obj_ref.as_js_string() {
         let Some(u) = text.unit_at(index) else {
             return false;
         };
-        store_slot(dst_slot, Value::string(crate::JsString::from_code_unit(u)));
+        Value::string(crate::JsString::from_code_unit(u))
+    } else if obj_ref.is_object() {
+        let Some((obj_ref, dst_slot)) = regs.get_src_dst_mut(src_reg, dst) else {
+            return try_fast_get_index_same_reg(regs.get_mut(dst), index, assign_dst);
+        };
+        let Some(object) = obj_ref.as_object() else {
+            return false;
+        };
+        if !crate::typed_array::try_read_index_into(object, index, dst_slot) {
+            return false;
+        }
+        if let Some(clear_reg) = clear_reg {
+            clear_slot_cold(regs.get_mut(clear_reg));
+        }
+        if assign_dst {
+            crate::diagnostics::count!(authoritative_assign_local_hits);
+        }
+        return true;
     } else {
         return false;
-    }
+    };
     if let Some(clear_reg) = clear_reg {
         clear_slot_cold(regs.get_mut(clear_reg));
     }
     if assign_dst {
         crate::diagnostics::count!(authoritative_assign_local_hits);
     }
+    store_slot(regs.get_mut(dst), value);
     true
 }
 
@@ -1616,50 +1603,11 @@ fn read_computed_prop_refs(obj_ref: &Value, key_ref: &Value) -> Option<Value> {
             }
         }
         crate::ValueView::String(name) => match obj_ref.view() {
-            crate::ValueView::Object(receiver) => {
-                let mut out = Value::undefined();
-                receiver
-                    .read_computed_string_prop_into(name, &mut out)
-                    .then_some(out)
-            }
+            crate::ValueView::Object(receiver) => receiver.read_computed_string_prop_fast(name),
             _ => None,
         },
         _ => None,
     }
-}
-
-#[cold]
-#[inline(never)]
-fn try_fast_get_string_prop_same_reg(
-    regs: &mut [Value],
-    dst: usize,
-    obj_reg: usize,
-    key_reg: usize,
-    obj_is_local: bool,
-    key_is_local: bool,
-    assign_dst: bool,
-) -> bool {
-    let Some(name) = regs[key_reg].as_js_string() else {
-        return false;
-    };
-    let Some(receiver) = regs[obj_reg].as_object() else {
-        return false;
-    };
-    let mut out = Value::undefined();
-    if !receiver.read_computed_string_prop_into(name, &mut out) {
-        return false;
-    }
-    if !key_is_local && dst != key_reg {
-        clear_slot_cold(&mut regs[key_reg]);
-    }
-    if !obj_is_local && dst != obj_reg {
-        clear_slot_cold(&mut regs[obj_reg]);
-    }
-    if assign_dst {
-        crate::diagnostics::count!(authoritative_assign_local_hits);
-    }
-    store_slot(&mut regs[dst], out);
-    true
 }
 
 #[cold]
@@ -1764,69 +1712,69 @@ pub(super) fn try_fast_get_prop<'s, 'c, const SLOW: bool>(
         if index >= crate::value::MAX_DENSE_STORAGE_LENGTH {
             return false;
         }
-        let Some((obj_ref, dst_slot)) = regs.get_src_dst_mut(obj_reg, dst) else {
-            return try_fast_get_index_same_reg(regs.get_mut(dst), index, assign_dst);
-        };
-        if let Some(object) = obj_ref.as_object() {
-            if !crate::typed_array::try_read_index_into(object, index, dst_slot) {
-                return false;
-            }
-        } else if let Some(elements) = obj_ref.as_array() {
+        let obj_ref = regs.get(obj_reg);
+        let value = if let Some(elements) = obj_ref.as_array() {
             let Some(value) = elements.direct_dense_index_value(index) else {
                 return false;
             };
-            store_slot(dst_slot, value);
+            value
         } else if let Some(text) = obj_ref.as_js_string() {
             let Some(u) = text.unit_at(index) else {
                 return false;
             };
-            store_slot(dst_slot, Value::string(crate::JsString::from_code_unit(u)));
+            Value::string(crate::JsString::from_code_unit(u))
+        } else if obj_ref.is_object() {
+            let Some((obj_ref, dst_slot)) = regs.get_src_dst_mut(obj_reg, dst) else {
+                return try_fast_get_index_same_reg(regs.get_mut(dst), index, assign_dst);
+            };
+            let Some(object) = obj_ref.as_object() else {
+                return false;
+            };
+            if !crate::typed_array::try_read_index_into(object, index, dst_slot) {
+                return false;
+            }
+            // `key_reg` is already proven to be a non-heap `Number`, so skip
+            // `clear_slot_cold(regs.get_mut(key_reg))`.
+            if !obj_is_local {
+                clear_slot_cold(regs.get_mut(obj_reg));
+            }
+            if assign_dst {
+                crate::diagnostics::count!(authoritative_assign_local_hits);
+            }
+            return true;
         } else {
             return false;
-        }
+        };
         // `key_reg` is already proven to be a non-heap `Number`, so skip
         // `clear_slot_cold(regs.get_mut(key_reg))`.
-        if !obj_is_local {
+        if !obj_is_local && dst != obj_reg {
             clear_slot_cold(regs.get_mut(obj_reg));
         }
         if assign_dst {
             crate::diagnostics::count!(authoritative_assign_local_hits);
         }
+        store_slot(regs.get_mut(dst), value);
         return true;
     }
-    let tables = frame.tables();
-    let regs_slice = regs.as_slice_mut(&tables);
-    let Some((obj_val, key_val, dst_slot)) =
-        regs_two_src_dst_mut(regs_slice, obj_reg.idx(), key_reg.idx(), dst.idx())
-    else {
-        return try_fast_get_string_prop_same_reg(
-            regs_slice,
-            dst.idx(),
-            obj_reg.idx(),
-            key_reg.idx(),
-            obj_is_local,
-            key_is_local,
-            assign_dst,
-        );
-    };
-    let Some(name) = key_val.as_js_string() else {
+    let Some(name) = regs.get(key_reg).as_js_string() else {
         return false;
     };
-    let Some(receiver) = obj_val.as_object() else {
+    let Some(receiver) = regs.get(obj_reg).as_object() else {
         return false;
     };
-    if !receiver.read_computed_string_prop_into(name, dst_slot) {
+    let Some(value) = receiver.read_computed_string_prop_fast(name) else {
         return false;
-    }
-    if !key_is_local {
+    };
+    if !key_is_local && dst != key_reg {
         clear_slot_cold(regs.get_mut(key_reg));
     }
-    if !obj_is_local {
+    if !obj_is_local && dst != obj_reg {
         clear_slot_cold(regs.get_mut(obj_reg));
     }
     if assign_dst {
         crate::diagnostics::count!(authoritative_assign_local_hits);
     }
+    store_slot(regs.get_mut(dst), value);
     true
 }
 

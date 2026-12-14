@@ -543,25 +543,7 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                 let inst = fetched
                                     .narrow::<{ RegOp::CallResolvedGuardedMathUnary as u8 }>();
                                 crate::diagnostics::count!(dispatched_call_construct_ops);
-                                let raw = inst.raw();
-                                let tables = frame.tables();
-                                if vm_call::try_guarded_math_unary_in_regs(
-                                    regs.as_slice_mut(&tables),
-                                    raw.a,
-                                    raw.b,
-                                ) {
-                                    break 'seq inst.step();
-                                }
-                                break 'dispatch;
-                            }
-                            RegOp::CallResolvedGuardedMathBinary => {
-                                let inst = fetched
-                                    .narrow::<{ RegOp::CallResolvedGuardedMathBinary as u8 }>();
-                                crate::diagnostics::count!(dispatched_call_construct_ops);
-                                if vm_call::try_guarded_math_binary_in_regs(
-                                    regs.as_slice_mut(&frame.tables()),
-                                    inst.raw(),
-                                ) {
+                                if try_guarded_math_in_regs(regs.reborrow(), frame, inst.raw()) {
                                     break 'seq inst.step();
                                 }
                                 break 'dispatch;
@@ -1105,4 +1087,22 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
     }
     *frame_out = frame;
     unchecked::SegmentExit::Miss(pc.after_pc())
+}
+
+/// Out-of-line 3-GPR helper for `RegOp::CallResolvedGuardedMathUnary`, covering
+/// both 1-arg (`raw.imm == 1`) and 2-arg (`raw.imm == 2`) guarded `Math` calls
+/// so `frame.tables()` and `regs.as_slice_mut` stay out of `run_frame_dispatch`.
+#[inline(never)]
+fn try_guarded_math_in_regs<'s, 'c>(
+    mut regs: unchecked::RegWindow<'s, '_>,
+    frame: unchecked::FrameRef<'s, 'c>,
+    raw: &RegInst,
+) -> bool {
+    let tables = frame.tables();
+    let slice = regs.as_slice_mut(&tables);
+    if raw.imm == 1 {
+        vm_call::try_guarded_math_unary_in_regs(slice, raw.a, raw.b, (raw.flags & 0x40) != 0)
+    } else {
+        vm_call::try_guarded_math_binary_in_regs(slice, raw)
+    }
 }

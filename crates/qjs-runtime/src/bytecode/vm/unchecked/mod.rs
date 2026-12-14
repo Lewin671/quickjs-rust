@@ -38,8 +38,9 @@ use crate::Value;
 use crate::bytecode::frame_bank::{copy_value_into_slot, store_slot};
 use crate::bytecode::global_binding_cache::GlobalBindingCache;
 use crate::bytecode::reg_code::{
-    FLAG_CALL_ARG0_TEMP, FLAG_CALL_ARG1_TEMP, FLAG_SET_KEY_LOCAL, FLAG_SET_OBJ_LOCAL,
-    FLAG_UPDATE_PRODUCE_VALUE, NO_REG, NamedGetSite, NamedSetSite, RegInst, RegOp,
+    FLAG_CALL_ARG0_TEMP, FLAG_CALL_ARG1_TEMP, FLAG_MATH_BIN_OP_MASK, FLAG_SET_KEY_LOCAL,
+    FLAG_SET_OBJ_LOCAL, FLAG_UPDATE_PRODUCE_VALUE, GuardedMathBinaryOp, NO_REG, NamedGetSite,
+    NamedSetSite, RegInst, RegOp,
 };
 
 mod num_conv;
@@ -397,26 +398,67 @@ impl VerifiedInsts {
                         });
                     }
                 }
-                RegOp::CallResolvedGuardedMathBinary => {
-                    if (inst.flags & 0x40) == 0 && inst.a >= num_registers {
-                        return Err(VerifyError::RegOutOfBounds {
+                RegOp::CallResolvedGuardedMathUnary => match inst.imm {
+                    1 => {
+                        if (inst.flags & !0x40) != 0 {
+                            return Err(VerifyError::InvalidCallFlags {
+                                pc,
+                                op: inst.op,
+                                flags: inst.flags,
+                            });
+                        }
+                        if (inst.flags & 0x40) == 0 && inst.a >= num_registers {
+                            return Err(VerifyError::RegOutOfBounds {
+                                pc,
+                                reg: inst.a,
+                                num_registers,
+                            });
+                        }
+                        if usize::from(inst.b).saturating_add(3) > usize::from(num_registers) {
+                            return Err(VerifyError::RegOutOfBounds {
+                                pc,
+                                reg: inst.b.saturating_add(2),
+                                num_registers,
+                            });
+                        }
+                    }
+                    2 => {
+                        if (inst.flags & !(FLAG_MATH_BIN_OP_MASK | 0x40)) != 0
+                            || GuardedMathBinaryOp::from_code(inst.flags & FLAG_MATH_BIN_OP_MASK)
+                                .is_none()
+                        {
+                            return Err(VerifyError::InvalidCallFlags {
+                                pc,
+                                op: inst.op,
+                                flags: inst.flags,
+                            });
+                        }
+                        if (inst.flags & 0x40) == 0 && inst.a >= num_registers {
+                            return Err(VerifyError::RegOutOfBounds {
+                                pc,
+                                reg: inst.a,
+                                num_registers,
+                            });
+                        }
+                        if usize::from(inst.b).saturating_add(4) > usize::from(num_registers) {
+                            return Err(VerifyError::RegOutOfBounds {
+                                pc,
+                                reg: inst.b.saturating_add(3),
+                                num_registers,
+                            });
+                        }
+                    }
+                    other => {
+                        return Err(VerifyError::InvalidCallArgc {
                             pc,
-                            reg: inst.a,
-                            num_registers,
+                            op: inst.op,
+                            argc: other.min(u32::from(u8::MAX)) as u8,
                         });
                     }
-                    if usize::from(inst.b).saturating_add(4) > usize::from(num_registers) {
-                        return Err(VerifyError::RegOutOfBounds {
-                            pc,
-                            reg: inst.b.saturating_add(3),
-                            num_registers,
-                        });
-                    }
-                }
+                },
                 RegOp::CallDirectEval
                 | RegOp::CallSpread
                 | RegOp::CallDirectEvalSpread
-                | RegOp::CallResolvedGuardedMathUnary
                 | RegOp::CallResolvedSpread
                 | RegOp::NewSpread
                 | RegOp::SuperCall

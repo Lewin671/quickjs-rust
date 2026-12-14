@@ -117,11 +117,11 @@ pub(super) const FLAG_UPDATE_STATIC: u8 = 0x80;
 pub(super) const FLAG_CALL_ARG0_TEMP: u8 = 0x08;
 pub(super) const FLAG_CALL_ARG1_TEMP: u8 = 0x10;
 
-// Flag bit layout for `RegOp::CallResolvedGuardedMathBinary`
+// Flag bit layout for `RegOp::CallResolvedGuardedMathUnary` with `imm == 2`
 // (low 3 bits encode [`GuardedMathBinaryOp`], bit 6 (`0x40`) encodes `discard`).
 pub(super) const FLAG_MATH_BIN_OP_MASK: u8 = 0x07;
 
-/// Compact 3-bit selector for `RegOp::CallResolvedGuardedMathBinary`.
+/// Compact 3-bit selector for 2-arg `RegOp::CallResolvedGuardedMathUnary` (`imm == 2`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub(super) enum GuardedMathBinaryOp {
@@ -253,7 +253,6 @@ pub(super) enum RegOp {
     CallDirectEvalSpread,
     CallResolved,
     CallResolvedGuardedMathUnary,
-    CallResolvedGuardedMathBinary,
     CallResolvedSpread,
     New,
     NewSpread,
@@ -312,6 +311,11 @@ pub(super) enum RegOp {
     ImportMeta,
     Unreachable,
 }
+
+// Keep every in-dispatch `RegOp` (`..=RegOp::Return`) within `0..=127` so
+// `dispatch.rs` switch bounds stay a 3-byte `testb %dil, %dil` sign test
+// rather than `cmpq $128, %rdi`.
+const _: () = assert!((RegOp::Return as usize) < 128);
 
 impl RegOp {
     /// Returns the embedded 5-bit `BinaryOp` code required in `inst.flags` for

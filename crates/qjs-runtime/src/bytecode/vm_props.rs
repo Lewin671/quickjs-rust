@@ -1669,7 +1669,15 @@ pub(super) fn fast_number_binary(left: &Value, op: BinaryOp, right: &Value) -> O
 #[inline(never)]
 fn fast_number_binary_rem_pow_f64(left: f64, op: BinaryOp, right: f64) -> f64 {
     match op {
-        BinaryOp::Rem => crate::operations::number_remainder(left, right),
+        BinaryOp::Rem => {
+            let li = left as u32;
+            let ri = right as i32;
+            if left.is_sign_positive() && (li as f64) == left && ri != 0 && (ri as f64) == right {
+                f64::from(li % ri.unsigned_abs())
+            } else {
+                crate::operations::number_remainder(left, right)
+            }
+        }
         _ => crate::operations::number_exponentiate(left, right),
     }
 }
@@ -1696,15 +1704,7 @@ pub(super) fn eval_number_binary_code_into(
         1 => left - right,
         2 => left * right,
         3 => left / right,
-        4 => {
-            let li = left as u32;
-            let ri = right as i32;
-            if left.is_sign_positive() && (li as f64) == left && ri != 0 && (ri as f64) == right {
-                f64::from(li % ri.unsigned_abs())
-            } else {
-                fast_number_binary_rem_pow_f64(left, BinaryOp::Rem, right)
-            }
-        }
+        4 => fast_number_binary_rem_pow_f64(left, BinaryOp::Rem, right),
         5 => fast_number_binary_rem_pow_f64(left, BinaryOp::Pow, right),
         6 | 7 | 8 | 13 | 14 | 15 => {
             let l = super::vm::unchecked::to_int32_fast(left);

@@ -1286,8 +1286,8 @@ fn eval_guarded_math_binary(op: GuardedMathBinaryOp, a: f64, b: f64) -> f64 {
     }
 }
 
-/// Out-of-line fast path for `RegOp::CallResolvedGuardedMathBinary` (3 GPR args
-/// so `run_frame_dispatch::<false>` stays compact).
+/// Out-of-line fast path for 2-arg `RegOp::CallResolvedGuardedMathUnary`
+/// (`imm == 2`), invoked via `vm_call::try_guarded_math_in_regs`.
 #[inline(never)]
 pub(super) fn try_guarded_math_binary_in_regs(regs: &mut [Value], inst: &RegInst) -> bool {
     let Some(op) = GuardedMathBinaryOp::from_code(inst.flags & FLAG_MATH_BIN_OP_MASK) else {
