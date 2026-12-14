@@ -60,8 +60,11 @@ fn admit_fast_native_callee(func: &crate::Function, realm: &Realm) -> Option<Adm
     func.native.map(AdmittedNative)
 }
 
-#[cfg_attr(debug_assertions, inline)]
-#[cfg_attr(not(debug_assertions), inline(always))]
+/// Keeps `try_fast_native_slice_call_in_regs` out-of-line (matching Q5's x86_64
+/// layout) so `Call` and `CallResolved` do not inline ~1,360 B into
+/// `run_frame_dispatch::<false>` and evict `regs_ptr` (`%r14`) and `NUMBER_MASK`
+/// (`%r15`) to `(%rbp)` on x86_64.
+#[inline(never)]
 pub(super) fn try_fast_native_slice_call_in_regs(
     regs: &mut [Value],
     realm: &Realm,
