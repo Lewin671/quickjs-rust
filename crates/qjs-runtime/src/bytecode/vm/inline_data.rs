@@ -329,10 +329,8 @@ fn try_captured_cell_load_slow(
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn try_private_store<'s, 'c, const SLOW: bool>(
     regs: &mut RegWindow<'s, '_>,
-    tables: &VerifiedTables<'s, '_>,
     frame: FrameRef<'s, 'c>,
     active_ref: ActiveRef<'s, 'c>,
-    meta: FrameMeta<'_>,
     slot: Reg<'s>,
     src: Reg<'s>,
     assign: bool,
@@ -368,37 +366,48 @@ pub(super) fn try_private_store<'s, 'c, const SLOW: bool>(
         }
         return true;
     }
-    let active = active_ref.get();
-    let regs_slice = regs.as_slice_mut(tables);
+    let mode = u8::from(assign) | (u8::from(src_is_local) << 1);
+    try_private_store_miss(regs.reborrow(), frame, slot.raw_u16(), src.raw_u16(), mode)
+}
+
+#[inline(never)]
+fn try_private_store_miss<'s, 'c>(
+    mut regs: RegWindow<'s, '_>,
+    frame: FrameRef<'s, 'c>,
+    slot: u16,
+    src: u16,
+    mode: u8,
+) -> bool {
+    let assign = (mode & 0x01) != 0;
+    let src_is_local = (mode & 0x02) != 0;
+    let tables = frame.tables();
+    let regs_slice = regs.as_slice_mut(&tables);
+    let active = frame.active_ref().get();
+    let meta = frame.meta();
+    let slot = slot as usize;
     if src_is_local {
         return try_private_store_local_src(
             regs_slice,
             frame.active_access(),
             meta,
-            slot.idx(),
-            src.raw_u16(),
+            slot,
+            src,
             assign,
         );
     }
     if assign {
-        if slot.idx() < 128 {
-            return try_captured_cell_assign(regs_slice, active, meta, slot.idx(), src.raw_u16());
+        if slot < 128 {
+            return try_captured_cell_assign(regs_slice, active, meta, slot, src);
         }
         return false;
     }
-    if slot.idx() >= 128 {
+    if slot >= 128 {
         return false;
     }
-    try_store_local_slow(
-        regs_slice,
-        frame.active_access(),
-        meta,
-        slot.idx(),
-        src.raw_u16(),
-    )
+    try_store_local_slow(regs_slice, frame.active_access(), meta, slot, src)
 }
 
-#[inline(never)]
+#[inline(always)]
 fn try_private_store_local_src(
     regs: &mut [Value],
     mut active: ActiveAccess<'_>,
@@ -451,7 +460,7 @@ fn try_private_store_local_src(
     false
 }
 
-#[inline(never)]
+#[inline(always)]
 fn try_store_local_slow(
     regs: &mut [Value],
     mut active: ActiveAccess<'_>,
@@ -535,8 +544,6 @@ pub(super) fn try_store_const_local<'s, 'c, const SLOW: bool>(
     tables: &VerifiedTables<'s, '_>,
     frame: FrameRef<'s, 'c>,
     active_ref: ActiveRef<'s, 'c>,
-    meta: FrameMeta<'_>,
-    constants: &[Value],
     slot: Reg<'s>,
     const_idx: ConstIdx<'s>,
     assign: bool,
@@ -565,18 +572,37 @@ pub(super) fn try_store_const_local<'s, 'c, const SLOW: bool>(
         }
         return true;
     }
-    try_store_const_local_slow(
-        regs.as_slice_mut(tables),
-        frame.active_access(),
-        meta,
-        constants,
-        slot.idx(),
+    try_store_const_local_miss(
+        regs.reborrow(),
+        frame,
+        slot.raw_u16(),
         const_idx.idx(),
         assign,
     )
 }
 
 #[inline(never)]
+fn try_store_const_local_miss<'s, 'c>(
+    mut regs: RegWindow<'s, '_>,
+    frame: FrameRef<'s, 'c>,
+    slot: u16,
+    const_idx: usize,
+    assign: bool,
+) -> bool {
+    let tables = frame.tables();
+    let regs_slice = regs.as_slice_mut(&tables);
+    try_store_const_local_slow(
+        regs_slice,
+        frame.active_access(),
+        frame.meta(),
+        tables.constants(),
+        slot as usize,
+        const_idx,
+        assign,
+    )
+}
+
+#[inline(always)]
 fn try_store_const_local_slow(
     regs: &mut [Value],
     mut active: ActiveAccess<'_>,

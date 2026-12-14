@@ -10,9 +10,7 @@ use super::super::inline_compare::{
     eval_non_number_compare_inline, eval_number_compare, eval_number_compare_code,
     eval_primitive_compare_fast,
 };
-use super::super::unchecked::{
-    ConstIdx, FrameRef, NonTermInst, OpInst, Reg, RegWindow, VerifiedTables,
-};
+use super::super::unchecked::{FrameRef, NonTermInst, OpInst, Reg, RegWindow, VerifiedTables};
 use super::{
     FrameMeta, has_realm_slot_bit, read_captured_number_inline, try_assign_captured_value,
 };
@@ -25,8 +23,7 @@ use crate::bytecode::frame_bank::{
 use crate::bytecode::reg_code::{
     FLAG_BIN_ASSIGN_DST, FLAG_BIN_CONST_STATIC, FLAG_BIN_LHS_LOCAL, FLAG_BIN_OP_MASK,
     FLAG_BIN_RHS_LOCAL, FLAG_CMP_CONST_STATIC, FLAG_CMP_LHS_LOCAL, FLAG_CMP_OP_MASK,
-    FLAG_CMP_POP_FALLTHROUGH, FLAG_CMP_RHS_LOCAL, FLAG_SPEC_BIN_STATIC, RegInst, RegOp,
-    decode_binary_op,
+    FLAG_CMP_POP_FALLTHROUGH, FLAG_CMP_RHS_LOCAL, FLAG_SPEC_BIN_STATIC, RegOp, decode_binary_op,
 };
 
 #[inline(always)]
@@ -101,13 +98,17 @@ fn try_binary_slow_inline(
 }
 
 #[inline(never)]
-pub(in crate::bytecode::vm) fn try_binary_slow(
-    regs: &mut [Value],
-    active: &ActiveFrameCache,
-    meta: FrameMeta<'_>,
-    inst: &RegInst,
+pub(in crate::bytecode::vm) fn try_binary_slow<'s, 'c>(
+    mut regs: RegWindow<'s, '_>,
+    frame: FrameRef<'s, 'c>,
+    inst: NonTermInst<'s, 'c>,
 ) -> bool {
-    try_binary_slow_inline(regs, active, meta, inst.a, inst.b, inst.c, inst.flags)
+    let tables = frame.tables();
+    let regs = regs.as_slice_mut(&tables);
+    let active = frame.active_ref().get();
+    let meta = frame.meta();
+    let raw = inst.raw();
+    try_binary_slow_inline(regs, active, meta, raw.a, raw.b, raw.c, raw.flags)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -174,27 +175,26 @@ fn try_binary_const_slow_inline(
     true
 }
 
-#[allow(clippy::too_many_arguments)]
 #[inline(never)]
-pub(in crate::bytecode::vm) fn try_binary_const_slow(
-    regs: &mut [Value],
-    active: &ActiveFrameCache,
-    meta: FrameMeta<'_>,
-    constants: &[Value],
-    dst: u16,
-    left_reg: u16,
-    const_idx: usize,
-    flags: u8,
+pub(in crate::bytecode::vm) fn try_binary_const_slow<'s, 'c>(
+    mut regs: RegWindow<'s, '_>,
+    frame: FrameRef<'s, 'c>,
+    inst: NonTermInst<'s, 'c>,
 ) -> bool {
+    let tables = frame.tables();
+    let regs = regs.as_slice_mut(&tables);
+    let active = frame.active_ref().get();
+    let meta = frame.meta();
+    let raw = inst.raw();
     try_binary_const_slow_inline(
         regs,
         active,
         meta,
-        constants,
-        dst,
-        left_reg,
-        const_idx,
-        flags & !FLAG_BIN_CONST_STATIC,
+        tables.constants(),
+        raw.a,
+        raw.b,
+        raw.c as usize,
+        raw.flags & !FLAG_BIN_CONST_STATIC,
     )
 }
 
@@ -499,22 +499,20 @@ fn try_binary_const_miss_cold<'s, 'c>(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(in crate::bytecode::vm) fn try_compare_jump_false<'s>(
+pub(in crate::bytecode::vm) fn try_compare_jump_false<'s, 'c>(
     regs: &mut RegWindow<'s, '_>,
-    tables: &VerifiedTables<'s, '_>,
+    frame: FrameRef<'s, 'c>,
     active: &ActiveFrameCache,
-    meta: FrameMeta<'_>,
-    dst: Reg<'s>,
-    left_reg: Reg<'s>,
-    right_reg: Reg<'s>,
-    flags: u8,
-    raw: &RegInst,
+    inst: OpInst<'s, 'c, { RegOp::CompareJumpFalse as u8 }>,
 ) -> Option<bool> {
     const HOT_LOCAL_CMP: u8 = FLAG_CMP_LHS_LOCAL | FLAG_CMP_RHS_LOCAL | FLAG_CMP_POP_FALLTHROUGH;
     const BOTH_LOCAL_CMP: u8 = FLAG_CMP_LHS_LOCAL | FLAG_CMP_RHS_LOCAL;
+    let dst = inst.reg_a();
+    let left_reg = inst.reg_b();
+    let right_reg = inst.reg_c();
+    let flags = inst.flags();
     if flags >= HOT_LOCAL_CMP {
         if active.fast_read_two_hot(left_reg.idx(), right_reg.idx())
             && let (Some(l), Some(r)) = (
@@ -544,16 +542,20 @@ pub(in crate::bytecode::vm) fn try_compare_jump_false<'s>(
         store_bool_slot(regs.get_mut(dst), false);
         return Some(false);
     }
-    try_compare_jump_false_general(regs.as_slice_mut(tables), active, meta, raw)
+    try_compare_jump_false_general(regs.reborrow(), frame, inst.as_non_term())
 }
 
 #[inline(never)]
-pub(in crate::bytecode::vm) fn try_compare_jump_false_general(
-    regs: &mut [Value],
-    active: &ActiveFrameCache,
-    meta: FrameMeta<'_>,
-    inst: &RegInst,
+pub(in crate::bytecode::vm) fn try_compare_jump_false_general<'s, 'c>(
+    mut regs: RegWindow<'s, '_>,
+    frame: FrameRef<'s, 'c>,
+    inst: NonTermInst<'s, 'c>,
 ) -> Option<bool> {
+    let tables = frame.tables();
+    let regs = regs.as_slice_mut(&tables);
+    let active = frame.active_ref().get();
+    let meta = frame.meta();
+    let inst = inst.raw();
     let dst = inst.a;
     let left_reg = inst.b;
     let right_reg = inst.c;
@@ -628,20 +630,19 @@ pub(in crate::bytecode::vm) fn try_compare_jump_false_general(
     Some(cond)
 }
 
-#[allow(clippy::too_many_arguments)]
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(in crate::bytecode::vm) fn try_compare_const_jump_false<'s, const SLOW: bool>(
+pub(in crate::bytecode::vm) fn try_compare_const_jump_false<'s, 'c, const SLOW: bool>(
     regs: &mut RegWindow<'s, '_>,
-    tables: &VerifiedTables<'s, '_>,
+    tables: &VerifiedTables<'s, 'c>,
+    frame: FrameRef<'s, 'c>,
     active: &ActiveFrameCache,
-    meta: FrameMeta<'_>,
-    constants: &[Value],
-    dst: Reg<'s>,
-    left_reg: Reg<'s>,
-    const_idx: ConstIdx<'s>,
-    flags: u8,
+    inst: OpInst<'s, 'c, { RegOp::CompareConstJumpFalse as u8 }>,
 ) -> Option<bool> {
+    let dst = inst.reg_a();
+    let left_reg = inst.reg_b();
+    let const_idx = inst.const_c();
+    let flags = inst.flags();
     let pop_fallthrough = (flags & FLAG_CMP_POP_FALLTHROUGH) != 0;
     if pop_fallthrough {
         let lhs_local = (flags & FLAG_CMP_LHS_LOCAL) != 0;
@@ -680,30 +681,29 @@ pub(in crate::bytecode::vm) fn try_compare_const_jump_false<'s, const SLOW: bool
             }
         }
     }
-    try_compare_const_jump_false_general(
-        regs.as_slice_mut(tables),
-        active,
-        meta,
-        constants,
-        dst.raw_u16(),
-        left_reg.raw_u16(),
-        const_idx.idx(),
-        flags & !FLAG_CMP_CONST_STATIC,
-    )
+    try_compare_const_jump_false_general(regs.reborrow(), frame, inst.as_non_term())
 }
 
-#[allow(clippy::too_many_arguments)]
 #[inline(never)]
-pub(in crate::bytecode::vm) fn try_compare_const_jump_false_general(
-    regs: &mut [Value],
-    active: &ActiveFrameCache,
-    meta: FrameMeta<'_>,
-    constants: &[Value],
-    dst: u16,
-    left_reg: u16,
-    const_idx: usize,
-    flags: u8,
+pub(in crate::bytecode::vm) fn try_compare_const_jump_false_general<'s, 'c>(
+    mut regs: RegWindow<'s, '_>,
+    frame: FrameRef<'s, 'c>,
+    inst: NonTermInst<'s, 'c>,
 ) -> Option<bool> {
+    let tables = frame.tables();
+    let regs = regs.as_slice_mut(&tables);
+    let active = frame.active_ref().get();
+    let meta = frame.meta();
+    let constants = tables.constants();
+    let raw = inst.raw();
+    let dst = raw.a;
+    let left_reg = raw.b;
+    let const_idx = raw.c as usize;
+    let flags = if raw.op == RegOp::CmpConstStrictEqJumpFalse {
+        raw.flags & !crate::bytecode::reg_code::FLAG_SPEC_CMP_STATIC
+    } else {
+        raw.flags & !FLAG_CMP_CONST_STATIC
+    };
     let op_code = flags & FLAG_CMP_OP_MASK;
     let lhs_local = (flags & FLAG_CMP_LHS_LOCAL) != 0;
     let pop_fallthrough = (flags & FLAG_CMP_POP_FALLTHROUGH) != 0;

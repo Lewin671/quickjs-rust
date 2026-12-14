@@ -9,9 +9,8 @@
 
 use super::cold_if_fast;
 use super::frame_access::ActiveFrameCache;
-use super::inline_data::{self, FrameMeta};
+use super::inline_data;
 use super::unchecked::{FrameRef, OpInst, RegWindow, VerifiedTables};
-use crate::Value;
 use crate::bytecode::frame_bank::{clear_slot_cold, store_bool_slot, store_number_slot};
 use crate::bytecode::reg_code::{
     FLAG_BIN_ASSIGN_DST, FLAG_BIN_LHS_LOCAL, FLAG_BIN_RHS_LOCAL, FLAG_CMP_LHS_LOCAL,
@@ -240,12 +239,11 @@ pub(super) fn try_strict_eq_const<'s, 'c, const SLOW: bool>(
 
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn try_cmp_lt_jump_false<'s, const SLOW: bool>(
+pub(super) fn try_cmp_lt_jump_false<'s, 'c, const SLOW: bool>(
     regs: &mut RegWindow<'s, '_>,
-    tables: &VerifiedTables<'s, '_>,
+    frame: FrameRef<'s, 'c>,
     active: &ActiveFrameCache,
-    meta: FrameMeta<'_>,
-    inst: OpInst<'s, '_, { RegOp::CmpLtJumpFalse as u8 }>,
+    inst: OpInst<'s, 'c, { RegOp::CmpLtJumpFalse as u8 }>,
 ) -> Option<bool> {
     let flags = inst.flags();
     let dst = inst.reg_a();
@@ -281,18 +279,17 @@ pub(super) fn try_cmp_lt_jump_false<'s, const SLOW: bool>(
         }
         return Some(true);
     }
-    inline_data::try_compare_jump_false_general(regs.as_slice_mut(tables), active, meta, inst.raw())
+    inline_data::try_compare_jump_false_general(regs.reborrow(), frame, inst.as_non_term())
 }
 
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
-pub(super) fn try_cmp_const_strict_eq_jump_false<'s, const SLOW: bool>(
+pub(super) fn try_cmp_const_strict_eq_jump_false<'s, 'c, const SLOW: bool>(
     regs: &mut RegWindow<'s, '_>,
-    tables: &VerifiedTables<'s, '_>,
+    tables: &VerifiedTables<'s, 'c>,
+    frame: FrameRef<'s, 'c>,
     active: &ActiveFrameCache,
-    meta: FrameMeta<'_>,
-    constants: &[Value],
-    inst: OpInst<'s, '_, { RegOp::CmpConstStrictEqJumpFalse as u8 }>,
+    inst: OpInst<'s, 'c, { RegOp::CmpConstStrictEqJumpFalse as u8 }>,
 ) -> Option<bool> {
     let flags = inst.flags();
     let dst = inst.reg_a();
@@ -327,15 +324,5 @@ pub(super) fn try_cmp_const_strict_eq_jump_false<'s, const SLOW: bool>(
         }
         return Some(true);
     }
-    let raw = inst.raw();
-    inline_data::try_compare_const_jump_false_general(
-        regs.as_slice_mut(tables),
-        active,
-        meta,
-        constants,
-        raw.a,
-        raw.b,
-        raw.c as usize,
-        flags & !FLAG_SPEC_CMP_STATIC,
-    )
+    inline_data::try_compare_const_jump_false_general(regs.reborrow(), frame, inst.as_non_term())
 }
