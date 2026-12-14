@@ -108,7 +108,7 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
         let domain = frame.domain();
         let next_frame: unchecked::ExecFrameRef<'_, '_> = 'switch_frame: {
             'dispatch: loop {
-                unchecked::pin_dispatch_regs(&regs);
+                unchecked::pin_dispatch_regs(&regs, &active_ref);
                 let active = active_ref.get();
                 #[cfg(debug_assertions)]
                 {
@@ -187,6 +187,44 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                         crate::diagnostics::count!(dispatched_load_local_ops);
                                         if inline_data::try_private_load::<SLOW>(
                                             &mut regs, frame, active, inst,
+                                        ) {
+                                            break 'seq inst.step();
+                                        }
+                                        break 'dispatch;
+                                    }
+                                    RegOp::LoadLocalOrUndefined => {
+                                        let inst = fetched
+                                            .narrow::<{ RegOp::LoadLocalOrUndefined as u8 }>();
+                                        crate::diagnostics::count!(dispatched_local_binding_ops);
+                                        crate::diagnostics::count!(dispatched_load_local_ops);
+                                        if inline_data::try_load_local_or_undefined(
+                                            regs.reborrow(),
+                                            frame,
+                                            inst.as_non_term(),
+                                        ) {
+                                            break 'seq inst.step();
+                                        }
+                                        break 'dispatch;
+                                    }
+                                    RegOp::ClearLocal => {
+                                        let inst = fetched.narrow::<{ RegOp::ClearLocal as u8 }>();
+                                        crate::diagnostics::count!(dispatched_general_ops);
+                                        if inline_data::try_fast_clear_local(
+                                            regs.reborrow(),
+                                            frame,
+                                            inst.as_non_term(),
+                                        ) {
+                                            break 'seq inst.step();
+                                        }
+                                        break 'dispatch;
+                                    }
+                                    RegOp::NewFunction => {
+                                        let inst = fetched.narrow::<{ RegOp::NewFunction as u8 }>();
+                                        crate::diagnostics::count!(dispatched_general_ops);
+                                        if frame_meta::try_fast_new_function(
+                                            regs.reborrow(),
+                                            frame,
+                                            inst.as_non_term(),
                                         ) {
                                             break 'seq inst.step();
                                         }
@@ -302,6 +340,20 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                         }
                                         break 'dispatch;
                                     }
+                                    RegOp::GetThisMethodNamed => {
+                                        let inst =
+                                            fetched.narrow::<{ RegOp::GetThisMethodNamed as u8 }>();
+                                        crate::diagnostics::count!(dispatched_named_property_ops);
+                                        crate::diagnostics::count!(named_property_reads);
+                                        if inline_props::try_fast_get_this_method_named(
+                                            regs.reborrow(),
+                                            frame,
+                                            inst,
+                                        ) {
+                                            break 'seq inst.step();
+                                        }
+                                        break 'dispatch;
+                                    }
                                     RegOp::SetPropNamed => {
                                         let inst =
                                             fetched.narrow::<{ RegOp::SetPropNamed as u8 }>();
@@ -375,6 +427,19 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                             regs.reborrow(),
                                             frame,
                                             inst,
+                                        ) {
+                                            break 'seq inst.step();
+                                        }
+                                        break 'dispatch;
+                                    }
+                                    RegOp::ToPropertyKeyForAccess => {
+                                        let inst = fetched
+                                            .narrow::<{ RegOp::ToPropertyKeyForAccess as u8 }>();
+                                        crate::diagnostics::count!(
+                                            dispatched_computed_property_ops
+                                        );
+                                        if inline_data::try_fast_to_property_key_for_access(
+                                            &mut regs, active, inst,
                                         ) {
                                             break 'seq inst.step();
                                         }
@@ -504,6 +569,39 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                         if inline_data::try_number_unary::<SLOW>(
                                             &mut regs, frame, active, inst,
                                         ) {
+                                            break 'seq inst.step();
+                                        }
+                                        break 'dispatch;
+                                    }
+                                    RegOp::ToNumeric => {
+                                        let inst = fetched.narrow::<{ RegOp::ToNumeric as u8 }>();
+                                        crate::diagnostics::count!(dispatched_numeric_ops);
+                                        let dst = inst.reg_a();
+                                        let src = inst.reg_b();
+                                        if let Some(number) = regs.get(src).as_number() {
+                                            if dst != src {
+                                                frame_bank::store_number_slot(
+                                                    regs.get_mut(dst),
+                                                    number,
+                                                );
+                                            }
+                                            break 'seq inst.step();
+                                        }
+                                        break 'dispatch;
+                                    }
+                                    RegOp::Update => {
+                                        let inst = fetched.narrow::<{ RegOp::Update as u8 }>();
+                                        crate::diagnostics::count!(dispatched_numeric_ops);
+                                        let op = decode_update_op(inst.flags());
+                                        if let Some(number) = regs.get(inst.reg_b()).as_number() {
+                                            let next = match op {
+                                                qjs_ast::UpdateOp::Increment => number + 1.0,
+                                                qjs_ast::UpdateOp::Decrement => number - 1.0,
+                                            };
+                                            frame_bank::store_number_slot(
+                                                regs.get_mut(inst.reg_a()),
+                                                next,
+                                            );
                                             break 'seq inst.step();
                                         }
                                         break 'dispatch;
@@ -826,10 +924,10 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                             );
                                         crate::diagnostics::count!(dispatched_branch_return_ops);
                                         if let Some(cond) =
-                                            inline_data::try_compare_const_jump_false_general(
+                                            inline_data::try_compare_global_const_jump_false(
                                                 regs.reborrow(),
                                                 frame,
-                                                inst.as_non_term(),
+                                                inst,
                                             )
                                         {
                                             if !cond {
@@ -844,14 +942,14 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                         crate::diagnostics::count!(dispatched_branch_return_ops);
                                         break 'branch inst.jump_target(frame.code_ref());
                                     }
-                                    RegOp::JumpIfFalse | RegOp::JumpIfTrue => {
-                                        let inst = fetched.narrow_jump_truthy();
+                                    RegOp::JumpIfFalse => {
+                                        let inst = fetched.narrow::<{ RegOp::JumpIfFalse as u8 }>();
                                         crate::diagnostics::count!(dispatched_branch_return_ops);
                                         let src = inst.reg_a();
                                         let flags = inst.flags();
                                         let take = if !SLOW && (flags & FLAG_SRC_STATIC) != 0 {
                                             debug_assert!(active.debug_fast_read_slot(src.idx()));
-                                            is_truthy(regs.get(src)) != inst.jump_if_false()
+                                            !is_truthy(regs.get(src))
                                         } else if (flags & FLAG_SRC_LOCAL) != 0
                                             && !active.fast_read_slot_hot(src.idx())
                                         {
@@ -865,7 +963,35 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                             };
                                             t
                                         } else {
-                                            is_truthy(regs.get(src)) != inst.jump_if_false()
+                                            !is_truthy(regs.get(src))
+                                        };
+                                        if take {
+                                            break 'branch inst.jump_target(frame.code_ref());
+                                        }
+                                        break 'seq inst.step();
+                                    }
+                                    RegOp::JumpIfTrue => {
+                                        let inst = fetched.narrow::<{ RegOp::JumpIfTrue as u8 }>();
+                                        crate::diagnostics::count!(dispatched_branch_return_ops);
+                                        let src = inst.reg_a();
+                                        let flags = inst.flags();
+                                        let take = if !SLOW && (flags & FLAG_SRC_STATIC) != 0 {
+                                            debug_assert!(active.debug_fast_read_slot(src.idx()));
+                                            is_truthy(regs.get(src))
+                                        } else if (flags & FLAG_SRC_LOCAL) != 0
+                                            && !active.fast_read_slot_hot(src.idx())
+                                        {
+                                            cold_if_fast::<SLOW>();
+                                            let Some(t) = inline_data::try_jump_cond_slow(
+                                                regs.reborrow(),
+                                                frame,
+                                                inst.as_non_term(),
+                                            ) else {
+                                                break 'dispatch;
+                                            };
+                                            t
+                                        } else {
+                                            is_truthy(regs.get(src))
                                         };
                                         if take {
                                             break 'branch inst.jump_target(frame.code_ref());
@@ -902,14 +1028,7 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                         break 'seq inst.step();
                                     }
                                     RegOp::BindingBoundary
-                                    | RegOp::ClearLocal
-                                    | RegOp::NewFunction
-                                    | RegOp::LoadLocalOrUndefined
-                                    | RegOp::ToPropertyKeyForAccess
-                                    | RegOp::ToNumeric
-                                    | RegOp::Update
                                     | RegOp::RequireObjectCoercible
-                                    | RegOp::GetThisMethodNamed
                                     | RegOp::Typeof
                                     | RegOp::NewArray
                                     | RegOp::NewConstArray

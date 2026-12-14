@@ -10,7 +10,7 @@ use super::unchecked::{
 };
 use super::*;
 use crate::bytecode::frame_bank::{
-    clear_slot, clear_slot_cold, drop_value_cold_if_heap, store_number_slot, store_slot,
+    clear_slot, clear_slot_cold, copy_value_into_slot, store_number_slot, store_slot,
 };
 use crate::bytecode::reg_code::{
     FLAG_DST_ASSIGN_LOCAL, FLAG_GET_NAMED_STATIC, FLAG_GET_PROP_STATIC, FLAG_SET_DISCARD,
@@ -451,12 +451,12 @@ pub(super) fn fast_get_named_hot_into(
 /// prototype constant or first-holder entry rather than own-shared slots, so
 /// keeping this out-of-line avoids tripling inline IC code in `Vm::dispatch`.
 #[inline(never)]
-pub(super) fn try_fast_get_this_method_named(
-    regs: &mut [Value],
-    meta: FrameMeta<'_>,
-    dst: u16,
-    site: &NamedGetSite,
+pub(super) fn try_fast_get_this_method_named<'s, 'c>(
+    mut regs: RegWindow<'s, '_>,
+    frame: super::unchecked::FrameRef<'s, 'c>,
+    inst: OpInst<'s, 'c, { RegOp::GetThisMethodNamed as u8 }>,
 ) -> bool {
+    let meta = frame.meta();
     // Promoted `globalThis` already carries `flags::GLOBAL_PROMOTED`, which
     // `fast_get_named_method_into` rejects via `blocks_inline_object_props()`.
     if meta.direct_eval_with_stack() {
@@ -465,16 +465,19 @@ pub(super) fn try_fast_get_this_method_named(
     let Some(receiver) = meta.initialized_receiver() else {
         return false;
     };
+    let tables = frame.tables();
+    let regs = regs.as_slice_mut(&tables);
+    let site = tables.named_get_site_at(inst.named_get_site_imm());
+    let dst = inst.reg_a().idx();
     if fast_get_named_method_into(
         meta.realm(),
         meta.domain(),
         meta.bytecode(),
         receiver,
         site,
-        &mut regs[dst as usize + 1],
+        &mut regs[dst + 1],
     ) {
-        let old = std::mem::replace(&mut regs[dst as usize], receiver.clone());
-        drop_value_cold_if_heap(old);
+        copy_value_into_slot(&mut regs[dst], receiver);
         return true;
     }
     false
@@ -581,9 +584,7 @@ pub(super) fn try_fast_get_method_named<'s, 'c>(
         callee_slot,
     ) {
         if copy_recv_to_dst {
-            let cloned = regs[recv_idx].clone();
-            let old = std::mem::replace(&mut regs[dst_idx], cloned);
-            drop_value_cold_if_heap(old);
+            crate::bytecode::frame_bank::copy_reg_slot_fast(regs, dst_idx, recv_idx);
         }
         return true;
     }

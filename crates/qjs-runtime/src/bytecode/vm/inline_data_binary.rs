@@ -252,27 +252,46 @@ pub(in crate::bytecode::vm) fn try_binary_miss<'s, 'c>(
     inst: NonTermInst<'s, 'c>,
 ) -> bool {
     let raw = inst.raw();
-    if raw.op != RegOp::Binary {
-        let hf = frame.header_flags();
-        if (hf & FAST_CAPTURED_CELLS) != 0 {
-            let tables = frame.tables();
-            let regs_slice = regs.as_slice_mut(&tables);
-            let active = frame.active_ref().get();
-            let meta = frame.meta();
-            let flags = raw.flags & !FLAG_SPEC_BIN_STATIC;
-            let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
-            let dst = raw.a as usize;
-            if !assign_dst || active.fast_assign_slot_hot(dst) {
-                let lhs_local = (flags & FLAG_BIN_LHS_LOCAL) != 0;
-                let rhs_local = (flags & FLAG_BIN_RHS_LOCAL) != 0;
-                let b = raw.b as usize;
-                let c = raw.c as usize;
-                let fast_r = active.fast_read_locals as u64;
-                if let Some(owner) = meta.callee_fn() {
-                    let left = if !lhs_local || (b < 64 && (fast_r & (1_u64 << b)) != 0) {
-                        regs_slice[b].as_number()
-                    } else if b < FAST_RECEIVED_INDEX_BITS {
-                        let idx = meta.bytecode().fast_received_index[b];
+    let hf = frame.header_flags();
+    if (hf & FAST_CAPTURED_CELLS) != 0 {
+        let tables = frame.tables();
+        let regs_slice = regs.as_slice_mut(&tables);
+        let active = frame.active_ref().get();
+        let meta = frame.meta();
+        let flags = if raw.op == RegOp::Binary {
+            raw.flags
+        } else {
+            raw.flags & !FLAG_SPEC_BIN_STATIC
+        };
+        let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
+        let dst = raw.a as usize;
+        if !assign_dst || active.fast_assign_slot_hot(dst) {
+            let lhs_local = (flags & FLAG_BIN_LHS_LOCAL) != 0;
+            let rhs_local = (flags & FLAG_BIN_RHS_LOCAL) != 0;
+            let b = raw.b as usize;
+            let c = raw.c as usize;
+            let fast_r = active.fast_read_locals as u64;
+            if let Some(owner) = meta.callee_fn() {
+                let left = if !lhs_local || (b < 64 && (fast_r & (1_u64 << b)) != 0) {
+                    regs_slice[b].as_number()
+                } else if b < FAST_RECEIVED_INDEX_BITS {
+                    let idx = meta.bytecode().fast_received_index[b];
+                    if idx != u8::MAX {
+                        owner
+                            .upvalues
+                            .get(usize::from(idx))
+                            .and_then(BindingCell::number_if_active_object_route)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                if let Some(l) = left {
+                    let right = if !rhs_local || (c < 64 && (fast_r & (1_u64 << c)) != 0) {
+                        regs_slice[c].as_number()
+                    } else if c < FAST_RECEIVED_INDEX_BITS {
+                        let idx = meta.bytecode().fast_received_index[c];
                         if idx != u8::MAX {
                             owner
                                 .upvalues
@@ -284,23 +303,20 @@ pub(in crate::bytecode::vm) fn try_binary_miss<'s, 'c>(
                     } else {
                         None
                     };
-                    if let Some(l) = left {
-                        let right = if !rhs_local || (c < 64 && (fast_r & (1_u64 << c)) != 0) {
-                            regs_slice[c].as_number()
-                        } else if c < FAST_RECEIVED_INDEX_BITS {
-                            let idx = meta.bytecode().fast_received_index[c];
-                            if idx != u8::MAX {
-                                owner
-                                    .upvalues
-                                    .get(usize::from(idx))
-                                    .and_then(BindingCell::number_if_active_object_route)
-                            } else {
-                                None
+                    if let Some(r) = right {
+                        if raw.op == RegOp::Binary {
+                            if crate::bytecode::vm_props::eval_number_binary_code_into(
+                                &mut regs_slice[dst],
+                                l,
+                                flags & FLAG_BIN_OP_MASK,
+                                r,
+                            ) {
+                                if assign_dst {
+                                    crate::diagnostics::count!(authoritative_assign_local_hits);
+                                }
+                                return true;
                             }
                         } else {
-                            None
-                        };
-                        if let Some(r) = right {
                             let out = match raw.op {
                                 RegOp::Add => l + r,
                                 RegOp::Sub => l - r,
@@ -643,8 +659,22 @@ pub(in crate::bytecode::vm) fn try_compare_jump_false_general<'s, 'c>(
     Some(cond)
 }
 
-/// 3-GPR out-of-line slow/general handler for `CompareConstJumpFalse`,
-/// `CmpConstStrictEqJumpFalse`, and `CompareGlobalConstJumpFalse`.
+/// Dedicated 3-GPR out-of-line handler for `CompareGlobalConstJumpFalse`.
+#[inline(never)]
+pub(in crate::bytecode::vm) fn try_compare_global_const_jump_false<'s, 'c>(
+    mut regs: RegWindow<'s, '_>,
+    frame: FrameRef<'s, 'c>,
+    inst: OpInst<'s, 'c, { RegOp::CompareGlobalConstJumpFalse as u8 }>,
+) -> Option<bool> {
+    let cond = try_compare_global_const_numbers(frame, inst)?;
+    if !cond {
+        store_bool_slot(regs.get_mut(inst.reg_a()), false);
+    }
+    Some(cond)
+}
+
+/// 3-GPR out-of-line slow/general handler for `CompareConstJumpFalse` and
+/// `CmpConstStrictEqJumpFalse`.
 #[inline(never)]
 pub(in crate::bytecode::vm) fn try_compare_const_jump_false_general<'s, 'c>(
     mut regs: RegWindow<'s, '_>,
@@ -652,14 +682,6 @@ pub(in crate::bytecode::vm) fn try_compare_const_jump_false_general<'s, 'c>(
     inst: NonTermInst<'s, 'c>,
 ) -> Option<bool> {
     let raw = inst.raw();
-    if raw.op == RegOp::CompareGlobalConstJumpFalse {
-        let ginst = inst.narrow::<{ RegOp::CompareGlobalConstJumpFalse as u8 }>();
-        let cond = try_compare_global_const_numbers(frame, ginst)?;
-        if !cond {
-            store_bool_slot(regs.get_mut(ginst.reg_a()), false);
-        }
-        return Some(cond);
-    }
     let tables = frame.tables();
     let regs = regs.as_slice_mut(&tables);
     let active = frame.active_ref().get();

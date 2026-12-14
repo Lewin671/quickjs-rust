@@ -60,7 +60,8 @@ fn admit_fast_native_callee(func: &crate::Function, realm: &Realm) -> Option<Adm
     func.native.map(AdmittedNative)
 }
 
-#[inline]
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn try_fast_native_slice_call_in_regs(
     regs: &mut [Value],
     realm: &Realm,

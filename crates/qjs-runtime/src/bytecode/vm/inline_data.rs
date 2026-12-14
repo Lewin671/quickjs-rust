@@ -110,7 +110,8 @@ mod binary;
 
 pub(super) use binary::{
     finish_num_bin_hot, finish_num_cmp_hot, try_binary_const_miss, try_binary_miss,
-    try_compare_const_jump_false_general, try_compare_jump_false_general, try_strict_eq_fast,
+    try_compare_const_jump_false_general, try_compare_global_const_jump_false,
+    try_compare_jump_false_general, try_strict_eq_fast,
 };
 
 #[path = "inline_data_global.rs"]
@@ -500,7 +501,7 @@ fn try_store_local_slow(
     try_store_local_global_cache(regs, act, meta, slot, src)
 }
 
-#[inline(never)]
+#[inline(always)]
 fn try_captured_cell_assign(
     regs: &mut [Value],
     active: &ActiveFrameCache,
@@ -901,7 +902,7 @@ fn try_fast_clear_local_high(
 }
 
 #[inline(never)]
-fn try_fast_clear_local<'s, 'c>(
+pub(super) fn try_fast_clear_local<'s, 'c>(
     mut regs: RegWindow<'s, '_>,
     frame: FrameRef<'s, 'c>,
     inst: NonTermInst<'s, 'c>,
@@ -942,14 +943,13 @@ fn try_fast_clear_local<'s, 'c>(
     false
 }
 
-#[inline(never)]
-fn try_fast_to_property_key_for_access<'s, 'c>(
-    mut regs: RegWindow<'s, '_>,
-    frame: FrameRef<'s, 'c>,
-    inst: NonTermInst<'s, 'c>,
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline(always))]
+pub(super) fn try_fast_to_property_key_for_access<'s, 'c>(
+    regs: &mut RegWindow<'s, '_>,
+    active: &ActiveFrameCache,
+    inst: OpInst<'s, 'c, { RegOp::ToPropertyKeyForAccess as u8 }>,
 ) -> bool {
-    let inst = inst.narrow::<{ RegOp::ToPropertyKeyForAccess as u8 }>();
-    let active = frame.active_ref().get();
     let dst = inst.reg_a();
     let src = inst.reg_b();
     let flags = inst.flags();
@@ -982,11 +982,10 @@ fn try_fast_to_property_key_for_access<'s, 'c>(
 }
 
 /// Zero-push 3-GPR single-level router for secondary Phase-1 non-terminator
-/// opcodes (`IteratorStep`, `BindingBoundary`, `ClearLocal`, `NewFunction`,
-/// `LoadLocalOrUndefined`, `ToPropertyKeyForAccess`, `ToNumeric`, `Update`,
-/// `RequireObjectCoercible`, `GetThisMethodNamed`, `NewObjectLiteral`,
-/// `NewObjectDataLiteral`, `NewArray`, `NewConstArray`, `Typeof`,
-/// `ForInKeyIsEnumerable`, `GetIterator`, `IteratorClose`, `RequireCallable`).
+/// opcodes (`IteratorStep`, `BindingBoundary`, `RequireObjectCoercible`,
+/// `NewObjectLiteral`, `NewObjectDataLiteral`, `NewArray`, `NewConstArray`,
+/// `Typeof`, `ForInKeyIsEnumerable`, `GetIterator`, `IteratorClose`,
+/// `RequireCallable`).
 ///
 /// Takes 3 pointer-sized arguments by value (`regs`, `frame`, `inst`) so x86_64
 /// SysV emits zero stack arguments, never takes `&mut regs`, and keeps `ctx`
@@ -998,26 +997,7 @@ pub(super) fn try_inline_general_op<'s, 'c>(
     inst: NonTermInst<'s, 'c>,
 ) -> bool {
     let raw = inst.raw();
-    #[cfg(feature = "perf-counters")]
-    match raw.op {
-        RegOp::LoadLocalOrUndefined => {
-            crate::diagnostics::count!(dispatched_local_binding_ops);
-            crate::diagnostics::count!(dispatched_load_local_ops);
-        }
-        RegOp::GetThisMethodNamed => {
-            crate::diagnostics::count!(dispatched_named_property_ops);
-            crate::diagnostics::count!(named_property_reads);
-        }
-        RegOp::ToPropertyKeyForAccess => {
-            crate::diagnostics::count!(dispatched_computed_property_ops);
-        }
-        RegOp::ToNumeric | RegOp::Update => {
-            crate::diagnostics::count!(dispatched_numeric_ops);
-        }
-        _ => {
-            crate::diagnostics::count!(dispatched_general_ops);
-        }
-    }
+    crate::diagnostics::count!(dispatched_general_ops);
     match raw.op {
         RegOp::IteratorStep => {
             let tables = frame.tables();
@@ -1027,17 +1007,6 @@ pub(super) fn try_inline_general_op<'s, 'c>(
                 frame.realm(),
                 raw,
                 frame.header_flags(),
-            )
-        }
-        RegOp::GetThisMethodNamed => {
-            let inst = inst.narrow::<{ RegOp::GetThisMethodNamed as u8 }>();
-            let tables = frame.tables();
-            let site = tables.named_get_site_at(inst.named_get_site_imm());
-            inline_props::try_fast_get_this_method_named(
-                regs.as_slice_mut(&tables),
-                frame.meta(),
-                inst.reg_a().raw_u16(),
-                site,
             )
         }
         RegOp::BindingBoundary => {
@@ -1050,9 +1019,6 @@ pub(super) fn try_inline_general_op<'s, 'c>(
                 true
             }
         }
-        RegOp::ClearLocal => try_fast_clear_local(regs, frame, inst),
-        RegOp::NewFunction => frame_meta::try_fast_new_function(regs, frame, inst),
-        RegOp::LoadLocalOrUndefined => try_load_local_or_undefined(regs, frame, inst),
         RegOp::ForInKeyIsEnumerable => {
             let tables = frame.tables();
             try_for_in_key_is_enumerable_in_regs(regs.as_slice_mut(&tables), raw)
@@ -1082,34 +1048,6 @@ pub(super) fn try_inline_general_op<'s, 'c>(
                 raw,
                 &frame.bytecode().reg_code,
             )
-        }
-        RegOp::ToPropertyKeyForAccess => try_fast_to_property_key_for_access(regs, frame, inst),
-        RegOp::ToNumeric => {
-            let inst = inst.narrow::<{ RegOp::ToNumeric as u8 }>();
-            let dst = inst.reg_a();
-            let src = inst.reg_b();
-            if let Some(number) = regs.get(src).as_number() {
-                if dst != src {
-                    store_number_slot(regs.get_mut(dst), number);
-                }
-                true
-            } else {
-                false
-            }
-        }
-        RegOp::Update => {
-            let inst = inst.narrow::<{ RegOp::Update as u8 }>();
-            let op = decode_update_op(inst.flags());
-            if let Some(number) = regs.get(inst.reg_b()).as_number() {
-                let next = match op {
-                    qjs_ast::UpdateOp::Increment => number + 1.0,
-                    qjs_ast::UpdateOp::Decrement => number - 1.0,
-                };
-                store_number_slot(regs.get_mut(inst.reg_a()), next);
-                true
-            } else {
-                false
-            }
         }
         RegOp::RequireObjectCoercible => {
             let inst = inst.narrow::<{ RegOp::RequireObjectCoercible as u8 }>();

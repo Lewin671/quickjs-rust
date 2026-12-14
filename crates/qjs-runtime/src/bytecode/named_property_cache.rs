@@ -865,8 +865,7 @@ impl CacheData {
             }
         }
         if let Some(val) = self.data_value_other(NamedTarget::Function(func)) {
-            let old = std::mem::replace(dst, val);
-            crate::bytecode::frame_bank::drop_value_cold_if_heap(old);
+            crate::bytecode::frame_bank::store_slot(dst, val);
             true
         } else {
             false
@@ -898,8 +897,7 @@ impl CacheData {
                     }
                     if entry.flags & (7 | OWN) == DATA | OWN {
                         if let Some(val) = self.versioned_own_value(entry, target) {
-                            let old = std::mem::replace(dst, val);
-                            crate::bytecode::frame_bank::drop_value_cold_if_heap(old);
+                            crate::bytecode::frame_bank::store_slot(dst, val);
                             return true;
                         }
                         return false;
@@ -911,14 +909,12 @@ impl CacheData {
                         #[cfg(debug_assertions)]
                         self.verify_hot(entry, target);
                         count_event(target, Event::Hit);
-                        let old = std::mem::replace(dst, val);
-                        crate::bytecode::frame_bank::drop_value_cold_if_heap(old);
+                        crate::bytecode::frame_bank::store_slot(dst, val);
                         return true;
                     }
                 }
                 if let Some(val) = self.data_value_other(target) {
-                    let old = std::mem::replace(dst, val);
-                    crate::bytecode::frame_bank::drop_value_cold_if_heap(old);
+                    crate::bytecode::frame_bank::store_slot(dst, val);
                     true
                 } else {
                     false

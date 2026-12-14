@@ -164,8 +164,7 @@ impl ObjectRef {
         };
         let cloned = value.clone();
         drop(store);
-        let old = std::mem::replace(dst, cloned);
-        crate::bytecode::frame_bank::drop_value_cold_if_heap(old);
+        crate::bytecode::frame_bank::store_slot(dst, cloned);
         true
     }
 
@@ -188,8 +187,7 @@ impl ObjectRef {
         };
         let cloned = crate::bytecode::frame_bank::clone_value_fast(value);
         drop(store);
-        let old = std::mem::replace(dst, cloned);
-        crate::bytecode::frame_bank::drop_value_cold_if_heap(old);
+        crate::bytecode::frame_bank::store_slot(dst, cloned);
         true
     }
 
@@ -246,8 +244,7 @@ impl ObjectRef {
             };
             let cloned = value.clone();
             drop(store);
-            let old = std::mem::replace(dst, cloned);
-            crate::bytecode::frame_bank::drop_value_cold_if_heap(old);
+            *dst = cloned;
             return PolySharedMatch::Loaded(way);
         }
         drop(store);
@@ -283,6 +280,11 @@ impl ObjectRef {
         if (raw & POLY_WRITABLE_BIT) != 0 {
             store.prepare_guarded_write();
             let target = store.slot_value_mut((raw & POLY_SLOT_MASK) as usize)?;
+            if let Some(src_n) = value.as_number()
+                && target.overwrite_if_number(src_n)
+            {
+                return Some(crate::value::OwnDataPropertyWrite::Written);
+            }
             if !value.is_heap_value() && !target.is_heap_value() {
                 let old =
                     std::mem::replace(target, crate::bytecode::frame_bank::clone_value_fast(value));
@@ -293,7 +295,7 @@ impl ObjectRef {
             let cloned = crate::bytecode::frame_bank::clone_value_fast(value);
             let old = std::mem::replace(target, cloned);
             drop(store);
-            crate::bytecode::frame_bank::drop_value_cold_if_heap(old);
+            crate::bytecode::frame_bank::discard(old);
             return Some(crate::value::OwnDataPropertyWrite::Written);
         }
         if (raw & POLY_READONLY_BIT) != 0 {
@@ -332,6 +334,11 @@ impl ObjectRef {
         let Some(target) = store.slot_value_mut((raw & POLY_SLOT_MASK) as usize) else {
             return Err(value);
         };
+        if let Some(src_n) = value.as_number()
+            && target.overwrite_if_number(src_n)
+        {
+            return Ok(());
+        }
         if !target.is_heap_value() {
             let old = std::mem::replace(target, value);
             debug_assert!(!old.is_heap_value());
@@ -340,12 +347,12 @@ impl ObjectRef {
         }
         let old = std::mem::replace(target, value);
         drop(store);
-        crate::bytecode::frame_bank::drop_value_cold_if_heap(old);
+        crate::bytecode::frame_bank::discard(old);
         Ok(())
     }
 
     /// Direct monomorphic own-shared writable slot overwrite moving `value`
-    /// without closure indirection or holding `RefMut` across `drop(old)`.
+    /// without closure indirection or holding `RefMut` across `discard(old)`.
     #[inline(always)]
     pub(crate) fn write_shared_slot_by_id_owned(
         &self,
@@ -362,6 +369,11 @@ impl ObjectRef {
         let Some(target) = store.slot_value_mut(slot) else {
             return Err(value);
         };
+        if let Some(src_n) = value.as_number()
+            && target.overwrite_if_number(src_n)
+        {
+            return Ok(());
+        }
         if !target.is_heap_value() {
             let old = std::mem::replace(target, value);
             debug_assert!(!old.is_heap_value());
@@ -370,7 +382,7 @@ impl ObjectRef {
         }
         let old = std::mem::replace(target, value);
         drop(store);
-        crate::bytecode::frame_bank::drop_value_cold_if_heap(old);
+        crate::bytecode::frame_bank::discard(old);
         Ok(())
     }
 
@@ -392,6 +404,11 @@ impl ObjectRef {
         let Some(target) = store.slot_value_mut(slot) else {
             return false;
         };
+        if let Some(src_n) = value.as_number()
+            && target.overwrite_if_number(src_n)
+        {
+            return true;
+        }
         if !value.is_heap_value() && !target.is_heap_value() {
             let old =
                 std::mem::replace(target, crate::bytecode::frame_bank::clone_value_fast(value));
@@ -402,7 +419,7 @@ impl ObjectRef {
         let cloned = crate::bytecode::frame_bank::clone_value_fast(value);
         let old = std::mem::replace(target, cloned);
         drop(store);
-        crate::bytecode::frame_bank::drop_value_cold_if_heap(old);
+        crate::bytecode::frame_bank::discard(old);
         true
     }
 

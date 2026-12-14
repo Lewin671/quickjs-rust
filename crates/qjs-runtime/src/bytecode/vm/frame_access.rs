@@ -201,7 +201,8 @@ impl ActiveFrameCache {
     #[cfg_attr(debug_assertions, inline(never))]
     #[cfg_attr(not(debug_assertions), inline(always))]
     pub(in crate::bytecode) fn fast_assign_slot_hot(&self, slot: usize) -> bool {
-        slot < 64 && ((self.fast_assign_locals as u64) & (1_u64 << slot)) != 0
+        (self.fast_local_flags & ALL_LOCALS_FAST_ASSIGN) != 0
+            || (slot < 64 && ((self.fast_assign_locals as u64) & (1_u64 << slot)) != 0)
     }
 
     #[cfg(debug_assertions)]

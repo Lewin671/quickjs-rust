@@ -1221,16 +1221,14 @@ impl<'c> ExecCtx<'c> {
     }
 }
 
-/// Out-of-line helper ownership-transferring `5..=8` call arguments from
+/// Hot out-of-line helper ownership-transferring `5..=8` call arguments from
 /// caller to callee registers without bloating the `0..=4` inline path in
-/// `try_fast_call_or_resolved`. Marked `#[cold]` so LLVM shrink-wraps
-/// callee-saved register spills out of the hot `0..=4`-argument call path.
+/// `try_fast_call_or_resolved` or incurring `#[cold]` code-layout penalties.
 ///
 /// # Safety
 /// `count` must be in `5..=8`, `src..src.add(count)` and `dst..dst.add(count)`
 /// must be non-overlapping valid `Value` ranges, and `dst..dst.add(count)` must
 /// be initialized to `Value::undefined()`.
-#[cold]
 #[inline(never)]
 pub(super) unsafe fn move_args_5_to_8(src: *mut Value, dst: *mut Value, count: usize) {
     debug_assert!((5..=8).contains(&count));

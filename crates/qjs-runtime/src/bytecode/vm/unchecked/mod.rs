@@ -1158,76 +1158,6 @@ impl<'s, 'c> GetNamedInst<'s, 'c> {
     }
 }
 
-/// Verified fetched instruction for `JumpIfFalse | JumpIfTrue` so both share
-/// one `is_truthy` evaluation and one `try_jump_cond_slow` call site.
-#[derive(Clone, Copy)]
-pub(super) struct JumpTruthyInst<'s, 'c> {
-    ptr: *const RegInst,
-    jump_if_false: bool,
-    #[cfg(debug_assertions)]
-    code_end: *const RegInst,
-    brand: Brand<'s>,
-    _life: PhantomData<&'c RegInst>,
-}
-
-impl<'s, 'c> JumpTruthyInst<'s, 'c> {
-    #[inline(always)]
-    fn raw(&self) -> &'c RegInst {
-        // SAFETY: `self.ptr` points into the active frame's `'c`-live `VerifiedInsts` slice.
-        unsafe { &*self.ptr }
-    }
-
-    #[inline(always)]
-    pub(super) fn jump_if_false(&self) -> bool {
-        self.jump_if_false
-    }
-
-    #[inline(always)]
-    pub(super) fn flags(&self) -> u8 {
-        self.raw().flags
-    }
-
-    #[inline(always)]
-    pub(super) fn reg_a(&self) -> Reg<'s> {
-        Reg(self.raw().a as usize, self.brand)
-    }
-
-    #[inline(always)]
-    pub(super) fn as_non_term(&self) -> NonTermInst<'s, 'c> {
-        NonTermInst {
-            ptr: self.ptr,
-            #[cfg(debug_assertions)]
-            code_end: self.code_end,
-            brand: self.brand,
-            _life: PhantomData,
-        }
-    }
-
-    #[inline(always)]
-    pub(super) fn jump_target(&self, code: CodeRef<'s, 'c>) -> Pc<'s> {
-        let target = self.raw().imm as usize;
-        #[cfg(debug_assertions)]
-        {
-            // SAFETY: `code.base` is valid for `code.len` elements from `enter_segment`.
-            let end = unsafe { code.base.add(code.len) };
-            debug_assert!(target < code.len && std::ptr::eq(end, self.code_end));
-        }
-        // SAFETY: `VerifiedInsts::verify` proved `target < len` for both
-        // `JumpIfFalse` and `JumpIfTrue` (`ImmKind::JumpTarget`).
-        Pc(unsafe { code.base.add(target) }, self.brand)
-    }
-
-    #[inline(always)]
-    pub(super) fn step(&self) -> PcStep<'s> {
-        PcStep {
-            ptr: self.ptr,
-            #[cfg(debug_assertions)]
-            code_end: self.code_end,
-            brand: self.brand,
-        }
-    }
-}
-
 /// Verified non-terminator conditional jump instruction (`CompareJumpFalse` or
 /// `CompareConstJumpFalse`) carrying a proven `ImmKind::JumpTarget` into a
 /// shared `'num_cmp` join block.
@@ -1425,31 +1355,6 @@ impl<'s, 'c> FetchedInst<'s, 'c> {
         }
     }
 
-    /// Narrows `JumpIfFalse | JumpIfTrue` at entry so both share one `is_truthy`
-    /// evaluation and one `try_jump_cond_slow` call site.
-    #[inline(always)]
-    pub(super) fn narrow_jump_truthy(self) -> JumpTruthyInst<'s, 'c> {
-        const {
-            let f = op_spec(RegOp::JumpIfFalse);
-            let t = op_spec(RegOp::JumpIfTrue);
-            assert!(matches!(f.a, FieldKind::Reg) && matches!(t.a, FieldKind::Reg));
-            assert!(matches!(f.imm, ImmKind::JumpTarget) && matches!(t.imm, ImmKind::JumpTarget));
-            assert!(!f.terminator && !t.terminator);
-        }
-        assert!(
-            matches!(self.op, RegOp::JumpIfFalse | RegOp::JumpIfTrue),
-            "narrow_jump_truthy opcode mismatch"
-        );
-        JumpTruthyInst {
-            ptr: self.ptr,
-            jump_if_false: self.op == RegOp::JumpIfFalse,
-            #[cfg(debug_assertions)]
-            code_end: self.code_end,
-            brand: self.brand,
-            _life: PhantomData,
-        }
-    }
-
     /// Narrows the `InlineGeneral` arm at entry so `self.op` dies before the helper call.
     #[inline(always)]
     pub(super) fn narrow_inline_general(self) -> NonTermInst<'s, 'c> {
@@ -1592,31 +1497,44 @@ pub(in crate::bytecode) struct RegWindow<'s, 'r> {
 }
 
 /// Gives LLVM's register allocator a zero-instruction loop-header use of
-/// `regs_ptr` on x86_64 release builds so `RAGreedy` keeps `regs_ptr` in a
-/// callee-saved register (`%rbx`) instead of demoting it to caller-saved `%r11`
-/// or spilling it across the large dispatch switch.
+/// `regs_ptr` and `active_ref` on x86_64/aarch64 release builds so `RAGreedy`
+/// keeps both in callee-saved registers instead of demoting `regs_ptr` or
+/// spilling `active_ref` across the large dispatch switch.
 ///
 /// This is a register-allocation hint that a compiler upgrade can invalidate;
 /// `ASM_SUMMARY` checks that `regs_ptr` and `pc` stay in callee-saved registers
 /// without stack reloads in non-call arms.
 #[inline(always)]
-pub(in crate::bytecode::vm) fn pin_dispatch_regs<'s, 'r>(regs: &RegWindow<'s, 'r>) {
-    #[cfg(all(not(miri), not(debug_assertions), target_arch = "x86_64"))]
+pub(in crate::bytecode::vm) fn pin_dispatch_regs<'s, 'r, 'c>(
+    regs: &RegWindow<'s, 'r>,
+    active_ref: &ActiveRef<'s, 'c>,
+) {
+    #[cfg(all(
+        not(miri),
+        not(debug_assertions),
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
     {
         let regs_ptr = regs.base.as_ptr();
+        let active_ptr = active_ref.ptr.as_ptr();
         // SAFETY: Empty inline asm comment with `nomem, nostack, preserves_flags`
         // emits zero instructions and touches no memory, stack, flags, or registers.
         unsafe {
             std::arch::asm!(
-                "/* {0} */",
+                "/* {0} {1} */",
                 in(reg) regs_ptr,
+                in(reg) active_ptr,
                 options(nomem, nostack, preserves_flags),
             );
         }
     }
-    #[cfg(not(all(not(miri), not(debug_assertions), target_arch = "x86_64")))]
+    #[cfg(not(all(
+        not(miri),
+        not(debug_assertions),
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )))]
     {
-        let _ = regs;
+        let _ = (regs, active_ref);
     }
 }
 

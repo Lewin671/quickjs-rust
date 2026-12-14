@@ -90,35 +90,49 @@ impl Constant {
         let Self::Data(value) = self else {
             return false;
         };
-        let next = match value {
+        match value {
             ConstantValue::Function(f) => {
                 let Some(f) = f.upgrade() else { return false };
-                Value::function(f)
+                crate::bytecode::frame_bank::store_slot(dst, Value::function(f));
+                true
             }
-            ConstantValue::Number(n) => Value::number(*n),
-            ConstantValue::Boolean(b) => Value::boolean(*b),
-            ConstantValue::Null => Value::null(),
-            ConstantValue::Undefined => Value::undefined(),
+            ConstantValue::Number(n) => {
+                crate::bytecode::frame_bank::store_number_slot(dst, *n);
+                true
+            }
+            ConstantValue::Boolean(b) => {
+                crate::bytecode::frame_bank::store_bool_slot(dst, *b);
+                true
+            }
+            ConstantValue::Null => {
+                crate::bytecode::frame_bank::store_slot(dst, Value::null());
+                true
+            }
+            ConstantValue::Undefined => {
+                crate::bytecode::frame_bank::clear_slot(dst);
+                true
+            }
             ConstantValue::String(s) => {
                 let Some(s) = s.upgrade() else { return false };
-                Value::string(s)
+                crate::bytecode::frame_bank::store_slot(dst, Value::string(s));
+                true
             }
             ConstantValue::BigInt(n) => {
                 let Some(n) = n.upgrade() else { return false };
-                Value::bigint_ref(n)
+                crate::bytecode::frame_bank::store_slot(dst, Value::bigint_ref(n));
+                true
             }
             ConstantValue::Proxy(p) => {
                 let Some(p) = p.upgrade() else { return false };
-                Value::proxy(p)
+                crate::bytecode::frame_bank::store_slot(dst, Value::proxy(p));
+                true
             }
             ConstantValue::Target(t) => {
                 let Some(v) = t.upgrade() else { return false };
-                v
+                crate::bytecode::frame_bank::store_slot(dst, v);
+                true
             }
-        };
-        let old = std::mem::replace(dst, next);
-        crate::bytecode::frame_bank::drop_value_cold_if_heap(old);
-        true
+        }
     }
     pub(super) fn fetch(&self) -> Option<ReadOutcome> {
         Some(match self {
