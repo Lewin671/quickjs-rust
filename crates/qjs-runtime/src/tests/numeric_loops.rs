@@ -1066,3 +1066,53 @@ fn selected_receiver_loops_whose_callees_observe_or_mutate_loop_state() {
         assert_number(source, expected);
     }
 }
+
+#[test]
+fn partial_mask_binary_compare_and_unary_edge_cases() {
+    // Exercises:
+    // 1. ALL_LOCALS_FAST_READ-only frames (has `const` local, `fast_local_flags == 1`)
+    //    performing local-assigned Binary/BinaryConst/Add/Sub/Mul/Unary.
+    // 2. Partial-mask frames (`fast_local_flags == 0` due to captured local)
+    //    performing uncaptured numeric + non-number Binary/BinaryConst/CompareJumpFalse.
+    // 3. Pure-temp bitwise/shift expressions and unary `~`/`-`/`+`/`!` edge cases.
+    assert_string(
+        r#"
+        function withConst(n) {
+            const mask = 0xff;
+            let acc = 1;
+            for (let i = 0; i < n; i++) {
+                acc = ((acc << 3) | (acc >>> (32 - 3))) ^ (i & mask);
+                acc = acc + 1;
+            }
+            return acc;
+        }
+        function withCapture(n) {
+            let captured = 10;
+            const bump = () => { captured += 1; return captured; };
+            let local = 0;
+            let str = "";
+            for (let i = 0; i < n; i++) {
+                local = (local + (i | 1)) ^ 3;
+                if ((i & 1) === 0 && i < n) {
+                    str = str + "a";
+                }
+                if (i !== 999 && str !== "zzzz") {
+                    local = local | 0;
+                }
+            }
+            return bump() + ":" + local + ":" + str;
+        }
+        function unaryEdges() {
+            const vals = [-0, 0, 1, -1, 1.5, 2147483647, 2147483648, -2147483648, NaN, Infinity, -Infinity];
+            const out = [];
+            for (let i = 0; i < vals.length; i++) {
+                const v = vals[i];
+                out.push((~v) + "/" + (-v) + "/" + (+v) + "/" + (!v));
+            }
+            return out.join(",");
+        }
+        withConst(8) + "|" + withCapture(6) + "|" + unaryEdges();
+        "#,
+        "19516352|11:8:aaa|-1/0/0/true,-1/0/0/true,-2/-1/1/false,0/1/-1/false,-2/-1.5/1.5/false,-2147483648/-2147483647/2147483647/false,2147483647/-2147483648/2147483648/false,2147483647/2147483648/-2147483648/false,-1/NaN/NaN/true,-1/-Infinity/Infinity/false,-1/Infinity/-Infinity/false",
+    );
+}

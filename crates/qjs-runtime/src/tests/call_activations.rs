@@ -75,6 +75,30 @@ fn errors_in_inline_callees_leave_the_caller_receiver_in_place() {
     );
 }
 
+#[test]
+fn multi_arg_calls_5_to_12_preserve_primitives_heap_values_and_arity_mismatches() {
+    result(
+        "function f5(a,b,c,d,e){ return a+b+c+d+e; } \
+         function f6(a,b,c,d,e,f){ return a+b+c+d+e+f; } \
+         function f7(a,b,c,d,e,f,g){ return ((a << 1) | (b & 3)) + c + d + e + f + g; } \
+         function f8(a,b,c,d,e,f,g,h){ return a+b+c+d+e+f+g+h; } \
+         function f12(a,b,c,d,e,f,g,h,i,j,k,l){ return a+b+c+d+e+f+g+h+i+j+k+l; } \
+         function join7(a,b,c,d,e,f,g){ return [a&&a.s,b&&b.s,c&&c.s,d&&d.s,e&&e.s,f&&f.s,g&&g.s].join(','); } \
+         function run() { \
+           var s = 0; \
+           for (var i = 0; i < 30; i++) { \
+             s += f5(1,2,3,4,5) + f6(1,2,3,4,5,6) + f7(1,2,3,4,5,6,7) + f8(1,2,3,4,5,6,7,8,9,10); \
+             s += f12(1,2,3,4,5,6,7,8,9,10,11,12); \
+           } \
+           var h = join7({s:'a'},{s:'b'},{s:'c'},{s:'d'},{s:'e'}); \
+           var h2 = join7({s:'1'},{s:'2'},{s:'3'},{s:'4'},{s:'5'},{s:'6'},{s:'7'},{s:'drop'},{s:'drop2'}); \
+           return s + '|' + h + '|' + h2; \
+         } \
+         run()",
+        "5310|a,b,c,d,e,,|1,2,3,4,5,6,7",
+    );
+}
+
 #[cfg(feature = "perf-counters")]
 mod tiers {
     //! Polymorphic method calls push onto the single VM's explicit frame stack.

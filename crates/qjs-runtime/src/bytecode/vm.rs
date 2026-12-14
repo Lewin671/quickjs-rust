@@ -442,11 +442,9 @@ fn finish_t4_after_segment_exit(
         active,
         boundary_depth,
     };
-    let authority_at_entry = if outcome.still_entry || outcome.active_synced {
-        vm.active.authoritative_slots
-    } else {
-        vm.finish_switched_fast_segment(top, 0, outcome)
-    };
+    if !outcome.still_entry && !outcome.active_synced {
+        vm.finish_switched_fast_segment(top, 0, outcome);
+    }
     let base_len = boundary_depth + 1;
     match outcome.tag {
         unchecked::SegmentTag::OutOfBounds => {
@@ -474,7 +472,7 @@ fn finish_t4_after_segment_exit(
         }
         unchecked::SegmentTag::Miss => {
             crate::diagnostics::count!(fast_segment_miss_exits);
-            let miss_res = vm.dispatch_segment_miss::<false>(outcome.inst, authority_at_entry);
+            let miss_res = vm.dispatch_cold_op(outcome.inst);
             match miss_res {
                 Ok(None) => {}
                 Ok(Some(FrameExit::Completed(completion)))
@@ -846,7 +844,7 @@ impl Vm<'_, '_> {
 
     #[inline(never)]
     fn dispatch<const SLOW: bool>(&mut self) -> Result<FrameExit, RuntimeError> {
-        'frame: loop {
+        'reload: loop {
             self.active.slow_flags = 0;
             #[cfg(debug_assertions)]
             {
@@ -865,24 +863,21 @@ impl Vm<'_, '_> {
                 return Ok(FrameExit::SwitchMode);
             }
             self.verify_binding_authority();
-            let authority_at_entry = self.active.authoritative_slots;
             let is_root = top_idx == self.boundary_depth;
             let allow_fast_calls = !SLOW
                 && !self.runtime.binding_debug.forcing()
                 && !self.runtime.active_storage.poison;
             if !SLOW && (flags & SEGMENT_PROMOTABLE) != 0 {
-                if let Some(exit) = self.dispatch_promoted_segment(
-                    top_idx,
-                    flags,
-                    is_root,
-                    allow_fast_calls,
-                    authority_at_entry,
-                )? {
+                if let Some(exit) =
+                    self.dispatch_promoted_segment(top_idx, flags, is_root, allow_fast_calls)?
+                {
                     return Ok(exit);
                 }
-                continue 'frame;
+                continue 'reload;
             }
             let root_env = self.root_env.as_deref();
+            // Phase 1: branded handles live ONLY inside `enter_fast_segment`;
+            // commits `pc` & `storage.frames.set_len` before returning `&mut self`.
             let outcome = unchecked::enter_fast_segment(
                 &mut self.runtime.active_storage,
                 top_idx,
@@ -896,13 +891,9 @@ impl Vm<'_, '_> {
                 0,
                 DispatchSegment::<SLOW>,
             );
-            let authority_at_entry = if outcome.still_entry {
-                authority_at_entry
-            } else if outcome.active_synced {
-                self.active.authoritative_slots
-            } else {
-                self.finish_switched_fast_segment(top_idx, 0, outcome)
-            };
+            if !outcome.still_entry && !outcome.active_synced {
+                self.finish_switched_fast_segment(top_idx, 0, outcome);
+            }
             match outcome.tag {
                 unchecked::SegmentTag::OutOfBounds => {
                     return Err(RuntimeError {
@@ -912,106 +903,30 @@ impl Vm<'_, '_> {
                 }
                 unchecked::SegmentTag::Interrupt => {
                     self.handle_segment_interrupt(top_idx, 0, outcome.still_entry, flags)?;
-                    continue 'frame;
+                    continue 'reload;
                 }
                 unchecked::SegmentTag::Miss => {
                     crate::diagnostics::count!(fast_segment_miss_exits);
                 }
             }
-            if let Some(exit) =
-                self.dispatch_segment_miss::<SLOW>(outcome.inst, authority_at_entry)?
-            {
+            // Phase 2: `&mut self` has sole exclusive provenance (`Vec` growth,
+            // dynamic scopes, exceptions, and re-entrant calls are sound).
+            if let Some(exit) = self.dispatch_cold_op(outcome.inst)? {
                 return Ok(exit);
             }
         }
     }
 
     #[inline(always)]
-    fn dispatch_segment_miss<const SLOW: bool>(
-        &mut self,
-        slow_inst: RegInst,
-        authority_at_entry: u128,
-    ) -> Result<Option<FrameExit>, RuntimeError> {
-        match slow_inst.op {
-            RegOp::Return
-                if self.try_fast_return_to_caller(
-                    slow_inst.a,
-                    (slow_inst.flags & FLAG_SRC_LOCAL) != 0,
-                ) =>
-            {
-                return Ok(None);
+    fn dispatch_cold_op(&mut self, slow_inst: RegInst) -> Result<Option<FrameExit>, RuntimeError> {
+        let exit = COLD_TABLE[slow_inst.op as usize](self, slow_inst)?;
+        match exit {
+            None
+            | Some(FrameExit::PushedFrame | FrameExit::RefreshBindings | FrameExit::SwitchMode) => {
+                Ok(None)
             }
-            RegOp::CallLocal => {
-                let argc = (slow_inst.flags & 0x03) as usize;
-                let discard = (slow_inst.flags & 0x40) != 0;
-                if let Some(exit) = self.try_fast_call_local(
-                    slow_inst.a,
-                    slow_inst.b,
-                    slow_inst.c,
-                    slow_inst.imm as u16,
-                    argc,
-                    discard,
-                )? {
-                    match exit {
-                        Some(FrameExit::PushedFrame) => return Ok(None),
-                        Some(other) => return Ok(Some(other)),
-                        None => {}
-                    }
-                } else if let Some(exit) = self.handle_call_or_return_miss(slow_inst)? {
-                    match exit {
-                        FrameExit::PushedFrame => return Ok(None),
-                        other => return Ok(Some(other)),
-                    }
-                }
-            }
-            RegOp::Call | RegOp::CallResolved | RegOp::Return | RegOp::CallGlobal | RegOp::New => {
-                let res = match slow_inst.op {
-                    RegOp::Call => self.call_with_discard(
-                        slow_inst.a,
-                        slow_inst.b,
-                        slow_inst.imm as usize,
-                        (slow_inst.flags & 0x40) != 0,
-                    ),
-                    RegOp::CallResolved => self.call_resolved_with_discard(
-                        slow_inst.a,
-                        slow_inst.b,
-                        slow_inst.imm as usize,
-                        (slow_inst.flags & 0x40) != 0,
-                    ),
-                    _ => self.handle_call_or_return_miss(slow_inst),
-                };
-                if let Some(exit) = res? {
-                    match exit {
-                        FrameExit::PushedFrame => return Ok(None),
-                        other => return Ok(Some(other)),
-                    }
-                }
-            }
-            _ => {
-                if let Some(exit) =
-                    self.handle_segment_miss::<SLOW>(slow_inst, authority_at_entry)?
-                {
-                    match exit {
-                        FrameExit::PushedFrame => return Ok(None),
-                        other => return Ok(Some(other)),
-                    }
-                }
-            }
+            Some(other) => Ok(Some(other)),
         }
-
-        if !SLOW && self.active.slow_flags != 0 {
-            if self.active.has_binding_scope()
-                || self.active.authoritative_slots != authority_at_entry
-            {
-                return Ok(Some(FrameExit::RefreshBindings));
-            }
-            self.active.slow_flags = 0;
-            #[cfg(debug_assertions)]
-            {
-                self.active.authority_changed_in_segment = false;
-            }
-        }
-        Ok(None)
     }
 
     #[cold]
@@ -1022,7 +937,6 @@ impl Vm<'_, '_> {
         flags: u32,
         is_root: bool,
         allow_fast_calls: bool,
-        authority_at_entry: u128,
     ) -> Result<Option<FrameExit>, RuntimeError> {
         let promoted = self.try_enter_segment_promotion(top_idx, flags);
         let root_env = self.root_env.as_deref();
@@ -1039,16 +953,13 @@ impl Vm<'_, '_> {
             promoted,
             DispatchSegment::<false>,
         );
-        let authority_at_entry = if outcome.still_entry {
+        if outcome.still_entry {
             if promoted != 0 {
                 self.finish_segment_promotion_depth0(top_idx, promoted, outcome.pc, outcome.tag);
             }
-            authority_at_entry
-        } else if outcome.active_synced {
-            self.active.authoritative_slots
-        } else {
-            self.finish_switched_fast_segment(top_idx, promoted, outcome)
-        };
+        } else if !outcome.active_synced {
+            self.finish_switched_fast_segment(top_idx, promoted, outcome);
+        }
         match outcome.tag {
             unchecked::SegmentTag::OutOfBounds => Err(RuntimeError {
                 thrown: None,
@@ -1060,7 +971,7 @@ impl Vm<'_, '_> {
             }
             unchecked::SegmentTag::Miss => {
                 crate::diagnostics::count!(fast_segment_miss_exits);
-                self.dispatch_segment_miss::<false>(outcome.inst, authority_at_entry)
+                self.dispatch_cold_op(outcome.inst)
             }
         }
     }
@@ -1113,328 +1024,6 @@ impl Vm<'_, '_> {
         self.runtime.stack_policy.poll_interrupt_slow()
     }
 
-    /// Tiny out-of-line call/return miss router kept separate from
-    /// [`Self::handle_segment_miss`] so recursive native callbacks
-    /// (`Array.prototype.forEach`/`map`/`reduce`) do not carry
-    /// `handle_segment_miss`'s large debug stack frame across recursion.
-    #[inline(never)]
-    fn handle_call_or_return_miss(
-        &mut self,
-        inst: RegInst,
-    ) -> Result<Option<FrameExit>, RuntimeError> {
-        match inst.op {
-            RegOp::Return => self.inline_return(inst.a, (inst.flags & FLAG_SRC_LOCAL) != 0),
-            RegOp::CallLocal => {
-                let argc = (inst.flags & 0x03) as usize;
-                let discard = (inst.flags & 0x40) != 0;
-                self.op_call_local(inst.a, inst.b, inst.c, inst.imm as u16, argc, discard)
-            }
-            RegOp::CallGlobal => {
-                let argc = (inst.flags & 0x03) as usize;
-                let discard = (inst.flags & 0x40) != 0;
-                self.handle_call_global(inst.a, inst.imm as usize, inst.b, inst.c, argc, discard)
-            }
-            RegOp::New => {
-                let discard = (inst.flags & 0x40) != 0;
-                self.construct_with_discard(inst.a, inst.b, inst.imm as usize, discard)
-            }
-            _ => unreachable!("non-call/return routed to handle_call_or_return_miss"),
-        }
-    }
-
-    #[inline(never)]
-    fn handle_segment_miss<const SLOW: bool>(
-        &mut self,
-        inst: RegInst,
-        authority_at_entry: u128,
-    ) -> Result<Option<FrameExit>, RuntimeError> {
-        // Dispatch opcodes that do not read `reg_code` or `constants` before
-        // borrowing/cloning the frame's `Rc<Bytecode>`, avoiding `Rc` traffic
-        // on every miss.
-        match inst.op {
-            RegOp::ClearLocal => {
-                self.op_clear_local(inst.a as usize)?;
-                return Ok(None);
-            }
-            RegOp::LoadLocal => {
-                self.op_load_local(inst.a, inst.b as usize)?;
-                return Ok(None);
-            }
-            RegOp::StoreLocal => {
-                self.op_store_local(inst.a as usize, inst.b, (inst.flags & FLAG_SRC_LOCAL) != 0)?;
-                return Ok(None);
-            }
-            RegOp::AssignLocal => {
-                self.op_assign_local(inst.a as usize, inst.b, (inst.flags & FLAG_SRC_LOCAL) != 0)?;
-                return Ok(None);
-            }
-            RegOp::LoadThis => {
-                self.op_load_this(inst.a)?;
-                return Ok(None);
-            }
-            RegOp::GetPropIndex => {
-                self.op_get_prop_index(inst.a, inst.b, inst.c, inst.imm as usize, inst.flags)?;
-                return Ok(None);
-            }
-            RegOp::GetProp => {
-                self.op_get_prop(inst.a, inst.b, inst.c, inst.flags)?;
-                return Ok(None);
-            }
-            RegOp::SetProp => {
-                self.op_set_prop(inst.a, inst.b, inst.c, inst.imm, inst.flags)?;
-                return Ok(None);
-            }
-            RegOp::SetPropIndex => {
-                self.op_set_prop_index(inst.a, inst.b, inst.c, inst.imm as usize, inst.flags)?;
-                return Ok(None);
-            }
-            RegOp::CallResolvedGuardedMathUnary => {
-                return self.call_resolved_guarded_math_unary(inst.a, inst.b);
-            }
-            RegOp::Unary => {
-                self.op_unary(inst.a, inst.b, inst.flags)?;
-                return Ok(None);
-            }
-            RegOp::ToPropertyKeyForAccess => {
-                self.op_to_property_key_for_access(inst.a, inst.b, inst.flags)?;
-                return Ok(None);
-            }
-            RegOp::ToNumeric => {
-                self.op_to_numeric(inst.a, inst.b)?;
-                return Ok(None);
-            }
-            RegOp::Update => {
-                self.op_update(inst.a, inst.b, decode_update_op(inst.flags))?;
-                return Ok(None);
-            }
-            RegOp::UpdateLocal => {
-                self.op_update_local(inst.a as usize, inst.b, inst.flags)?;
-                return Ok(None);
-            }
-            RegOp::Binary | RegOp::Add | RegOp::Sub | RegOp::Mul => {
-                let raw_flags = if inst.op == RegOp::Binary {
-                    inst.flags
-                } else {
-                    inst.flags & !FLAG_SPEC_BIN_STATIC
-                };
-                let op = decode_binary_op(raw_flags & FLAG_BIN_OP_MASK);
-                self.op_binary(inst.a, inst.b, inst.c, op, raw_flags)?;
-                return Ok(None);
-            }
-            RegOp::CompareJumpFalse | RegOp::CmpLtJumpFalse => {
-                let raw_flags = if inst.op == RegOp::CmpLtJumpFalse {
-                    inst.flags & !FLAG_SPEC_CMP_STATIC
-                } else {
-                    inst.flags
-                };
-                self.op_compare_jump_false(inst.a, inst.b, inst.c, raw_flags, inst.imm as usize)?;
-                return Ok(None);
-            }
-            RegOp::JumpIfFalse | RegOp::JumpIfTrue | RegOp::JumpIfNotNullish => {
-                debug_assert!((inst.flags & FLAG_SRC_LOCAL) != 0);
-                self.op_jump_if_local(inst.op, inst.a as usize, inst.imm as usize)?;
-                return Ok(None);
-            }
-            RegOp::LoadLocalOrUndefined => {
-                let value = self.load_local_or_undefined(inst.b as usize)?;
-                self.write_reg(inst.a, value);
-                return Ok(None);
-            }
-            RegOp::DefineObjectProperty => {
-                self.define_object_property(
-                    inst.a,
-                    inst.b,
-                    inst.c,
-                    decode_object_property_meta(inst.flags),
-                )?;
-                return Ok(None);
-            }
-            RegOp::ForInKeyIsEnumerable => {
-                self.for_in_key_is_enumerable(inst.a, inst.b, inst.c)?;
-                return Ok(None);
-            }
-            RegOp::NewObjectLiteral => {
-                self.new_object_literal(inst.a);
-                return Ok(None);
-            }
-            RegOp::RequireObjectCoercible => {
-                self.op_require_object_coercible(inst.a, inst.flags)?;
-                return Ok(None);
-            }
-            _ => {}
-        }
-        let owner = self.clone_current_bytecode();
-        let program = FrameProgramView::new(&owner);
-        let reg_code = program.reg_code;
-        let constants = program.bytecode.constants();
-        match inst.op {
-            RegOp::BindingBoundary => {
-                let cleanup = (inst.flags & 1) != 0;
-                let event = ((inst.flags & 2) != 0).then_some(inst.imm as usize);
-                return self.run_binding_boundary(&program, event, cleanup, authority_at_entry);
-            }
-            RegOp::StoreConstLocal => {
-                self.op_store_const_local(
-                    constants,
-                    inst.a as usize,
-                    inst.imm as usize,
-                    (inst.flags & FLAG_STORE_CONST_ASSIGN) != 0,
-                )?;
-                return Ok(None);
-            }
-            RegOp::LoadGlobal => {
-                let idx = inst.imm as usize;
-                self.op_load_global(
-                    inst.a,
-                    &reg_code.strings[idx],
-                    &reg_code.global_caches()[idx],
-                )?;
-                return Ok(None);
-            }
-            RegOp::StoreGlobalStrict => {
-                let idx = inst.imm as usize;
-                self.op_store_global_strict(
-                    inst.a,
-                    &reg_code.strings[idx],
-                    &reg_code.global_caches()[idx],
-                )?;
-                return Ok(None);
-            }
-            RegOp::StoreGlobalSloppy => {
-                let idx = inst.imm as usize;
-                self.op_store_global_sloppy(
-                    inst.b as usize,
-                    inst.a,
-                    &reg_code.strings[idx],
-                    &reg_code.global_caches()[idx],
-                )?;
-                return Ok(None);
-            }
-            RegOp::StoreLocalOrGlobalSloppy => {
-                let idx = inst.imm as usize;
-                self.op_store_local_or_global_sloppy(
-                    inst.b as usize,
-                    inst.a,
-                    &reg_code.strings[idx],
-                    &reg_code.global_caches()[idx],
-                )?;
-                return Ok(None);
-            }
-            RegOp::UpdateGlobal => {
-                let idx = inst.imm as usize;
-                let op = decode_update_op(inst.flags & 0x03);
-                let kind = inst.flags >> 2;
-                self.op_update_global(
-                    kind,
-                    inst.b as usize,
-                    op,
-                    &reg_code.strings[idx],
-                    &reg_code.global_caches()[idx],
-                )?;
-                return Ok(None);
-            }
-            RegOp::GetPropNamed => {
-                let site = &reg_code.named_get_sites()[inst.imm as usize];
-                self.op_get_prop_named(program.bytecode, inst.a, inst.b, inst.c, site, inst.flags)?;
-                return Ok(None);
-            }
-            RegOp::GetThisPropNamed => {
-                let site = &reg_code.named_get_sites()[inst.imm as usize];
-                self.op_get_this_prop_named(program.bytecode, inst.a, site, inst.flags)?;
-                return Ok(None);
-            }
-            RegOp::GetThisMethodNamed => {
-                let site = &reg_code.named_get_sites()[inst.imm as usize];
-                self.op_get_this_method_named(program.bytecode, inst.a, site)?;
-                return Ok(None);
-            }
-            RegOp::GetMethodNamed => {
-                let site = &reg_code.named_get_sites()[inst.imm as usize];
-                self.op_get_method_named(program.bytecode, inst.a, inst.b, inst.c, site)?;
-                return Ok(None);
-            }
-            RegOp::SetPropNamed => {
-                let site = &reg_code.named_set_sites()[inst.imm as usize];
-                self.op_set_prop_named(
-                    program.bytecode,
-                    inst.a,
-                    inst.b,
-                    inst.c,
-                    &site.key,
-                    site.name,
-                    site.cache.as_ref(),
-                    inst.flags,
-                )?;
-                return Ok(None);
-            }
-            RegOp::BinaryConst | RegOp::AddConst | RegOp::StrictEqConst => {
-                let raw_flags = if inst.op == RegOp::BinaryConst {
-                    inst.flags
-                } else {
-                    inst.flags & !FLAG_SPEC_BIN_STATIC
-                };
-                let op = decode_binary_op(raw_flags & FLAG_BIN_OP_MASK);
-                self.op_binary_const(constants, inst.a, inst.b, inst.c as usize, op, raw_flags)?;
-                return Ok(None);
-            }
-            RegOp::BinaryGlobal => {
-                let op = decode_binary_op(inst.flags & 0x1f);
-                let rhs_kind = inst.flags >> 5;
-                self.op_binary_global(
-                    constants,
-                    &reg_code.strings,
-                    reg_code.global_caches(),
-                    inst.a,
-                    inst.b as usize,
-                    inst.c as usize,
-                    rhs_kind,
-                    op,
-                    inst.imm as u8,
-                )?;
-                return Ok(None);
-            }
-            RegOp::CompareConstJumpFalse | RegOp::CmpConstStrictEqJumpFalse => {
-                let raw_flags = if inst.op == RegOp::CmpConstStrictEqJumpFalse {
-                    inst.flags & !FLAG_SPEC_CMP_STATIC
-                } else {
-                    inst.flags
-                };
-                self.op_compare_const_jump_false(
-                    constants,
-                    inst.a,
-                    inst.b,
-                    inst.c as usize,
-                    raw_flags,
-                    inst.imm as usize,
-                )?;
-                return Ok(None);
-            }
-            RegOp::CompareGlobalConstJumpFalse => {
-                let str_idx = inst.b as usize;
-                self.op_compare_global_const_jump_false(
-                    constants,
-                    inst.a,
-                    &reg_code.strings[str_idx],
-                    &reg_code.global_caches()[str_idx],
-                    inst.c as usize,
-                    decode_binary_op(inst.flags),
-                    inst.imm as usize,
-                )?;
-                return Ok(None);
-            }
-            _ => {}
-        }
-        let exit = self.run_general_op(inst, &program)?;
-        if exit.is_some() {
-            return Ok(exit);
-        }
-        self.verify_binding_authority();
-        if SLOW && self.active.authoritative_slots != authority_at_entry {
-            return Ok(Some(FrameExit::RefreshBindings));
-        }
-        Ok(None)
-    }
-
     pub(super) fn pop_argument_regs(&mut self, base: u16, argc: usize) -> Vec<Value> {
         let mut arguments = Vec::with_capacity(argc);
         for i in 0..argc {
@@ -1458,4 +1047,618 @@ impl Vm<'_, '_> {
         };
         self.with_context(|env| crate::array::array_like_values_with_env(value, context, env))
     }
+}
+
+/// Phase-2 cold handler function pointer using exact 3-GPR System V ABI
+/// (`%rdi = &mut Vm`, `%rsi/%rdx = 12-byte RegInst`).
+type ColdOpHandler =
+    for<'a, 's> fn(&mut Vm<'a, 's>, RegInst) -> Result<Option<FrameExit>, RuntimeError>;
+
+const NUM_REG_OPS: usize = RegOp::Unreachable as usize + 1;
+
+macro_rules! build_cold_table {
+    ($($op:ident => $handler:ident),+ $(,)?) => {{
+        // Compile-time exhaustiveness guard: fails if any `RegOp` variant is missing.
+        const fn _assert_exhaustive(op: RegOp) {
+            match op {
+                $(RegOp::$op => {},)+
+            }
+        }
+        let _ = _assert_exhaustive;
+        let mut table: [ColdOpHandler; NUM_REG_OPS] = [cold_general_op; NUM_REG_OPS];
+        $(table[RegOp::$op as usize] = $handler;)+
+        table
+    }};
+}
+
+/// Direct-indexed Phase-2 dispatch table for every [`RegOp`] variant.
+///
+/// Invoked from `Vm::dispatch`'s `'reload` loop after `enter_fast_segment`
+/// commits `pc` & `storage.frames.set_len` and returns sole exclusive `&mut Vm`
+/// provenance, eliminating multi-level miss switches and outer `FrameExit`
+/// bounces.
+static COLD_TABLE: [ColdOpHandler; NUM_REG_OPS] = build_cold_table! {
+    // Call / return / construct misses (no `Rc<Bytecode>` clone, tiny stack frame
+    // so recursive native callbacks preserve maximum JS stack depth).
+    Return => cold_return,
+    CallLocal => cold_call_local,
+    Call => cold_call,
+    CallResolved => cold_call_resolved,
+    CallGlobal => cold_call_global,
+    New => cold_new,
+    CallResolvedGuardedMathUnary => cold_call_resolved_guarded_math_unary,
+
+    // Register / binding / property / ALU misses needing no `Bytecode` side tables.
+    ClearLocal => cold_clear_local,
+    LoadLocal => cold_load_local,
+    StoreLocal => cold_store_local,
+    AssignLocal => cold_assign_local,
+    LoadThis => cold_load_this,
+    GetPropIndex => cold_get_prop_index,
+    GetProp => cold_get_prop,
+    SetProp => cold_set_prop,
+    SetPropIndex => cold_set_prop_index,
+    Unary => cold_unary,
+    ToPropertyKeyForAccess => cold_to_property_key_for_access,
+    ToNumeric => cold_to_numeric,
+    Update => cold_update,
+    UpdateLocal => cold_update_local,
+    Binary => cold_binary,
+    Add => cold_binary,
+    Sub => cold_binary,
+    Mul => cold_binary,
+    CompareJumpFalse => cold_compare_jump_false,
+    CmpLtJumpFalse => cold_compare_jump_false,
+    JumpIfFalse => cold_jump_if_local,
+    JumpIfTrue => cold_jump_if_local,
+    JumpIfNotNullish => cold_jump_if_local,
+    LoadLocalOrUndefined => cold_load_local_or_undefined,
+    DefineObjectProperty => cold_define_object_property,
+    ForInKeyIsEnumerable => cold_for_in_key_is_enumerable,
+    NewObjectLiteral => cold_new_object_literal,
+    RequireObjectCoercible => cold_require_object_coercible,
+
+    // Ops requiring `Bytecode` constants / sites / caches.
+    BindingBoundary => cold_binding_boundary,
+    StoreConstLocal => cold_store_const_local,
+    LoadGlobal => cold_global_op,
+    StoreGlobalStrict => cold_global_op,
+    StoreGlobalSloppy => cold_global_op,
+    StoreLocalOrGlobalSloppy => cold_global_op,
+    UpdateGlobal => cold_global_op,
+    BinaryGlobal => cold_global_op,
+    GetPropNamed => cold_named_prop_op,
+    GetThisPropNamed => cold_named_prop_op,
+    GetThisMethodNamed => cold_named_prop_op,
+    GetMethodNamed => cold_named_prop_op,
+    SetPropNamed => cold_named_prop_op,
+    BinaryConst => cold_binary_const,
+    AddConst => cold_binary_const,
+    StrictEqConst => cold_binary_const,
+    CompareConstJumpFalse => cold_compare_const_jump_false,
+    CmpConstStrictEqJumpFalse => cold_compare_const_jump_false,
+    CompareGlobalConstJumpFalse => cold_compare_global_const_jump_false,
+
+    // General ops.
+    LoadConst => cold_general_op,
+    Dup => cold_general_op,
+    ClearReg => cold_general_op,
+    AppendStringLiteralLocal => cold_general_op,
+    AppendStringLiteralGlobal => cold_general_op,
+    NewArray => cold_general_op,
+    NewConstArray => cold_general_op,
+    ExtendArray => cold_general_op,
+    NewObjectDataLiteral => cold_general_op,
+    EnumerateKeys => cold_general_op,
+    Typeof => cold_general_op,
+    FreshIterationScope => cold_general_op,
+    YieldDelegate => cold_general_op,
+    Jump => cold_general_op,
+    Unreachable => cold_general_op,
+
+    // Rare ops (directly invoke `run_rare_op`, skipping `run_general_op`).
+    LoadNewTarget => cold_rare_op,
+    DefineGlobalVar => cold_rare_op,
+    TypeofGlobal => cold_rare_op,
+    EnterWith => cold_rare_op,
+    ExitWith => cold_rare_op,
+    LoadIdentWith => cold_rare_op,
+    ResolveIdentWith => cold_rare_op,
+    LoadResolvedIdentWith => cold_rare_op,
+    StoreIdentWith => cold_rare_op,
+    StoreResolvedIdentWith => cold_rare_op,
+    TypeofIdentWith => cold_rare_op,
+    DeleteIdentWith => cold_rare_op,
+    NewTemplateObject => cold_rare_op,
+    NewRegExp => cold_rare_op,
+    EnterDisposableScope => cold_rare_op,
+    RegisterDisposable => cold_rare_op,
+    RegisterAsyncDisposable => cold_rare_op,
+    DisposeScope => cold_rare_op,
+    DisposeAsyncStep => cold_rare_op,
+    DisposeAsyncRejected => cold_rare_op,
+    SetComputedFunctionName => cold_rare_op,
+    CopyObjectSpread => cold_rare_op,
+    GetIterator => cold_rare_op,
+    GetAsyncIterator => cold_rare_op,
+    AsyncIteratorComplete => cold_rare_op,
+    IteratorStep => cold_rare_op,
+    IteratorRest => cold_rare_op,
+    ObjectRestExcluding => cold_rare_op,
+    GetPrivate => cold_rare_op,
+    SetPrivate => cold_rare_op,
+    PrivateIn => cold_rare_op,
+    DeleteProp => cold_rare_op,
+    DeleteIdent => cold_rare_op,
+    RequireCallable => cold_rare_op,
+    CallDirectEval => cold_rare_op,
+    CallSpread => cold_rare_op,
+    CallDirectEvalSpread => cold_rare_op,
+    IteratorClose => cold_rare_op,
+    NewSpread => cold_rare_op,
+    NewFunction => cold_rare_op,
+    NewClass => cold_rare_op,
+    BeginClass => cold_rare_op,
+    DefineClassElement => cold_rare_op,
+    FinishClass => cold_rare_op,
+    SuperGet => cold_rare_op,
+    SuperReference => cold_rare_op,
+    SuperGetComputed => cold_rare_op,
+    SuperSet => cold_rare_op,
+    SuperSetComputed => cold_rare_op,
+    SuperMethod => cold_rare_op,
+    SuperMethodComputed => cold_rare_op,
+    CallResolvedSpread => cold_rare_op,
+    SuperCall => cold_rare_op,
+    SuperCallSpread => cold_rare_op,
+    ToString => cold_rare_op,
+    ToPropertyKey => cold_rare_op,
+    AbruptJump => cold_rare_op,
+    EnterTry => cold_rare_op,
+    ExitTry => cold_rare_op,
+    BeginFinally => cold_rare_op,
+    EndFinally => cold_rare_op,
+    Throw => cold_rare_op,
+    ThrowReferenceError => cold_rare_op,
+    FunctionPrologueEnd => cold_rare_op,
+    Yield => cold_rare_op,
+    Await => cold_rare_op,
+    ImportCall => cold_rare_op,
+    ImportMeta => cold_rare_op,
+};
+
+fn cold_return(vm: &mut Vm<'_, '_>, inst: RegInst) -> Result<Option<FrameExit>, RuntimeError> {
+    let src_is_local = (inst.flags & FLAG_SRC_LOCAL) != 0;
+    if vm.try_fast_return_to_caller(inst.a, src_is_local) {
+        return Ok(None);
+    }
+    vm.inline_return(inst.a, src_is_local)
+}
+
+fn cold_call_local(vm: &mut Vm<'_, '_>, inst: RegInst) -> Result<Option<FrameExit>, RuntimeError> {
+    let argc = (inst.flags & 0x03) as usize;
+    let discard = (inst.flags & 0x40) != 0;
+    if let Some(exit) =
+        vm.try_fast_call_local(inst.a, inst.b, inst.c, inst.imm as u16, argc, discard)?
+    {
+        return Ok(exit);
+    }
+    vm.op_call_local(inst.a, inst.b, inst.c, inst.imm as u16, argc, discard)
+}
+
+fn cold_call(vm: &mut Vm<'_, '_>, inst: RegInst) -> Result<Option<FrameExit>, RuntimeError> {
+    vm.call_with_discard(inst.a, inst.b, inst.imm as usize, (inst.flags & 0x40) != 0)
+}
+
+fn cold_call_resolved(
+    vm: &mut Vm<'_, '_>,
+    inst: RegInst,
+) -> Result<Option<FrameExit>, RuntimeError> {
+    vm.call_resolved_with_discard(inst.a, inst.b, inst.imm as usize, (inst.flags & 0x40) != 0)
+}
+
+fn cold_call_global(vm: &mut Vm<'_, '_>, inst: RegInst) -> Result<Option<FrameExit>, RuntimeError> {
+    let argc = (inst.flags & 0x03) as usize;
+    let discard = (inst.flags & 0x40) != 0;
+    vm.handle_call_global(inst.a, inst.imm as usize, inst.b, inst.c, argc, discard)
+}
+
+fn cold_new(vm: &mut Vm<'_, '_>, inst: RegInst) -> Result<Option<FrameExit>, RuntimeError> {
+    vm.construct_with_discard(inst.a, inst.b, inst.imm as usize, (inst.flags & 0x40) != 0)
+}
+
+fn cold_call_resolved_guarded_math_unary(
+    vm: &mut Vm<'_, '_>,
+    inst: RegInst,
+) -> Result<Option<FrameExit>, RuntimeError> {
+    vm.call_resolved_guarded_math_unary(inst.a, inst.b)
+}
+
+fn cold_clear_local(vm: &mut Vm<'_, '_>, inst: RegInst) -> Result<Option<FrameExit>, RuntimeError> {
+    vm.op_clear_local(inst.a as usize)?;
+    Ok(None)
+}
+
+fn cold_load_local(vm: &mut Vm<'_, '_>, inst: RegInst) -> Result<Option<FrameExit>, RuntimeError> {
+    vm.op_load_local(inst.a, inst.b as usize)?;
+    Ok(None)
+}
+
+fn cold_store_local(vm: &mut Vm<'_, '_>, inst: RegInst) -> Result<Option<FrameExit>, RuntimeError> {
+    vm.op_store_local(inst.a as usize, inst.b, (inst.flags & FLAG_SRC_LOCAL) != 0)?;
+    Ok(None)
+}
+
+fn cold_assign_local(
+    vm: &mut Vm<'_, '_>,
+    inst: RegInst,
+) -> Result<Option<FrameExit>, RuntimeError> {
+    vm.op_assign_local(inst.a as usize, inst.b, (inst.flags & FLAG_SRC_LOCAL) != 0)?;
+    Ok(None)
+}
+
+fn cold_load_this(vm: &mut Vm<'_, '_>, inst: RegInst) -> Result<Option<FrameExit>, RuntimeError> {
+    vm.op_load_this(inst.a)?;
+    Ok(None)
+}
+
+fn cold_get_prop_index(
+    vm: &mut Vm<'_, '_>,
+    inst: RegInst,
+) -> Result<Option<FrameExit>, RuntimeError> {
+    vm.op_get_prop_index(inst.a, inst.b, inst.c, inst.imm as usize, inst.flags)?;
+    Ok(None)
+}
+
+fn cold_get_prop(vm: &mut Vm<'_, '_>, inst: RegInst) -> Result<Option<FrameExit>, RuntimeError> {
+    vm.op_get_prop(inst.a, inst.b, inst.c, inst.flags)?;
+    Ok(None)
+}
+
+fn cold_set_prop(vm: &mut Vm<'_, '_>, inst: RegInst) -> Result<Option<FrameExit>, RuntimeError> {
+    vm.op_set_prop(inst.a, inst.b, inst.c, inst.imm, inst.flags)?;
+    Ok(None)
+}
+
+fn cold_set_prop_index(
+    vm: &mut Vm<'_, '_>,
+    inst: RegInst,
+) -> Result<Option<FrameExit>, RuntimeError> {
+    vm.op_set_prop_index(inst.a, inst.b, inst.c, inst.imm as usize, inst.flags)?;
+    Ok(None)
+}
+
+fn cold_unary(vm: &mut Vm<'_, '_>, inst: RegInst) -> Result<Option<FrameExit>, RuntimeError> {
+    vm.op_unary(inst.a, inst.b, inst.flags)?;
+    Ok(None)
+}
+
+fn cold_to_property_key_for_access(
+    vm: &mut Vm<'_, '_>,
+    inst: RegInst,
+) -> Result<Option<FrameExit>, RuntimeError> {
+    vm.op_to_property_key_for_access(inst.a, inst.b, inst.flags)?;
+    Ok(None)
+}
+
+fn cold_to_numeric(vm: &mut Vm<'_, '_>, inst: RegInst) -> Result<Option<FrameExit>, RuntimeError> {
+    vm.op_to_numeric(inst.a, inst.b)?;
+    Ok(None)
+}
+
+fn cold_update(vm: &mut Vm<'_, '_>, inst: RegInst) -> Result<Option<FrameExit>, RuntimeError> {
+    vm.op_update(inst.a, inst.b, decode_update_op(inst.flags))?;
+    Ok(None)
+}
+
+fn cold_update_local(
+    vm: &mut Vm<'_, '_>,
+    inst: RegInst,
+) -> Result<Option<FrameExit>, RuntimeError> {
+    vm.op_update_local(inst.a as usize, inst.b, inst.flags)?;
+    Ok(None)
+}
+
+fn cold_binary(vm: &mut Vm<'_, '_>, inst: RegInst) -> Result<Option<FrameExit>, RuntimeError> {
+    let raw_flags = if inst.op == RegOp::Binary {
+        inst.flags
+    } else {
+        inst.flags & !FLAG_SPEC_BIN_STATIC
+    };
+    let op = decode_binary_op(raw_flags & FLAG_BIN_OP_MASK);
+    vm.op_binary(inst.a, inst.b, inst.c, op, raw_flags)?;
+    Ok(None)
+}
+
+fn cold_compare_jump_false(
+    vm: &mut Vm<'_, '_>,
+    inst: RegInst,
+) -> Result<Option<FrameExit>, RuntimeError> {
+    let raw_flags = if inst.op == RegOp::CmpLtJumpFalse {
+        inst.flags & !FLAG_SPEC_CMP_STATIC
+    } else {
+        inst.flags
+    };
+    vm.op_compare_jump_false(inst.a, inst.b, inst.c, raw_flags, inst.imm as usize)?;
+    Ok(None)
+}
+
+fn cold_jump_if_local(
+    vm: &mut Vm<'_, '_>,
+    inst: RegInst,
+) -> Result<Option<FrameExit>, RuntimeError> {
+    debug_assert!((inst.flags & FLAG_SRC_LOCAL) != 0);
+    vm.op_jump_if_local(inst.op, inst.a as usize, inst.imm as usize)?;
+    Ok(None)
+}
+
+fn cold_load_local_or_undefined(
+    vm: &mut Vm<'_, '_>,
+    inst: RegInst,
+) -> Result<Option<FrameExit>, RuntimeError> {
+    let value = vm.load_local_or_undefined(inst.b as usize)?;
+    vm.write_reg(inst.a, value);
+    Ok(None)
+}
+
+fn cold_define_object_property(
+    vm: &mut Vm<'_, '_>,
+    inst: RegInst,
+) -> Result<Option<FrameExit>, RuntimeError> {
+    vm.define_object_property(
+        inst.a,
+        inst.b,
+        inst.c,
+        decode_object_property_meta(inst.flags),
+    )?;
+    Ok(None)
+}
+
+fn cold_for_in_key_is_enumerable(
+    vm: &mut Vm<'_, '_>,
+    inst: RegInst,
+) -> Result<Option<FrameExit>, RuntimeError> {
+    vm.for_in_key_is_enumerable(inst.a, inst.b, inst.c)?;
+    Ok(None)
+}
+
+fn cold_new_object_literal(
+    vm: &mut Vm<'_, '_>,
+    inst: RegInst,
+) -> Result<Option<FrameExit>, RuntimeError> {
+    vm.new_object_literal(inst.a);
+    Ok(None)
+}
+
+fn cold_require_object_coercible(
+    vm: &mut Vm<'_, '_>,
+    inst: RegInst,
+) -> Result<Option<FrameExit>, RuntimeError> {
+    vm.op_require_object_coercible(inst.a, inst.flags)?;
+    Ok(None)
+}
+
+fn cold_binding_boundary(
+    vm: &mut Vm<'_, '_>,
+    inst: RegInst,
+) -> Result<Option<FrameExit>, RuntimeError> {
+    let owner = vm.clone_current_bytecode();
+    let program = FrameProgramView::new(&owner);
+    let cleanup = (inst.flags & 1) != 0;
+    let event = ((inst.flags & 2) != 0).then_some(inst.imm as usize);
+    let authority = vm.active.authoritative_slots;
+    vm.run_binding_boundary(&program, event, cleanup, authority)
+}
+
+fn cold_store_const_local(
+    vm: &mut Vm<'_, '_>,
+    inst: RegInst,
+) -> Result<Option<FrameExit>, RuntimeError> {
+    let owner = vm.clone_current_bytecode();
+    let program = FrameProgramView::new(&owner);
+    vm.op_store_const_local(
+        program.bytecode.constants(),
+        inst.a as usize,
+        inst.imm as usize,
+        (inst.flags & FLAG_STORE_CONST_ASSIGN) != 0,
+    )?;
+    Ok(None)
+}
+
+fn cold_global_op(vm: &mut Vm<'_, '_>, inst: RegInst) -> Result<Option<FrameExit>, RuntimeError> {
+    let owner = vm.clone_current_bytecode();
+    let program = FrameProgramView::new(&owner);
+    let reg_code = program.reg_code;
+    match inst.op {
+        RegOp::LoadGlobal => {
+            let idx = inst.imm as usize;
+            vm.op_load_global(
+                inst.a,
+                &reg_code.strings[idx],
+                &reg_code.global_caches()[idx],
+            )?;
+        }
+        RegOp::StoreGlobalStrict => {
+            let idx = inst.imm as usize;
+            vm.op_store_global_strict(
+                inst.a,
+                &reg_code.strings[idx],
+                &reg_code.global_caches()[idx],
+            )?;
+        }
+        RegOp::StoreGlobalSloppy => {
+            let idx = inst.imm as usize;
+            vm.op_store_global_sloppy(
+                inst.b as usize,
+                inst.a,
+                &reg_code.strings[idx],
+                &reg_code.global_caches()[idx],
+            )?;
+        }
+        RegOp::StoreLocalOrGlobalSloppy => {
+            let idx = inst.imm as usize;
+            vm.op_store_local_or_global_sloppy(
+                inst.b as usize,
+                inst.a,
+                &reg_code.strings[idx],
+                &reg_code.global_caches()[idx],
+            )?;
+        }
+        RegOp::UpdateGlobal => {
+            let idx = inst.imm as usize;
+            let op = decode_update_op(inst.flags & 0x03);
+            let kind = inst.flags >> 2;
+            vm.op_update_global(
+                kind,
+                inst.b as usize,
+                op,
+                &reg_code.strings[idx],
+                &reg_code.global_caches()[idx],
+            )?;
+        }
+        RegOp::BinaryGlobal => {
+            let op = decode_binary_op(inst.flags & 0x1f);
+            let rhs_kind = inst.flags >> 5;
+            vm.op_binary_global(
+                program.bytecode.constants(),
+                &reg_code.strings,
+                reg_code.global_caches(),
+                inst.a,
+                inst.b as usize,
+                inst.c as usize,
+                rhs_kind,
+                op,
+                inst.imm as u8,
+            )?;
+        }
+        _ => unreachable!("non-global op routed to cold_global_op"),
+    }
+    Ok(None)
+}
+
+fn cold_named_prop_op(
+    vm: &mut Vm<'_, '_>,
+    inst: RegInst,
+) -> Result<Option<FrameExit>, RuntimeError> {
+    let owner = vm.clone_current_bytecode();
+    let program = FrameProgramView::new(&owner);
+    let reg_code = program.reg_code;
+    match inst.op {
+        RegOp::GetPropNamed => {
+            let site = &reg_code.named_get_sites()[inst.imm as usize];
+            vm.op_get_prop_named(program.bytecode, inst.a, inst.b, inst.c, site, inst.flags)?;
+        }
+        RegOp::GetThisPropNamed => {
+            let site = &reg_code.named_get_sites()[inst.imm as usize];
+            vm.op_get_this_prop_named(program.bytecode, inst.a, site, inst.flags)?;
+        }
+        RegOp::GetThisMethodNamed => {
+            let site = &reg_code.named_get_sites()[inst.imm as usize];
+            vm.op_get_this_method_named(program.bytecode, inst.a, site)?;
+        }
+        RegOp::GetMethodNamed => {
+            let site = &reg_code.named_get_sites()[inst.imm as usize];
+            vm.op_get_method_named(program.bytecode, inst.a, inst.b, inst.c, site)?;
+        }
+        RegOp::SetPropNamed => {
+            let site = &reg_code.named_set_sites()[inst.imm as usize];
+            vm.op_set_prop_named(
+                program.bytecode,
+                inst.a,
+                inst.b,
+                inst.c,
+                &site.key,
+                site.name,
+                site.cache.as_ref(),
+                inst.flags,
+            )?;
+        }
+        _ => unreachable!("non-named-prop op routed to cold_named_prop_op"),
+    }
+    Ok(None)
+}
+
+fn cold_binary_const(
+    vm: &mut Vm<'_, '_>,
+    inst: RegInst,
+) -> Result<Option<FrameExit>, RuntimeError> {
+    let owner = vm.clone_current_bytecode();
+    let program = FrameProgramView::new(&owner);
+    let raw_flags = if inst.op == RegOp::BinaryConst {
+        inst.flags
+    } else {
+        inst.flags & !FLAG_SPEC_BIN_STATIC
+    };
+    let op = decode_binary_op(raw_flags & FLAG_BIN_OP_MASK);
+    vm.op_binary_const(
+        program.bytecode.constants(),
+        inst.a,
+        inst.b,
+        inst.c as usize,
+        op,
+        raw_flags,
+    )?;
+    Ok(None)
+}
+
+fn cold_compare_const_jump_false(
+    vm: &mut Vm<'_, '_>,
+    inst: RegInst,
+) -> Result<Option<FrameExit>, RuntimeError> {
+    let owner = vm.clone_current_bytecode();
+    let program = FrameProgramView::new(&owner);
+    let raw_flags = if inst.op == RegOp::CmpConstStrictEqJumpFalse {
+        inst.flags & !FLAG_SPEC_CMP_STATIC
+    } else {
+        inst.flags
+    };
+    vm.op_compare_const_jump_false(
+        program.bytecode.constants(),
+        inst.a,
+        inst.b,
+        inst.c as usize,
+        raw_flags,
+        inst.imm as usize,
+    )?;
+    Ok(None)
+}
+
+fn cold_compare_global_const_jump_false(
+    vm: &mut Vm<'_, '_>,
+    inst: RegInst,
+) -> Result<Option<FrameExit>, RuntimeError> {
+    let owner = vm.clone_current_bytecode();
+    let program = FrameProgramView::new(&owner);
+    let reg_code = program.reg_code;
+    let str_idx = inst.b as usize;
+    vm.op_compare_global_const_jump_false(
+        program.bytecode.constants(),
+        inst.a,
+        &reg_code.strings[str_idx],
+        &reg_code.global_caches()[str_idx],
+        inst.c as usize,
+        decode_binary_op(inst.flags),
+        inst.imm as usize,
+    )?;
+    Ok(None)
+}
+
+fn cold_general_op(vm: &mut Vm<'_, '_>, inst: RegInst) -> Result<Option<FrameExit>, RuntimeError> {
+    let owner = vm.clone_current_bytecode();
+    let program = FrameProgramView::new(&owner);
+    let exit = vm.run_general_op(inst, &program)?;
+    if exit.is_none() {
+        vm.verify_binding_authority();
+    }
+    Ok(exit)
+}
+
+fn cold_rare_op(vm: &mut Vm<'_, '_>, inst: RegInst) -> Result<Option<FrameExit>, RuntimeError> {
+    let owner = vm.clone_current_bytecode();
+    let program = FrameProgramView::new(&owner);
+    let exit = vm.run_rare_op(inst, program.reg_code)?;
+    if exit.is_none() {
+        vm.verify_binding_authority();
+    }
+    Ok(exit)
 }

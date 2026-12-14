@@ -1146,3 +1146,98 @@ fn stage_b2_review_regressions_full_runtime() {
         ))
     );
 }
+
+#[test]
+fn fast_arg_transfer_0_to_12_primitives_and_heap_under_miri() {
+    let (out, _, _) = eval_under_miri(
+        r#"
+        function f0() { return 0; }
+        function f5(a, b, c, d, e) { return a + b + c + d + e; }
+        function f6(a, b, c, d, e, f) { return a + b + c + d + e + f; }
+        function f7(a, b, c, d, e, f, g) { return ((a + b) | 0) + ((c ^ d) | 0) + e + f + g; }
+        function f8(a, b, c, d, e, f, g, h) { return a + b + c + d + e + f + g + h; }
+        function f10(a, b, c, d, e, f, g, h, i, j) {
+            return a + b + c + d + e + f + g + h + i + j;
+        }
+        function heap7(a, b, c, d, e, f, g) {
+            return a.v + b.v + c.v + d.v + e.v + f.v + g.v;
+        }
+        function under7(a, b, c, d, e, f, g) {
+            return (a === 1) && (b === 2) && (c === 3) && (d === 4) && (e === 5)
+                && (f === undefined) && (g === undefined);
+        }
+        function Box6(a, b, c, d, e, f) {
+            this.sum = a + b + c + d + e + f;
+        }
+        var obj = {
+            m7: function(a, b, c, d, e, f, g) {
+                return this.base + a + b + c + d + e + f + g;
+            },
+            base: 100
+        };
+        var r0 = f0(1, 2, 3, 4, 5, 6);
+        var r5 = f5(1, 2, 3, 4, 5);
+        var r6 = f6(1, 2, 3, 4, 5, 6);
+        var r7 = f7(1, 2, 3, 4, 5, 6, 7);
+        var r8 = f8(1, 2, 3, 4, 5, 6, 7, 8);
+        var r8Extra = f8(1, 2, 3, 4, 5, 6, 7, 8, { dropMe: 1 }, "extra", 99, 100);
+        var r10 = f10(1, 2, 3, 4, 5, 6, 7, 8, 9, 10);
+        var r10Extra = f10(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, { x: 1 }, { y: 2 });
+        var h7 = heap7({ v: 1 }, { v: 2 }, { v: 3 }, { v: 4 }, { v: 5 }, { v: 6 }, { v: 7 });
+        var h7Extra = heap7(
+            { v: 10 }, { v: 20 }, { v: 30 }, { v: 40 }, { v: 50 }, { v: 60 }, { v: 70 },
+            { v: 999 }, "unused"
+        );
+        var u7 = under7(1, 2, 3, 4, 5);
+        var m7 = obj.m7(1, 2, 3, 4, 5, 6, 7);
+        var c6 = new Box6(1, 2, 3, 4, 5, 6).sum;
+        r0 + ":" + r5 + ":" + r6 + ":" + r7 + ":" + r8 + ":" + r8Extra + ":" + r10 + ":" + r10Extra
+            + ":" + h7 + ":" + h7Extra + ":" + u7 + ":" + m7 + ":" + c6;
+        "#,
+        64,
+    );
+    assert_eq!(
+        out,
+        Ok(Value::string_from_utf8(
+            "0:15:21:28:36:36:55:55:28:280:true:128:21"
+        ))
+    );
+}
+
+#[test]
+fn cold_table_reload_reentry_and_storage_growth_under_miri() {
+    // Forces repeated Phase-1 -> Phase-2 COLD_TABLE bounces interleaved with
+    // FrameStorage Vec growth (frames + registers capacity overflow) and
+    // try/catch/finally unwinding.
+    let (out, frames_cap, regs_len) = eval_under_miri(
+        r#"
+        function bounce(depth, acc) {
+            var tmp = (acc << 1) | (depth & 1);
+            if (depth <= 0) {
+                try {
+                    throw tmp;
+                } catch (e) {
+                    return e + 1;
+                }
+            }
+            var obj = { k: depth };
+            var sum = 0;
+            for (var p in obj) {
+                sum += obj[p];
+            }
+            return bounce(depth - 1, tmp) + sum;
+        }
+        bounce(40, 1);
+        "#,
+        128,
+    );
+    assert!(
+        frames_cap >= 40,
+        "expected FrameStorage::frames growth, got {frames_cap}"
+    );
+    assert!(
+        regs_len >= 256,
+        "expected FrameStorage::registers growth, got {regs_len}"
+    );
+    assert!(matches!(out, Ok(v) if v.as_number().is_some()));
+}

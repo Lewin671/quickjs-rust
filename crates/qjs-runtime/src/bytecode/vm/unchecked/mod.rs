@@ -649,13 +649,6 @@ impl<'s> Reg<'s> {
 #[derive(Clone, Copy)]
 pub(super) struct ConstIdx<'s>(usize, Brand<'s>);
 
-impl<'s> ConstIdx<'s> {
-    #[inline(always)]
-    pub(super) fn idx(self) -> usize {
-        self.0
-    }
-}
-
 /// Verified `named_get_sites` index for segment `'s`.
 #[derive(Clone, Copy)]
 pub(super) struct NamedGetSiteIdx<'s>(usize, Brand<'s>);
@@ -761,6 +754,26 @@ impl<'s, 'c, const OP: u8> OpInst<'s, 'c, OP> {
             assert!(!Self::SPEC.terminator, "as_non_term called on terminator");
         }
         NonTermInst {
+            ptr: self.ptr,
+            #[cfg(debug_assertions)]
+            code_end: self.code_end,
+            brand: self.brand,
+            _life: PhantomData,
+        }
+    }
+
+    /// Verified conditional-jump token aliasing `self.ptr` (`pc`) so
+    /// `CompareJumpFalse` and `CompareConstJumpFalse` share one `'num_cmp`
+    /// numeric comparison join block.
+    #[inline(always)]
+    pub(super) fn as_cmp_jump(&self) -> CmpJumpInst<'s, 'c> {
+        const {
+            assert!(
+                !Self::SPEC.terminator && matches!(Self::SPEC.imm, ImmKind::JumpTarget),
+                "as_cmp_jump requires non-terminator ImmKind::JumpTarget"
+            );
+        }
+        CmpJumpInst {
             ptr: self.ptr,
             #[cfg(debug_assertions)]
             code_end: self.code_end,
@@ -1056,6 +1069,17 @@ impl<'s, 'c> StoreOrAssignInst<'s, 'c> {
     }
 
     #[inline(always)]
+    pub(super) fn as_non_term(&self) -> NonTermInst<'s, 'c> {
+        NonTermInst {
+            ptr: self.ptr,
+            #[cfg(debug_assertions)]
+            code_end: self.code_end,
+            brand: self.brand,
+            _life: PhantomData,
+        }
+    }
+
+    #[inline(always)]
     pub(super) fn step(&self) -> PcStep<'s> {
         PcStep {
             ptr: self.ptr,
@@ -1134,6 +1158,119 @@ impl<'s, 'c> GetNamedInst<'s, 'c> {
     }
 }
 
+/// Verified fetched instruction for `JumpIfFalse | JumpIfTrue` so both share
+/// one `is_truthy` evaluation and one `try_jump_cond_slow` call site.
+#[derive(Clone, Copy)]
+pub(super) struct JumpTruthyInst<'s, 'c> {
+    ptr: *const RegInst,
+    jump_if_false: bool,
+    #[cfg(debug_assertions)]
+    code_end: *const RegInst,
+    brand: Brand<'s>,
+    _life: PhantomData<&'c RegInst>,
+}
+
+impl<'s, 'c> JumpTruthyInst<'s, 'c> {
+    #[inline(always)]
+    fn raw(&self) -> &'c RegInst {
+        // SAFETY: `self.ptr` points into the active frame's `'c`-live `VerifiedInsts` slice.
+        unsafe { &*self.ptr }
+    }
+
+    #[inline(always)]
+    pub(super) fn jump_if_false(&self) -> bool {
+        self.jump_if_false
+    }
+
+    #[inline(always)]
+    pub(super) fn flags(&self) -> u8 {
+        self.raw().flags
+    }
+
+    #[inline(always)]
+    pub(super) fn reg_a(&self) -> Reg<'s> {
+        Reg(self.raw().a as usize, self.brand)
+    }
+
+    #[inline(always)]
+    pub(super) fn as_non_term(&self) -> NonTermInst<'s, 'c> {
+        NonTermInst {
+            ptr: self.ptr,
+            #[cfg(debug_assertions)]
+            code_end: self.code_end,
+            brand: self.brand,
+            _life: PhantomData,
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn jump_target(&self, code: CodeRef<'s, 'c>) -> Pc<'s> {
+        let target = self.raw().imm as usize;
+        #[cfg(debug_assertions)]
+        {
+            // SAFETY: `code.base` is valid for `code.len` elements from `enter_segment`.
+            let end = unsafe { code.base.add(code.len) };
+            debug_assert!(target < code.len && std::ptr::eq(end, self.code_end));
+        }
+        // SAFETY: `VerifiedInsts::verify` proved `target < len` for both
+        // `JumpIfFalse` and `JumpIfTrue` (`ImmKind::JumpTarget`).
+        Pc(unsafe { code.base.add(target) }, self.brand)
+    }
+
+    #[inline(always)]
+    pub(super) fn step(&self) -> PcStep<'s> {
+        PcStep {
+            ptr: self.ptr,
+            #[cfg(debug_assertions)]
+            code_end: self.code_end,
+            brand: self.brand,
+        }
+    }
+}
+
+/// Verified non-terminator conditional jump instruction (`CompareJumpFalse` or
+/// `CompareConstJumpFalse`) carrying a proven `ImmKind::JumpTarget` into a
+/// shared `'num_cmp` join block.
+#[derive(Clone, Copy)]
+pub(super) struct CmpJumpInst<'s, 'c> {
+    ptr: *const RegInst,
+    #[cfg(debug_assertions)]
+    code_end: *const RegInst,
+    brand: Brand<'s>,
+    _life: PhantomData<&'c RegInst>,
+}
+
+impl<'s, 'c> CmpJumpInst<'s, 'c> {
+    #[inline(always)]
+    fn raw(&self) -> &'c RegInst {
+        // SAFETY: `self.ptr` points into the active frame's `'c`-live `VerifiedInsts` slice.
+        unsafe { &*self.ptr }
+    }
+
+    #[inline(always)]
+    pub(super) fn jump_target(&self, code: CodeRef<'s, 'c>) -> Pc<'s> {
+        let target = self.raw().imm as usize;
+        #[cfg(debug_assertions)]
+        {
+            // SAFETY: `code.base` is valid for `code.len` elements from `enter_segment`.
+            let end = unsafe { code.base.add(code.len) };
+            debug_assert!(target < code.len && std::ptr::eq(end, self.code_end));
+        }
+        // SAFETY: Constructors prove `ImmKind::JumpTarget`, so `target < len`.
+        Pc(unsafe { code.base.add(target) }, self.brand)
+    }
+
+    #[inline(always)]
+    pub(super) fn step(&self) -> PcStep<'s> {
+        PcStep {
+            ptr: self.ptr,
+            #[cfg(debug_assertions)]
+            code_end: self.code_end,
+            brand: self.brand,
+        }
+    }
+}
+
 /// Verified fetched instruction before opcode narrowing.
 ///
 /// Stores a single slice-provenance `ptr: *const RegInst` so `pc` occupies one
@@ -1165,6 +1302,22 @@ impl<'s, 'c> NonTermInst<'s, 'c> {
     pub(super) fn raw(&self) -> &'c RegInst {
         // SAFETY: `self.ptr` points into the active frame's `'c`-live `VerifiedInsts` slice.
         unsafe { &*self.ptr }
+    }
+
+    #[inline(always)]
+    pub(super) fn narrow<const OP: u8>(self) -> OpInst<'s, 'c, OP> {
+        assert_eq!(
+            self.raw().op as u8,
+            OP,
+            "NonTermInst::narrow opcode mismatch"
+        );
+        OpInst {
+            ptr: self.ptr,
+            #[cfg(debug_assertions)]
+            code_end: self.code_end,
+            brand: self.brand,
+            _life: PhantomData,
+        }
     }
 
     #[inline(always)]
@@ -1272,38 +1425,37 @@ impl<'s, 'c> FetchedInst<'s, 'c> {
         }
     }
 
+    /// Narrows `JumpIfFalse | JumpIfTrue` at entry so both share one `is_truthy`
+    /// evaluation and one `try_jump_cond_slow` call site.
+    #[inline(always)]
+    pub(super) fn narrow_jump_truthy(self) -> JumpTruthyInst<'s, 'c> {
+        const {
+            let f = op_spec(RegOp::JumpIfFalse);
+            let t = op_spec(RegOp::JumpIfTrue);
+            assert!(matches!(f.a, FieldKind::Reg) && matches!(t.a, FieldKind::Reg));
+            assert!(matches!(f.imm, ImmKind::JumpTarget) && matches!(t.imm, ImmKind::JumpTarget));
+            assert!(!f.terminator && !t.terminator);
+        }
+        assert!(
+            matches!(self.op, RegOp::JumpIfFalse | RegOp::JumpIfTrue),
+            "narrow_jump_truthy opcode mismatch"
+        );
+        JumpTruthyInst {
+            ptr: self.ptr,
+            jump_if_false: self.op == RegOp::JumpIfFalse,
+            #[cfg(debug_assertions)]
+            code_end: self.code_end,
+            brand: self.brand,
+            _life: PhantomData,
+        }
+    }
+
     /// Narrows the `InlineGeneral` arm at entry so `self.op` dies before the helper call.
     #[inline(always)]
     pub(super) fn narrow_inline_general(self) -> NonTermInst<'s, 'c> {
-        const {
-            assert!(!op_spec(RegOp::BindingBoundary).terminator);
-            assert!(!op_spec(RegOp::Typeof).terminator);
-            assert!(!op_spec(RegOp::NewArray).terminator);
-            assert!(!op_spec(RegOp::NewConstArray).terminator);
-            assert!(!op_spec(RegOp::NewObjectLiteral).terminator);
-            assert!(!op_spec(RegOp::NewObjectDataLiteral).terminator);
-            assert!(!op_spec(RegOp::ForInKeyIsEnumerable).terminator);
-            assert!(!op_spec(RegOp::GetIterator).terminator);
-            assert!(!op_spec(RegOp::IteratorClose).terminator);
-            assert!(!op_spec(RegOp::IteratorStep).terminator);
-            assert!(!op_spec(RegOp::RequireCallable).terminator);
-        }
         assert!(
-            matches!(
-                self.op,
-                RegOp::BindingBoundary
-                    | RegOp::Typeof
-                    | RegOp::NewArray
-                    | RegOp::NewConstArray
-                    | RegOp::NewObjectLiteral
-                    | RegOp::NewObjectDataLiteral
-                    | RegOp::ForInKeyIsEnumerable
-                    | RegOp::GetIterator
-                    | RegOp::IteratorClose
-                    | RegOp::IteratorStep
-                    | RegOp::RequireCallable
-            ),
-            "narrow_inline_general opcode mismatch"
+            !op_spec(self.op).terminator,
+            "narrow_inline_general requires a non-terminator opcode"
         );
         NonTermInst {
             ptr: self.ptr,

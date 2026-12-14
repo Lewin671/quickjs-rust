@@ -1166,6 +1166,8 @@ impl<'c> ExecCtx<'c> {
                         }
                     }
                 }
+            } else if copy_count <= 8 {
+                move_args_5_to_8(src_args, dst_args, copy_count);
             } else {
                 move_args_many_cold(src_args, dst_args, copy_count);
             }
@@ -1219,7 +1221,52 @@ impl<'c> ExecCtx<'c> {
     }
 }
 
-/// Cold helper moving `> 4` call arguments from caller to callee registers so
+/// Hot out-of-line helper ownership-transferring `5..=8` call arguments from
+/// caller to callee registers without bloating the `0..=4` inline path in
+/// `try_fast_call_or_resolved` or incurring `#[cold]` code-layout penalties.
+///
+/// # Safety
+/// `count` must be in `5..=8`, `src..src.add(count)` and `dst..dst.add(count)`
+/// must be non-overlapping valid `Value` ranges, and `dst..dst.add(count)` must
+/// be initialized to `Value::undefined()`.
+#[inline(never)]
+pub(super) unsafe fn move_args_5_to_8(src: *mut Value, dst: *mut Value, count: usize) {
+    debug_assert!((5..=8).contains(&count));
+    // SAFETY: Caller verified `count` in `5..=8`, non-overlapping valid ranges,
+    // and `dst..dst.add(count)` initialized to `Value::undefined()` (which owns
+    // no heap resources, so overwriting via `copy_nonoverlapping` drops nothing).
+    unsafe {
+        #[cfg(debug_assertions)]
+        for i in 0..count {
+            debug_assert!(
+                (*dst.add(i)).is_undefined(),
+                "move_args_5_to_8 requires Undefined destination slots"
+            );
+        }
+        std::ptr::copy_nonoverlapping(src, dst, 4);
+        src.write(Value::undefined());
+        src.add(1).write(Value::undefined());
+        src.add(2).write(Value::undefined());
+        src.add(3).write(Value::undefined());
+
+        std::ptr::copy_nonoverlapping(src.add(4), dst.add(4), 1);
+        src.add(4).write(Value::undefined());
+        if count >= 6 {
+            std::ptr::copy_nonoverlapping(src.add(5), dst.add(5), 1);
+            src.add(5).write(Value::undefined());
+            if count >= 7 {
+                std::ptr::copy_nonoverlapping(src.add(6), dst.add(6), 1);
+                src.add(6).write(Value::undefined());
+                if count == 8 {
+                    std::ptr::copy_nonoverlapping(src.add(7), dst.add(7), 1);
+                    src.add(7).write(Value::undefined());
+                }
+            }
+        }
+    }
+}
+
+/// Cold helper moving `> 8` call arguments from caller to callee registers so
 /// `try_fast_call_or_resolved` does not emit a SIMD auto-vectorization epilogue
 /// for ordinary `0..=4`-argument calls.
 ///
@@ -1228,12 +1275,20 @@ impl<'c> ExecCtx<'c> {
 /// valid `Value` ranges with `dst` initialized to `Value::undefined()`.
 #[cold]
 #[inline(never)]
-unsafe fn move_args_many_cold(src: *mut Value, dst: *mut Value, count: usize) {
-    // SAFETY: Caller verified non-overlapping valid ranges.
+pub(super) unsafe fn move_args_many_cold(src: *mut Value, dst: *mut Value, count: usize) {
+    // SAFETY: Caller verified non-overlapping valid ranges and `dst` initialized
+    // to `Value::undefined()`.
     unsafe {
+        #[cfg(debug_assertions)]
         for i in 0..count {
-            let arg = std::ptr::replace(src.add(i), Value::undefined());
-            store_into_undefined_slot(&mut *dst.add(i), arg);
+            debug_assert!(
+                (*dst.add(i)).is_undefined(),
+                "move_args_many_cold requires Undefined destination slots"
+            );
+        }
+        std::ptr::copy_nonoverlapping(src, dst, count);
+        for i in 0..count {
+            src.add(i).write(Value::undefined());
         }
     }
 }

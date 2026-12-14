@@ -11,6 +11,7 @@
 #[cfg(debug_assertions)]
 use super::exec_frame::debug_assert_inst_in_frame;
 use super::exec_frame::{ExecCtx, ExecFrameRef, PROMOTED_CALL_GUARD};
+use super::exec_frame_calls::{move_args_5_to_8, move_args_many_cold};
 use super::{AfterPc, OpInst};
 use crate::binding::BindingCell;
 use crate::bytecode::frame_bank::{
@@ -526,11 +527,10 @@ impl<'c> ExecCtx<'c> {
                         }
                     }
                 }
+            } else if copy_count <= 8 {
+                move_args_5_to_8(src_args, dst_args, copy_count);
             } else {
-                for i in 0..copy_count {
-                    let v = std::ptr::replace(src_args.add(i), Value::undefined());
-                    store_into_undefined_slot(&mut *dst_args.add(i), v);
-                }
+                move_args_many_cold(src_args, dst_args, copy_count);
             }
             if argc > copy_count {
                 for i in copy_count..argc {
