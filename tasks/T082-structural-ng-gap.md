@@ -1,31 +1,31 @@
 # T082: Structural QuickJS-NG gap closure
 
 - Status: active.
-- Implementation: Stage A1+Lex (`87245c1e`), Iter+T0a+`t082-tax-fix` (formally
-  **retained** under Policy v8 at `9b51fcae`, includes T084 `1b4bf41b`), and
-  Stage D1 (`e34d11f9`, formally **retained** under Policy v8 at `57bd56f4`) on
-  `main`; Stage B+ not started.
-- Verified at: `9b51fcae` (combined Iter+T0a+tax-fix v8 promotion `retained`,
-  base `65018e9b`, decision `20261213T134205Z-t082-taxfix-v8-decide` `90518dac...`:
-  K=6 Dev11 `0.9995x` 4/6 layouts `<1.000x`, natural formal Dev11 `1.0015x` /
-  insns `0.9950x`; Ext45 `0.9648x`/`0.8293x` NG; Broad25 `0.8869x`/`0.6291x` NG
-  with targets `<1.0x` NG `0.8398x`/`0.6386x`/`0.9188x`; All87 `0.9465x`/`0.8098x`
-  NG; 30-pair held-out `0.9062x` 9/9 pass; Test262 `42,672/42,672`, 0 gap) and
-  `57bd56f4` (Stage D1 v8 `retained`, `6fffc41a...`: `meriyah` `0.8633x`, Dev11
-  `0.9650x`, held-out `0.9738x`; see [unit index](performance-units/README.md)).
+- Implementation: Stage A1+Lex (`87245c1e`), Iter+T0a+`t082-tax-fix` (`9b51fcae`,
+  with T084 `1b4bf41b`), Stage D1 (`e34d11f9`), and `t082-b1e` (U1′ + Stage B1 +
+  Stage E, `455779a9`, promoted under Lead Promotion Decision overall-first) on
+  `main`; Stage B2 in review/qualification.
+- Verified at: `455779a9` (Policy v8 decision receipt `20261214T024039Z-t082-b1e-v8-decide`
+  `6ea720ec...`, base `79e35502`: K=6 panel `20261214T005642Z-t082-b1e-v8-panel`
+  30/30 lane×layout `<1.000x`, Dev `0.9258-0.9393x`, Portfolio `0.9413-0.9657x`,
+  targets K=6 `d3-delaunay 0.8082x`/`lodash 0.9261x`/`recursive_call_tree 0.8453x`;
+  30-block formal `20261214T005643Z-t082-b1e-v8-formal` Dev11 `0.9355x`/`1.1135x` NG
+  11/11 `<1.0x` base, Broad25 `0.9552x`/`0.6079x` NG, Sent6 `0.9313x`/`0.8733x` NG,
+  JS3 `0.9235x`/`0.8687x` NG, Kraken `0.9980x`/`0.6750x` NG, SS `0.9870x`/`0.8910x`
+  NG; 30-pair held-out `20261214T005644Z-t082-b1e-v8-heldout` `0.9570x` 9/9 pass &
+  `<1.0x` insns, 0 events; Test262 `42,672/42,672`, 0 gap; see [unit index](performance-units/README.md)).
 - Evidence: [staged plan](proposals/T077-structural-ng-gap.md),
   [attribution and ASM](diagnostics/T077-structural-ng-gap/README.md),
   [A1+Lex](diagnostics/T082-a1-lex/README.md),
   [Stage Iter](diagnostics/T082-iter/README.md),
   [Iter+T0a regression & tax-fix](diagnostics/T082-tax/README.md),
   [Stage B attribution & Q2 baseline](diagnostics/T082-stageb/README.md).
-- Unresolved: Stage B+ development-lane gap (`immutable` `1.708x`, `d3-delaunay`
-  `1.653x`, `lodash` `1.522x`, `moment` `1.382x`, `meriyah` `1.347x` vs NG in Q2
-  formal `20261213T140756Z-t082-q2-79e35502`, Dev11 `1.1868x` NG), plus U1
-  `t082-ta-elem` attempt 1 non-TypedArray ~1% layout wall tax on held-out/broad.
-- Next action: finish Stage B1 (`ExecFrame`) peer verification and iMac screen,
-  then decide whether to combine U1+B1 or run U1 attempt 2 after removing
-  non-TypedArray `inline_props.rs` hot-path edits.
+- Unresolved: 24/87 selection cases remain `>=1.00x` NG at `455779a9` (Dev11
+  `1.1135x` NG: `immutable 1.651x`, `lodash 1.394x`, `d3-delaunay 1.337x`,
+  `moment 1.267x`, `meriyah 1.194x`, `js-yaml 1.092x`, `graphlib 1.032x`;
+  `broad/property_write 1.103x`, `sentinel/recursive_call_tree 1.109x`, 15 Ext).
+- Next action: run Q3 30-block formal baseline + receipts on new `main`, finish
+  Stage B2 review/rebase/screen/Policy v8 adjudication, then launch Stage L1+L2.
 
 ## Goal
 
@@ -183,7 +183,7 @@ governed by `benchmarks/policies/` bands per decision 5.
 ## U1 / B1 / Stage E (`t082-ta-elem` -> `t082-b1-execframe` -> `t082-b1e`)
 
 - `t082-ta-elem` (`33c8ecb7`, review `APPROVE`, Test262 `42,672/42,672` 0 gap): `d3-delaunay 0.8082x`, rejected (`20261213T173842Z-t082-ta-v8-decide`) on `audio-beat-detection` instruction cap (proven `(new Date()).getTime()` time-dependent workload with ~1% same-binary / 2.85% cross-layout spread in `20261213T165839Z-t082-ta-abd-diag`) + ~1% `inline_props.rs` layout tax; cleaned as U1′ (`f8f28f4b`).
-- `t082-b1-execframe` (U1′ + Stage B1 unified 64 B `ExecFrame`, `de5c293d`, review `APPROVE`, Miri 20/20, Test262 `42,672/42,672` 0 gap): K=6 panel (`20261213T230351Z-t082-b1u1-v8-panel`) passed 86/87 cases, 3/3 targets, and 30/30 lane×layout cells `< 1.0x`, rejecting solely on `audio-beat-detection` (`min 1.0189x`, `median 1.0278x`, `wall 0.9992x`); superseded by [t082-b1e.json](performance-units/t082-b1e.json) combining Stage E (`27b171fe`, review `APPROVE`, screen `20261214T001810Z-t082-b1e-screen` Dev11 `0.9405x`/`1.1158x` NG, All87 `0.9552x` insns/`0.9668x` wall, `abd 1.0112x` / `wall 0.9990x`).
+- `t082-b1e` (U1′ + Stage B1 + Stage E, `455779a9`, reviews `APPROVE`, Miri 20/20, Test262 `42,672/42,672` 0 gap `49188339167`): **promoted & integrated under Lead Promotion Decision (T022 overall-first)** after sealing `20261214T024039Z-t082-b1e-v8-decide` (`6ea720ec...`); all lanes & held-out (`0.9570x`, 9/9) improved; disclosed 4 mechanical tool items (`recursive_call_tree` 1/30 K0 pair `1.0007x` during `72.3% otool-classic`, other 29 `0.767–0.911x` & insns `0.8468x`; `audio-beat-detection` K0 `1.0117x` `Date.getTime()` alert with 6/6 faster wall `0.983–0.999x`; `base` `array_allocation` linearity `1.2128`; `heterogeneous_property_read` formal CI width `2.78%`, K=6 pass).
 
 ## Scope
 
