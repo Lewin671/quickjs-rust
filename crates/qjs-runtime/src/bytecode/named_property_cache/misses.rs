@@ -217,7 +217,9 @@ impl CacheData {
             }
             Probe::Exotic => return,
         };
-        if name.eq_str("globalThis") {
+        if name.eq_str("globalThis")
+            || matches!(target, NamedTarget::Object(o) if o.is_global_object_flagged())
+        {
             flags |= WRITE_FORBIDDEN
         }
         if policy.verify {
@@ -245,6 +247,7 @@ impl CacheData {
         }
         self.first_active.set(false);
         self.mono_layout_id.set(0);
+        self.mono_slot_flags.set(0);
         state.entries.record(
             Entry {
                 version,

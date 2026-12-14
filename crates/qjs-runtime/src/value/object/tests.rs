@@ -461,3 +461,157 @@ fn cycle_walk_terminates_for_host_created_cycles_and_still_finds_targets() {
     a.with_named_mut(|s| s.set_prototype(None));
     b.with_named_mut(|s| s.set_prototype(None));
 }
+
+#[test]
+fn shared_slot_by_id_ref_and_poly_writes_handle_all_value_transitions_and_guards() {
+    use super::{POLY_NON_OWN_BIT, POLY_READONLY_BIT, POLY_WRITABLE_BIT};
+    let domain = crate::property::atom::AtomDomain::new();
+    let other_domain = crate::property::atom::AtomDomain::new();
+    let _owner = crate::value::layout::PropertyOwner::new(domain.clone());
+    let _other_owner = crate::value::layout::PropertyOwner::new(other_domain.clone());
+
+    let obj = ObjectRef::new_ordered(
+        vec![
+            ("a".to_owned(), Value::number(1.0)),
+            ("b".to_owned(), Value::boolean(false)),
+        ],
+        &domain,
+    );
+    let obj_id = obj.with_named(|s| s.layout_id().get());
+    assert_ne!(obj_id, 0);
+
+    // 1. Monomorphic ref write: Number -> Number (including -0.0 and NaN)
+    assert!(obj.write_shared_slot_by_id_ref(&domain, obj_id, 0, &Value::number(-0.0)));
+    assert!(
+        obj.get("a")
+            .unwrap()
+            .as_number()
+            .unwrap()
+            .is_sign_negative()
+    );
+    assert!(obj.write_shared_slot_by_id_ref(&domain, obj_id, 0, &Value::number(f64::NAN)));
+    assert!(obj.get("a").unwrap().as_number().unwrap().is_nan());
+    assert!(obj.write_shared_slot_by_id_ref(&domain, obj_id, 0, &Value::number(42.5)));
+    assert_eq!(obj.get("a"), Some(Value::number(42.5)));
+
+    // 2. Immediate <-> Immediate / Number transitions (zero heap traffic)
+    assert!(obj.write_shared_slot_by_id_ref(&domain, obj_id, 0, &Value::undefined()));
+    assert_eq!(obj.get("a"), Some(Value::undefined()));
+    assert!(obj.write_shared_slot_by_id_ref(&domain, obj_id, 0, &Value::null()));
+    assert_eq!(obj.get("a"), Some(Value::null()));
+    assert!(obj.write_shared_slot_by_id_ref(&domain, obj_id, 0, &Value::boolean(true)));
+    assert_eq!(obj.get("a"), Some(Value::boolean(true)));
+    assert!(obj.write_shared_slot_by_id_ref(&domain, obj_id, 0, &Value::number(7.0)));
+    assert_eq!(obj.get("a"), Some(Value::number(7.0)));
+
+    // 3. Number -> Heap, Heap -> Heap, Heap -> Number transitions
+    let heap_str = Value::string("hello".into());
+    let heap_obj = Value::object(ObjectRef::new(HashMap::new(), &domain));
+    assert!(obj.write_shared_slot_by_id_ref(&domain, obj_id, 0, &heap_str));
+    assert_eq!(obj.get("a"), Some(heap_str.clone()));
+    assert!(obj.write_shared_slot_by_id_ref(&domain, obj_id, 0, &heap_obj));
+    assert!(obj.get("a").unwrap().same_value(&heap_obj));
+    assert!(obj.write_shared_slot_by_id_ref(&domain, obj_id, 0, &Value::number(99.0)));
+    assert_eq!(obj.get("a"), Some(Value::number(99.0)));
+
+    // 4. Layout ID mismatch and foreign domain mismatch reject without mutation
+    assert!(!obj.write_shared_slot_by_id_ref(&domain, obj_id + 1, 0, &Value::number(0.0)));
+    assert!(!obj.write_shared_slot_by_id_ref(&other_domain, obj_id, 0, &Value::number(0.0)));
+    assert_eq!(obj.get("a"), Some(Value::number(99.0)));
+
+    // 5. Prototype-mode invalidation via prepare_guarded_write:
+    //    first write invalidates an armed structural dependency immediately,
+    //    and four writes retire prototype value stability.
+    let child = ObjectRef::with_prototype(HashMap::new(), Some(obj.clone()), &domain);
+    let dep = crate::value::named::NamedTarget::Object(&child)
+        .chain_dependency()
+        .expect("armed prototype dependency");
+    assert!(dep.is_valid());
+    assert!(obj.with_named(|s| s.prototype_values_stable()));
+    assert!(obj.write_shared_slot_by_id_ref(&domain, obj_id, 0, &Value::number(123.0)));
+    assert!(!dep.is_valid());
+    for n in [124.0, 125.0, 126.0] {
+        assert!(obj.write_shared_slot_by_id_ref(&domain, obj_id, 0, &Value::number(n)));
+    }
+    assert!(!obj.with_named(|s| s.prototype_values_stable()));
+    assert_eq!(obj.get("a"), Some(Value::number(126.0)));
+
+    // 6. Polymorphic ref & owned writes: Writable, ReadOnly, NonOwn, and Layout mismatch
+    let ro = ObjectRef::new(HashMap::new(), &domain);
+    ro.define_property(
+        "a".to_owned(),
+        Property::data(Value::number(5.0), true, false, true),
+    );
+    let ro_id = ro.with_named(|s| s.layout_id().get());
+    let non_own = ObjectRef::new_ordered(vec![("z".to_owned(), Value::number(1.0))], &domain);
+    let non_own_id = non_own.with_named(|s| s.layout_id().get());
+
+    let layout_ids = [obj_id, ro_id, non_own_id, 0];
+    let slots = [POLY_WRITABLE_BIT, POLY_READONLY_BIT, POLY_NON_OWN_BIT, 0];
+
+    // Writable way: Number -> Number, Number -> Bool -> Heap -> Number
+    assert!(matches!(
+        obj.write_poly_shared_slot_by_id_ref(&domain, &layout_ids, &slots, &Value::number(321.0)),
+        Some(OwnDataPropertyWrite::Written)
+    ));
+    assert_eq!(obj.get("a"), Some(Value::number(321.0)));
+    assert!(matches!(
+        obj.write_poly_shared_slot_by_id_ref(&domain, &layout_ids, &slots, &Value::boolean(false)),
+        Some(OwnDataPropertyWrite::Written)
+    ));
+    assert_eq!(obj.get("a"), Some(Value::boolean(false)));
+    assert!(matches!(
+        obj.write_poly_shared_slot_by_id_ref(&domain, &layout_ids, &slots, &heap_str),
+        Some(OwnDataPropertyWrite::Written)
+    ));
+    assert_eq!(obj.get("a"), Some(heap_str.clone()));
+    assert!(matches!(
+        obj.write_poly_shared_slot_by_id_ref(&domain, &layout_ids, &slots, &Value::number(12.0)),
+        Some(OwnDataPropertyWrite::Written)
+    ));
+    assert_eq!(obj.get("a"), Some(Value::number(12.0)));
+
+    // ReadOnly way reports ReadOnly and leaves slot untouched
+    assert!(matches!(
+        ro.write_poly_shared_slot_by_id_ref(&domain, &layout_ids, &slots, &Value::number(888.0)),
+        Some(OwnDataPropertyWrite::ReadOnly)
+    ));
+    assert_eq!(ro.get("a"), Some(Value::number(5.0)));
+
+    // NonOwn way and foreign domain miss cleanly
+    assert!(
+        non_own
+            .write_poly_shared_slot_by_id_ref(&domain, &layout_ids, &slots, &Value::number(1.0))
+            .is_none()
+    );
+    assert!(
+        obj.write_poly_shared_slot_by_id_ref(
+            &other_domain,
+            &layout_ids,
+            &slots,
+            &Value::number(1.0)
+        )
+        .is_none()
+    );
+
+    // Owned mono & poly writes: primitive -> heap, heap -> primitive, mismatch restores value
+    assert!(
+        obj.write_shared_slot_by_id_owned(&domain, obj_id, 0, Value::undefined())
+            .is_ok()
+    );
+    assert!(
+        obj.write_shared_slot_by_id_owned(&domain, obj_id, 0, heap_str.clone())
+            .is_ok()
+    );
+    assert_eq!(obj.get("a"), Some(heap_str.clone()));
+    assert!(
+        obj.write_poly_shared_slot_by_id_owned(&domain, &layout_ids, &slots, Value::null())
+            .is_ok()
+    );
+    assert_eq!(obj.get("a"), Some(Value::null()));
+    let returned = ro
+        .write_poly_shared_slot_by_id_owned(&domain, &layout_ids, &slots, Value::number(77.0))
+        .unwrap_err();
+    assert_eq!(returned, Value::number(77.0));
+    assert_eq!(ro.get("a"), Some(Value::number(5.0)));
+}

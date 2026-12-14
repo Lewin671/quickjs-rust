@@ -68,6 +68,19 @@ impl ObjectRef {
         self.0.set_flag(super::flags::GLOBAL_PROMOTED, value);
     }
 
+    /// Marks this object as a realm's global object. Never cleared; inline
+    /// property write caches use this 1-bit flag to decline caching writes to
+    /// any realm's global object without chasing `Realm`.
+    #[inline(always)]
+    pub(crate) fn mark_global_object(&self) {
+        self.0.set_flag(super::flags::GLOBAL_OBJECT, true);
+    }
+
+    #[inline(always)]
+    pub(crate) fn is_global_object_flagged(&self) -> bool {
+        self.0.flag(super::flags::GLOBAL_OBJECT)
+    }
+
     /// True when inline object property ICs must decline this receiver
     /// (`TYPED_ARRAY` exotic indexing or temporarily promoted `globalThis`).
     #[inline(always)]

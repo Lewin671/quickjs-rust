@@ -285,6 +285,13 @@ impl ObjectRef {
             {
                 return Some(crate::value::OwnDataPropertyWrite::Written);
             }
+            if !value.is_heap_value() && !target.is_heap_value() {
+                let old =
+                    std::mem::replace(target, crate::bytecode::frame_bank::clone_value_fast(value));
+                debug_assert!(!old.is_heap_value());
+                std::mem::forget(old);
+                return Some(crate::value::OwnDataPropertyWrite::Written);
+            }
             let cloned = crate::bytecode::frame_bank::clone_value_fast(value);
             let old = std::mem::replace(target, cloned);
             drop(store);
@@ -332,6 +339,12 @@ impl ObjectRef {
         {
             return Ok(());
         }
+        if !target.is_heap_value() {
+            let old = std::mem::replace(target, value);
+            debug_assert!(!old.is_heap_value());
+            std::mem::forget(old);
+            return Ok(());
+        }
         let old = std::mem::replace(target, value);
         drop(store);
         crate::bytecode::frame_bank::discard(old);
@@ -361,6 +374,12 @@ impl ObjectRef {
         {
             return Ok(());
         }
+        if !target.is_heap_value() {
+            let old = std::mem::replace(target, value);
+            debug_assert!(!old.is_heap_value());
+            std::mem::forget(old);
+            return Ok(());
+        }
         let old = std::mem::replace(target, value);
         drop(store);
         crate::bytecode::frame_bank::discard(old);
@@ -385,10 +404,22 @@ impl ObjectRef {
         let Some(target) = store.slot_value_mut(slot) else {
             return false;
         };
-        let cloned = value.clone();
+        if let Some(src_n) = value.as_number()
+            && target.overwrite_if_number(src_n)
+        {
+            return true;
+        }
+        if !value.is_heap_value() && !target.is_heap_value() {
+            let old =
+                std::mem::replace(target, crate::bytecode::frame_bank::clone_value_fast(value));
+            debug_assert!(!old.is_heap_value());
+            std::mem::forget(old);
+            return true;
+        }
+        let cloned = crate::bytecode::frame_bank::clone_value_fast(value);
         let old = std::mem::replace(target, cloned);
         drop(store);
-        drop(old);
+        crate::bytecode::frame_bank::discard(old);
         true
     }
 

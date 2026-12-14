@@ -686,3 +686,140 @@ fn indexed_elements_are_observable_without_materialized_properties() {
         Ok(Value::string("true:true:7:0".to_owned().into()))
     );
 }
+
+#[test]
+fn computed_typed_array_fast_path_coercion_edge_cases_and_bounds() {
+    // Exercises VM computed GetProp / SetProp (`try_fast_get_prop_dense_hot` ->
+    // `try_fast_get_prop_typed_array_hot` and `try_fast_set_prop_dense_hot` ->
+    // `try_fast_set_prop_typed_array_hot`) plus exact i32/u32 coercion and
+    // slow-path fallback across all numeric TypedArray kinds and edge values.
+    assert_eq!(
+        eval(
+            r#"
+            const edgeVals = [
+                -0, 0, 1, -1,
+                0.4, 0.5, 1.5, 2.5, -0.5, -1.9,
+                127, 128, -128, -129,
+                255, 256, -256, -257,
+                32767, 32768, -32768, -32769,
+                65535, 65536,
+                2147483647, 2147483648, -2147483648, -2147483649,
+                4294967295, 4294967296, -4294967296,
+                9007199254740991, -9007199254740991,
+                1e20, -1e20,
+                NaN, Infinity, -Infinity,
+            ];
+
+            function runKind(Ctor) {
+                const ta = new Ctor(edgeVals.length);
+                for (let i = 0; i < edgeVals.length; i++) {
+                    ta[i] = edgeVals[i];
+                }
+                const out = [];
+                for (let i = 0; i < edgeVals.length; i++) {
+                    const v = ta[i];
+                    out.push(Object.is(v, -0) ? "-0" : String(v));
+                }
+                return out.join(",");
+            }
+
+            // Expected values via DataView / spec reference for key edge checks
+            const i8 = runKind(Int8Array);
+            const u8 = runKind(Uint8Array);
+            const u8c = runKind(Uint8ClampedArray);
+            const i16 = runKind(Int16Array);
+            const u16 = runKind(Uint16Array);
+            const i32 = runKind(Int32Array);
+            const u32 = runKind(Uint32Array);
+            const f32 = runKind(Float32Array);
+            const f64 = runKind(Float64Array);
+
+            // Spot-check critical boundary results for each integer kind:
+            // indices: 0:-0, 1:0, 2:1, 3:-1, 9:-1.9, 10:127, 11:128, 12:-128, 13:-129,
+            //          24:2^31-1, 25:2^31, 26:-2^31, 27:-2^31-1, 28:2^32-1, 29:2^32,
+            //          31:2^53-1, 32:-(2^53-1), 35:NaN, 36:Inf, 37:-Inf
+            function pick(csv, idxs) {
+                const parts = csv.split(",");
+                return idxs.map(k => parts[k]).join("/");
+            }
+            const idxs = [0, 3, 9, 11, 13, 24, 25, 26, 27, 28, 29, 31, 32, 35, 36, 37];
+            const checks = [
+                pick(i8, idxs) === "0/-1/-1/-128/127/-1/0/0/-1/-1/0/-1/1/0/0/0",
+                pick(u8, idxs) === "0/255/255/128/127/255/0/0/255/255/0/255/1/0/0/0",
+                pick(u8c, [0, 4, 5, 6, 7, 8, 14, 15, 35, 36, 37]) === "0/0/0/2/2/0/255/255/0/255/0",
+                pick(i16, [0, 3, 18, 19, 20, 21, 25, 31, 35, 36]) === "0/-1/32767/-32768/-32768/32767/0/-1/0/0",
+                pick(u16, [0, 3, 19, 20, 22, 23, 25, 31, 35, 37]) === "0/65535/32768/32768/65535/0/0/65535/0/0",
+                pick(i32, idxs) === "0/-1/-1/128/-129/2147483647/-2147483648/-2147483648/2147483647/-1/0/-1/1/0/0/0",
+                pick(u32, idxs) === "0/4294967295/4294967295/128/4294967167/2147483647/2147483648/2147483648/2147483647/4294967295/0/4294967295/1/0/0/0",
+                pick(f32, [0, 1, 5, 35, 36, 37]) === "-0/0/0.5/NaN/Infinity/-Infinity",
+                pick(f64, [0, 1, 31, 35, 36, 37]) === "-0/0/9007199254740991/NaN/Infinity/-Infinity",
+            ];
+
+            // Computed -0 numeric key vs "-0" string key, OOB, negative, fractional,
+            // temp registers, dst == obj_reg / dst == key_reg, string primitive values,
+            // detached, and immutable views.
+            const ta = new Int32Array(4);
+            for (let i = 0; i < 4; i++) {
+                ta[i] = String(i * 10 - 5);
+            }
+            const negZeroNum = ta[-0];
+            const negZeroStr = ta["-0"];
+            const oobRead = ta[4];
+            const negRead = ta[-1];
+            const fracRead = ta[1.5];
+            ta[4] = 999;
+            ta[-1] = 888;
+            // Non-local temp receiver & key & value
+            function getTemp(k) { return (new Int32Array([11, 22, 33]))[k + 1]; }
+            function setTemp(arr, k) { arr[k + 0] = k * 3; }
+            const tmpArr = new Int32Array(3);
+            for (let i = 0; i < 3; i++) setTemp(tmpArr, i);
+            // dst == obj_reg / dst == key_reg overwrite
+            function sameObj(x, k) { x = x[k]; return x; }
+            function sameKey(a, x) { x = a[x]; return x; }
+
+            // Detached view through computed hot path
+            const ab = new ArrayBuffer(16);
+            const det = new Int32Array(ab);
+            for (let i = 0; i < 4; i++) det[i] = i + 1;
+            ab.transfer();
+            let detReads = [];
+            for (let i = 0; i < 4; i++) {
+                det[i] = 77;
+                detReads.push(det[i]);
+            }
+
+            // Immutable view rejects strict computed write through hot path
+            const imm = new ArrayBuffer(8).sliceToImmutable();
+            const iv = new Int32Array(imm);
+            let immStrictThrew = false;
+            try {
+                (function() {
+                    "use strict";
+                    for (let i = 0; i < 2; i++) iv[i] = 123;
+                })();
+            } catch (e) {
+                immStrictThrew = e instanceof TypeError;
+            }
+            // Sloppy immutable write does not throw and leaves buffer unchanged
+            for (let i = 0; i < 2; i++) iv[i] = 123;
+
+            [
+                checks.every(Boolean),
+                ta[0], ta[1], ta[2], ta[3],
+                negZeroNum, negZeroStr === undefined,
+                oobRead === undefined, negRead === undefined, fracRead === undefined,
+                getTemp(1), tmpArr[0], tmpArr[1], tmpArr[2],
+                sameObj(tmpArr, 2), sameKey(tmpArr, 1),
+                detReads.every(v => v === undefined),
+                immStrictThrew, iv[0],
+            ].join(",");
+            "#
+        ),
+        Ok(Value::string(
+            "true,-5,5,15,25,-5,true,true,true,true,33,0,3,6,6,3,true,true,0"
+                .to_owned()
+                .into()
+        ))
+    );
+}

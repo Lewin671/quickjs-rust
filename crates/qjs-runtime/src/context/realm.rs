@@ -154,7 +154,10 @@ impl RealmState {
             .as_ref()
             .map(|v| v.view())
         {
-            Some(crate::ValueView::Object(global)) => Some(global.clone()),
+            Some(crate::ValueView::Object(global)) => {
+                global.mark_global_object();
+                Some(global.clone())
+            }
             _ => None,
         };
         let global_object_addr = global_this.as_ref().map_or(0, ObjectRef::address);

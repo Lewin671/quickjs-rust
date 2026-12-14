@@ -401,6 +401,10 @@ mod flags {
     /// observing an aliased `globalThis` reference to miss and exit the
     /// segment so promoted register slots are flushed before observation.
     pub(super) const GLOBAL_PROMOTED: u16 = 1 << 10;
+    /// Set permanently on any `ObjectRef` installed as a realm's global object
+    /// (`RealmState::new`). Allows inline property write paths and write ICs
+    /// to decline global objects in one flag check without chasing `Realm`.
+    pub(super) const GLOBAL_OBJECT: u16 = 1 << 11;
     pub(super) const ORPHAN_SWEEP: u16 = 1 << 15;
 }
 

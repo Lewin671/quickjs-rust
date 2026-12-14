@@ -1538,3 +1538,169 @@ fn polymorphic_named_reads_same_reg_this_and_non_object() {
     );
     assert_eq!(result, Ok(Value::boolean(true)));
 }
+
+#[test]
+fn global_object_flag_refuses_write_ic_and_preserves_realm_sync_semantics() {
+    // 1. Unit level: RealmState::new stamps GLOBAL_OBJECT on global_this,
+    //    and NamedPropertyCache refuses MONO_WRITABLE_BIT, POLY_WRITABLE_BIT,
+    //    add recipes, and direct writes even when a global object shares the
+    //    exact same LayoutId as a cached ordinary object.
+    let domain = AtomDomain::new();
+    let _owner = crate::value::layout::PropertyOwner::new(domain.clone());
+    let global_obj = ObjectRef::new(HashMap::new(), &domain);
+    assert!(!global_obj.is_global_object_flagged());
+
+    let mut bindings = HashMap::new();
+    bindings.insert(
+        crate::GLOBAL_THIS_BINDING.to_owned(),
+        Value::object(global_obj.clone()),
+    );
+    let realm = crate::function::new_realm_sharing_atoms(bindings, domain.clone());
+    assert!(global_obj.is_global_object_flagged());
+    assert!(realm.is_global_object(&global_obj));
+
+    let key_x = domain.intern("x");
+    let before_global = NamedPropertyCache::default().before_write_version(&global_obj);
+    global_obj.set("x".into(), Value::number(1.0));
+
+    let global_cache = NamedPropertyCache::default();
+    global_cache.record_data_slot(&global_obj, &key_x, 0, before_global, true, Some(&domain));
+    assert_eq!(
+        global_cache.0.mono_slot_flags.get() & MONO_WRITABLE_BIT,
+        0,
+        "global object must never activate MONO_WRITABLE_BIT"
+    );
+    assert!(
+        !global_cache.0.has_add.get(),
+        "global object must never record an add recipe"
+    );
+    assert!(
+        global_cache
+            .write_in_domain(&domain, &global_obj, &Value::number(2.0))
+            .is_none()
+    );
+    assert!(
+        global_cache
+            .write_owned_in_domain(&domain, &global_obj, Value::number(2.0))
+            .is_err()
+    );
+    assert!(!global_cache.write_number(&global_obj, 2.0));
+    assert!(
+        global_cache
+            .write(&global_obj, "x", &Value::number(2.0))
+            .is_none()
+    );
+    assert!(
+        global_cache
+            .write_hot(&global_obj, &Value::number(2.0))
+            .is_none()
+    );
+    assert_eq!(global_obj.get("x"), Some(Value::number(1.0)));
+
+    // Plain object with the EXACT same LayoutId as global_obj activates
+    // MONO_WRITABLE_BIT, yet write_in_domain / write_owned_in_domain still
+    // decline writes when presented with global_obj.
+    let plain = ObjectRef::new(HashMap::new(), &domain);
+    plain.set("x".into(), Value::number(10.0));
+    assert_eq!(
+        plain.with_named(|s| s.layout_id()),
+        global_obj.with_named(|s| s.layout_id())
+    );
+    let shared_cache = NamedPropertyCache::default();
+    shared_cache.record_data_slot(&plain, &key_x, 0, None, false, Some(&domain));
+    if domain.ic_policy().enabled {
+        assert_ne!(shared_cache.0.mono_slot_flags.get() & MONO_WRITABLE_BIT, 0);
+        assert!(matches!(
+            shared_cache.write_in_domain(&domain, &plain, &Value::number(11.0)),
+            Some(OwnDataPropertyWrite::Written)
+        ));
+        assert_eq!(plain.get("x"), Some(Value::number(11.0)));
+    }
+    assert!(
+        shared_cache
+            .write_in_domain(&domain, &global_obj, &Value::number(99.0))
+            .is_none()
+    );
+    assert!(
+        shared_cache
+            .write_owned_in_domain(&domain, &global_obj, Value::number(99.0))
+            .is_err()
+    );
+    assert_eq!(global_obj.get("x"), Some(Value::number(1.0)));
+
+    // 2. End-to-end JS: realm global binding sync, lexical shadowing,
+    //    getter/setter on globalThis, sloppy `this.prop = ...`, polymorphic
+    //    plain+global writes, cross-realm global writes, and expression-valued
+    //    `SetPropNamed` (`!discard_res`).
+    let result = crate::eval_test262(
+        r#"
+        var synced = 1;
+        let lexShadow = "lex";
+        let setterLog = [];
+        Object.defineProperty(globalThis, "watched", {
+            configurable: true,
+            get() { return setterLog.length; },
+            set(v) { setterLog.push(v); }
+        });
+
+        function writeSynced(target, val) {
+            target.synced = val;
+        }
+        function writeThisSynced(val) {
+            this.synced = val;
+        }
+        function writeExpr(target, val) {
+            return (target.v = val);
+        }
+
+        const plain1 = { synced: 0, v: 0 };
+        const plain2 = { pad: 1, synced: 0, v: 0 };
+        // Warm monomorphic/polymorphic write sites on plain objects first, then hit globalThis.
+        for (let i = 0; i < 8; i++) {
+            writeSynced(plain1, i);
+            writeSynced(plain2, i + 100);
+            if (writeExpr(plain1, i * 2) !== i * 2) throw new Error("expr-plain");
+        }
+        writeSynced(globalThis, 77);
+        if (synced !== 77 || globalThis.synced !== 77) throw new Error("sync-global");
+
+        writeThisSynced.call(plain1, 55);
+        if (plain1.synced !== 55) throw new Error("this-plain");
+        writeThisSynced(88);
+        if (synced !== 88 || globalThis.synced !== 88) throw new Error("this-global");
+
+        // Lexical binding stays shadowed while globalThis property updates independently.
+        globalThis.lexShadow = "prop";
+        if (lexShadow !== "lex" || globalThis.lexShadow !== "prop") throw new Error("lex-shadow");
+
+        // Accessor on globalThis runs setter even after plain-object warmup.
+        function writeWatched(o, v) { o.watched = v; }
+        const wPlain = { watched: 0 };
+        for (let i = 0; i < 6; i++) writeWatched(wPlain, i);
+        writeWatched(globalThis, "hit1");
+        writeWatched(globalThis, "hit2");
+        if (setterLog.join(",") !== "hit1,hit2" || globalThis.watched !== 2) {
+            throw new Error("global-accessor");
+        }
+
+        // Cross-realm global object sync through a warmed polymorphic write site.
+        const otherRealm = __quickjsRustCreateRealm();
+        otherRealm.evalScript("var synced = 10;");
+        writeSynced(otherRealm.global, 4242);
+        if (otherRealm.global.eval("synced") !== 4242) throw new Error("cross-realm-sync");
+
+        // String-key computed write on globalThis also stays synced with realm binding.
+        const k = "synced";
+        globalThis[k] = 999;
+        if (synced !== 999) throw new Error("computed-string-global");
+
+        // Expression-valued SetPropNamed on globalThis returns assigned value and syncs.
+        const ret = writeExpr(globalThis, "ok");
+        if (ret !== "ok" || globalThis.v !== "ok") throw new Error("expr-global");
+
+        delete globalThis.watched;
+        true;
+        "#,
+    );
+    assert_eq!(result, Ok(Value::boolean(true)));
+}

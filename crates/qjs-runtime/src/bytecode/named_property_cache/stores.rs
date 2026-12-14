@@ -45,7 +45,11 @@ impl CacheData {
             },
             site_domain,
         );
-        if !created || !target.policy().enabled || object.named_kind() != Some(0) {
+        if !created
+            || !target.policy().enabled
+            || object.named_kind() != Some(0)
+            || object.is_global_object_flagged()
+        {
             return;
         }
         let Some(before) = before else {
@@ -86,6 +90,9 @@ impl CacheData {
     }
     #[cfg(test)]
     pub(in crate::bytecode) fn write_number(&self, object: &ObjectRef, number: f64) -> bool {
+        if object.is_global_object_flagged() {
+            return false;
+        }
         if let Some(entry) = self.hot_mono() {
             return object.with_named_mut(|store| {
                 entry.flags & (7 | OWN | WRITABLE | WRITE_FORBIDDEN) == DATA | OWN | WRITABLE
@@ -138,6 +145,9 @@ impl CacheData {
         new: &Value,
     ) -> Option<OwnDataPropertyWrite> {
         value.with_named_target(|t| {
+            if matches!(t, NamedTarget::Object(o) if o.is_global_object_flagged()) {
+                return None;
+            }
             if let Some(entry) = self.hot_mono()
                 && entry.flags & (7 | OWN | WRITABLE | WRITE_FORBIDDEN) == DATA | OWN | WRITABLE
                 && let Some(result) = t.write_matched_data(&entry.version, entry.slot, new)
@@ -158,7 +168,10 @@ impl CacheData {
         let Some(adds) = state.add.as_deref() else {
             return Err(value);
         };
-        if object.named_kind() != Some(0) || !object.is_extensible() {
+        if object.named_kind() != Some(0)
+            || object.is_global_object_flagged()
+            || !object.is_extensible()
+        {
             return Err(value);
         }
         let mut cell = Some(value);
@@ -240,7 +253,10 @@ impl CacheData {
                     return None;
                 }
                 let adds = state.add.as_deref()?;
-                if object.named_kind() != Some(0) || !object.is_extensible() {
+                if object.named_kind() != Some(0)
+                    || object.is_global_object_flagged()
+                    || !object.is_extensible()
+                {
                     return None;
                 }
                 for add in adds.iter().flatten() {
@@ -297,6 +313,7 @@ impl CacheData {
         }
         if let Some(adds) = state.add.as_deref()
             && object.named_kind() == Some(0)
+            && !object.is_global_object_flagged()
             && object.is_extensible()
         {
             let mut appended = None;
@@ -395,6 +412,7 @@ impl CacheData {
         };
         if let Some(adds) = state.add.as_deref()
             && object.named_kind() == Some(0)
+            && !object.is_global_object_flagged()
             && object.is_extensible()
         {
             let mut cell = Some(value);
@@ -483,17 +501,19 @@ impl CacheData {
         object: &ObjectRef,
         value: &Value,
     ) -> Option<OwnDataPropertyWrite> {
-        let expected_id = self.mono_layout_id.get();
-        if expected_id != 0 {
-            let raw = self.mono_slot_flags.get();
-            if (raw & MONO_WRITABLE_BIT) != 0
-                && object.write_shared_slot_by_id_ref(
-                    domain,
-                    expected_id,
-                    (raw & MONO_SLOT_MASK) as usize,
-                    value,
-                )
-            {
+        if object.is_global_object_flagged() {
+            return None;
+        }
+        let raw = self.mono_slot_flags.get();
+        if (raw & MONO_WRITABLE_BIT) != 0 {
+            let expected_id = self.mono_layout_id.get();
+            debug_assert!(expected_id != 0 && expected_id != MONO_MEGA_SENTINEL);
+            if object.write_shared_slot_by_id_ref(
+                domain,
+                expected_id,
+                (raw & MONO_SLOT_MASK) as usize,
+                value,
+            ) {
                 return Some(OwnDataPropertyWrite::Written);
             }
         }
@@ -508,6 +528,9 @@ impl CacheData {
         _name: &str,
         value: &Value,
     ) -> Option<OwnDataPropertyWrite> {
+        if object.is_global_object_flagged() {
+            return None;
+        }
         if let Some(entry) = self.hot_mono()
             && entry.flags & (7 | OWN | WRITABLE | WRITE_FORBIDDEN) == DATA | OWN | WRITABLE
             && let Some(result) =
@@ -533,21 +556,21 @@ impl CacheData {
         object: &ObjectRef,
         value: Value,
     ) -> Result<OwnDataPropertyWrite, Value> {
-        let expected_id = self.mono_layout_id.get();
-        let value = if expected_id != 0 {
-            let raw = self.mono_slot_flags.get();
-            if (raw & MONO_WRITABLE_BIT) != 0 {
-                match object.write_shared_slot_by_id_owned(
-                    domain,
-                    expected_id,
-                    (raw & MONO_SLOT_MASK) as usize,
-                    value,
-                ) {
-                    Ok(()) => return Ok(OwnDataPropertyWrite::Written),
-                    Err(restored) => restored,
-                }
-            } else {
-                value
+        if object.is_global_object_flagged() {
+            return Err(value);
+        }
+        let raw = self.mono_slot_flags.get();
+        let value = if (raw & MONO_WRITABLE_BIT) != 0 {
+            let expected_id = self.mono_layout_id.get();
+            debug_assert!(expected_id != 0 && expected_id != MONO_MEGA_SENTINEL);
+            match object.write_shared_slot_by_id_owned(
+                domain,
+                expected_id,
+                (raw & MONO_SLOT_MASK) as usize,
+                value,
+            ) {
+                Ok(()) => return Ok(OwnDataPropertyWrite::Written),
+                Err(restored) => restored,
             }
         } else {
             value
@@ -560,6 +583,9 @@ impl CacheData {
         object: &ObjectRef,
         value: &Value,
     ) -> Option<OwnDataPropertyWrite> {
+        if object.is_global_object_flagged() {
+            return None;
+        }
         if let Some(entry) = self.hot_mono()
             && entry.flags & (7 | OWN | WRITABLE | WRITE_FORBIDDEN) == DATA | OWN | WRITABLE
             && let Some(result) =
