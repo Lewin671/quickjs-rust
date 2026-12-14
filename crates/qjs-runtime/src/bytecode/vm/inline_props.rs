@@ -1238,33 +1238,22 @@ pub(super) fn try_fast_set_prop<'s, 'c, const SLOW: bool>(
     if index >= crate::value::MAX_DENSE_STORAGE_LENGTH {
         return false;
     }
-    if discard_res {
-        if let Some(elements) = regs.get(obj_reg).as_array() {
-            if (val_is_local || !regs.get(val_reg).is_heap_value())
-                && elements.try_overwrite_dense_index(index, regs.get(val_reg))
-            {
-                if !obj_is_local {
-                    clear_slot_cold(regs.get_mut(obj_reg));
-                }
-                return true;
+    if discard_res && let Some(object) = regs.get(obj_reg).as_object() {
+        if crate::typed_array::try_set_integer_indexed_primitive_element_fast(
+            object,
+            index,
+            regs.get(val_reg),
+        ) == Some(true)
+        {
+            if !val_is_local && regs.get(val_reg).is_heap_value() {
+                clear_slot_cold(regs.get_mut(val_reg));
             }
-        } else if let Some(object) = regs.get(obj_reg).as_object() {
-            if crate::typed_array::try_set_integer_indexed_primitive_element_fast(
-                object,
-                index,
-                regs.get(val_reg),
-            ) == Some(true)
-            {
-                if !val_is_local && regs.get(val_reg).is_heap_value() {
-                    clear_slot_cold(regs.get_mut(val_reg));
-                }
-                if !obj_is_local {
-                    clear_slot_cold(regs.get_mut(obj_reg));
-                }
-                return true;
+            if !obj_is_local {
+                clear_slot_cold(regs.get_mut(obj_reg));
             }
-            return false;
+            return true;
         }
+        return false;
     }
     let tables = frame.tables();
     let regs = regs.as_slice_mut(&tables);
