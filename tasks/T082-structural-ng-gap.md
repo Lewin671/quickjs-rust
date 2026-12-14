@@ -180,9 +180,10 @@ Array/String/Set/Map/warm-generator fast paths, and direct spread fast paths,
 bringing all 16/16 cases below NG (`7.243x -> 0.535x NG`). Gates remain
 governed by `benchmarks/policies/` bands per decision 5.
 
-## U1: TypedArray element fast path (`t082-ta-elem`, attempt 1 rejected)
+## U1 / B1 / Stage E (`t082-ta-elem` -> `t082-b1-execframe` -> `t082-b1e`)
 
-Frozen [t082-ta-elem.json](performance-units/t082-ta-elem.json) (`f175c6ae...`, cand `33c8ecb7`, review `APPROVE`, Test262 `42,672/42,672` 0 gap): formal (`20261213T160333Z-t082-ta-v8-formal`) hit `d3-delaunay 0.8082x` (`1.3349x` NG), Dev11 `0.9893x`, Ext45 `1.0001x`, Broad25 `1.0166x`, Sent6 `1.0147x`, All87 `1.0044x`; K=6 panel (`20261213T160332Z-t082-ta-v8-panel`) faster 6/6 Dev11 (`0.9776–0.9942x`), sole fail `audio-beat-detection` instruction cap proven Case A layout artifact (`20261213T165839Z-t082-ta-abd-diag`, base spread `1.0285x` vs cand `1.0159x`); held-out (`20261213T160334Z-t082-ta-v8-heldout`) `d3-array 0.9702x` but geomean `1.0106x` (`0.999–1.000x` insns, ~1% non-TypedArray `inline_props.rs` layout tax). Decision `20261213T173842Z-t082-ta-v8-decide` (`da54e259...`) `rejected` (also `sha256-iter` precision, `ramda`/held-out upper CI); held on `agent/t082-ta-elem/agy` (1 attempt left) pending B1.
+- `t082-ta-elem` (`33c8ecb7`, review `APPROVE`, Test262 `42,672/42,672` 0 gap): `d3-delaunay 0.8082x`, rejected (`20261213T173842Z-t082-ta-v8-decide`) on `audio-beat-detection` instruction cap (proven `(new Date()).getTime()` time-dependent workload with ~1% same-binary / 2.85% cross-layout spread in `20261213T165839Z-t082-ta-abd-diag`) + ~1% `inline_props.rs` layout tax; cleaned as U1′ (`f8f28f4b`).
+- `t082-b1-execframe` (U1′ + Stage B1 unified 64 B `ExecFrame`, `de5c293d`, review `APPROVE`, Miri 20/20, Test262 `42,672/42,672` 0 gap): K=6 panel (`20261213T230351Z-t082-b1u1-v8-panel`) passed 86/87 cases, 3/3 targets, and 30/30 lane×layout cells `< 1.0x`, rejecting solely on `audio-beat-detection` (`min 1.0189x`, `median 1.0278x`, `wall 0.9992x`); superseded by [t082-b1e.json](performance-units/t082-b1e.json) combining Stage E (`27b171fe`, review `APPROVE`, screen `20261214T001810Z-t082-b1e-screen` Dev11 `0.9405x`/`1.1158x` NG, All87 `0.9552x` insns/`0.9668x` wall, `abd 1.0112x` / `wall 0.9990x`).
 
 ## Scope
 
