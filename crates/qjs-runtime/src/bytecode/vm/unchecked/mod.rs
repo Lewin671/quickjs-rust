@@ -649,6 +649,13 @@ impl<'s> Reg<'s> {
 #[derive(Clone, Copy)]
 pub(super) struct ConstIdx<'s>(usize, Brand<'s>);
 
+impl<'s> ConstIdx<'s> {
+    #[inline(always)]
+    pub(super) fn idx(self) -> usize {
+        self.0
+    }
+}
+
 /// Verified `named_get_sites` index for segment `'s`.
 #[derive(Clone, Copy)]
 pub(super) struct NamedGetSiteIdx<'s>(usize, Brand<'s>);
@@ -1049,17 +1056,6 @@ impl<'s, 'c> StoreOrAssignInst<'s, 'c> {
     }
 
     #[inline(always)]
-    pub(super) fn as_non_term(&self) -> NonTermInst<'s, 'c> {
-        NonTermInst {
-            ptr: self.ptr,
-            #[cfg(debug_assertions)]
-            code_end: self.code_end,
-            brand: self.brand,
-            _life: PhantomData,
-        }
-    }
-
-    #[inline(always)]
     pub(super) fn step(&self) -> PcStep<'s> {
         PcStep {
             ptr: self.ptr,
@@ -1169,22 +1165,6 @@ impl<'s, 'c> NonTermInst<'s, 'c> {
     pub(super) fn raw(&self) -> &'c RegInst {
         // SAFETY: `self.ptr` points into the active frame's `'c`-live `VerifiedInsts` slice.
         unsafe { &*self.ptr }
-    }
-
-    #[inline(always)]
-    pub(super) fn narrow<const OP: u8>(self) -> OpInst<'s, 'c, OP> {
-        assert_eq!(
-            self.raw().op as u8,
-            OP,
-            "NonTermInst::narrow opcode mismatch"
-        );
-        OpInst {
-            ptr: self.ptr,
-            #[cfg(debug_assertions)]
-            code_end: self.code_end,
-            brand: self.brand,
-            _life: PhantomData,
-        }
     }
 
     #[inline(always)]
@@ -1460,44 +1440,31 @@ pub(in crate::bytecode) struct RegWindow<'s, 'r> {
 }
 
 /// Gives LLVM's register allocator a zero-instruction loop-header use of
-/// `regs_ptr` and `active_ref` on x86_64/aarch64 release builds so `RAGreedy`
-/// keeps both in callee-saved registers instead of demoting `regs_ptr` or
-/// spilling `active_ref` across the large dispatch switch.
+/// `regs_ptr` on x86_64 release builds so `RAGreedy` keeps `regs_ptr` in a
+/// callee-saved register (`%rbx`) instead of demoting it to caller-saved `%r11`
+/// or spilling it across the large dispatch switch.
 ///
 /// This is a register-allocation hint that a compiler upgrade can invalidate;
 /// `ASM_SUMMARY` checks that `regs_ptr` and `pc` stay in callee-saved registers
 /// without stack reloads in non-call arms.
 #[inline(always)]
-pub(in crate::bytecode::vm) fn pin_dispatch_regs<'s, 'r, 'c>(
-    regs: &RegWindow<'s, 'r>,
-    active_ref: &ActiveRef<'s, 'c>,
-) {
-    #[cfg(all(
-        not(miri),
-        not(debug_assertions),
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ))]
+pub(in crate::bytecode::vm) fn pin_dispatch_regs<'s, 'r>(regs: &RegWindow<'s, 'r>) {
+    #[cfg(all(not(miri), not(debug_assertions), target_arch = "x86_64"))]
     {
         let regs_ptr = regs.base.as_ptr();
-        let active_ptr = active_ref.ptr.as_ptr();
         // SAFETY: Empty inline asm comment with `nomem, nostack, preserves_flags`
         // emits zero instructions and touches no memory, stack, flags, or registers.
         unsafe {
             std::arch::asm!(
-                "/* {0} {1} */",
+                "/* {0} */",
                 in(reg) regs_ptr,
-                in(reg) active_ptr,
                 options(nomem, nostack, preserves_flags),
             );
         }
     }
-    #[cfg(not(all(
-        not(miri),
-        not(debug_assertions),
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    )))]
+    #[cfg(not(all(not(miri), not(debug_assertions), target_arch = "x86_64")))]
     {
-        let _ = (regs, active_ref);
+        let _ = regs;
     }
 }
 
