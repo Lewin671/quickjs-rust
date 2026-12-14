@@ -743,3 +743,58 @@ fn callback_iteration_reads_each_element_from_the_buffer() {
         Ok(Value::string("42,42,42".to_owned().into()))
     );
 }
+
+#[test]
+fn clamp_uint8_u8_and_fractional_typed_array_writes() {
+    assert_eq!(super::clamp_uint8_u8(f64::NAN), 0);
+    assert_eq!(super::clamp_uint8_u8(-0.0), 0);
+    assert_eq!(super::clamp_uint8_u8(-10.5), 0);
+    assert_eq!(super::clamp_uint8_u8(0.5), 0);
+    assert_eq!(super::clamp_uint8_u8(1.5), 2);
+    assert_eq!(super::clamp_uint8_u8(2.5), 2);
+    assert_eq!(super::clamp_uint8_u8(254.5), 254);
+    assert_eq!(super::clamp_uint8_u8(254.5000001), 255);
+    assert_eq!(super::clamp_uint8_u8(255.5), 255);
+    assert_eq!(super::clamp_uint8_u8(f64::INFINITY), 255);
+    assert_eq!(super::clamp_uint8_u8(f64::NEG_INFINITY), 0);
+
+    assert_eq!(
+        eval(
+            "function run() {
+               const vals = [127.75, -1.25, 4294967297.5, NaN, Infinity, -Infinity];
+               const i32 = new Int32Array(6);
+               const u32 = new Uint32Array(6);
+               const u16 = new Uint16Array(6);
+               const i16 = new Int16Array(6);
+               const u8 = new Uint8Array(6);
+               const i8 = new Int8Array(6);
+               const u8c = new Uint8ClampedArray(6);
+               const cvals = [NaN, -0, 0.5, 1.5, 254.5, 255.5];
+               for (let i = 0; i < 6; i++) {
+                 i32[i] = vals[i];
+                 u32[i] = vals[i];
+                 u16[i] = vals[i];
+                 i16[i] = vals[i];
+                 u8[i] = vals[i];
+                 i8[i] = vals[i];
+                 u8c[i] = cvals[i];
+               }
+               return [
+                 i32.join(','),
+                 u32.join(','),
+                 u16.join(','),
+                 i16.join(','),
+                 u8.join(','),
+                 i8.join(','),
+                 u8c.join(','),
+               ].join('|');
+             }
+             run();"
+        ),
+        Ok(Value::string(
+            "127,-1,1,0,0,0|127,4294967295,1,0,0,0|127,65535,1,0,0,0|127,-1,1,0,0,0|127,255,1,0,0,0|127,-1,1,0,0,0|0,0,0,2,254,255"
+                .to_owned()
+                .into()
+        ))
+    );
+}

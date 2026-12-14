@@ -1293,34 +1293,37 @@ pub(super) fn try_guarded_math_binary_in_regs(regs: &mut [Value], inst: &RegInst
     let Some(op) = GuardedMathBinaryOp::from_code(inst.flags & FLAG_MATH_BIN_OP_MASK) else {
         return false;
     };
-    let base = inst.b as usize;
-    let Some(function) = regs[base + 1].as_function() else {
+    let base = usize::from(inst.b);
+    let Some([recv_slot, callee_slot, arg0_slot, arg1_slot]) = regs.get_mut(base..base + 4) else {
+        return false;
+    };
+    let Some(function) = callee_slot.as_function() else {
         return false;
     };
     if function.bound.is_some() || function.native_kind() != Some(op.native_function()) {
         return false;
     }
-    let Some(a) = regs[base + 2].as_number() else {
+    let Some(a) = arg0_slot.as_number() else {
         return false;
     };
-    let Some(b) = regs[base + 3].as_number() else {
+    let Some(b) = arg1_slot.as_number() else {
         return false;
     };
     let result = eval_guarded_math_binary(op, a, b);
-    let old_b = std::mem::replace(&mut regs[base + 3], Value::undefined());
+    let old_b = std::mem::replace(arg1_slot, Value::undefined());
     debug_assert!(!old_b.is_heap_value());
     std::mem::forget(old_b);
-    let old_a = std::mem::replace(&mut regs[base + 2], Value::undefined());
+    let old_a = std::mem::replace(arg0_slot, Value::undefined());
     debug_assert!(!old_a.is_heap_value());
     std::mem::forget(old_a);
-    clear_slot(&mut regs[base + 1]);
+    clear_slot(callee_slot);
     if (inst.flags & 0x40) != 0 {
-        clear_slot(&mut regs[base]);
+        clear_slot(recv_slot);
     } else if inst.a == inst.b {
-        store_number_slot(&mut regs[base], result);
+        store_number_slot(recv_slot, result);
     } else {
-        clear_slot(&mut regs[base]);
-        let dst_slot = &mut regs[inst.a as usize];
+        clear_slot(recv_slot);
+        let dst_slot = &mut regs[usize::from(inst.a)];
         if !dst_slot.overwrite_if_number(result) {
             store_number_slot(dst_slot, result);
         }

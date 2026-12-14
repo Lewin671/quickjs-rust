@@ -46,7 +46,7 @@ use crate::bytecode::reg_code::{
 mod num_conv;
 mod spec;
 mod verify_error;
-pub(in crate::bytecode) use num_conv::to_int32_fast;
+pub(crate) use num_conv::to_int32_fast;
 #[cfg(test)]
 pub(in crate::bytecode) use spec::ALL_REG_OPS;
 use spec::reg_op_from_u8;

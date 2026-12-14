@@ -9,9 +9,9 @@ use crate::{
 };
 
 use super::{
-    TypedArrayKind, TypedArraySlots, bytes_per_element, clamp_uint8, is_big_int_kind,
-    modulo_integer, signed_integer, typed_array_byte_offset, typed_array_kind, typed_array_length,
-    typed_array_length_for_buffer_byte_length,
+    TypedArrayKind, TypedArraySlots, bytes_per_element, clamp_uint8, clamp_uint8_u8,
+    is_big_int_kind, modulo_integer, signed_integer, typed_array_byte_offset, typed_array_kind,
+    typed_array_length, typed_array_length_for_buffer_byte_length,
 };
 
 /// Coerces an arbitrary value to the canonical element value for `native`,
@@ -273,76 +273,34 @@ pub(crate) fn indexed_element_value(object: &ObjectRef, key: &str) -> IndexedRea
     IndexedRead::Present(Box::new(get_view_element(object, index)))
 }
 
-const EXACT_INT_BOUND: f64 = 4_503_599_627_370_496.0; // 2^52
-
-#[cold]
-#[inline(never)]
-fn to_int64_mod_slow(number: f64, modulo: f64) -> i64 {
-    if number.abs() < EXACT_INT_BOUND {
-        number as i64
-    } else {
-        modulo_integer(number, modulo) as i64
-    }
-}
-
 #[inline(always)]
 fn to_i32_exact_or_mod(number: f64) -> i32 {
-    let i = number as i32;
-    if (i as f64) == number {
-        i
-    } else {
-        to_int64_mod_slow(number, 4_294_967_296.0) as i32
-    }
+    crate::bytecode::to_int32_fast(number)
 }
 
 #[inline(always)]
 fn to_u32_exact_or_mod(number: f64) -> u32 {
-    let u = number as u32;
-    if (u as f64) == number {
-        u
-    } else {
-        to_int64_mod_slow(number, 4_294_967_296.0) as u32
-    }
+    crate::bytecode::to_int32_fast(number) as u32
 }
 
 #[inline(always)]
 fn to_u16_exact_or_mod(number: f64) -> u16 {
-    let i = number as i32;
-    if (i as f64) == number {
-        i as u16
-    } else {
-        to_int64_mod_slow(number, 65_536.0) as u16
-    }
+    crate::bytecode::to_int32_fast(number) as u16
 }
 
 #[inline(always)]
 fn to_i16_exact_or_mod(number: f64) -> i16 {
-    let i = number as i32;
-    if (i as f64) == number {
-        i as i16
-    } else {
-        to_int64_mod_slow(number, 65_536.0) as i16
-    }
+    crate::bytecode::to_int32_fast(number) as i16
 }
 
 #[inline(always)]
 fn to_u8_exact_or_mod(number: f64) -> u8 {
-    let i = number as i32;
-    if (i as f64) == number {
-        i as u8
-    } else {
-        to_int64_mod_slow(number, 256.0) as u8
-    }
+    crate::bytecode::to_int32_fast(number) as u8
 }
 
 #[inline(always)]
 fn to_i8_exact_or_mod(number: f64) -> i8 {
-    let i = number as i32;
-    if (i as f64) == number {
-        i as i8
-    } else {
-        to_int64_mod_slow(number, 256.0) as i8
-    }
+    crate::bytecode::to_int32_fast(number) as i8
 }
 
 /// Decodes one non-BigInt numeric element from a fixed-backing `Cell<u8>` slice.
@@ -417,22 +375,78 @@ fn read_fixed_numeric_cell(
     }
 }
 
-/// Single-step direct-into-`dst` TypedArray element read for VM computed/indexed
-/// reads (`GetProp` / `GetPropIndex`).
-///
-/// Returns `false` if `object` is not a TypedArray (leaving `dst` untouched).
-/// For fixed-backing non-BigInt views, writes the decoded `f64` straight into
-/// `dst` via `store_number_slot` (or `undefined` via `clear_slot` on detached
-/// or out-of-bounds indices) with zero intermediate `Option<Value>` boxing and
-/// zero redundant `is_typed_array_exotic()` check. Resizable, length-tracking,
-/// SharedArrayBuffer, and BigInt64/BigUint64 views fall back cleanly using the
-/// already-resolved `TypedArraySlots`.
-#[inline(never)]
-pub(crate) fn try_read_index_into(object: &ObjectRef, index: usize, dst: &mut Value) -> bool {
-    let Some(slots) = object.typed_array_slots() else {
-        debug_assert!(!object.is_typed_array_exotic());
-        return false;
-    };
+/// Decodes one of the 6 hot numeric TypedArray kinds (`Float64`, `Int32`,
+/// `Uint32`, `Uint8`, `Uint8Clamped`, `Float32`) inline from a fixed-backing
+/// `Cell<u8>` slice. Returns `None` for the remaining kinds (`Uint16`, `Int16`,
+/// `Int8`, `BigInt64`, `BigUint64`) so callers keep hot VM functions compact.
+#[inline(always)]
+fn read_hot_numeric_cell(
+    kind: TypedArrayKind,
+    backing: &[Cell<u8>],
+    base: usize,
+    index: usize,
+) -> Option<f64> {
+    match kind {
+        TypedArrayKind::Float64 => {
+            let off = base + (index << 3);
+            let [b0, b1, b2, b3, b4, b5, b6, b7] = backing.get(off..)?.first_chunk::<8>()?;
+            Some(f64::from_le_bytes([
+                b0.get(),
+                b1.get(),
+                b2.get(),
+                b3.get(),
+                b4.get(),
+                b5.get(),
+                b6.get(),
+                b7.get(),
+            ]))
+        }
+        TypedArrayKind::Int32 => {
+            let off = base + (index << 2);
+            let [b0, b1, b2, b3] = backing.get(off..)?.first_chunk::<4>()?;
+            Some(f64::from(i32::from_le_bytes([
+                b0.get(),
+                b1.get(),
+                b2.get(),
+                b3.get(),
+            ])))
+        }
+        TypedArrayKind::Uint32 => {
+            let off = base + (index << 2);
+            let [b0, b1, b2, b3] = backing.get(off..)?.first_chunk::<4>()?;
+            Some(f64::from(u32::from_le_bytes([
+                b0.get(),
+                b1.get(),
+                b2.get(),
+                b3.get(),
+            ])))
+        }
+        TypedArrayKind::Uint8 | TypedArrayKind::Uint8Clamped => {
+            Some(f64::from(backing.get(base + index)?.get()))
+        }
+        TypedArrayKind::Float32 => {
+            let off = base + (index << 2);
+            let [b0, b1, b2, b3] = backing.get(off..)?.first_chunk::<4>()?;
+            Some(f64::from(f32::from_le_bytes([
+                b0.get(),
+                b1.get(),
+                b2.get(),
+                b3.get(),
+            ])))
+        }
+        _ => None,
+    }
+}
+
+/// Compact inline TypedArray element read for VM computed/indexed reads
+/// (`GetProp` / `GetPropIndex`), returning `None` if `object` is not a
+/// TypedArray and `Some(value)` otherwise. Decodes the 6 hottest numeric kinds
+/// inline from fixed-length ordinary ArrayBuffer backings and delegates rarer
+/// kinds (`Uint16`/`Int16`/`Int8`/`BigInt*`) and resizable/SAB views to cold
+/// out-of-line helpers.
+#[inline(always)]
+pub(crate) fn try_read_index_value_fast(object: &ObjectRef, index: usize) -> Option<Value> {
+    let slots = object.typed_array_slots()?;
     debug_assert!(object.is_typed_array_exotic());
     if let Some(backing) = slots.fixed_backing() {
         if backing
@@ -440,34 +454,40 @@ pub(crate) fn try_read_index_into(object: &ObjectRef, index: usize, dst: &mut Va
             .is_none_or(|state| (state.get() & FIXED_BACKING_DETACHED) != 0)
             || index >= slots.fixed_length
         {
-            crate::bytecode::frame_bank::clear_slot(dst);
-            return true;
+            return Some(Value::undefined());
         }
         if let Some(num) =
-            read_fixed_numeric_cell(slots.kind, backing, slots.byte_offset_plus_hdr, index)
+            read_hot_numeric_cell(slots.kind, backing, slots.byte_offset_plus_hdr, index)
         {
-            crate::bytecode::frame_bank::store_number_slot(dst, num);
-            return true;
+            return Some(Value::number(num));
         }
-        if slots.kind.is_big_int() {
-            let value = read_bigint_cell_cold(
-                slots.native,
-                backing,
-                slots.byte_offset_plus_hdr + (index << 3),
-            );
-            crate::bytecode::frame_bank::store_slot(dst, value);
-            return true;
-        }
+        return Some(read_fixed_other_value_cold(slots, backing, index));
     }
-    read_index_into_slow(slots, index, dst)
+    Some(read_index_value_slow(slots, index))
 }
 
 #[cold]
 #[inline(never)]
-fn read_index_into_slow(slots: &TypedArraySlots, index: usize, dst: &mut Value) -> bool {
+fn read_fixed_other_value_cold(
+    slots: &TypedArraySlots,
+    backing: &[Cell<u8>],
+    index: usize,
+) -> Value {
+    read_cell_element_all_kinds(
+        slots.kind,
+        slots.native,
+        backing,
+        slots.byte_offset_plus_hdr,
+        index,
+    )
+}
+
+#[cold]
+#[inline(never)]
+fn read_index_value_slow(slots: &TypedArraySlots, index: usize) -> Value {
     let native = slots.native;
     let shift = slots.kind.shift();
-    let value = slots
+    slots
         .buffer_ref()
         .with_attached_buffer_bytes(|bytes| {
             if index >= slots.effective_length(bytes.len(), shift) {
@@ -476,9 +496,7 @@ fn read_index_into_slow(slots: &TypedArraySlots, index: usize, dst: &mut Value) 
             let byte_index = slots.byte_offset + (index << shift);
             read_element(native, bytes, byte_index)
         })
-        .unwrap_or_else(Value::undefined);
-    crate::bytecode::frame_bank::store_slot(dst, value);
-    true
+        .unwrap_or_else(Value::undefined)
 }
 
 /// Safe, zero-RefCell TypedArray element read fast path for fixed-length
@@ -612,7 +630,7 @@ fn write_coerced_number_cells(
         }
         TypedArrayKind::Uint8Clamped => {
             if let Some(slot) = backing.get(base + index) {
-                slot.set(clamp_uint8(number) as u8);
+                slot.set(clamp_uint8_u8(number));
             }
         }
         TypedArrayKind::Uint16 => {
@@ -735,7 +753,7 @@ fn write_coerced_number_element(
         }
         NativeFunction::Uint8ClampedArray => {
             if let Some(slot) = bytes.get_mut(byte_index) {
-                *slot = clamp_uint8(number) as u8;
+                *slot = clamp_uint8_u8(number);
             }
         }
         NativeFunction::Uint16Array => {
@@ -854,11 +872,66 @@ pub(crate) fn set_integer_indexed_element(
     Ok(true)
 }
 
+/// Writes one of the 6 hot numeric TypedArray kinds (`Float64`, `Int32`,
+/// `Uint32`, `Uint8`, `Float32`, `Uint8Clamped`) inline into a fixed-backing
+/// `Cell<u8>` slice. Returns `false` for rarer kinds (`Uint16`, `Int16`,
+/// `Int8`, `BigInt64`, `BigUint64`) so the caller falls through to the cold
+/// helper without bloating hot VM functions.
+#[inline(always)]
+fn write_hot_numeric_cells(
+    kind: TypedArrayKind,
+    backing: &[Cell<u8>],
+    base: usize,
+    index: usize,
+    number: f64,
+) -> bool {
+    match kind {
+        TypedArrayKind::Float64 => {
+            write_cells_8(backing, base + (index << 3), number.to_le_bytes());
+            true
+        }
+        TypedArrayKind::Int32 => {
+            write_cells_4(
+                backing,
+                base + (index << 2),
+                to_i32_exact_or_mod(number).to_le_bytes(),
+            );
+            true
+        }
+        TypedArrayKind::Uint32 => {
+            write_cells_4(
+                backing,
+                base + (index << 2),
+                to_u32_exact_or_mod(number).to_le_bytes(),
+            );
+            true
+        }
+        TypedArrayKind::Uint8 => {
+            if let Some(slot) = backing.get(base + index) {
+                slot.set(to_u8_exact_or_mod(number));
+            }
+            true
+        }
+        TypedArrayKind::Float32 => {
+            write_cells_4(backing, base + (index << 2), (number as f32).to_le_bytes());
+            true
+        }
+        TypedArrayKind::Uint8Clamped => {
+            if let Some(slot) = backing.get(base + index) {
+                slot.set(clamp_uint8_u8(number));
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
 /// Inlineable fast path for `IntegerIndexedElementSet` with primitive values
 /// on fixed-length non-resizable ordinary ArrayBuffer views. Rejects immutable
-/// buffers before coercion, handles detached/OOB no-ops, and writes directly to
-/// the shared `Cell<u8>` backing without `RefCell` borrowing.
-#[inline(never)]
+/// buffers before coercion, handles detached/OOB no-ops, and writes the 6 hot
+/// numeric kinds directly to the shared `Cell<u8>` backing without `RefCell`
+/// borrowing.
+#[inline(always)]
 pub(crate) fn try_set_integer_indexed_primitive_element_fast(
     object: &ObjectRef,
     index: usize,
@@ -868,19 +941,21 @@ pub(crate) fn try_set_integer_indexed_primitive_element_fast(
     if let Some(backing) = slots.fixed_backing() {
         let state = backing.first()?.get();
         if state == 0
-            && !slots.kind.is_big_int()
             && let Some(number) = value.as_number()
         {
             if index < slots.fixed_length {
-                write_coerced_number_cells(
+                if write_hot_numeric_cells(
                     slots.kind,
                     backing,
                     slots.byte_offset_plus_hdr,
                     index,
                     number,
-                );
+                ) {
+                    return Some(true);
+                }
+            } else if !slots.kind.is_big_int() {
+                return Some(true);
             }
-            return Some(true);
         }
         return try_set_fixed_backing_other_cold(slots, backing, state, index, value);
     }

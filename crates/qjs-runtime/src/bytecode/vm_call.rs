@@ -54,22 +54,26 @@ pub(super) fn try_guarded_math_unary_in_regs(
     base: u16,
     discard: bool,
 ) -> bool {
-    if let Some(function) = (regs[(base + 1) as usize]).as_function()
+    let b = usize::from(base);
+    let Some([recv_slot, callee_slot, arg_slot]) = regs.get_mut(b..b + 3) else {
+        return false;
+    };
+    if let Some(function) = callee_slot.as_function()
         && let Some(native) = function.native_kind()
-        && let Some(argument) = (regs[(base + 2) as usize]).as_number()
+        && let Some(argument) = arg_slot.as_number()
         && let Some(result) = math_unary(native, argument)
     {
-        let old_arg = std::mem::replace(&mut regs[(base + 2) as usize], Value::undefined());
+        let old_arg = std::mem::replace(arg_slot, Value::undefined());
         debug_assert!(!old_arg.is_heap_value());
         std::mem::forget(old_arg);
-        clear_slot(&mut regs[(base + 1) as usize]);
+        clear_slot(callee_slot);
         if discard {
-            clear_slot(&mut regs[base as usize]);
+            clear_slot(recv_slot);
         } else if dst == base {
-            store_number_slot(&mut regs[base as usize], result);
+            store_number_slot(recv_slot, result);
         } else {
-            clear_slot(&mut regs[base as usize]);
-            let dst_slot = &mut regs[dst as usize];
+            clear_slot(recv_slot);
+            let dst_slot = &mut regs[usize::from(dst)];
             if !dst_slot.overwrite_if_number(result) {
                 store_number_slot(dst_slot, result);
             }

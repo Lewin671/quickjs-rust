@@ -57,6 +57,7 @@ mod util;
 mod vm;
 pub(crate) use vm::ActiveFrameCache;
 pub(crate) use vm::promoted_globals::PromotedExtraSlot;
+pub(crate) use vm::to_int32_fast;
 mod vm_binding_debug;
 mod vm_bindings;
 mod vm_call;

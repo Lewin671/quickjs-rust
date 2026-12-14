@@ -12,7 +12,7 @@
 /// `ToInt32` modulo `2^32` identically. Out-of-range, infinite, and `NaN` inputs
 /// delegate to [`crate::to_int32_number`].
 #[inline(always)]
-pub(in crate::bytecode) fn to_int32_fast(number: f64) -> i32 {
+pub(crate) fn to_int32_fast(number: f64) -> i32 {
     const TWO_32: f64 = 4_294_967_296.0;
     if number.abs() < TWO_32 {
         debug_assert!(

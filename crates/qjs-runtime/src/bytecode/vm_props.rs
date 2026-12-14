@@ -1665,21 +1665,27 @@ pub(super) fn fast_number_binary(left: &Value, op: BinaryOp, right: &Value) -> O
     fast_number_binary_numbers(left, op, right)
 }
 
+#[inline(never)]
+fn fast_number_rem_f64(left: f64, right: f64) -> f64 {
+    let li = left as u32;
+    let ri = right as i32;
+    if left.is_sign_positive() && (li as f64) == left && ri != 0 && (ri as f64) == right {
+        f64::from(li % ri.unsigned_abs())
+    } else {
+        number_remainder_cold(left, right)
+    }
+}
+
 #[cold]
 #[inline(never)]
-fn fast_number_binary_rem_pow_f64(left: f64, op: BinaryOp, right: f64) -> f64 {
-    match op {
-        BinaryOp::Rem => {
-            let li = left as u32;
-            let ri = right as i32;
-            if left.is_sign_positive() && (li as f64) == left && ri != 0 && (ri as f64) == right {
-                f64::from(li % ri.unsigned_abs())
-            } else {
-                crate::operations::number_remainder(left, right)
-            }
-        }
-        _ => crate::operations::number_exponentiate(left, right),
-    }
+fn number_remainder_cold(left: f64, right: f64) -> f64 {
+    crate::operations::number_remainder(left, right)
+}
+
+#[cold]
+#[inline(never)]
+fn fast_number_pow_f64(left: f64, right: f64) -> f64 {
+    crate::operations::number_exponentiate(left, right)
 }
 
 /// Evaluates a binary operation on two ECMAScript `Number`s and writes the
@@ -1704,8 +1710,8 @@ pub(super) fn eval_number_binary_code_into(
         1 => left - right,
         2 => left * right,
         3 => left / right,
-        4 => fast_number_binary_rem_pow_f64(left, BinaryOp::Rem, right),
-        5 => fast_number_binary_rem_pow_f64(left, BinaryOp::Pow, right),
+        4 => fast_number_rem_f64(left, right),
+        5 => fast_number_pow_f64(left, right),
         6 | 7 | 8 | 13 | 14 | 15 => {
             let l = super::vm::unchecked::to_int32_fast(left);
             let r = super::vm::unchecked::to_int32_fast(right);

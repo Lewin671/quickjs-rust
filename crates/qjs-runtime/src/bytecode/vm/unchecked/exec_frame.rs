@@ -139,16 +139,18 @@ pub(super) unsafe fn clear_temp_call_args(
     }
 }
 
-/// Out-of-line argument staging for `CallLocal` / `CallGlobal` when at least one
-/// argument is a temporary (`temp_flags != 0`), taking 5 GPR arguments so
-/// callers incur zero stack-argument spills and zero inline `Value::drop` glue.
+/// Out-of-line cold argument staging for `CallLocal` / `CallGlobal` when at
+/// least one argument is a temporary (`temp_flags != 0`) AND `argc > copy_count`
+/// (excess caller arguments that must be cleared), taking 5 GPR arguments so
+/// hot callers incur zero inline `clear_slot_cold` / `Value::drop` glue.
 ///
 /// # Safety
 /// Caller verified `raw` operand bounds in `regs_base`, `param_base + copy_count`
 /// bounds in `callee_regs_ptr`, and that `callee_regs_ptr[param_base..param_base + copy_count]`
 /// are initialized to `Value::undefined()`.
+#[cold]
 #[inline(never)]
-unsafe fn stage_call_local_temp_args(
+unsafe fn stage_call_local_temp_args_mismatch(
     regs_base: *mut Value,
     callee_regs_ptr: *mut Value,
     param_base: usize,
@@ -157,6 +159,7 @@ unsafe fn stage_call_local_temp_args(
 ) {
     let (arg0, arg1, argc, _dst, temp_flags) = decode_call_local_or_global(raw);
     debug_assert_ne!(temp_flags, 0);
+    debug_assert!(argc > copy_count);
     // SAFETY: Caller verified all source and destination slot bounds and
     // initialized `Undefined` destination parameter slots.
     unsafe {
@@ -193,10 +196,12 @@ unsafe fn stage_call_local_temp_args(
     }
 }
 
-/// Stages `0..=2` arguments for a committed `CallLocal` / `CallGlobal` push,
-/// executing a 2-branch inline copy when `temp_flags == 0` and delegating
-/// `temp_flags != 0` to `stage_call_local_temp_args` (5 GPR args, zero inline
-/// `Value::drop` glue).
+/// Stages `0..=2` arguments for a committed `CallLocal` / `CallGlobal` push:
+/// - `temp_flags == 0`: straight-line clone copy with zero temp checks.
+/// - `temp_flags != 0 && argc == copy_count`: inline move/clone with zero
+///   `clear_slot_cold` / drop glue and zero out-of-line call.
+/// - `temp_flags != 0 && argc > copy_count`: delegates excess-arg clearing to
+///   `#[cold] #[inline(never)] stage_call_local_temp_args_mismatch`.
 ///
 /// # Safety
 /// Caller verified `arg0`/`arg1` bounds in `regs_base`, `param_base + copy_count`
@@ -212,10 +217,11 @@ pub(super) unsafe fn stage_call_local_args(
     copy_count: usize,
     raw: &RegInst,
 ) {
+    let temp_flags = raw.flags & (FLAG_CALL_ARG0_TEMP | FLAG_CALL_ARG1_TEMP);
     // SAFETY: Caller verified all source and destination slot bounds and
     // initialized `Undefined` destination parameter slots.
     unsafe {
-        if (raw.flags & (FLAG_CALL_ARG0_TEMP | FLAG_CALL_ARG1_TEMP)) == 0 {
+        if temp_flags == 0 {
             if copy_count >= 1 {
                 crate::bytecode::frame_bank::store_into_undefined_slot(
                     &mut *callee_regs_ptr.add(param_base),
@@ -228,8 +234,37 @@ pub(super) unsafe fn stage_call_local_args(
                     );
                 }
             }
+        } else if ((raw.flags & 0x03) as usize) == copy_count {
+            if copy_count >= 1 {
+                let v0 = if (temp_flags & FLAG_CALL_ARG0_TEMP) != 0 {
+                    std::ptr::replace(regs_base.add(arg0), Value::undefined())
+                } else {
+                    clone_local_value(&*regs_base.add(arg0))
+                };
+                crate::bytecode::frame_bank::store_into_undefined_slot(
+                    &mut *callee_regs_ptr.add(param_base),
+                    v0,
+                );
+                if copy_count >= 2 {
+                    let v1 = if (temp_flags & FLAG_CALL_ARG1_TEMP) != 0 {
+                        std::ptr::replace(regs_base.add(arg1), Value::undefined())
+                    } else {
+                        clone_local_value(&*regs_base.add(arg1))
+                    };
+                    crate::bytecode::frame_bank::store_into_undefined_slot(
+                        &mut *callee_regs_ptr.add(param_base + 1),
+                        v1,
+                    );
+                }
+            }
         } else {
-            stage_call_local_temp_args(regs_base, callee_regs_ptr, param_base, copy_count, raw);
+            stage_call_local_temp_args_mismatch(
+                regs_base,
+                callee_regs_ptr,
+                param_base,
+                copy_count,
+                raw,
+            );
         }
     }
 }

@@ -49,6 +49,7 @@ pub(super) mod unchecked;
 use dispatch::DispatchSegment;
 pub(crate) use frame_access::ActiveFrameCache;
 pub(in crate::bytecode) use frame_access::ColdFrame;
+pub(crate) use unchecked::to_int32_fast;
 use unchecked::{Pc, Reg};
 
 #[cold]

@@ -21,7 +21,7 @@ pub(crate) use element::{
     canonical_numeric_index, define_indexed_element_value, define_indexed_property_descriptor,
     delete_indexed_element, get_view_element, indexed_element_value, integer_indexed_value,
     read_view_elements, set_indexed_element, set_integer_indexed_element, set_view_elements,
-    try_read_index_into, try_set_integer_indexed_primitive_element,
+    try_read_index_value_fast, try_set_integer_indexed_primitive_element,
     try_set_integer_indexed_primitive_element_fast,
 };
 #[cfg(feature = "agents")]
@@ -980,25 +980,19 @@ pub(crate) fn signed_integer(number: f64, bits: u32) -> f64 {
     if value >= sign { value - modulo } else { value }
 }
 
-pub(crate) fn clamp_uint8(number: f64) -> f64 {
+#[inline(always)]
+pub(crate) fn clamp_uint8_u8(number: f64) -> u8 {
     if number.is_nan() || number <= 0.0 {
-        0.0
+        0
     } else if number >= 255.0 {
-        255.0
+        255
     } else {
-        // Round half to even (per Uint8Clamped conversion).
-        let floor = number.floor();
-        let diff = number - floor;
-        if diff < 0.5 {
-            floor
-        } else if diff > 0.5 {
-            floor + 1.0
-        } else if (floor as i64) % 2 == 0 {
-            floor
-        } else {
-            floor + 1.0
-        }
+        number.round_ties_even() as u8
     }
+}
+
+pub(crate) fn clamp_uint8(number: f64) -> f64 {
+    f64::from(clamp_uint8_u8(number))
 }
 
 pub(crate) fn is_big_int_kind(native: NativeFunction) -> bool {
