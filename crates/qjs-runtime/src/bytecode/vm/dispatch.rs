@@ -336,14 +336,10 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                 let inst = fetched.narrow::<{ RegOp::SetPropNamed as u8 }>();
                                 crate::diagnostics::count!(dispatched_named_property_ops);
                                 crate::diagnostics::count!(named_property_writes);
-                                let tables = frame.tables();
-                                let site = tables.named_set_site_at(inst.named_set_site_imm());
                                 if inline_props::try_fast_set_named::<SLOW>(
-                                    regs.as_slice_mut(&tables),
-                                    active,
-                                    frame.meta(),
-                                    inst.raw(),
-                                    site,
+                                    regs.reborrow(),
+                                    frame,
+                                    inst,
                                 ) {
                                     break 'seq inst.step();
                                 }
@@ -363,21 +359,13 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                 let inst = fetched.narrow::<{ RegOp::GetProp as u8 }>();
                                 crate::diagnostics::count!(dispatched_computed_property_ops);
                                 crate::diagnostics::count!(computed_property_reads);
-                                let raw = inst.raw();
                                 if inline_props::try_fast_get_prop_dense_hot::<SLOW>(
                                     &mut regs, active, inst,
-                                ) || {
-                                    let tables = frame.tables();
-                                    inline_props::try_fast_get_prop(
-                                        regs.as_slice_mut(&tables),
-                                        active,
-                                        frame.meta(),
-                                        raw.a,
-                                        raw.b,
-                                        raw.c,
-                                        raw.flags,
-                                    )
-                                } {
+                                ) || inline_props::try_fast_get_prop::<SLOW>(
+                                    regs.reborrow(),
+                                    frame,
+                                    inst,
+                                ) {
                                     break 'seq inst.step();
                                 }
                                 break 'dispatch;
@@ -386,22 +374,13 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                 let inst = fetched.narrow::<{ RegOp::SetProp as u8 }>();
                                 crate::diagnostics::count!(dispatched_computed_property_ops);
                                 crate::diagnostics::count!(computed_property_writes);
-                                let raw = inst.raw();
                                 if inline_props::try_fast_set_prop_dense_hot::<SLOW>(
                                     &mut regs, active, inst,
-                                ) || {
-                                    let tables = frame.tables();
-                                    inline_props::try_fast_set_prop(
-                                        regs.as_slice_mut(&tables),
-                                        active,
-                                        frame.meta(),
-                                        raw.a,
-                                        raw.b,
-                                        raw.c,
-                                        raw.imm,
-                                        raw.flags,
-                                    )
-                                } {
+                                ) || inline_props::try_fast_set_prop::<SLOW>(
+                                    regs.reborrow(),
+                                    frame,
+                                    inst,
+                                ) {
                                     break 'seq inst.step();
                                 }
                                 break 'dispatch;
@@ -410,18 +389,7 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                 let inst = fetched.narrow::<{ RegOp::SetPropIndex as u8 }>();
                                 crate::diagnostics::count!(dispatched_computed_property_ops);
                                 crate::diagnostics::count!(computed_property_writes);
-                                let raw = inst.raw();
-                                let tables = frame.tables();
-                                if inline_props::try_fast_set_index(
-                                    regs.as_slice_mut(&tables),
-                                    active,
-                                    frame.meta(),
-                                    raw.a,
-                                    raw.b,
-                                    raw.c,
-                                    raw.imm as usize,
-                                    raw.flags,
-                                ) {
+                                if inline_props::try_fast_set_index(regs.reborrow(), frame, inst) {
                                     break 'seq inst.step();
                                 }
                                 break 'dispatch;

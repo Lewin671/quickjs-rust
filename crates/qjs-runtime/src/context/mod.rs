@@ -14,6 +14,7 @@ pub(crate) use intrinsics::{
     RealmPrototypeIntrinsic,
 };
 mod eval_cache;
+pub(crate) use eval_cache::MAX_DIRECT_EVAL_SOURCE_UNITS;
 mod realm;
 pub(crate) use realm::{Realm, RealmState, new_realm_sharing_atoms};
 

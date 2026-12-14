@@ -427,40 +427,26 @@ pub(crate) fn to_uint32_with_env(
 
 #[inline(always)]
 pub(crate) fn to_int32_number(number: f64) -> i32 {
-    let i = number as i32;
-    if f64::from(i) == number {
-        // `-0.0 as i32 == 0` and `f64::from(0) == -0.0` is true, matching
-        // ECMA-262 `ToInt32(-0) == +0`.
-        return i;
+    const TWO_32: f64 = 4_294_967_296.0;
+    if number.abs() < TWO_32 {
+        return (number as i64) as i32;
     }
-    to_int32_number_slow(number)
-}
-
-#[cold]
-#[inline(never)]
-fn to_int32_number_slow(number: f64) -> i32 {
-    to_uint32_number_slow(number) as i32
+    to_uint32_number_modulo_cold(number) as i32
 }
 
 #[inline(always)]
 pub(crate) fn to_uint32_number(number: f64) -> u32 {
-    let u = number as u32;
-    if f64::from(u) == number {
-        return u;
+    const TWO_32: f64 = 4_294_967_296.0;
+    if number.abs() < TWO_32 {
+        return (number as i64) as u32;
     }
-    to_uint32_number_slow(number)
+    to_uint32_number_modulo_cold(number)
 }
 
 #[cold]
 #[inline(never)]
-fn to_uint32_number_slow(number: f64) -> u32 {
+fn to_uint32_number_modulo_cold(number: f64) -> u32 {
     const TWO_32: f64 = 4_294_967_296.0;
-    if (-TWO_32..TWO_32).contains(&number) {
-        // The checked range fits in i64, whose float conversion truncates
-        // toward zero. Narrowing that integer to u32 then keeps the low 32
-        // bits, exactly matching the modulo step in ToUint32.
-        return number as i64 as u32;
-    }
     if !number.is_finite() || number == 0.0 {
         return 0;
     }
@@ -528,7 +514,7 @@ pub(crate) fn is_truthy(value: &Value) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{string_to_number, to_uint32_number};
+    use super::{string_to_number, to_int32_number, to_uint32_number};
 
     fn legacy_to_uint32_number(number: f64) -> u32 {
         if !number.is_finite() || number == 0.0 {
@@ -622,6 +608,64 @@ mod tests {
                 to_uint32_number(number),
                 legacy_to_uint32_number(number),
                 "input {number:?} (bits {state:016x})"
+            );
+            assert_eq!(
+                to_int32_number(number),
+                legacy_to_uint32_number(number) as i32,
+                "to_int32 input {number:?} (bits {state:016x})"
+            );
+        }
+    }
+
+    #[test]
+    fn to_int32_number_preserves_ecmascript_boundaries_and_fast_path_ranges() {
+        const TWO_31: f64 = 2_147_483_648.0;
+        const TWO_32: f64 = 4_294_967_296.0;
+        const TWO_53: f64 = 9_007_199_254_740_992.0;
+
+        let cases: &[(f64, i32)] = &[
+            (f64::NAN, 0),
+            (f64::INFINITY, 0),
+            (f64::NEG_INFINITY, 0),
+            (0.0, 0),
+            (-0.0, 0),
+            (39_796.93, 39_796),
+            (-1.9, -1),
+            (-0.999_999_999, 0),
+            (0.999_999_999, 0),
+            (f64::from(u32::MAX), -1),
+            (TWO_31 - 1.0, i32::MAX),
+            (TWO_31, i32::MIN),
+            (TWO_31 + 0.9, i32::MIN),
+            (TWO_31 + 1.0, i32::MIN + 1),
+            (TWO_32 - 1.0, -1),
+            (TWO_32 - 0.1, -1),
+            (TWO_32, 0),
+            (-TWO_31, i32::MIN),
+            (-TWO_31 - 0.9, i32::MIN),
+            (-TWO_31 - 1.0, i32::MAX),
+            (-TWO_32 + 1.0, 1),
+            (-TWO_32, 0),
+            (TWO_53, 0),
+            (TWO_53 - 1.0, -1),
+            (-TWO_53, 0),
+            (-TWO_53 + 1.0, 1),
+            (f64::MAX, 0),
+            (f64::MIN, 0),
+        ];
+
+        for &(number, expected) in cases {
+            assert_eq!(
+                to_int32_number(number),
+                expected,
+                "to_int32 input {number:?} (bits {:016x})",
+                number.to_bits()
+            );
+            assert_eq!(
+                to_uint32_number(number),
+                expected as u32,
+                "to_uint32 input {number:?} (bits {:016x})",
+                number.to_bits()
             );
         }
     }

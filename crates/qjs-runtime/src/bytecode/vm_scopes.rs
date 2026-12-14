@@ -339,13 +339,76 @@ impl Vm<'_, '_> {
         {
             return None;
         }
+        let top = self.top_index();
+        // Fast O(1) path for immutable activation scopes (`ScopeId(0)` and
+        // `ScopeKind::FunctionBody`): once cached, their declarations are
+        // already promoted and their cells are never replaced mid-activation
+        // (neither `FreshIterationScope` nor `update_binding_scope` touches
+        // them).
+        {
+            let current = self.current_bytecode();
+            let descriptor = &current.binding_plan.scopes[id.0];
+            if !current.is_direct_eval_code()
+                && (id.0 == 0 || descriptor.kind == ScopeKind::FunctionBody)
+                && descriptor.kind != ScopeKind::With
+                && let Some(cold) = self.runtime.active_storage.frame_cold(top)
+                && let Some(instances) = cold.scope_instances.borrow().as_deref()
+                && let Some(head) = instances.leases.get(id.0).and_then(Option::as_ref)
+            {
+                let variable_id = descriptor.variable_target;
+                let variable = if variable_id == id {
+                    Some(head.clone())
+                } else if descriptor.parent == Some(variable_id) {
+                    head.parent.clone()
+                } else {
+                    None
+                };
+                if let Some(variable) = variable {
+                    #[cfg(debug_assertions)]
+                    {
+                        let storage = &self.runtime.active_storage;
+                        let header = &storage.frames[top];
+                        let base = header.base as usize;
+                        let prefix = &storage.registers[base - super::frame_bank::PREFIX..base];
+                        debug_assert!(self.debug_scope_lease_cells_match(
+                            current,
+                            descriptor,
+                            head,
+                            prefix,
+                            header.flags,
+                            Some(cold),
+                        ));
+                    }
+                    return Some(ScopeCursor {
+                        head: head.clone(),
+                        variable,
+                    });
+                }
+            }
+        }
         // Promote before borrowing lease storage. The lease owns only cells;
         // no pointer into the declaring frame can escape.
         let owner = self.clone_current_bytecode();
-        let top = self.top_index();
         let mut scope = Some(id);
-        while let Some(id) = scope {
-            let descriptor = &owner.binding_plan.scopes[id.0];
+        while let Some(scope_id) = scope {
+            let descriptor = &owner.binding_plan.scopes[scope_id.0];
+            let immutable_cached = (scope_id.0 == 0 || descriptor.kind == ScopeKind::FunctionBody)
+                && descriptor.kind != ScopeKind::With
+                && self
+                    .runtime
+                    .active_storage
+                    .frame_cold(top)
+                    .is_some_and(|cold| {
+                        cold.scope_instances
+                            .borrow()
+                            .as_deref()
+                            .and_then(|inst| inst.leases.get(scope_id.0))
+                            .is_some_and(Option::is_some)
+                    });
+            if immutable_cached {
+                scope = descriptor.parent;
+                continue;
+            }
             let mut decl_idx = 0;
             while decl_idx < descriptor.declarations.len() {
                 let missing_slot = {
@@ -426,6 +489,18 @@ impl Vm<'_, '_> {
         let variable = if owner.is_direct_eval_code() {
             self.scope_cursor()
                 .map(|cursor| cursor.variable.clone())
+                .unwrap_or_else(|| {
+                    if variable_id == id {
+                        head.clone()
+                    } else {
+                        self.instantiate_scope(&owner, variable_id, instances)
+                    }
+                })
+        } else if variable_id == id {
+            head.clone()
+        } else if owner.binding_plan.scopes[id.0].parent == Some(variable_id) {
+            head.parent
+                .clone()
                 .unwrap_or_else(|| self.instantiate_scope(&owner, variable_id, instances))
         } else {
             self.instantiate_scope(&owner, variable_id, instances)
@@ -433,22 +508,100 @@ impl Vm<'_, '_> {
         Some(ScopeCursor { head, variable })
     }
 
+    /// Returns `true` when `child` (and all of its descendants) can never be
+    /// shadowed or invalidated by a non-strict direct `eval` executing in
+    /// `parent`: `child` has no dynamic scope tree, references zero free/global
+    /// names, and captures exclusively `parent`'s own statically declared
+    /// non-deletable locals without a separate body `VarHolder` shadowing
+    /// parameters or a function-expression self-name.
+    fn closure_immune_to_parent_direct_eval(
+        parent: &super::ir::Bytecode,
+        child: &super::ir::Bytecode,
+    ) -> bool {
+        if parent.is_direct_eval_code()
+            || parent.self_name_binding().is_some()
+            || !child.global_names().is_empty()
+            || !parent
+                .binding_plan
+                .scopes
+                .iter()
+                .all(|s| s.kind != ScopeKind::FunctionBody || s.variable_target == ScopeId(0))
+        {
+            return false;
+        }
+        child.binding_plan.received.iter().all(|route| {
+            matches!(
+                *route,
+                super::binding_captures::CaptureRoute::ParentLocal(slot)
+                    if parent.locals.get(slot.0).is_some_and(|local| {
+                        !local.is_received_upvalue()
+                            && !local.sloppy_global_fallback
+                            && !local.from_env
+                    })
+            )
+        })
+    }
+
     pub(super) fn closure_scope_cursor(
         &mut self,
         child: &super::ir::Bytecode,
     ) -> Option<ScopeCursor> {
+        let current = self.current_bytecode();
         if child.has_dynamic_scope_tree()
             || self.scope_cursor().is_some_and(|cursor| {
                 cursor.needs_crossing_lookup(|name| child.references_free_name_tree(name))
             })
             || !self.with_stack().is_empty()
-            || !self.current_bytecode().global_scope
-                && self.current_bytecode().contains_direct_eval()
+            || (!current.global_scope
+                && !current.is_strict()
+                && current.contains_direct_eval()
+                && !Self::closure_immune_to_parent_direct_eval(current, child))
         {
             self.prepare_scope_cursor()
         } else {
             None
         }
+    }
+
+    #[cfg(debug_assertions)]
+    fn debug_scope_lease_cells_match(
+        &self,
+        bytecode: &super::ir::Bytecode,
+        descriptor: &crate::binding::ScopeDescriptor,
+        lease: &ScopeLease,
+        prefix: &[crate::Value],
+        flags: u32,
+        cold: Option<&super::vm::frame_access::ColdFrame>,
+    ) -> bool {
+        lease
+            .cells
+            .iter()
+            .zip(&descriptor.declarations)
+            .all(|(binding, id)| {
+                let meta = &bytecode.binding_plan.bindings[id.0];
+                if descriptor.kind == ScopeKind::Eval
+                    && matches!(
+                        meta.kind,
+                        crate::binding::BindingKind::Var | crate::binding::BindingKind::Function
+                    )
+                {
+                    return true;
+                }
+                super::vm::frame_access::resolve_local_upvalue_cell(
+                    prefix,
+                    flags,
+                    cold,
+                    bytecode,
+                    meta.slot.0,
+                )
+                .cloned()
+                .or_else(|| {
+                    (meta.name == "this")
+                        .then(|| self.derived_this_cell())
+                        .flatten()
+                })
+                .is_some_and(|cell| cell.ptr_eq(&binding.cell))
+            })
     }
 
     fn instantiate_scope(
@@ -479,9 +632,20 @@ impl Vm<'_, '_> {
                 (Some(a), Some(b)) => Rc::ptr_eq(a, b),
                 _ => false,
             };
-            if same_parent
-                && descriptor.kind != ScopeKind::With
-                && lease
+            if same_parent && descriptor.kind != ScopeKind::With {
+                if id.0 == 0 || descriptor.kind == ScopeKind::FunctionBody {
+                    #[cfg(debug_assertions)]
+                    debug_assert!(self.debug_scope_lease_cells_match(
+                        bytecode,
+                        descriptor,
+                        lease,
+                        prefix,
+                        header.flags,
+                        cold,
+                    ));
+                    return lease.clone();
+                }
+                if lease
                     .cells
                     .iter()
                     .zip(&descriptor.declarations)
@@ -496,8 +660,9 @@ impl Vm<'_, '_> {
                         )
                         .is_some_and(|cell| cell.ptr_eq(&binding.cell))
                     })
-            {
-                return lease.clone();
+                {
+                    return lease.clone();
+                }
             }
         }
         let cells: Box<[_]> = descriptor

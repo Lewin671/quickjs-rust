@@ -844,7 +844,9 @@ pub(super) fn native_global_eval(
     };
     let direct_eval = env.direct_eval_site().is_some();
     let direct_parse_context = direct_eval.then(|| direct_eval_parse_context(env));
-    let cached_bytecode = if !source.is_empty() && source.len_units() <= 4096 {
+    let cached_bytecode = if !source.is_empty()
+        && source.len_units() <= crate::context::MAX_DIRECT_EVAL_SOURCE_UNITS
+    {
         direct_parse_context
             .as_ref()
             .and_then(|context| env.cached_direct_eval_bytecode(source, context))

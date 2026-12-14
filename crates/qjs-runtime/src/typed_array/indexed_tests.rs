@@ -689,10 +689,10 @@ fn indexed_elements_are_observable_without_materialized_properties() {
 
 #[test]
 fn computed_typed_array_fast_path_coercion_edge_cases_and_bounds() {
-    // Exercises VM computed GetProp / SetProp (`try_fast_get_prop_dense_hot` ->
-    // `try_fast_get_prop_typed_array_hot` and `try_fast_set_prop_dense_hot` ->
-    // `try_fast_set_prop_typed_array_hot`) plus exact i32/u32 coercion and
-    // slow-path fallback across all numeric TypedArray kinds and edge values.
+    // Exercises VM computed GetProp / SetProp (`try_fast_get_prop` and
+    // `try_fast_set_prop` 3-GPR `RegWindow` TypedArray fast paths) plus exact
+    // i32/u32 coercion and slow-path fallback across all numeric TypedArray
+    // kinds and edge values.
     assert_eq!(
         eval(
             r#"

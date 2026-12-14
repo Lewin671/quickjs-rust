@@ -1100,5 +1100,64 @@ mod tests {
                 "repeated non-isolated misses must saturate RO_UPVALUE_DEMOTE_LIMIT"
             );
         }
+
+        // 14. Promoted BinaryGlobal arithmetic (+, -, *, /, %, **, &, |, ^, shifts,
+        //     comparisons) across both promoted mirror slots and promoted extra slots
+        //     (in-place and non-in-place).
+        assert_eq!(
+            eval(
+                r#"
+                var m1 = 100;
+                var m2 = 4;
+                var mOut = 0;
+                for (var i = 1; i <= 5; i++) {
+                    m1 += i;
+                    m1 -= 1;
+                    m1 *= 2;
+                    m1 /= 2;
+                    mOut += (m1 / m2) + (m1 - m2) + (m1 * 2) + (m1 % 7) + (m1 & 15) + (m1 | 3) + (m1 ^ 5);
+                }
+                function extraArith(n) {
+                    var local = 3;
+                    e1 = 64;
+                    e2 = 8;
+                    e3 = 0;
+                    for (var k = 1; k <= n; k++) {
+                        e1 += k;
+                        e1 -= 1;
+                        e1 *= 4;
+                        e1 /= 4;
+                        e1 = e1 % 97;
+                        var q = e1 / e2;
+                        var p = (e1 ** 2) + (e1 << 1) + (e1 >> 1) + (e1 >>> 1);
+                        var cmp = (e1 < 100) ? 1 : 0;
+                        e3 += q + (local + e2) + (e1 & 7) + (e1 | 1) + (e1 ^ 2) + p + cmp;
+                    }
+                    return e3 + globalThis.e1;
+                }
+                var rExtra = extraArith(5);
+                // Verify exact reference computation in pure locals:
+                function refCheck() {
+                    let rm1 = 100, rm2 = 4, rmOut = 0;
+                    for (let i = 1; i <= 5; i++) {
+                        rm1 += i; rm1 -= 1; rm1 *= 2; rm1 /= 2;
+                        rmOut += (rm1 / rm2) + (rm1 - rm2) + (rm1 * 2) + (rm1 % 7) + (rm1 & 15) + (rm1 | 3) + (rm1 ^ 5);
+                    }
+                    let re1 = 64, re2 = 8, re3 = 0, local = 3;
+                    for (let k = 1; k <= 5; k++) {
+                        re1 += k; re1 -= 1; re1 *= 4; re1 /= 4;
+                        re1 = re1 % 97;
+                        let q = re1 / re2;
+                        let p = (re1 ** 2) + (re1 << 1) + (re1 >> 1) + (re1 >>> 1);
+                        let cmp = (re1 < 100) ? 1 : 0;
+                        re3 += q + (local + re2) + (re1 & 7) + (re1 | 1) + (re1 ^ 2) + p + cmp;
+                    }
+                    return rmOut === mOut && (re3 + re1) === rExtra;
+                }
+                refCheck();
+                "#
+            ),
+            Value::boolean(true)
+        );
     }
 }
