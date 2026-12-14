@@ -55,6 +55,7 @@ impl ObjectRef {
             || self.is_typed_array_exotic()
             || self.is_module_namespace_exotic()
             || self.is_array_prototype_exotic()
+            || self.is_global_object_flagged()
         {
             return decline();
         }

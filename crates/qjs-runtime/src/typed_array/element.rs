@@ -277,16 +277,71 @@ const EXACT_INT_BOUND: f64 = 4_503_599_627_370_496.0; // 2^52
 
 #[cold]
 #[inline(never)]
-fn modulo_integer_i64_cold(number: f64, modulo: f64) -> i64 {
-    modulo_integer(number, modulo) as i64
-}
-
-#[inline(always)]
-fn to_int64_mod(number: f64, modulo: f64) -> i64 {
+fn to_int64_mod_slow(number: f64, modulo: f64) -> i64 {
     if number.abs() < EXACT_INT_BOUND {
         number as i64
     } else {
-        modulo_integer_i64_cold(number, modulo)
+        modulo_integer(number, modulo) as i64
+    }
+}
+
+#[inline(always)]
+fn to_i32_exact_or_mod(number: f64) -> i32 {
+    let i = number as i32;
+    if (i as f64) == number {
+        i
+    } else {
+        to_int64_mod_slow(number, 4_294_967_296.0) as i32
+    }
+}
+
+#[inline(always)]
+fn to_u32_exact_or_mod(number: f64) -> u32 {
+    let u = number as u32;
+    if (u as f64) == number {
+        u
+    } else {
+        to_int64_mod_slow(number, 4_294_967_296.0) as u32
+    }
+}
+
+#[inline(always)]
+fn to_u16_exact_or_mod(number: f64) -> u16 {
+    let i = number as i32;
+    if (i as f64) == number {
+        i as u16
+    } else {
+        to_int64_mod_slow(number, 65_536.0) as u16
+    }
+}
+
+#[inline(always)]
+fn to_i16_exact_or_mod(number: f64) -> i16 {
+    let i = number as i32;
+    if (i as f64) == number {
+        i as i16
+    } else {
+        to_int64_mod_slow(number, 65_536.0) as i16
+    }
+}
+
+#[inline(always)]
+fn to_u8_exact_or_mod(number: f64) -> u8 {
+    let i = number as i32;
+    if (i as f64) == number {
+        i as u8
+    } else {
+        to_int64_mod_slow(number, 256.0) as u8
+    }
+}
+
+#[inline(always)]
+fn to_i8_exact_or_mod(number: f64) -> i8 {
+    let i = number as i32;
+    if (i as f64) == number {
+        i as i8
+    } else {
+        to_int64_mod_slow(number, 256.0) as i8
     }
 }
 
@@ -558,19 +613,19 @@ fn write_coerced_number_cells(
             write_cells_4(
                 backing,
                 base + (index << 2),
-                (to_int64_mod(number, 4_294_967_296.0) as i32).to_le_bytes(),
+                to_i32_exact_or_mod(number).to_le_bytes(),
             );
         }
         TypedArrayKind::Uint32 => {
             write_cells_4(
                 backing,
                 base + (index << 2),
-                (to_int64_mod(number, 4_294_967_296.0) as u32).to_le_bytes(),
+                to_u32_exact_or_mod(number).to_le_bytes(),
             );
         }
         TypedArrayKind::Uint8 => {
             if let Some(slot) = backing.get(base + index) {
-                slot.set(to_int64_mod(number, 256.0) as u8);
+                slot.set(to_u8_exact_or_mod(number));
             }
         }
         TypedArrayKind::Float32 => {
@@ -585,19 +640,19 @@ fn write_coerced_number_cells(
             write_cells_2(
                 backing,
                 base + (index << 1),
-                (to_int64_mod(number, 65_536.0) as u16).to_le_bytes(),
+                to_u16_exact_or_mod(number).to_le_bytes(),
             );
         }
         TypedArrayKind::Int16 => {
             write_cells_2(
                 backing,
                 base + (index << 1),
-                (to_int64_mod(number, 65_536.0) as i16).to_le_bytes(),
+                to_i16_exact_or_mod(number).to_le_bytes(),
             );
         }
         TypedArrayKind::Int8 => {
             if let Some(slot) = backing.get(base + index) {
-                slot.set((to_int64_mod(number, 256.0) as i8) as u8);
+                slot.set(to_i8_exact_or_mod(number) as u8);
             }
         }
         TypedArrayKind::BigInt64 | TypedArrayKind::BigUint64 => {}
@@ -691,12 +746,12 @@ fn write_coerced_number_element(
     match native {
         NativeFunction::Uint8Array => {
             if let Some(slot) = bytes.get_mut(byte_index) {
-                *slot = to_int64_mod(number, 256.0) as u8;
+                *slot = to_u8_exact_or_mod(number);
             }
         }
         NativeFunction::Int8Array => {
             if let Some(slot) = bytes.get_mut(byte_index) {
-                *slot = (to_int64_mod(number, 256.0) as i8) as u8;
+                *slot = to_i8_exact_or_mod(number) as u8;
             }
         }
         NativeFunction::Uint8ClampedArray => {
@@ -706,24 +761,22 @@ fn write_coerced_number_element(
         }
         NativeFunction::Uint16Array => {
             if let Some(slice) = bytes.get_mut(byte_index..byte_index + 2) {
-                slice.copy_from_slice(&(to_int64_mod(number, 65_536.0) as u16).to_le_bytes());
+                slice.copy_from_slice(&to_u16_exact_or_mod(number).to_le_bytes());
             }
         }
         NativeFunction::Int16Array => {
             if let Some(slice) = bytes.get_mut(byte_index..byte_index + 2) {
-                slice.copy_from_slice(&(to_int64_mod(number, 65_536.0) as i16).to_le_bytes());
+                slice.copy_from_slice(&to_i16_exact_or_mod(number).to_le_bytes());
             }
         }
         NativeFunction::Uint32Array => {
             if let Some(slice) = bytes.get_mut(byte_index..byte_index + 4) {
-                slice
-                    .copy_from_slice(&(to_int64_mod(number, 4_294_967_296.0) as u32).to_le_bytes());
+                slice.copy_from_slice(&to_u32_exact_or_mod(number).to_le_bytes());
             }
         }
         NativeFunction::Int32Array => {
             if let Some(slice) = bytes.get_mut(byte_index..byte_index + 4) {
-                slice
-                    .copy_from_slice(&(to_int64_mod(number, 4_294_967_296.0) as i32).to_le_bytes());
+                slice.copy_from_slice(&to_i32_exact_or_mod(number).to_le_bytes());
             }
         }
         NativeFunction::Float32Array => {
@@ -1303,6 +1356,7 @@ mod tests {
             65_535.0,
             65_536.0,
             -2_147_483_648.0,
+            -2_147_483_649.0,
             2_147_483_647.0,
             2_147_483_648.0,
             4_294_967_295.0,
@@ -1312,6 +1366,7 @@ mod tests {
             4_503_599_627_370_496.0,
             -4_503_599_627_370_496.0,
             9_007_199_254_740_991.0,
+            -9_007_199_254_740_991.0,
             1e20,
             -1e20,
             f64::NAN,
@@ -1319,12 +1374,16 @@ mod tests {
             f64::NEG_INFINITY,
         ];
         for native in kinds {
+            let kind = TypedArrayKind::from_native(native);
             for &num in &values {
                 let mut ref_bytes = [0xAA_u8; 8];
                 let mut fast_bytes = [0xAA_u8; 8];
+                let cell_backing: [Cell<u8>; 8] = std::array::from_fn(|_| Cell::new(0xAA_u8));
                 let coerced = coerce_number_element(native, num);
                 write_element(native, &mut ref_bytes, 0, &coerced);
                 write_coerced_number_element(native, &mut fast_bytes, 0, num);
+                write_coerced_number_cells(kind, &cell_backing, 0, 0, num);
+                let cell_bytes: [u8; 8] = std::array::from_fn(|i| cell_backing[i].get());
                 if num.is_nan()
                     && matches!(
                         native,
@@ -1333,9 +1392,17 @@ mod tests {
                 {
                     let r = read_element(native, &ref_bytes, 0).as_number().unwrap();
                     let f = read_element(native, &fast_bytes, 0).as_number().unwrap();
-                    assert!(r.is_nan() && f.is_nan(), "{native:?} NaN mismatch");
+                    let c = read_element(native, &cell_bytes, 0).as_number().unwrap();
+                    assert!(
+                        r.is_nan() && f.is_nan() && c.is_nan(),
+                        "{native:?} NaN mismatch"
+                    );
                 } else {
                     assert_eq!(fast_bytes, ref_bytes, "mismatch for {native:?} value={num}");
+                    assert_eq!(
+                        cell_bytes, ref_bytes,
+                        "cell mismatch for {native:?} value={num}"
+                    );
                 }
             }
         }

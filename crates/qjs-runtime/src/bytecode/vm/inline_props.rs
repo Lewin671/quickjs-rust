@@ -318,6 +318,83 @@ pub(super) fn try_fast_get_named_op<'s, const SLOW: bool>(
     true
 }
 
+#[inline(never)]
+fn try_fast_get_prop_typed_array_hot<'s>(
+    mut regs: RegWindow<'s, '_>,
+    dst: Reg<'s>,
+    obj_reg: Reg<'s>,
+    key_reg: Reg<'s>,
+    flags: u8,
+) -> bool {
+    let Some(number) = regs.get(key_reg).as_number() else {
+        return false;
+    };
+    let Some(index) = array_index_from_number(number) else {
+        return false;
+    };
+    if index >= crate::value::MAX_DENSE_STORAGE_LENGTH {
+        return false;
+    }
+    let Some(object) = regs.get(obj_reg).as_object() else {
+        return false;
+    };
+    let value = crate::typed_array::try_read_index_fast(object, index)
+        .unwrap_or_else(|| crate::typed_array::get_view_element(object, index));
+    let obj_is_local = (flags & 0x01) != 0;
+    let key_is_local = (flags & 0x02) != 0;
+    let assign_dst = (flags & 0x80) != 0;
+    if !key_is_local && dst != key_reg {
+        clear_slot_cold(regs.get_mut(key_reg));
+    }
+    if !obj_is_local && dst != obj_reg {
+        clear_slot_cold(regs.get_mut(obj_reg));
+    }
+    if assign_dst {
+        crate::diagnostics::count!(authoritative_assign_local_hits);
+    }
+    store_slot(regs.get_mut(dst), value);
+    true
+}
+
+#[inline(never)]
+fn try_fast_set_prop_typed_array_hot<'s>(
+    mut regs: RegWindow<'s, '_>,
+    obj_reg: Reg<'s>,
+    key_reg: Reg<'s>,
+    val_reg: Reg<'s>,
+    flags: u8,
+) -> bool {
+    let Some(number) = regs.get(key_reg).as_number() else {
+        return false;
+    };
+    let Some(index) = array_index_from_number(number) else {
+        return false;
+    };
+    if index >= crate::value::MAX_DENSE_STORAGE_LENGTH {
+        return false;
+    }
+    let Some(object) = regs.get(obj_reg).as_object() else {
+        return false;
+    };
+    if crate::typed_array::try_set_integer_indexed_primitive_element_fast(
+        object,
+        index,
+        regs.get(val_reg),
+    ) == Some(true)
+    {
+        let obj_is_local = (flags & FLAG_SET_OBJ_LOCAL) != 0;
+        let val_is_local = (flags & FLAG_SET_VAL_LOCAL) != 0;
+        if !val_is_local {
+            clear_slot_cold(regs.get_mut(val_reg));
+        }
+        if !obj_is_local {
+            clear_slot_cold(regs.get_mut(obj_reg));
+        }
+        return true;
+    }
+    false
+}
+
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn try_fast_get_prop_dense_hot<'s, const SLOW: bool>(
@@ -350,20 +427,32 @@ pub(super) fn try_fast_get_prop_dense_hot<'s, const SLOW: bool>(
         active.fast_read_opt_two_hot(obj_reg.idx(), obj_is_local, key_reg.idx(), key_is_local)
             && (!assign_dst || active.fast_assign_slot_hot(dst.idx()))
     };
-    if fast_ok
-        && let (Some(elements), Some(number)) =
-            (regs.get(obj_reg).as_array(), regs.get(key_reg).as_number())
-        && let Some(index) = array_index_from_number(number)
-        && let Some(read) = elements.direct_dense_index_fast(index)
-    {
-        if !obj_is_local && dst != obj_reg {
-            clear_slot_cold(regs.get_mut(obj_reg));
+    if fast_ok {
+        if let Some(elements) = regs.get(obj_reg).as_array() {
+            if let Some(number) = regs.get(key_reg).as_number()
+                && let Some(index) = array_index_from_number(number)
+                && let Some(read) = elements.direct_dense_index_fast(index)
+            {
+                if !obj_is_local && dst != obj_reg {
+                    clear_slot_cold(regs.get_mut(obj_reg));
+                }
+                if assign_dst {
+                    crate::diagnostics::count!(authoritative_assign_local_hits);
+                }
+                store_slot(regs.get_mut(dst), read);
+                return true;
+            }
+        } else if let Some(object) = regs.get(obj_reg).as_object()
+            && object.is_typed_array_exotic()
+        {
+            return try_fast_get_prop_typed_array_hot(
+                regs.reborrow(),
+                dst,
+                obj_reg,
+                key_reg,
+                flags,
+            );
         }
-        if assign_dst {
-            crate::diagnostics::count!(authoritative_assign_local_hits);
-        }
-        store_slot(regs.get_mut(dst), read);
-        return true;
     }
     false
 }
@@ -407,19 +496,31 @@ pub(super) fn try_fast_set_prop_dense_hot<'s, const SLOW: bool>(
                 val_is_local,
             )
         };
-        if locals_ok
-            && let (Some(elements), Some(number)) =
-                (regs.get(obj_reg).as_array(), regs.get(key_reg).as_number())
-            && let Some(index) = array_index_from_number(number)
-            && elements.try_overwrite_dense_index_fast(index, regs.get(val_reg))
-        {
-            if !val_is_local {
-                clear_slot_cold(regs.get_mut(val_reg));
+        if locals_ok {
+            if let Some(elements) = regs.get(obj_reg).as_array() {
+                if let Some(number) = regs.get(key_reg).as_number()
+                    && let Some(index) = array_index_from_number(number)
+                    && elements.try_overwrite_dense_index_fast(index, regs.get(val_reg))
+                {
+                    if !val_is_local {
+                        clear_slot_cold(regs.get_mut(val_reg));
+                    }
+                    if !obj_is_local {
+                        clear_slot_cold(regs.get_mut(obj_reg));
+                    }
+                    return true;
+                }
+            } else if let Some(object) = regs.get(obj_reg).as_object()
+                && object.is_typed_array_exotic()
+            {
+                return try_fast_set_prop_typed_array_hot(
+                    regs.reborrow(),
+                    obj_reg,
+                    key_reg,
+                    val_reg,
+                    flags,
+                );
             }
-            if !obj_is_local {
-                clear_slot_cold(regs.get_mut(obj_reg));
-            }
-            return true;
         }
     }
     false
@@ -670,7 +771,7 @@ fn try_fast_set_named_this(
     let Some(receiver) = receiver_val.as_ordinary_object() else {
         return false;
     };
-    if meta.realm().is_global_object(receiver) {
+    if receiver.is_global_object_flagged() {
         return false;
     }
     if discard_res && !val_is_local {
@@ -711,6 +812,27 @@ fn fast_read_slot_128(active: &ActiveFrameCache, slot: u16) -> bool {
     }
 }
 
+#[cold]
+#[inline(never)]
+fn finish_set_named_keep_result(
+    regs: &mut [Value],
+    dst: u16,
+    obj_reg: u16,
+    val_reg: u16,
+    obj_is_local: bool,
+    val_is_local: bool,
+) {
+    let out = if val_is_local {
+        crate::bytecode::vm_bindings::clone_local_value(&regs[val_reg as usize])
+    } else {
+        std::mem::replace(&mut regs[val_reg as usize], Value::undefined())
+    };
+    if !obj_is_local && dst != obj_reg {
+        clear_slot(&mut regs[obj_reg as usize]);
+    }
+    store_slot(&mut regs[dst as usize], out);
+}
+
 /// Single Tier-B out-of-line handler for `SetPropNamed` (ordinary + fused
 /// `this`/local receiver and value variants).
 #[inline(never)]
@@ -728,50 +850,71 @@ pub(super) fn try_fast_set_named<const SLOW: bool>(
     let obj_reg = inst.b;
     let val_reg = inst.c;
     let flags = inst.flags;
-    let discard_res = (flags & 0x80) != 0;
-    let obj_is_local = (flags & 0x02) != 0;
-    let obj_is_this = (flags & 0x04) != 0;
-    let val_is_local = (flags & 0x08) != 0;
-    let is_static = !SLOW && (flags & FLAG_SET_NAMED_STATIC) != 0;
-    if is_static {
-        #[cfg(debug_assertions)]
-        active.debug_assert_segment_authority_intact();
-        if val_is_local {
-            debug_assert!(active.debug_fast_read_slot(val_reg as usize));
+    let discard_res = (flags & FLAG_SET_DISCARD) != 0;
+    let obj_is_local = (flags & FLAG_SET_NAMED_OBJ_LOCAL) != 0;
+    let obj_is_this = (flags & FLAG_SET_NAMED_OBJ_THIS) != 0;
+    let val_is_local = (flags & FLAG_SET_NAMED_VAL_LOCAL) != 0;
+    const HOT_STATIC_ORDINARY_MASK: u8 = FLAG_SET_NAMED_STATIC | FLAG_SET_NAMED_OBJ_THIS;
+    if SLOW || (flags & HOT_STATIC_ORDINARY_MASK) != FLAG_SET_NAMED_STATIC {
+        let is_static = !SLOW && (flags & FLAG_SET_NAMED_STATIC) != 0;
+        if is_static {
+            #[cfg(debug_assertions)]
+            {
+                active.debug_assert_segment_authority_intact();
+                if val_is_local {
+                    debug_assert!(active.debug_fast_read_slot(val_reg as usize));
+                }
+            }
+        } else if val_is_local {
+            cold_if_fast::<SLOW>();
+            if !fast_read_slot_128(active, val_reg) {
+                return false;
+            }
         }
-        if obj_is_local {
-            debug_assert!(active.debug_fast_read_slot(obj_reg as usize));
-        }
-    } else if val_is_local {
-        cold_if_fast::<SLOW>();
-        if !fast_read_slot_128(active, val_reg) {
-            return false;
-        }
-    }
-    if obj_is_this {
-        return try_fast_set_named_this(regs, meta, dst, val_reg, cache, discard_res, val_is_local);
-    }
-    if !is_static && obj_is_local {
-        cold_if_fast::<SLOW>();
-        if !fast_read_slot_128(active, obj_reg) {
-            return try_fast_set_named_captured(
-                regs, active, meta, dst, obj_reg, val_reg, cache, flags,
+        if obj_is_this {
+            return try_fast_set_named_this(
+                regs,
+                meta,
+                dst,
+                val_reg,
+                cache,
+                discard_res,
+                val_is_local,
             );
         }
+        if !is_static && obj_is_local {
+            cold_if_fast::<SLOW>();
+            if !fast_read_slot_128(active, obj_reg) {
+                return try_fast_set_named_captured(
+                    regs, active, meta, dst, obj_reg, val_reg, cache, flags,
+                );
+            }
+        }
+    } else {
+        #[cfg(debug_assertions)]
+        {
+            active.debug_assert_segment_authority_intact();
+            if val_is_local {
+                debug_assert!(active.debug_fast_read_slot(val_reg as usize));
+            }
+            if obj_is_local {
+                debug_assert!(active.debug_fast_read_slot(obj_reg as usize));
+            }
+        }
     }
-    if discard_res && !val_is_local && obj_reg < val_reg {
+    if discard_res && !val_is_local && obj_reg < val_reg && regs[val_reg as usize].is_heap_value() {
         let (head, tail) = regs.split_at_mut(val_reg as usize);
         let Some(receiver) = head[obj_reg as usize].as_ordinary_object() else {
             return false;
         };
-        if meta.realm().is_global_object(receiver) {
+        if receiver.is_global_object_flagged() {
             return false;
         }
         let value = std::mem::replace(&mut tail[0], Value::undefined());
         match cache.write_owned_in_domain(meta.domain(), receiver, value) {
             Ok(OwnDataPropertyWrite::Written) => {
                 if !obj_is_local {
-                    clear_slot(&mut head[obj_reg as usize]);
+                    clear_slot_cold(&mut head[obj_reg as usize]);
                 }
                 return true;
             }
@@ -785,7 +928,7 @@ pub(super) fn try_fast_set_named<const SLOW: bool>(
     let Some(receiver) = regs[obj_reg as usize].as_ordinary_object() else {
         return false;
     };
-    if meta.realm().is_global_object(receiver) {
+    if receiver.is_global_object_flagged() {
         return false;
     }
     if let Some(OwnDataPropertyWrite::Written) =
@@ -793,21 +936,13 @@ pub(super) fn try_fast_set_named<const SLOW: bool>(
     {
         if discard_res {
             if !val_is_local {
-                clear_slot(&mut regs[val_reg as usize]);
+                clear_slot_cold(&mut regs[val_reg as usize]);
             }
             if !obj_is_local {
-                clear_slot(&mut regs[obj_reg as usize]);
+                clear_slot_cold(&mut regs[obj_reg as usize]);
             }
         } else {
-            let out = if val_is_local {
-                crate::bytecode::vm_bindings::clone_local_value(&regs[val_reg as usize])
-            } else {
-                std::mem::replace(&mut regs[val_reg as usize], Value::undefined())
-            };
-            if !obj_is_local && dst != obj_reg {
-                clear_slot(&mut regs[obj_reg as usize]);
-            }
-            store_slot(&mut regs[dst as usize], out);
+            finish_set_named_keep_result(regs, dst, obj_reg, val_reg, obj_is_local, val_is_local);
         }
         return true;
     }
@@ -1015,7 +1150,7 @@ fn try_fast_set_named_captured(
     let discard_res = (flags & FLAG_SET_DISCARD) != 0;
     let wrote = with_captured_local_ref(active, meta, obj_reg as usize, |obj_val| {
         let receiver = obj_val.as_ordinary_object()?;
-        if meta.realm().is_global_object(receiver) {
+        if receiver.is_global_object_flagged() {
             return None;
         }
         matches!(
@@ -1292,7 +1427,7 @@ fn try_fast_set_string_prop(
     let Some(object) = regs[obj_reg as usize].as_object() else {
         return false;
     };
-    if realm.is_global_object(object) {
+    if object.is_global_object_flagged() {
         return false;
     }
     // Fast overwrite of an existing own writable data property using lock-free
