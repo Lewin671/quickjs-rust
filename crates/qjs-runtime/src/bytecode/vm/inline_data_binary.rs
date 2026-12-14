@@ -810,7 +810,7 @@ fn try_compare_const_numbers_slow(
 ) -> Option<bool> {
     let right = constants.get(const_idx).and_then(crate::Value::as_number)?;
     let left = if active.fast_read_slot_hot(lhs_slot)
-        || (lhs_slot >= 64 && (active.fast_read_locals & (1_u128 << lhs_slot)) != 0)
+        || ((64..128).contains(&lhs_slot) && (active.fast_read_locals & (1_u128 << lhs_slot)) != 0)
     {
         regs[lhs_slot].as_number()?
     } else {
