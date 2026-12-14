@@ -8,83 +8,333 @@
 //! upvalue can evaluate call arguments before loading the callee without
 //! changing ECMA-262 evaluation or TDZ order.
 //!
-//! Soundness invariant: lexical `let`/`const` bindings are NEVER admitted, so a
-//! closure invoked before a `const` declaration line still loads the upvalue
-//! and throws `ReferenceError` before evaluating argument expressions.
+//! Soundness invariants:
+//! - Lexical `let`/`const` bindings are NEVER admitted, so a closure invoked
+//!   before a `const` declaration line still loads the upvalue and throws
+//!   `ReferenceError` before evaluating argument expressions.
+//! - Descendant write analysis walks `CaptureRoute` slots exhaustively across
+//!   every nested function and class body (never name-based subtraction), so
+//!   inner block-scoped shadowing (`{ let f = 1; }`) can never mask a write to
+//!   an outer captured binding.
 
-use std::collections::HashSet;
 use std::rc::Rc;
 
 use crate::bytecode::binding_captures::CaptureRoute;
 use crate::bytecode::binding_plan::BindingPlan;
 use crate::bytecode::frame_bank::FAST_RECEIVED_INDEX_BITS;
 use crate::bytecode::ir::{
-    Bytecode, ClassElementDef, ClassPrivateElementDef, Local, LocalSlotAccess, Op,
+    Bytecode, ClassDefinition, ClassElementDef, ClassPrivateElementDef, Local, LocalSlotAccess, Op,
 };
-use crate::bytecode::reg_code::{FLAG_CALL_ARG0_TEMP, FLAG_CALL_ARG1_TEMP, NO_REG, RegInst, RegOp};
+use crate::bytecode::reg_code::{
+    FLAG_BIN_ASSIGN_DST, FLAG_CALL_ARG0_TEMP, FLAG_CALL_ARG1_TEMP, FLAG_DST_ASSIGN_LOCAL,
+    FLAG_GET_ASSIGN_DST, NO_REG, RegInst, RegOp,
+};
 use crate::bytecode::vm::unchecked::{
     VerifiedInsts, is_dispatch_terminator, op_has_jump_target_imm,
 };
 
 use super::static_locals::StaticLocalProof;
 
-fn collect_written_names_from_bytecode<'a>(bc: &'a Bytecode, out: &mut HashSet<&'a str>) {
-    for name in bc.closure_written_binding_names_ref() {
-        out.insert(name.as_str());
+/// Exhaustive classification of whether a lowered `RegInst` writes a frame
+/// local slot or introduces a dynamic scope hazard.
+///
+/// Returns `None` if `inst` is a dynamic-scope operation (`eval` / `with`),
+/// `Some(Some(slot))` if `inst` writes local `slot`, or `Some(None)` if `inst`
+/// cannot write any frame local slot.
+fn reg_inst_written_local_slot(inst: RegInst) -> Option<Option<usize>> {
+    match inst.op {
+        RegOp::CallDirectEval
+        | RegOp::CallDirectEvalSpread
+        | RegOp::EnterWith
+        | RegOp::StoreIdentWith
+        | RegOp::StoreResolvedIdentWith
+        | RegOp::DeleteIdentWith => None,
+
+        RegOp::StoreLocal
+        | RegOp::AssignLocal
+        | RegOp::StoreConstLocal
+        | RegOp::ClearLocal
+        | RegOp::AppendStringLiteralLocal
+        | RegOp::UpdateLocal => Some(Some(usize::from(inst.a))),
+
+        RegOp::StoreGlobalSloppy | RegOp::StoreLocalOrGlobalSloppy => {
+            Some(Some(usize::from(inst.b)))
+        }
+
+        RegOp::UpdateGlobal => Some(((inst.flags >> 2) != 0).then_some(usize::from(inst.b))),
+
+        RegOp::BinaryGlobal => {
+            Some((inst.imm != 0 && inst.imm != 2).then_some(usize::from(inst.a)))
+        }
+
+        RegOp::Binary
+        | RegOp::Add
+        | RegOp::Sub
+        | RegOp::Mul
+        | RegOp::BinaryConst
+        | RegOp::AddConst
+        | RegOp::StrictEqConst => {
+            Some(((inst.flags & FLAG_BIN_ASSIGN_DST) != 0).then_some(usize::from(inst.a)))
+        }
+
+        RegOp::GetPropNamed
+        | RegOp::GetThisPropNamed
+        | RegOp::GetPropIndex
+        | RegOp::Unary
+        | RegOp::ToPropertyKeyForAccess => {
+            Some(((inst.flags & FLAG_DST_ASSIGN_LOCAL) != 0).then_some(usize::from(inst.a)))
+        }
+
+        RegOp::GetProp => {
+            Some(((inst.flags & FLAG_GET_ASSIGN_DST) != 0).then_some(usize::from(inst.a)))
+        }
+
+        RegOp::LoadConst
+        | RegOp::Dup
+        | RegOp::ClearReg
+        | RegOp::LoadLocal
+        | RegOp::LoadLocalOrUndefined
+        | RegOp::LoadThis
+        | RegOp::GetThisMethodNamed
+        | RegOp::LoadNewTarget
+        | RegOp::AppendStringLiteralGlobal
+        | RegOp::DefineGlobalVar
+        | RegOp::LoadGlobal
+        | RegOp::StoreGlobalStrict
+        | RegOp::TypeofGlobal
+        | RegOp::DeleteIdent
+        | RegOp::ExitWith
+        | RegOp::LoadIdentWith
+        | RegOp::ResolveIdentWith
+        | RegOp::LoadResolvedIdentWith
+        | RegOp::TypeofIdentWith
+        | RegOp::NewArray
+        | RegOp::NewConstArray
+        | RegOp::ExtendArray
+        | RegOp::NewTemplateObject
+        | RegOp::NewRegExp
+        | RegOp::NewObjectLiteral
+        | RegOp::NewObjectDataLiteral
+        | RegOp::EnterDisposableScope
+        | RegOp::RegisterDisposable
+        | RegOp::RegisterAsyncDisposable
+        | RegOp::DisposeScope
+        | RegOp::DisposeAsyncStep
+        | RegOp::DisposeAsyncRejected
+        | RegOp::SetComputedFunctionName
+        | RegOp::DefineObjectProperty
+        | RegOp::CopyObjectSpread
+        | RegOp::EnumerateKeys
+        | RegOp::ForInKeyIsEnumerable
+        | RegOp::BindingBoundary
+        | RegOp::Typeof
+        | RegOp::GetMethodNamed
+        | RegOp::SetProp
+        | RegOp::SetPropNamed
+        | RegOp::SetPropIndex
+        | RegOp::GetPrivate
+        | RegOp::SetPrivate
+        | RegOp::PrivateIn
+        | RegOp::DeleteProp
+        | RegOp::GetIterator
+        | RegOp::GetAsyncIterator
+        | RegOp::AsyncIteratorComplete
+        | RegOp::IteratorStep
+        | RegOp::IteratorRest
+        | RegOp::IteratorClose
+        | RegOp::ObjectRestExcluding
+        | RegOp::RequireObjectCoercible
+        | RegOp::RequireCallable
+        | RegOp::Call
+        | RegOp::CallLocal
+        | RegOp::CallGlobal
+        | RegOp::CallSpread
+        | RegOp::CallResolved
+        | RegOp::CallResolvedGuardedMathUnary
+        | RegOp::CallResolvedGuardedMathBinary
+        | RegOp::CallResolvedSpread
+        | RegOp::New
+        | RegOp::NewSpread
+        | RegOp::SuperCall
+        | RegOp::SuperCallSpread
+        | RegOp::NewFunction
+        | RegOp::NewClass
+        | RegOp::BeginClass
+        | RegOp::DefineClassElement
+        | RegOp::FinishClass
+        | RegOp::SuperGet
+        | RegOp::SuperReference
+        | RegOp::SuperGetComputed
+        | RegOp::SuperSet
+        | RegOp::SuperSetComputed
+        | RegOp::SuperMethod
+        | RegOp::SuperMethodComputed
+        | RegOp::ToString
+        | RegOp::ToPropertyKey
+        | RegOp::ToNumeric
+        | RegOp::Update
+        | RegOp::Jump
+        | RegOp::JumpIfFalse
+        | RegOp::JumpIfTrue
+        | RegOp::JumpIfNotNullish
+        | RegOp::CompareJumpFalse
+        | RegOp::CmpLtJumpFalse
+        | RegOp::CompareConstJumpFalse
+        | RegOp::CmpConstStrictEqJumpFalse
+        | RegOp::CompareGlobalConstJumpFalse
+        | RegOp::AbruptJump
+        | RegOp::FreshIterationScope
+        | RegOp::EnterTry
+        | RegOp::ExitTry
+        | RegOp::BeginFinally
+        | RegOp::EndFinally
+        | RegOp::Return
+        | RegOp::Throw
+        | RegOp::ThrowReferenceError
+        | RegOp::FunctionPrologueEnd
+        | RegOp::Yield
+        | RegOp::Await
+        | RegOp::YieldDelegate
+        | RegOp::ImportCall
+        | RegOp::ImportMeta
+        | RegOp::Unreachable => Some(None),
     }
 }
 
-fn collect_written_names_from_private<'a>(
-    def: &'a ClassPrivateElementDef,
-    out: &mut HashSet<&'a str>,
-) {
+fn collect_private_written_parent_slots(def: &ClassPrivateElementDef) -> Option<(u128, u128)> {
     match def {
-        ClassPrivateElementDef::Field { initializer, .. } => {
-            if let Some(init) = initializer {
-                collect_written_names_from_bytecode(&init.bytecode, out);
-            }
-        }
+        ClassPrivateElementDef::Field { initializer, .. } => match initializer {
+            Some(init) => collect_child_written_parent_slots(&init.bytecode),
+            None => Some((0, 0)),
+        },
         ClassPrivateElementDef::Method { def, .. }
         | ClassPrivateElementDef::Getter { def, .. }
         | ClassPrivateElementDef::Setter { def, .. } => {
-            collect_written_names_from_bytecode(&def.bytecode, out);
+            collect_child_written_parent_slots(&def.bytecode)
         }
     }
 }
 
-fn collect_descendant_written_names<'a>(code: &'a [Op], out: &mut HashSet<&'a str>) {
+/// Walks a `ClassDefinition`'s constructor and elements (each private element
+/// appears once in `elements`, avoiding duplicate visits of `private_elements`).
+fn collect_class_written_parent_slots(def: &ClassDefinition) -> Option<(u128, u128)> {
+    let (mut parent_locals, mut parent_upvals) =
+        collect_child_written_parent_slots(&def.constructor.bytecode)?;
+    for element in &def.elements {
+        let (l, u) = match element {
+            ClassElementDef::Method(m) => collect_child_written_parent_slots(&m.bytecode)?,
+            ClassElementDef::StaticBlock(s) => collect_child_written_parent_slots(&s.bytecode)?,
+            ClassElementDef::Field(f) => match &f.initializer {
+                Some(init) => collect_child_written_parent_slots(&init.bytecode)?,
+                None => (0, 0),
+            },
+            ClassElementDef::Private(p) => collect_private_written_parent_slots(p)?,
+        };
+        parent_locals |= l;
+        parent_upvals |= u;
+    }
+    Some((parent_locals, parent_upvals))
+}
+
+/// Slot-exact descendant write analysis over `CaptureRoute`s.
+///
+/// Returns `Some((written_parent_locals, written_parent_upvalues))`, where:
+/// - bit `s` of `written_parent_locals` is set iff `bc` or any descendant may
+///   write to the parent's local slot `s` (via `CaptureRoute::ParentLocal(s)`),
+/// - bit `u` of `written_parent_upvalues` is set iff `bc` or any descendant may
+///   write to the parent's received upvalue `u` (via `CaptureRoute::ParentUpvalue(u)`).
+///
+/// Returns `None` on any dynamic scope (`eval`/`with`/`dynamic_scope_tree`),
+/// any `CaptureRoute::Named`, mismatched received-upvalue metadata, or an
+/// upvalue write above bit 127 — signaling callers to conservatively disqualify
+/// all candidate slots.
+fn collect_child_written_parent_slots(bc: &Bytecode) -> Option<(u128, u128)> {
+    if bc.contains_direct_eval() || bc.contains_with() || bc.binding_plan.dynamic_scope_tree {
+        return None;
+    }
+    let received_slots = bc.received_upvalue_slots();
+    if received_slots.len() != bc.binding_plan.received.len() {
+        return None;
+    }
+    if bc
+        .binding_plan
+        .received
+        .iter()
+        .any(|r| matches!(r, CaptureRoute::Named))
+    {
+        return None;
+    }
+
+    let mut written_locals = vec![false; bc.locals.len()];
+    for &inst in bc.reg_code.insts.iter() {
+        if let Some(slot) = reg_inst_written_local_slot(inst)?
+            && let Some(flag) = written_locals.get_mut(slot)
+        {
+            *flag = true;
+        }
+    }
+
+    let mut gc_written_locals = 0_u128;
+    let mut gc_written_upvals = 0_u128;
+    for func_tpl in &bc.reg_code.functions {
+        let (l, u) = collect_child_written_parent_slots(&func_tpl.bytecode)?;
+        gc_written_locals |= l;
+        gc_written_upvals |= u;
+    }
+    for class_def in &bc.reg_code.classes {
+        let (l, u) = collect_class_written_parent_slots(class_def)?;
+        gc_written_locals |= l;
+        gc_written_upvals |= u;
+    }
+
+    let mut parent_locals = 0_u128;
+    let mut parent_upvals = 0_u128;
+    for (upval_idx, (&child_slot, route)) in received_slots
+        .iter()
+        .zip(bc.binding_plan.received.iter())
+        .enumerate()
+    {
+        let written_self = written_locals.get(child_slot).copied().unwrap_or(true);
+        let written_desc = upval_idx >= 128
+            || (gc_written_upvals & (1_u128 << upval_idx)) != 0
+            || (child_slot < 128 && (gc_written_locals & (1_u128 << child_slot)) != 0);
+        if written_self || written_desc {
+            match *route {
+                CaptureRoute::ParentLocal(parent_slot) => {
+                    if parent_slot.0 >= 128 {
+                        return None;
+                    }
+                    parent_locals |= 1_u128 << parent_slot.0;
+                }
+                CaptureRoute::ParentUpvalue(parent_idx) => {
+                    if parent_idx >= 128 {
+                        return None;
+                    }
+                    parent_upvals |= 1_u128 << parent_idx;
+                }
+                CaptureRoute::Named => return None,
+            }
+        }
+    }
+    Some((parent_locals, parent_upvals))
+}
+
+fn collect_descendant_written_parent_locals(code: &[Op]) -> Option<u128> {
+    let mut written_parent_locals = 0_u128;
     for op in code {
         match op {
             Op::NewFunction { bytecode, .. } => {
-                collect_written_names_from_bytecode(bytecode, out);
+                let (l, _) = collect_child_written_parent_slots(bytecode)?;
+                written_parent_locals |= l;
             }
             Op::NewClass { definition } => {
-                collect_written_names_from_bytecode(&definition.constructor.bytecode, out);
-                for element in &definition.elements {
-                    match element {
-                        ClassElementDef::Method(def) => {
-                            collect_written_names_from_bytecode(&def.bytecode, out);
-                        }
-                        ClassElementDef::StaticBlock(def) => {
-                            collect_written_names_from_bytecode(&def.bytecode, out);
-                        }
-                        ClassElementDef::Field(def) => {
-                            if let Some(init) = &def.initializer {
-                                collect_written_names_from_bytecode(&init.bytecode, out);
-                            }
-                        }
-                        ClassElementDef::Private(def) => {
-                            collect_written_names_from_private(def, out);
-                        }
-                    }
-                }
-                for def in &definition.private_elements {
-                    collect_written_names_from_private(def, out);
-                }
+                let (l, _) = collect_class_written_parent_slots(definition)?;
+                written_parent_locals |= l;
             }
             _ => {}
         }
     }
+    Some(written_parent_locals)
 }
 
 /// Returns a bitmask of local slots `< 128` in the current function that are
@@ -140,11 +390,12 @@ pub(super) fn compute_hoisted_readonly_locals_mask(
     }
 
     // Hoisted FunctionDeclarations are instantiated at the start of the body
-    // via pure `NewFunction` + `StoreLocal` pairs before any user code runs.
+    // via pure `NewFunction` + `StoreLocal` pairs (with optional scope-entry
+    // `BindingBoundary` / `FunctionPrologueEnd` metadata) before any user code runs.
     let mut hoisted_prologue_end = 0_usize;
     for (pc, op) in code.iter().enumerate() {
         let allowed = match op {
-            Op::FunctionPrologueEnd | Op::NewFunction { .. } => true,
+            Op::FunctionPrologueEnd | Op::BindingBoundary { .. } | Op::NewFunction { .. } => true,
             Op::StoreLocal(slot) => locals.get(*slot).is_some_and(|l| l.hoisted_function),
             _ => false,
         };
@@ -185,8 +436,10 @@ pub(super) fn compute_hoisted_readonly_locals_mask(
         });
     }
 
-    let mut child_written = HashSet::new();
-    collect_descendant_written_names(code, &mut child_written);
+    let Some(descendant_written) = collect_descendant_written_parent_locals(code) else {
+        return 0;
+    };
+    disqualified |= descendant_written;
 
     let mut result = candidates & !disqualified;
     let mut rem = result;
@@ -194,10 +447,7 @@ pub(super) fn compute_hoisted_readonly_locals_mask(
         let slot = rem.trailing_zeros() as usize;
         rem &= rem - 1;
         let bit = 1_u128 << slot;
-        let local = &locals[slot];
-        if child_written.contains(local.name.as_str())
-            || (local.hoisted_function && init_stores[slot] != 1)
-        {
+        if locals[slot].hoisted_function && init_stores[slot] != 1 {
             result &= !bit;
         }
     }
@@ -205,9 +455,9 @@ pub(super) fn compute_hoisted_readonly_locals_mask(
 }
 
 /// Propagates the current function's hoisted-readonly local mask into nested
-/// child functions after `link_children`, fusing flushed received-upvalue
-/// `LoadLocal(t, slot) + <args> + Call(t, t, argc <= 2)` sequences into
-/// `CallLocal` with temp-arg flags.
+/// child functions and class bodies after `link_children`, fusing flushed
+/// received-upvalue `LoadLocal(t, slot) + <args> + Call(t, t, argc <= 2)`
+/// sequences into `CallLocal` with temp-arg flags.
 pub(super) fn fuse_child_hoisted_readonly_calls(
     code: &mut [Op],
     plan: &BindingPlan,
@@ -224,40 +474,64 @@ pub(super) fn fuse_child_hoisted_readonly_calls(
                 propagate_stable_upvalues_into_child(bytecode, parent_stable, 0);
             }
             Op::NewClass { definition } => {
-                let def = Rc::make_mut(definition);
-                propagate_stable_upvalues_into_child(
-                    &mut def.constructor.bytecode,
-                    parent_stable,
-                    0,
-                );
-                for element in &mut def.elements {
-                    match element {
-                        ClassElementDef::Method(m) => {
-                            propagate_stable_upvalues_into_child(&mut m.bytecode, parent_stable, 0);
-                        }
-                        ClassElementDef::StaticBlock(s) => {
-                            propagate_stable_upvalues_into_child(&mut s.bytecode, parent_stable, 0);
-                        }
-                        ClassElementDef::Field(f) => {
-                            if let Some(init) = &mut f.initializer {
-                                propagate_stable_upvalues_into_child(
-                                    &mut init.bytecode,
-                                    parent_stable,
-                                    0,
-                                );
-                            }
-                        }
-                        ClassElementDef::Private(p) => {
-                            propagate_into_private(p, parent_stable, 0);
-                        }
-                    }
-                }
-                for p in &mut def.private_elements {
-                    propagate_into_private(p, parent_stable, 0);
-                }
+                propagate_into_class_def(definition, parent_stable, 0);
             }
             _ => {}
         }
+    }
+}
+
+fn propagate_into_class_def(
+    definition: &mut Rc<ClassDefinition>,
+    parent_local_stable: u128,
+    parent_upvalue_stable: u128,
+) {
+    let def = Rc::make_mut(definition);
+    propagate_stable_upvalues_into_child(
+        &mut def.constructor.bytecode,
+        parent_local_stable,
+        parent_upvalue_stable,
+    );
+    let mut priv_idx = 0_usize;
+    for element in &mut def.elements {
+        match element {
+            ClassElementDef::Method(m) => {
+                propagate_stable_upvalues_into_child(
+                    &mut m.bytecode,
+                    parent_local_stable,
+                    parent_upvalue_stable,
+                );
+            }
+            ClassElementDef::StaticBlock(s) => {
+                propagate_stable_upvalues_into_child(
+                    &mut s.bytecode,
+                    parent_local_stable,
+                    parent_upvalue_stable,
+                );
+            }
+            ClassElementDef::Field(f) => {
+                if let Some(init) = &mut f.initializer {
+                    propagate_stable_upvalues_into_child(
+                        &mut init.bytecode,
+                        parent_local_stable,
+                        parent_upvalue_stable,
+                    );
+                }
+            }
+            ClassElementDef::Private(p) => {
+                // `compiler_class.rs` pushes every private element into both
+                // `elements` and `private_elements` in lockstep order. Rewrite
+                // once and mirror the updated `Rc<Bytecode>` into `private_elements`.
+                propagate_into_private(p, parent_local_stable, parent_upvalue_stable);
+                if let Some(slot) = def.private_elements.get_mut(priv_idx) {
+                    *slot = p.clone();
+                }
+                priv_idx += 1;
+            }
+        }
+    }
+    for p in def.private_elements.iter_mut().skip(priv_idx) {
+        propagate_into_private(p, parent_local_stable, parent_upvalue_stable);
     }
 }
 
@@ -338,6 +612,9 @@ fn propagate_stable_upvalues_into_child(
         for func_tpl in child.reg_code.functions.iter_mut() {
             propagate_stable_upvalues_into_child(&mut func_tpl.bytecode, 0, child_received_stable);
         }
+        for class_def in child.reg_code.classes.iter_mut() {
+            propagate_into_class_def(class_def, 0, child_received_stable);
+        }
     }
 }
 
@@ -416,9 +693,21 @@ fn inst_may_touch_temp_reg(inst: RegInst, target_reg: u16) -> bool {
         RegOp::GetMethodNamed | RegOp::GetThisMethodNamed => {
             inst.a <= target_reg || (inst.b != NO_REG && inst.b <= target_reg)
         }
+        RegOp::CallLocal => {
+            let argc = inst.flags & 0x03;
+            inst.a <= target_reg
+                || (argc >= 1 && (inst.flags & FLAG_CALL_ARG0_TEMP) != 0 && inst.c == target_reg)
+                || (argc >= 2
+                    && (inst.flags & FLAG_CALL_ARG1_TEMP) != 0
+                    && (inst.imm as u16) == target_reg)
+        }
+        RegOp::CallGlobal => {
+            let argc = inst.flags & 0x03;
+            inst.a <= target_reg
+                || (argc >= 1 && (inst.flags & FLAG_CALL_ARG0_TEMP) != 0 && inst.b == target_reg)
+                || (argc >= 2 && (inst.flags & FLAG_CALL_ARG1_TEMP) != 0 && inst.c == target_reg)
+        }
         RegOp::Call
-        | RegOp::CallLocal
-        | RegOp::CallGlobal
         | RegOp::CallResolved
         | RegOp::CallResolvedGuardedMathUnary
         | RegOp::CallResolvedGuardedMathBinary
@@ -430,17 +719,12 @@ fn inst_may_touch_temp_reg(inst: RegInst, target_reg: u16) -> bool {
         | RegOp::ExtendArray
         | RegOp::NewObjectDataLiteral
         | RegOp::DefineObjectProperty
-        | RegOp::CopyObjectSpread => {
-            inst.a <= target_reg
-                || (inst.op != RegOp::CallLocal
-                    && inst.op != RegOp::CallGlobal
-                    && inst.b <= target_reg)
-        }
+        | RegOp::CopyObjectSpread => inst.a <= target_reg || inst.b <= target_reg,
         _ => true,
     }
 }
 
-fn rewrite_child_reg_code_for_stable_callees(child: &mut Bytecode, stable_slots: u128) {
+pub(super) fn rewrite_child_reg_code_for_stable_callees(child: &mut Bytecode, stable_slots: u128) {
     let old_insts: &[RegInst] = &child.reg_code.insts;
     let old_len = old_insts.len();
     if old_len < 2 {
@@ -564,13 +848,17 @@ fn rewrite_child_reg_code_for_stable_callees(child: &mut Bytecode, stable_slots:
     let mut old_to_new = vec![0_usize; old_len + 1];
     let mut new_insts = Vec::with_capacity(old_len);
     let has_pc_scopes = !child.binding_plan.pc_scopes.is_empty();
-    let mut new_pc_scopes = Vec::with_capacity(if has_pc_scopes { old_len } else { 0 });
+    let mut new_pc_scopes = Vec::with_capacity(if has_pc_scopes {
+        child.binding_plan.pc_scopes.len()
+    } else {
+        0
+    });
     for (pc, inst) in patched.into_iter().enumerate() {
         old_to_new[pc] = new_insts.len();
         if !deleted[pc] {
             new_insts.push(inst);
-            if has_pc_scopes {
-                new_pc_scopes.push(child.binding_plan.pc_scopes[pc]);
+            if let Some(&scope) = child.binding_plan.pc_scopes.get(pc) {
+                new_pc_scopes.push(scope);
             }
         }
     }
@@ -614,11 +902,11 @@ fn rewrite_child_reg_code_for_stable_callees(child: &mut Bytecode, stable_slots:
     let static_proof = StaticLocalProof::compute(
         &child.locals,
         &child.binding_plan,
-        true,
+        !child.global_scope,
+        child.global_scope,
         false,
-        false,
-        false,
-        false,
+        child.contains_direct_eval(),
+        child.contains_with(),
     );
     let constants = Rc::from(child.reg_code.insts.constants());
     let named_get_sites = Rc::clone(child.reg_code.named_get_sites());
@@ -636,4 +924,304 @@ fn rewrite_child_reg_code_for_stable_callees(child: &mut Bytecode, stable_slots:
         Some(&static_proof),
     )
     .expect("upvalue_call_fuse produced valid RegCode");
+    child.recompute_frame_template();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bytecode::reg_code::{FLAG_MATH_BIN_OP_MASK, GuardedMathBinaryOp};
+
+    fn lower_script(src: &str) -> crate::bytecode::ir::Bytecode {
+        let program = qjs_parser::parse_script(src).expect("parse script");
+        crate::compile_script(&program).expect("compile script")
+    }
+
+    #[test]
+    fn call_local_temp_const_args_hoisted_readonly_fusion_and_tdz_safety() {
+        // 1. Hoisted-readonly inner function `fib` fuses both `fib(n - 1)` and `fib(n - 2)`
+        //    into `CallLocal` with `FLAG_CALL_ARG0_TEMP` and zero `RegOp::Call`.
+        let code = lower_script(
+            "function outer() { \
+               function fib(n) { return n <= 1 ? n : fib(n - 1) + fib(n - 2); } \
+               return fib(5); \
+             }",
+        );
+        let outer_bc = &code.reg_code.functions[0].bytecode;
+        let fib_bc = &outer_bc.reg_code.functions[0].bytecode;
+        let fib_insts = &*fib_bc.reg_code.insts;
+        let call_locals: Vec<_> = fib_insts
+            .iter()
+            .filter(|i| i.op == RegOp::CallLocal)
+            .collect();
+        assert_eq!(
+            call_locals.len(),
+            2,
+            "expected 2 CallLocal ops in fib: {fib_insts:?}"
+        );
+        assert!(
+            call_locals
+                .iter()
+                .all(|i| (i.flags & 0x03) == 1 && (i.flags & FLAG_CALL_ARG0_TEMP) != 0),
+            "expected argc=1 + FLAG_CALL_ARG0_TEMP on fib CallLocal ops: {call_locals:?}"
+        );
+        assert!(
+            !fib_insts.iter().any(|i| i.op == RegOp::Call),
+            "fib should not retain generic RegOp::Call: {fib_insts:?}"
+        );
+
+        // 2. TDZ `const` upvalue MUST NOT fuse `LoadLocal` across argument evaluation.
+        let tdz_code = lower_script(
+            "function outer() { \
+               function inner() { return c(side()); } \
+               const c = () => 1; \
+               return inner; \
+             }",
+        );
+        let tdz_outer = &tdz_code.reg_code.functions[0].bytecode;
+        let tdz_inner = &tdz_outer.reg_code.functions[0].bytecode;
+        assert!(
+            !tdz_inner
+                .reg_code
+                .insts
+                .iter()
+                .any(|i| i.op == RegOp::CallLocal),
+            "TDZ const upvalue must not fuse into CallLocal: {:?}",
+            &*tdz_inner.reg_code.insts
+        );
+
+        // 3. Mutated hoisted function MUST NOT fuse across argument evaluation.
+        let mut_code = lower_script(
+            "function outer() { \
+               function f(x) { return x; } \
+               function inner(a) { return f((f = () => 0, a)); } \
+               return inner; \
+             }",
+        );
+        let mut_outer = &mut_code.reg_code.functions[0].bytecode;
+        let mut_inner = &mut_outer.reg_code.functions[1].bytecode;
+        assert!(
+            !mut_inner
+                .reg_code
+                .insts
+                .iter()
+                .any(|i| i.op == RegOp::CallLocal),
+            "mutated hoisted function must not fuse into CallLocal: {:?}",
+            &*mut_inner.reg_code.insts
+        );
+
+        // 3b. Shadowed-let mutator MUST NOT mask outer write in direct OR sibling closure calls.
+        let direct_shadow_code = lower_script(
+            "function outer() { \
+               function f(x) { return x; } \
+               function mutator() { f = (x) => x + 100; { let f = 1; } } \
+               return f((mutator(), 5)); \
+             }",
+        );
+        let direct_outer = &direct_shadow_code.reg_code.functions[0].bytecode;
+        assert!(
+            !direct_outer
+                .reg_code
+                .insts
+                .iter()
+                .any(|i| i.op == RegOp::CallLocal && i.b == 0),
+            "direct shadowed-let mutator must disqualify f from CallLocal: {:?}",
+            &*direct_outer.reg_code.insts
+        );
+        let shadow_mut_code = lower_script(
+            "function outer() { \
+               function f(x) { return x; } \
+               function mutator() { f = (x) => x + 100; { let f = 1; } } \
+               function caller(a) { return f((mutator(), a)); } \
+               return caller(5); \
+             }",
+        );
+        let shadow_outer = &shadow_mut_code.reg_code.functions[0].bytecode;
+        let shadow_caller = &shadow_outer.reg_code.functions[2].bytecode;
+        assert!(
+            !shadow_caller
+                .reg_code
+                .insts
+                .iter()
+                .any(|i| i.op == RegOp::CallLocal && i.b == 0),
+            "shadowed-let mutator must disqualify f from CallLocal fusion: {:?}",
+            &*shadow_caller.reg_code.insts
+        );
+
+        // 3c. `try { return f(n - 1); } finally { x = 1; }` fuses cleanly and keeps `frame_template`.
+        let tf_code = lower_script(
+            "function outer() { \
+               let x = 0; \
+               function f(n) { \
+                 if (n <= 0) return 0; \
+                 try { return f(n - 1); } finally { x = 1; } \
+               } \
+               return f(3); \
+             }",
+        );
+        let tf_outer = &tf_code.reg_code.functions[0].bytecode;
+        let tf_f = &tf_outer.reg_code.functions[0].bytecode;
+        assert!(
+            tf_f.reg_code.insts.iter().any(|i| i.op == RegOp::CallLocal),
+            "try/finally recursive hoisted function should fuse into CallLocal: {:?}",
+            &*tf_f.reg_code.insts
+        );
+        assert!(tf_f.frame_template().is_some());
+
+        // 3d. Explicitly test `rewrite_child_reg_code_for_stable_callees` when
+        //     `pc_scopes.len() == insts.len() - 1` (trailing synthetic `RegOp::Unreachable`).
+        let unreach_code = lower_script(
+            "function outer() { \
+               function f(n) { return n <= 0 ? 0 : f(n - 1); } \
+               return f(3); \
+             }",
+        );
+        let mut synthetic_child = (*unreach_code.reg_code.functions[0]
+            .bytecode
+            .reg_code
+            .functions[0]
+            .bytecode)
+            .clone();
+        let mut raw_insts: Vec<RegInst> = synthetic_child.reg_code.insts.to_vec();
+        let call_idx = raw_insts
+            .iter()
+            .position(|i| i.op == RegOp::CallLocal)
+            .expect("CallLocal in fib-like child");
+        let call_local = raw_insts[call_idx];
+        let insert_at = call_idx - 1;
+        raw_insts[call_idx] = RegInst::full(RegOp::Call, 0, call_local.a, call_local.a, 0, 1);
+        raw_insts.insert(
+            insert_at,
+            RegInst::op_ab(RegOp::LoadLocal, call_local.a, call_local.b),
+        );
+        for inst in &mut raw_insts {
+            if op_has_jump_target_imm(inst.op) && (inst.imm as usize) > insert_at {
+                inst.imm += 1;
+            }
+        }
+        raw_insts.push(RegInst::new(RegOp::Unreachable));
+        let scopes_len = raw_insts.len() - 1;
+        synthetic_child.binding_plan.pc_scopes =
+            vec![crate::binding::ScopeId(0); scopes_len].into_boxed_slice();
+        let constants = Rc::from(synthetic_child.reg_code.insts.constants());
+        let named_get = Rc::clone(synthetic_child.reg_code.named_get_sites());
+        let named_set = Rc::clone(synthetic_child.reg_code.named_set_sites());
+        let global_caches = Rc::clone(synthetic_child.reg_code.global_caches());
+        let synthetic_proof = StaticLocalProof::compute(
+            &synthetic_child.locals,
+            &synthetic_child.binding_plan,
+            true,
+            false,
+            false,
+            false,
+            false,
+        );
+        synthetic_child.reg_code.insts = VerifiedInsts::verify_with_static_proof(
+            raw_insts.into_boxed_slice(),
+            synthetic_child.reg_code.num_registers,
+            constants,
+            named_get,
+            named_set,
+            global_caches,
+            &synthetic_child.reg_code.iter_scopes,
+            &synthetic_child.reg_code.try_handlers,
+            Some(&synthetic_proof),
+        )
+        .expect("valid synthetic child");
+        rewrite_child_reg_code_for_stable_callees(&mut synthetic_child, 1_u128 << call_local.b);
+        assert_eq!(
+            synthetic_child.binding_plan.pc_scopes.len() + 1,
+            synthetic_child.reg_code.insts.len()
+        );
+        assert!(
+            synthetic_child
+                .reg_code
+                .insts
+                .iter()
+                .any(|i| i.op == RegOp::CallLocal)
+        );
+        assert!(synthetic_child.frame_template().is_some());
+
+        // 4. CallGlobal accepts constant/local arguments with temp flags, while keeping
+        //    `LoadGlobal` ahead of potentially effectful argument expressions (`x + 1`).
+        let global_code = lower_script("function g(x) { return glob(1, 42) + glob(x, 7); }");
+        let g_insts = &*global_code.reg_code.functions[0].bytecode.reg_code.insts;
+        let call_globals: Vec<_> = g_insts
+            .iter()
+            .filter(|i| i.op == RegOp::CallGlobal)
+            .collect();
+        assert_eq!(
+            call_globals.len(),
+            2,
+            "expected 2 CallGlobal in g: {g_insts:?}"
+        );
+        assert_eq!(
+            call_globals[0].flags & (0x03 | FLAG_CALL_ARG0_TEMP | FLAG_CALL_ARG1_TEMP),
+            2 | FLAG_CALL_ARG0_TEMP | FLAG_CALL_ARG1_TEMP
+        );
+        assert_eq!(
+            call_globals[1].flags & (0x03 | FLAG_CALL_ARG0_TEMP | FLAG_CALL_ARG1_TEMP),
+            2 | FLAG_CALL_ARG1_TEMP
+        );
+
+        // Local callee with temp + const args emits CallLocal with both temp flags.
+        let local_temp_code = lower_script("function h(fn, x) { return fn(x + 1, 42); }");
+        let h_insts = &*local_temp_code.reg_code.functions[0]
+            .bytecode
+            .reg_code
+            .insts;
+        let h_calls: Vec<_> = h_insts
+            .iter()
+            .filter(|i| i.op == RegOp::CallLocal)
+            .collect();
+        assert_eq!(h_calls.len(), 1, "expected CallLocal in h: {h_insts:?}");
+        assert_eq!(
+            h_calls[0].flags & (0x03 | FLAG_CALL_ARG0_TEMP | FLAG_CALL_ARG1_TEMP),
+            2 | FLAG_CALL_ARG0_TEMP | FLAG_CALL_ARG1_TEMP
+        );
+    }
+
+    #[test]
+    fn guarded_math_binary_lowering_emission_and_guards() {
+        let code = lower_script(
+            "function f(a, b) { \
+               return Math.pow(a, b) + Math.imul(a, b) + Math.atan2(a, b) + Math.min(a, b) + Math.max(a, b); \
+             }",
+        );
+        let f_insts = &*code.reg_code.functions[0].bytecode.reg_code.insts;
+        let ops: Vec<_> = f_insts
+            .iter()
+            .filter(|i| i.op == RegOp::CallResolvedGuardedMathBinary)
+            .map(|i| GuardedMathBinaryOp::from_code(i.flags & FLAG_MATH_BIN_OP_MASK).unwrap())
+            .collect();
+        assert_eq!(
+            ops,
+            vec![
+                GuardedMathBinaryOp::Pow,
+                GuardedMathBinaryOp::Imul,
+                GuardedMathBinaryOp::Atan2,
+                GuardedMathBinaryOp::Min,
+                GuardedMathBinaryOp::Max,
+            ]
+        );
+
+        // Shadowed local Math, wrong arity (1 or 3 args), and compound assignment before unrelated call
+        // must NOT emit CallResolvedGuardedMathBinary.
+        let neg_code = lower_script(
+            "function neg(a, b, c, other) { \
+               const r1 = Math.pow(a); \
+               const r2 = Math.max(a, b, c); \
+               Math.pow += 1; \
+               const r3 = other.fn(a, b); \
+               { const Math = { pow: (x, y) => x - y }; return r1 + r2 + r3 + Math.pow(a, b); } \
+             }",
+        );
+        let neg_insts = &*neg_code.reg_code.functions[0].bytecode.reg_code.insts;
+        assert!(
+            !neg_insts
+                .iter()
+                .any(|i| i.op == RegOp::CallResolvedGuardedMathBinary),
+            "unexpected CallResolvedGuardedMathBinary in neg: {neg_insts:?}"
+        );
+    }
 }

@@ -192,6 +192,63 @@ fn call_local_and_call_global_temp_const_args_self_rec_and_tdz_safety() {
          outerMut()",
         "11:999",
     );
+
+    // 6. P0-1 regressions: inner block-scoped `{ let f = 1; }` shadowing inside a
+    //    mutator closure MUST NOT hide the outer `f = ...` write in direct calls,
+    //    sibling closure calls, 3-level nested mutators, or class methods.
+    result(
+        "function directShadowedMutator() { \
+           function f(x) { return x; } \
+           function mutator() { f = (x) => x + 100; { let f = 1; } } \
+           return f((mutator(), 5)); \
+         } \
+         function siblingShadowedMutator() { \
+           function f(x) { return x; } \
+           function mutator() { f = (x) => x + 100; { let f = 1; } } \
+           function caller(a) { return f((mutator(), a)); } \
+           return caller(5); \
+         } \
+         function deepShadowedMutator() { \
+           function f(x) { return x; } \
+           function mid() { \
+             return function leaf() { f = (x) => x + 100; { let f = 1; } }; \
+           } \
+           const m = mid(); \
+           function caller(a) { return f((m(), a)); } \
+           return caller(5); \
+         } \
+         function classShadowedMutator() { \
+           function f(x) { return x; } \
+           class C { mut() { f = (x) => x + 100; { let f = 1; } } } \
+           const c = new C(); \
+           function caller(a) { return f((c.mut(), a)); } \
+           return caller(5); \
+         } \
+         directShadowedMutator() + ':' + siblingShadowedMutator() + ':' + deepShadowedMutator() + ':' + classShadowedMutator()",
+        "5:5:5:5",
+    );
+
+    // 7. P0-2 regression: fused child closure ending in `try { return f(n - 1); } finally { ... }`
+    //    (trailing synthetic `RegOp::Unreachable` beyond `pc_scopes.len()`) + nested class inside child.
+    result(
+        "function outerTryFinally() { \
+           let x = 0; \
+           function f(n) { \
+             if (n <= 0) return 10; \
+             try { return f(n - 1) + n; } finally { x += 1; } \
+           } \
+           function mid() { \
+             class Box { \
+               #p(k) { return f(k - 1); } \
+               run(k) { return this.#p(k); } \
+             } \
+             return new Box().run(3); \
+           } \
+           return f(4) + ':' + x + ':' + mid(); \
+         } \
+         outerTryFinally()",
+        "20:4:13",
+    );
 }
 
 #[cfg(feature = "perf-counters")]

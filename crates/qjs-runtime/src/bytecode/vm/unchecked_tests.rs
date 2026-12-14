@@ -1334,4 +1334,45 @@ fn verifies_call_operand_and_cache_bounds() {
             num_registers: 4,
         }
     );
+
+    // P2 defense-in-depth: reject reserved flags, mismatched temp-arg flags for argc,
+    // and CallLocal callee_slot aliasing a moved temp argument (or duplicate temp args).
+    for bad_inst in [
+        RegInst::full(RegOp::CallLocal, 0x04, 1, 0, 2, 3),
+        RegInst::full(RegOp::CallLocal, 0x80, 1, 0, 2, 3),
+        RegInst::full(RegOp::CallLocal, FLAG_CALL_ARG0_TEMP, 1, 0, 2, 3),
+        RegInst::full(RegOp::CallLocal, 1 | FLAG_CALL_ARG1_TEMP, 1, 0, 2, 3),
+        RegInst::full(RegOp::CallLocal, 1 | FLAG_CALL_ARG0_TEMP, 1, 2, 2, 3),
+        RegInst::full(RegOp::CallLocal, 2 | FLAG_CALL_ARG1_TEMP, 1, 3, 2, 3),
+        RegInst::full(
+            RegOp::CallLocal,
+            2 | FLAG_CALL_ARG0_TEMP | FLAG_CALL_ARG1_TEMP,
+            1,
+            0,
+            2,
+            2,
+        ),
+        RegInst::full(RegOp::CallGlobal, 0x20, 1, 2, 3, 0),
+        RegInst::full(RegOp::CallGlobal, FLAG_CALL_ARG0_TEMP, 1, 2, 3, 0),
+        RegInst::full(RegOp::CallGlobal, 1 | FLAG_CALL_ARG1_TEMP, 1, 2, 3, 0),
+        RegInst::full(
+            RegOp::CallGlobal,
+            2 | FLAG_CALL_ARG0_TEMP | FLAG_CALL_ARG1_TEMP,
+            1,
+            2,
+            2,
+            0,
+        ),
+    ] {
+        let stream = vec![bad_inst, RegInst::op_a(RegOp::Return, 0)].into_boxed_slice();
+        assert_eq!(
+            verify_with_counts(stream, 4, 0, 0, 0, 1).unwrap_err(),
+            VerifyError::InvalidCallFlags {
+                pc: 0,
+                op: bad_inst.op,
+                flags: bad_inst.flags,
+            },
+            "expected InvalidCallFlags for {bad_inst:?}"
+        );
+    }
 }

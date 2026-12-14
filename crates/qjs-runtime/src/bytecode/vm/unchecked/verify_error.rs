@@ -48,4 +48,9 @@ pub(in crate::bytecode) enum VerifyError {
         op: RegOp,
         argc: u8,
     },
+    InvalidCallFlags {
+        pc: usize,
+        op: RegOp,
+        flags: u8,
+    },
 }

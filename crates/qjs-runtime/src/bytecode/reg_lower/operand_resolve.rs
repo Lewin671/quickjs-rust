@@ -462,6 +462,7 @@ pub(super) fn lower_with_operand_resolution(
                     && !local.is_received_upvalue()
                     && !local.sloppy_global_fallback
                     && (cell_mask & bit) == 0
+                    && !plan.slot_may_escape_to_cell(slot, local)
                     && (mapped_arg_mask & bit) == 0)
             {
                 private_unaliased_mask |= bit;

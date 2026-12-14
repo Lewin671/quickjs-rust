@@ -11,6 +11,14 @@
 //! For that guarantee to hold, no arm may use `{ .. }`: every variant with
 //! fields destructures them, binding the ones it ignores to `_` by name.
 
+impl super::Bytecode {
+    /// Recomputes [`super::FrameTemplate`] after post-lowering `RegCode` /
+    /// `BindingPlan` mutation (for example `reg_lower::upvalue_call_fuse`).
+    pub(in crate::bytecode) fn recompute_frame_template(&mut self) {
+        self.frame_template = super::FrameTemplate::compute(self);
+    }
+}
+
 pub(super) fn is_reg_code_global_isolated(insts: &[crate::bytecode::reg_code::RegInst]) -> bool {
     use crate::bytecode::reg_code::RegOp;
     insts.iter().all(|inst| {

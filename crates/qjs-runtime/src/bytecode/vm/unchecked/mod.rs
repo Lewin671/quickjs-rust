@@ -38,8 +38,8 @@ use crate::Value;
 use crate::bytecode::frame_bank::{copy_value_into_slot, store_slot};
 use crate::bytecode::global_binding_cache::GlobalBindingCache;
 use crate::bytecode::reg_code::{
-    FLAG_SET_KEY_LOCAL, FLAG_SET_OBJ_LOCAL, FLAG_UPDATE_PRODUCE_VALUE, NO_REG, NamedGetSite,
-    NamedSetSite, RegInst, RegOp,
+    FLAG_CALL_ARG0_TEMP, FLAG_CALL_ARG1_TEMP, FLAG_SET_KEY_LOCAL, FLAG_SET_OBJ_LOCAL,
+    FLAG_UPDATE_PRODUCE_VALUE, NO_REG, NamedGetSite, NamedSetSite, RegInst, RegOp,
 };
 
 mod num_conv;
@@ -268,6 +268,15 @@ impl VerifiedInsts {
                     }
                 }
                 RegOp::CallLocal => {
+                    const ALLOWED_FLAGS: u8 =
+                        0x03 | FLAG_CALL_ARG0_TEMP | FLAG_CALL_ARG1_TEMP | 0x40;
+                    if (inst.flags & !ALLOWED_FLAGS) != 0 {
+                        return Err(VerifyError::InvalidCallFlags {
+                            pc,
+                            op: inst.op,
+                            flags: inst.flags,
+                        });
+                    }
                     if (inst.flags & 0x40) == 0 && inst.a >= num_registers {
                         return Err(VerifyError::RegOutOfBounds {
                             pc,
@@ -290,6 +299,15 @@ impl VerifiedInsts {
                             argc: argc as u8,
                         });
                     }
+                    let arg0_temp = (inst.flags & FLAG_CALL_ARG0_TEMP) != 0;
+                    let arg1_temp = (inst.flags & FLAG_CALL_ARG1_TEMP) != 0;
+                    if (argc < 1 && arg0_temp) || (argc < 2 && arg1_temp) {
+                        return Err(VerifyError::InvalidCallFlags {
+                            pc,
+                            op: inst.op,
+                            flags: inst.flags,
+                        });
+                    }
                     if argc >= 1 && inst.c >= num_registers {
                         return Err(VerifyError::RegOutOfBounds {
                             pc,
@@ -304,8 +322,27 @@ impl VerifiedInsts {
                             num_registers,
                         });
                     }
+                    if (arg0_temp && inst.b == inst.c)
+                        || (arg1_temp && inst.b == inst.imm as u16)
+                        || (arg0_temp && arg1_temp && inst.c == inst.imm as u16)
+                    {
+                        return Err(VerifyError::InvalidCallFlags {
+                            pc,
+                            op: inst.op,
+                            flags: inst.flags,
+                        });
+                    }
                 }
                 RegOp::CallGlobal => {
+                    const ALLOWED_FLAGS: u8 =
+                        0x03 | FLAG_CALL_ARG0_TEMP | FLAG_CALL_ARG1_TEMP | 0x40;
+                    if (inst.flags & !ALLOWED_FLAGS) != 0 {
+                        return Err(VerifyError::InvalidCallFlags {
+                            pc,
+                            op: inst.op,
+                            flags: inst.flags,
+                        });
+                    }
                     if (inst.flags & 0x40) == 0 && inst.a >= num_registers {
                         return Err(VerifyError::RegOutOfBounds {
                             pc,
@@ -329,6 +366,15 @@ impl VerifiedInsts {
                             argc: argc as u8,
                         });
                     }
+                    let arg0_temp = (inst.flags & FLAG_CALL_ARG0_TEMP) != 0;
+                    let arg1_temp = (inst.flags & FLAG_CALL_ARG1_TEMP) != 0;
+                    if (argc < 1 && arg0_temp) || (argc < 2 && arg1_temp) {
+                        return Err(VerifyError::InvalidCallFlags {
+                            pc,
+                            op: inst.op,
+                            flags: inst.flags,
+                        });
+                    }
                     if argc >= 1 && inst.b >= num_registers {
                         return Err(VerifyError::RegOutOfBounds {
                             pc,
@@ -341,6 +387,13 @@ impl VerifiedInsts {
                             pc,
                             reg: inst.c,
                             num_registers,
+                        });
+                    }
+                    if arg0_temp && arg1_temp && inst.b == inst.c {
+                        return Err(VerifyError::InvalidCallFlags {
+                            pc,
+                            op: inst.op,
+                            flags: inst.flags,
                         });
                     }
                 }
