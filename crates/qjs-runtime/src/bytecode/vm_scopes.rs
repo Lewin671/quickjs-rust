@@ -518,7 +518,8 @@ impl Vm<'_, '_> {
         parent: &super::ir::Bytecode,
         child: &super::ir::Bytecode,
     ) -> bool {
-        if parent.is_direct_eval_code()
+        if parent.global_scope
+            || parent.is_direct_eval_code()
             || parent.self_name_binding().is_some()
             || !child.global_names().is_empty()
             || !parent
@@ -529,14 +530,15 @@ impl Vm<'_, '_> {
         {
             return false;
         }
+        // `Local::is_received_upvalue` already distinguishes outer upvalues
+        // from own parameters and hoisted `var` bindings (both of which also
+        // carry `from_env == true` for compatibility entry).
         child.binding_plan.received.iter().all(|route| {
             matches!(
                 *route,
                 super::binding_captures::CaptureRoute::ParentLocal(slot)
                     if parent.locals.get(slot.0).is_some_and(|local| {
-                        !local.is_received_upvalue()
-                            && !local.sloppy_global_fallback
-                            && !local.from_env
+                        !local.is_received_upvalue() && !local.sloppy_global_fallback
                     })
             )
         })

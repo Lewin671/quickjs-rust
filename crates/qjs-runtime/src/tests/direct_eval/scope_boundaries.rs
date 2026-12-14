@@ -194,3 +194,83 @@ fn repeated_closures_in_sloppy_eval_function_reuse_cached_root_and_body_leases()
         c.scope_lease_allocations
     );
 }
+
+#[test]
+fn grandchild_closure_observes_parent_eval_shadowing_grandparent_and_global() {
+    assert_eq!(
+        eval(
+            r#"
+            var gx = 1;
+            function grandparent() {
+                var x = 10;
+                function parent() {
+                    var makeChild = () => () => [x, gx].join(":");
+                    var grandchild = makeChild();
+                    var before = grandchild();
+                    eval("var x = 20; var gx = 2;");
+                    var after = grandchild();
+                    return before + "|" + after;
+                }
+                return parent() + "|" + x + ":" + gx;
+            }
+            grandparent();
+            "#
+        ),
+        Ok(Value::string("10:1|20:2|10:1".into()))
+    );
+}
+
+#[test]
+fn sibling_closure_observes_eval_var_creation_and_subsequent_delete() {
+    assert_eq!(
+        eval(
+            r#"
+            var x = 100;
+            function host() {
+                var readX = () => x;
+                var initial = readX();
+                eval("var x = 1");
+                var shadowed = readX();
+                var deleted = eval("delete x");
+                var restored = readX();
+                return [initial, shadowed, deleted, restored].join(":");
+            }
+            function hostLexical() {
+                let y = 50;
+                function inner() {
+                    var readY = () => y;
+                    var initial = readY();
+                    eval("var y = 7");
+                    var shadowed = readY();
+                    var deleted = eval("delete y");
+                    var restored = readY();
+                    return [initial, shadowed, deleted, restored].join(":");
+                }
+                return inner();
+            }
+            host() + "|" + hostLexical();
+            "#
+        ),
+        Ok(Value::string("100:1:true:100|50:7:true:50".into()))
+    );
+}
+
+#[test]
+fn parent_eval_cannot_shadow_or_delete_own_param_or_hoisted_var_captured_by_closure() {
+    assert_eq!(
+        eval(
+            r#"
+            function parent(p) {
+                var v = 10;
+                var reader = () => p + ":" + v;
+                var before = reader();
+                var delRes = eval("var p = 30; var v = 20; [delete p, delete v].join(',')");
+                var after = reader();
+                return [before, delRes, after].join("|");
+            }
+            parent(5);
+            "#
+        ),
+        Ok(Value::string("5:10|false,false|30:20".into()))
+    );
+}
