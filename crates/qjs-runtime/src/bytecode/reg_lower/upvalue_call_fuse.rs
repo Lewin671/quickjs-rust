@@ -54,12 +54,11 @@ fn reg_inst_written_local_slot(inst: RegInst) -> Option<Option<usize>> {
         | RegOp::AssignLocal
         | RegOp::StoreConstLocal
         | RegOp::ClearLocal
-        | RegOp::AppendStringLiteralLocal
         | RegOp::UpdateLocal => Some(Some(usize::from(inst.a))),
 
-        RegOp::StoreGlobalSloppy | RegOp::StoreLocalOrGlobalSloppy => {
-            Some(Some(usize::from(inst.b)))
-        }
+        RegOp::StoreGlobalSloppy
+        | RegOp::StoreLocalOrGlobalSloppy
+        | RegOp::AppendStringLiteralLocal => Some(Some(usize::from(inst.b))),
 
         RegOp::UpdateGlobal => Some(((inst.flags >> 2) != 0).then_some(usize::from(inst.b))),
 

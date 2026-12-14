@@ -249,6 +249,24 @@ fn call_local_and_call_global_temp_const_args_self_rec_and_tdz_safety() {
          outerTryFinally()",
         "20:4:13",
     );
+
+    // 8. P0-1 regression: `RegOp::AppendStringLiteralLocal` writes local slot `inst.b`
+    //    (not `inst.a`), so `f += "!"` inside a mutator must disqualify `f`.
+    result(
+        "function directAppendMutator() { \
+           function f(x) { return x; } \
+           function mutator() { f += '!'; } \
+           return f((mutator(), 5)); \
+         } \
+         function siblingAppendMutator() { \
+           function f(x) { return x; } \
+           function mutator() { f += '!'; } \
+           function caller(a) { return f((mutator(), a)); } \
+           return caller(5); \
+         } \
+         directAppendMutator() + ':' + siblingAppendMutator()",
+        "5:5",
+    );
 }
 
 #[cfg(feature = "perf-counters")]
