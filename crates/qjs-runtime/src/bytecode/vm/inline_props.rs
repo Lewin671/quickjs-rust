@@ -667,10 +667,11 @@ fn finish_set_named_keep_result(
     store_slot(&mut regs[dst as usize], out);
 }
 
-/// Single Tier-B out-of-line handler for `SetPropNamed` (ordinary + fused
-/// `this`/local receiver and value variants).
+/// Out-of-line 3-GPR helper for `SetPropNamed` with `FLAG_SET_NAMED_OBJ_THIS`
+/// (`this.prop = val`), keeping the ordinary `try_fast_set_named` hot path
+/// compact by avoiding a second inline `NamedPropertyCache` write expansion.
 #[inline(never)]
-pub(super) fn try_fast_set_named<'s, 'c, const SLOW: bool>(
+fn try_fast_set_named_this<'s, 'c, const SLOW: bool>(
     mut regs: RegWindow<'s, '_>,
     frame: super::unchecked::FrameRef<'s, 'c>,
     inst: OpInst<'s, 'c, { RegOp::SetPropNamed as u8 }>,
@@ -680,80 +681,93 @@ pub(super) fn try_fast_set_named<'s, 'c, const SLOW: bool>(
     let Some(cache) = site.cache.as_ref() else {
         return false;
     };
-    let active = frame.active_ref().get();
     let meta = frame.meta();
+    if (meta.header_flags() & DIRECT_EVAL_WITH_STACK) != 0 {
+        return false;
+    }
+    let Some(receiver_val) = meta.initialized_receiver() else {
+        return false;
+    };
+    let Some(receiver) = receiver_val.as_object() else {
+        return false;
+    };
+    if receiver.blocks_inline_object_write() {
+        return false;
+    }
     let raw = inst.raw();
     let dst = raw.a;
     let obj_reg = raw.b;
     let val_reg = inst.reg_c().raw_u16();
     let flags = raw.flags;
-    let regs = regs.as_slice_mut(&tables);
     let discard_res = (flags & FLAG_SET_DISCARD) != 0;
-    let obj_is_local = (flags & FLAG_SET_NAMED_OBJ_LOCAL) != 0;
-    let obj_is_this = (flags & FLAG_SET_NAMED_OBJ_THIS) != 0;
     let val_is_local = (flags & FLAG_SET_NAMED_VAL_LOCAL) != 0;
-    const HOT_STATIC_ORDINARY_MASK: u8 = FLAG_SET_NAMED_STATIC | FLAG_SET_NAMED_OBJ_THIS;
-    if SLOW || (flags & HOT_STATIC_ORDINARY_MASK) != FLAG_SET_NAMED_STATIC {
-        let is_static = !SLOW && (flags & FLAG_SET_NAMED_STATIC) != 0;
-        if is_static {
+    if val_is_local {
+        let active = frame.active_ref().get();
+        if !SLOW && (flags & FLAG_SET_NAMED_STATIC) != 0 {
             #[cfg(debug_assertions)]
             {
                 active.debug_assert_segment_authority_intact();
-                if val_is_local {
-                    debug_assert!(active.debug_fast_read_slot(val_reg as usize));
-                }
+                debug_assert!(active.debug_fast_read_slot(val_reg as usize));
             }
-        } else if val_is_local {
+        } else {
             cold_if_fast::<SLOW>();
             if !fast_read_slot_128(active, val_reg) {
                 return false;
             }
         }
-        if obj_is_this {
-            if (meta.header_flags() & DIRECT_EVAL_WITH_STACK) != 0 {
-                return false;
+    }
+    let regs = regs.as_slice_mut(&tables);
+    let val_is_heap = regs[val_reg as usize].is_heap_value();
+    if discard_res && !val_is_local && val_is_heap {
+        let value = std::mem::replace(&mut regs[val_reg as usize], Value::undefined());
+        return match cache.write_non_global_owned_in_domain(meta.domain(), receiver, value) {
+            Ok(OwnDataPropertyWrite::Written) => true,
+            Ok(_) => unreachable!("write_owned only returns Written"),
+            Err(restored) => {
+                regs[val_reg as usize] = restored;
+                false
             }
-            let Some(receiver_val) = meta.initialized_receiver() else {
-                return false;
-            };
-            let Some(receiver) = receiver_val.as_object() else {
-                return false;
-            };
-            if receiver.blocks_inline_object_write() {
-                return false;
-            }
-            let val_is_heap = regs[val_reg as usize].is_heap_value();
-            if discard_res && !val_is_local && val_is_heap {
-                let value = std::mem::replace(&mut regs[val_reg as usize], Value::undefined());
-                return match cache.write_non_global_owned_in_domain(meta.domain(), receiver, value)
-                {
-                    Ok(OwnDataPropertyWrite::Written) => true,
-                    Ok(_) => unreachable!("write_owned only returns Written"),
-                    Err(restored) => {
-                        regs[val_reg as usize] = restored;
-                        false
-                    }
-                };
-            }
-            if let Some(OwnDataPropertyWrite::Written) =
-                cache.write_non_global_in_domain(meta.domain(), receiver, &regs[val_reg as usize])
-            {
-                if !discard_res {
-                    finish_set_named_keep_result(regs, dst, obj_reg, val_reg, false, val_is_local);
-                }
-                return true;
-            }
-            return false;
+        };
+    }
+    if let Some(OwnDataPropertyWrite::Written) =
+        cache.write_non_global_in_domain(meta.domain(), receiver, &regs[val_reg as usize])
+    {
+        if !discard_res {
+            finish_set_named_keep_result(regs, dst, obj_reg, val_reg, false, val_is_local);
         }
-        if !is_static && obj_is_local {
-            cold_if_fast::<SLOW>();
-            if !fast_read_slot_128(active, obj_reg) {
-                return try_fast_set_named_captured(
-                    regs, active, meta, dst, obj_reg, val_reg, cache, flags,
-                );
-            }
-        }
-    } else {
+        return true;
+    }
+    false
+}
+
+/// Single Tier-B out-of-line handler for `SetPropNamed` (ordinary + fused
+/// `this`/local receiver and value variants).
+#[inline(never)]
+pub(super) fn try_fast_set_named<'s, 'c, const SLOW: bool>(
+    mut regs: RegWindow<'s, '_>,
+    frame: super::unchecked::FrameRef<'s, 'c>,
+    inst: OpInst<'s, 'c, { RegOp::SetPropNamed as u8 }>,
+) -> bool {
+    let raw = inst.raw();
+    let flags = raw.flags;
+    if (flags & FLAG_SET_NAMED_OBJ_THIS) != 0 {
+        return try_fast_set_named_this::<SLOW>(regs, frame, inst);
+    }
+    let tables = frame.tables();
+    let site = tables.named_set_site_at(inst.named_set_site_imm());
+    let Some(cache) = site.cache.as_ref() else {
+        return false;
+    };
+    let active = frame.active_ref().get();
+    let meta = frame.meta();
+    let dst = raw.a;
+    let obj_reg = raw.b;
+    let val_reg = inst.reg_c().raw_u16();
+    let regs = regs.as_slice_mut(&tables);
+    let discard_res = (flags & FLAG_SET_DISCARD) != 0;
+    let obj_is_local = (flags & FLAG_SET_NAMED_OBJ_LOCAL) != 0;
+    let val_is_local = (flags & FLAG_SET_NAMED_VAL_LOCAL) != 0;
+    if !SLOW && (flags & FLAG_SET_NAMED_STATIC) != 0 {
         #[cfg(debug_assertions)]
         {
             active.debug_assert_segment_authority_intact();
@@ -762,6 +776,21 @@ pub(super) fn try_fast_set_named<'s, 'c, const SLOW: bool>(
             }
             if obj_is_local {
                 debug_assert!(active.debug_fast_read_slot(obj_reg as usize));
+            }
+        }
+    } else {
+        if val_is_local {
+            cold_if_fast::<SLOW>();
+            if !fast_read_slot_128(active, val_reg) {
+                return false;
+            }
+        }
+        if obj_is_local {
+            cold_if_fast::<SLOW>();
+            if !fast_read_slot_128(active, obj_reg) {
+                return try_fast_set_named_captured(
+                    regs, active, meta, dst, obj_reg, val_reg, cache, flags,
+                );
             }
         }
     }

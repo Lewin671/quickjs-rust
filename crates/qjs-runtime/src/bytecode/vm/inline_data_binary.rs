@@ -22,9 +22,10 @@ use crate::bytecode::frame_bank::{
     clear_slot, store_bool_slot, store_number_slot, store_slot,
 };
 use crate::bytecode::reg_code::{
-    FLAG_BIN_ASSIGN_DST, FLAG_BIN_LHS_LOCAL, FLAG_BIN_OP_MASK, FLAG_BIN_RHS_LOCAL,
-    FLAG_CMP_LHS_LOCAL, FLAG_CMP_OP_MASK, FLAG_CMP_POP_FALLTHROUGH, FLAG_CMP_RHS_LOCAL,
-    FLAG_SPEC_BIN_STATIC, FLAG_SPEC_CMP_STATIC, RegOp, decode_binary_op,
+    FLAG_BIN_ASSIGN_DST, FLAG_BIN_CONST_STATIC, FLAG_BIN_LHS_LOCAL, FLAG_BIN_OP_MASK,
+    FLAG_BIN_RHS_LOCAL, FLAG_CMP_CONST_STATIC, FLAG_CMP_LHS_LOCAL, FLAG_CMP_OP_MASK,
+    FLAG_CMP_POP_FALLTHROUGH, FLAG_CMP_RHS_LOCAL, FLAG_SPEC_BIN_STATIC, FLAG_SPEC_CMP_STATIC,
+    RegOp, decode_binary_op,
 };
 
 #[inline(always)]
@@ -244,7 +245,6 @@ pub(in crate::bytecode::vm) fn try_strict_eq_fast(left: &Value, right: &Value) -
 /// handles `FAST_CAPTURED_CELLS` numeric reads into fast/temp destinations as
 /// a tiny leaf path and sibling-tail-calls `try_binary_miss_cold` for partial
 /// masks, non-number ops, and captured/global fallbacks.
-#[cold]
 #[inline(never)]
 pub(in crate::bytecode::vm) fn try_binary_miss<'s, 'c>(
     mut regs: RegWindow<'s, '_>,
@@ -431,7 +431,7 @@ pub(in crate::bytecode::vm) fn try_binary_const_miss<'s, 'c>(
 ) -> bool {
     let raw = inst.raw();
     let flags = if raw.op == RegOp::BinaryConst {
-        raw.flags
+        raw.flags & !FLAG_BIN_CONST_STATIC
     } else {
         raw.flags & !FLAG_SPEC_BIN_STATIC
     };
@@ -487,7 +487,7 @@ fn try_binary_const_miss_cold<'s, 'c>(
     let constants = tables.constants();
     let raw = inst.raw();
     let flags = if raw.op == RegOp::BinaryConst {
-        raw.flags
+        raw.flags & !FLAG_BIN_CONST_STATIC
     } else {
         raw.flags & !FLAG_SPEC_BIN_STATIC
     };
@@ -671,7 +671,7 @@ pub(in crate::bytecode::vm) fn try_compare_const_jump_false_general<'s, 'c>(
     let flags = if raw.op == RegOp::CmpConstStrictEqJumpFalse {
         raw.flags & !FLAG_SPEC_CMP_STATIC
     } else {
-        raw.flags
+        raw.flags & !FLAG_CMP_CONST_STATIC
     };
     let op_code = flags & FLAG_CMP_OP_MASK;
     let lhs_local = (flags & FLAG_CMP_LHS_LOCAL) != 0;

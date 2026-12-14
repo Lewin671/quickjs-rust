@@ -25,7 +25,7 @@ use crate::{
 
 use super::frame_bank::{
     CONSTRUCT, clear_slot, drop_value_fast, receiver_for_used_this, store_into_undefined_slot,
-    store_slot,
+    store_number_slot, store_slot,
 };
 use super::frame_stack::FrameExit;
 use super::vm::Vm;
@@ -52,10 +52,19 @@ pub(super) fn try_guarded_math_unary_in_regs(regs: &mut [Value], dst: u16, base:
         && let Some(argument) = (regs[(base + 2) as usize]).as_number()
         && let Some(result) = math_unary(native, argument)
     {
-        let _ = std::mem::replace(&mut regs[base as usize], Value::undefined());
-        let _ = std::mem::replace(&mut regs[(base + 1) as usize], Value::undefined());
-        let _ = std::mem::replace(&mut regs[(base + 2) as usize], Value::undefined());
-        store_slot(&mut regs[dst as usize], Value::number(result));
+        let old_arg = std::mem::replace(&mut regs[(base + 2) as usize], Value::undefined());
+        debug_assert!(!old_arg.is_heap_value());
+        std::mem::forget(old_arg);
+        clear_slot(&mut regs[(base + 1) as usize]);
+        if dst == base {
+            store_number_slot(&mut regs[base as usize], result);
+        } else {
+            clear_slot(&mut regs[base as usize]);
+            let dst_slot = &mut regs[dst as usize];
+            if !dst_slot.overwrite_if_number(result) {
+                store_number_slot(dst_slot, result);
+            }
+        }
         #[cfg(test)]
         GUARDED_MATH_UNARY_HITS.with(|hits| hits.set(hits.get() + 1));
         return true;

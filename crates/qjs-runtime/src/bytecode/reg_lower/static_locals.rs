@@ -122,13 +122,14 @@
 use crate::bytecode::binding_plan::BindingPlan;
 use crate::bytecode::ir::{CatchScope, Local};
 use crate::bytecode::reg_code::{
-    FLAG_BIN_ASSIGN_DST, FLAG_BIN_LHS_LOCAL, FLAG_BIN_RHS_LOCAL, FLAG_CMP_LHS_LOCAL,
-    FLAG_CMP_RHS_LOCAL, FLAG_DST_ASSIGN_LOCAL, FLAG_GET_ASSIGN_DST, FLAG_GET_KEY_LOCAL,
-    FLAG_GET_NAMED_STATIC, FLAG_GET_OBJ_LOCAL, FLAG_GET_PROP_STATIC, FLAG_LOCAL_OP_STATIC,
-    FLAG_SET_KEY_LOCAL, FLAG_SET_NAMED_OBJ_LOCAL, FLAG_SET_NAMED_STATIC, FLAG_SET_NAMED_VAL_LOCAL,
-    FLAG_SET_OBJ_LOCAL, FLAG_SET_PROP_STATIC, FLAG_SET_VAL_LOCAL, FLAG_SPEC_BIN_STATIC,
-    FLAG_SPEC_CMP_STATIC, FLAG_SRC_LOCAL, FLAG_SRC_STATIC, FLAG_STORE_CONST_ASSIGN,
-    FLAG_UPDATE_STATIC, NO_REG, RegInst, RegOp, TryHandlerDef,
+    BIN_STATIC_IMM, FLAG_BIN_ASSIGN_DST, FLAG_BIN_CONST_STATIC, FLAG_BIN_LHS_LOCAL,
+    FLAG_BIN_RHS_LOCAL, FLAG_CMP_CONST_STATIC, FLAG_CMP_LHS_LOCAL, FLAG_CMP_RHS_LOCAL,
+    FLAG_DST_ASSIGN_LOCAL, FLAG_GET_ASSIGN_DST, FLAG_GET_KEY_LOCAL, FLAG_GET_NAMED_STATIC,
+    FLAG_GET_OBJ_LOCAL, FLAG_GET_PROP_STATIC, FLAG_LOCAL_OP_STATIC, FLAG_SET_KEY_LOCAL,
+    FLAG_SET_NAMED_OBJ_LOCAL, FLAG_SET_NAMED_STATIC, FLAG_SET_NAMED_VAL_LOCAL, FLAG_SET_OBJ_LOCAL,
+    FLAG_SET_PROP_STATIC, FLAG_SET_VAL_LOCAL, FLAG_SPEC_BIN_STATIC, FLAG_SPEC_CMP_STATIC,
+    FLAG_SRC_LOCAL, FLAG_SRC_STATIC, FLAG_STORE_CONST_ASSIGN, FLAG_UNARY_SRC_LOCAL,
+    FLAG_UNARY_STATIC, FLAG_UPDATE_STATIC, NO_REG, RegInst, RegOp, TryHandlerDef,
 };
 use crate::bytecode::vm::unchecked::VerifyError;
 
@@ -433,15 +434,25 @@ pub(in crate::bytecode) fn compute_reg_must_init(
     in_masks.into_iter().map(|m| m.unwrap_or(0)).collect()
 }
 
+/// Encoding of a compile-time static local-authority stamp on a `RegInst`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::bytecode) enum StaticMark {
+    /// Bit in `inst.flags`.
+    Flag(u8),
+    /// `inst.imm == BIN_STATIC_IMM` on `RegOp::Binary` (whose `flags` uses all 8 bits).
+    BinaryImm,
+}
+
 /// Checks whether a single instruction's local operands satisfy static
-/// authority & must-init requirements, returning `Ok(Some(static_flag_bit))`
-/// when stampable, `Ok(None)` when the opcode has no static flag, or
-/// `Err(failing_slot)` when a local operand is not statically proven.
+/// authority & must-init requirements, returning `Ok(Some(mark))`
+/// when stampable, `Ok(None)` when the opcode has no static stamp (or has no
+/// local operand where required), or `Err(failing_slot)` when a local operand
+/// is not statically proven.
 fn check_inst_static_eligibility(
     inst: RegInst,
     init_mask: u128,
     proof: &StaticLocalProof,
-) -> Result<Option<u8>, u16> {
+) -> Result<Option<StaticMark>, u16> {
     let check_read = |slot: u16| -> Result<(), u16> {
         let bit = slot_bit(slot);
         if bit != 0 && (proof.read_eligible & init_mask & bit) != 0 {
@@ -470,7 +481,7 @@ fn check_inst_static_eligibility(
     match inst.op {
         RegOp::LoadLocal => {
             check_read(inst.b)?;
-            Ok(Some(FLAG_LOCAL_OP_STATIC))
+            Ok(Some(StaticMark::Flag(FLAG_LOCAL_OP_STATIC)))
         }
         RegOp::StoreLocal => {
             // Only stamp when `dst` is ALREADY initialized so `local_init_mask`
@@ -479,14 +490,14 @@ fn check_inst_static_eligibility(
             if (inst.flags & FLAG_SRC_LOCAL) != 0 {
                 check_read(inst.b)?;
             }
-            Ok(Some(FLAG_LOCAL_OP_STATIC))
+            Ok(Some(StaticMark::Flag(FLAG_LOCAL_OP_STATIC)))
         }
         RegOp::AssignLocal => {
             check_assign(inst.a)?;
             if (inst.flags & FLAG_SRC_LOCAL) != 0 {
                 check_read(inst.b)?;
             }
-            Ok(Some(FLAG_LOCAL_OP_STATIC))
+            Ok(Some(StaticMark::Flag(FLAG_LOCAL_OP_STATIC)))
         }
         RegOp::StoreConstLocal => {
             if (inst.flags & FLAG_STORE_CONST_ASSIGN) != 0 {
@@ -494,11 +505,11 @@ fn check_inst_static_eligibility(
             } else {
                 check_read(inst.a)?;
             }
-            Ok(Some(FLAG_LOCAL_OP_STATIC))
+            Ok(Some(StaticMark::Flag(FLAG_LOCAL_OP_STATIC)))
         }
         RegOp::UpdateLocal => {
             check_update(inst.a)?;
-            Ok(Some(FLAG_UPDATE_STATIC))
+            Ok(Some(StaticMark::Flag(FLAG_UPDATE_STATIC)))
         }
         RegOp::Add | RegOp::Sub | RegOp::Mul => {
             if (inst.flags & FLAG_BIN_LHS_LOCAL) != 0 {
@@ -510,7 +521,19 @@ fn check_inst_static_eligibility(
             if (inst.flags & FLAG_BIN_ASSIGN_DST) != 0 {
                 check_assign(inst.a)?;
             }
-            Ok(Some(FLAG_SPEC_BIN_STATIC))
+            Ok(Some(StaticMark::Flag(FLAG_SPEC_BIN_STATIC)))
+        }
+        RegOp::Binary => {
+            if (inst.flags & FLAG_BIN_LHS_LOCAL) != 0 {
+                check_read(inst.b)?;
+            }
+            if (inst.flags & FLAG_BIN_RHS_LOCAL) != 0 {
+                check_read(inst.c)?;
+            }
+            if (inst.flags & FLAG_BIN_ASSIGN_DST) != 0 {
+                check_assign(inst.a)?;
+            }
+            Ok(Some(StaticMark::BinaryImm))
         }
         RegOp::AddConst | RegOp::StrictEqConst => {
             if (inst.flags & FLAG_BIN_LHS_LOCAL) != 0 {
@@ -519,7 +542,16 @@ fn check_inst_static_eligibility(
             if (inst.flags & FLAG_BIN_ASSIGN_DST) != 0 {
                 check_assign(inst.a)?;
             }
-            Ok(Some(FLAG_SPEC_BIN_STATIC))
+            Ok(Some(StaticMark::Flag(FLAG_SPEC_BIN_STATIC)))
+        }
+        RegOp::BinaryConst => {
+            if (inst.flags & FLAG_BIN_LHS_LOCAL) != 0 {
+                check_read(inst.b)?;
+            }
+            if (inst.flags & FLAG_BIN_ASSIGN_DST) != 0 {
+                check_assign(inst.a)?;
+            }
+            Ok(Some(StaticMark::Flag(FLAG_BIN_CONST_STATIC)))
         }
         RegOp::CmpLtJumpFalse => {
             if (inst.flags & FLAG_CMP_LHS_LOCAL) != 0 {
@@ -528,13 +560,33 @@ fn check_inst_static_eligibility(
             if (inst.flags & FLAG_CMP_RHS_LOCAL) != 0 {
                 check_read(inst.c)?;
             }
-            Ok(Some(FLAG_SPEC_CMP_STATIC))
+            Ok(Some(StaticMark::Flag(FLAG_SPEC_CMP_STATIC)))
         }
         RegOp::CmpConstStrictEqJumpFalse => {
             if (inst.flags & FLAG_CMP_LHS_LOCAL) != 0 {
                 check_read(inst.b)?;
             }
-            Ok(Some(FLAG_SPEC_CMP_STATIC))
+            Ok(Some(StaticMark::Flag(FLAG_SPEC_CMP_STATIC)))
+        }
+        RegOp::CompareConstJumpFalse => {
+            if (inst.flags & FLAG_CMP_LHS_LOCAL) != 0 {
+                check_read(inst.b)?;
+            }
+            Ok(Some(StaticMark::Flag(FLAG_CMP_CONST_STATIC)))
+        }
+        RegOp::Unary => {
+            let src_local = (inst.flags & FLAG_UNARY_SRC_LOCAL) != 0;
+            let assign_dst = (inst.flags & FLAG_DST_ASSIGN_LOCAL) != 0;
+            if !src_local && !assign_dst {
+                return Ok(None);
+            }
+            if src_local {
+                check_read(inst.b)?;
+            }
+            if assign_dst {
+                check_assign(inst.a)?;
+            }
+            Ok(Some(StaticMark::Flag(FLAG_UNARY_STATIC)))
         }
         RegOp::GetPropNamed | RegOp::GetPropIndex => {
             let assign_dst = (inst.flags & FLAG_DST_ASSIGN_LOCAL) != 0;
@@ -548,14 +600,14 @@ fn check_inst_static_eligibility(
             if obj_local {
                 check_read(inst.c)?;
             }
-            Ok(Some(FLAG_GET_NAMED_STATIC))
+            Ok(Some(StaticMark::Flag(FLAG_GET_NAMED_STATIC)))
         }
         RegOp::GetThisPropNamed => {
             if (inst.flags & FLAG_DST_ASSIGN_LOCAL) == 0 {
                 return Ok(None);
             }
             check_assign(inst.a)?;
-            Ok(Some(FLAG_GET_NAMED_STATIC))
+            Ok(Some(StaticMark::Flag(FLAG_GET_NAMED_STATIC)))
         }
         RegOp::GetProp => {
             if (inst.flags & FLAG_GET_OBJ_LOCAL) != 0 {
@@ -567,7 +619,7 @@ fn check_inst_static_eligibility(
             if (inst.flags & FLAG_GET_ASSIGN_DST) != 0 {
                 check_assign(inst.a)?;
             }
-            Ok(Some(FLAG_GET_PROP_STATIC))
+            Ok(Some(StaticMark::Flag(FLAG_GET_PROP_STATIC)))
         }
         RegOp::SetProp => {
             if (inst.flags & FLAG_SET_OBJ_LOCAL) != 0 {
@@ -579,7 +631,7 @@ fn check_inst_static_eligibility(
             if (inst.flags & FLAG_SET_VAL_LOCAL) != 0 {
                 check_read(inst.c)?;
             }
-            Ok(Some(FLAG_SET_PROP_STATIC))
+            Ok(Some(StaticMark::Flag(FLAG_SET_PROP_STATIC)))
         }
         RegOp::SetPropNamed | RegOp::SetPropIndex => {
             let obj_local = (inst.flags & FLAG_SET_NAMED_OBJ_LOCAL) != 0;
@@ -593,7 +645,7 @@ fn check_inst_static_eligibility(
             if val_local {
                 check_read(inst.c)?;
             }
-            Ok(Some(FLAG_SET_NAMED_STATIC))
+            Ok(Some(StaticMark::Flag(FLAG_SET_NAMED_STATIC)))
         }
         RegOp::JumpIfFalse
         | RegOp::JumpIfTrue
@@ -604,13 +656,14 @@ fn check_inst_static_eligibility(
                 return Ok(None);
             }
             check_read(inst.a)?;
-            Ok(Some(FLAG_SRC_STATIC))
+            Ok(Some(StaticMark::Flag(FLAG_SRC_STATIC)))
         }
         _ => Ok(None),
     }
 }
 
-/// Returns the static flag bit currently set on `inst`, if any.
+/// Returns the static flag bit in `inst.flags` for `op`, or `0` if `op` uses no
+/// `inst.flags` static bit (note: `RegOp::Binary` uses `inst.imm == BIN_STATIC_IMM`).
 pub(in crate::bytecode) const fn static_flag_bit_for_op(op: RegOp) -> u8 {
     match op {
         RegOp::LoadLocal | RegOp::StoreLocal | RegOp::AssignLocal | RegOp::StoreConstLocal => {
@@ -620,7 +673,10 @@ pub(in crate::bytecode) const fn static_flag_bit_for_op(op: RegOp) -> u8 {
         RegOp::Add | RegOp::Sub | RegOp::Mul | RegOp::AddConst | RegOp::StrictEqConst => {
             FLAG_SPEC_BIN_STATIC
         }
+        RegOp::BinaryConst => FLAG_BIN_CONST_STATIC,
         RegOp::CmpLtJumpFalse | RegOp::CmpConstStrictEqJumpFalse => FLAG_SPEC_CMP_STATIC,
+        RegOp::CompareConstJumpFalse => FLAG_CMP_CONST_STATIC,
+        RegOp::Unary => FLAG_UNARY_STATIC,
         RegOp::GetPropNamed | RegOp::GetThisPropNamed | RegOp::GetPropIndex => {
             FLAG_GET_NAMED_STATIC
         }
@@ -636,8 +692,41 @@ pub(in crate::bytecode) const fn static_flag_bit_for_op(op: RegOp) -> u8 {
     }
 }
 
-/// Stamps `FLAG_*_STATIC` bits onto the final post-peephole, post-specialized
-/// `RegInst` slice.
+/// Returns the static mark encoding supported by `op`, if any.
+pub(in crate::bytecode) const fn static_mark_for_op(op: RegOp) -> Option<StaticMark> {
+    if matches!(op, RegOp::Binary) {
+        return Some(StaticMark::BinaryImm);
+    }
+    let bit = static_flag_bit_for_op(op);
+    if bit != 0 {
+        Some(StaticMark::Flag(bit))
+    } else {
+        None
+    }
+}
+
+/// Returns `true` iff `inst` currently carries a static local-authority stamp.
+#[inline]
+pub(in crate::bytecode) const fn is_inst_statically_stamped(inst: RegInst) -> bool {
+    match static_mark_for_op(inst.op) {
+        Some(StaticMark::Flag(bit)) => (inst.flags & bit) != 0,
+        Some(StaticMark::BinaryImm) => inst.imm == BIN_STATIC_IMM,
+        None => false,
+    }
+}
+
+/// Clears any static local-authority stamp on `inst`.
+#[inline]
+pub(in crate::bytecode) fn clear_inst_static_stamp(inst: &mut RegInst) {
+    match static_mark_for_op(inst.op) {
+        Some(StaticMark::Flag(bit)) => inst.flags &= !bit,
+        Some(StaticMark::BinaryImm) => inst.imm = 0,
+        None => {}
+    }
+}
+
+/// Stamps `FLAG_*_STATIC` bits (and `BIN_STATIC_IMM` on `RegOp::Binary`) onto
+/// the final post-peephole, post-specialized `RegInst` slice.
 pub(in crate::bytecode) fn stamp_static_local_flags(
     insts: &mut [RegInst],
     iter_scopes: &[Box<[usize]>],
@@ -649,8 +738,25 @@ pub(in crate::bytecode) fn stamp_static_local_flags(
     }
     let must_init = compute_reg_must_init(insts, iter_scopes, try_handlers, proof.entry_init);
     for (pc, inst) in insts.iter_mut().enumerate() {
-        if let Ok(Some(bit)) = check_inst_static_eligibility(*inst, must_init[pc], proof) {
-            inst.flags |= bit;
+        match check_inst_static_eligibility(*inst, must_init[pc], proof) {
+            Ok(Some(StaticMark::Flag(bit))) => {
+                debug_assert_eq!(
+                    inst.flags & bit,
+                    0,
+                    "static flag bit {bit:#x} already set before stamping on {:?} at pc {pc}",
+                    inst.op
+                );
+                inst.flags |= bit;
+            }
+            Ok(Some(StaticMark::BinaryImm)) => {
+                debug_assert_eq!(
+                    inst.imm, 0,
+                    "Binary.imm ({}) already non-zero before stamping at pc {pc}",
+                    inst.imm
+                );
+                inst.imm = BIN_STATIC_IMM;
+            }
+            _ => {}
         }
     }
     super::branch_diversity::preserve_repeating_pair_branch_diversity(insts, try_handlers);
@@ -658,11 +764,11 @@ pub(in crate::bytecode) fn stamp_static_local_flags(
 
 /// Load-time verification called by `VerifiedInsts::verify*` (in both debug
 /// and release builds): re-runs `compute_reg_must_init` and
-/// `check_inst_static_eligibility` to reject any `FLAG_*_STATIC` bit that is
-/// not justified by `proof` and the final instruction stream (catching
-/// post-stamping mutations, hand-crafted/corrupted bytecode, and flag-bit
-/// conflicts; because it shares the eligibility helper with stamping, it does
-/// not independently prove the stamping judgement itself).
+/// `check_inst_static_eligibility` to reject any `FLAG_*_STATIC` bit or
+/// `RegOp::Binary` `imm` stamp that is not justified by `proof` and the final
+/// instruction stream (catching post-stamping mutations, hand-crafted/corrupted
+/// bytecode, and flag-bit conflicts; because it shares the eligibility helper
+/// with stamping, it does not independently prove the stamping judgement itself).
 pub(in crate::bytecode) fn verify_static_local_flags(
     insts: &[RegInst],
     iter_scopes: &[Box<[usize]>],
@@ -671,21 +777,40 @@ pub(in crate::bytecode) fn verify_static_local_flags(
 ) -> Result<(), VerifyError> {
     let Some(proof) = proof.filter(|p| p.allow_static_locals) else {
         for (pc, inst) in insts.iter().enumerate() {
-            let static_bit = static_flag_bit_for_op(inst.op);
-            if static_bit != 0 && (inst.flags & static_bit) != 0 {
-                return Err(VerifyError::InvalidStaticLocalFlag { pc, slot: inst.a });
+            match static_mark_for_op(inst.op) {
+                Some(StaticMark::Flag(static_bit)) if (inst.flags & static_bit) != 0 => {
+                    return Err(VerifyError::InvalidStaticLocalFlag { pc, slot: inst.a });
+                }
+                Some(StaticMark::BinaryImm) if inst.imm != 0 => {
+                    return Err(VerifyError::InvalidStaticLocalFlag { pc, slot: inst.a });
+                }
+                _ => {}
             }
         }
         return Ok(());
     };
     let must_init = compute_reg_must_init(insts, iter_scopes, try_handlers, proof.entry_init);
     for (pc, &inst) in insts.iter().enumerate() {
-        let static_bit = static_flag_bit_for_op(inst.op);
-        if static_bit == 0 || (inst.flags & static_bit) == 0 {
-            continue;
-        }
+        let expected_mark = match static_mark_for_op(inst.op) {
+            Some(StaticMark::Flag(static_bit)) => {
+                if (inst.flags & static_bit) == 0 {
+                    continue;
+                }
+                StaticMark::Flag(static_bit)
+            }
+            Some(StaticMark::BinaryImm) => {
+                if inst.imm == 0 {
+                    continue;
+                }
+                if inst.imm != BIN_STATIC_IMM {
+                    return Err(VerifyError::InvalidStaticLocalFlag { pc, slot: inst.a });
+                }
+                StaticMark::BinaryImm
+            }
+            None => continue,
+        };
         match check_inst_static_eligibility(inst, must_init[pc], proof) {
-            Ok(Some(expected)) if expected == static_bit => {}
+            Ok(Some(actual)) if actual == expected_mark => {}
             Ok(_) => return Err(VerifyError::InvalidStaticLocalFlag { pc, slot: inst.a }),
             Err(slot) => return Err(VerifyError::InvalidStaticLocalFlag { pc, slot }),
         }

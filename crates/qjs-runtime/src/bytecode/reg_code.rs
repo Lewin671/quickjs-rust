@@ -34,6 +34,13 @@ pub(super) const FLAG_BIN_ASSIGN_DST: u8 = 0x80;
 /// `AddConst`, `StrictEqConst`), whose embedded `BinaryOp` codes are all `< 16`
 /// (`0, 1, 2, 10`). Masked off before forwarding to generic binary miss/slow paths.
 pub(super) const FLAG_SPEC_BIN_STATIC: u8 = 0x10;
+/// Static local-authority bit for `RegOp::BinaryConst` (bit 6 is unused because
+/// `FLAG_BIN_RHS_LOCAL` is never set on `BinaryConst`). Masked off before
+/// forwarding to generic slow/cold paths.
+pub(super) const FLAG_BIN_CONST_STATIC: u8 = 0x40;
+/// Static local-authority sentinel carried in `RegInst::imm` for `RegOp::Binary`
+/// (whose `flags` byte uses all 8 bits and whose `imm` is otherwise always `0`).
+pub(super) const BIN_STATIC_IMM: u32 = 1;
 
 // Flag bit layout for `RegOp::CompareJumpFalse` and `RegOp::CompareConstJumpFalse`
 // (low 5 bits encode `BinaryOp`, 0..=24).
@@ -45,10 +52,17 @@ pub(super) const FLAG_CMP_POP_FALLTHROUGH: u8 = 0x80;
 /// (`CmpLtJumpFalse` = 16, `CmpConstStrictEqJumpFalse` = 10, both even).
 /// Masked off before forwarding to generic compare miss/slow paths.
 pub(super) const FLAG_SPEC_CMP_STATIC: u8 = 0x01;
+/// Static local-authority bit for `RegOp::CompareConstJumpFalse` (bit 6 is
+/// unused because `FLAG_CMP_RHS_LOCAL` is never set on `CompareConstJumpFalse`).
+/// Masked off before forwarding to generic slow/cold paths.
+pub(super) const FLAG_CMP_CONST_STATIC: u8 = 0x40;
 
 // Flag bit layout for `RegOp::Unary` (low 4 bits encode `UnaryOp`, 0..=6).
 pub(super) const FLAG_UNARY_OP_MASK: u8 = 0x0f;
 pub(super) const FLAG_UNARY_SRC_LOCAL: u8 = 0x10;
+/// Static local-authority bit for `RegOp::Unary` (bit 5 is unused on `Unary`).
+/// Masked off before forwarding to generic slow/cold paths.
+pub(super) const FLAG_UNARY_STATIC: u8 = 0x20;
 
 // Single-source local flag for `Return`, `JumpIfFalse`, `JumpIfTrue`,
 // `JumpIfNotNullish`, `RequireObjectCoercible`, `ToPropertyKeyForAccess`,

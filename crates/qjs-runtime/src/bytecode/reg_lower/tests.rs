@@ -1513,7 +1513,8 @@ fn branch_diversity_preserves_full_stamping_for_negative_cases() {
 #[test]
 fn branch_diversity_exhaustive_signature_and_withhold_cost_match_static_stamping() {
     use super::branch_diversity::{executed_path_signature, withhold_cost};
-    use super::static_locals::static_flag_bit_for_op;
+    use super::static_locals::{StaticMark, static_mark_for_op};
+    use crate::bytecode::reg_code::BIN_STATIC_IMM;
     use crate::bytecode::vm::unchecked::{
         ALL_REG_OPS, is_dispatch_terminator, op_has_jump_target_imm,
     };
@@ -1521,11 +1522,15 @@ fn branch_diversity_exhaustive_signature_and_withhold_cost_match_static_stamping
     assert_eq!(ALL_REG_OPS.len(), (RegOp::Unreachable as usize) + 1);
     let mut priced_count = 0_usize;
     for &op in ALL_REG_OPS {
-        let static_bit = static_flag_bit_for_op(op);
+        let mark = static_mark_for_op(op);
         let in_pair_eligible =
-            static_bit != 0 && !is_dispatch_terminator(op) && !op_has_jump_target_imm(op);
+            mark.is_some() && !is_dispatch_terminator(op) && !op_has_jump_target_imm(op);
         let unstamped = RegInst::full(op, 0, 0, 1, 2, 0);
-        let stamped = RegInst::full(op, static_bit, 0, 1, 2, 0);
+        let stamped = match mark {
+            Some(StaticMark::Flag(bit)) => RegInst::full(op, bit, 0, 1, 2, 0),
+            Some(StaticMark::BinaryImm) => RegInst::full(op, 0, 0, 1, 2, BIN_STATIC_IMM),
+            None => unstamped,
+        };
         let cost_unstamped = withhold_cost(unstamped);
         let cost_stamped = withhold_cost(stamped);
         if in_pair_eligible {
@@ -1547,7 +1552,7 @@ fn branch_diversity_exhaustive_signature_and_withhold_cost_match_static_stamping
             );
         }
 
-        // Bit 15 of `executed_path_signature` tracks static-flag polarity for every RegOp.
+        // Bit 15 of `executed_path_signature` tracks static-stamp polarity for every RegOp.
         assert_eq!(
             executed_path_signature(unstamped) >> 15,
             0,
@@ -1555,12 +1560,177 @@ fn branch_diversity_exhaustive_signature_and_withhold_cost_match_static_stamping
         );
         assert_eq!(
             executed_path_signature(stamped) >> 15,
-            u16::from(static_bit != 0),
-            "{op:?} stamped must set bit 15 iff static_flag_bit_for_op != 0"
+            u16::from(mark.is_some()),
+            "{op:?} stamped must set bit 15 iff static_mark_for_op.is_some()"
         );
     }
     assert_eq!(
-        priced_count, 18,
-        "expected exactly 18 non-jump/non-terminator stampable RegOps"
+        priced_count, 21,
+        "expected exactly 21 non-jump/non-terminator stampable RegOps"
+    );
+}
+
+#[test]
+fn static_local_stamping_covers_binary_binary_const_compare_const_and_unary() {
+    use super::branch_diversity::preserve_repeating_pair_branch_diversity;
+    use crate::bytecode::reg_code::{
+        BIN_STATIC_IMM, FLAG_BIN_ASSIGN_DST, FLAG_BIN_CONST_STATIC, FLAG_BIN_LHS_LOCAL,
+        FLAG_BIN_RHS_LOCAL, FLAG_CMP_CONST_STATIC, FLAG_DST_ASSIGN_LOCAL, FLAG_GET_NAMED_STATIC,
+        FLAG_UNARY_SRC_LOCAL, FLAG_UNARY_STATIC, NO_REG, encode_binary_op,
+    };
+
+    let src = "
+        function calc(a, b) {
+            var x = a | b;
+            var y = x & 255;
+            var z = ~y;
+            if (z <= 0) {
+                return z + y;
+            }
+            return x;
+        }
+        function slowEval(a, b) {
+            var x = a | b;
+            var y = x & 255;
+            var z = ~y;
+            if (false) eval('');
+            if (z <= 0) return z + y;
+            return x;
+        }
+        function slowConst(a) {
+            const c = a | 1;
+            try {
+                c = c & 3;
+                return -1;
+            } catch (e) {
+                return c;
+            }
+        }
+        function slowTdz() {
+            try {
+                return ~u;
+            } catch (e) {
+                let u = 7;
+                return (~u) + (u <= 10 ? 100 : 0);
+            }
+        }
+        function slowWith(obj) {
+            var a = 5;
+            with (obj) {
+                var b = a | 2;
+                var c = b & 15;
+                if (c <= 10) return ~c;
+            }
+            return 0;
+        }
+        [calc(10, 5), slowEval(10, 5), slowConst(4), slowTdz(), slowWith({ a: 8 })].join(',');
+    ";
+    let script = qjs_parser::parse_script(src).expect("script should parse");
+    let top = crate::bytecode::compiler::compile_script(&script).expect("script should compile");
+    let fn_insts = |name: &str| -> &[RegInst] {
+        &top.reg_code
+            .functions
+            .iter()
+            .find(|f| f.name.as_ref().is_some_and(|n| n.eq_str(name)))
+            .unwrap_or_else(|| panic!("missing function {name}"))
+            .bytecode
+            .reg_code
+            .insts
+    };
+
+    let calc_insts = fn_insts("calc");
+    assert!(
+        calc_insts
+            .iter()
+            .any(|i| i.op == RegOp::Binary && i.imm == BIN_STATIC_IMM),
+        "expected Binary to be statically stamped with BIN_STATIC_IMM: {calc_insts:?}"
+    );
+    assert!(
+        calc_insts
+            .iter()
+            .any(|i| i.op == RegOp::BinaryConst && (i.flags & FLAG_BIN_CONST_STATIC) != 0),
+        "expected BinaryConst to be statically stamped: {calc_insts:?}"
+    );
+    assert!(
+        calc_insts
+            .iter()
+            .any(|i| i.op == RegOp::CompareConstJumpFalse && (i.flags & FLAG_CMP_CONST_STATIC) != 0),
+        "expected CompareConstJumpFalse to be statically stamped: {calc_insts:?}"
+    );
+    assert!(
+        calc_insts
+            .iter()
+            .any(|i| i.op == RegOp::Unary && (i.flags & FLAG_UNARY_STATIC) != 0),
+        "expected Unary to be statically stamped: {calc_insts:?}"
+    );
+
+    // Function with direct `eval` must NOT stamp any of the 4 ops.
+    let eval_insts = fn_insts("slowEval");
+    assert!(
+        eval_insts
+            .iter()
+            .filter(|i| i.op == RegOp::Binary)
+            .all(|i| i.imm == 0)
+    );
+    assert!(
+        eval_insts
+            .iter()
+            .filter(|i| i.op == RegOp::BinaryConst)
+            .all(|i| (i.flags & FLAG_BIN_CONST_STATIC) == 0)
+    );
+    assert!(
+        eval_insts
+            .iter()
+            .filter(|i| i.op == RegOp::CompareConstJumpFalse)
+            .all(|i| (i.flags & FLAG_CMP_CONST_STATIC) == 0)
+    );
+    assert!(
+        eval_insts
+            .iter()
+            .filter(|i| i.op == RegOp::Unary)
+            .all(|i| (i.flags & FLAG_UNARY_STATIC) == 0)
+    );
+
+    // Branch diversity clears `Binary.imm = 0` on repeating `(GetPropNamed, Binary)` pairs
+    // when Binary has lower withhold cost (0 local checks vs 1 on GetPropNamed).
+    let mut bin_pairs = Vec::new();
+    for site in 0..3u32 {
+        bin_pairs.push(RegInst::full(
+            RegOp::GetPropNamed,
+            FLAG_GET_NAMED_STATIC,
+            2,
+            NO_REG,
+            0,
+            site,
+        ));
+        bin_pairs.push(RegInst::full(
+            RegOp::Binary,
+            encode_binary_op(qjs_ast::BinaryOp::BitwiseOr),
+            3,
+            3,
+            2,
+            BIN_STATIC_IMM,
+        ));
+    }
+    preserve_repeating_pair_branch_diversity(&mut bin_pairs, &[]);
+    let bin_imms: Vec<u32> = bin_pairs
+        .iter()
+        .filter(|i| i.op == RegOp::Binary)
+        .map(|i| i.imm)
+        .collect();
+    assert_eq!(bin_imms, vec![BIN_STATIC_IMM, 0, BIN_STATIC_IMM]);
+
+    // Check `Unary` with local flags and `Binary` with local flags execute accurately.
+    let _ = (
+        FLAG_BIN_LHS_LOCAL,
+        FLAG_BIN_RHS_LOCAL,
+        FLAG_BIN_ASSIGN_DST,
+        FLAG_UNARY_SRC_LOCAL,
+        FLAG_DST_ASSIGN_LOCAL,
+    );
+    let rt = crate::Runtime::new();
+    assert_eq!(
+        rt.main_realm().eval(src),
+        Ok(Value::string("-1,-1,5,92,-11".into()))
     );
 }

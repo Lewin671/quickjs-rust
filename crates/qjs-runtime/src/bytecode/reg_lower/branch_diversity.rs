@@ -66,14 +66,14 @@
 //! the dynamic-checked local-authority path; it cannot introduce a semantic
 //! divergence or a verification failure.
 
-use super::static_locals::static_flag_bit_for_op;
+use super::static_locals::{clear_inst_static_stamp, is_inst_statically_stamped};
 use crate::bytecode::reg_code::{
-    FLAG_BIN_ASSIGN_DST, FLAG_BIN_LHS_LOCAL, FLAG_BIN_RHS_LOCAL, FLAG_DST_ASSIGN_LOCAL,
-    FLAG_GET_ASSIGN_DST, FLAG_GET_KEY_LOCAL, FLAG_GET_OBJ_LOCAL, FLAG_SET_DISCARD,
-    FLAG_SET_KEY_LOCAL, FLAG_SET_NAMED_OBJ_LOCAL, FLAG_SET_NAMED_OBJ_THIS,
+    FLAG_BIN_ASSIGN_DST, FLAG_BIN_LHS_LOCAL, FLAG_BIN_OP_MASK, FLAG_BIN_RHS_LOCAL,
+    FLAG_DST_ASSIGN_LOCAL, FLAG_GET_ASSIGN_DST, FLAG_GET_KEY_LOCAL, FLAG_GET_OBJ_LOCAL,
+    FLAG_SET_DISCARD, FLAG_SET_KEY_LOCAL, FLAG_SET_NAMED_OBJ_LOCAL, FLAG_SET_NAMED_OBJ_THIS,
     FLAG_SET_NAMED_VAL_LOCAL, FLAG_SET_OBJ_LOCAL, FLAG_SET_VAL_LOCAL, FLAG_SRC_LOCAL,
-    FLAG_UPDATE_OP_MASK, FLAG_UPDATE_POSTFIX, FLAG_UPDATE_PRODUCE_VALUE, NO_REG, RegInst, RegOp,
-    TryHandlerDef,
+    FLAG_UNARY_OP_MASK, FLAG_UNARY_SRC_LOCAL, FLAG_UPDATE_OP_MASK, FLAG_UPDATE_POSTFIX,
+    FLAG_UPDATE_PRODUCE_VALUE, NO_REG, RegInst, RegOp, TryHandlerDef,
 };
 use crate::bytecode::vm::unchecked::{is_dispatch_terminator, op_has_jump_target_imm};
 
@@ -101,8 +101,7 @@ fn breaks_uninterrupted_trajectory(op: RegOp) -> bool {
 /// `StrictEqConst`, `StoreLocal`, `AssignLocal`, `UpdateLocal`), those bits
 /// remain part of the signature so already-divergent runs stay fully stamped.
 pub(super) fn executed_path_signature(inst: RegInst) -> u16 {
-    let static_bit = static_flag_bit_for_op(inst.op);
-    let is_static = static_bit != 0 && (inst.flags & static_bit) != 0;
+    let is_static = is_inst_statically_stamped(inst);
     let shape: u16 = match inst.op {
         RegOp::Add | RegOp::Sub | RegOp::Mul | RegOp::AddConst => {
             if is_static {
@@ -111,6 +110,35 @@ pub(super) fn executed_path_signature(inst: RegInst) -> u16 {
                 u16::from(
                     inst.flags & (FLAG_BIN_LHS_LOCAL | FLAG_BIN_RHS_LOCAL | FLAG_BIN_ASSIGN_DST),
                 )
+            }
+        }
+        RegOp::Binary => {
+            let op_code = u16::from(inst.flags & FLAG_BIN_OP_MASK);
+            if is_static {
+                op_code
+            } else {
+                op_code
+                    | (u16::from(
+                        inst.flags
+                            & (FLAG_BIN_LHS_LOCAL | FLAG_BIN_RHS_LOCAL | FLAG_BIN_ASSIGN_DST),
+                    ) << 5)
+            }
+        }
+        RegOp::BinaryConst => {
+            let op_code = u16::from(inst.flags & FLAG_BIN_OP_MASK);
+            if is_static {
+                op_code
+            } else {
+                op_code | (u16::from(inst.flags & (FLAG_BIN_LHS_LOCAL | FLAG_BIN_ASSIGN_DST)) << 5)
+            }
+        }
+        RegOp::Unary => {
+            let op_code = u16::from(inst.flags & FLAG_UNARY_OP_MASK);
+            if is_static {
+                op_code
+            } else {
+                op_code
+                    | (u16::from(inst.flags & (FLAG_UNARY_SRC_LOCAL | FLAG_DST_ASSIGN_LOCAL)) << 4)
             }
         }
         RegOp::StrictEqConst => {
@@ -276,10 +304,7 @@ pub(super) fn executed_path_signature(inst: RegInst) -> u16 {
         | RegOp::ToPropertyKey
         | RegOp::ToPropertyKeyForAccess
         | RegOp::ToNumeric
-        | RegOp::Unary
         | RegOp::Update
-        | RegOp::Binary
-        | RegOp::BinaryConst
         | RegOp::BinaryGlobal
         | RegOp::Jump
         | RegOp::JumpIfFalse
@@ -324,15 +349,20 @@ pub(super) fn withhold_cost(inst: RegInst) -> u8 {
         RegOp::StoreLocal | RegOp::AssignLocal => {
             COLD_BRANCH_COST + 1 + u8::from((inst.flags & FLAG_SRC_LOCAL) != 0)
         }
-        RegOp::Add | RegOp::Sub | RegOp::Mul => {
+        RegOp::Add | RegOp::Sub | RegOp::Mul | RegOp::Binary => {
             let reads_any_local = (inst.flags & (FLAG_BIN_LHS_LOCAL | FLAG_BIN_RHS_LOCAL)) != 0;
             let assigns_local = (inst.flags & FLAG_BIN_ASSIGN_DST) != 0;
             COLD_BRANCH_COST + u8::from(reads_any_local) + u8::from(assigns_local)
         }
-        RegOp::AddConst | RegOp::StrictEqConst => {
+        RegOp::AddConst | RegOp::StrictEqConst | RegOp::BinaryConst => {
             COLD_BRANCH_COST
                 + u8::from((inst.flags & FLAG_BIN_LHS_LOCAL) != 0)
                 + u8::from((inst.flags & FLAG_BIN_ASSIGN_DST) != 0)
+        }
+        RegOp::Unary => {
+            COLD_BRANCH_COST
+                + u8::from((inst.flags & FLAG_UNARY_SRC_LOCAL) != 0)
+                + u8::from((inst.flags & FLAG_DST_ASSIGN_LOCAL) != 0)
         }
         RegOp::GetPropNamed | RegOp::GetPropIndex => {
             COLD_BRANCH_COST
@@ -459,10 +489,7 @@ pub(super) fn withhold_cost(inst: RegInst) -> u8 {
         | RegOp::ToPropertyKey
         | RegOp::ToPropertyKeyForAccess
         | RegOp::ToNumeric
-        | RegOp::Unary
         | RegOp::Update
-        | RegOp::Binary
-        | RegOp::BinaryConst
         | RegOp::BinaryGlobal
         | RegOp::Jump
         | RegOp::CompareJumpFalse
@@ -532,10 +559,8 @@ pub(super) fn preserve_repeating_pair_branch_diversity(
             pc += 1;
             continue;
         }
-        let bit_a = static_flag_bit_for_op(op_a);
-        let bit_b = static_flag_bit_for_op(op_b);
-        let a_stamped = bit_a != 0 && (insts[pc].flags & bit_a) != 0;
-        let b_stamped = bit_b != 0 && (insts[pc + 1].flags & bit_b) != 0;
+        let a_stamped = is_inst_statically_stamped(insts[pc]);
+        let b_stamped = is_inst_statically_stamped(insts[pc + 1]);
         if !a_stamped && !b_stamped {
             pc += 1;
             continue;
@@ -564,13 +589,13 @@ pub(super) fn preserve_repeating_pair_branch_diversity(
                 let pa = pc + 2 * k;
                 let pb = pa + 1;
                 if a_stamped && !b_stamped {
-                    insts[pa].flags &= !bit_a;
+                    clear_inst_static_stamp(&mut insts[pa]);
                 } else if !a_stamped && b_stamped {
-                    insts[pb].flags &= !bit_b;
+                    clear_inst_static_stamp(&mut insts[pb]);
                 } else if withhold_cost(insts[pa]) < withhold_cost(insts[pb]) {
-                    insts[pa].flags &= !bit_a;
+                    clear_inst_static_stamp(&mut insts[pa]);
                 } else {
-                    insts[pb].flags &= !bit_b;
+                    clear_inst_static_stamp(&mut insts[pb]);
                 }
                 k += 2;
             }

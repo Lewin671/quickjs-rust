@@ -7,11 +7,11 @@
 //! routing secondary Phase-1 ops through 3-GPR out-of-line helpers and rare or
 //! re-entrant misses to Phase 2 (`COLD_TABLE`) with zero stack-argument pushes.
 
-use super::frame_access::{ALL_LOCALS_FAST_ASSIGN, ALL_LOCALS_FAST_READ};
 use super::*;
 use crate::bytecode::frame_bank;
 use crate::bytecode::reg_code::{
-    FLAG_CMP_LHS_LOCAL, FLAG_CMP_RHS_LOCAL, FLAG_SRC_STATIC, FLAG_STORE_CONST_ASSIGN,
+    BIN_STATIC_IMM, FLAG_BIN_CONST_STATIC, FLAG_CMP_CONST_STATIC, FLAG_CMP_LHS_LOCAL,
+    FLAG_CMP_RHS_LOCAL, FLAG_SRC_STATIC, FLAG_STORE_CONST_ASSIGN,
 };
 
 pub(super) struct DispatchSegment<const SLOW: bool>;
@@ -316,6 +316,22 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                         }
                                         break 'dispatch;
                                     }
+                                    RegOp::SetPropIndex => {
+                                        let inst =
+                                            fetched.narrow::<{ RegOp::SetPropIndex as u8 }>();
+                                        crate::diagnostics::count!(
+                                            dispatched_computed_property_ops
+                                        );
+                                        crate::diagnostics::count!(computed_property_writes);
+                                        if inline_props::try_fast_set_index(
+                                            regs.reborrow(),
+                                            frame,
+                                            inst,
+                                        ) {
+                                            break 'seq inst.step();
+                                        }
+                                        break 'dispatch;
+                                    }
                                     RegOp::GetPropIndex => {
                                         let inst =
                                             fetched.narrow::<{ RegOp::GetPropIndex as u8 }>();
@@ -468,10 +484,24 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                         }
                                         break 'dispatch;
                                     }
+                                    RegOp::CallResolvedGuardedMathUnary => {
+                                        let inst = fetched.narrow::<{
+                                            RegOp::CallResolvedGuardedMathUnary as u8
+                                        }>();
+                                        crate::diagnostics::count!(dispatched_call_construct_ops);
+                                        if inline_data::try_guarded_math_unary(
+                                            regs.reborrow(),
+                                            frame,
+                                            inst,
+                                        ) {
+                                            break 'seq inst.step();
+                                        }
+                                        break 'dispatch;
+                                    }
                                     RegOp::Unary => {
                                         let inst = fetched.narrow::<{ RegOp::Unary as u8 }>();
                                         crate::diagnostics::count!(dispatched_numeric_ops);
-                                        if inline_data::try_number_unary(
+                                        if inline_data::try_number_unary::<SLOW>(
                                             &mut regs, frame, active, inst,
                                         ) {
                                             break 'seq inst.step();
@@ -549,17 +579,39 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                         let dst = inst.reg_a();
                                         let lhs = inst.reg_b();
                                         let rhs = inst.reg_c();
-                                        let fast_ok =
-                                            (active.fast_local_flags & ALL_LOCALS_FAST_ASSIGN) != 0
-                                                || (!assign_dst
-                                                    && (active.fast_local_flags
-                                                        & ALL_LOCALS_FAST_READ)
-                                                        != 0)
-                                                || (flags
-                                                    & (FLAG_BIN_LHS_LOCAL
-                                                        | FLAG_BIN_RHS_LOCAL
-                                                        | FLAG_BIN_ASSIGN_DST))
-                                                    == 0;
+                                        let fast_ok = if !SLOW
+                                            && inst.imm_usize() == BIN_STATIC_IMM as usize
+                                        {
+                                            #[cfg(debug_assertions)]
+                                            {
+                                                active.debug_assert_segment_authority_intact();
+                                                if (flags & FLAG_BIN_LHS_LOCAL) != 0 {
+                                                    debug_assert!(
+                                                        active.debug_fast_read_slot(lhs.idx())
+                                                    );
+                                                }
+                                                if (flags & FLAG_BIN_RHS_LOCAL) != 0 {
+                                                    debug_assert!(
+                                                        active.debug_fast_read_slot(rhs.idx())
+                                                    );
+                                                }
+                                                if assign_dst {
+                                                    debug_assert!(
+                                                        active.debug_fast_assign_slot(dst.idx())
+                                                    );
+                                                }
+                                            }
+                                            true
+                                        } else {
+                                            cold_if_fast::<SLOW>();
+                                            active.fast_read_opt_two_hot(
+                                                lhs.idx(),
+                                                (flags & FLAG_BIN_LHS_LOCAL) != 0,
+                                                rhs.idx(),
+                                                (flags & FLAG_BIN_RHS_LOCAL) != 0,
+                                            ) && (!assign_dst
+                                                || active.fast_assign_slot_hot(dst.idx()))
+                                        };
                                         if fast_ok
                                             && let (Some(left), Some(right)) = (
                                                 regs.get(lhs).as_number(),
@@ -592,15 +644,31 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                         let dst = inst.reg_a();
                                         let lhs = inst.reg_b();
                                         let const_idx = inst.const_c();
-                                        let fast_ok = (active.fast_local_flags
-                                            & ALL_LOCALS_FAST_ASSIGN)
-                                            != 0
-                                            || (!assign_dst
-                                                && (active.fast_local_flags
-                                                    & ALL_LOCALS_FAST_READ)
-                                                    != 0)
-                                            || (flags & (FLAG_BIN_LHS_LOCAL | FLAG_BIN_ASSIGN_DST))
-                                                == 0;
+                                        let fast_ok = if !SLOW
+                                            && (flags & FLAG_BIN_CONST_STATIC) != 0
+                                        {
+                                            #[cfg(debug_assertions)]
+                                            {
+                                                active.debug_assert_segment_authority_intact();
+                                                if (flags & FLAG_BIN_LHS_LOCAL) != 0 {
+                                                    debug_assert!(
+                                                        active.debug_fast_read_slot(lhs.idx())
+                                                    );
+                                                }
+                                                if assign_dst {
+                                                    debug_assert!(
+                                                        active.debug_fast_assign_slot(dst.idx())
+                                                    );
+                                                }
+                                            }
+                                            true
+                                        } else {
+                                            cold_if_fast::<SLOW>();
+                                            ((flags & FLAG_BIN_LHS_LOCAL) == 0
+                                                || active.fast_read_slot_hot(lhs.idx()))
+                                                && (!assign_dst
+                                                    || active.fast_assign_slot_hot(dst.idx()))
+                                        };
                                         if fast_ok
                                             && let (Some(left), Some(right)) = (
                                                 regs.get(lhs).as_number(),
@@ -665,15 +733,18 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                             fetched.narrow::<{ RegOp::CompareJumpFalse as u8 }>();
                                         crate::diagnostics::count!(dispatched_branch_return_ops);
                                         let flags = inst.flags();
-                                        let fast_ok = (active.fast_local_flags
-                                            & ALL_LOCALS_FAST_READ)
-                                            != 0
-                                            || (flags & (FLAG_CMP_LHS_LOCAL | FLAG_CMP_RHS_LOCAL))
-                                                == 0;
+                                        let lhs = inst.reg_b();
+                                        let rhs = inst.reg_c();
+                                        let fast_ok = active.fast_read_opt_two_hot(
+                                            lhs.idx(),
+                                            (flags & FLAG_CMP_LHS_LOCAL) != 0,
+                                            rhs.idx(),
+                                            (flags & FLAG_CMP_RHS_LOCAL) != 0,
+                                        );
                                         if fast_ok
                                             && let (Some(l), Some(r)) = (
-                                                regs.get(inst.reg_b()).as_number(),
-                                                regs.get(inst.reg_c()).as_number(),
+                                                regs.get(lhs).as_number(),
+                                                regs.get(rhs).as_number(),
                                             )
                                         {
                                             break 'num_cmp (
@@ -703,12 +774,27 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                             .narrow::<{ RegOp::CompareConstJumpFalse as u8 }>();
                                         crate::diagnostics::count!(dispatched_branch_return_ops);
                                         let flags = inst.flags();
+                                        let lhs = inst.reg_b();
                                         let fast_ok =
-                                            (active.fast_local_flags & ALL_LOCALS_FAST_READ) != 0
-                                                || (flags & FLAG_CMP_LHS_LOCAL) == 0;
+                                            if !SLOW && (flags & FLAG_CMP_CONST_STATIC) != 0 {
+                                                #[cfg(debug_assertions)]
+                                                {
+                                                    active.debug_assert_segment_authority_intact();
+                                                    if (flags & FLAG_CMP_LHS_LOCAL) != 0 {
+                                                        debug_assert!(
+                                                            active.debug_fast_read_slot(lhs.idx())
+                                                        );
+                                                    }
+                                                }
+                                                true
+                                            } else {
+                                                cold_if_fast::<SLOW>();
+                                                (flags & FLAG_CMP_LHS_LOCAL) == 0
+                                                    || active.fast_read_slot_hot(lhs.idx())
+                                            };
                                         if fast_ok
                                             && let (Some(l), Some(r)) = (
-                                                regs.get(inst.reg_b()).as_number(),
+                                                regs.get(lhs).as_number(),
                                                 frame.tables().const_at(inst.const_c()).as_number(),
                                             )
                                         {
@@ -767,7 +853,7 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                             debug_assert!(active.debug_fast_read_slot(src.idx()));
                                             is_truthy(regs.get(src)) != inst.jump_if_false()
                                         } else if (flags & FLAG_SRC_LOCAL) != 0
-                                            && (active.fast_local_flags & ALL_LOCALS_FAST_READ) == 0
+                                            && !active.fast_read_slot_hot(src.idx())
                                         {
                                             cold_if_fast::<SLOW>();
                                             let Some(t) = inline_data::try_jump_cond_slow(
@@ -796,7 +882,7 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                             debug_assert!(active.debug_fast_read_slot(src.idx()));
                                             !regs.get(src).is_nullish()
                                         } else if (flags & FLAG_SRC_LOCAL) != 0
-                                            && (active.fast_local_flags & ALL_LOCALS_FAST_READ) == 0
+                                            && !active.fast_read_slot_hot(src.idx())
                                         {
                                             cold_if_fast::<SLOW>();
                                             let Some(t) = inline_data::try_jump_cond_slow(
@@ -819,13 +905,11 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
                                     | RegOp::ClearLocal
                                     | RegOp::NewFunction
                                     | RegOp::LoadLocalOrUndefined
-                                    | RegOp::CallResolvedGuardedMathUnary
                                     | RegOp::ToPropertyKeyForAccess
                                     | RegOp::ToNumeric
                                     | RegOp::Update
                                     | RegOp::RequireObjectCoercible
                                     | RegOp::GetThisMethodNamed
-                                    | RegOp::SetPropIndex
                                     | RegOp::Typeof
                                     | RegOp::NewArray
                                     | RegOp::NewConstArray

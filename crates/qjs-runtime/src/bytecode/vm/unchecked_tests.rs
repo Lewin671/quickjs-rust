@@ -882,6 +882,245 @@ fn verified_insts_rejects_unjustified_static_local_flags() {
         bad_assign,
         VerifyError::InvalidStaticLocalFlag { pc: 0, slot: 0 }
     );
+
+    // 5. Forged static stamps on `Binary` (imm), `BinaryConst`,
+    //    `CompareConstJumpFalse`, and `Unary` are rejected without proof and
+    //    when operands fail eligibility or must-init checks.
+    use crate::bytecode::reg_code::{
+        BIN_STATIC_IMM, FLAG_BIN_ASSIGN_DST, FLAG_BIN_CONST_STATIC, FLAG_BIN_LHS_LOCAL,
+        FLAG_CMP_CONST_STATIC, FLAG_CMP_LHS_LOCAL, FLAG_DST_ASSIGN_LOCAL, FLAG_UNARY_SRC_LOCAL,
+        FLAG_UNARY_STATIC,
+    };
+    let one_const = Rc::from([Value::number(1.0)]);
+
+    // 5a. Without static proof: all 4 forged stamps fail.
+    for forged in [
+        RegInst::full(RegOp::Binary, 0, 1, 0, 1, BIN_STATIC_IMM),
+        RegInst::full(RegOp::Binary, 0, 1, 0, 1, 2),
+        RegInst::full(RegOp::BinaryConst, FLAG_BIN_CONST_STATIC, 1, 0, 0, 0),
+        RegInst::full(
+            RegOp::CompareConstJumpFalse,
+            FLAG_CMP_CONST_STATIC,
+            1,
+            0,
+            0,
+            1,
+        ),
+        RegInst::full(
+            RegOp::Unary,
+            FLAG_UNARY_SRC_LOCAL | FLAG_UNARY_STATIC,
+            1,
+            0,
+            0,
+            0,
+        ),
+    ] {
+        let err = VerifiedInsts::verify(
+            vec![forged, RegInst::op_a(RegOp::Return, 1)].into_boxed_slice(),
+            3,
+            Rc::clone(&one_const),
+            Rc::from([]),
+            Rc::from([]),
+            Rc::from([]),
+        )
+        .expect_err("forged static stamp without proof must be rejected");
+        assert_eq!(err, VerifyError::InvalidStaticLocalFlag { pc: 0, slot: 1 });
+    }
+
+    // 5b. With proof: invalid `Binary.imm = 2` is rejected; TDZ / immutable
+    //     operand on Binary/BinaryConst/CompareConstJumpFalse/Unary is rejected;
+    //     `Unary` with FLAG_UNARY_STATIC and neither local bit is rejected.
+    let bad_bin_imm = VerifiedInsts::verify_with_static_proof(
+        vec![
+            RegInst::full(RegOp::Binary, 0, 2, 0, 0, 2),
+            RegInst::op_a(RegOp::Return, 2),
+        ]
+        .into_boxed_slice(),
+        3,
+        Rc::clone(&one_const),
+        Rc::from([]),
+        Rc::from([]),
+        Rc::from([]),
+        &[],
+        &[],
+        Some(&proof_uninit),
+    )
+    .expect_err("Binary with imm=2 must be rejected");
+    assert_eq!(
+        bad_bin_imm,
+        VerifyError::InvalidStaticLocalFlag { pc: 0, slot: 2 }
+    );
+
+    let bad_bin_const_tdz = VerifiedInsts::verify_with_static_proof(
+        vec![
+            RegInst::full(
+                RegOp::BinaryConst,
+                FLAG_BIN_LHS_LOCAL | FLAG_BIN_CONST_STATIC,
+                2,
+                1,
+                0,
+                0,
+            ),
+            RegInst::op_a(RegOp::Return, 2),
+        ]
+        .into_boxed_slice(),
+        3,
+        Rc::clone(&one_const),
+        Rc::from([]),
+        Rc::from([]),
+        Rc::from([]),
+        &[],
+        &[],
+        Some(&proof_uninit),
+    )
+    .expect_err("BinaryConst reading uninitialized slot 1 must be rejected");
+    assert_eq!(
+        bad_bin_const_tdz,
+        VerifyError::InvalidStaticLocalFlag { pc: 0, slot: 1 }
+    );
+
+    let bad_cmp_const_tdz = VerifiedInsts::verify_with_static_proof(
+        vec![
+            RegInst::full(
+                RegOp::CompareConstJumpFalse,
+                FLAG_CMP_LHS_LOCAL | FLAG_CMP_CONST_STATIC,
+                2,
+                1,
+                0,
+                1,
+            ),
+            RegInst::op_a(RegOp::Return, 2),
+        ]
+        .into_boxed_slice(),
+        3,
+        Rc::clone(&one_const),
+        Rc::from([]),
+        Rc::from([]),
+        Rc::from([]),
+        &[],
+        &[],
+        Some(&proof_uninit),
+    )
+    .expect_err("CompareConstJumpFalse reading uninitialized slot 1 must be rejected");
+    assert_eq!(
+        bad_cmp_const_tdz,
+        VerifyError::InvalidStaticLocalFlag { pc: 0, slot: 1 }
+    );
+
+    let bad_unary_no_local = VerifiedInsts::verify_with_static_proof(
+        vec![
+            RegInst::full(RegOp::Unary, FLAG_UNARY_STATIC, 2, 0, 0, 0),
+            RegInst::op_a(RegOp::Return, 2),
+        ]
+        .into_boxed_slice(),
+        3,
+        Rc::clone(&one_const),
+        Rc::from([]),
+        Rc::from([]),
+        Rc::from([]),
+        &[],
+        &[],
+        Some(&proof_uninit),
+    )
+    .expect_err("Unary with FLAG_UNARY_STATIC and no local flags must be rejected");
+    assert_eq!(
+        bad_unary_no_local,
+        VerifyError::InvalidStaticLocalFlag { pc: 0, slot: 2 }
+    );
+
+    let bad_unary_const_dst = VerifiedInsts::verify_with_static_proof(
+        vec![
+            RegInst::full(
+                RegOp::Unary,
+                FLAG_DST_ASSIGN_LOCAL | FLAG_UNARY_STATIC,
+                0,
+                2,
+                0,
+                0,
+            ),
+            RegInst::op_a(RegOp::Return, 0),
+        ]
+        .into_boxed_slice(),
+        3,
+        Rc::clone(&one_const),
+        Rc::from([]),
+        Rc::from([]),
+        Rc::from([]),
+        &[],
+        &[],
+        Some(&proof_const_slot0),
+    )
+    .expect_err("Unary assigning immutable slot 0 must be rejected");
+    assert_eq!(
+        bad_unary_const_dst,
+        VerifyError::InvalidStaticLocalFlag { pc: 0, slot: 0 }
+    );
+
+    let bad_bin_const_dst = VerifiedInsts::verify_with_static_proof(
+        vec![
+            RegInst::full(RegOp::Binary, FLAG_BIN_ASSIGN_DST, 0, 2, 2, BIN_STATIC_IMM),
+            RegInst::op_a(RegOp::Return, 0),
+        ]
+        .into_boxed_slice(),
+        3,
+        Rc::clone(&one_const),
+        Rc::from([]),
+        Rc::from([]),
+        Rc::from([]),
+        &[],
+        &[],
+        Some(&proof_const_slot0),
+    )
+    .expect_err("Binary assigning immutable slot 0 must be rejected");
+    assert_eq!(
+        bad_bin_const_dst,
+        VerifyError::InvalidStaticLocalFlag { pc: 0, slot: 0 }
+    );
+
+    // 5c. Valid static stamps on all 4 ops pass load-time verification.
+    let valid_four = VerifiedInsts::verify_with_static_proof(
+        vec![
+            RegInst::full(RegOp::Binary, FLAG_BIN_LHS_LOCAL, 2, 0, 2, BIN_STATIC_IMM),
+            RegInst::full(
+                RegOp::BinaryConst,
+                FLAG_BIN_LHS_LOCAL | FLAG_BIN_ASSIGN_DST | FLAG_BIN_CONST_STATIC,
+                0,
+                0,
+                0,
+                0,
+            ),
+            RegInst::full(
+                RegOp::Unary,
+                FLAG_UNARY_SRC_LOCAL | FLAG_DST_ASSIGN_LOCAL | FLAG_UNARY_STATIC,
+                0,
+                0,
+                0,
+                0,
+            ),
+            RegInst::full(
+                RegOp::CompareConstJumpFalse,
+                FLAG_CMP_LHS_LOCAL | FLAG_CMP_CONST_STATIC,
+                2,
+                0,
+                0,
+                4,
+            ),
+            RegInst::op_a(RegOp::Return, 0),
+        ]
+        .into_boxed_slice(),
+        3,
+        Rc::clone(&one_const),
+        Rc::from([]),
+        Rc::from([]),
+        Rc::from([]),
+        &[],
+        &[],
+        Some(&proof_uninit),
+    );
+    assert!(
+        valid_four.is_ok(),
+        "valid 4 static stamps must verify: {valid_four:?}"
+    );
 }
 
 #[test]

@@ -44,16 +44,17 @@
 
 use crate::bytecode::ir::Local;
 use crate::bytecode::reg_code::{
-    FLAG_BIN_ASSIGN_DST, FLAG_BIN_LHS_LOCAL, FLAG_BIN_OP_MASK, FLAG_BIN_RHS_LOCAL,
-    FLAG_CMP_LHS_LOCAL, FLAG_CMP_OP_MASK, FLAG_CMP_POP_FALLTHROUGH, FLAG_CMP_RHS_LOCAL,
-    FLAG_DST_ASSIGN_LOCAL, FLAG_GET_ASSIGN_DST, FLAG_GET_KEY_LOCAL, FLAG_GET_NAMED_STATIC,
-    FLAG_GET_OBJ_LOCAL, FLAG_GET_PROP_STATIC, FLAG_LOCAL_OP_STATIC, FLAG_SET_DISCARD,
-    FLAG_SET_KEY_LOCAL, FLAG_SET_NAMED_OBJ_LOCAL, FLAG_SET_NAMED_OBJ_THIS, FLAG_SET_NAMED_STATIC,
+    BIN_STATIC_IMM, FLAG_BIN_ASSIGN_DST, FLAG_BIN_CONST_STATIC, FLAG_BIN_LHS_LOCAL,
+    FLAG_BIN_OP_MASK, FLAG_BIN_RHS_LOCAL, FLAG_CMP_CONST_STATIC, FLAG_CMP_LHS_LOCAL,
+    FLAG_CMP_OP_MASK, FLAG_CMP_POP_FALLTHROUGH, FLAG_CMP_RHS_LOCAL, FLAG_DST_ASSIGN_LOCAL,
+    FLAG_GET_ASSIGN_DST, FLAG_GET_KEY_LOCAL, FLAG_GET_NAMED_STATIC, FLAG_GET_OBJ_LOCAL,
+    FLAG_GET_PROP_STATIC, FLAG_LOCAL_OP_STATIC, FLAG_SET_DISCARD, FLAG_SET_KEY_LOCAL,
+    FLAG_SET_NAMED_OBJ_LOCAL, FLAG_SET_NAMED_OBJ_THIS, FLAG_SET_NAMED_STATIC,
     FLAG_SET_NAMED_VAL_LOCAL, FLAG_SET_OBJ_LOCAL, FLAG_SET_PROP_STATIC, FLAG_SET_STRICT,
     FLAG_SET_VAL_LOCAL, FLAG_SPEC_BIN_STATIC, FLAG_SPEC_CMP_STATIC, FLAG_SRC_LOCAL,
     FLAG_SRC_STATIC, FLAG_STORE_CONST_ASSIGN, FLAG_UNARY_OP_MASK, FLAG_UNARY_SRC_LOCAL,
-    FLAG_UPDATE_OP_MASK, FLAG_UPDATE_POSTFIX, FLAG_UPDATE_PRODUCE_VALUE, FLAG_UPDATE_STATIC,
-    NO_REG, RegInst, RegOp,
+    FLAG_UNARY_STATIC, FLAG_UPDATE_OP_MASK, FLAG_UPDATE_POSTFIX, FLAG_UPDATE_PRODUCE_VALUE,
+    FLAG_UPDATE_STATIC, NO_REG, RegInst, RegOp,
 };
 
 use super::single_op::SideTables;
@@ -239,6 +240,12 @@ pub(super) fn verify_reg_code(
                     inst.op,
                     inst.flags
                 );
+                assert!(
+                    inst.imm == 0 || (inst.op == RegOp::Binary && inst.imm == BIN_STATIC_IMM),
+                    "reserved imm on {:?} at pc {pc}: {}",
+                    inst.op,
+                    inst.imm
+                );
                 let lhs_local = (inst.flags & FLAG_BIN_LHS_LOCAL) != 0;
                 let rhs_local = (inst.flags & FLAG_BIN_RHS_LOCAL) != 0;
                 let assign_dst = (inst.flags & FLAG_BIN_ASSIGN_DST) != 0;
@@ -268,8 +275,16 @@ pub(super) fn verify_reg_code(
                         inst.op,
                     );
                 }
+                let allowed_flags = if inst.op == RegOp::BinaryConst {
+                    FLAG_BIN_OP_MASK
+                        | FLAG_BIN_LHS_LOCAL
+                        | FLAG_BIN_CONST_STATIC
+                        | FLAG_BIN_ASSIGN_DST
+                } else {
+                    FLAG_BIN_OP_MASK | FLAG_BIN_LHS_LOCAL | FLAG_BIN_ASSIGN_DST
+                };
                 assert_eq!(
-                    inst.flags & !(FLAG_BIN_OP_MASK | FLAG_BIN_LHS_LOCAL | FLAG_BIN_ASSIGN_DST),
+                    inst.flags & !allowed_flags,
                     0,
                     "reserved flags on {:?} at pc {pc}: {:#x}",
                     inst.op,
@@ -341,9 +356,16 @@ pub(super) fn verify_reg_code(
                         inst.op,
                     );
                 }
+                let allowed_flags = if inst.op == RegOp::CompareConstJumpFalse {
+                    FLAG_CMP_OP_MASK
+                        | FLAG_CMP_LHS_LOCAL
+                        | FLAG_CMP_CONST_STATIC
+                        | FLAG_CMP_POP_FALLTHROUGH
+                } else {
+                    FLAG_CMP_OP_MASK | FLAG_CMP_LHS_LOCAL | FLAG_CMP_POP_FALLTHROUGH
+                };
                 assert_eq!(
-                    inst.flags
-                        & !(FLAG_CMP_OP_MASK | FLAG_CMP_LHS_LOCAL | FLAG_CMP_POP_FALLTHROUGH),
+                    inst.flags & !allowed_flags,
                     0,
                     "reserved flags on {:?} at pc {pc}: {:#x}",
                     inst.op,
@@ -431,7 +453,10 @@ pub(super) fn verify_reg_code(
             RegOp::Unary => {
                 assert_eq!(
                     inst.flags
-                        & !(FLAG_UNARY_OP_MASK | FLAG_UNARY_SRC_LOCAL | FLAG_DST_ASSIGN_LOCAL),
+                        & !(FLAG_UNARY_OP_MASK
+                            | FLAG_UNARY_SRC_LOCAL
+                            | FLAG_UNARY_STATIC
+                            | FLAG_DST_ASSIGN_LOCAL),
                     0,
                     "reserved flags on Unary at pc {pc}: {:#x}",
                     inst.flags

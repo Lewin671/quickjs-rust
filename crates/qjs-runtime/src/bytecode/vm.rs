@@ -15,9 +15,10 @@ use super::frame_program::{FrameBytecode, FrameProgramView};
 use super::frame_stack::FrameExit;
 use super::ir::{Bytecode, NamedPropertyCache};
 use super::reg_code::{
-    FLAG_BIN_ASSIGN_DST, FLAG_BIN_LHS_LOCAL, FLAG_BIN_OP_MASK, FLAG_BIN_RHS_LOCAL,
-    FLAG_SPEC_BIN_STATIC, FLAG_SPEC_CMP_STATIC, FLAG_SRC_LOCAL, FLAG_STORE_CONST_ASSIGN, NO_REG,
-    RegInst, RegOp, decode_binary_op, decode_object_property_meta, decode_update_op,
+    FLAG_BIN_ASSIGN_DST, FLAG_BIN_CONST_STATIC, FLAG_BIN_LHS_LOCAL, FLAG_BIN_OP_MASK,
+    FLAG_BIN_RHS_LOCAL, FLAG_CMP_CONST_STATIC, FLAG_SPEC_BIN_STATIC, FLAG_SPEC_CMP_STATIC,
+    FLAG_SRC_LOCAL, FLAG_STORE_CONST_ASSIGN, FLAG_UNARY_STATIC, NO_REG, RegInst, RegOp,
+    decode_binary_op, decode_object_property_meta, decode_update_op,
 };
 use super::vm_props::{array_index_from_number, get_property, get_property_key};
 use super::vm_result::{Completion, FunctionBytecodeResult};
@@ -1329,7 +1330,7 @@ fn cold_set_prop_index(
 }
 
 fn cold_unary(vm: &mut Vm<'_, '_>, inst: RegInst) -> Result<Option<FrameExit>, RuntimeError> {
-    vm.op_unary(inst.a, inst.b, inst.flags)?;
+    vm.op_unary(inst.a, inst.b, inst.flags & !FLAG_UNARY_STATIC)?;
     Ok(None)
 }
 
@@ -1585,7 +1586,7 @@ fn cold_binary_const(
     let owner = vm.clone_current_bytecode();
     let program = FrameProgramView::new(&owner);
     let raw_flags = if inst.op == RegOp::BinaryConst {
-        inst.flags
+        inst.flags & !FLAG_BIN_CONST_STATIC
     } else {
         inst.flags & !FLAG_SPEC_BIN_STATIC
     };
@@ -1610,7 +1611,7 @@ fn cold_compare_const_jump_false(
     let raw_flags = if inst.op == RegOp::CmpConstStrictEqJumpFalse {
         inst.flags & !FLAG_SPEC_CMP_STATIC
     } else {
-        inst.flags
+        inst.flags & !FLAG_CMP_CONST_STATIC
     };
     vm.op_compare_const_jump_false(
         program.bytecode.constants(),
