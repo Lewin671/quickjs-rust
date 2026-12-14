@@ -305,3 +305,156 @@ fn detached_math_pow_preserves_primitive_and_coercion_semantics() {
         Ok(Value::boolean(true))
     );
 }
+
+#[test]
+fn number_exponentiate_matches_ecma262_across_ieee754_matrix() {
+    fn spec_number_exponentiate(base: f64, exponent: f64) -> f64 {
+        if exponent.is_nan() {
+            return f64::NAN;
+        }
+        if exponent == 0.0 {
+            return 1.0;
+        }
+        if base.is_nan() {
+            return f64::NAN;
+        }
+        let is_odd_integral =
+            exponent.is_finite() && exponent.fract() == 0.0 && (exponent % 2.0).abs() == 1.0;
+        if base == f64::INFINITY {
+            return if exponent > 0.0 { f64::INFINITY } else { 0.0 };
+        }
+        if base == f64::NEG_INFINITY {
+            return if exponent > 0.0 {
+                if is_odd_integral {
+                    f64::NEG_INFINITY
+                } else {
+                    f64::INFINITY
+                }
+            } else if is_odd_integral {
+                -0.0
+            } else {
+                0.0
+            };
+        }
+        if base == 0.0 {
+            let neg_zero = base.is_sign_negative();
+            return if exponent > 0.0 {
+                if neg_zero && is_odd_integral {
+                    -0.0
+                } else {
+                    0.0
+                }
+            } else if neg_zero && is_odd_integral {
+                f64::NEG_INFINITY
+            } else {
+                f64::INFINITY
+            };
+        }
+        if exponent.is_infinite() {
+            let abs = base.abs();
+            if abs == 1.0 {
+                return f64::NAN;
+            }
+            return if (abs > 1.0) == (exponent > 0.0) {
+                f64::INFINITY
+            } else {
+                0.0
+            };
+        }
+        if base < 0.0 && exponent.fract() != 0.0 {
+            return f64::NAN;
+        }
+        base.powf(exponent)
+    }
+
+    let pos_subnormal = f64::from_bits(1);
+    let neg_subnormal = f64::from_bits((1_u64 << 63) | 1);
+    let bases = [
+        f64::NAN,
+        f64::NEG_INFINITY,
+        -4.0,
+        -2.0,
+        -1.0,
+        -0.5,
+        neg_subnormal,
+        -0.0,
+        0.0,
+        pos_subnormal,
+        0.5,
+        1.0,
+        2.0,
+        4.0,
+        f64::INFINITY,
+    ];
+    let exponents = [
+        f64::NAN,
+        f64::NEG_INFINITY,
+        -2.0,
+        -1.0,
+        -0.5,
+        -0.0,
+        0.0,
+        0.5,
+        1.0,
+        2.0,
+        3.0,
+        f64::INFINITY,
+    ];
+
+    for base in bases {
+        for exponent in exponents {
+            let actual = crate::operations::number_exponentiate(base, exponent);
+            let expected = spec_number_exponentiate(base, exponent);
+            if expected.is_nan() {
+                assert!(
+                    actual.is_nan(),
+                    "expected NaN for ({base:?}) ** ({exponent:?}), got {actual:?}"
+                );
+            } else if expected == 0.0 || expected.is_infinite() {
+                assert_eq!(
+                    actual.to_bits(),
+                    expected.to_bits(),
+                    "sign/bit mismatch for ({base:?}) ** ({exponent:?}): got {actual:?} ({:#x}), expected {expected:?} ({:#x})",
+                    actual.to_bits(),
+                    expected.to_bits()
+                );
+            } else {
+                let diff = (actual - expected).abs();
+                let tol = expected.abs() * 1e-15;
+                assert!(
+                    diff <= tol,
+                    "value mismatch for ({base:?}) ** ({exponent:?}): got {actual:?}, expected {expected:?}"
+                );
+            }
+        }
+    }
+
+    assert_eq!(
+        eval(
+            "(function () { \
+                return [ \
+                    Object.is(Math.pow(-0, 0.5), 0), \
+                    Object.is((-0) ** 0.5, 0), \
+                    Object.is(Math.pow(-0, -0.5), Infinity), \
+                    Object.is((-0) ** -0.5, Infinity), \
+                    Object.is(Math.pow(-Infinity, 0.5), Infinity), \
+                    Object.is(Math.pow(-Infinity, -0.5), 0), \
+                    Object.is(Math.pow(-Infinity, -1), -0), \
+                    Object.is(Math.pow(Infinity, -1), 0), \
+                    Object.is(Math.pow(-0, -1), -Infinity), \
+                    Object.is(Math.pow(0, -1), Infinity), \
+                    Object.is(Math.pow(-0, 2), 0), \
+                    Object.is(Math.pow(-0, 1), -0), \
+                    Object.is(Math.pow(NaN, 0), 1), \
+                    Object.is(Math.pow(NaN, -0), 1), \
+                    Number.isNaN(Math.pow(-4, 0.5)), \
+                    Number.isNaN(Math.pow(-4, -0.5)), \
+                    Math.pow(9, 0.5) === 3, \
+                    Math.pow(4, -0.5) === 0.5, \
+                    Math.pow(3, 2) === 9 \
+                ].every(Boolean); \
+            })();"
+        ),
+        Ok(Value::boolean(true))
+    );
+}

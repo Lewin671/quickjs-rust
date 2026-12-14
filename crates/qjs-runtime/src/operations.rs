@@ -186,14 +186,59 @@ pub(crate) fn number_remainder(left: f64, right: f64) -> f64 {
     left % right
 }
 
-/// Number::exponentiate (the `**` operator and `Math.pow`). A NaN exponent, or
-/// a base whose magnitude is exactly 1 raised to an infinite exponent, both
-/// yield NaN; every other case follows IEEE 754 `pow`. The two NaN cases differ
-/// from Rust's `f64::powf`, which returns 1 for `1.powf(±∞)` and `1.powf(NaN)`.
+/// Number::exponentiate (the `**` operator and `Math.pow`).
+///
+/// Exact ECMA-262 §6.1.6.1.3 algebraic exponents (`±0`, `1`, `-1`, `2`, `0.5`,
+/// `-0.5`) resolve inline via hardware arithmetic / `sqrt` without calling
+/// `libm::pow`. A NaN exponent, or a base whose magnitude is exactly 1 raised
+/// to an infinite exponent, both yield NaN; every other case follows IEEE 754
+/// `pow`.
+#[inline]
 pub(crate) fn number_exponentiate(base: f64, exponent: f64) -> f64 {
-    if exponent.is_nan() {
+    if exponent == 0.0 {
+        return 1.0;
+    }
+    if base.is_nan() || exponent.is_nan() {
         return f64::NAN;
     }
+    if exponent == 1.0 {
+        return base;
+    }
+    if exponent == -1.0 {
+        return 1.0 / base;
+    }
+    if exponent == 2.0 {
+        return base * base;
+    }
+    if exponent == 0.5 {
+        if base == 0.0 {
+            return 0.0;
+        }
+        if base == f64::NEG_INFINITY {
+            return f64::INFINITY;
+        }
+        if base < 0.0 {
+            return f64::NAN;
+        }
+        return base.sqrt();
+    }
+    if exponent == -0.5 {
+        if base == 0.0 {
+            return f64::INFINITY;
+        }
+        if base.is_infinite() {
+            return 0.0;
+        }
+        if base < 0.0 {
+            return f64::NAN;
+        }
+        return 1.0 / base.sqrt();
+    }
+    number_exponentiate_powf(base, exponent)
+}
+
+#[inline(never)]
+fn number_exponentiate_powf(base: f64, exponent: f64) -> f64 {
     if base.abs() == 1.0 && exponent.is_infinite() {
         return f64::NAN;
     }

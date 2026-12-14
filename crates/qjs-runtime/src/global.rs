@@ -836,28 +836,32 @@ pub(super) fn native_global_eval(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let value = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
-    let crate::ValueView::String(source) = value.view() else {
-        return Ok(value);
+    let Some(first) = argument_values.first() else {
+        return Ok(Value::undefined());
+    };
+    let crate::ValueView::String(source) = first.view() else {
+        return Ok(first.clone());
     };
     let direct_eval = env.direct_eval_site().is_some();
-    if let Some(value) = try_eval_regexp_literal_source(source, env)? {
-        return Ok(value);
-    }
-    if eval_source_is_only_comments_and_whitespace(source) {
-        return Ok(Value::undefined());
-    }
     let direct_parse_context = direct_eval.then(|| direct_eval_parse_context(env));
-    let caller_strict = direct_eval && env.direct_eval_site().is_some_and(|site| site.strict);
-    let bytecode = match direct_parse_context
-        .as_ref()
-        .and_then(|context| env.cached_direct_eval_bytecode(source, context))
-    {
+    let cached_bytecode = if !source.is_empty() && source.len_units() <= 4096 {
+        direct_parse_context
+            .as_ref()
+            .and_then(|context| env.cached_direct_eval_bytecode(source, context))
+    } else {
+        None
+    };
+    let bytecode = match cached_bytecode {
         Some(bytecode) => bytecode,
         None => {
+            if let Some(value) = try_eval_regexp_literal_source(source, env)? {
+                return Ok(value);
+            }
+            if eval_source_is_only_comments_and_whitespace(source) {
+                return Ok(Value::undefined());
+            }
+            let caller_strict =
+                direct_eval && env.direct_eval_site().is_some_and(|site| site.strict);
             let wtf16_source = source.to_lexer_wtf16();
             let script = match &direct_parse_context {
                 Some(context) => parse_direct_eval_wtf16_script(&wtf16_source, context.clone()),

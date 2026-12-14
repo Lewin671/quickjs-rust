@@ -427,9 +427,11 @@ pub(crate) fn to_uint32_with_env(
 
 #[inline(always)]
 pub(crate) fn to_int32_number(number: f64) -> i32 {
-    const TWO_32: f64 = 4_294_967_296.0;
-    if (-TWO_32..TWO_32).contains(&number) {
-        return number as i64 as i32;
+    let i = number as i32;
+    if f64::from(i) == number {
+        // `-0.0 as i32 == 0` and `f64::from(0) == -0.0` is true, matching
+        // ECMA-262 `ToInt32(-0) == +0`.
+        return i;
     }
     to_int32_number_slow(number)
 }
@@ -442,12 +444,9 @@ fn to_int32_number_slow(number: f64) -> i32 {
 
 #[inline(always)]
 pub(crate) fn to_uint32_number(number: f64) -> u32 {
-    const TWO_32: f64 = 4_294_967_296.0;
-    if (-TWO_32..TWO_32).contains(&number) {
-        // The checked range fits in i64, whose float conversion truncates
-        // toward zero. Narrowing that integer to u32 then keeps the low 32
-        // bits, exactly matching the modulo step in ToUint32.
-        return number as i64 as u32;
+    let u = number as u32;
+    if f64::from(u) == number {
+        return u;
     }
     to_uint32_number_slow(number)
 }
@@ -455,10 +454,16 @@ pub(crate) fn to_uint32_number(number: f64) -> u32 {
 #[cold]
 #[inline(never)]
 fn to_uint32_number_slow(number: f64) -> u32 {
+    const TWO_32: f64 = 4_294_967_296.0;
+    if (-TWO_32..TWO_32).contains(&number) {
+        // The checked range fits in i64, whose float conversion truncates
+        // toward zero. Narrowing that integer to u32 then keeps the low 32
+        // bits, exactly matching the modulo step in ToUint32.
+        return number as i64 as u32;
+    }
     if !number.is_finite() || number == 0.0 {
         return 0;
     }
-    const TWO_32: f64 = 4_294_967_296.0;
     number.trunc().rem_euclid(TWO_32) as u32
 }
 

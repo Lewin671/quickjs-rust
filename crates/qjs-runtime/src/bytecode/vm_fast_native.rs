@@ -650,8 +650,6 @@ fn eval_fast_native_in_place<'a>(
                 | None => Some(Value::boolean(true)),
                 _ => None,
             },
-            NativeFunction::DateNow => crate::date::native_date_now().ok(),
-            NativeFunction::DateUtc => crate::date::fast_date_utc(args),
             NativeFunction::NumberIsFinite => Some(Value::boolean(
                 matches!(args.first().as_ref().map(|v| v.view()), Some(crate::ValueView::Number(n)) if n.is_finite()),
             )),
@@ -846,63 +844,6 @@ fn eval_fast_native_in_place<'a>(
                     .ok()
                     .map(|s| Value::string(s.into()))
             }
-            NativeFunction::DatePrototypeGetTime => {
-                matches!(this_val.view(), crate::ValueView::Object(_))
-                    .then(|| crate::date::native_date_prototype_get_time(this_val.clone()).ok())?
-            }
-            NativeFunction::DatePrototypeGetTimezoneOffset => {
-                matches!(this_val.view(), crate::ValueView::Object(_)).then(|| {
-                    crate::date::native_date_prototype_get_timezone_offset(this_val.clone()).ok()
-                })?
-            }
-            NativeFunction::DatePrototypeGetYear => {
-                matches!(this_val.view(), crate::ValueView::Object(_))
-                    .then(|| crate::date::native_date_prototype_get_year(this_val.clone()).ok())?
-            }
-            NativeFunction::DatePrototypeGetUtcDate => {
-                matches!(this_val.view(), crate::ValueView::Object(_)).then(|| {
-                    crate::date::native_date_prototype_get_utc_date(this_val.clone()).ok()
-                })?
-            }
-            NativeFunction::DatePrototypeGetUtcDay => {
-                matches!(this_val.view(), crate::ValueView::Object(_)).then(|| {
-                    crate::date::native_date_prototype_get_utc_day(this_val.clone()).ok()
-                })?
-            }
-            NativeFunction::DatePrototypeGetUtcFullYear => {
-                matches!(this_val.view(), crate::ValueView::Object(_)).then(|| {
-                    crate::date::native_date_prototype_get_utc_full_year(this_val.clone()).ok()
-                })?
-            }
-            NativeFunction::DatePrototypeGetUtcHours => {
-                matches!(this_val.view(), crate::ValueView::Object(_)).then(|| {
-                    crate::date::native_date_prototype_get_utc_hours(this_val.clone()).ok()
-                })?
-            }
-            NativeFunction::DatePrototypeGetUtcMilliseconds => {
-                matches!(this_val.view(), crate::ValueView::Object(_)).then(|| {
-                    crate::date::native_date_prototype_get_utc_milliseconds(this_val.clone()).ok()
-                })?
-            }
-            NativeFunction::DatePrototypeGetUtcMinutes => {
-                matches!(this_val.view(), crate::ValueView::Object(_)).then(|| {
-                    crate::date::native_date_prototype_get_utc_minutes(this_val.clone()).ok()
-                })?
-            }
-            NativeFunction::DatePrototypeGetUtcMonth => {
-                matches!(this_val.view(), crate::ValueView::Object(_)).then(|| {
-                    crate::date::native_date_prototype_get_utc_month(this_val.clone()).ok()
-                })?
-            }
-            NativeFunction::DatePrototypeGetUtcSeconds => {
-                matches!(this_val.view(), crate::ValueView::Object(_)).then(|| {
-                    crate::date::native_date_prototype_get_utc_seconds(this_val.clone()).ok()
-                })?
-            }
-            NativeFunction::DatePrototypeValueOf => {
-                matches!(this_val.view(), crate::ValueView::Object(_))
-                    .then(|| crate::date::native_date_prototype_value_of(this_val.clone()).ok())?
-            }
             NativeFunction::MapPrototypeGet => {
                 let map = this_val.as_map()?;
                 let key = args.first().unwrap_or(const { &Value::undefined() });
@@ -968,7 +909,7 @@ fn eval_fast_native_in_place<'a>(
             NativeFunction::Test262AssertSameValue => {
                 crate::global::native_test262_assert_same_value(args).ok()
             }
-            _ => None,
+            _ => crate::date::try_fast_date_native(native, this_val, args),
         };
     }
 }

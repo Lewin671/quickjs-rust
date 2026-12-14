@@ -412,3 +412,93 @@ fn integral_numbers_format_like_the_float_formatter() {
         Ok(Value::string("-3;-2;-1;0;1;2;3;42".into()))
     );
 }
+
+#[test]
+fn bitwise_to_int32_to_uint32_and_bitwise_not_preserve_ecmascript_edges() {
+    const TWO_31: f64 = 2_147_483_648.0;
+    const TWO_32: f64 = 4_294_967_296.0;
+    const TWO_53: f64 = 9_007_199_254_740_992.0;
+
+    let int32_cases: &[(f64, i32, u32)] = &[
+        (f64::NAN, 0, 0),
+        (f64::INFINITY, 0, 0),
+        (f64::NEG_INFINITY, 0, 0),
+        (0.0, 0, 0),
+        (-0.0, 0, 0),
+        (1.0, 1, 1),
+        (-1.0, -1, u32::MAX),
+        (0.9, 0, 0),
+        (-0.9, 0, 0),
+        (1.9, 1, 1),
+        (-1.9, -1, u32::MAX),
+        (f64::from(i32::MAX), i32::MAX, 0x7fff_ffff),
+        (f64::from(i32::MIN), i32::MIN, 0x8000_0000),
+        (TWO_31, i32::MIN, 0x8000_0000),
+        (TWO_31 + 1.0, i32::MIN + 1, 0x8000_0001),
+        (-TWO_31 - 1.0, i32::MAX, 0x7fff_ffff),
+        (f64::from(u32::MAX), -1, u32::MAX),
+        (TWO_32, 0, 0),
+        (TWO_32 + 5.0, 5, 5),
+        (-TWO_32 - 5.0, -5, u32::MAX - 4),
+        (TWO_53, 0, 0),
+        (TWO_53 - 1.0, -1, u32::MAX),
+        (f64::MAX, 0, 0),
+        (f64::MIN, 0, 0),
+        (f64::from_bits(1), 0, 0),
+        (f64::from_bits((1_u64 << 63) | 1), 0, 0),
+    ];
+    for &(input, expected_i32, expected_u32) in int32_cases {
+        assert_eq!(
+            crate::to_int32_number(input),
+            expected_i32,
+            "to_int32_number({input:?})"
+        );
+        assert_eq!(
+            crate::to_uint32_number(input),
+            expected_u32,
+            "to_uint32_number({input:?})"
+        );
+    }
+
+    assert_eq!(
+        eval(
+            "(function () { \
+                var vals = [0, -0, 1, -1, 42, -42, 1.9, -1.9, 2147483647, -2147483648, 2147483648, 4294967295, 4294967296, 4294967297, NaN, Infinity, -Infinity]; \
+                var out = []; \
+                for (var i = 0; i < vals.length; i++) { \
+                    var x = vals[i]; \
+                    out.push(~x); \
+                } \
+                return out.join(','); \
+            })();"
+        ),
+        Ok(Value::string(
+            "-1,-1,-2,0,-43,41,-2,0,-2147483648,2147483647,2147483647,0,-1,-2,-1,-1,-1".into()
+        ))
+    );
+
+    let mut expected_acc: i32 = 0;
+    for i in 0_i32..64 {
+        let a = ((i as i64) * 0x9e37_79b1_i64) as i32;
+        let b = (!a ^ (i << 3)) & 0x7fff_ffff;
+        expected_acc = expected_acc.wrapping_add((b >> 2) | (((a as u32) >> 5) as i32));
+    }
+    assert_eq!(
+        eval(
+            "(function () { \
+                var acc = 0; \
+                for (var i = 0; i < 64; i++) { \
+                    var a = (i * 0x9e3779b1) | 0; \
+                    var b = (~a ^ (i << 3)) & 0x7fffffff; \
+                    acc = (acc + ((b >> 2) | (a >>> 5))) | 0; \
+                } \
+                var obj = { calls: 0, valueOf() { this.calls++; return 7; } }; \
+                var notObj = ~obj; \
+                return [acc, notObj, obj.calls, ~1n === -2n, (-1 >>> 0) === 4294967295, (0x80000000 >>> 1) === 1073741824, (1 << -1) === -2147483648, (1 << 33) === 2].join('|'); \
+            })();"
+        ),
+        Ok(Value::string(
+            format!("{expected_acc}|-8|1|true|true|true|true|true").into()
+        ))
+    );
+}

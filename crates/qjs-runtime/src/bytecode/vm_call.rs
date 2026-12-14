@@ -694,8 +694,17 @@ impl Vm<'_, '_> {
         is_strict: bool,
     ) -> Result<Option<FrameExit>, RuntimeError> {
         let callee = self.take_reg(base);
-        let args = self.take_arg_vec(base + 1, argc);
-        self.invoke_direct_eval_or_call(dst, callee, &args, is_strict)
+        match argc {
+            0 => self.invoke_direct_eval_or_call(dst, callee, &[], is_strict),
+            1 => {
+                let arg0 = [self.take_reg(base + 1)];
+                self.invoke_direct_eval_or_call(dst, callee, &arg0, is_strict)
+            }
+            _ => {
+                let args = self.take_arg_vec(base + 1, argc);
+                self.invoke_direct_eval_or_call(dst, callee, &args, is_strict)
+            }
+        }
     }
 
     pub(super) fn call_direct_eval_spread(
@@ -726,12 +735,25 @@ impl Vm<'_, '_> {
         if !effective_direct_eval {
             return self.dispatch_call_slice(dst, callee, Value::undefined(), arguments);
         }
-        if let Some(result) = try_fast_global_native_call(
-            &callee,
-            &Value::undefined(),
-            arguments,
-            &mut self.context(),
-        ) {
+        let may_shortcut_eval =
+            arguments
+                .first()
+                .and_then(Value::as_js_string)
+                .is_some_and(|source| match source.unit_at(0) {
+                    None => true,
+                    Some(unit) => {
+                        unit == u16::from(b'/')
+                            || crate::value::StringUnits::is_ecmascript_whitespace(unit)
+                    }
+                });
+        if may_shortcut_eval
+            && let Some(result) = try_fast_global_native_call(
+                &callee,
+                &Value::undefined(),
+                arguments,
+                &mut self.context(),
+            )
+        {
             if let Some(value) = self.handle_call_result(result)? {
                 self.write_reg(dst, value);
             }
@@ -1592,53 +1614,6 @@ pub(super) fn try_fast_global_native_call(
             };
             crate::number::number_to_radix_string(number, radix).map(|s| Value::string(s.into()))
         }
-        NativeFunction::DatePrototypeGetTime => {
-            crate::date::native_date_prototype_get_time(this_value.clone())
-        }
-        NativeFunction::DatePrototypeGetTimezoneOffset => {
-            crate::date::native_date_prototype_get_timezone_offset(this_value.clone())
-        }
-        NativeFunction::DatePrototypeGetYear => {
-            crate::date::native_date_prototype_get_year(this_value.clone())
-        }
-        NativeFunction::DatePrototypeGetUtcDate => {
-            crate::date::native_date_prototype_get_utc_date(this_value.clone())
-        }
-        NativeFunction::DatePrototypeGetUtcDay => {
-            crate::date::native_date_prototype_get_utc_day(this_value.clone())
-        }
-        NativeFunction::DatePrototypeGetUtcFullYear => {
-            crate::date::native_date_prototype_get_utc_full_year(this_value.clone())
-        }
-        NativeFunction::DatePrototypeGetUtcHours => {
-            crate::date::native_date_prototype_get_utc_hours(this_value.clone())
-        }
-        NativeFunction::DatePrototypeGetUtcMilliseconds => {
-            crate::date::native_date_prototype_get_utc_milliseconds(this_value.clone())
-        }
-        NativeFunction::DatePrototypeGetUtcMinutes => {
-            crate::date::native_date_prototype_get_utc_minutes(this_value.clone())
-        }
-        NativeFunction::DatePrototypeGetUtcMonth => {
-            crate::date::native_date_prototype_get_utc_month(this_value.clone())
-        }
-        NativeFunction::DatePrototypeGetUtcSeconds => {
-            crate::date::native_date_prototype_get_utc_seconds(this_value.clone())
-        }
-        NativeFunction::DatePrototypeValueOf => {
-            crate::date::native_date_prototype_value_of(this_value.clone())
-        }
-        NativeFunction::DatePrototypeSetTime => {
-            if !matches!(
-                arguments.first().as_ref().map(|v| v.view()),
-                Some(crate::ValueView::Number(_))
-            ) || arguments.iter().skip(1).any(|value| !value.is_undefined())
-            {
-                return None;
-            }
-            let env = &mut *context;
-            crate::date::native_date_prototype_set_time(this_value.clone(), arguments, env)
-        }
         NativeFunction::StringPrototypeSlice
         | NativeFunction::StringPrototypeSubstr
         | NativeFunction::StringPrototypeSubstring => {
@@ -1695,7 +1670,9 @@ pub(super) fn try_fast_global_native_call(
         NativeFunction::Test262AssertSameValue => {
             crate::global::native_test262_assert_same_value(arguments)
         }
-        _ => return None,
+        _ => Ok(crate::date::try_fast_date_native(
+            native, this_value, arguments,
+        )?),
     };
     crate::diagnostics::count!(native_calls);
     Some(result.map_err(|error| crate::error::capture_error_origin(error, context)))
