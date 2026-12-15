@@ -1,11 +1,11 @@
 # T082: Structural QuickJS-NG gap closure
 
 - Status: active.
-- Implementation: A1+Lex (`87245c1e`), Iter+T0a+`t082-tax-fix` (`9b51fcae`, T084 `1b4bf41b`), D1 (`e34d11f9`), `t082-b1e` (`455779a9`), B2 (`0da7f45d`), Wave 3 (`48138837`), Wave 4+5 (`582fa5c3`), and Wave 6 (`t082-wave6`, `85eb88c2`, Policy v8 `retained`) on `main`.
-- Verified at: `85eb88c2` (receipt `20261215T062750Z-t082-wave6-v8-decide-a2` `8ecd01f7...`, `decision: retained`, `reasons: []`, base `582fa5c3`: K=6 panel `20261215T045845Z-t082-wave6-v8-panel-a2` 30/30 & 87/87 `pass`, Portfolio `0.9800–1.0111x`, target K=6 `date-format-tofte 0.8971x`; 30-block formal `20261215T045846Z-t082-wave6-v8-formal-a2` Broad25 `0.9831x`/`0.5618x` NG (`25/25 <1.0x`), Sent6 `0.9887x`/`0.7744x` NG (`6/6 <1.0x`), Dev11 `0.9888x`/`0.9741x` NG (`6/11 <1.0x`), Ext45 `0.9850x`/`0.7275x` NG (`31/45 <1.0x`), All87 `0.9852x`/`0.7039x` NG (`68/87 <1.0x`); held-out `1.0017x`/`0.9978x` insns 9/9 `pass`; Test262 `42,672/42,672` 0 gap; see [unit index](performance-units/README.md)).
+- Implementation: A1+Lex (`87245c1e`), Iter+T0a+`t082-tax-fix` (`9b51fcae`, T084 `1b4bf41b`), D1 (`e34d11f9`), `t082-b1e` (`455779a9`), B2 (`0da7f45d`), Wave 3 (`48138837`), Wave 4+5 (`582fa5c3`), Wave 6 (`85eb88c2`), and Wave 7 (`t082-wave7`, `b06c1afc`, Policy v8 `retained`) on `main`.
+- Verified at: `b06c1afc` (receipt `20261215T103319Z-t082-wave7-v8-decide-k6` `766dca5a...`, `decision: retained`, `reasons: []`, base `85eb88c2`: K=6 panel `20261215T085957Z-t082-wave7-v8-panel` 87/87 `pass`, Portfolio `0.9865–1.0069x`, target K=6 `math-partial-sums 0.9334x`/`0.9027x` insns; 30-block formal `20261215T085958Z-t082-wave7-v8-formal` Broad25 `25/25 <1.0x` NG (`0.5627x`), Sent6 `6/6 <1.0x` NG (`0.7851x`), Dev11 `6/11 <1.0x` NG (`0.9876x`), Ext45 `31/45 <1.0x` NG (`0.7293x`; `bitops-bitwise-and 0.9167x`/`1.0086x` NG, `math-partial-sums 0.9269x`/`1.2811x` NG, `hash-map 0.9552x`/`1.0458x` NG), All87 `0.7070x` NG (`68/87 <1.0x`); K=6 held-out `1.0127x`/`0.9994x` insns 9/9 `pass`; Test262 `42,672/42,672` 0 gap; see [unit index](performance-units/README.md)).
 - Evidence: [staged plan](proposals/T077-structural-ng-gap.md), [attribution and ASM](diagnostics/T077-structural-ng-gap/README.md), [A1+Lex](diagnostics/T082-a1-lex/README.md), [Stage Iter](diagnostics/T082-iter/README.md), [Iter+T0a tax-fix](diagnostics/T082-tax/README.md), [Stage B attribution](diagnostics/T082-stageb/README.md).
-- Unresolved: 19/87 selection cases remain `>=1.00x` NG at `85eb88c2` (Broad 0; Sent 0; Dev 5: `immutable 1.350x`, `lodash 1.318x`, `moment 1.161x`, `meriyah 1.147x`, `d3-delaunay 1.106x`; Ext 14: `hash-map 1.086x` + 13 SunSpider cases incl. `crypto-md5 1.406x`, `math-partial-sums 1.379x`, `crypto-sha1 1.248x`, `bitops-3bit 1.206x`, `access-nbody 1.176x`, `date-format-tofte 1.146x`, down to `bitops-bits-in-byte 1.029x`).
-- Next action: run `t082-q7-prep` at `85eb88c2` on iMac (Q7 queue + startup/phase diagnostics + non-block-scoped profiles for remaining 19 `>=1.00x` NG cases), then launch Wave 7 targeting CLI/Realm startup/teardown and top Dev/Ext hot spots toward 87/87 `<1.00x` NG.
+- Unresolved: 19/87 selection cases remain `>=1.00x` NG at `b06c1afc` (Broad 0; Sent 0; Dev 5: `immutable 1.368x`, `lodash 1.344x`, `moment 1.180x`, `meriyah 1.131x`, `d3-delaunay 1.119x`; Ext 14: `hash-map 1.046x` + 13 SunSpider cases incl. `crypto-md5 1.398x`, `math-partial-sums 1.281x`, `crypto-sha1 1.266x`, `bitops-3bit-bits-in-byte 1.188x`, `access-nbody 1.183x`, `date-format-tofte 1.172x`, down to `bitops-bits-in-byte 1.018x`, `bitops-bitwise-and 1.009x`).
+- Next action: run `t082-q8-prep` at `b06c1afc` on iMac (Q8 queue + fresh IIFE-first profiles for remaining 19 `>=1.00x` NG cases), then launch Wave 8 toward 87/87 `<1.00x` NG.
 
 ## Goal
 
@@ -160,13 +160,14 @@ Array/String/Set/Map/warm-generator fast paths, and direct spread fast paths,
 bringing all 16/16 cases below NG (`7.243x -> 0.535x NG`). Gates remain
 governed by `benchmarks/policies/` bands per decision 5.
 
-## U1 / B1 / Stage E / Stage B2 / Wave 3 / Wave 4+5 / Wave 6
+## U1 / B1 / Stage E / Stage B2 / Wave 3 / Wave 4+5 / Wave 6 / Wave 7
 
 - `t082-b1e` (`455779a9`, Test262 0 gap): Lead Promotion (`20261214T024039Z`, `6ea720ec...`); all lanes & held-out (`0.9570x`, 9/9) improved; 4 mechanical items.
 - `t082-b2` (`0da7f45d`, review `APPROVE`, Miri 28/28, Test262 0 gap): Lead Promotion (`20261214T055050Z`, `8b7c12e9...`, `failures: []`, sole mechanical item `audio-beat-detection` `1.0131x`); Dev11 `0.9291x`/`1.0345x` NG, All87 `0.9655x`/`0.7561x` NG, held-out `0.9336x` (9/9).
 - `t082-wave3` (`48138837`, 100% safe Rust, reviews `APPROVE`, Test262 0 gap `49246499322`): unconditional Policy v8 `retained` (`20261214T101724Z`, `264ecc90...`, `reasons: []`); K=6 30/30 & 87/87 pass (`d3-delaunay 0.8938x`), Dev11 `0.9749x`/`1.0078x` NG, All87 `0.9809x`/`0.7418x` NG, held-out `0.9864x` (9/9, 0 events).
 - `t082-wave45` (`582fa5c3`, reviews `707a331f` `APPROVE`, Miri 32/32, Test262 0 gap `49407739668`): unconditional Policy v8 `retained` (`20261214T235146Z`, `e906e8ef...`, `reasons: []`); K=6 30/30 `<1.00x` & 87/87 pass (`d3-delaunay 0.9483x`), Dev11 `0.9786x`/`0.9855x` NG, Sent6 `6/6 <1.0x` NG, All87 `0.9629x`/`0.7138x` NG (`67/87 <1.0x` NG), held-out `0.9753x` (9/9).
 - `t082-wave6` (`85eb88c2`, reviews `707a331f` `APPROVE`, Miri 33/33, Test262 0 gap `49467274893`): unconditional Policy v8 `retained` (`20261215T062750Z`, `8ecd01f7...`, `reasons: []`); K=6 30/30 & 87/87 pass (`date-format-tofte 0.8971x`), Broad25 `25/25 <1.0x` NG, Sent6 `6/6 <1.0x` NG, Dev11 `0.9888x`/`0.9741x` NG, All87 `0.9852x`/`0.7039x` NG (`68/87 <1.0x` NG), held-out `1.0017x`/`0.9978x` insns (9/9, 0 events).
+- `t082-wave7` (`b06c1afc`, reviews `707a331f` `APPROVE`, Miri 34/34, Test262 0 gap `49502943082`): unconditional Policy v8 `retained` (`20261215T103319Z`, `766dca5a...`, `reasons: []`); K=6 87/87 pass (`math-partial-sums 0.9334x`/`0.9027x` insns), formal `bitops-bitwise-and 0.9167x` (`1.0086x` NG), `math-partial-sums 0.9269x` (`1.2811x` NG), `hash-map 0.9552x` (`1.0458x` NG), `meriyah/parse 0.9926x`, All87 `0.7070x` NG (`68/87 <1.0x`), K=6 held-out `1.0127x`/`0.9994x` insns (9/9 `pass`).
 
 ## Scope
 
