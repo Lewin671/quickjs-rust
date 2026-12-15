@@ -1245,12 +1245,9 @@ fn cold_return(vm: &mut Vm<'_, '_>, inst: RegInst) -> Result<Option<FrameExit>, 
 }
 
 fn cold_call_local(vm: &mut Vm<'_, '_>, inst: RegInst) -> Result<Option<FrameExit>, RuntimeError> {
-    let discard = (inst.flags & 0x40) != 0;
-    if (inst.flags & crate::bytecode::reg_code::FLAG_CALL_CONTIGUOUS_TEMPS) != 0 {
-        return vm.op_call_local_contiguous(inst.a, inst.b, inst.c as usize, discard);
-    }
     let argc = (inst.flags & 0x03) as usize;
     let temp_flags = inst.flags & (FLAG_CALL_ARG0_TEMP | FLAG_CALL_ARG1_TEMP);
+    let discard = (inst.flags & 0x40) != 0;
     if let Some(exit) = vm.try_fast_call_local(
         inst.a,
         inst.b,
@@ -1285,12 +1282,9 @@ fn cold_call_resolved(
 }
 
 fn cold_call_global(vm: &mut Vm<'_, '_>, inst: RegInst) -> Result<Option<FrameExit>, RuntimeError> {
-    let discard = (inst.flags & 0x40) != 0;
-    if (inst.flags & crate::bytecode::reg_code::FLAG_CALL_CONTIGUOUS_TEMPS) != 0 {
-        return vm.op_call_global_contiguous(inst.a, inst.imm as usize, inst.b as usize, discard);
-    }
     let argc = (inst.flags & 0x03) as usize;
     let temp_flags = inst.flags & (FLAG_CALL_ARG0_TEMP | FLAG_CALL_ARG1_TEMP);
+    let discard = (inst.flags & 0x40) != 0;
     vm.handle_call_global(
         inst.a,
         inst.imm as usize,
@@ -1597,7 +1591,7 @@ fn cold_named_prop_op(
         }
         RegOp::GetMethodNamed => {
             let site = &reg_code.named_get_sites()[inst.imm as usize];
-            vm.op_get_method_named(program.bytecode, inst.a, inst.b, inst.c, inst.flags, site)?;
+            vm.op_get_method_named(program.bytecode, inst.a, inst.b, inst.c, site)?;
         }
         RegOp::SetPropNamed => {
             let site = &reg_code.named_set_sites()[inst.imm as usize];

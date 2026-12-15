@@ -13,11 +13,10 @@ use crate::bytecode::frame_bank::{
     clear_slot, clear_slot_cold, copy_value_into_slot, store_number_slot, store_slot,
 };
 use crate::bytecode::reg_code::{
-    FLAG_DST_ASSIGN_LOCAL, FLAG_GET_METHOD_GLOBAL_RECV, FLAG_GET_METHOD_GUARDED_MATH_BINARY,
-    FLAG_GET_METHOD_GUARDED_MATH_UNARY, FLAG_GET_NAMED_STATIC, FLAG_GET_PROP_STATIC,
-    FLAG_SET_DISCARD, FLAG_SET_KEY_LOCAL, FLAG_SET_NAMED_OBJ_LOCAL, FLAG_SET_NAMED_OBJ_THIS,
-    FLAG_SET_NAMED_STATIC, FLAG_SET_NAMED_VAL_LOCAL, FLAG_SET_OBJ_LOCAL, FLAG_SET_PROP_STATIC,
-    FLAG_SET_VAL_LOCAL, GuardedMathBinaryOp, NamedGetSite, guarded_math_unary_code,
+    FLAG_DST_ASSIGN_LOCAL, FLAG_GET_NAMED_STATIC, FLAG_GET_PROP_STATIC, FLAG_SET_DISCARD,
+    FLAG_SET_KEY_LOCAL, FLAG_SET_NAMED_OBJ_LOCAL, FLAG_SET_NAMED_OBJ_THIS, FLAG_SET_NAMED_STATIC,
+    FLAG_SET_NAMED_VAL_LOCAL, FLAG_SET_OBJ_LOCAL, FLAG_SET_PROP_STATIC, FLAG_SET_VAL_LOCAL,
+    NamedGetSite,
 };
 
 #[inline(always)]
@@ -536,95 +535,6 @@ fn try_fast_get_method_named_captured(
     true
 }
 
-#[inline(never)]
-fn try_fast_get_method_named_global_normal(
-    regs: &mut [Value],
-    dst_idx: usize,
-    meta: FrameMeta<'_>,
-    gcache: &crate::bytecode::global_binding_cache::GlobalBindingCache,
-    site: &NamedGetSite,
-) -> bool {
-    let realm = meta.realm();
-    let domain = meta.domain();
-    let bc = meta.bytecode();
-    let Some((recv, callee)) = gcache.with_fast_borrowed_value(realm, |global_val| {
-        let mut callee = Value::undefined();
-        if fast_get_named_method_into(realm, domain, bc, global_val, site, &mut callee) {
-            Some((
-                crate::bytecode::frame_bank::clone_value_fast(global_val),
-                callee,
-            ))
-        } else {
-            None
-        }
-    }) else {
-        return false;
-    };
-    store_slot(&mut regs[dst_idx], recv);
-    store_slot(&mut regs[dst_idx + 1], callee);
-    true
-}
-
-#[inline(never)]
-fn try_fast_get_method_named_global<'s, 'c>(
-    mut regs: RegWindow<'s, '_>,
-    frame: super::unchecked::FrameRef<'s, 'c>,
-    inst: OpInst<'s, 'c, { RegOp::GetMethodNamed as u8 }>,
-) -> bool {
-    let tables = frame.tables();
-    let site = tables.named_get_site_at(inst.named_get_site_imm());
-    let raw = inst.raw();
-    let dst_idx = raw.a as usize;
-    let global_idx = raw.c as usize;
-    let flags = raw.flags;
-    let active = frame.active_ref().get();
-    let meta = frame.meta();
-    let bc = meta.bytecode();
-    let Some(gcache) = bc.reg_code.global_caches().get(global_idx) else {
-        return false;
-    };
-    if !meta.can_fast_read_global(active, gcache) {
-        return false;
-    }
-    if (meta.header_flags() & crate::bytecode::frame_bank::PROMOTED_GLOBALS) != 0
-        && gcache.mirror_slot != NO_REG
-        && usize::from(gcache.mirror_slot) < 64
-        && (crate::bytecode::vm::promoted_globals::promoted_slots_mask(active)
-            & (1_u64 << gcache.mirror_slot))
-            != 0
-    {
-        return false;
-    }
-    let math_flags =
-        flags & (FLAG_GET_METHOD_GUARDED_MATH_UNARY | FLAG_GET_METHOD_GUARDED_MATH_BINARY);
-    if math_flags != 0 {
-        let realm = meta.realm();
-        let domain = meta.domain();
-        if let Some(code) = gcache.with_fast_borrowed_value(realm, |global_val| {
-            let obj = global_val.as_object()?;
-            if obj.blocks_inline_object_read() {
-                return None;
-            }
-            let native = site.cache.get_own_same_realm_native(domain, realm, obj)?;
-            if (math_flags & FLAG_GET_METHOD_GUARDED_MATH_UNARY) != 0 {
-                guarded_math_unary_code(native)
-            } else {
-                GuardedMathBinaryOp::from_native(native).map(|op| op as u8)
-            }
-        }) {
-            let regs = regs.as_slice_mut(&tables);
-            if regs[dst_idx].is_heap_value() {
-                clear_slot_cold(&mut regs[dst_idx]);
-            } else {
-                regs[dst_idx] = Value::undefined();
-            }
-            store_number_slot(&mut regs[dst_idx + 1], f64::from(code));
-            return true;
-        }
-    }
-    try_fast_get_method_named_global_normal(regs.as_slice_mut(&tables), dst_idx, meta, gcache, site)
-}
-
 /// Method lookup helper (`obj.m(...)`): keeps prototype-method IC lookup
 /// out-of-line in a single helper with one expansion of
 /// `fast_get_named_method_into`.
@@ -634,9 +544,6 @@ pub(super) fn try_fast_get_method_named<'s, 'c>(
     frame: super::unchecked::FrameRef<'s, 'c>,
     inst: OpInst<'s, 'c, { RegOp::GetMethodNamed as u8 }>,
 ) -> bool {
-    if (inst.flags() & FLAG_GET_METHOD_GLOBAL_RECV) != 0 {
-        return try_fast_get_method_named_global(regs, frame, inst);
-    }
     let tables = frame.tables();
     let regs = regs.as_slice_mut(&tables);
     let active = frame.active_ref().get();
@@ -862,14 +769,14 @@ pub(super) fn try_fast_set_named<'s, 'c, const SLOW: bool>(
     let Some(cache) = site.cache.as_ref() else {
         return false;
     };
-    let val_reg_r = inst.reg_c();
-    let discard_res = (flags & FLAG_SET_DISCARD) != 0;
-    let obj_is_local = (flags & FLAG_SET_NAMED_OBJ_LOCAL) != 0;
-    let val_is_local = (flags & FLAG_SET_NAMED_VAL_LOCAL) != 0;
     if !SLOW
         && (flags & (FLAG_SET_NAMED_STATIC | FLAG_SET_DISCARD))
             == (FLAG_SET_NAMED_STATIC | FLAG_SET_DISCARD)
+        && let Some(obj_reg_r) = inst.opt_reg_b()
     {
+        let val_reg_r = inst.reg_c();
+        let obj_is_local = (flags & FLAG_SET_NAMED_OBJ_LOCAL) != 0;
+        let val_is_local = (flags & FLAG_SET_NAMED_VAL_LOCAL) != 0;
         #[cfg(debug_assertions)]
         {
             let active = frame.active_ref().get();
@@ -878,15 +785,11 @@ pub(super) fn try_fast_set_named<'s, 'c, const SLOW: bool>(
                 debug_assert!(active.debug_fast_read_slot(val_reg_r.raw_u16() as usize));
             }
             if obj_is_local {
-                debug_assert!(active.debug_fast_read_slot(raw.b as usize));
+                debug_assert!(active.debug_fast_read_slot(obj_reg_r.raw_u16() as usize));
             }
         }
-        let Some(obj_reg_r) = inst.opt_reg_b() else {
-            return false;
-        };
         let val_ref = regs.get(val_reg_r);
-        let val_is_heap = val_ref.is_heap_value();
-        if val_is_local || !val_is_heap {
+        if val_is_local || !val_ref.is_heap_value() {
             let Some(receiver) = regs.get(obj_reg_r).as_object() else {
                 return false;
             };
@@ -907,12 +810,60 @@ pub(super) fn try_fast_set_named<'s, 'c, const SLOW: bool>(
             }
             return false;
         }
+        if obj_reg_r != val_reg_r {
+            let value = std::mem::replace(regs.get_mut(val_reg_r), Value::undefined());
+            let Some(receiver) = regs.get(obj_reg_r).as_object() else {
+                *regs.get_mut(val_reg_r) = value;
+                return false;
+            };
+            if receiver.blocks_inline_object_write() {
+                *regs.get_mut(val_reg_r) = value;
+                return false;
+            }
+            return match cache.write_non_global_owned_in_domain(
+                frame.domain(),
+                Some(frame.bytecode()),
+                Some(site.name),
+                receiver,
+                value,
+            ) {
+                Ok(OwnDataPropertyWrite::Written) => {
+                    if !obj_is_local {
+                        clear_slot_cold(regs.get_mut(obj_reg_r));
+                    }
+                    true
+                }
+                Ok(_) => unreachable!("write_owned only returns Written"),
+                Err(restored) => {
+                    *regs.get_mut(val_reg_r) = restored;
+                    false
+                }
+            };
+        }
     }
+    try_fast_set_named_general::<SLOW>(regs, frame, inst, site, cache)
+}
+
+#[inline(never)]
+fn try_fast_set_named_general<'s, 'c, const SLOW: bool>(
+    mut regs: RegWindow<'s, '_>,
+    frame: super::unchecked::FrameRef<'s, 'c>,
+    inst: OpInst<'s, 'c, { RegOp::SetPropNamed as u8 }>,
+    site: &crate::bytecode::reg_code::NamedSetSite,
+    cache: &crate::bytecode::named_property_cache::CacheData,
+) -> bool {
+    let tables = frame.tables();
     let active = frame.active_ref().get();
     let meta = frame.meta();
+    let raw = inst.raw();
+    let flags = raw.flags;
     let dst = raw.a;
     let obj_reg = raw.b;
+    let val_reg_r = inst.reg_c();
     let val_reg = val_reg_r.raw_u16();
+    let discard_res = (flags & FLAG_SET_DISCARD) != 0;
+    let obj_is_local = (flags & FLAG_SET_NAMED_OBJ_LOCAL) != 0;
+    let val_is_local = (flags & FLAG_SET_NAMED_VAL_LOCAL) != 0;
     if !SLOW && (flags & FLAG_SET_NAMED_STATIC) != 0 {
         #[cfg(debug_assertions)]
         {

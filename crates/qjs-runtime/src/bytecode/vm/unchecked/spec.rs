@@ -273,10 +273,9 @@ pub(in crate::bytecode::vm) const fn op_spec(op: RegOp) -> OpSpec {
         ),
 
         // --- Property access ops ---
-        RegOp::GetPropNamed => {
+        RegOp::GetPropNamed | RegOp::GetMethodNamed => {
             OpSpec::new(F::Reg, F::OptReg, F::RegIfBIsNoReg, I::NamedGetSite, false)
         }
-        RegOp::GetMethodNamed => OpSpec::new(F::Reg, F::OptReg, F::Other, I::NamedGetSite, false),
         RegOp::GetThisPropNamed | RegOp::GetThisMethodNamed => {
             OpSpec::new(F::Reg, F::Other, F::Other, I::NamedGetSite, false)
         }

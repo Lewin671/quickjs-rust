@@ -588,53 +588,6 @@ impl Vm<'_, '_> {
     }
 
     #[inline(never)]
-    pub(super) fn op_call_local_contiguous(
-        &mut self,
-        scratch_base: u16,
-        callee_slot: u16,
-        argc: usize,
-        discard: bool,
-    ) -> Result<Option<FrameExit>, RuntimeError> {
-        let callee = match self.load_local_arg_for_call(callee_slot as usize) {
-            Ok(Some(callee)) => callee,
-            other => {
-                for offset in 1..=argc {
-                    self.write_reg(scratch_base + offset as u16, Value::undefined());
-                }
-                return other.map(|_| None);
-            }
-        };
-        self.write_reg(scratch_base, callee);
-        self.call_with_discard(scratch_base, scratch_base, argc, discard)
-    }
-
-    #[inline(never)]
-    pub(super) fn op_call_global_contiguous(
-        &mut self,
-        scratch_base: u16,
-        str_idx: usize,
-        argc: usize,
-        discard: bool,
-    ) -> Result<Option<FrameExit>, RuntimeError> {
-        let owner = self.clone_current_bytecode();
-        let reg_code = &owner.reg_code;
-        let callee = match self.eval_load_global_value(
-            &reg_code.strings[str_idx],
-            &reg_code.global_caches()[str_idx],
-        ) {
-            Ok(Some(callee)) => callee,
-            other => {
-                for offset in 1..=argc {
-                    self.write_reg(scratch_base + offset as u16, Value::undefined());
-                }
-                return other.map(|_| None);
-            }
-        };
-        self.write_reg(scratch_base, callee);
-        self.call_with_discard(scratch_base, scratch_base, argc, discard)
-    }
-
-    #[inline(never)]
     pub(super) fn op_store_global_strict(
         &mut self,
         src: u16,
@@ -874,44 +827,30 @@ impl Vm<'_, '_> {
         dst: u16,
         recv_reg: u16,
         local_slot_reg: u16,
-        flags: u8,
         site: &NamedGetSite,
     ) -> Result<(), RuntimeError> {
-        let (object, callee_dst) =
-            if (flags & crate::bytecode::reg_code::FLAG_GET_METHOD_GLOBAL_RECV) != 0 {
-                let sidx = local_slot_reg as usize;
-                let Some(val) = self.eval_load_global_value(
-                    &code.reg_code.strings[sidx],
-                    &code.reg_code.global_caches()[sidx],
-                )?
-                else {
-                    return Ok(());
-                };
-                let recv_copy = crate::bytecode::vm_bindings::clone_local_value(&val);
-                self.write_reg(dst, recv_copy);
-                (val, dst + 1)
-            } else if local_slot_reg != crate::bytecode::reg_code::NO_REG {
-                let slot = local_slot_reg as usize;
-                let load_res = if self.direct_eval_with_stack()
-                    && self.current_bytecode().local_is_from_env(slot)
-                {
-                    let name = self.current_bytecode().locals[slot].name.clone();
-                    self.load_ident_with(&name, Some(slot), self.current_bytecode().is_strict())
-                } else {
-                    self.load_local(slot)
-                };
-                let Some(val) = self.handle_runtime_result(load_res)? else {
-                    return Ok(());
-                };
-                let recv_copy = crate::bytecode::vm_bindings::clone_local_value(&val);
-                self.write_reg(dst, recv_copy);
-                (val, dst + 1)
+        let (object, callee_dst) = if local_slot_reg != crate::bytecode::reg_code::NO_REG {
+            let slot = local_slot_reg as usize;
+            let load_res = if self.direct_eval_with_stack()
+                && self.current_bytecode().local_is_from_env(slot)
+            {
+                let name = self.current_bytecode().locals[slot].name.clone();
+                self.load_ident_with(&name, Some(slot), self.current_bytecode().is_strict())
             } else {
-                (
-                    crate::bytecode::vm_bindings::clone_local_value(self.peek_reg(recv_reg)),
-                    dst,
-                )
+                self.load_local(slot)
             };
+            let Some(val) = self.handle_runtime_result(load_res)? else {
+                return Ok(());
+            };
+            let recv_copy = crate::bytecode::vm_bindings::clone_local_value(&val);
+            self.write_reg(dst, recv_copy);
+            (val, dst + 1)
+        } else {
+            (
+                crate::bytecode::vm_bindings::clone_local_value(self.peek_reg(recv_reg)),
+                dst,
+            )
+        };
         if (object).is_string()
             && site.is_non_index
             && let Some(proto) = self.realm().string_prototype_ref()

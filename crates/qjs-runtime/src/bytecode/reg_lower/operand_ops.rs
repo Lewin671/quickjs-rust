@@ -11,79 +11,14 @@ use qjs_ast::{BinaryOp, UnaryOp};
 use crate::binding::ScopeId;
 use crate::bytecode::ir::{NamedPropertyCache, Op, PropertyNameId, decode_index_receiver};
 use crate::bytecode::reg_code::{
-    FLAG_CALL_ARG0_TEMP, FLAG_CALL_ARG1_TEMP, FLAG_CALL_CONTIGUOUS_TEMPS, FLAG_DST_ASSIGN_LOCAL,
-    FLAG_GET_ASSIGN_DST, FLAG_GET_KEY_LOCAL, FLAG_GET_METHOD_GLOBAL_RECV,
-    FLAG_GET_METHOD_GUARDED_MATH_BINARY, FLAG_GET_METHOD_GUARDED_MATH_UNARY, FLAG_GET_OBJ_LOCAL,
-    FLAG_SET_DISCARD, FLAG_SET_KEY_LOCAL, FLAG_SET_NAMED_OBJ_LOCAL, FLAG_SET_NAMED_OBJ_THIS,
-    FLAG_SET_NAMED_VAL_LOCAL, FLAG_SET_OBJ_LOCAL, FLAG_SET_STRICT, FLAG_SET_VAL_LOCAL,
-    FLAG_SRC_LOCAL, FLAG_UNARY_SRC_LOCAL, GuardedMathBinaryOp, MAX_CONTIGUOUS_CALL_ARGC, NO_REG,
-    RegInst, RegOp, encode_binary_op, encode_unary_op,
+    FLAG_CALL_ARG0_TEMP, FLAG_CALL_ARG1_TEMP, FLAG_DST_ASSIGN_LOCAL, FLAG_GET_ASSIGN_DST,
+    FLAG_GET_KEY_LOCAL, FLAG_GET_OBJ_LOCAL, FLAG_SET_DISCARD, FLAG_SET_KEY_LOCAL,
+    FLAG_SET_NAMED_OBJ_LOCAL, FLAG_SET_NAMED_OBJ_THIS, FLAG_SET_NAMED_VAL_LOCAL,
+    FLAG_SET_OBJ_LOCAL, FLAG_SET_STRICT, FLAG_SET_VAL_LOCAL, FLAG_SRC_LOCAL, FLAG_UNARY_SRC_LOCAL,
+    NO_REG, RegInst, RegOp, encode_binary_op, encode_unary_op,
 };
 
 use super::operand_resolve::{CtmpAlias, DstTarget, Lowerer, VirtualOp};
-
-fn detect_same_block_guarded_math_flag(
-    base_d: usize,
-    allow_binary: bool,
-    rest_ops: &[Option<Op>],
-    rest_pinned: &[bool],
-    rest_hard_barrier: &[bool],
-    rest_has_ref: &[bool],
-) -> u8 {
-    let mut cur_d = base_d + 2;
-    for idx in 0..rest_ops.len() {
-        if rest_pinned[idx] || rest_hard_barrier[idx] || rest_has_ref[idx] {
-            return 0;
-        }
-        let Some(op) = rest_ops[idx].as_ref() else {
-            return 0;
-        };
-        if cur_d == base_d + 3 && matches!(op, Op::CallResolvedGuardedMathUnary) {
-            return FLAG_GET_METHOD_GUARDED_MATH_UNARY;
-        }
-        if allow_binary && cur_d == base_d + 4 && matches!(op, Op::CallResolved(2)) {
-            return FLAG_GET_METHOD_GUARDED_MATH_BINARY;
-        }
-        if matches!(
-            op,
-            Op::Jump(_)
-                | Op::JumpIfFalse(_)
-                | Op::JumpIfTrue(_)
-                | Op::JumpIfNotNullish(_)
-                | Op::Return
-                | Op::Throw
-                | Op::ThrowReferenceError(_)
-                | Op::AbruptJump(_)
-                | Op::BindingBoundary { .. }
-                | Op::FreshIterationScope(_)
-                | Op::EnterWith
-                | Op::ExitWith
-                | Op::EnterDisposableScope
-                | Op::DisposeScope
-                | Op::DisposeAsyncStep
-                | Op::FunctionPrologueEnd
-                | Op::EnterTry { .. }
-                | Op::ExitTry
-                | Op::BeginFinally(_)
-                | Op::EndFinally
-                | Op::Yield
-                | Op::YieldDelegate { .. }
-                | Op::Await
-        ) {
-            return 0;
-        }
-        let effect = super::stack_effect(op);
-        if !effect.falls_through {
-            return 0;
-        }
-        let touch = effect.pops.max(effect.peek);
-        if cur_d < base_d + 2 + touch {
-            return 0;
-        }
-        cur_d = cur_d - effect.pops + effect.pushes;
-    }
-    0
-}
 
 impl Lowerer<'_> {
     pub(super) fn finish_dst_target(&mut self, dst: u16, target: Option<DstTarget>) {
@@ -667,70 +602,6 @@ impl Lowerer<'_> {
                 }
                 return;
             }
-        } else if argc <= MAX_CONTIGUOUS_CALL_ARGC {
-            let callee_ok = match &self.vstack[base_d] {
-                VirtualOp::Local { slot, .. } => self.can_call_local_callee(*slot as usize),
-                VirtualOp::Global { .. } => true,
-                _ => false,
-            };
-            // Materializing argument `LoadLocal` instructions before the call
-            // instruction is only ECMA-262 order-preserving when either the
-            // callee load itself is guaranteed pure/non-throwing (`stable`) or
-            // each argument local is initialized and unaliased (`stable`).
-            let callee_stable =
-                matches!(self.vstack[base_d], VirtualOp::Local { stable: true, .. });
-            let args_ok = callee_ok
-                && (0..argc).all(|k| match self.vstack[base_d + 1 + k] {
-                    VirtualOp::Local {
-                        fast_local: true,
-                        stable,
-                        ..
-                    } => callee_stable || stable,
-                    VirtualOp::Reg { .. } | VirtualOp::Const { .. } => true,
-                    _ => false,
-                });
-            if args_ok {
-                let mut raw_args: Vec<VirtualOp> = self.vstack.drain(base_d + 1..d).collect();
-                let callee = self.vstack.pop().expect("call callee");
-                debug_assert_eq!(self.vstack.len(), base_d);
-                self.prepare_effect_below(base_d, scope);
-                for (k, arg) in raw_args.drain(..).enumerate() {
-                    let arg_reg = self.temp(base_d + 1 + k);
-                    let mat = self.materialize_value(arg, arg_reg, scope);
-                    debug_assert_eq!(mat, arg_reg);
-                }
-                let dst = self.temp(base_d);
-                let flags = FLAG_CALL_CONTIGUOUS_TEMPS | discard_flag;
-                match callee {
-                    VirtualOp::Local {
-                        slot: callee_slot, ..
-                    } => {
-                        self.emit(
-                            RegInst::full(
-                                RegOp::CallLocal,
-                                flags,
-                                dst,
-                                callee_slot,
-                                argc as u16,
-                                0,
-                            ),
-                            scope,
-                        );
-                    }
-                    VirtualOp::Global { name } => {
-                        let sidx = self.tables.intern_string(name);
-                        self.emit(
-                            RegInst::full(RegOp::CallGlobal, flags, dst, argc as u16, 0, sidx),
-                            scope,
-                        );
-                    }
-                    _ => unreachable!("checked callee kind"),
-                }
-                if !discard {
-                    self.vstack.push(VirtualOp::Reg { reg: dst });
-                }
-                return;
-            }
         }
 
         self.prepare_effect_below(base_d, scope);
@@ -752,124 +623,6 @@ impl Lowerer<'_> {
         );
         if !discard {
             self.vstack.push(VirtualOp::Reg { reg: dst });
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn lower_dup_get_method(
-        &mut self,
-        key: Rc<str>,
-        name: PropertyNameId,
-        cache: NamedPropertyCache,
-        rest_ops: &[Option<Op>],
-        rest_pinned: &[bool],
-        rest_hard_barrier: &[bool],
-        rest_has_ref: &[bool],
-        scope: ScopeId,
-    ) {
-        let top = self.vstack.pop().expect("Dup operand");
-        self.prepare_effect_below(self.vstack.len(), scope);
-        let base_d = self.vstack.len();
-        let is_math_global = matches!(&top, VirtualOp::Global { name } if name == "Math");
-        let math_bin_op = is_math_global
-            .then(|| GuardedMathBinaryOp::from_name(&key))
-            .flatten();
-        let site_idx = self.intern_named_get(key, name, cache);
-        match top {
-            VirtualOp::This { .. } => {
-                let dst = self.temp(base_d);
-                self.emit(
-                    RegInst::op_a_imm(RegOp::GetThisMethodNamed, dst, site_idx),
-                    scope,
-                );
-                self.vstack.push(VirtualOp::Reg { reg: dst });
-                self.vstack.push(VirtualOp::Reg { reg: dst + 1 });
-            }
-            VirtualOp::Local {
-                slot,
-                fast_local: true,
-                ..
-            } => {
-                let dst = self.temp(base_d);
-                self.emit(
-                    RegInst::full(RegOp::GetMethodNamed, 0, dst, NO_REG, slot, site_idx),
-                    scope,
-                );
-                self.vstack.push(VirtualOp::Reg { reg: dst });
-                self.vstack.push(VirtualOp::Reg { reg: dst + 1 });
-            }
-            VirtualOp::Global { name: global_name } => {
-                let sidx = self.tables.intern_string(global_name);
-                if let Ok(gidx_u16) = u16::try_from(sidx) {
-                    let guarded_flag = if is_math_global {
-                        detect_same_block_guarded_math_flag(
-                            base_d,
-                            math_bin_op.is_some(),
-                            rest_ops,
-                            rest_pinned,
-                            rest_hard_barrier,
-                            rest_has_ref,
-                        )
-                    } else {
-                        0
-                    };
-                    let recv_reg = self.temp(base_d);
-                    self.emit(
-                        RegInst::full(
-                            RegOp::GetMethodNamed,
-                            FLAG_GET_METHOD_GLOBAL_RECV | guarded_flag,
-                            recv_reg,
-                            NO_REG,
-                            gidx_u16,
-                            site_idx,
-                        ),
-                        scope,
-                    );
-                    self.vstack.push(VirtualOp::Reg { reg: recv_reg });
-                    self.vstack.push(VirtualOp::Reg { reg: recv_reg + 1 });
-                    if let Some(op) = math_bin_op {
-                        self.pending_math_binary.push((base_d, op));
-                    }
-                } else {
-                    let recv_reg = self.temp(base_d);
-                    self.emit(RegInst::op_a_imm(RegOp::LoadGlobal, recv_reg, sidx), scope);
-                    let callee_reg = self.temp(base_d + 1);
-                    self.emit(
-                        RegInst::full(
-                            RegOp::GetMethodNamed,
-                            0,
-                            callee_reg,
-                            recv_reg,
-                            NO_REG,
-                            site_idx,
-                        ),
-                        scope,
-                    );
-                    self.vstack.push(VirtualOp::Reg { reg: recv_reg });
-                    self.vstack.push(VirtualOp::Reg { reg: callee_reg });
-                    if let Some(op) = math_bin_op {
-                        self.pending_math_binary.push((base_d, op));
-                    }
-                }
-            }
-            other => {
-                let recv_reg = self.temp(base_d);
-                self.materialize_value(other, recv_reg, scope);
-                let callee_reg = self.temp(base_d + 1);
-                self.emit(
-                    RegInst::full(
-                        RegOp::GetMethodNamed,
-                        0,
-                        callee_reg,
-                        recv_reg,
-                        NO_REG,
-                        site_idx,
-                    ),
-                    scope,
-                );
-                self.vstack.push(VirtualOp::Reg { reg: recv_reg });
-                self.vstack.push(VirtualOp::Reg { reg: callee_reg });
-            }
         }
     }
 

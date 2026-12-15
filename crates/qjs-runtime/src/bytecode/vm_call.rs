@@ -13,6 +13,8 @@
 //! (`Function.prototype.call`/`apply`, `Reflect.apply`/`construct`), and direct
 //! `eval`.
 
+#[cfg(test)]
+use std::cell::Cell;
 use std::{collections::HashMap, rc::Rc};
 
 use crate::{
@@ -23,16 +25,65 @@ use crate::{
 
 use super::frame_bank::{
     CONSTRUCT, clear_slot, drop_value_fast, receiver_for_used_this, store_into_undefined_slot,
-    store_slot,
+    store_number_slot, store_slot,
 };
 use super::frame_stack::FrameExit;
 use super::vm::Vm;
 
+pub(super) use super::vm_call_fast::try_guarded_math_binary_in_regs;
+
 #[cfg(test)]
-pub(super) use super::vm_call_fast::{guarded_math_unary_hits, reset_guarded_math_unary_hits};
-pub(super) use super::vm_call_fast::{
-    try_guarded_math_binary_in_regs, try_guarded_math_unary_in_regs,
-};
+thread_local! {
+    static GUARDED_MATH_UNARY_HITS: Cell<usize> = const { Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn reset_guarded_math_unary_hits() {
+    GUARDED_MATH_UNARY_HITS.with(|hits| hits.set(0));
+}
+
+#[cfg(test)]
+pub(super) fn guarded_math_unary_hits() -> usize {
+    GUARDED_MATH_UNARY_HITS.with(Cell::get)
+}
+
+#[inline]
+pub(super) fn try_guarded_math_unary_in_regs(
+    regs: &mut [Value],
+    dst: u16,
+    base: u16,
+    discard: bool,
+) -> bool {
+    let b = usize::from(base);
+    let Some([recv_slot, callee_slot, arg_slot]) = regs.get_mut(b..b + 3) else {
+        return false;
+    };
+    if let Some(function) = callee_slot.as_function()
+        && let Some(native) = function.native_kind()
+        && let Some(argument) = arg_slot.as_number()
+        && let Some(result) = math_unary(native, argument)
+    {
+        let old_arg = std::mem::replace(arg_slot, Value::undefined());
+        debug_assert!(!old_arg.is_heap_value());
+        std::mem::forget(old_arg);
+        clear_slot(callee_slot);
+        if discard {
+            clear_slot(recv_slot);
+        } else if dst == base {
+            store_number_slot(recv_slot, result);
+        } else {
+            clear_slot(recv_slot);
+            let dst_slot = &mut regs[usize::from(dst)];
+            if !dst_slot.overwrite_if_number(result) {
+                store_number_slot(dst_slot, result);
+            }
+        }
+        #[cfg(test)]
+        GUARDED_MATH_UNARY_HITS.with(|hits| hits.set(hits.get() + 1));
+        return true;
+    }
+    false
+}
 
 impl Vm<'_, '_> {
     pub(super) fn require_callable(&self, reg: u16) -> Result<(), RuntimeError> {
@@ -623,16 +674,10 @@ impl Vm<'_, '_> {
             if try_guarded_math_unary_in_regs(self.regs_mut(), inst.a, inst.b, discard) {
                 return Ok(None);
             }
-            if self.peek_reg(inst.b).is_undefined() {
-                return self.eval_guarded_math_sentinel(inst);
-            }
             return self.call_resolved_with_discard(inst.a, inst.b, 1, discard);
         }
         if try_guarded_math_binary_in_regs(self.regs_mut(), &inst) {
             return Ok(None);
-        }
-        if self.peek_reg(inst.b).is_undefined() {
-            return self.eval_guarded_math_sentinel(inst);
         }
         self.call_resolved_with_discard(inst.a, inst.b, 2, discard)
     }

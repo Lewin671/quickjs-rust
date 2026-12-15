@@ -1271,45 +1271,30 @@ fn wave5a_temp_arg_calls_self_rec_captured_and_alu_under_miri() {
 }
 
 #[test]
-fn wave6_mega_store_guarded_math_contiguous_calls_and_promoted_shifts_under_miri() {
+fn wave6_mega_store_owned_temp_and_promoted_shifts_under_miri() {
     let (out, _, _) = eval_under_miri(
         r##"
         function outer() {
-            function tak(x, y, z) {
-                if (y >= x) return z;
-                return tak(tak(x - 1, y, z), tak(y - 1, z, x), tak(z - 1, x, y));
-            }
-            function sum6(a, b, c, d, e, f) { return a + b + c + d + e + f; }
-            function sum10(a, b, c, d, e, f, g, h, i, j) { return a + b + c + d + e + f + g + h + i + j; }
-            function take2(a, b) { return a.v + b; }
-            function lazy4(a, b, c) { return arguments.length + arguments[3].v + a + b + c; }
-            var notFn = 7;
-            var caught = "";
-            try { notFn({ a: 1 }, { b: 2 }, { c: 3 }); } catch (e) { caught = "ok"; }
             var objs = [
-                { a: 1, x: 0 },
-                { b: 1, x: 0 },
-                { c: 1, x: 0 },
-                { d: 1, x: 0 },
-                { e: 1, x: 0 },
-                { f: 1, x: 0 },
+                { a: 1, x: 0, child: null },
+                { b: 1, x: 0, child: null },
+                { c: 1, x: 0, child: null },
+                { d: 1, x: 0, child: null },
+                { e: 1, x: 0, child: null },
+                { f: 1, x: 0, child: null },
             ];
             var megaSum = 0;
+            var childSum = 0;
             for (var k = 0; k < 3; k++) {
                 for (var idx = 0; idx < objs.length; idx++) {
                     objs[idx].x = k + idx;
+                    objs[idx].child = { v: k * 10 + idx };
                     megaSum += objs[idx].x;
+                    childSum += objs[idx].child.v;
                 }
             }
-            return tak(6, 4, 2)
-                + "|" + sum6(1, 2, 3, 4, 5, 6)
-                + "|" + sum10(1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
-                + "|" + take2({ v: 10 }, 2, { drop: 1 }, { drop: 2 })
-                + "|" + lazy4(1, 2, 3, { v: 10 })
-                + "|" + caught
-                + "|" + megaSum;
+            return megaSum + "|" + childSum;
         }
-        function gSum4(a, b, c, d) { return a + b + c + d; }
         var acc;
         for (var o = 0; o < 4; o++) {
             acc = 1;
@@ -1317,14 +1302,11 @@ fn wave6_mega_store_guarded_math_contiguous_calls_and_promoted_shifts_under_miri
                 acc = ((acc << 1) | 1) & 255;
             }
         }
-        outer() + "#" + gSum4(1, 2, 3, 4) + "#" + acc;
+        outer() + "#" + acc;
         "##,
         128,
     );
-    assert_eq!(
-        out,
-        Ok(Value::string_from_utf8("3|21|55|12|20|ok|63#10#255"))
-    );
+    assert_eq!(out, Ok(Value::string_from_utf8("63|225#255")));
 
     #[cfg(not(miri))]
     {
@@ -1332,63 +1314,25 @@ fn wave6_mega_store_guarded_math_contiguous_calls_and_promoted_shifts_under_miri
             r#"
             (function() {
                 var objs = [
-                    { a: 1, x: 0 }, { b: 1, x: 0 }, { c: 1, x: 0 },
-                    { d: 1, x: 0 }, { e: 1, x: 0 }, { f: 1, x: 0 },
+                    { a: 1, x: 0, child: null }, { b: 1, x: 0, child: null },
+                    { c: 1, x: 0, child: null }, { d: 1, x: 0, child: null },
+                    { e: 1, x: 0, child: null }, { f: 1, x: 0, child: null },
                 ];
                 var ro = Object.defineProperty({ z: 1 }, "x", { value: 5, writable: false });
                 objs.push(ro);
                 for (var k = 0; k < 3; k++) {
                     for (var i = 0; i < objs.length; i++) {
                         objs[i].x = k + i;
+                        objs[i].child = { v: k + i };
                     }
                 }
-                var origSin = Math.sin;
-                var origPow = Math.pow;
-                var co = { valueOf: function() { Math.sin = function() { return 999; }; return 0; } };
-                var mutatedMath = Math.sin(co);
-                Math.sin = origSin;
-                Math.pow = Math.max;
-                var aliased = Math.pow(2, 9) + Math.pow("3", "7");
-                Math.pow = origPow;
-                var m1 = Math.abs(-4) + Math.pow(2, 3) + Math.imul(3, 5) + Math.max(1, 2, 9, 4);
-                var m2 = Math.pow("2", "4");
-                var notCallable = "";
-                Math.sin = 42;
-                try { Math.sin(1); } catch (e) { notCallable = e.name; }
-                Math.sin = origSin;
-                Object.defineProperty(globalThis, "gGetterThrow", {
-                    configurable: true,
-                    get: function() { throw new RangeError("callee-first"); }
-                });
-                var tdzOrder = "";
-                {
-                    try { gGetterThrow(1, 2, tdzVar, 4); } catch (e) { tdzOrder = e.name; }
-                    let tdzVar = 9;
-                }
-                delete globalThis.gGetterThrow;
-                var mutRes = (function() {
-                    let cap = 10;
-                    var bump = () => { cap = 77; };
-                    Object.defineProperty(globalThis, "gGetterMut", {
-                        configurable: true,
-                        get: function() {
-                            bump();
-                            return function(a, b, c, d) { return a + b + c + d; };
-                        }
-                    });
-                    var v = gGetterMut(1, 2, cap, 3);
-                    delete globalThis.gGetterMut;
-                    return v;
-                })();
-                return [ro.x, mutatedMath, aliased, m1, m2, notCallable, tdzOrder, mutRes].join("|");
+                var nonObj = 42;
+                var okNonObj = true;
+                try { nonObj.child = { v: 1 }; } catch (e) { okNonObj = false; }
+                return [ro.x, objs[5].child.v, okNonObj].join("|");
             })()
             "#,
         );
-        assert_eq!(
-            full,
-            Ok(Value::string_from_utf8(
-                "5|0|16|36|16|TypeError|RangeError|83"
-            ))
-        );
+        assert_eq!(full, Ok(Value::string_from_utf8("5|7|true")));
     }
 }

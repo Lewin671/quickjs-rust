@@ -158,21 +158,15 @@ pub(super) fn compute_promote_ro_upvalues(
                 reads_ro = true;
             }
             RegOp::CallLocal => {
-                if (inst.flags & crate::bytecode::reg_code::FLAG_CALL_CONTIGUOUS_TEMPS) != 0 {
-                    if has_ro(inst.b) {
-                        reads_ro = true;
-                    }
-                } else {
-                    let argc = inst.flags & 0x03;
-                    if has_ro(inst.b)
-                        || (argc >= 1 && (inst.flags & FLAG_CALL_ARG0_TEMP) == 0 && has_ro(inst.c))
-                        || (argc >= 2
-                            && (inst.flags & FLAG_CALL_ARG1_TEMP) == 0
-                            && inst.imm < 64
-                            && has_ro(inst.imm as u16))
-                    {
-                        reads_ro = true;
-                    }
+                let argc = inst.flags & 0x03;
+                if has_ro(inst.b)
+                    || (argc >= 1 && (inst.flags & FLAG_CALL_ARG0_TEMP) == 0 && has_ro(inst.c))
+                    || (argc >= 2
+                        && (inst.flags & FLAG_CALL_ARG1_TEMP) == 0
+                        && inst.imm < 64
+                        && has_ro(inst.imm as u16))
+                {
+                    reads_ro = true;
                 }
             }
             RegOp::Add | RegOp::Sub | RegOp::Mul | RegOp::Binary

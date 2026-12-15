@@ -186,45 +186,27 @@ impl<'c> ExecCtx<'c> {
 
             let copy_count = argc.min(param_count);
             if lazy_args && argc >= 1 {
-                if (raw.flags & crate::bytecode::reg_code::FLAG_CALL_CONTIGUOUS_TEMPS) != 0 {
-                    for i in 0..argc {
-                        store_into_undefined_slot(
-                            &mut *callee_regs_ptr.add(num_regs + i),
-                            clone_local_value(&*regs_base.add(arg0 + i)),
-                        );
-                    }
-                } else {
+                store_into_undefined_slot(
+                    &mut *callee_regs_ptr.add(num_regs),
+                    clone_local_value(&*regs_base.add(arg0)),
+                );
+                if argc >= 2 {
                     store_into_undefined_slot(
-                        &mut *callee_regs_ptr.add(num_regs),
-                        clone_local_value(&*regs_base.add(arg0)),
+                        &mut *callee_regs_ptr.add(num_regs + 1),
+                        clone_local_value(&*regs_base.add(arg1)),
                     );
-                    if argc >= 2 {
-                        store_into_undefined_slot(
-                            &mut *callee_regs_ptr.add(num_regs + 1),
-                            clone_local_value(&*regs_base.add(arg1)),
-                        );
-                    }
                 }
             }
             debug_assert!(copy_count == 0 || param_base + copy_count <= num_regs);
-            if (raw.flags & crate::bytecode::reg_code::FLAG_CALL_CONTIGUOUS_TEMPS) != 0 {
-                super::exec_frame_calls::stage_contiguous_temp_args(
-                    regs_base.add(arg0),
-                    callee_regs_ptr.add(param_base),
-                    argc,
-                    copy_count,
-                );
-            } else {
-                stage_call_local_args(
-                    regs_base,
-                    callee_regs_ptr,
-                    param_base,
-                    arg0,
-                    arg1,
-                    copy_count,
-                    raw,
-                );
-            }
+            stage_call_local_args(
+                regs_base,
+                callee_regs_ptr,
+                param_base,
+                arg0,
+                arg1,
+                copy_count,
+                raw,
+            );
 
             let tail = if has_inline_cells {
                 self.init_inline_cells_unchecked(callee_regs_ptr, &*tpl_ptr, &*bc_ptr)

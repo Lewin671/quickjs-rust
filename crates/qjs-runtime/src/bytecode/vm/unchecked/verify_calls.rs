@@ -1,10 +1,8 @@
 //! Call and method-lookup operand verification for [`super::VerifiedInsts`].
 
 use crate::bytecode::reg_code::{
-    FLAG_CALL_ARG0_TEMP, FLAG_CALL_ARG1_TEMP, FLAG_CALL_CONTIGUOUS_TEMPS,
-    FLAG_GET_METHOD_GLOBAL_RECV, FLAG_GET_METHOD_GUARDED_MATH_BINARY,
-    FLAG_GET_METHOD_GUARDED_MATH_UNARY, FLAG_MATH_BIN_OP_MASK, GuardedMathBinaryOp,
-    MAX_CONTIGUOUS_CALL_ARGC, NO_REG, RegInst, RegOp,
+    FLAG_CALL_ARG0_TEMP, FLAG_CALL_ARG1_TEMP, FLAG_MATH_BIN_OP_MASK, GuardedMathBinaryOp, NO_REG,
+    RegInst, RegOp,
 };
 
 use super::verify_error::VerifyError;
@@ -16,70 +14,15 @@ pub(super) fn verify_call_or_method_inst(
     num_global_caches: usize,
 ) -> Result<(), VerifyError> {
     match inst.op {
-        RegOp::GetMethodNamed => {
-            const ALLOWED_FLAGS: u8 = FLAG_GET_METHOD_GLOBAL_RECV
-                | FLAG_GET_METHOD_GUARDED_MATH_UNARY
-                | FLAG_GET_METHOD_GUARDED_MATH_BINARY;
-            let is_global = (inst.flags & FLAG_GET_METHOD_GLOBAL_RECV) != 0;
-            let math_bits = inst.flags
-                & (FLAG_GET_METHOD_GUARDED_MATH_UNARY | FLAG_GET_METHOD_GUARDED_MATH_BINARY);
-            if (inst.flags & !ALLOWED_FLAGS) != 0
-                || (math_bits != 0
-                    && (!is_global
-                        || math_bits
-                            == (FLAG_GET_METHOD_GUARDED_MATH_UNARY
-                                | FLAG_GET_METHOD_GUARDED_MATH_BINARY)))
-            {
-                return Err(VerifyError::InvalidCallFlags {
-                    pc,
-                    op: inst.op,
-                    flags: inst.flags,
-                });
-            }
-            if is_global {
-                if inst.b != NO_REG {
-                    return Err(VerifyError::InvalidCallFlags {
-                        pc,
-                        op: inst.op,
-                        flags: inst.flags,
-                    });
-                }
-                if usize::from(inst.a).saturating_add(2) > usize::from(num_registers) {
-                    return Err(VerifyError::RegOutOfBounds {
-                        pc,
-                        reg: inst.a.saturating_add(1),
-                        num_registers,
-                    });
-                }
-                if usize::from(inst.c) >= num_global_caches {
-                    return Err(VerifyError::GlobalCacheOutOfBounds {
-                        pc,
-                        index: usize::from(inst.c),
-                        num_caches: num_global_caches,
-                    });
-                }
-            } else if inst.b == NO_REG {
-                if usize::from(inst.a).saturating_add(2) > usize::from(num_registers) {
-                    return Err(VerifyError::RegOutOfBounds {
-                        pc,
-                        reg: inst.a.saturating_add(1),
-                        num_registers,
-                    });
-                }
-                if inst.c >= num_registers {
-                    return Err(VerifyError::RegOutOfBounds {
-                        pc,
-                        reg: inst.c,
-                        num_registers,
-                    });
-                }
-            } else if inst.c != NO_REG {
-                return Err(VerifyError::InvalidCallFlags {
-                    pc,
-                    op: inst.op,
-                    flags: inst.flags,
-                });
-            }
+        RegOp::GetMethodNamed
+            if inst.b == NO_REG
+                && usize::from(inst.a).saturating_add(2) > usize::from(num_registers) =>
+        {
+            return Err(VerifyError::RegOutOfBounds {
+                pc,
+                reg: inst.a.saturating_add(1),
+                num_registers,
+            });
         }
         RegOp::Call | RegOp::CallResolved | RegOp::New => {
             if (inst.flags & 0x40) == 0 && inst.a >= num_registers {
@@ -106,46 +49,6 @@ pub(super) fn verify_call_or_method_inst(
             }
         }
         RegOp::CallLocal => {
-            if (inst.flags & FLAG_CALL_CONTIGUOUS_TEMPS) != 0 {
-                if (inst.flags & !(FLAG_CALL_CONTIGUOUS_TEMPS | 0x40)) != 0 || inst.imm != 0 {
-                    return Err(VerifyError::InvalidCallFlags {
-                        pc,
-                        op: inst.op,
-                        flags: inst.flags,
-                    });
-                }
-                if inst.b >= num_registers {
-                    return Err(VerifyError::RegOutOfBounds {
-                        pc,
-                        reg: inst.b,
-                        num_registers,
-                    });
-                }
-                let argc = usize::from(inst.c);
-                if !(3..=MAX_CONTIGUOUS_CALL_ARGC).contains(&argc) {
-                    return Err(VerifyError::InvalidCallArgc {
-                        pc,
-                        op: inst.op,
-                        argc: argc.min(usize::from(u8::MAX)) as u8,
-                    });
-                }
-                let end = usize::from(inst.a).saturating_add(1).saturating_add(argc);
-                if end > usize::from(num_registers) {
-                    return Err(VerifyError::RegOutOfBounds {
-                        pc,
-                        reg: inst.a.saturating_add(argc as u16),
-                        num_registers,
-                    });
-                }
-                if usize::from(inst.b) > usize::from(inst.a) && usize::from(inst.b) < end {
-                    return Err(VerifyError::InvalidCallFlags {
-                        pc,
-                        op: inst.op,
-                        flags: inst.flags,
-                    });
-                }
-                return Ok(());
-            }
             const ALLOWED_FLAGS: u8 = 0x03 | FLAG_CALL_ARG0_TEMP | FLAG_CALL_ARG1_TEMP | 0x40;
             if (inst.flags & !ALLOWED_FLAGS) != 0 {
                 return Err(VerifyError::InvalidCallFlags {
@@ -218,32 +121,6 @@ pub(super) fn verify_call_or_method_inst(
                     index,
                     num_caches: num_global_caches,
                 });
-            }
-            if (inst.flags & FLAG_CALL_CONTIGUOUS_TEMPS) != 0 {
-                if (inst.flags & !(FLAG_CALL_CONTIGUOUS_TEMPS | 0x40)) != 0 || inst.c != 0 {
-                    return Err(VerifyError::InvalidCallFlags {
-                        pc,
-                        op: inst.op,
-                        flags: inst.flags,
-                    });
-                }
-                let argc = usize::from(inst.b);
-                if !(3..=MAX_CONTIGUOUS_CALL_ARGC).contains(&argc) {
-                    return Err(VerifyError::InvalidCallArgc {
-                        pc,
-                        op: inst.op,
-                        argc: argc.min(usize::from(u8::MAX)) as u8,
-                    });
-                }
-                let end = usize::from(inst.a).saturating_add(1).saturating_add(argc);
-                if end > usize::from(num_registers) {
-                    return Err(VerifyError::RegOutOfBounds {
-                        pc,
-                        reg: inst.a.saturating_add(argc as u16),
-                        num_registers,
-                    });
-                }
-                return Ok(());
             }
             const ALLOWED_FLAGS: u8 = 0x03 | FLAG_CALL_ARG0_TEMP | FLAG_CALL_ARG1_TEMP | 0x40;
             if (inst.flags & !ALLOWED_FLAGS) != 0 {

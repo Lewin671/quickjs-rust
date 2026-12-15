@@ -52,8 +52,7 @@ use crate::bytecode::frame_bank::{
 use crate::bytecode::frame_stack::is_constructor_return_object;
 use crate::bytecode::ir::{Bytecode, FrameTemplate};
 use crate::bytecode::reg_code::{
-    FLAG_CALL_ARG0_TEMP, FLAG_CALL_ARG1_TEMP, FLAG_CALL_CONTIGUOUS_TEMPS, FLAG_SRC_LOCAL, NO_REG,
-    RegInst, RegOp, call_local_or_global_argc,
+    FLAG_CALL_ARG0_TEMP, FLAG_CALL_ARG1_TEMP, FLAG_SRC_LOCAL, NO_REG, RegInst, RegOp,
 };
 use crate::bytecode::vm::frame_access::{ALL_LOCALS_FAST_READ, compute_fast_local_flags};
 use crate::bytecode::vm::inline_data::FrameMeta;
@@ -96,27 +95,15 @@ const COLD_CALLER_DISQUALIFY_MASK: u32 = DIRECT_EVAL_WITH_STACK
 
 /// Decodes `(arg0, arg1, argc, dst, temp_flags)` from a verified `CallLocal`
 /// or `CallGlobal` instruction so out-of-line call helpers stay at `<= 5` GPRs.
-/// When `FLAG_CALL_CONTIGUOUS_TEMPS` is set, `arg0` is the start register
-/// `raw.a + 1` of the `argc` contiguous caller temp arguments.
 #[inline(always)]
 pub(super) fn decode_call_local_or_global(raw: &RegInst) -> (usize, usize, usize, u16, u8) {
+    let argc = (raw.flags & 0x03) as usize;
+    let temp_flags = raw.flags & (FLAG_CALL_ARG0_TEMP | FLAG_CALL_ARG1_TEMP);
     let dst = if (raw.flags & 0x40) != 0 {
         NO_REG
     } else {
         raw.a
     };
-    if (raw.flags & FLAG_CALL_CONTIGUOUS_TEMPS) != 0 {
-        let argc = call_local_or_global_argc(raw);
-        return (
-            usize::from(raw.a) + 1,
-            0,
-            argc,
-            dst,
-            FLAG_CALL_CONTIGUOUS_TEMPS,
-        );
-    }
-    let argc = (raw.flags & 0x03) as usize;
-    let temp_flags = raw.flags & (FLAG_CALL_ARG0_TEMP | FLAG_CALL_ARG1_TEMP);
     let (arg0, arg1) = if raw.op == RegOp::CallLocal {
         (usize::from(raw.c), raw.imm as usize)
     } else {
@@ -126,12 +113,12 @@ pub(super) fn decode_call_local_or_global(raw: &RegInst) -> (usize, usize, usize
     (arg0, arg1, argc, dst, temp_flags)
 }
 
-/// Clears caller temporary argument slots (`FLAG_CALL_ARG0_TEMP`,
-/// `FLAG_CALL_ARG1_TEMP`, or `FLAG_CALL_CONTIGUOUS_TEMPS`) after a `CallLocal`
-/// or `CallGlobal` instruction has committed.
+/// Clears caller temporary argument slots (`FLAG_CALL_ARG0_TEMP` / `FLAG_CALL_ARG1_TEMP`)
+/// after a `CallLocal` or `CallGlobal` instruction has committed.
 ///
 /// # Safety
-/// All indicated temporary argument slots must lie within the caller's live
+/// `arg0` (when `argc >= 1` and `FLAG_CALL_ARG0_TEMP` is set) and `arg1` (when
+/// `argc >= 2` and `FLAG_CALL_ARG1_TEMP` is set) must lie within the caller's live
 /// register window starting at `regs_base`.
 #[inline(always)]
 pub(super) unsafe fn clear_temp_call_args(
@@ -141,12 +128,8 @@ pub(super) unsafe fn clear_temp_call_args(
     argc: usize,
     temp_flags: u8,
 ) {
-    // SAFETY: Caller verified all temporary argument slots are valid in-bounds caller slots.
+    // SAFETY: Caller verified `arg0` and `arg1` are valid in-bounds caller slots.
     unsafe {
-        if (temp_flags & FLAG_CALL_CONTIGUOUS_TEMPS) != 0 {
-            super::exec_frame_calls::clear_extra_args_cold(regs_base.add(arg0), argc);
-            return;
-        }
         if argc >= 1 && (temp_flags & FLAG_CALL_ARG0_TEMP) != 0 {
             crate::bytecode::frame_bank::clear_slot_cold(&mut *regs_base.add(arg0));
         }
@@ -1069,16 +1052,6 @@ impl<'c> ExecCtx<'c> {
         unsafe {
             let cur = &mut *frame_ptr;
             let realm = exec_frame_realm(cur);
-            if (temp_flags & FLAG_CALL_CONTIGUOUS_TEMPS) != 0 {
-                let args = std::slice::from_raw_parts_mut(cur.regs_ptr.add(arg0), argc);
-                let result = try_fast_native_borrowed_args_values(realm, func, args)?;
-                clear_temp_call_args(cur.regs_ptr, arg0, arg1, argc, temp_flags);
-                if dst != NO_REG {
-                    store_slot(&mut *cur.regs_ptr.add(usize::from(dst)), result);
-                }
-                cur.resume_pc = after_pc.0;
-                return Some(ExecFrameRef::from_ptr(frame_ptr));
-            }
             if argc == 0 {
                 let result = try_fast_native_borrowed_args_values(realm, func, &mut [])?;
                 if dst != NO_REG {
