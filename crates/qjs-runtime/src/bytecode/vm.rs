@@ -1334,9 +1334,13 @@ fn cold_return(vm: &mut Vm<'_, '_>, inst: RegInst) -> Result<Option<FrameExit>, 
 }
 
 fn cold_call_local(vm: &mut Vm<'_, '_>, inst: RegInst) -> Result<Option<FrameExit>, RuntimeError> {
-    let argc = (inst.flags & 0x03) as usize;
-    let temp_flags = inst.flags & (FLAG_CALL_ARG0_TEMP | FLAG_CALL_ARG1_TEMP);
+    let argc_tag = inst.flags & 0x03;
     let discard = (inst.flags & 0x40) != 0;
+    if argc_tag == crate::bytecode::reg_code::CALL_CONTIGUOUS_ARGS_TAG {
+        return vm.op_call_local_contiguous(inst.a, inst.b, inst.imm as usize, discard);
+    }
+    let argc = argc_tag as usize;
+    let temp_flags = inst.flags & (FLAG_CALL_ARG0_TEMP | FLAG_CALL_ARG1_TEMP);
     if let Some(exit) = vm.try_fast_call_local(
         inst.a,
         inst.b,
@@ -1371,9 +1375,18 @@ fn cold_call_resolved(
 }
 
 fn cold_call_global(vm: &mut Vm<'_, '_>, inst: RegInst) -> Result<Option<FrameExit>, RuntimeError> {
-    let argc = (inst.flags & 0x03) as usize;
-    let temp_flags = inst.flags & (FLAG_CALL_ARG0_TEMP | FLAG_CALL_ARG1_TEMP);
+    let argc_tag = inst.flags & 0x03;
     let discard = (inst.flags & 0x40) != 0;
+    if argc_tag == crate::bytecode::reg_code::CALL_CONTIGUOUS_ARGS_TAG {
+        return vm.op_call_global_contiguous(
+            inst.a,
+            inst.imm as usize,
+            usize::from(inst.c),
+            discard,
+        );
+    }
+    let argc = argc_tag as usize;
+    let temp_flags = inst.flags & (FLAG_CALL_ARG0_TEMP | FLAG_CALL_ARG1_TEMP);
     vm.handle_call_global(
         inst.a,
         inst.imm as usize,

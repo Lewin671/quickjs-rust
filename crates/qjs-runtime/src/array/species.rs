@@ -87,11 +87,14 @@ fn species_is_intrinsic_array_with_species(
     if !array.has_no_own_named_properties() {
         return false;
     }
-    let Some(prototype) = realm.array_prototype() else {
+    let Some(prototype) = realm.array_prototype_ref() else {
         return false;
     };
-    if !(array.uses_prototype_object(&prototype)) {
+    if !array.uses_prototype_object(prototype) {
         return false;
+    }
+    if realm.array_species_pristine_is_valid() {
+        return true;
     }
     let crate::value::OwnDataPropertyRead::Data(constructor) =
         prototype.own_data_property_read("constructor")

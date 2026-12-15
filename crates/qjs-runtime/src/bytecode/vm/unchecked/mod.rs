@@ -1721,6 +1721,7 @@ pub(super) fn enter_segment<
 
 mod exec_frame;
 mod exec_frame_calls;
+mod exec_frame_calls_multi;
 mod exec_frame_entry;
 mod exec_frame_extended;
 mod generator_fast;

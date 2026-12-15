@@ -570,7 +570,16 @@ fn written_ranges_cover_locals_multi_reg_temps_and_skip_received_upvalue_holes()
     for &inst in &calls_bc.reg_code.insts {
         match inst.op {
             RegOp::CallLocal | RegOp::CallGlobal => {
-                let argc = u16::from(inst.flags & 0x03);
+                let argc_tag = inst.flags & 0x03;
+                let argc = if argc_tag == crate::bytecode::reg_code::CALL_CONTIGUOUS_ARGS_TAG {
+                    if inst.op == RegOp::CallLocal {
+                        inst.imm as u16
+                    } else {
+                        inst.c
+                    }
+                } else {
+                    u16::from(argc_tag)
+                };
                 for offset in 0..=argc {
                     assert!(
                         contains(calls_ranges, inst.a + offset),

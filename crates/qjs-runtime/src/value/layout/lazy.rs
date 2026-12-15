@@ -17,6 +17,18 @@ impl NamedStorage {
         let prototype = NamedStore::compact_prototype(&layout, prototype);
         Self::Empty { layout, prototype }
     }
+    /// Clone a cached per-realm empty `Function` seed without heap allocation
+    /// or `PropertyOwner::root_for` lookup.
+    #[inline]
+    pub(crate) fn clone_empty_seed(&self) -> Self {
+        match self {
+            Self::Empty { layout, prototype } => Self::Empty {
+                layout: Rc::clone(layout),
+                prototype: prototype.as_ref().map(Rc::clone),
+            },
+            _ => panic!("function named seed must be NamedStorage::Empty"),
+        }
+    }
     /// Fork a realm's immutable empty seed on the first receiver mutation.
     pub(crate) fn fork_empty_store(&self) -> NamedStore {
         match self {

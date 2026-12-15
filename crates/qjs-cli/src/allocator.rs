@@ -168,7 +168,7 @@ const HEADER_SIZE: usize = 96;
 const COLOR_COUNT: usize = 16;
 const COLOR_STEP: usize = 64;
 /// Empty pages a thread keeps for reuse; the rest go back to System.
-const EMPTY_PAGES: usize = 8;
+const EMPTY_PAGES: usize = 128;
 
 /// Upper bound of each class, strictly increasing from 16 through 8192.
 const CLASS_SIZES: [usize; CLASS_COUNT] = [

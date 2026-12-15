@@ -26,8 +26,8 @@ use crate::bytecode::ir::{
     Bytecode, ClassDefinition, ClassElementDef, ClassPrivateElementDef, Local, LocalSlotAccess, Op,
 };
 use crate::bytecode::reg_code::{
-    FLAG_BIN_ASSIGN_DST, FLAG_CALL_ARG0_TEMP, FLAG_CALL_ARG1_TEMP, FLAG_DST_ASSIGN_LOCAL,
-    FLAG_GET_ASSIGN_DST, NO_REG, RegInst, RegOp,
+    CALL_CONTIGUOUS_ARGS_TAG, FLAG_BIN_ASSIGN_DST, FLAG_CALL_ARG0_TEMP, FLAG_CALL_ARG1_TEMP,
+    FLAG_DST_ASSIGN_LOCAL, FLAG_GET_ASSIGN_DST, NO_REG, RegInst, RegOp,
 };
 use crate::bytecode::vm::unchecked::{
     VerifiedInsts, is_dispatch_terminator, op_has_jump_target_imm,
@@ -693,18 +693,26 @@ fn inst_may_touch_temp_reg(inst: RegInst, target_reg: u16) -> bool {
             inst.a <= target_reg || (inst.b != NO_REG && inst.b <= target_reg)
         }
         RegOp::CallLocal => {
-            let argc = inst.flags & 0x03;
+            let argc_tag = inst.flags & 0x03;
             inst.a <= target_reg
-                || (argc >= 1 && (inst.flags & FLAG_CALL_ARG0_TEMP) != 0 && inst.c == target_reg)
-                || (argc >= 2
-                    && (inst.flags & FLAG_CALL_ARG1_TEMP) != 0
-                    && (inst.imm as u16) == target_reg)
+                || (argc_tag != CALL_CONTIGUOUS_ARGS_TAG
+                    && ((argc_tag >= 1
+                        && (inst.flags & FLAG_CALL_ARG0_TEMP) != 0
+                        && inst.c == target_reg)
+                        || (argc_tag >= 2
+                            && (inst.flags & FLAG_CALL_ARG1_TEMP) != 0
+                            && (inst.imm as u16) == target_reg)))
         }
         RegOp::CallGlobal => {
-            let argc = inst.flags & 0x03;
+            let argc_tag = inst.flags & 0x03;
             inst.a <= target_reg
-                || (argc >= 1 && (inst.flags & FLAG_CALL_ARG0_TEMP) != 0 && inst.b == target_reg)
-                || (argc >= 2 && (inst.flags & FLAG_CALL_ARG1_TEMP) != 0 && inst.c == target_reg)
+                || (argc_tag != CALL_CONTIGUOUS_ARGS_TAG
+                    && ((argc_tag >= 1
+                        && (inst.flags & FLAG_CALL_ARG0_TEMP) != 0
+                        && inst.b == target_reg)
+                        || (argc_tag >= 2
+                            && (inst.flags & FLAG_CALL_ARG1_TEMP) != 0
+                            && inst.c == target_reg)))
         }
         RegOp::Call
         | RegOp::CallResolved
@@ -803,30 +811,49 @@ pub(super) fn rewrite_child_reg_code_for_stable_callees(child: &mut Bytecode, st
             if pinned[scan] {
                 break;
             }
-            if inst.op == RegOp::Call && inst.a == base_reg && inst.b == base_reg && inst.imm <= 2 {
-                let argc = inst.imm as u8;
+            if inst.op == RegOp::Call && inst.a == base_reg && inst.b == base_reg {
                 let discard_flag = inst.flags & 0x40;
-                let arg0 = if argc >= 1 { base_reg + 1 } else { NO_REG };
-                let arg1 = if argc >= 2 {
-                    u32::from(base_reg + 2)
-                } else {
-                    u32::from(NO_REG)
-                };
-                let temp_flags = (if argc >= 1 { FLAG_CALL_ARG0_TEMP } else { 0 })
-                    | (if argc >= 2 { FLAG_CALL_ARG1_TEMP } else { 0 });
-                deleted[load_pc] = true;
-                replacements.push((
-                    scan,
-                    RegInst::full(
-                        RegOp::CallLocal,
-                        argc | discard_flag | temp_flags,
-                        base_reg,
-                        callee_slot,
-                        arg0,
-                        arg1,
-                    ),
-                ));
-                break;
+                if inst.imm <= 2 {
+                    let argc = inst.imm as u8;
+                    let arg0 = if argc >= 1 { base_reg + 1 } else { NO_REG };
+                    let arg1 = if argc >= 2 {
+                        u32::from(base_reg + 2)
+                    } else {
+                        u32::from(NO_REG)
+                    };
+                    let temp_flags = (if argc >= 1 { FLAG_CALL_ARG0_TEMP } else { 0 })
+                        | (if argc >= 2 { FLAG_CALL_ARG1_TEMP } else { 0 });
+                    deleted[load_pc] = true;
+                    replacements.push((
+                        scan,
+                        RegInst::full(
+                            RegOp::CallLocal,
+                            argc | discard_flag | temp_flags,
+                            base_reg,
+                            callee_slot,
+                            arg0,
+                            arg1,
+                        ),
+                    ));
+                    break;
+                }
+                if inst.imm <= u32::from(u16::MAX)
+                    && let Some(arg_start) = base_reg.checked_add(1)
+                {
+                    deleted[load_pc] = true;
+                    replacements.push((
+                        scan,
+                        RegInst::full(
+                            RegOp::CallLocal,
+                            CALL_CONTIGUOUS_ARGS_TAG | discard_flag,
+                            base_reg,
+                            callee_slot,
+                            arg_start,
+                            inst.imm,
+                        ),
+                    ));
+                    break;
+                }
             }
             if op_breaks_fusion_window(inst.op) || inst_may_touch_temp_reg(inst, base_reg) {
                 break;

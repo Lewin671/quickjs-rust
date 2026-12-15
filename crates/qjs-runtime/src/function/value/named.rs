@@ -54,14 +54,17 @@ impl Function {
             ) << 3)
     }
     pub(super) fn initialize_named(&self) {
-        if self.realm().is_none() {
+        let Some(realm) = self.realm() else {
+            return;
+        };
+        if let Some(seed) = realm.function_named_seed(self.named_shape_flavor()) {
+            *self.named.borrow_mut() = seed;
+            if self.native.is_none() {
+                realm.atoms().gc().register_function(self);
+            }
             return;
         }
-        let prototype = self
-            .creation
-            .as_ref()
-            .and_then(|creation| creation.realm.function_prototype());
-        self.initialize_named_with_prototype(prototype);
+        self.initialize_named_with_prototype(None);
     }
 
     /// Initial authority for an unpublished function, without mutation checks.
@@ -362,6 +365,40 @@ impl Function {
     }
     pub(crate) fn has_own_symbol_property(&self, symbol: &ObjectRef) -> bool {
         self.own_symbol_property(symbol).is_some()
+    }
+    /// Zero-clone check for `eval_instanceof_without_env`: verifies this
+    /// function's direct `[[Prototype]]` is `realm`'s `%Function.prototype%`
+    /// and it defines no own `[Symbol.hasInstance]` property.
+    #[inline]
+    pub(crate) fn has_default_proto_and_no_has_instance(
+        &self,
+        realm: &crate::context::RealmState,
+    ) -> bool {
+        let named = self.named.borrow();
+        match &*named {
+            crate::value::layout::NamedStorage::Empty {
+                prototype: Some(proto),
+                ..
+            } => {
+                crate::symbol::realm_has_instance_symbol_ref(realm).is_some()
+                    && realm.function_prototype_matches_ptr(proto)
+            }
+            crate::value::layout::NamedStorage::Full(store) => {
+                if !store
+                    .prototype_ref()
+                    .is_some_and(|proto| realm.function_prototype_matches_ptr(proto))
+                {
+                    return false;
+                }
+                let Some(sym) = crate::symbol::realm_has_instance_symbol_ref(realm) else {
+                    return false;
+                };
+                store.domain().find_symbol(sym).is_none_or(|key| {
+                    matches!(store.probe_slot(&key), crate::value::named::Probe::Missing)
+                })
+            }
+            _ => false,
+        }
     }
     pub(crate) fn own_symbol_property(&self, symbol: &ObjectRef) -> Option<Property> {
         self.with_named(|s| {

@@ -113,7 +113,17 @@ pub(super) const FLAG_UPDATE_POSTFIX: u8 = 0x04;
 pub(super) const FLAG_UPDATE_STATIC: u8 = 0x80;
 
 // Flag bit layout for `RegOp::CallLocal` and `RegOp::CallGlobal` (low 2 bits
-// encode `argc` in `0..=2`, bit 6 (`0x40`) encodes `discard`).
+// encode `argc` in `0..=2`, or `CALL_CONTIGUOUS_ARGS_TAG` (`0x03`) for
+// contiguous `3..=u16::MAX` temporary arguments starting at `dst + 1`; bit 6
+// (`0x40`) encodes `discard`).
+//
+// When `(flags & 0x03) == CALL_CONTIGUOUS_ARGS_TAG`:
+// - `FLAG_CALL_ARG0_TEMP` and `FLAG_CALL_ARG1_TEMP` must be `0`.
+// - `CallLocal`: `a = dst`, `b = callee_slot (< 128)`, `c = arg_start (== a + 1, >= num_locals)`,
+//   `imm = argc (3..=u16::MAX, c + argc <= num_registers)`.
+// - `CallGlobal`: `a = dst`, `b = arg_start (== a + 1, >= num_locals)`,
+//   `c = argc (3..=u16::MAX, b + argc <= num_registers)`, `imm = str_idx`.
+pub(super) const CALL_CONTIGUOUS_ARGS_TAG: u8 = 0x03;
 pub(super) const FLAG_CALL_ARG0_TEMP: u8 = 0x08;
 pub(super) const FLAG_CALL_ARG1_TEMP: u8 = 0x10;
 

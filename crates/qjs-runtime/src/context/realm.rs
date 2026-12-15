@@ -32,6 +32,7 @@ struct RealmFunctionIntrinsics {
     array_proto_values: Option<Function>,
     errors: [Option<super::intrinsics::ErrorIntrinsic>; 9],
     intrinsic_constructors: [Option<Function>; super::IntrinsicConstructor::COUNT],
+    function_named_seeds: [Option<crate::value::layout::NamedStorage>; 16],
 }
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -80,6 +81,15 @@ pub(crate) struct RealmState {
     /// prototype change on `%Math%`.
     math_object_addr: Cell<usize>,
     math_pristine: OnceCell<crate::value::layout::StructuralDependency>,
+    /// Monotonic pristine tokens for `(%Array.prototype%, %Array%)` proving
+    /// neither object has been mutated since realm bootstrap (so
+    /// `Array.prototype.constructor === %Array%` and `%Array%[@@species]` is
+    /// the intrinsic getter). Holds only `StructuralDependency` (`Rc<Cell<bool>>`),
+    /// creating zero GC cycles.
+    array_species_pristine: OnceCell<(
+        crate::value::layout::StructuralDependency,
+        crate::value::layout::StructuralDependency,
+    )>,
     /// Parsed/compiled blueprints for small, declaration-free direct eval
     /// sources. Entries share only immutable bytecode; each invocation still
     /// receives an independent VM frame and runtime values.
@@ -190,6 +200,7 @@ impl RealmState {
             global_object_addr: Cell::new(global_object_addr),
             math_object_addr: Cell::new(0),
             math_pristine: OnceCell::new(),
+            array_species_pristine: OnceCell::new(),
             direct_eval_cache: RefCell::new(DirectEvalCache::default()),
             regexp_programs: RefCell::default(),
             property_owner: crate::value::layout::PropertyOwner::new(atoms.clone()),
@@ -403,6 +414,36 @@ impl RealmState {
     pub(crate) fn function_prototype(&self) -> Option<crate::Prototype> {
         self.function_intrinsics.borrow().function_prototype.clone()
     }
+    #[inline]
+    pub(crate) fn function_prototype_matches_ptr(&self, candidate: &crate::Prototype) -> bool {
+        self.function_intrinsics
+            .borrow()
+            .function_prototype
+            .as_ref()
+            .is_some_and(|fp| fp.ptr_eq(candidate))
+    }
+    pub(crate) fn function_named_seed(
+        &self,
+        flavor: u16,
+    ) -> Option<crate::value::layout::NamedStorage> {
+        debug_assert_eq!(flavor & !0x0f, 0x100);
+        let idx = (flavor & 0x0f) as usize;
+        {
+            let intrinsics = self.function_intrinsics.borrow();
+            if let Some(seed) = &intrinsics.function_named_seeds[idx] {
+                return Some(seed.clone_empty_seed());
+            }
+            intrinsics.function_prototype.as_ref()?;
+        }
+        let proto = self.function_prototype();
+        let seed = crate::value::layout::NamedStorage::new(self.atoms(), proto, flavor);
+        let cloned = seed.clone_empty_seed();
+        let mut intrinsics = self.function_intrinsics.borrow_mut();
+        if intrinsics.function_prototype.is_some() {
+            intrinsics.function_named_seeds[idx] = Some(seed);
+        }
+        Some(cloned)
+    }
     pub(crate) fn initialize_function_constructor(&self, constructor: Function) {
         let mut intrinsics = self.function_intrinsics.borrow_mut();
         assert!(
@@ -556,6 +597,21 @@ impl RealmState {
                 .is_some_and(crate::value::layout::StructuralDependency::is_valid)
     }
 
+    pub(crate) fn initialize_array_species_pristine(
+        &self,
+        proto_dep: crate::value::layout::StructuralDependency,
+        ctor_dep: crate::value::layout::StructuralDependency,
+    ) {
+        let _ = self.array_species_pristine.set((proto_dep, ctor_dep));
+    }
+
+    #[inline(always)]
+    pub(crate) fn array_species_pristine_is_valid(&self) -> bool {
+        self.array_species_pristine
+            .get()
+            .is_some_and(|(proto, ctor)| proto.is_valid() && ctor.is_valid())
+    }
+
     pub(crate) fn cached_direct_eval_bytecode(
         &self,
         source: &JsString,
@@ -653,6 +709,9 @@ impl RealmState {
             for ctor in intrinsics.intrinsic_constructors.iter().flatten() {
                 visitor.visit_function(ctor);
             }
+            for seed in intrinsics.function_named_seeds.iter().flatten() {
+                seed.visit_gc_edges(visitor);
+            }
         }
         if let Ok(eval_cache) = self.direct_eval_cache.try_borrow() {
             eval_cache.visit_gc_edges(visitor);
@@ -683,6 +742,13 @@ impl RealmState {
         }
         if let Ok(mut root) = self.root_creation.try_borrow_mut() {
             *root = std::rc::Weak::new();
+        }
+        if let Ok(mut intrinsics) = self.function_intrinsics.try_borrow_mut() {
+            for slot in &mut intrinsics.function_named_seeds {
+                if let Some(mut seed) = slot.take() {
+                    seed.defer_children(pending);
+                }
+            }
         }
     }
 

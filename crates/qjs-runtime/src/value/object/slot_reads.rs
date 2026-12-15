@@ -88,16 +88,20 @@ impl ObjectRef {
             }
         }
         let store = self.0.properties.borrow();
-        if !store.is_empty()
-            && let Some(key_id) = key.property_key_id(store.domain())
-        {
-            match store.read_data_slot_by_id(key_id).0 {
-                OwnDataPropertyRead::Data(value) => {
-                    drop(store);
-                    return Some(value);
+        let base_domain = store.domain();
+        let mut base_key_id: Option<Option<crate::property::atom::KeyId>> = None;
+        if !store.is_empty() {
+            let key_id = key.property_key_id(base_domain);
+            base_key_id = Some(key_id);
+            if let Some(key_id) = key_id {
+                match store.read_data_slot_by_id(key_id).0 {
+                    OwnDataPropertyRead::Data(value) => {
+                        drop(store);
+                        return Some(value);
+                    }
+                    OwnDataPropertyRead::NeedsSlowPath => return None,
+                    OwnDataPropertyRead::Missing => {}
                 }
-                OwnDataPropertyRead::NeedsSlowPath => return None,
-                OwnDataPropertyRead::Missing => {}
             }
         }
         if self.has_string_data() {
@@ -119,17 +123,22 @@ impl ObjectRef {
                 let Ok(proto_store) = proto.0.properties.try_borrow() else {
                     return None;
                 };
-                if !proto_store.is_empty()
-                    && let Some(key_id) = key.property_key_id(proto_store.domain())
-                {
-                    match proto_store.read_data_slot_by_id(key_id).0 {
-                        OwnDataPropertyRead::Data(value) => {
-                            drop(proto_store);
-                            drop(store);
-                            return Some(value);
+                if !proto_store.is_empty() {
+                    let key_id = if proto_store.domain().ptr_eq(base_domain) {
+                        *base_key_id.get_or_insert_with(|| key.property_key_id(base_domain))
+                    } else {
+                        key.property_key_id(proto_store.domain())
+                    };
+                    if let Some(key_id) = key_id {
+                        match proto_store.read_data_slot_by_id(key_id).0 {
+                            OwnDataPropertyRead::Data(value) => {
+                                drop(proto_store);
+                                drop(store);
+                                return Some(value);
+                            }
+                            OwnDataPropertyRead::NeedsSlowPath => return None,
+                            OwnDataPropertyRead::Missing => {}
                         }
-                        OwnDataPropertyRead::NeedsSlowPath => return None,
-                        OwnDataPropertyRead::Missing => {}
                     }
                 }
                 let next = match proto_store.prototype_ref() {
@@ -141,9 +150,10 @@ impl ObjectRef {
                     Some(crate::Prototype::Object(next_proto)) => next_proto.clone(),
                     Some(_) => return None,
                 };
+                let cloned_domain = base_domain.clone();
                 drop(proto_store);
                 drop(store);
-                read_computed_string_prop_deep_chain(next, key)
+                read_computed_string_prop_deep_chain(next, key, &cloned_domain, base_key_id)
             }
             Some(_) => None,
         }
@@ -365,6 +375,94 @@ impl ObjectRef {
             .is_some_and(|obj| obj.address() == expected_addr)
     }
 
+    /// Zero-clone check that a monomorphic own-shared slot still holds a
+    /// `Function` at `expected_addr` under `expected_id` and `domain`.
+    #[inline(always)]
+    pub(crate) fn shared_slot_matches_function_addr(
+        &self,
+        domain: &AtomDomain,
+        expected_id: u64,
+        slot: usize,
+        expected_addr: usize,
+    ) -> bool {
+        let store = self.0.properties.borrow();
+        if store.layout_id().get() != expected_id || !store.domain().ptr_eq(domain) {
+            return false;
+        }
+        store
+            .slot_value(slot)
+            .and_then(Value::as_function)
+            .is_some_and(|func| func.address() == expected_addr)
+    }
+
+    /// Zero-clone check for `eval_instanceof_without_env` walking up to 4
+    /// ordinary `Prototype::Object` links from `self` without cloning any
+    /// `ObjectRef`. Returns `None` on exotics, non-`Object` prototypes, or
+    /// chains deeper than 4 hops so the caller falls back to the general loop.
+    #[inline]
+    pub(crate) fn has_object_prototype_in_short_chain(&self, target_addr: usize) -> Option<bool> {
+        const SYMBOL_PRIMITIVE_BIT: u16 = 1 << 7;
+        const BLOCK_MASK: u16 =
+            super::flags::MODULE_NAMESPACE | super::flags::TYPED_ARRAY | SYMBOL_PRIMITIVE_BIT;
+        if (self.0.flags.get() & (super::flags::MODULE_NAMESPACE | super::flags::TYPED_ARRAY)) != 0
+        {
+            return None;
+        }
+        let s0 = self.0.properties.try_borrow().ok()?;
+        let p1 = match s0.prototype_ref() {
+            None => return Some(false),
+            Some(crate::Prototype::Object(p)) => p,
+            Some(_) => return None,
+        };
+        if (p1.0.flags.get() & BLOCK_MASK) != 0 {
+            return None;
+        }
+        if p1.address() == target_addr {
+            return Some(true);
+        }
+        let s1 = p1.0.properties.try_borrow().ok()?;
+        let p2 = match s1.prototype_ref() {
+            None => return Some(false),
+            Some(crate::Prototype::Object(p)) => p,
+            Some(_) => return None,
+        };
+        if (p2.0.flags.get() & BLOCK_MASK) != 0 {
+            return None;
+        }
+        if p2.address() == target_addr {
+            return Some(true);
+        }
+        let s2 = p2.0.properties.try_borrow().ok()?;
+        let p3 = match s2.prototype_ref() {
+            None => return Some(false),
+            Some(crate::Prototype::Object(p)) => p,
+            Some(_) => return None,
+        };
+        if (p3.0.flags.get() & BLOCK_MASK) != 0 {
+            return None;
+        }
+        if p3.address() == target_addr {
+            return Some(true);
+        }
+        let s3 = p3.0.properties.try_borrow().ok()?;
+        let p4 = match s3.prototype_ref() {
+            None => return Some(false),
+            Some(crate::Prototype::Object(p)) => p,
+            Some(_) => return None,
+        };
+        if (p4.0.flags.get() & BLOCK_MASK) != 0 {
+            return None;
+        }
+        if p4.address() == target_addr {
+            return Some(true);
+        }
+        let s4 = p4.0.properties.try_borrow().ok()?;
+        match s4.prototype_ref() {
+            None => Some(false),
+            Some(_) => None,
+        }
+    }
+
     /// Direct 4-way polymorphic shared lookup matching never-reused `LayoutId`s
     /// in parallel under a single `RefCell` borrow.
     ///
@@ -540,12 +638,6 @@ impl ObjectRef {
         let Some(target) = store.slot_value_mut(slot) else {
             return false;
         };
-        if !value.is_heap_value() && !target.is_heap_value() {
-            let old =
-                std::mem::replace(target, crate::bytecode::frame_bank::clone_value_fast(value));
-            std::mem::forget(old);
-            return true;
-        }
         let cloned = crate::bytecode::frame_bank::clone_value_fast(value);
         let old = std::mem::replace(target, cloned);
         if !old.is_heap_value() {
@@ -553,7 +645,7 @@ impl ObjectRef {
             return true;
         }
         drop(store);
-        crate::bytecode::frame_bank::drop_heap_value_cold(old);
+        drop(old);
         true
     }
 
@@ -773,6 +865,8 @@ impl ObjectRef {
 fn read_computed_string_prop_deep_chain(
     mut cur: ObjectRef,
     key: &crate::JsString,
+    base_domain: &AtomDomain,
+    mut base_key_id: Option<Option<crate::property::atom::KeyId>>,
 ) -> Option<Value> {
     const PROTO_BLOCK_MASK: u16 = super::flags::TYPED_ARRAY
         | super::flags::GLOBAL_PROMOTED
@@ -785,16 +879,21 @@ fn read_computed_string_prop_deep_chain(
         let Ok(cur_store) = cur.0.properties.try_borrow() else {
             return None;
         };
-        if !cur_store.is_empty()
-            && let Some(key_id) = key.property_key_id(cur_store.domain())
-        {
-            match cur_store.read_data_slot_by_id(key_id).0 {
-                OwnDataPropertyRead::Data(value) => {
-                    drop(cur_store);
-                    return Some(value);
+        if !cur_store.is_empty() {
+            let key_id = if cur_store.domain().ptr_eq(base_domain) {
+                *base_key_id.get_or_insert_with(|| key.property_key_id(base_domain))
+            } else {
+                key.property_key_id(cur_store.domain())
+            };
+            if let Some(key_id) = key_id {
+                match cur_store.read_data_slot_by_id(key_id).0 {
+                    OwnDataPropertyRead::Data(value) => {
+                        drop(cur_store);
+                        return Some(value);
+                    }
+                    OwnDataPropertyRead::NeedsSlowPath => return None,
+                    OwnDataPropertyRead::Missing => {}
                 }
-                OwnDataPropertyRead::NeedsSlowPath => return None,
-                OwnDataPropertyRead::Missing => {}
             }
         }
         let next = match cur_store.prototype_ref() {

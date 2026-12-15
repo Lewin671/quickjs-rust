@@ -815,100 +815,102 @@ pub(crate) fn eval_instanceof_without_env(left: &Value, right: &Value) -> Option
     }
     // Fail-closed: creation realm, %Function.prototype%, and Symbol.hasInstance must resolve.
     let realm = function.realm()?;
-    let func_proto = realm.function_prototype()?;
-    let has_instance = symbol::realm_has_instance_symbol(realm)?;
-    if function.own_symbol_property(&has_instance).is_some() {
-        return None;
-    }
-    // Verify no custom Symbol.hasInstance exists on RHS's [[Prototype]] chain
-    // before reaching %Function.prototype% (whose [@@hasInstance] is
-    // non-writable, non-configurable OrdinaryHasInstance) or null.
-    let mut proto_slot = function.effective_internal_prototype();
-    let mut steps = 0usize;
-    while let Some(proto) = proto_slot {
-        if proto.ptr_eq(&func_proto) {
-            break;
-        }
-        if steps >= 64 {
+    if !function.has_default_proto_and_no_has_instance(realm) {
+        let func_proto = realm.function_prototype()?;
+        let has_instance = symbol::realm_has_instance_symbol(realm)?;
+        if function.own_symbol_property(&has_instance).is_some() {
             return None;
         }
-        steps += 1;
-        match proto {
-            crate::Prototype::Proxy(_) => return None,
-            crate::Prototype::Object(obj) => {
-                if obj.is_module_namespace_exotic()
-                    || obj.is_typed_array_exotic()
-                    || symbol::is_symbol_primitive(&obj)
-                {
-                    return None;
-                }
-                if let Some(prop) = obj.own_symbol_property(&has_instance) {
-                    if !prop.is_accessor()
-                        && matches!(
-                            prop.value.view(),
-                            crate::ValueView::Function(f)
-                                if f.native
-                                    == Some(
-                                        crate::function::NativeFunction::FunctionPrototypeHasInstance
-                                    )
-                        )
+        // Verify no custom Symbol.hasInstance exists on RHS's [[Prototype]] chain
+        // before reaching %Function.prototype% (whose [@@hasInstance] is
+        // non-writable, non-configurable OrdinaryHasInstance) or null.
+        let mut proto_slot = function.effective_internal_prototype();
+        let mut steps = 0usize;
+        while let Some(proto) = proto_slot {
+            if proto.ptr_eq(&func_proto) {
+                break;
+            }
+            if steps >= 64 {
+                return None;
+            }
+            steps += 1;
+            match proto {
+                crate::Prototype::Proxy(_) => return None,
+                crate::Prototype::Object(obj) => {
+                    if obj.is_module_namespace_exotic()
+                        || obj.is_typed_array_exotic()
+                        || symbol::is_symbol_primitive(&obj)
                     {
-                        break;
+                        return None;
                     }
-                    return None;
+                    if let Some(prop) = obj.own_symbol_property(&has_instance) {
+                        if !prop.is_accessor()
+                            && matches!(
+                                prop.value.view(),
+                                crate::ValueView::Function(f)
+                                    if f.native
+                                        == Some(
+                                            crate::function::NativeFunction::FunctionPrototypeHasInstance
+                                        )
+                            )
+                        {
+                            break;
+                        }
+                        return None;
+                    }
+                    proto_slot = obj.prototype_slot();
                 }
-                proto_slot = obj.prototype_slot();
-            }
-            crate::Prototype::Map(map) => {
-                let obj = map.object();
-                if obj.is_module_namespace_exotic()
-                    || obj.is_typed_array_exotic()
-                    || symbol::is_symbol_primitive(&obj)
-                {
-                    return None;
-                }
-                if obj.own_symbol_property(&has_instance).is_some() {
-                    return None;
-                }
-                proto_slot = obj.prototype_slot();
-            }
-            crate::Prototype::Set(set) => {
-                let obj = set.object();
-                if obj.is_module_namespace_exotic()
-                    || obj.is_typed_array_exotic()
-                    || symbol::is_symbol_primitive(&obj)
-                {
-                    return None;
-                }
-                if obj.own_symbol_property(&has_instance).is_some() {
-                    return None;
-                }
-                proto_slot = obj.prototype_slot();
-            }
-            crate::Prototype::Array(array) => {
-                let arr = array.array_ref();
-                if arr.own_symbol_property(&has_instance).is_some() {
-                    return None;
-                }
-                proto_slot = arr.prototype_slot();
-            }
-            crate::Prototype::Function(parent) => {
-                if let Some(prop) = parent.own_symbol_property(&has_instance) {
-                    if !prop.is_accessor()
-                        && matches!(
-                            prop.value.view(),
-                            crate::ValueView::Function(f)
-                                if f.native
-                                    == Some(
-                                        crate::function::NativeFunction::FunctionPrototypeHasInstance
-                                    )
-                        )
+                crate::Prototype::Map(map) => {
+                    let obj = map.object();
+                    if obj.is_module_namespace_exotic()
+                        || obj.is_typed_array_exotic()
+                        || symbol::is_symbol_primitive(&obj)
                     {
-                        break;
+                        return None;
                     }
-                    return None;
+                    if obj.own_symbol_property(&has_instance).is_some() {
+                        return None;
+                    }
+                    proto_slot = obj.prototype_slot();
                 }
-                proto_slot = parent.effective_internal_prototype();
+                crate::Prototype::Set(set) => {
+                    let obj = set.object();
+                    if obj.is_module_namespace_exotic()
+                        || obj.is_typed_array_exotic()
+                        || symbol::is_symbol_primitive(&obj)
+                    {
+                        return None;
+                    }
+                    if obj.own_symbol_property(&has_instance).is_some() {
+                        return None;
+                    }
+                    proto_slot = obj.prototype_slot();
+                }
+                crate::Prototype::Array(array) => {
+                    let arr = array.array_ref();
+                    if arr.own_symbol_property(&has_instance).is_some() {
+                        return None;
+                    }
+                    proto_slot = arr.prototype_slot();
+                }
+                crate::Prototype::Function(parent) => {
+                    if let Some(prop) = parent.own_symbol_property(&has_instance) {
+                        if !prop.is_accessor()
+                            && matches!(
+                                prop.value.view(),
+                                crate::ValueView::Function(f)
+                                    if f.native
+                                        == Some(
+                                            crate::function::NativeFunction::FunctionPrototypeHasInstance
+                                        )
+                            )
+                        {
+                            break;
+                        }
+                        return None;
+                    }
+                    proto_slot = parent.effective_internal_prototype();
+                }
             }
         }
     }
@@ -916,6 +918,12 @@ pub(crate) fn eval_instanceof_without_env(left: &Value, right: &Value) -> Option
     // `right.prototype` (observably skips any `.prototype` getter).
     if !instanceof_prototype_is_object(left) {
         return Some(false);
+    }
+    if let crate::ValueView::Object(obj) = left.view()
+        && let Some(target_addr) = function.constructor_prototype_object_addr()
+        && let Some(matched) = obj.has_object_prototype_in_short_chain(target_addr)
+    {
+        return Some(matched);
     }
     let mut current = match left.view() {
         crate::ValueView::Object(obj) => {

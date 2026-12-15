@@ -46,6 +46,57 @@ impl Function {
         }
         self.constructor_prototype_data_slow(policy.enabled)
     }
+    /// Zero-clone address of this constructor's own non-exotic, non-symbol
+    /// `ObjectRef` `"prototype"` data property (populating
+    /// `constructor_prototype_slot` on first miss). Returns `None` for
+    /// accessors, non-objects, symbols, or exotics so callers fall back to
+    /// `constructor_prototype_data`.
+    #[inline]
+    pub(crate) fn constructor_prototype_object_addr(&self) -> Option<usize> {
+        let policy = self.property_domain().ic_policy();
+        if policy.enabled
+            && let Some(addr) = self.auxiliary.with_cold(|cold| {
+                let (version, slot) = cold?.constructor_prototype_slot.as_ref()?;
+                self.with_named(|store| {
+                    let store = store?;
+                    if !store.matches_version(version) {
+                        return None;
+                    }
+                    let obj = store.slot_value(*slot)?.as_object()?;
+                    if obj.is_module_namespace_exotic()
+                        || obj.is_typed_array_exotic()
+                        || obj.is_symbol_primitive()
+                    {
+                        return None;
+                    }
+                    Some(obj.address())
+                })
+            })
+        {
+            #[cfg(debug_assertions)]
+            if policy.verify {
+                let generic = self.own_property("prototype").expect("guarded own data");
+                assert!(
+                    !generic.is_accessor()
+                        && generic
+                            .value
+                            .as_object()
+                            .is_some_and(|o| o.address() == addr)
+                );
+            }
+            crate::diagnostics::count!(property_constructor_prototype_hits);
+            return Some(addr);
+        }
+        let val = self.constructor_prototype_data_slow(policy.enabled)?;
+        let obj = val.as_object()?;
+        if obj.is_module_namespace_exotic()
+            || obj.is_typed_array_exotic()
+            || obj.is_symbol_primitive()
+        {
+            return None;
+        }
+        Some(obj.address())
+    }
     #[cold]
     #[inline(never)]
     fn constructor_prototype_data_slow(&self, enabled: bool) -> Option<Value> {

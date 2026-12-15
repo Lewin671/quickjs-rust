@@ -11,11 +11,12 @@ use qjs_ast::{BinaryOp, UnaryOp};
 use crate::binding::ScopeId;
 use crate::bytecode::ir::{NamedPropertyCache, Op, PropertyNameId, decode_index_receiver};
 use crate::bytecode::reg_code::{
-    FLAG_CALL_ARG0_TEMP, FLAG_CALL_ARG1_TEMP, FLAG_DST_ASSIGN_LOCAL, FLAG_GET_ASSIGN_DST,
-    FLAG_GET_KEY_LOCAL, FLAG_GET_OBJ_LOCAL, FLAG_SET_DISCARD, FLAG_SET_KEY_LOCAL,
-    FLAG_SET_NAMED_OBJ_LOCAL, FLAG_SET_NAMED_OBJ_THIS, FLAG_SET_NAMED_VAL_LOCAL,
-    FLAG_SET_OBJ_LOCAL, FLAG_SET_STRICT, FLAG_SET_VAL_LOCAL, FLAG_SRC_LOCAL, FLAG_UNARY_SRC_LOCAL,
-    NO_REG, RegInst, RegOp, encode_binary_op, encode_unary_op,
+    CALL_CONTIGUOUS_ARGS_TAG, FLAG_CALL_ARG0_TEMP, FLAG_CALL_ARG1_TEMP, FLAG_DST_ASSIGN_LOCAL,
+    FLAG_GET_ASSIGN_DST, FLAG_GET_KEY_LOCAL, FLAG_GET_OBJ_LOCAL, FLAG_SET_DISCARD,
+    FLAG_SET_KEY_LOCAL, FLAG_SET_NAMED_OBJ_LOCAL, FLAG_SET_NAMED_OBJ_THIS,
+    FLAG_SET_NAMED_VAL_LOCAL, FLAG_SET_OBJ_LOCAL, FLAG_SET_STRICT, FLAG_SET_VAL_LOCAL,
+    FLAG_SRC_LOCAL, FLAG_UNARY_SRC_LOCAL, NO_REG, RegInst, RegOp, encode_binary_op,
+    encode_unary_op,
 };
 
 use super::operand_resolve::{CtmpAlias, DstTarget, Lowerer, VirtualOp};
@@ -592,6 +593,67 @@ impl Lowerer<'_> {
                         let sidx = self.tables.intern_string(name);
                         self.emit(
                             RegInst::full(RegOp::CallGlobal, flags, dst, arg0, arg1, sidx),
+                            scope,
+                        );
+                    }
+                    _ => unreachable!("checked callee kind"),
+                }
+                if !discard {
+                    self.vstack.push(VirtualOp::Reg { reg: dst });
+                }
+                return;
+            }
+        } else if (3..=usize::from(u16::MAX)).contains(&argc) {
+            let fuse_contiguous = match &self.vstack[base_d] {
+                VirtualOp::Local { slot, stable, .. }
+                    if self.can_call_local_callee(*slot as usize) =>
+                {
+                    *stable || (0..argc).all(|k| self.vstack[base_d + 1 + k].is_stable_operand())
+                }
+                VirtualOp::Global { .. } => {
+                    (0..argc).all(|k| self.vstack[base_d + 1 + k].is_stable_operand())
+                }
+                _ => false,
+            };
+            if fuse_contiguous {
+                self.prepare_effect_below(base_d, scope);
+                let dst = self.temp(base_d);
+                let arg_start = dst.checked_add(1).expect("call arg_start u16");
+                let callee =
+                    std::mem::replace(&mut self.vstack[base_d], VirtualOp::Reg { reg: dst });
+                for i in (base_d + 1)..d {
+                    let r = self.materialize_at(i, scope);
+                    debug_assert_eq!(r, self.temp(i));
+                }
+                self.vstack.truncate(base_d);
+                let flags = CALL_CONTIGUOUS_ARGS_TAG | discard_flag;
+                match callee {
+                    VirtualOp::Local {
+                        slot: callee_slot, ..
+                    } => {
+                        self.emit(
+                            RegInst::full(
+                                RegOp::CallLocal,
+                                flags,
+                                dst,
+                                callee_slot,
+                                arg_start,
+                                argc as u32,
+                            ),
+                            scope,
+                        );
+                    }
+                    VirtualOp::Global { name } => {
+                        let sidx = self.tables.intern_string(name);
+                        self.emit(
+                            RegInst::full(
+                                RegOp::CallGlobal,
+                                flags,
+                                dst,
+                                arg_start,
+                                argc as u16,
+                                sidx,
+                            ),
                             scope,
                         );
                     }

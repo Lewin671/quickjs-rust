@@ -529,6 +529,67 @@ impl Vm<'_, '_> {
         self.call_with_discard(scratch_base, scratch_base, argc, discard)
     }
 
+    #[cold]
+    #[inline(never)]
+    pub(super) fn op_call_local_contiguous(
+        &mut self,
+        scratch_base: u16,
+        callee_slot: u16,
+        argc: usize,
+        discard: bool,
+    ) -> Result<Option<FrameExit>, RuntimeError> {
+        let callee = match self.load_local_arg_for_call(callee_slot as usize) {
+            Ok(Some(callee)) => callee,
+            Ok(None) => {
+                for k in 0..argc {
+                    let _ = self.take_reg(scratch_base + 1 + k as u16);
+                }
+                return Ok(None);
+            }
+            Err(err) => {
+                for k in 0..argc {
+                    let _ = self.take_reg(scratch_base + 1 + k as u16);
+                }
+                return Err(err);
+            }
+        };
+        self.write_reg(scratch_base, callee);
+        self.call_with_discard(scratch_base, scratch_base, argc, discard)
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(super) fn op_call_global_contiguous(
+        &mut self,
+        scratch_base: u16,
+        str_idx: usize,
+        argc: usize,
+        discard: bool,
+    ) -> Result<Option<FrameExit>, RuntimeError> {
+        let owner = self.clone_current_bytecode();
+        let reg_code = &owner.reg_code;
+        let callee = match self.eval_load_global_value(
+            &reg_code.strings[str_idx],
+            &reg_code.global_caches()[str_idx],
+        ) {
+            Ok(Some(callee)) => callee,
+            Ok(None) => {
+                for k in 0..argc {
+                    let _ = self.take_reg(scratch_base + 1 + k as u16);
+                }
+                return Ok(None);
+            }
+            Err(err) => {
+                for k in 0..argc {
+                    let _ = self.take_reg(scratch_base + 1 + k as u16);
+                }
+                return Err(err);
+            }
+        };
+        self.write_reg(scratch_base, callee);
+        self.call_with_discard(scratch_base, scratch_base, argc, discard)
+    }
+
     #[allow(clippy::too_many_arguments)]
     #[inline(never)]
     pub(in crate::bytecode) fn op_call_global(

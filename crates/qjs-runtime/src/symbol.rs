@@ -285,11 +285,21 @@ pub(crate) fn realm_to_string_tag_symbol(realm: &crate::function::Realm) -> Opti
     realm.well_known_symbol(index)
 }
 
+pub(crate) const HAS_INSTANCE_SYMBOL_INDEX: usize = 3;
+const _: () = {
+    let name = WELL_KNOWN_SYMBOL_NAMES[HAS_INSTANCE_SYMBOL_INDEX].as_bytes();
+    assert!(name.len() == 11 && name[0] == b'h' && name[10] == b'e');
+};
+
 pub(crate) fn realm_has_instance_symbol(realm: &crate::function::Realm) -> Option<ObjectRef> {
-    let index = WELL_KNOWN_SYMBOL_NAMES
-        .iter()
-        .position(|name| *name == "hasInstance")?;
-    realm.well_known_symbol(index)
+    realm.well_known_symbol(HAS_INSTANCE_SYMBOL_INDEX)
+}
+
+#[inline(always)]
+pub(crate) fn realm_has_instance_symbol_ref(
+    realm: &crate::context::RealmState,
+) -> Option<&ObjectRef> {
+    realm.well_known_symbol_ref(HAS_INSTANCE_SYMBOL_INDEX)
 }
 
 pub(crate) fn to_string_tag_symbol(env: &crate::context::Context<'_>) -> Option<ObjectRef> {

@@ -24,7 +24,9 @@ use crate::bytecode::frame_bank::{
 };
 use crate::bytecode::global_binding_cache::{BorrowedStaticCallee, borrowed_static_callee_of};
 use crate::bytecode::ir::{Bytecode, FrameTemplate};
-use crate::bytecode::reg_code::{FLAG_CALL_ARG0_TEMP, FLAG_CALL_ARG1_TEMP, NO_REG, RegInst, RegOp};
+use crate::bytecode::reg_code::{
+    CALL_CONTIGUOUS_ARGS_TAG, FLAG_CALL_ARG0_TEMP, FLAG_CALL_ARG1_TEMP, NO_REG, RegInst, RegOp,
+};
 use crate::bytecode::vm::frame_access::ALL_LOCALS_FAST_READ;
 use crate::bytecode::vm::inline_data::FrameMeta;
 use crate::bytecode::vm::promoted_globals::promoted_slots_mask;
@@ -60,6 +62,11 @@ impl<'c> ExecCtx<'c> {
             return None;
         }
         let argc = (raw.flags & 0x03) as usize;
+        if argc == usize::from(CALL_CONTIGUOUS_ARGS_TAG) {
+            // SAFETY: `inst` is a verified `CallLocal` with `CALL_CONTIGUOUS_ARGS_TAG`
+            // and `next_ptr < self.frame_limit` was just checked above.
+            return unsafe { self.try_fast_call_local_contiguous(frame_ptr, after_pc, raw) };
+        }
         let callee_slot = usize::from(raw.b);
         let arg0 = usize::from(raw.c);
         let arg1 = raw.imm as usize;
@@ -200,6 +207,11 @@ impl<'c> ExecCtx<'c> {
         raw: &RegInst,
     ) -> Option<ExecFrameRef<'s, 'c>> {
         let argc = (raw.flags & 0x03) as usize;
+        if argc == usize::from(CALL_CONTIGUOUS_ARGS_TAG) {
+            // SAFETY: `inst` is a verified `CallLocal` with `CALL_CONTIGUOUS_ARGS_TAG`
+            // and `next_ptr < self.frame_limit` was just checked above.
+            return unsafe { self.try_fast_call_local_contiguous(frame_ptr, after_pc, raw) };
+        }
         let callee_slot = usize::from(raw.b);
         let arg0 = usize::from(raw.c);
         let arg1 = raw.imm as usize;
@@ -637,6 +649,11 @@ impl<'c> ExecCtx<'c> {
             return None;
         }
         let argc = (raw.flags & 0x03) as usize;
+        if argc == usize::from(CALL_CONTIGUOUS_ARGS_TAG) {
+            // SAFETY: `inst` is a verified `CallGlobal` with `CALL_CONTIGUOUS_ARGS_TAG`
+            // and `next_ptr < self.frame_limit` was just checked above.
+            return unsafe { self.try_fast_call_global_contiguous(frame_ptr, after_pc, raw) };
+        }
         let str_idx = raw.imm as usize;
         let arg0 = usize::from(raw.b);
         let arg1 = usize::from(raw.c);
@@ -1553,7 +1570,7 @@ pub(super) unsafe fn move_args_many_cold(src: *mut Value, dst: *mut Value, count
 /// `start..start.add(count)` must point to valid live `Value` slots.
 #[cold]
 #[inline(never)]
-unsafe fn clear_extra_args_cold(start: *mut Value, count: usize) {
+pub(super) unsafe fn clear_extra_args_cold(start: *mut Value, count: usize) {
     // SAFETY: Caller verified `start..start.add(count)` are valid live `Value` slots.
     unsafe {
         for i in 0..count {

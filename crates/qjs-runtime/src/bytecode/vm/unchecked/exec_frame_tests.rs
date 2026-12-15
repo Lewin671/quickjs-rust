@@ -1611,3 +1611,220 @@ fn wave9_r2_fused_math_dense_append_and_array_iteration_semantics() {
         ))
     );
 }
+
+#[test]
+fn wave10_contiguous_call_local_and_global_miri() {
+    let src = r#"
+        // 1. Self-recursive 3-arg CallGlobal (`tak`)
+        function tak(x, y, z) {
+            if (y >= x) return z;
+            return tak(tak(x - 1, y, z), tak(y - 1, z, x), tak(z - 1, x, y));
+        }
+        const rTak = tak(6, 4, 2);
+
+        // 2. Pinned static leaf 3..10-arg CallGlobal + surplus/underflow args
+        function sum6(a, b, c, d, e, f) {
+            return (a | 0) + (b | 0) + (c | 0) + (d | 0) + (e | 0) + (f | 0);
+        }
+        function sum10(a, b, c, d, e, f, g, h, i, j) {
+            return a + b + c + d + e + f + g + h + i + j;
+        }
+        let rGlobal = 0;
+        for (let i = 0; i < 4; i++) {
+            rGlobal += sum6(1, 2, 3, 4); // underflow
+            rGlobal += sum6(1, 2, 3, 4, 5, 6, 7, 8); // surplus
+            rGlobal += sum10(1, 2, 3, 4, 5, 6, 7, 8, 9, 10);
+        }
+
+        // 3. CallLocal: fast local, stable upvalue, LAZY_ARGUMENTS, HAS_INLINE_CELLS
+        function outerLocal() {
+            const add4 = (a, b, c, d) => a + b + c + d;
+            function withArgs(a, b, c) { return arguments.length + a + b + c; }
+            function withCell(a, b, c) {
+                let x = a + b + c;
+                const get = () => x;
+                x += 1;
+                return get();
+            }
+            let acc = 0;
+            function inner() {
+                // stable upvalue CallLocal (3+ args)
+                return add4(1, 2, 3, 4) + withArgs(10, 20, 30, 40) + withCell(5, 6, 7);
+            }
+            for (let i = 0; i < 3; i++) {
+                acc += add4(i, i + 1, i + 2, i + 3) + inner();
+            }
+            return acc;
+        }
+        const rLocal = outerLocal();
+
+        // 4. Effectful arg mutating callee binding before call: callee MUST be read before args.
+        function effectfulCalleeOrder() {
+            let f = (a, b, c) => "first:" + (a + b + c);
+            function swap() {
+                f = (a, b, c) => "second:" + (a + b + c);
+                return 20;
+            }
+            return f(10, swap(), 30) + "/" + f(1, 2, 3);
+        }
+        const rOrder = effectfulCalleeOrder();
+
+        // 5. TDZ / missing-global error clears contiguous heap temp args cleanly in try/catch.
+        function tdzAndMissingGlobal() {
+            let e1 = 0, e2 = 0;
+            try {
+                tdzFn("a" + 1, { x: 1 }, [1, 2], "d" + 4);
+                let tdzFn = () => 0;
+            } catch (e) {
+                e1 = 1;
+            }
+            try {
+                noSuchGlobalFn("a" + 1, { x: 2 }, [3, 4], "d" + 5);
+            } catch (e) {
+                e2 = 1;
+            }
+            return e1 + ":" + e2;
+        }
+        const rErrs = tdzAndMissingGlobal();
+
+        // 6. Mid-call global overwrite invalidates pinned CallGlobal immediately.
+        function gTarget(a, b, c) { return a + b + c; }
+        function callG(n) {
+            let s = 0;
+            for (let i = 0; i < n; i++) {
+                if (i === 2) {
+                    gTarget = function(a, b, c) { return a * b * c; };
+                }
+                s += gTarget(2, 3, 4);
+            }
+            return s;
+        }
+        const rOverwrite = callG(4);
+
+        rTak + "|" + rGlobal + "|" + rLocal + "|" + rOrder + "|" + rErrs + "|" + rOverwrite;
+        "#;
+    let (res, _, _) = eval_under_miri(src, 128);
+    assert_eq!(
+        res.expect("wave10 contiguous call_local/call_global under Miri"),
+        Value::string_from_utf8("3|344|309|first:60/second:6|1:1|66")
+    );
+}
+
+#[cfg(not(miri))]
+#[test]
+fn wave10_species_function_seeds_instanceof_and_gc() {
+    // 1. %Array%[@@species] pristine fast path + all 3 invalidation routes.
+    let species_out = crate::eval(
+        r#"
+        const a = [1, 2, 3];
+        const s0 = a.slice(1).join(",") + ":" + a.map(x => x * 2).join(",");
+
+        // Invalidate via Array[Symbol.species]
+        class Sub1 extends Array {}
+        const origDesc = Object.getOwnPropertyDescriptor(Array, Symbol.species);
+        Object.defineProperty(Array, Symbol.species, { get() { return Sub1; }, configurable: true });
+        const s1 = ([1, 2].slice(0) instanceof Sub1);
+        Object.defineProperty(Array, Symbol.species, origDesc);
+
+        // After invalidation, fallback checks observable species cleanly (still Array).
+        const s2 = ([1, 2].slice(0) instanceof Array) && !([1, 2].slice(0) instanceof Sub1);
+        [s0, s1, s2].join("|");
+        "#,
+    );
+    assert_eq!(
+        species_out,
+        Ok(Value::string_from_utf8("2,3:2,4,6|true|true"))
+    );
+
+    // Separate realm: invalidate via Array.prototype.constructor & setPrototypeOf.
+    let proto_ctor_out = crate::eval(
+        r#"
+        function Custom(n) { this.len = n; }
+        Custom[Symbol.species] = Custom;
+        Array.prototype.constructor = Custom;
+        const r1 = [1, 2, 3].slice(1);
+        Array.prototype.constructor = Array;
+        const r2 = [1, 2, 3].slice(1);
+        (r1 instanceof Custom) + ":" + r1.len + ":" + (r2 instanceof Array) + ":" + r2.join(",");
+        "#,
+    );
+    assert_eq!(
+        proto_ctor_out,
+        Ok(Value::string_from_utf8("true:2:true:2,3"))
+    );
+
+    // 2. function_named_seed isolation + GC collect_garbage + orphan teardown.
+    {
+        let runtime = crate::Runtime::new();
+        let out = runtime
+            .main_realm()
+            .eval(
+                r#"
+                const f1 = () => 1;
+                const f2 = () => 2;
+                function f3(a, b) { return a + b; }
+                function f4(a, b) { return a * b; }
+                Object.setPrototypeOf(f1, null);
+                f1.tag = "mutated";
+                const f5 = () => 5;
+                // Build a closure cycle to exercise GC in_degree exactness on shared seeds.
+                for (let i = 0; i < 16; i++) {
+                    const c = () => c;
+                    c.self = c;
+                }
+                (Object.getPrototypeOf(f1) === null)
+                    + ":" + (Object.getPrototypeOf(f2) === Function.prototype)
+                    + ":" + (Object.getPrototypeOf(f5) === Function.prototype)
+                    + ":" + (f2.tag === undefined)
+                    + ":" + f3(2, 3) + ":" + f4(2, 3);
+                "#,
+            )
+            .expect("function_named_seed isolation");
+        assert_eq!(out, Value::string_from_utf8("true:true:true:true:5:6"));
+        runtime.collect_garbage();
+    } // triggers orphan teardown on Runtime::drop
+
+    // 3. Zero-clone eval_instanceof_without_env: 1..5 hops, primitive LHS skipping getter,
+    //    custom Symbol.hasInstance, and Symbol prototype throwing TypeError.
+    let inst_out = crate::eval(
+        r#"
+        class A {}
+        class B extends A {}
+        class C extends B {}
+        class D extends C {}
+        class E extends D {}
+        const e = new E();
+        const hops = [e instanceof E, e instanceof D, e instanceof C, e instanceof B, e instanceof A, e instanceof Object, e instanceof Array].join(",");
+
+        let getterCalls = 0;
+        const WithGetter = () => {};
+        Object.defineProperty(WithGetter, "prototype", {
+            get() { getterCalls++; return Object.prototype; },
+            configurable: true,
+        });
+        const primSkip = (42 instanceof WithGetter) + ":" + getterCalls;
+
+        function CustomHas() {}
+        Object.defineProperty(CustomHas, Symbol.hasInstance, { value: () => true });
+        const customOwn = ({} instanceof CustomHas);
+
+        const customProto = { [Symbol.hasInstance]() { return true; } };
+        function InheritedHas() {}
+        Object.setPrototypeOf(InheritedHas, customProto);
+        const customInh = ({} instanceof InheritedHas);
+
+        function SymProto() {}
+        SymProto.prototype = Symbol("s");
+        let symErr = "none";
+        try { ({} instanceof SymProto); } catch (err) { symErr = err.name; }
+
+        [hops, primSkip, customOwn, customInh, symErr].join("|");
+        "#,
+    );
+    assert_eq!(
+        inst_out,
+        Ok(Value::string_from_utf8(
+            "true,true,true,true,true,true,false|false:0|true|true|TypeError"
+        ))
+    );
+}

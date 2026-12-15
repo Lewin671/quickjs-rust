@@ -520,6 +520,54 @@ impl CacheData {
         }
     }
 
+    /// 4-GPR monomorphic own-writable-shared-slot write helper.
+    ///
+    /// Returns `Some(true)` on monomorphic hit, `Some(false)` on monomorphic
+    /// miss when no append recipe exists (caller falls back to runtime slow
+    /// path without loading `bytecode`/`site_name`), and `None` when the site
+    /// needs `write_slow_written_in_domain` (poly/mega/add/dict).
+    #[inline(always)]
+    pub(in crate::bytecode) fn try_write_mono_shared(
+        &self,
+        domain: &AtomDomain,
+        object: &ObjectRef,
+        value: &Value,
+    ) -> Option<bool> {
+        debug_assert!(!object.is_global_object_flagged());
+        let raw = self.mono_slot_flags.get();
+        if (raw & MONO_WRITABLE_BIT) != 0 {
+            let expected_id = self.mono_layout_id.get();
+            debug_assert!(expected_id != 0 && expected_id != MONO_MEGA_SENTINEL);
+            if object.write_shared_slot_by_id_ref(
+                domain,
+                expected_id,
+                (raw & MONO_SLOT_MASK) as usize,
+                value,
+            ) {
+                return Some(true);
+            }
+            if !self.has_add.get() {
+                return Some(false);
+            }
+        }
+        None
+    }
+
+    #[inline(never)]
+    pub(in crate::bytecode) fn write_slow_written_in_domain(
+        &self,
+        domain: &AtomDomain,
+        bytecode: Option<&crate::Bytecode>,
+        site_name: Option<crate::bytecode::linked_code::PropertyNameId>,
+        object: &ObjectRef,
+        value: &Value,
+    ) -> bool {
+        matches!(
+            self.write_slow_in_domain(domain, bytecode, site_name, object, value),
+            Some(OwnDataPropertyWrite::Written)
+        )
+    }
+
     /// Boolean fast-path wrapper over `write_non_global_in_domain` for VM
     /// `SetPropNamed` handlers that only distinguish `Written` from slow-path
     /// fallback, keeping the monomorphic own-writable-shared-slot hit minimal.
@@ -532,27 +580,10 @@ impl CacheData {
         object: &ObjectRef,
         value: &Value,
     ) -> bool {
-        debug_assert!(!object.is_global_object_flagged());
-        let raw = self.mono_slot_flags.get();
-        if (raw & MONO_WRITABLE_BIT) != 0 {
-            let expected_id = self.mono_layout_id.get();
-            debug_assert!(expected_id != 0 && expected_id != MONO_MEGA_SENTINEL);
-            if object.write_shared_slot_by_id_ref(
-                domain,
-                expected_id,
-                (raw & MONO_SLOT_MASK) as usize,
-                value,
-            ) {
-                return true;
-            }
-            if !self.has_add.get() {
-                return false;
-            }
+        if let Some(hit) = self.try_write_mono_shared(domain, object, value) {
+            return hit;
         }
-        matches!(
-            self.write_slow_in_domain(domain, bytecode, site_name, object, value),
-            Some(OwnDataPropertyWrite::Written)
-        )
+        self.write_slow_written_in_domain(domain, bytecode, site_name, object, value)
     }
 
     /// Fast monomorphic/polymorphic write for an `ObjectRef` whose caller

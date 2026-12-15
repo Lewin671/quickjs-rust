@@ -299,7 +299,7 @@ pub(crate) fn install_array(
     define_array_unscopables(env, &array_prototype);
     array_function.define_property(
         "prototype".to_owned(),
-        Property::fixed_non_enumerable(Value::object(array_prototype)),
+        Property::fixed_non_enumerable(Value::object(array_prototype.clone())),
     );
     symbol::define_species_accessor(env, &array_function);
     define_array_function(&array_function, "from", 1, NativeFunction::ArrayFrom);
@@ -316,6 +316,17 @@ pub(crate) fn install_array(
         crate::context::IntrinsicConstructor::Array,
         array_function.clone(),
     );
+    if let (Some(proto_dep), Some(ctor_dep)) = (
+        crate::Prototype::Object(array_prototype)
+            .enter_prototype_mode()
+            .and_then(|state| state.token()),
+        crate::Prototype::Function(array_function.clone())
+            .enter_prototype_mode()
+            .and_then(|state| state.token()),
+    ) {
+        env.realm()
+            .initialize_array_species_pristine(proto_dep, ctor_dep);
+    }
     let array_value = Value::function(array_function);
     env.insert_realm("Array".to_owned(), array_value.clone());
     if let crate::ValueView::Object(global_object) = global_this.view() {

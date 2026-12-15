@@ -110,6 +110,10 @@ pub(super) struct GlobalBindingCache {
     fast_layout_id: Cell<u64>,
     fast_slot_flags: Cell<u32>,
     fast_callee_addr: Cell<usize>,
+    /// Precomputed immutable [`BorrowedStaticCallee`] descriptor paired with
+    /// `state.pinned_callee`, stored in a `Cell` so pinned `CallGlobal` hits
+    /// avoid both `state.borrow()` and `borrowed_static_callee_of` chases.
+    fast_pinned_desc: Cell<Option<BorrowedStaticCallee>>,
     state: RefCell<GlobalCacheState>,
 }
 
@@ -125,6 +129,7 @@ impl Clone for GlobalBindingCache {
             fast_layout_id: Cell::new(0),
             fast_slot_flags: Cell::new(0),
             fast_callee_addr: Cell::new(0),
+            fast_pinned_desc: Cell::new(None),
             state: RefCell::new(GlobalCacheState::default()),
         }
     }
@@ -166,6 +171,7 @@ impl GlobalBindingCache {
             fast_layout_id: Cell::new(0),
             fast_slot_flags: Cell::new(0),
             fast_callee_addr: Cell::new(0),
+            fast_pinned_desc: Cell::new(None),
             state: RefCell::new(GlobalCacheState::default()),
         }
     }
@@ -176,6 +182,7 @@ impl GlobalBindingCache {
         self.fast_layout_id.set(0);
         self.fast_slot_flags.set(0);
         self.fast_callee_addr.set(0);
+        self.fast_pinned_desc.set(None);
         *self.state.borrow_mut() = GlobalCacheState::default();
     }
 
@@ -364,7 +371,7 @@ impl GlobalBindingCache {
 /// `GlobalCacheState::pinned_callee` or in a caller's immutable received
 /// upvalue cell). All raw pointers reference immutable heap-allocated
 /// `Bytecode`/`FrameTemplate`/`Realm` storage owned by that rooted `Function`.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(in crate::bytecode) struct BorrowedStaticCallee {
     pub(in crate::bytecode) plan: u16,
     pub(in crate::bytecode) callee_width: u16,
@@ -441,10 +448,11 @@ pub(super) enum GlobalCallTarget {
 impl GlobalBindingCache {
     #[cold]
     #[inline(never)]
-    fn pin_callee_once_cold(&self, func: Function) {
+    fn pin_callee_once_cold(&self, func: Function, desc: BorrowedStaticCallee) {
         if self.fast_callee_addr.get() == 0 {
             let addr = func.address();
             self.state.borrow_mut().pinned_callee = Some(func);
+            self.fast_pinned_desc.set(Some(desc));
             self.fast_callee_addr.set(addr);
         }
     }
@@ -481,6 +489,20 @@ impl GlobalBindingCache {
         {
             let slot = (self.fast_slot_flags.get() & FAST_GLOBAL_SLOT_MASK) as usize;
             let cached_addr = self.fast_callee_addr.get();
+            if cached_addr != 0
+                && global_this.shared_slot_matches_function_addr(
+                    realm.atoms(),
+                    expected_id,
+                    slot,
+                    cached_addr,
+                )
+                && let Some(desc) = self.fast_pinned_desc.get()
+            {
+                if desc.bytecode != cur_bytecode {
+                    return Some(GlobalCallTarget::BorrowedPinned(desc));
+                }
+                return Some(GlobalCallTarget::SelfRecursive(cached_addr));
+            }
             let hit = global_this.with_named(|store| {
                 if store.layout_id().get() != expected_id || !store.domain().ptr_eq(realm.atoms()) {
                     return None;
@@ -516,7 +538,7 @@ impl GlobalBindingCache {
                 return Some(match found {
                     FastLookup::Direct(target) => target,
                     FastLookup::PinOnce(func, desc) => {
-                        self.pin_callee_once_cold(func);
+                        self.pin_callee_once_cold(func, desc);
                         GlobalCallTarget::BorrowedPinned(desc)
                     }
                 });
@@ -604,6 +626,7 @@ impl GlobalBindingCache {
         self.fast_realm_gen.set(0);
         self.fast_slot_flags.set(0);
         self.fast_callee_addr.set(0);
+        self.fast_pinned_desc.set(None);
         self.state.borrow_mut().pinned_callee = None;
         let try_sync_fast_global_slot = |global_this: &crate::ObjectRef, allow_store_bit: bool| {
             if !realm.atoms().ic_policy().enabled

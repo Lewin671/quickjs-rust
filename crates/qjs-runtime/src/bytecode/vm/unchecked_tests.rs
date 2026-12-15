@@ -1185,14 +1185,40 @@ fn verifies_call_operand_and_cache_bounds() {
         Err(VerifyError::GlobalCacheOutOfBounds { pc: 0, .. })
     ));
 
-    // CallLocal and CallGlobal must reject argc == 3 (only 0..=2 fit in inline slots).
-    let bad_local_argc = vec![
-        RegInst::full(RegOp::CallLocal, 3, 0, 1, 2, 3),
+    // CallLocal and CallGlobal accept CALL_CONTIGUOUS_ARGS_TAG (flags & 0x03 == 3)
+    // with valid contiguous args `[c..c+argc)` where `c == a + 1`, `argc >= 3`,
+    // reserved temp bits clear, and (for CallLocal) `callee_slot` disjoint from
+    // `[a, c + argc)`.
+    let ok_local_contig = vec![
+        RegInst::full(RegOp::CallLocal, 3, 2, 0, 3, 3),
+        RegInst::op_a(RegOp::Return, 2),
+    ]
+    .into_boxed_slice();
+    assert!(verify_with_counts(ok_local_contig, 6, 0, 0, 0, 0).is_ok());
+
+    let ok_global_contig = vec![
+        RegInst::full(RegOp::CallGlobal, 3, 1, 2, 3, 0),
+        RegInst::op_a(RegOp::Return, 1),
+    ]
+    .into_boxed_slice();
+    assert!(verify_with_counts(ok_global_contig, 5, 0, 0, 0, 1).is_ok());
+
+    // Reject CallLocal contiguous mode when callee_slot aliases `[a, c + argc)`.
+    let bad_local_alias = vec![
+        RegInst::full(RegOp::CallLocal, 3, 0, 1, 1, 3),
         RegInst::op_a(RegOp::Return, 0),
     ]
     .into_boxed_slice();
+    assert!(verify_with_counts(bad_local_alias, 5, 0, 0, 0, 0).is_err());
+
+    // Reject CallLocal contiguous mode with `argc < 3`, `c != a + 1`, temp bits set, or OOB args.
+    let bad_local_argc_small = vec![
+        RegInst::full(RegOp::CallLocal, 3, 1, 0, 2, 2),
+        RegInst::op_a(RegOp::Return, 1),
+    ]
+    .into_boxed_slice();
     assert_eq!(
-        verify_with_counts(bad_local_argc, 4, 0, 0, 0, 0).unwrap_err(),
+        verify_with_counts(bad_local_argc_small, 6, 0, 0, 0, 0).unwrap_err(),
         VerifyError::InvalidCallArgc {
             pc: 0,
             op: RegOp::CallLocal,
@@ -1200,19 +1226,58 @@ fn verifies_call_operand_and_cache_bounds() {
         }
     );
 
-    let bad_global_argc = vec![
+    let bad_local_c = vec![
+        RegInst::full(RegOp::CallLocal, 3, 1, 0, 3, 3),
+        RegInst::op_a(RegOp::Return, 1),
+    ]
+    .into_boxed_slice();
+    assert!(verify_with_counts(bad_local_c, 8, 0, 0, 0, 0).is_err());
+
+    let bad_local_temp_bits = vec![
+        RegInst::full(RegOp::CallLocal, 0x03 | 0x08, 1, 0, 2, 3),
+        RegInst::op_a(RegOp::Return, 1),
+    ]
+    .into_boxed_slice();
+    assert!(verify_with_counts(bad_local_temp_bits, 8, 0, 0, 0, 0).is_err());
+
+    let bad_local_oob = vec![
+        RegInst::full(RegOp::CallLocal, 3, 1, 0, 2, 3),
+        RegInst::op_a(RegOp::Return, 1),
+    ]
+    .into_boxed_slice();
+    assert!(verify_with_counts(bad_local_oob, 4, 0, 0, 0, 0).is_err());
+
+    // Reject CallGlobal contiguous mode with `argc < 3`, `b != a + 1`, OOB args, or OOB cache.
+    let bad_global_argc_small = vec![
         RegInst::full(RegOp::CallGlobal, 3, 0, 1, 2, 0),
         RegInst::op_a(RegOp::Return, 0),
     ]
     .into_boxed_slice();
     assert_eq!(
-        verify_with_counts(bad_global_argc, 4, 0, 0, 0, 1).unwrap_err(),
+        verify_with_counts(bad_global_argc_small, 6, 0, 0, 0, 1).unwrap_err(),
         VerifyError::InvalidCallArgc {
             pc: 0,
             op: RegOp::CallGlobal,
             argc: 3,
         }
     );
+
+    let bad_global_oob = vec![
+        RegInst::full(RegOp::CallGlobal, 3, 0, 1, 3, 0),
+        RegInst::op_a(RegOp::Return, 0),
+    ]
+    .into_boxed_slice();
+    assert!(verify_with_counts(bad_global_oob, 3, 0, 0, 0, 1).is_err());
+
+    let bad_global_cache_contig = vec![
+        RegInst::full(RegOp::CallGlobal, 3, 0, 1, 3, 1),
+        RegInst::op_a(RegOp::Return, 0),
+    ]
+    .into_boxed_slice();
+    assert!(matches!(
+        verify_with_counts(bad_global_cache_contig, 6, 0, 0, 0, 1),
+        Err(VerifyError::GlobalCacheOutOfBounds { pc: 0, .. })
+    ));
 
     // New respects 0x40 discard flag, and rejects OOB dst when not discarded.
     let ok_new_discard = vec![

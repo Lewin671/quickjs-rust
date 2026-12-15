@@ -103,7 +103,27 @@ use crate::{
     },
 };
 
-/// Fast avalanche hasher for `(tag, heap_ptr)` GC node identities.
+/// Packed 64-bit GC node identity: `(tag << 56) | addr`.
+///
+/// User-space pointers on 64-bit platforms occupy at most 56 bits (48-bit VA
+/// on x86_64/arm64, 52/56-bit with LA57/PAC), so packing `(tag, addr)` into a
+/// single `u64` halves `GcIdentityMap` key storage and hashes in one SplitMix64
+/// finalizer.
+type GcId = u64;
+
+#[inline(always)]
+fn pack_gc_id((tag, addr): (u8, usize)) -> GcId {
+    debug_assert_eq!((addr as u64) >> 56, 0, "GC pointer exceeds 56 bits");
+    (u64::from(tag) << 56) | (addr as u64)
+}
+
+#[inline(always)]
+#[cfg(debug_assertions)]
+fn gc_id_tag(id: GcId) -> u8 {
+    (id >> 56) as u8
+}
+
+/// Fast avalanche hasher for packed 64-bit `GcId` node identities.
 ///
 /// Heap allocations from `SizeClassAllocator` are aligned to 32–64 bytes, so a
 /// plain multiply-only hash leaves the low bucket bits constant across slabs.
@@ -125,14 +145,9 @@ impl Hasher for GcIdHasher {
         }
     }
 
-    #[inline]
-    fn write_u8(&mut self, value: u8) {
-        self.state = u64::from(value);
-    }
-
-    #[inline]
-    fn write_usize(&mut self, value: usize) {
-        let mut x = (value as u64).rotate_right(5) ^ self.state.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    #[inline(always)]
+    fn write_u64(&mut self, value: u64) {
+        let mut x = value.rotate_right(5);
         x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
         x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
         self.state = x ^ (x >> 31);
@@ -144,7 +159,7 @@ impl Hasher for GcIdHasher {
     }
 }
 
-type GcIdentityMap<V> = HashMap<(u8, usize), V, BuildHasherDefault<GcIdHasher>>;
+type GcIdentityMap<V> = HashMap<GcId, V, BuildHasherDefault<GcIdHasher>>;
 
 /// Minimum allocation debt before automatic cycle collection triggers.
 /// After each collection, the threshold adjusts dynamically to
@@ -500,8 +515,8 @@ enum GcNode {
 
 impl GcNode {
     #[inline]
-    fn identity(&self) -> (u8, usize) {
-        match self {
+    fn identity(&self) -> GcId {
+        let raw = match self {
             Self::Object(v) => (1, v.address()),
             Self::Array(v) => (2, v.address()),
             Self::Function(v) => (3, v.address()),
@@ -536,7 +551,8 @@ impl GcNode {
             Self::ArrayFromAsync(v) => (32, Rc::as_ptr(v) as usize),
             Self::ModuleNamespaceAliases(v) => (33, Rc::as_ptr(v) as usize),
             Self::ImportMetaSlot(v) => (34, Rc::as_ptr(v) as usize),
-        }
+        };
+        pack_gc_id(raw)
     }
 
     #[inline]
@@ -790,7 +806,7 @@ impl GcNode {
 }
 
 struct SnapshotEntry {
-    identity: (u8, usize),
+    identity: GcId,
     node: GcNode,
     in_degree: usize,
     trial_count: usize,
@@ -831,7 +847,8 @@ impl<'a> GcVisitor<'a> {
     }
 
     #[inline]
-    fn record_id(&mut self, id: (u8, usize), make_node: impl FnOnce() -> GcNode) {
+    fn record_id(&mut self, raw_id: (u8, usize), make_node: impl FnOnce() -> GcNode) {
+        let id = pack_gc_id(raw_id);
         match &mut self.action {
             VisitorAction::Discover {
                 nodes, index_map, ..
@@ -856,7 +873,7 @@ impl<'a> GcVisitor<'a> {
                     debug_assert!(
                         nodes[target_idx].trial_count > 0,
                         "trial_count underflow on GC node kind {}",
-                        id.0
+                        gc_id_tag(id)
                     );
                     nodes[target_idx].trial_count = nodes[target_idx].trial_count.saturating_sub(1);
                 }
@@ -1532,7 +1549,7 @@ fn collect_cycles_and_sweep_inner(
         gc.debt_threshold.set(compute_next_debt_threshold(0));
         group.prune_dead_realms();
     } else {
-        let initial_cap = primary_seeds.len().saturating_mul(2);
+        let initial_cap = primary_seeds.len().saturating_mul(4);
         let mut nodes: Vec<SnapshotEntry> = Vec::with_capacity(initial_cap);
         let mut index_map: GcIdentityMap<usize> =
             GcIdentityMap::with_capacity_and_hasher(initial_cap, Default::default());
@@ -1654,7 +1671,7 @@ fn collect_cycles_and_sweep_inner(
                 debug_assert!(
                     base >= entry.in_degree,
                     "single-pass in_degree overflow on GC node kind {}",
-                    entry.identity.0
+                    gc_id_tag(entry.identity)
                 );
                 entry.trial_count = base.saturating_sub(entry.in_degree);
                 if arm_orphan_roots {
@@ -1703,7 +1720,9 @@ fn collect_cycles_and_sweep_inner(
                 {
                     obj.with_weak_map(|slots| {
                         for (weak_key, val) in slots.entries_iter() {
-                            let Some(val_id) = crate::value::WeakTarget::value_identity(val) else {
+                            let Some(val_id) =
+                                crate::value::WeakTarget::value_identity(val).map(pack_gc_id)
+                            else {
                                 continue;
                             };
                             let Some(&val_idx) = index_map.get(&val_id) else {
@@ -1712,7 +1731,7 @@ fn collect_cycles_and_sweep_inner(
                             if nodes[val_idx].marked || !weak_key.is_alive() {
                                 continue;
                             }
-                            let key_id = weak_key.identity();
+                            let key_id = pack_gc_id(weak_key.identity());
                             match index_map.get(&key_id) {
                                 Some(&key_idx) => {
                                     if nodes[key_idx].marked {
@@ -1753,7 +1772,7 @@ fn collect_cycles_and_sweep_inner(
                         slots.sweep_with_predicate(
                             |weak_key| {
                                 index_map
-                                    .get(&weak_key.identity())
+                                    .get(&pack_gc_id(weak_key.identity()))
                                     .is_none_or(|&key_idx| nodes[key_idx].marked)
                             },
                             &mut deferred_teardown,
