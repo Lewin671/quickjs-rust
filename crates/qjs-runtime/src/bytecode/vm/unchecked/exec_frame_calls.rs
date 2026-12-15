@@ -1490,19 +1490,30 @@ impl<'c> ExecCtx<'c> {
 pub(super) unsafe fn move_args_5_to_8(src: *mut Value, dst: *mut Value, count: usize) {
     debug_assert!((5..=8).contains(&count));
     // SAFETY: Caller verified `count` in `5..=8`, non-overlapping valid ranges,
-    // and `dst..dst.add(count)` initialized to `Value::undefined()` (which owns
-    // no heap resources, so overwriting via `copy_nonoverlapping` drops nothing).
+    // and `dst..dst.add(count)` initialized to `Value::undefined()`. Unrolled
+    // word moves avoid an external `_platform_memmove` call for 5..=8 args.
     unsafe {
-        #[cfg(debug_assertions)]
-        for i in 0..count {
-            debug_assert!(
-                (*dst.add(i)).is_undefined(),
-                "move_args_5_to_8 requires Undefined destination slots"
-            );
-        }
-        std::ptr::copy_nonoverlapping(src, dst, count);
-        for i in 0..count {
-            src.add(i).write(Value::undefined());
+        let a0 = std::ptr::replace(src, Value::undefined());
+        store_into_undefined_slot(&mut *dst, a0);
+        let a1 = std::ptr::replace(src.add(1), Value::undefined());
+        store_into_undefined_slot(&mut *dst.add(1), a1);
+        let a2 = std::ptr::replace(src.add(2), Value::undefined());
+        store_into_undefined_slot(&mut *dst.add(2), a2);
+        let a3 = std::ptr::replace(src.add(3), Value::undefined());
+        store_into_undefined_slot(&mut *dst.add(3), a3);
+        let a4 = std::ptr::replace(src.add(4), Value::undefined());
+        store_into_undefined_slot(&mut *dst.add(4), a4);
+        if count >= 6 {
+            let a5 = std::ptr::replace(src.add(5), Value::undefined());
+            store_into_undefined_slot(&mut *dst.add(5), a5);
+            if count >= 7 {
+                let a6 = std::ptr::replace(src.add(6), Value::undefined());
+                store_into_undefined_slot(&mut *dst.add(6), a6);
+                if count == 8 {
+                    let a7 = std::ptr::replace(src.add(7), Value::undefined());
+                    store_into_undefined_slot(&mut *dst.add(7), a7);
+                }
+            }
         }
     }
 }

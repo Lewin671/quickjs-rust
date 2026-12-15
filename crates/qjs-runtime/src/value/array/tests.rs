@@ -11,7 +11,7 @@ fn cloned_array_is_a_pointer_sized_shared_handle() {
         mem::size_of::<super::ArrayColdData>()
     );
     assert_eq!(mem::size_of::<ArrayData>(), 56);
-    assert_eq!(mem::size_of::<super::ArrayColdData>(), 40);
+    assert_eq!(mem::size_of::<super::ArrayColdData>(), 32);
     let array = ArrayRef::new_in_domain(&crate::property::atom::AtomDomain::new(), Vec::new());
     let cloned = array.clone();
 
@@ -168,7 +168,7 @@ fn direct_dense_index_read_only_checks_the_target_element() {
     assert!(!array.set(2, Value::number(23.0)));
     // Even if a dense slot were present alongside a cold descriptor, the
     // target-key guard must still reject the direct dense read.
-    array.0.cold().holes.borrow_mut().remove(&2);
+    array.0.cold().holes.borrow_mut().remove(2);
 
     assert_eq!(array.direct_dense_index_value(0), Some(Value::number(11.0)));
     assert_eq!(array.direct_dense_index_value(1), None);

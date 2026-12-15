@@ -1115,6 +1115,9 @@ fn try_guarded_math_in_regs<'s, 'c>(
     let tables = frame.tables();
     let slice = regs.as_slice_mut(&tables);
     let num_off = crate::value::DoubleOffset::pinned();
+    if (raw.imm & crate::bytecode::reg_code::FUSED_GLOBAL_MATH_BIT) != 0 {
+        return super::inline_math::try_fused_global_math_in_regs(slice, frame, raw, num_off);
+    }
     if raw.imm == 1 {
         vm_call::try_guarded_math_unary_in_regs(
             slice,

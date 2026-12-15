@@ -258,9 +258,17 @@ impl CacheData {
             &self.first,
             site_domain,
         );
+        if matches!(state.entries, Entries::Mega) {
+            state.add = None;
+            self.has_add.set(false);
+        }
         self.first_active
             .set(matches!(state.entries, Entries::MonoFirst));
-        let allow_string_wrapper = is_non_index_string_wrapper_key(name);
+        let allow_string_wrapper = state
+            .entries
+            .mono(&self.first)
+            .is_some_and(|e| e.version.is_shared())
+            && is_non_index_string_wrapper_key(name);
         self.sync_mono_fast_path(&state, site_domain, allow_string_wrapper);
     }
     #[cfg(test)]

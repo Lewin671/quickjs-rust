@@ -6,14 +6,15 @@
 //! Pure probes allocate nothing, and dense
 //! reads must exclude holes.
 
+mod holes;
 mod named;
 mod state;
+use holes::HoleSet;
 use named::SeedRead;
 use state::PackedState;
 
 use std::{
     cell::{Cell, OnceCell, Ref, RefCell, RefMut},
-    collections::BTreeSet,
     fmt,
     rc::Rc,
 };
@@ -24,6 +25,7 @@ use super::{
 };
 
 pub(crate) const MAX_DENSE_STORAGE_LENGTH: usize = 1_000_000;
+const MAX_PREALLOC_ARRAY_CAPACITY: usize = 8192;
 const MAX_ARRAY_INDEX: usize = u32::MAX as usize - 1;
 
 /// Array storage reference.
@@ -171,7 +173,7 @@ impl Drop for ArrayData {
 #[derive(Default)]
 struct ArrayColdData {
     named: OnceCell<Box<RefCell<super::layout::NamedStore>>>,
-    holes: RefCell<BTreeSet<usize>>,
+    holes: RefCell<HoleSet>,
 }
 
 impl ArrayData {
@@ -229,7 +231,7 @@ impl ArrayData {
 
     fn has_hole(&self, index: usize) -> bool {
         self.cold_if_present()
-            .is_some_and(|cold| cold.holes.borrow().contains(&index))
+            .is_some_and(|cold| cold.holes.borrow().contains(index))
     }
 
     fn holes_are_empty(&self) -> bool {
@@ -272,7 +274,12 @@ impl ArrayRef {
         Self::with_dense_storage(realm.array_named_seed(), elements, length)
     }
     pub(crate) fn new_with_length(realm: &crate::function::Realm, length: usize) -> Self {
-        Self::with_dense_storage(realm.array_named_seed(), Vec::new(), length)
+        let elements = if length > 0 && length <= MAX_PREALLOC_ARRAY_CAPACITY {
+            Vec::with_capacity(length)
+        } else {
+            Vec::new()
+        };
+        Self::with_dense_storage(realm.array_named_seed(), elements, length)
     }
     pub(crate) fn new_sparse(
         realm: &crate::function::Realm,
@@ -323,9 +330,14 @@ impl ArrayRef {
         domain: &crate::property::atom::AtomDomain,
         length: usize,
     ) -> Self {
+        let elements = if length > 0 && length <= MAX_PREALLOC_ARRAY_CAPACITY {
+            Vec::with_capacity(length)
+        } else {
+            Vec::new()
+        };
         Self::with_dense_storage(
             Rc::new(super::layout::NamedStorage::new(domain, None, 4)),
-            Vec::new(),
+            elements,
             length,
         )
     }
@@ -350,10 +362,15 @@ impl ArrayRef {
         if holes.is_empty() {
             return Self::with_dense_storage(seed, elements, length);
         }
-        let holes: BTreeSet<_> = holes.into_iter().collect();
-        let all_holes = holes.len() == length && (0..length).all(|i| holes.contains(&i));
+        let holes = HoleSet::from_vec(holes);
+        let all_holes = holes.len() == length && (0..length).all(|i| holes.contains(i));
         if all_holes {
-            return Self::with_dense_storage(seed, Vec::new(), length);
+            let empty = if length > 0 && length <= MAX_PREALLOC_ARRAY_CAPACITY {
+                Vec::with_capacity(length)
+            } else {
+                Vec::new()
+            };
+            return Self::with_dense_storage(seed, empty, length);
         }
         Self::with_storage(seed, elements, length, holes)
     }
@@ -380,7 +397,7 @@ impl ArrayRef {
         seed: Rc<super::layout::NamedStorage>,
         elements: Vec<Value>,
         length: usize,
-        holes: BTreeSet<usize>,
+        holes: HoleSet,
     ) -> Self {
         let domain = seed.domain().clone();
         let data = ArrayData {
@@ -564,7 +581,7 @@ impl ArrayRef {
         let index = self.0.state.length().checked_sub(1)?;
         self.0.state.set_length(index);
         if let Some(cold) = self.0.cold_if_present() {
-            cold.holes.borrow_mut().remove(&index);
+            cold.holes.borrow_mut().remove(index);
             if let Some(named) = self.0.materialized_named() {
                 named.borrow_mut().remove_text(&index.to_string());
             }
@@ -576,27 +593,31 @@ impl ArrayRef {
         }
     }
 
-    /// Overwrites every element of a fully dense array with `values`, as
-    /// Set at each index would, when each index is a writable own data
-    /// element that no descriptor or setter intercepts: no holes, no own
-    /// properties, not frozen, and `values` exactly as long. `false`, with the
-    /// array unchanged, otherwise.
-    pub(crate) fn replace_dense_elements(&self, values: &[Value]) -> bool {
+    /// Moves `values` directly into a fully dense, writable array's storage,
+    /// releasing the `elements` `RefCell` borrow before dropping the displaced
+    /// vector. Returns `Err(values)` unchanged if any descriptor or hole hazard
+    /// prevents direct replacement.
+    pub(crate) fn replace_dense_elements_owned(
+        &self,
+        values: Vec<Value>,
+    ) -> Result<(), Vec<Value>> {
         let plain_cold = self.0.cold_if_present().is_none_or(|cold| {
             cold.holes.try_borrow().is_ok_and(|holes| holes.is_empty())
                 && self.0.properties_are_empty()
         });
         if !plain_cold || self.0.state.frozen() {
-            return false;
+            return Err(values);
         }
         let Ok(mut elements) = self.0.elements.try_borrow_mut() else {
-            return false;
+            return Err(values);
         };
         if elements.len() != self.0.state.length() || elements.len() != values.len() {
-            return false;
+            return Err(values);
         }
-        elements.clone_from_slice(values);
-        true
+        let old = std::mem::replace(&mut *elements, values);
+        drop(elements);
+        drop(old);
+        Ok(())
     }
 
     /// Defines `values` as own data elements from index `start`, as
@@ -892,11 +913,16 @@ impl ArrayRef {
     }
 
     pub(crate) fn direct_dense_index_value(&self, index: usize) -> Option<Value> {
-        if index >= self.0.state.length()
-            || self.0.has_hole(index)
-            || self.0.has_property_at_index(index)
-        {
+        if index >= self.0.state.length() {
             return None;
+        }
+        if let Some(cold) = self.0.cold_if_present() {
+            if cold.holes.borrow().contains(index) {
+                return None;
+            }
+            if cold.named.get().is_some() && self.0.named_property_at_index(index) {
+                return None;
+            }
         }
         self.0
             .elements
@@ -1128,7 +1154,9 @@ impl ArrayRef {
             return false;
         };
         let cloned = crate::bytecode::frame_bank::clone_value_fast(value);
-        crate::bytecode::frame_bank::store_slot(target, cloned);
+        let old = std::mem::replace(target, cloned);
+        drop(elements);
+        crate::bytecode::frame_bank::drop_value_cold_if_heap(old);
         true
     }
 
@@ -1152,7 +1180,9 @@ impl ArrayRef {
         let Some(target) = elements.get_mut(index) else {
             return Err(value);
         };
-        crate::bytecode::frame_bank::store_slot(target, value);
+        let old = std::mem::replace(target, value);
+        drop(elements);
+        crate::bytecode::frame_bank::drop_value_cold_if_heap(old);
         Ok(())
     }
 
@@ -1248,10 +1278,14 @@ impl ArrayRef {
             let old_len = elements.len();
             elements.resize(index + 1, Value::undefined());
             if old_len < index {
-                self.0.cold().holes.borrow_mut().extend(old_len..index);
+                self.0
+                    .cold()
+                    .holes
+                    .borrow_mut()
+                    .extend_range(old_len, index);
             }
         } else if let Some(cold) = self.0.cold_if_present() {
-            cold.holes.borrow_mut().remove(&index);
+            cold.holes.borrow_mut().remove(index);
         }
         elements[index] = value;
         if grows_length {
@@ -1355,7 +1389,11 @@ impl ArrayRef {
                 if index >= elements.len() {
                     let old_len = elements.len();
                     elements.resize(index + 1, Value::undefined());
-                    self.0.cold().holes.borrow_mut().extend(old_len..=index);
+                    self.0
+                        .cold()
+                        .holes
+                        .borrow_mut()
+                        .extend_range(old_len, index + 1);
                 } else {
                     self.0.cold().holes.borrow_mut().insert(index);
                 }
@@ -1442,9 +1480,9 @@ impl ArrayRef {
             elements.resize(length, Value::undefined());
         }
         let mut holes = self.0.cold().holes.borrow_mut();
-        holes.retain(|index| *index < length);
+        holes.retain_below(length);
         if length > old_len && length <= MAX_DENSE_STORAGE_LENGTH {
-            holes.extend(old_len..length);
+            holes.extend_range(old_len, length);
         }
         if length < old_len {
             let mut sparse_indices: Vec<_> =
@@ -1665,7 +1703,7 @@ fn same_prototype_slot(left: Option<&Prototype>, right: Option<&Prototype>) -> b
 #[cfg(target_pointer_width = "64")]
 const _: () = {
     assert!(std::mem::size_of::<ArrayData>() == 56);
-    assert!(std::mem::size_of::<ArrayColdData>() == 40);
+    assert!(std::mem::size_of::<ArrayColdData>() == 32);
 };
 
 #[cfg(test)]

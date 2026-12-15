@@ -1473,3 +1473,141 @@ fn wave7_borrowed_global_upvalue_calls_promoted_globals_and_getters_under_miri()
         drop(rt);
     }
 }
+
+#[test]
+fn wave9_r3_move_args_5_to_8_and_unwind_under_miri() {
+    // Exercises under Miri:
+    // 1. Unrolled `move_args_5_to_8` with 7-arg heap-string surplus temp args & negative folded constants
+    // 2. Recursive calls, lazy arguments, inline cells, and exception unwind without leaks/UB
+    // 3. `-0.0` literal folding preservation
+    let src = r#"
+        function mix4(a, b, c, d) {
+            return (a * 3 + b * 5 + c * 7 + d) | 0;
+        }
+        function tak(x, y, z) {
+            if (y >= x) return z;
+            return tak(tak(x - 1, y, z), tak(y - 1, z, x), tak(z - 1, x, y));
+        }
+        function take2(a, b) {
+            return a + ":" + b;
+        }
+        function withLazyArgs(a, b, c) {
+            return arguments.length + ":" + arguments[2] + ":" + arguments[3];
+        }
+        function withInlineCell(a, b, c) {
+            let cap = a + b + c;
+            let fn = function() { return cap * 2; };
+            return fn();
+        }
+        function thrower(a, b, c) {
+            throw "plan-boom:" + a + ":" + c;
+        }
+        function run(xs) {
+            var r1 = 0;
+            for (var i = 0; i < 4; i++) {
+                var a = i + 1, b = i + 2, c = i + 3, d = i + 4;
+                r1 += mix4(a, b, c, d);
+            }
+            var r2 = tak(6, 3, 1);
+            var s = "hi";
+            var r3 = take2(s + "0", xs[0], s + "extra1", -680876936, s + "extra2", 7, -1);
+            var fLazy = withLazyArgs;
+            var r4 = fLazy(1, 2, 30, 40);
+            var fCell = withInlineCell;
+            var r5 = fCell(10, 20, 30);
+            var caught = "";
+            try {
+                thrower(s + "A", xs[0], s + "C");
+            } catch (e) {
+                caught = e;
+            }
+            var negZero = (1 / (-0)) < 0 && (-0) === 0;
+            return r1 + "|" + r2 + "|" + r3 + "|" + r4 + "|" + r5 + "|" + caught + "|" + negZero;
+        }
+        run(["ok"]);
+    "#;
+    let (res, _, _) = eval_under_miri(src, 128);
+    assert_eq!(
+        res.expect("wave9 r3 move_args_5_to_8 under Miri"),
+        Value::string_from_utf8("248|3|hi0:ok|4:30:40|120|plan-boom:hiA:hiC|true")
+    );
+}
+
+#[cfg(not(miri))]
+#[test]
+fn wave9_r2_fused_math_dense_append_and_array_iteration_semantics() {
+    let out = crate::eval(
+        r#"
+        // 1. Fused global Math unary & binary + negative folded literal + clz32.
+        function mathLoop(n) {
+            let acc = 0;
+            for (let k = 1; k <= n; k++) {
+                acc += Math.sin(k) + Math.cos(k) + Math.pow(k, -0.5) + Math.clz32(k);
+            }
+            return Math.round(acc);
+        }
+        const m1 = mathLoop(10);
+
+        // 2. Mutation / defineProperty invalidates pristine %Math% immediately.
+        const origSin = Math.sin;
+        Math.sin = function(x) { return x * 100; };
+        function callSin(x) { return Math.sin(x); }
+        const mMut = callSin(2) + ":" + callSin(3);
+        Math.sin = origSin;
+
+        // 3. `delete globalThis.Math` throws ReferenceError BEFORE object valueOf() runs.
+        const savedMath = globalThis.Math;
+        let valCalls = 0;
+        const probe = { valueOf() { valCalls++; return 1; } };
+        function callAbsProbe(p) { return Math.abs(p); }
+        callAbsProbe(1); // warm cache
+        delete globalThis.Math;
+        let delErr = "none";
+        try {
+            callAbsProbe(probe);
+        } catch (e) {
+            delErr = e.name;
+        }
+        globalThis.Math = savedMath;
+
+        // 4. Local lexical `Math` shadow does not fuse.
+        function shadowMath(x) {
+            const Math = { sin: v => v + 50 };
+            return Math.sin(x);
+        }
+
+        // 5. Dense array append (`[]` and pre-sized `new Array(N)`) + non-extensible hazard.
+        const a1 = [];
+        for (let i = 0; i < 6; i++) a1[i] = i * 2;
+        const a2 = new Array(4);
+        for (let i = 0; i < 4; i++) a2[i] = i + 10;
+        const frozen = Object.preventExtensions([1, 2]);
+        frozen[2] = 99;
+
+        // 6. Array.prototype.{some,every,map,filter,find,findIndex,reduce,reduceRight} + holes.
+        const src = [1, 2, 3, 4];
+        const sSome = src.some(v => v === 3);
+        const sEvery = src.every(v => v > 0);
+        const sMap = [1, , 3].map(v => v * 10);
+        const sFilter = src.filter(v => (v & 1) === 1);
+        const sFind = src.find(v => v > 2);
+        const sRed = src.reduce((acc, v) => acc + v, 0);
+        const sRedR = src.reduceRight((acc, v) => acc * 10 + v, 0);
+
+        [
+            m1,
+            mMut,
+            delErr + ":" + valCalls,
+            shadowMath(7),
+            a1.join(",") + "/" + a2.join(",") + "/" + frozen.length,
+            sSome + ":" + sEvery + ":" + (1 in sMap) + ":" + sMap[2] + ":" + sFilter.join(",") + ":" + sFind + ":" + sRed + ":" + sRedR
+        ].join("|");
+        "#,
+    );
+    assert_eq!(
+        out,
+        Ok(Value::string_from_utf8(
+            "296|200:300|ReferenceError:0|57|0,2,4,6,8,10/10,11,12,13/2|true:true:false:30:1,3:3:10:4321"
+        ))
+    );
+}

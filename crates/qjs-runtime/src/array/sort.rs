@@ -20,12 +20,12 @@ pub(crate) fn native_array_prototype_sort(
     let comparator = array_sort_comparator(argument_values, "Array.prototype.sort")?;
     let source = array_like_length(this_value, "Array.prototype.sort", env)?;
     let sorted = sorted_present_array_like_values(
-        source.receiver.clone(),
+        &source.receiver,
         source.length,
         comparator.as_ref(),
         env,
     )?;
-    write_sorted_array_like_values(source.receiver.clone(), source.length, sorted, env)?;
+    write_sorted_array_like_values(&source.receiver, source.length, sorted, env)?;
     Ok(source.receiver)
 }
 
@@ -83,14 +83,14 @@ fn sorted_array_values(
 }
 
 fn sorted_present_array_like_values(
-    receiver: Value,
+    receiver: &Value,
     length: usize,
     comparator: Option<&Function>,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Vec<Value>, RuntimeError> {
     // A fully dense array's elements are all present own data values, so the
     // per-index HasProperty/Get pairs read exactly its storage.
-    if let crate::ValueView::Array(array) = (receiver).view()
+    if let crate::ValueView::Array(array) = receiver.view()
         && let Some(values) = array.with_dense_readable_elements(|elements| {
             (elements.len() == length).then(|| elements.to_vec())
         })
@@ -109,18 +109,20 @@ fn sorted_present_array_like_values(
 }
 
 fn write_sorted_array_like_values(
-    receiver: Value,
+    receiver: &Value,
     length: usize,
-    values: Vec<Value>,
+    mut values: Vec<Value>,
     env: &mut crate::context::Context<'_>,
 ) -> Result<(), RuntimeError> {
     // Writing every index of a fully dense, writable array whose indices no
     // setter or read-only descriptor intercepts is replacing its storage.
-    if let crate::ValueView::Array(array) = (receiver).view()
+    if let crate::ValueView::Array(array) = receiver.view()
         && values.len() == length
-        && array.replace_dense_elements(&values)
     {
-        return Ok(());
+        match array.replace_dense_elements_owned(values) {
+            Ok(()) => return Ok(()),
+            Err(returned) => values = returned,
+        }
     }
     let item_count = values.len();
     for (index, value) in values.into_iter().enumerate() {
@@ -197,7 +199,7 @@ fn merge_sort(
         return Ok(());
     }
     let plan = ComparatorPlan::from_option(comparator);
-    let mut buffer: Vec<Value> = values.clone();
+    let mut buffer: Vec<Value> = (0..len).map(|_| Value::undefined()).collect();
     let mut width = 1;
     while width < len {
         let mut start = 0;
@@ -214,9 +216,17 @@ fn merge_sort(
     Ok(())
 }
 
+#[inline(always)]
+fn move_slice_values(src: &mut [Value], dst: &mut [Value]) {
+    debug_assert_eq!(src.len(), dst.len());
+    for (d, s) in dst.iter_mut().zip(src.iter_mut()) {
+        *d = std::mem::replace(s, Value::undefined());
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn merge_runs(
-    src: &[Value],
+    src: &mut [Value],
     dst: &mut [Value],
     left: usize,
     mid: usize,
@@ -225,13 +235,13 @@ fn merge_runs(
     env: &mut crate::context::Context<'_>,
 ) -> Result<(), RuntimeError> {
     if mid >= right {
-        dst[left..right].clone_from_slice(&src[left..right]);
+        move_slice_values(&mut src[left..right], &mut dst[left..right]);
         return Ok(());
     }
     let mut mid_pair_known_greater = false;
     if mid - left > 1 {
         if compare_values(&src[mid - 1], &src[mid], plan, env)? != Ordering::Greater {
-            dst[left..right].clone_from_slice(&src[left..right]);
+            move_slice_values(&mut src[left..right], &mut dst[left..right]);
             return Ok(());
         }
         mid_pair_known_greater = true;
@@ -248,18 +258,18 @@ fn merge_runs(
             compare_values(&src[i], &src[j], plan, env)? == Ordering::Greater
         };
         if take_right {
-            dst[k] = src[j].clone();
+            dst[k] = std::mem::replace(&mut src[j], Value::undefined());
             j += 1;
         } else {
-            dst[k] = src[i].clone();
+            dst[k] = std::mem::replace(&mut src[i], Value::undefined());
             i += 1;
         }
         k += 1;
     }
     if i < mid {
-        dst[k..k + (mid - i)].clone_from_slice(&src[i..mid]);
+        move_slice_values(&mut src[i..mid], &mut dst[k..k + (mid - i)]);
     } else if j < right {
-        dst[k..k + (right - j)].clone_from_slice(&src[j..right]);
+        move_slice_values(&mut src[j..right], &mut dst[k..k + (right - j)]);
     }
     Ok(())
 }
@@ -274,14 +284,12 @@ fn compare_values(
         ComparatorPlan::DirectLeaf { callee, plan } => {
             crate::diagnostics::count!(ordinary_call_attempts);
             crate::diagnostics::count!(direct_leaf_frames);
-            crate::bytecode::eval_shared_stack_direct_leaf(
+            crate::bytecode::eval_shared_stack_direct_leaf_pair(
                 callee.clone(),
-                Value::undefined(),
-                None,
-                &[left.clone(), right.clone()],
+                left,
+                right,
                 env.runtime,
                 *plan,
-                false,
             )?
         }
         ComparatorPlan::DirectLeafSlow { callee } => crate::function::call_direct_leaf_function(

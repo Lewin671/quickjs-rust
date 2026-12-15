@@ -74,6 +74,12 @@ pub(crate) struct RealmState {
     string_object_keys: crate::string::StringObjectKeys,
     global_this: Option<ObjectRef>,
     global_object_addr: Cell<usize>,
+    /// Address and monotonic pristine token for this realm's intrinsic `%Math%`
+    /// object (no `ObjectRef` stored here -> zero GC cycles). Invalidated in
+    /// O(1) on any property write, addition, deletion, reconfiguration, or
+    /// prototype change on `%Math%`.
+    math_object_addr: Cell<usize>,
+    math_pristine: OnceCell<crate::value::layout::StructuralDependency>,
     /// Parsed/compiled blueprints for small, declaration-free direct eval
     /// sources. Entries share only immutable bytecode; each invocation still
     /// receives an independent VM frame and runtime values.
@@ -182,6 +188,8 @@ impl RealmState {
             string_object_keys: crate::string::StringObjectKeys::default(),
             global_this,
             global_object_addr: Cell::new(global_object_addr),
+            math_object_addr: Cell::new(0),
+            math_pristine: OnceCell::new(),
             direct_eval_cache: RefCell::new(DirectEvalCache::default()),
             regexp_programs: RefCell::default(),
             property_owner: crate::value::layout::PropertyOwner::new(atoms.clone()),
@@ -525,6 +533,29 @@ impl RealmState {
         addr != 0 && addr == object.address()
     }
 
+    pub(crate) fn initialize_math_intrinsic(
+        &self,
+        addr: usize,
+        dep: crate::value::layout::StructuralDependency,
+    ) {
+        self.math_object_addr.set(addr);
+        let _ = self.math_pristine.set(dep);
+    }
+
+    #[inline(always)]
+    pub(crate) fn math_object_addr(&self) -> usize {
+        self.math_object_addr.get()
+    }
+
+    #[inline(always)]
+    pub(crate) fn math_pristine_is_valid(&self) -> bool {
+        self.math_object_addr.get() != 0
+            && self
+                .math_pristine
+                .get()
+                .is_some_and(crate::value::layout::StructuralDependency::is_valid)
+    }
+
     pub(crate) fn cached_direct_eval_bytecode(
         &self,
         source: &JsString,
@@ -637,6 +668,7 @@ impl RealmState {
     pub(crate) fn teardown_global_environment(&self, pending: &mut Vec<Value>) {
         self.bindings.clear_and_invalidate(pending);
         self.global_object_addr.set(0);
+        self.math_object_addr.set(0);
         if let Some(global) = &self.global_this {
             global.clear_own_properties_preserving_prototype(pending);
         }

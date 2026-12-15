@@ -158,7 +158,7 @@ impl PrototypeState {
             Self::invalidate(this);
         }
     }
-    pub(super) fn token(&self) -> Option<StructuralDependency> {
+    pub(crate) fn token(&self) -> Option<StructuralDependency> {
         if !self.trackable.get() {
             return None;
         }

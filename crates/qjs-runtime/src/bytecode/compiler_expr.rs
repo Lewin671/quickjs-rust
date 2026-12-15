@@ -453,6 +453,32 @@ impl Compiler {
                 argument,
                 ..
             } => self.compile_delete(argument),
+            Expr::Unary {
+                op: UnaryOp::Minus,
+                argument,
+                ..
+            } if matches!(argument.as_ref(), Expr::Literal(Literal::Number { .. })) => {
+                let Expr::Literal(Literal::Number { raw, .. }) = argument.as_ref() else {
+                    unreachable!("checked literal number");
+                };
+                let value = Value::number(-super::util::parse_number_literal(raw)?);
+                let slot = self.const_slot(value);
+                self.emit(Op::LoadConst(slot));
+                Ok(())
+            }
+            Expr::Unary {
+                op: UnaryOp::Plus,
+                argument,
+                ..
+            } if matches!(argument.as_ref(), Expr::Literal(Literal::Number { .. })) => {
+                let Expr::Literal(Literal::Number { raw, .. }) = argument.as_ref() else {
+                    unreachable!("checked literal number");
+                };
+                let value = Value::number(super::util::parse_number_literal(raw)?);
+                let slot = self.const_slot(value);
+                self.emit(Op::LoadConst(slot));
+                Ok(())
+            }
             Expr::Unary { op, argument, .. } => {
                 self.compile_expr(argument)?;
                 self.emit(Op::Unary(*op));

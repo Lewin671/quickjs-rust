@@ -231,6 +231,13 @@ pub(super) fn install_math(
         1,
         NativeFunction::MathTrunc,
     );
+    if let Some(dep) = crate::Prototype::Object(math_object.clone())
+        .enter_prototype_mode()
+        .and_then(|state| state.token())
+    {
+        env.realm()
+            .initialize_math_intrinsic(math_object.address(), dep);
+    }
     let math_value = Value::object(math_object);
     env.insert_realm("Math".to_owned(), math_value.clone());
     if let crate::ValueView::Object(global_object) = global_this.view() {

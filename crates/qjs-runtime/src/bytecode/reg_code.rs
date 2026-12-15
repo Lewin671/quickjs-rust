@@ -112,14 +112,197 @@ pub(super) const FLAG_UPDATE_PRODUCE_VALUE: u8 = 0x02;
 pub(super) const FLAG_UPDATE_POSTFIX: u8 = 0x04;
 pub(super) const FLAG_UPDATE_STATIC: u8 = 0x80;
 
-// Flag bit layout for `RegOp::CallLocal` and `RegOp::CallGlobal`
-// (low 2 bits encode `argc` in `0..=2`, bit 6 (`0x40`) encodes `discard`).
+// Flag bit layout for `RegOp::CallLocal` and `RegOp::CallGlobal` (low 2 bits
+// encode `argc` in `0..=2`, bit 6 (`0x40`) encodes `discard`).
 pub(super) const FLAG_CALL_ARG0_TEMP: u8 = 0x08;
 pub(super) const FLAG_CALL_ARG1_TEMP: u8 = 0x10;
 
 // Flag bit layout for `RegOp::CallResolvedGuardedMathUnary` with `imm == 2`
 // (low 3 bits encode [`GuardedMathBinaryOp`], bit 6 (`0x40`) encodes `discard`).
 pub(super) const FLAG_MATH_BIN_OP_MASK: u8 = 0x07;
+
+// High-bit tag in `RegInst::imm` for `RegOp::CallResolvedGuardedMathUnary`
+// identifying a zero-`HeapRc` fused global intrinsic `Math.<op>` call:
+// - `imm`: `FUSED_GLOBAL_MATH_BIT | ((op as u32) << 24) | math_global_cache_idx`
+// - `flags`: bit 0 = `FLAG_FUSED_MATH_ARG0_CONST`, bit 1 = `FLAG_FUSED_MATH_ARG1_CONST`,
+//   bit 6 (`0x40`) = `discard`.
+pub(super) const FUSED_GLOBAL_MATH_BIT: u32 = 0x8000_0000;
+pub(super) const FUSED_GLOBAL_MATH_CACHE_MASK: u32 = 0x00FF_FFFF;
+pub(super) const FUSED_GLOBAL_MATH_OP_SHIFT: u32 = 24;
+pub(super) const FUSED_GLOBAL_MATH_OP_MASK: u32 = 0x7F;
+pub(super) const FLAG_FUSED_MATH_ARG0_CONST: u8 = 0x01;
+pub(super) const FLAG_FUSED_MATH_ARG1_CONST: u8 = 0x02;
+
+/// Compact 7-bit selector for fused global `Math.<op>` calls encoded on
+/// `RegOp::CallResolvedGuardedMathUnary` with [`FUSED_GLOBAL_MATH_BIT`] set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(in crate::bytecode) enum FusedMathOp {
+    Abs = 0,
+    Sqrt = 1,
+    Floor = 2,
+    Ceil = 3,
+    Trunc = 4,
+    Round = 5,
+    Sin = 6,
+    Cos = 7,
+    Tan = 8,
+    Exp = 9,
+    Log = 10,
+    Acos = 11,
+    Acosh = 12,
+    Asin = 13,
+    Asinh = 14,
+    Atan = 15,
+    Atanh = 16,
+    Cbrt = 17,
+    Cosh = 18,
+    Expm1 = 19,
+    Log1p = 20,
+    Log10 = 21,
+    Log2 = 22,
+    Sinh = 23,
+    Tanh = 24,
+    Sign = 25,
+    Fround = 26,
+    Clz32 = 27,
+    Pow = 28,
+    Imul = 29,
+    Atan2 = 30,
+    Min = 31,
+    Max = 32,
+}
+
+impl FusedMathOp {
+    #[inline]
+    pub(in crate::bytecode) fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "abs" => Some(Self::Abs),
+            "sqrt" => Some(Self::Sqrt),
+            "floor" => Some(Self::Floor),
+            "ceil" => Some(Self::Ceil),
+            "trunc" => Some(Self::Trunc),
+            "round" => Some(Self::Round),
+            "sin" => Some(Self::Sin),
+            "cos" => Some(Self::Cos),
+            "tan" => Some(Self::Tan),
+            "exp" => Some(Self::Exp),
+            "log" => Some(Self::Log),
+            "acos" => Some(Self::Acos),
+            "acosh" => Some(Self::Acosh),
+            "asin" => Some(Self::Asin),
+            "asinh" => Some(Self::Asinh),
+            "atan" => Some(Self::Atan),
+            "atanh" => Some(Self::Atanh),
+            "cbrt" => Some(Self::Cbrt),
+            "cosh" => Some(Self::Cosh),
+            "expm1" => Some(Self::Expm1),
+            "log1p" => Some(Self::Log1p),
+            "log10" => Some(Self::Log10),
+            "log2" => Some(Self::Log2),
+            "sinh" => Some(Self::Sinh),
+            "tanh" => Some(Self::Tanh),
+            "sign" => Some(Self::Sign),
+            "fround" => Some(Self::Fround),
+            "clz32" => Some(Self::Clz32),
+            "pow" => Some(Self::Pow),
+            "imul" => Some(Self::Imul),
+            "atan2" => Some(Self::Atan2),
+            "min" => Some(Self::Min),
+            "max" => Some(Self::Max),
+            _ => None,
+        }
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) const fn from_code(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Self::Abs),
+            1 => Some(Self::Sqrt),
+            2 => Some(Self::Floor),
+            3 => Some(Self::Ceil),
+            4 => Some(Self::Trunc),
+            5 => Some(Self::Round),
+            6 => Some(Self::Sin),
+            7 => Some(Self::Cos),
+            8 => Some(Self::Tan),
+            9 => Some(Self::Exp),
+            10 => Some(Self::Log),
+            11 => Some(Self::Acos),
+            12 => Some(Self::Acosh),
+            13 => Some(Self::Asin),
+            14 => Some(Self::Asinh),
+            15 => Some(Self::Atan),
+            16 => Some(Self::Atanh),
+            17 => Some(Self::Cbrt),
+            18 => Some(Self::Cosh),
+            19 => Some(Self::Expm1),
+            20 => Some(Self::Log1p),
+            21 => Some(Self::Log10),
+            22 => Some(Self::Log2),
+            23 => Some(Self::Sinh),
+            24 => Some(Self::Tanh),
+            25 => Some(Self::Sign),
+            26 => Some(Self::Fround),
+            27 => Some(Self::Clz32),
+            28 => Some(Self::Pow),
+            29 => Some(Self::Imul),
+            30 => Some(Self::Atan2),
+            31 => Some(Self::Min),
+            32 => Some(Self::Max),
+            _ => None,
+        }
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) const fn is_binary(self) -> bool {
+        (self as u8) >= (Self::Pow as u8)
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) const fn arity(self) -> usize {
+        if self.is_binary() { 2 } else { 1 }
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) const fn method_name(self) -> &'static str {
+        match self {
+            Self::Abs => "abs",
+            Self::Sqrt => "sqrt",
+            Self::Floor => "floor",
+            Self::Ceil => "ceil",
+            Self::Trunc => "trunc",
+            Self::Round => "round",
+            Self::Sin => "sin",
+            Self::Cos => "cos",
+            Self::Tan => "tan",
+            Self::Exp => "exp",
+            Self::Log => "log",
+            Self::Acos => "acos",
+            Self::Acosh => "acosh",
+            Self::Asin => "asin",
+            Self::Asinh => "asinh",
+            Self::Atan => "atan",
+            Self::Atanh => "atanh",
+            Self::Cbrt => "cbrt",
+            Self::Cosh => "cosh",
+            Self::Expm1 => "expm1",
+            Self::Log1p => "log1p",
+            Self::Log10 => "log10",
+            Self::Log2 => "log2",
+            Self::Sinh => "sinh",
+            Self::Tanh => "tanh",
+            Self::Sign => "sign",
+            Self::Fround => "fround",
+            Self::Clz32 => "clz32",
+            Self::Pow => "pow",
+            Self::Imul => "imul",
+            Self::Atan2 => "atan2",
+            Self::Min => "min",
+            Self::Max => "max",
+        }
+    }
+}
 
 /// Compact 3-bit selector for 2-arg `RegOp::CallResolvedGuardedMathUnary` (`imm == 2`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

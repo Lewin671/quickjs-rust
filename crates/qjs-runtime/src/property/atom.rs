@@ -27,7 +27,7 @@ const NO_ARRAY_INDEX: u32 = u32::MAX;
 
 /// Inclusive bounds of per-domain cached small-integer property key strings.
 const SMALL_INT_KEY_MIN: i32 = -512;
-const SMALL_INT_KEY_MAX: i32 = 511;
+pub(crate) const SMALL_INT_KEY_MAX: i32 = 511;
 const SMALL_INT_KEY_LEN: usize = (SMALL_INT_KEY_MAX - SMALL_INT_KEY_MIN + 1) as usize;
 
 /// An ID borrowed from a live lease. Recycling cannot outlive that lease.

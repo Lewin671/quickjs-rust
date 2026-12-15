@@ -232,6 +232,29 @@ impl GlobalBindingCache {
         self.try_load_slow(realm, dst)
     }
 
+    #[inline(always)]
+    pub(in crate::bytecode) fn matches_fast_object_addr(
+        &self,
+        realm: &Realm,
+        expected_addr: usize,
+    ) -> bool {
+        let expected_id = self.fast_layout_id.get();
+        if expected_id != 0
+            && self.fast_realm_addr.get() == Rc::as_ptr(realm) as usize
+            && self.fast_realm_gen.get() == realm.binding_cells().generation()
+            && let Some(global_this) = realm.global_object()
+        {
+            let slot = (self.fast_slot_flags.get() & FAST_GLOBAL_SLOT_MASK) as usize;
+            return global_this.shared_slot_matches_object_addr(
+                realm.atoms(),
+                expected_id,
+                slot,
+                expected_addr,
+            );
+        }
+        false
+    }
+
     #[cold]
     #[inline(never)]
     fn try_load_slow(&self, realm: &Realm, dst: &mut Value) -> bool {

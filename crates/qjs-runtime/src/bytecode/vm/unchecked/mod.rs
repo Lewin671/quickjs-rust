@@ -243,7 +243,13 @@ impl VerifiedInsts {
             // Verify call and method-lookup operand bounds once at compile/verification
             // time so in-dispatch trampolines index caller registers and global caches
             // without per-call bounds branches.
-            verify_calls::verify_call_or_method_inst(pc, inst, num_registers, num_global_caches)?;
+            verify_calls::verify_call_or_method_inst(
+                pc,
+                inst,
+                num_registers,
+                num_constants,
+                num_global_caches,
+            )?;
         }
         crate::bytecode::reg_lower::verify_static_local_flags(
             &insts,
@@ -1626,6 +1632,11 @@ impl<'s, 'c> VerifiedTables<'s, 'c> {
         // on this co-owned immutable `Rc<[GlobalBindingCache]>`, and `Brand<'s>`
         // ties `idx` to the same `VerifiedInsts`.
         unsafe { &*self.verified.global_caches.as_ptr().add(idx.0) }
+    }
+
+    #[inline(always)]
+    pub(super) fn global_caches(&self) -> &'c [GlobalBindingCache] {
+        &self.verified.global_caches
     }
 }
 

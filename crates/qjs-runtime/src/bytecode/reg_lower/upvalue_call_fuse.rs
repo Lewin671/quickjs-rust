@@ -1181,6 +1181,10 @@ mod tests {
 
     #[test]
     fn guarded_math_binary_lowering_emission_and_guards() {
+        use crate::bytecode::reg_code::{
+            FUSED_GLOBAL_MATH_BIT, FUSED_GLOBAL_MATH_OP_MASK, FUSED_GLOBAL_MATH_OP_SHIFT,
+            FusedMathOp,
+        };
         let code = lower_script(
             "function f(a, b) { \
                return Math.pow(a, b) + Math.imul(a, b) + Math.atan2(a, b) + Math.min(a, b) + Math.max(a, b); \
@@ -1189,8 +1193,27 @@ mod tests {
         let f_insts = &*code.reg_code.functions[0].bytecode.reg_code.insts;
         let ops: Vec<_> = f_insts
             .iter()
-            .filter(|i| i.op == RegOp::CallResolvedGuardedMathUnary && i.imm == 2)
-            .map(|i| GuardedMathBinaryOp::from_code(i.flags & FLAG_MATH_BIN_OP_MASK).unwrap())
+            .filter_map(|i| {
+                if i.op != RegOp::CallResolvedGuardedMathUnary {
+                    return None;
+                }
+                if i.imm == 2 {
+                    GuardedMathBinaryOp::from_code(i.flags & FLAG_MATH_BIN_OP_MASK)
+                } else if (i.imm & FUSED_GLOBAL_MATH_BIT) != 0 {
+                    match FusedMathOp::from_code(
+                        ((i.imm >> FUSED_GLOBAL_MATH_OP_SHIFT) & FUSED_GLOBAL_MATH_OP_MASK) as u8,
+                    )? {
+                        FusedMathOp::Pow => Some(GuardedMathBinaryOp::Pow),
+                        FusedMathOp::Imul => Some(GuardedMathBinaryOp::Imul),
+                        FusedMathOp::Atan2 => Some(GuardedMathBinaryOp::Atan2),
+                        FusedMathOp::Min => Some(GuardedMathBinaryOp::Min),
+                        FusedMathOp::Max => Some(GuardedMathBinaryOp::Max),
+                        _ => None,
+                    }
+                } else {
+                    None
+                }
+            })
             .collect();
         assert_eq!(
             ops,
@@ -1216,9 +1239,16 @@ mod tests {
         );
         let neg_insts = &*neg_code.reg_code.functions[0].bytecode.reg_code.insts;
         assert!(
-            !neg_insts
-                .iter()
-                .any(|i| i.op == RegOp::CallResolvedGuardedMathUnary && i.imm == 2),
+            !neg_insts.iter().any(|i| {
+                i.op == RegOp::CallResolvedGuardedMathUnary
+                    && (i.imm == 2
+                        || ((i.imm & FUSED_GLOBAL_MATH_BIT) != 0
+                            && FusedMathOp::from_code(
+                                ((i.imm >> FUSED_GLOBAL_MATH_OP_SHIFT) & FUSED_GLOBAL_MATH_OP_MASK)
+                                    as u8,
+                            )
+                            .is_some_and(FusedMathOp::is_binary)))
+            }),
             "unexpected 2-arg CallResolvedGuardedMathUnary in neg: {neg_insts:?}"
         );
     }

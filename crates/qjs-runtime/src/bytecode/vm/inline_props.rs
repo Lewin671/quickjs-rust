@@ -1017,7 +1017,9 @@ pub(super) fn try_fast_set_index<'s, 'c>(
         let (head, tail) = regs.split_at_mut(val_reg as usize);
         if let Some(elements) = (head[obj_reg as usize]).as_array() {
             let value = std::mem::replace(&mut tail[0], Value::undefined());
-            match elements.try_overwrite_dense_index_owned(index, value) {
+            match elements.try_write_or_append_dense_index_owned(index, value, || {
+                realm_array_has_no_index_hazard(realm, elements)
+            }) {
                 Ok(()) => {
                     if !obj_is_local {
                         clear_slot(&mut head[obj_reg as usize]);
@@ -1032,7 +1034,9 @@ pub(super) fn try_fast_set_index<'s, 'c>(
     }
     match (regs[obj_reg as usize]).view() {
         crate::ValueView::Array(elements) => {
-            if elements.try_overwrite_dense_index(index, &regs[val_reg as usize]) {
+            if elements.try_write_or_append_dense_index(index, &regs[val_reg as usize], || {
+                realm_array_has_no_index_hazard(realm, elements)
+            }) {
                 if discard_res {
                     if !val_is_local {
                         clear_slot(&mut regs[val_reg as usize]);
@@ -1235,7 +1239,9 @@ fn try_fast_set_prop_captured(
     let wrote = with_captured_local_ref(active, meta, obj_reg as usize, |obj_val| {
         match obj_val.view() {
             crate::ValueView::Array(elements) => {
-                if elements.try_overwrite_dense_index(index, &regs[val_reg as usize]) {
+                if elements.try_write_or_append_dense_index(index, &regs[val_reg as usize], || {
+                    realm_array_has_no_index_hazard(realm, elements)
+                }) {
                     return Some(());
                 }
                 if elements.dense_index_store_eligible(index)
@@ -1371,7 +1377,9 @@ pub(super) fn try_fast_set_prop<'s, 'c, const SLOW: bool>(
         let (head, tail) = regs.split_at_mut(val_reg as usize);
         if let Some(elements) = (head[obj_reg as usize]).as_array() {
             let value = std::mem::replace(&mut tail[0], Value::undefined());
-            match elements.try_overwrite_dense_index_owned(index, value) {
+            match elements.try_write_or_append_dense_index_owned(index, value, || {
+                realm_array_has_no_index_hazard(realm, elements)
+            }) {
                 Ok(()) => {
                     if !obj_is_local {
                         clear_slot(&mut head[obj_reg as usize]);
@@ -1386,7 +1394,9 @@ pub(super) fn try_fast_set_prop<'s, 'c, const SLOW: bool>(
     }
     match (regs[obj_reg as usize]).view() {
         crate::ValueView::Array(elements) => {
-            if elements.try_overwrite_dense_index(index, &regs[val_reg as usize]) {
+            if elements.try_write_or_append_dense_index(index, &regs[val_reg as usize], || {
+                realm_array_has_no_index_hazard(realm, elements)
+            }) {
                 if discard_res {
                     if !val_is_local {
                         clear_slot(&mut regs[val_reg as usize]);
@@ -1660,8 +1670,38 @@ pub(super) fn try_fast_get_index<'s, const SLOW: bool>(
     true
 }
 
+#[cold]
+#[inline(never)]
+fn read_computed_number_prop_fallback(
+    realm: &Realm,
+    domain: &crate::property::atom::AtomDomain,
+    obj_ref: &Value,
+    index: usize,
+) -> Option<Value> {
+    match obj_ref.view() {
+        crate::ValueView::Array(elements) => (elements.index_is_absent(index)
+            && realm_array_has_no_index_hazard(realm, elements))
+        .then_some(Value::undefined()),
+        crate::ValueView::Object(object) => {
+            if index <= crate::property::atom::SMALL_INT_KEY_MAX as usize
+                && let Some(key_js) = domain.small_int_string(index as i32)
+            {
+                object.read_computed_string_prop_fast(&key_js)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
 #[inline(always)]
-fn read_computed_prop_refs(obj_ref: &Value, key_ref: &Value) -> Option<Value> {
+fn read_computed_prop_refs(
+    realm: &Realm,
+    domain: &crate::property::atom::AtomDomain,
+    obj_ref: &Value,
+    key_ref: &Value,
+) -> Option<Value> {
     match key_ref.view() {
         crate::ValueView::Number(number) => {
             let index = array_index_from_number(number)?;
@@ -1669,9 +1709,13 @@ fn read_computed_prop_refs(obj_ref: &Value, key_ref: &Value) -> Option<Value> {
                 return None;
             }
             match obj_ref.view() {
-                crate::ValueView::Array(elements) => elements.direct_dense_index_value(index),
+                crate::ValueView::Array(elements) => elements
+                    .direct_dense_index_value(index)
+                    .or_else(|| read_computed_number_prop_fallback(realm, domain, obj_ref, index)),
                 crate::ValueView::Object(object) => {
-                    crate::typed_array::try_read_index_value_fast(object, index)
+                    crate::typed_array::try_read_index_value_fast(object, index).or_else(|| {
+                        read_computed_number_prop_fallback(realm, domain, obj_ref, index)
+                    })
                 }
                 crate::ValueView::String(text) => text
                     .unit_at(index)
@@ -1707,11 +1751,21 @@ fn try_fast_get_prop_captured(
         obj_is_local && (obj_reg >= 128 || (active.fast_read_locals & (1_u128 << obj_reg)) == 0);
     let value = if obj_captured && !key_captured {
         with_captured_local_ref(active, meta, obj_reg as usize, |obj_ref| {
-            read_computed_prop_refs(obj_ref, &regs[key_reg as usize])
+            read_computed_prop_refs(
+                meta.realm(),
+                meta.domain(),
+                obj_ref,
+                &regs[key_reg as usize],
+            )
         })
     } else if !obj_captured && key_captured {
         with_captured_local_ref(active, meta, key_reg as usize, |key_ref| {
-            read_computed_prop_refs(&regs[obj_reg as usize], key_ref)
+            read_computed_prop_refs(
+                meta.realm(),
+                meta.domain(),
+                &regs[obj_reg as usize],
+                key_ref,
+            )
         })
     } else {
         None
@@ -1791,20 +1845,30 @@ pub(super) fn try_fast_get_prop<'s, 'c, const SLOW: bool>(
         }
         let obj_ref = regs.get(obj_reg);
         let value = if let Some(elements) = obj_ref.as_array() {
-            let Some(value) = elements.direct_dense_index_value(index) else {
+            if let Some(value) = elements.direct_dense_index_value(index) {
+                value
+            } else if let Some(value) =
+                read_computed_number_prop_fallback(frame.realm(), frame.domain(), obj_ref, index)
+            {
+                value
+            } else {
                 return false;
-            };
-            value
+            }
         } else if let Some(text) = obj_ref.as_js_string() {
             let Some(u) = text.unit_at(index) else {
                 return false;
             };
             Value::string(crate::JsString::from_code_unit(u))
         } else if let Some(object) = obj_ref.as_object() {
-            let Some(value) = crate::typed_array::try_read_index_value_fast(object, index) else {
+            if let Some(value) = crate::typed_array::try_read_index_value_fast(object, index) {
+                value
+            } else if let Some(value) =
+                read_computed_number_prop_fallback(frame.realm(), frame.domain(), obj_ref, index)
+            {
+                value
+            } else {
                 return false;
-            };
-            value
+            }
         } else {
             return false;
         };

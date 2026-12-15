@@ -1256,6 +1256,11 @@ pub(super) fn guarded_math_binary_hits() -> usize {
     GUARDED_MATH_BINARY_HITS.with(std::cell::Cell::get)
 }
 
+#[cfg(test)]
+pub(super) fn record_guarded_math_binary_hit() {
+    GUARDED_MATH_BINARY_HITS.with(|hits| hits.set(hits.get() + 1));
+}
+
 #[inline(always)]
 fn eval_guarded_math_binary(op: GuardedMathBinaryOp, a: f64, b: f64) -> f64 {
     match op {

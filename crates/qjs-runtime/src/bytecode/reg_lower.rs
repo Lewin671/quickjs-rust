@@ -22,6 +22,7 @@ use super::reg_code::{FLAG_BIN_OP_MASK, FLAG_CMP_OP_MASK, NO_REG, RegCode, RegIn
 
 mod branch_diversity;
 mod ctmp_forward;
+mod math_fuse;
 mod must_init;
 mod operand_ops;
 mod operand_resolve;

@@ -390,7 +390,10 @@ impl Vm<'_, '_> {
     }
 
     #[inline]
-    fn load_local_arg_for_call(&mut self, slot: usize) -> Result<Option<Value>, RuntimeError> {
+    pub(super) fn load_local_arg_for_call(
+        &mut self,
+        slot: usize,
+    ) -> Result<Option<Value>, RuntimeError> {
         if self.active.fast_read_slot_hot(slot) {
             return Ok(Some(crate::bytecode::vm_bindings::clone_local_value(
                 self.peek_reg(slot as u16),
@@ -417,7 +420,7 @@ impl Vm<'_, '_> {
         Ok(Some(v))
     }
 
-    fn eval_load_global_value(
+    pub(super) fn eval_load_global_value(
         &mut self,
         name: &str,
         cache: &GlobalBindingCache,

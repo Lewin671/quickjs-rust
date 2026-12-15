@@ -84,7 +84,7 @@ struct SharedPolyData {
 struct State {
     entries: Entries,
     key: Option<WeakKeyLease>,
-    add: Option<Box<[Option<AddEntry>; 2]>>,
+    add: Option<Box<[Option<AddEntry>; 4]>>,
     #[cfg(debug_assertions)]
     name: Option<crate::JsString>,
 }
@@ -1322,19 +1322,66 @@ impl CacheData {
                 PolySharedMatch::Miss => {}
             }
         }
-        if let Entries::Mono(entry) = &state.entries
-            && entry.flags & (7 | OWN) == DATA
-            && let Some(chain) = entry.chain.as_deref()
-            && let Some(constant) = chain.constant.as_ref()
-            && entry.matches(target)
-        {
-            let hit = constant.copy_data_into(dst);
-            #[cfg(debug_assertions)]
-            if hit {
-                self.verify_entry(&state, entry, target);
+        if let Entries::Mono(entry) = &state.entries {
+            if (entry.flags & 7) == ACCESSOR {
+                return false;
             }
-            count_event(target, if hit { Event::Hit } else { Event::Miss });
-            return hit;
+            let kind_own = entry.flags & (7 | OWN);
+            if kind_own == DATA | OWN {
+                let hit =
+                    object.load_own_version_slot_into(&entry.version, entry.slot as usize, dst);
+                #[cfg(debug_assertions)]
+                if hit {
+                    self.verify_entry(&state, entry, target);
+                }
+                if !hit {
+                    crate::diagnostics::count!(ic_misses_mono_site);
+                }
+                count_event(target, if hit { Event::Hit } else { Event::Miss });
+                return hit;
+            }
+            if (entry.flags & 7) == MISSING {
+                if entry.matches(target) {
+                    #[cfg(debug_assertions)]
+                    self.verify_entry(&state, entry, target);
+                    crate::bytecode::frame_bank::clear_slot(dst);
+                    count_event(target, Event::Hit);
+                    return true;
+                }
+                crate::diagnostics::count!(ic_misses_mono_site);
+                count_event(target, Event::Miss);
+                return false;
+            }
+            if kind_own == DATA
+                && let Some(chain) = entry.chain.as_deref()
+            {
+                if let Some(constant) = chain.constant.as_ref() {
+                    let hit = entry.matches(target) && constant.copy_data_into(dst);
+                    #[cfg(debug_assertions)]
+                    if hit {
+                        self.verify_entry(&state, entry, target);
+                    }
+                    if !hit {
+                        crate::diagnostics::count!(ic_misses_mono_site);
+                    }
+                    count_event(target, if hit { Event::Hit } else { Event::Miss });
+                    return hit;
+                }
+                if (entry.flags & FIRST_HOLDER) != 0 {
+                    if chain.validity.is_valid()
+                        && let Some(value) = target.first_prototype_data(&entry.version, entry.slot)
+                    {
+                        #[cfg(debug_assertions)]
+                        self.verify_entry(&state, entry, target);
+                        count_event(target, Event::Hit);
+                        crate::bytecode::frame_bank::store_slot(dst, value);
+                        return true;
+                    }
+                    crate::diagnostics::count!(ic_misses_mono_site);
+                    count_event(target, Event::Miss);
+                    return false;
+                }
+            }
         }
         self.get_slow_state_cold(&state, domain, bytecode, site_name, object, dst)
     }

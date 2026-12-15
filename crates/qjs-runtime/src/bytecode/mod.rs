@@ -262,6 +262,16 @@ pub(crate) fn eval_shared_stack_direct_leaf(
     )
 }
 
+pub(crate) fn eval_shared_stack_direct_leaf_pair(
+    callee: Value,
+    left: &Value,
+    right: &Value,
+    runtime: &mut crate::context::RuntimeServices,
+    call_plan: u16,
+) -> Result<Value, RuntimeError> {
+    vm::eval_shared_stack_direct_leaf_pair(callee, left, right, runtime, call_plan)
+}
+
 /// The immutable source of received-upvalue cells for a slot-seeded call.
 ///
 /// User functions retain their upvalue vector for their whole lifetime. A

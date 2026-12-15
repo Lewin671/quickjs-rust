@@ -1527,3 +1527,96 @@ fn non_term_inst_followed_by_compound_string_store_miri() {
     });
     assert!(!seen_term);
 }
+
+#[test]
+fn verify_fused_global_math_bounds() {
+    use crate::bytecode::reg_code::{
+        FLAG_FUSED_MATH_ARG0_CONST, FLAG_FUSED_MATH_ARG1_CONST, FUSED_GLOBAL_MATH_BIT,
+        FUSED_GLOBAL_MATH_OP_SHIFT, FusedMathOp,
+    };
+    let caches: Rc<[GlobalBindingCache]> = vec![GlobalBindingCache::new("Math", &[], false)].into();
+    let consts: Rc<[Value]> = Rc::from([Value::number(-0.5), Value::number(2.0)]);
+
+    // Valid unary and binary fused global Math instructions pass; bad op/const/flags fail.
+    let sin_imm = FUSED_GLOBAL_MATH_BIT | ((FusedMathOp::Sin as u32) << FUSED_GLOBAL_MATH_OP_SHIFT);
+    let pow_imm = FUSED_GLOBAL_MATH_BIT | ((FusedMathOp::Pow as u32) << FUSED_GLOBAL_MATH_OP_SHIFT);
+    assert!(
+        VerifiedInsts::verify(
+            vec![
+                RegInst::full(RegOp::CallResolvedGuardedMathUnary, 0, 2, 0, 0, sin_imm),
+                RegInst::full(
+                    RegOp::CallResolvedGuardedMathUnary,
+                    FLAG_FUSED_MATH_ARG1_CONST,
+                    2,
+                    0,
+                    0,
+                    pow_imm,
+                ),
+                RegInst::full(
+                    RegOp::CallResolvedGuardedMathUnary,
+                    FLAG_FUSED_MATH_ARG0_CONST | 0x40,
+                    99,
+                    1,
+                    0,
+                    sin_imm,
+                ),
+                RegInst::op_a(RegOp::Return, 2),
+            ]
+            .into_boxed_slice(),
+            4,
+            Rc::clone(&consts),
+            Rc::from([]),
+            Rc::from([]),
+            Rc::clone(&caches),
+        )
+        .is_ok()
+    );
+
+    let bad_op_imm = FUSED_GLOBAL_MATH_BIT | (99_u32 << FUSED_GLOBAL_MATH_OP_SHIFT);
+    assert!(matches!(
+        VerifiedInsts::verify(
+            vec![
+                RegInst::full(RegOp::CallResolvedGuardedMathUnary, 0, 2, 0, 0, bad_op_imm),
+                RegInst::op_a(RegOp::Return, 2),
+            ]
+            .into_boxed_slice(),
+            4,
+            Rc::clone(&consts),
+            Rc::from([]),
+            Rc::from([]),
+            Rc::clone(&caches),
+        ),
+        Err(VerifyError::InvalidCallFlags {
+            pc: 0,
+            op: RegOp::CallResolvedGuardedMathUnary,
+            ..
+        })
+    ));
+
+    assert!(matches!(
+        VerifiedInsts::verify(
+            vec![
+                RegInst::full(
+                    RegOp::CallResolvedGuardedMathUnary,
+                    FLAG_FUSED_MATH_ARG0_CONST,
+                    2,
+                    5,
+                    0,
+                    sin_imm,
+                ),
+                RegInst::op_a(RegOp::Return, 2),
+            ]
+            .into_boxed_slice(),
+            4,
+            Rc::clone(&consts),
+            Rc::from([]),
+            Rc::from([]),
+            Rc::clone(&caches),
+        ),
+        Err(VerifyError::ConstOutOfBounds {
+            pc: 0,
+            index: 5,
+            ..
+        })
+    ));
+}

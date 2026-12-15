@@ -119,22 +119,31 @@ impl ObjectRef {
                 let Ok(proto_store) = proto.0.properties.try_borrow() else {
                     return None;
                 };
-                if proto_store.prototype_ref().is_some() {
-                    return None;
+                if !proto_store.is_empty()
+                    && let Some(key_id) = key.property_key_id(proto_store.domain())
+                {
+                    match proto_store.read_data_slot_by_id(key_id).0 {
+                        OwnDataPropertyRead::Data(value) => {
+                            drop(proto_store);
+                            drop(store);
+                            return Some(value);
+                        }
+                        OwnDataPropertyRead::NeedsSlowPath => return None,
+                        OwnDataPropertyRead::Missing => {}
+                    }
                 }
-                let missing_on_proto = if proto_store.is_empty() {
-                    true
-                } else if let Some(key_id) = key.property_key_id(proto_store.domain()) {
-                    matches!(
-                        proto_store.read_data_slot_by_id(key_id).0,
-                        OwnDataPropertyRead::Missing
-                    )
-                } else {
-                    true
+                let next = match proto_store.prototype_ref() {
+                    None => {
+                        drop(proto_store);
+                        drop(store);
+                        return Some(Value::undefined());
+                    }
+                    Some(crate::Prototype::Object(next_proto)) => next_proto.clone(),
+                    Some(_) => return None,
                 };
                 drop(proto_store);
                 drop(store);
-                missing_on_proto.then_some(Value::undefined())
+                read_computed_string_prop_deep_chain(next, key)
             }
             Some(_) => None,
         }
@@ -334,6 +343,26 @@ impl ObjectRef {
             return None;
         }
         store.slot_value(slot).and_then(Value::as_number)
+    }
+
+    /// Zero-clone check that a monomorphic own-shared slot still holds an
+    /// `ObjectRef` at `expected_addr` under `expected_id` and `domain`.
+    #[inline(always)]
+    pub(crate) fn shared_slot_matches_object_addr(
+        &self,
+        domain: &AtomDomain,
+        expected_id: u64,
+        slot: usize,
+        expected_addr: usize,
+    ) -> bool {
+        let store = self.0.properties.borrow();
+        if store.layout_id().get() != expected_id || !store.domain().ptr_eq(domain) {
+            return false;
+        }
+        store
+            .slot_value(slot)
+            .and_then(Value::as_object)
+            .is_some_and(|obj| obj.address() == expected_addr)
     }
 
     /// Direct 4-way polymorphic shared lookup matching never-reused `LayoutId`s
@@ -737,4 +766,47 @@ impl ObjectRef {
         }
         drop(dropped_old);
     }
+}
+
+#[cold]
+#[inline(never)]
+fn read_computed_string_prop_deep_chain(
+    mut cur: ObjectRef,
+    key: &crate::JsString,
+) -> Option<Value> {
+    const PROTO_BLOCK_MASK: u16 = super::flags::TYPED_ARRAY
+        | super::flags::GLOBAL_PROMOTED
+        | super::flags::MODULE_NAMESPACE
+        | super::flags::STRING_INDICES;
+    for _ in 0..7 {
+        if (cur.0.flags.get() & PROTO_BLOCK_MASK) != 0 || cur.has_string_data() {
+            return None;
+        }
+        let Ok(cur_store) = cur.0.properties.try_borrow() else {
+            return None;
+        };
+        if !cur_store.is_empty()
+            && let Some(key_id) = key.property_key_id(cur_store.domain())
+        {
+            match cur_store.read_data_slot_by_id(key_id).0 {
+                OwnDataPropertyRead::Data(value) => {
+                    drop(cur_store);
+                    return Some(value);
+                }
+                OwnDataPropertyRead::NeedsSlowPath => return None,
+                OwnDataPropertyRead::Missing => {}
+            }
+        }
+        let next = match cur_store.prototype_ref() {
+            None => {
+                drop(cur_store);
+                return Some(Value::undefined());
+            }
+            Some(crate::Prototype::Object(next_proto)) => next_proto.clone(),
+            Some(_) => return None,
+        };
+        drop(cur_store);
+        cur = next;
+    }
+    None
 }

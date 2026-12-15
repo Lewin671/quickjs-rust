@@ -1,8 +1,10 @@
 //! Call and method-lookup operand verification for [`super::VerifiedInsts`].
 
 use crate::bytecode::reg_code::{
-    FLAG_CALL_ARG0_TEMP, FLAG_CALL_ARG1_TEMP, FLAG_MATH_BIN_OP_MASK, GuardedMathBinaryOp, NO_REG,
-    RegInst, RegOp,
+    FLAG_CALL_ARG0_TEMP, FLAG_CALL_ARG1_TEMP, FLAG_FUSED_MATH_ARG0_CONST,
+    FLAG_FUSED_MATH_ARG1_CONST, FLAG_MATH_BIN_OP_MASK, FUSED_GLOBAL_MATH_BIT,
+    FUSED_GLOBAL_MATH_CACHE_MASK, FUSED_GLOBAL_MATH_OP_MASK, FUSED_GLOBAL_MATH_OP_SHIFT,
+    FusedMathOp, GuardedMathBinaryOp, NO_REG, RegInst, RegOp,
 };
 
 use super::verify_error::VerifyError;
@@ -11,6 +13,7 @@ pub(super) fn verify_call_or_method_inst(
     pc: usize,
     inst: &RegInst,
     num_registers: u16,
+    num_constants: usize,
     num_global_caches: usize,
 ) -> Result<(), VerifyError> {
     match inst.op {
@@ -174,6 +177,80 @@ pub(super) fn verify_call_or_method_inst(
                     op: inst.op,
                     flags: inst.flags,
                 });
+            }
+        }
+        RegOp::CallResolvedGuardedMathUnary if (inst.imm & FUSED_GLOBAL_MATH_BIT) != 0 => {
+            let op_code =
+                ((inst.imm >> FUSED_GLOBAL_MATH_OP_SHIFT) & FUSED_GLOBAL_MATH_OP_MASK) as u8;
+            let Some(op) = FusedMathOp::from_code(op_code) else {
+                return Err(VerifyError::InvalidCallFlags {
+                    pc,
+                    op: inst.op,
+                    flags: op_code,
+                });
+            };
+            let cache_idx = (inst.imm & FUSED_GLOBAL_MATH_CACHE_MASK) as usize;
+            if cache_idx >= num_global_caches {
+                return Err(VerifyError::GlobalCacheOutOfBounds {
+                    pc,
+                    index: cache_idx,
+                    num_caches: num_global_caches,
+                });
+            }
+            let allowed_flags = FLAG_FUSED_MATH_ARG0_CONST
+                | if op.is_binary() {
+                    FLAG_FUSED_MATH_ARG1_CONST
+                } else {
+                    0
+                }
+                | 0x40;
+            if (inst.flags & !allowed_flags) != 0 || (!op.is_binary() && inst.c != 0) {
+                return Err(VerifyError::InvalidCallFlags {
+                    pc,
+                    op: inst.op,
+                    flags: inst.flags,
+                });
+            }
+            if (inst.flags & 0x40) == 0 && inst.a >= num_registers {
+                return Err(VerifyError::RegOutOfBounds {
+                    pc,
+                    reg: inst.a,
+                    num_registers,
+                });
+            }
+            if (inst.flags & FLAG_FUSED_MATH_ARG0_CONST) != 0 {
+                let cidx = usize::from(inst.b);
+                if cidx >= num_constants {
+                    return Err(VerifyError::ConstOutOfBounds {
+                        pc,
+                        index: cidx,
+                        num_constants,
+                    });
+                }
+            } else if inst.b >= num_registers {
+                return Err(VerifyError::RegOutOfBounds {
+                    pc,
+                    reg: inst.b,
+                    num_registers,
+                });
+            }
+            if op.is_binary() {
+                if (inst.flags & FLAG_FUSED_MATH_ARG1_CONST) != 0 {
+                    let cidx = usize::from(inst.c);
+                    if cidx >= num_constants {
+                        return Err(VerifyError::ConstOutOfBounds {
+                            pc,
+                            index: cidx,
+                            num_constants,
+                        });
+                    }
+                } else if inst.c >= num_registers {
+                    return Err(VerifyError::RegOutOfBounds {
+                        pc,
+                        reg: inst.c,
+                        num_registers,
+                    });
+                }
             }
         }
         RegOp::CallResolvedGuardedMathUnary => match inst.imm {

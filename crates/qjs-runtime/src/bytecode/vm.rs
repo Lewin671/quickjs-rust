@@ -39,6 +39,7 @@ mod frame_meta;
 mod general_ops;
 mod inline_compare;
 mod inline_data;
+pub(super) mod inline_math;
 mod inline_props;
 mod inline_specialized;
 pub(crate) mod promoted_globals;
@@ -154,6 +155,38 @@ pub(super) fn eval_call_bytecode(
     vm.run()
 }
 
+#[derive(Clone, Copy)]
+enum DirectLeafArgs<'a> {
+    Slice(&'a [Value]),
+    Pair(&'a Value, &'a Value),
+}
+
+impl<'a> DirectLeafArgs<'a> {
+    #[inline(always)]
+    fn len(self) -> usize {
+        match self {
+            Self::Slice(s) => s.len(),
+            Self::Pair(_, _) => 2,
+        }
+    }
+
+    #[inline(always)]
+    fn is_empty(self) -> bool {
+        self.len() == 0
+    }
+
+    #[inline(always)]
+    fn get(self, idx: usize) -> &'a Value {
+        match self {
+            Self::Slice(s) => &s[idx],
+            Self::Pair(a, b) => {
+                debug_assert!(idx < 2);
+                if idx == 0 { a } else { b }
+            }
+        }
+    }
+}
+
 /// Executes an admitted direct-leaf JS function (or direct-construct class/fn)
 /// Runs an admitted `FrameTemplate` callee directly on the active shared
 /// `FrameStorage` (or a pooled `FrameStorage` at depth 0 for host entry) —
@@ -166,6 +199,49 @@ pub(super) fn eval_shared_stack_direct_leaf(
     this_value: Value,
     target: Option<Value>,
     arguments: &[Value],
+    runtime: &mut crate::context::RuntimeServices,
+    call_plan: u16,
+    is_construct: bool,
+) -> Result<Value, RuntimeError> {
+    eval_shared_stack_direct_leaf_inner(
+        callee,
+        this_value,
+        target,
+        DirectLeafArgs::Slice(arguments),
+        runtime,
+        call_plan,
+        is_construct,
+    )
+}
+
+/// Borrowed two-argument direct-leaf entry for native higher-order loops (e.g.,
+/// `Array.prototype.sort` comparators), cloning `(left, right)` directly into
+/// callee registers without staging a temporary `[Value; 2]` clone pair.
+#[inline(never)]
+pub(super) fn eval_shared_stack_direct_leaf_pair(
+    callee: Value,
+    left: &Value,
+    right: &Value,
+    runtime: &mut crate::context::RuntimeServices,
+    call_plan: u16,
+) -> Result<Value, RuntimeError> {
+    eval_shared_stack_direct_leaf_inner(
+        callee,
+        Value::undefined(),
+        None,
+        DirectLeafArgs::Pair(left, right),
+        runtime,
+        call_plan,
+        false,
+    )
+}
+
+#[inline(always)]
+fn eval_shared_stack_direct_leaf_inner(
+    callee: Value,
+    this_value: Value,
+    target: Option<Value>,
+    arguments: DirectLeafArgs<'_>,
     runtime: &mut crate::context::RuntimeServices,
     call_plan: u16,
     is_construct: bool,
@@ -216,8 +292,7 @@ pub(super) fn eval_shared_stack_direct_leaf(
         use super::vm_call_fast::{
             PLAN_DIRECT_MUTABLE_UPVALUES, PLAN_READONLY_UPVALUES, PLAN_UPVALUE_KIND_MASK,
         };
-        let mut active = ActiveFrameCache::default();
-        let (add_flags, written, act_ptr, can_static, static_fast_read_locals) = {
+        let (mut active, add_flags, written, act_ptr, can_static, static_fast_read_locals) = {
             let bc = func.bytecode.as_deref().expect("checked template bytecode");
             let tpl = bc.frame_template().expect("checked frame template");
             let kind = call_plan & PLAN_UPVALUE_KIND_MASK;
@@ -229,6 +304,7 @@ pub(super) fn eval_shared_stack_direct_leaf(
                 && func.creation_context().imports().is_empty();
             if promote_ro || promote_extra_globals {
                 (
+                    ActiveFrameCache::default(),
                     super::frame_bank::PROMOTE_EXTRA_GLOBALS,
                     0,
                     std::ptr::null_mut(),
@@ -268,12 +344,13 @@ pub(super) fn eval_shared_stack_direct_leaf(
                     } else {
                         0
                     };
-                active = *src;
+                let mut active = *src;
                 if kind != super::vm_call_fast::PLAN_NO_UPVALUES && func.realm_upvalue_slots != 0 {
                     active.realm_binding_slots =
                         func.realm_upvalue_slots & tpl.received_upvalue_mask;
                 }
                 (
+                    active,
                     flags,
                     super::frame_bank::NO_AUX,
                     std::ptr::from_ref(src).cast_mut(),
@@ -281,6 +358,7 @@ pub(super) fn eval_shared_stack_direct_leaf(
                     src.fast_read_locals,
                 )
             } else {
+                let mut active = ActiveFrameCache::default();
                 let (add_flags, written) = Vm::install_clean_direct_leaf_active_into(
                     &mut active,
                     func,
@@ -289,7 +367,7 @@ pub(super) fn eval_shared_stack_direct_leaf(
                     false,
                 )
                 .expect("PLAN_CLEAN_SIMPLE without forcing always installs active");
-                (add_flags, written, std::ptr::null_mut(), false, 0)
+                (active, add_flags, written, std::ptr::null_mut(), false, 0)
             }
         };
         if (add_flags & SEGMENT_PROMOTABLE) == 0
@@ -402,11 +480,22 @@ pub(super) fn eval_shared_stack_direct_leaf(
         }
     }
 
+    let pair_buf;
+    let arg_slice = match arguments {
+        DirectLeafArgs::Slice(slice) => slice,
+        DirectLeafArgs::Pair(a, b) => {
+            pair_buf = [
+                super::vm_bindings::clone_local_value(a),
+                super::vm_bindings::clone_local_value(b),
+            ];
+            &pair_buf[..]
+        }
+    };
     let mut vm = push_shared_stack_direct_leaf(
         callee,
         recv,
         target,
-        arguments,
+        arg_slice,
         runtime,
         call_plan,
         is_construct,
@@ -569,7 +658,7 @@ fn stage_t4_arguments(
     num_regs: usize,
     copy_count: usize,
     contiguous_param_base: u16,
-    arguments: &[Value],
+    arguments: DirectLeafArgs<'_>,
     lazy_args: bool,
     has_inline_cells: bool,
 ) -> bool {
@@ -578,10 +667,10 @@ fn stage_t4_arguments(
             let param_base = usize::from(contiguous_param_base);
             let callee_regs = &mut storage.registers
                 [callee_base + param_base..callee_base + param_base + copy_count];
-            for (dst_slot, arg) in callee_regs.iter_mut().zip(arguments.iter()) {
+            for (k, dst_slot) in callee_regs.iter_mut().enumerate() {
                 super::frame_bank::store_into_undefined_slot(
                     dst_slot,
-                    super::vm_bindings::clone_local_value(arg),
+                    super::vm_bindings::clone_local_value(arguments.get(k)),
                 );
             }
         } else {
@@ -596,10 +685,10 @@ fn stage_t4_arguments(
                 .frame_template()
                 .expect("checked template")
                 .param_slots;
-            for (slot, arg) in param_slots.iter().take(copy_count).zip(arguments.iter()) {
+            for (k, &slot) in param_slots.iter().take(copy_count).enumerate() {
                 super::frame_bank::store_into_undefined_slot(
-                    &mut callee_tail[*slot as usize],
-                    super::vm_bindings::clone_local_value(arg),
+                    &mut callee_tail[slot as usize],
+                    super::vm_bindings::clone_local_value(arguments.get(k)),
                 );
             }
         }
@@ -607,10 +696,10 @@ fn stage_t4_arguments(
     if lazy_args && !arguments.is_empty() {
         let raw_dst = &mut storage.registers
             [callee_base + num_regs..callee_base + num_regs + arguments.len()];
-        for (dst_slot, arg) in raw_dst.iter_mut().zip(arguments.iter()) {
+        for (k, dst_slot) in raw_dst.iter_mut().enumerate() {
             super::frame_bank::store_into_undefined_slot(
                 dst_slot,
-                super::vm_bindings::clone_local_value(arg),
+                super::vm_bindings::clone_local_value(arguments.get(k)),
             );
         }
     }
@@ -690,7 +779,7 @@ fn push_shared_stack_direct_leaf<'s>(
         num_regs,
         copy_count,
         contiguous_param_base,
-        arguments,
+        DirectLeafArgs::Slice(arguments),
         lazy_args,
         has_inline_cells,
     );

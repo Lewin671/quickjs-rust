@@ -169,6 +169,11 @@ pub(super) fn compute_promote_ro_upvalues(
                     reads_ro = true;
                 }
             }
+            RegOp::CallResolvedGuardedMathUnary
+                if (inst.imm & crate::bytecode::reg_code::FUSED_GLOBAL_MATH_BIT) != 0 =>
+            {
+                return false;
+            }
             RegOp::Add | RegOp::Sub | RegOp::Mul | RegOp::Binary
                 if ((inst.flags & FLAG_BIN_LHS_LOCAL) != 0 && has_ro(inst.b))
                     || ((inst.flags & FLAG_BIN_RHS_LOCAL) != 0 && has_ro(inst.c)) =>

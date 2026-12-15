@@ -219,3 +219,60 @@ fn sort_comparator_observes_mid_sort_with_scope_shadowing() {
         Ok(Value::string("1,-1,-1,-1,-1|3,2,1,0".into()))
     );
 }
+
+#[test]
+fn computed_multi_hop_proto_small_int_and_holey_array_reads() {
+    assert_eq!(
+        eval(
+            r#"
+            // 1. Multi-hop prototype chain computed string & small-int reads,
+            //    including inherited data, missing, and getter bailout.
+            var grand = { inherited: 42, 7: 'seven' };
+            Object.defineProperty(grand, 'dyn', { get: function() { return this.own + 1; } });
+            var parent = Object.create(grand);
+            parent.mid = 10;
+            var child = Object.create(parent);
+            child.own = 5;
+            function readComputed(o, k) { return o[k]; }
+            var r1 = readComputed(child, 'own') + ':' + readComputed(child, 'mid') + ':' +
+                     readComputed(child, 'inherited') + ':' + (readComputed(child, 'nope') === undefined) + ':' +
+                     readComputed(child, 'dyn') + ':' + readComputed(child, 7) + ':' +
+                     (readComputed(child, 99) === undefined);
+
+            // 2. Holey & pre-sized arrays: absent-element reads stay undefined
+            //    until Array.prototype gets an indexed property.
+            var pre = new Array(80);
+            var h0 = (0 in pre) + ':' + (pre[0] === undefined);
+            for (var i = 0; i < 80; i++) pre[i] = i * 2;
+            var sparse = [1];
+            sparse[14] = 99;
+            sparse[70] = 77;
+            var hs = sparse[0] + ':' + (sparse[5] === undefined) + ':' + sparse[14] + ':' +
+                     (sparse[65] === undefined) + ':' + sparse[70] + ':' + (sparse[99] === undefined);
+            Array.prototype[5] = 555;
+            var withProto = sparse[5];
+            delete Array.prototype[5];
+
+            // 3. 4-shape polymorphic property-append site + stability of move-based sort.
+            function addZ(o, v) { o.z = v; return o.z; }
+            var s1 = { a: 1 }, s2 = { b: 1 }, s3 = { c: 1 }, s4 = { d: 1 };
+            var az = addZ(s1, 1) + addZ(s2, 2) + addZ(s3, 3) + addZ(s4, 4) +
+                     addZ({ a: 2 }, 5) + addZ({ b: 2 }, 6) + addZ({ c: 2 }, 7) + addZ({ d: 2 }, 8);
+
+            var objs = [];
+            for (var j = 0; j < 20; j++) objs.push({ k: j % 4, id: j });
+            objs.sort(function(x, y) { return x.k - y.k; });
+            var stable = true;
+            for (var j = 1; j < objs.length; j++) {
+                if (objs[j - 1].k > objs[j].k || (objs[j - 1].k === objs[j].k && objs[j - 1].id > objs[j].id)) {
+                    stable = false;
+                }
+            }
+            r1 + '|' + h0 + '|' + pre[79] + '|' + hs + '|' + withProto + '|' + az + '|' + stable;
+            "#
+        ),
+        Ok(Value::string(
+            "5:10:42:true:6:seven:true|false:true|158|1:true:99:true:77:true|555|36|true".into()
+        ))
+    );
+}

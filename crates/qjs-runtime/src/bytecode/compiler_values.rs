@@ -938,24 +938,33 @@ mod tests {
 
     #[test]
     fn direct_unary_math_calls_use_guarded_opcode() {
-        use super::super::reg_code::RegOp;
+        use super::super::reg_code::{
+            FUSED_GLOBAL_MATH_BIT, FUSED_GLOBAL_MATH_OP_MASK, FUSED_GLOBAL_MATH_OP_SHIFT,
+            FusedMathOp, RegOp,
+        };
         let script = qjs_parser::parse_script(
             "Math.abs(-1); Math.sqrt(4); Math.abs(); Math.abs(1, 2); Math['abs'](1); other.abs(1); Math.pow(2, 3); Math.abs(...[1]);",
         )
         .expect("source should parse");
         let bytecode = compiler::compile_script(&script).expect("source should compile");
 
-        assert_eq!(
-            bytecode
-                .reg_code
-                .insts
-                .iter()
-                .filter(|inst| inst.op == RegOp::CallResolvedGuardedMathUnary && inst.imm == 1)
-                .count(),
-            2,
-            "{:?}",
-            bytecode.reg_code.insts
-        );
+        let unary_count = bytecode
+            .reg_code
+            .insts
+            .iter()
+            .filter(|inst| {
+                inst.op == RegOp::CallResolvedGuardedMathUnary
+                    && (inst.imm == 1
+                        || ((inst.imm & FUSED_GLOBAL_MATH_BIT) != 0
+                            && FusedMathOp::from_code(
+                                ((inst.imm >> FUSED_GLOBAL_MATH_OP_SHIFT)
+                                    & FUSED_GLOBAL_MATH_OP_MASK)
+                                    as u8,
+                            )
+                            .is_some_and(|op| !op.is_binary())))
+            })
+            .count();
+        assert_eq!(unary_count, 2, "{:?}", bytecode.reg_code.insts);
     }
 
     #[test]

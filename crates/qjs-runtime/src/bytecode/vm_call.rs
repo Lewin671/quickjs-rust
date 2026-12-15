@@ -47,6 +47,11 @@ pub(super) fn guarded_math_unary_hits() -> usize {
     GUARDED_MATH_UNARY_HITS.with(Cell::get)
 }
 
+#[cfg(test)]
+pub(super) fn record_guarded_math_unary_hit() {
+    GUARDED_MATH_UNARY_HITS.with(|hits| hits.set(hits.get() + 1));
+}
+
 #[inline(always)]
 pub(super) fn try_guarded_math_unary_in_regs(
     regs: &mut [Value],
@@ -667,6 +672,9 @@ impl Vm<'_, '_> {
         &mut self,
         inst: super::reg_code::RegInst,
     ) -> Result<Option<FrameExit>, RuntimeError> {
+        if (inst.imm & super::reg_code::FUSED_GLOBAL_MATH_BIT) != 0 {
+            return super::vm::inline_math::cold_fused_global_math(self, inst);
+        }
         let discard = (inst.flags & 0x40) != 0;
         let num_off = crate::value::DoubleOffset::pinned();
         if inst.imm == 1 {
@@ -891,7 +899,7 @@ impl Vm<'_, '_> {
     /// Iteratively unwraps bound and same-realm forwarding functions (`call`,
     /// `apply`, `Reflect.apply`, `Reflect.construct`), pushing synchronous
     /// bytecode callees onto `self.pending_frame_entry`.
-    fn dispatch_call_slice(
+    pub(in crate::bytecode) fn dispatch_call_slice(
         &mut self,
         dst: u16,
         mut callee: Value,

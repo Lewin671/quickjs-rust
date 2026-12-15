@@ -47,15 +47,17 @@ use crate::bytecode::reg_code::{
     BIN_STATIC_IMM, FLAG_BIN_ASSIGN_DST, FLAG_BIN_CONST_STATIC, FLAG_BIN_LHS_LOCAL,
     FLAG_BIN_OP_MASK, FLAG_BIN_RHS_LOCAL, FLAG_CALL_ARG0_TEMP, FLAG_CALL_ARG1_TEMP,
     FLAG_CMP_CONST_STATIC, FLAG_CMP_LHS_LOCAL, FLAG_CMP_OP_MASK, FLAG_CMP_POP_FALLTHROUGH,
-    FLAG_CMP_RHS_LOCAL, FLAG_DST_ASSIGN_LOCAL, FLAG_GET_ASSIGN_DST, FLAG_GET_KEY_LOCAL,
-    FLAG_GET_NAMED_STATIC, FLAG_GET_OBJ_LOCAL, FLAG_GET_PROP_STATIC, FLAG_LOCAL_OP_STATIC,
-    FLAG_MATH_BIN_OP_MASK, FLAG_SET_DISCARD, FLAG_SET_KEY_LOCAL, FLAG_SET_NAMED_OBJ_LOCAL,
-    FLAG_SET_NAMED_OBJ_THIS, FLAG_SET_NAMED_STATIC, FLAG_SET_NAMED_VAL_LOCAL, FLAG_SET_OBJ_LOCAL,
-    FLAG_SET_PROP_STATIC, FLAG_SET_STRICT, FLAG_SET_VAL_LOCAL, FLAG_SPEC_BIN_STATIC,
-    FLAG_SPEC_CMP_STATIC, FLAG_SRC_LOCAL, FLAG_SRC_STATIC, FLAG_STORE_CONST_ASSIGN,
-    FLAG_UNARY_OP_MASK, FLAG_UNARY_SRC_LOCAL, FLAG_UNARY_STATIC, FLAG_UPDATE_OP_MASK,
-    FLAG_UPDATE_POSTFIX, FLAG_UPDATE_PRODUCE_VALUE, FLAG_UPDATE_STATIC, GuardedMathBinaryOp,
-    NO_REG, RegInst, RegOp,
+    FLAG_CMP_RHS_LOCAL, FLAG_DST_ASSIGN_LOCAL, FLAG_FUSED_MATH_ARG0_CONST,
+    FLAG_FUSED_MATH_ARG1_CONST, FLAG_GET_ASSIGN_DST, FLAG_GET_KEY_LOCAL, FLAG_GET_NAMED_STATIC,
+    FLAG_GET_OBJ_LOCAL, FLAG_GET_PROP_STATIC, FLAG_LOCAL_OP_STATIC, FLAG_MATH_BIN_OP_MASK,
+    FLAG_SET_DISCARD, FLAG_SET_KEY_LOCAL, FLAG_SET_NAMED_OBJ_LOCAL, FLAG_SET_NAMED_OBJ_THIS,
+    FLAG_SET_NAMED_STATIC, FLAG_SET_NAMED_VAL_LOCAL, FLAG_SET_OBJ_LOCAL, FLAG_SET_PROP_STATIC,
+    FLAG_SET_STRICT, FLAG_SET_VAL_LOCAL, FLAG_SPEC_BIN_STATIC, FLAG_SPEC_CMP_STATIC,
+    FLAG_SRC_LOCAL, FLAG_SRC_STATIC, FLAG_STORE_CONST_ASSIGN, FLAG_UNARY_OP_MASK,
+    FLAG_UNARY_SRC_LOCAL, FLAG_UNARY_STATIC, FLAG_UPDATE_OP_MASK, FLAG_UPDATE_POSTFIX,
+    FLAG_UPDATE_PRODUCE_VALUE, FLAG_UPDATE_STATIC, FUSED_GLOBAL_MATH_BIT,
+    FUSED_GLOBAL_MATH_CACHE_MASK, FUSED_GLOBAL_MATH_OP_MASK, FUSED_GLOBAL_MATH_OP_SHIFT,
+    FusedMathOp, GuardedMathBinaryOp, NO_REG, RegInst, RegOp,
 };
 
 use super::single_op::SideTables;
@@ -750,6 +752,44 @@ pub(super) fn verify_reg_code(
                     }
                 }
                 check_written(inst.a, "CallGlobal dst");
+            }
+            RegOp::CallResolvedGuardedMathUnary if (inst.imm & FUSED_GLOBAL_MATH_BIT) != 0 => {
+                let op_code =
+                    ((inst.imm >> FUSED_GLOBAL_MATH_OP_SHIFT) & FUSED_GLOBAL_MATH_OP_MASK) as u8;
+                let op = FusedMathOp::from_code(op_code).expect("valid FusedMathOp code");
+                let cache_idx = (inst.imm & FUSED_GLOBAL_MATH_CACHE_MASK) as usize;
+                assert!(cache_idx < tables.strings.len());
+                let allowed_flags = FLAG_FUSED_MATH_ARG0_CONST
+                    | if op.is_binary() {
+                        FLAG_FUSED_MATH_ARG1_CONST
+                    } else {
+                        0
+                    }
+                    | 0x40;
+                assert_eq!(
+                    inst.flags & !allowed_flags,
+                    0,
+                    "reserved flags on fused global Math at pc {pc}: {:#x}",
+                    inst.flags
+                );
+                if (inst.flags & 0x40) == 0 {
+                    check_temp_dst(inst.a, reachable, "fused global Math dst");
+                    check_written(inst.a, "fused global Math dst");
+                }
+                if (inst.flags & FLAG_FUSED_MATH_ARG0_CONST) != 0 {
+                    assert!(usize::from(inst.b) < num_constants);
+                } else {
+                    check_local_128(inst.b, "fused global Math arg0");
+                }
+                if op.is_binary() {
+                    if (inst.flags & FLAG_FUSED_MATH_ARG1_CONST) != 0 {
+                        assert!(usize::from(inst.c) < num_constants);
+                    } else {
+                        check_local_128(inst.c, "fused global Math arg1");
+                    }
+                } else {
+                    assert_eq!(inst.c, 0, "fused unary global Math c must be 0 at pc {pc}");
+                }
             }
             RegOp::CallResolvedGuardedMathUnary => match inst.imm {
                 1 => {

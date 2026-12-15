@@ -47,6 +47,7 @@ impl CacheData {
             misses::record_mega_resolution(domain, target, key, &resolution);
         }
         if !created
+            || self.mono_layout_id.get() == MONO_MEGA_SENTINEL
             || !target.policy().enabled
             || !object.is_ordinary_named()
             || object.is_global_object_flagged()
@@ -69,20 +70,20 @@ impl CacheData {
             let mut state = self.state.borrow_mut();
             match state.add.as_deref_mut() {
                 None => {
-                    state.add = Some(Box::new([Some(new_entry), None]));
+                    state.add = Some(Box::new([Some(new_entry), None, None, None]));
                 }
-                Some(pair) => {
-                    if pair[0].as_ref().is_none_or(|e| {
-                        e.recipe.same_before(&new_entry.recipe) || e.recipe.is_stale()
+                Some(slots) => {
+                    if let Some(slot) = slots.iter_mut().find(|e| {
+                        e.as_ref().is_none_or(|e| {
+                            e.recipe.same_before(&new_entry.recipe) || e.recipe.is_stale()
+                        })
                     }) {
-                        pair[0] = Some(new_entry);
-                    } else if pair[1].as_ref().is_none_or(|e| {
-                        e.recipe.same_before(&new_entry.recipe) || e.recipe.is_stale()
-                    }) {
-                        pair[1] = Some(new_entry);
+                        *slot = Some(new_entry);
                     } else {
-                        pair[1] = pair[0].take();
-                        pair[0] = Some(new_entry);
+                        slots[3] = slots[2].take();
+                        slots[2] = slots[1].take();
+                        slots[1] = slots[0].take();
+                        slots[0] = Some(new_entry);
                     }
                 }
             }
