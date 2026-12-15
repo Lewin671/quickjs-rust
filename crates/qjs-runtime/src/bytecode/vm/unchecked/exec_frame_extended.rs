@@ -207,15 +207,24 @@ impl<'c> ExecCtx<'c> {
                 }
             }
             debug_assert!(copy_count == 0 || param_base + copy_count <= num_regs);
-            stage_call_local_args(
-                regs_base,
-                callee_regs_ptr,
-                param_base,
-                arg0,
-                arg1,
-                copy_count,
-                raw,
-            );
+            if (raw.flags & crate::bytecode::reg_code::FLAG_CALL_CONTIGUOUS_TEMPS) != 0 {
+                super::exec_frame_calls::stage_contiguous_temp_args(
+                    regs_base.add(arg0),
+                    callee_regs_ptr.add(param_base),
+                    argc,
+                    copy_count,
+                );
+            } else {
+                stage_call_local_args(
+                    regs_base,
+                    callee_regs_ptr,
+                    param_base,
+                    arg0,
+                    arg1,
+                    copy_count,
+                    raw,
+                );
+            }
 
             let tail = if has_inline_cells {
                 self.init_inline_cells_unchecked(callee_regs_ptr, &*tpl_ptr, &*bc_ptr)

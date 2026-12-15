@@ -537,18 +537,50 @@ fn try_fast_get_method_named_captured(
 }
 
 #[inline(never)]
-fn try_fast_get_method_named_global(
+fn try_fast_get_method_named_global_normal(
     regs: &mut [Value],
-    active: &ActiveFrameCache,
-    meta: FrameMeta<'_>,
     dst_idx: usize,
-    global_idx: usize,
-    flags: u8,
+    meta: FrameMeta<'_>,
+    gcache: &crate::bytecode::global_binding_cache::GlobalBindingCache,
     site: &NamedGetSite,
 ) -> bool {
+    let realm = meta.realm();
+    let domain = meta.domain();
     let bc = meta.bytecode();
-    let caches = bc.reg_code.global_caches();
-    let Some(gcache) = caches.get(global_idx) else {
+    let Some((recv, callee)) = gcache.with_fast_borrowed_value(realm, |global_val| {
+        let mut callee = Value::undefined();
+        if fast_get_named_method_into(realm, domain, bc, global_val, site, &mut callee) {
+            Some((
+                crate::bytecode::frame_bank::clone_value_fast(global_val),
+                callee,
+            ))
+        } else {
+            None
+        }
+    }) else {
+        return false;
+    };
+    store_slot(&mut regs[dst_idx], recv);
+    store_slot(&mut regs[dst_idx + 1], callee);
+    true
+}
+
+#[inline(never)]
+fn try_fast_get_method_named_global<'s, 'c>(
+    mut regs: RegWindow<'s, '_>,
+    frame: super::unchecked::FrameRef<'s, 'c>,
+    inst: OpInst<'s, 'c, { RegOp::GetMethodNamed as u8 }>,
+) -> bool {
+    let tables = frame.tables();
+    let site = tables.named_get_site_at(inst.named_get_site_imm());
+    let raw = inst.raw();
+    let dst_idx = raw.a as usize;
+    let global_idx = raw.c as usize;
+    let flags = raw.flags;
+    let active = frame.active_ref().get();
+    let meta = frame.meta();
+    let bc = meta.bytecode();
+    let Some(gcache) = bc.reg_code.global_caches().get(global_idx) else {
         return false;
     };
     if !meta.can_fast_read_global(active, gcache) {
@@ -563,56 +595,34 @@ fn try_fast_get_method_named_global(
     {
         return false;
     }
-    let realm = meta.realm();
-    let domain = meta.domain();
-    enum GlobalMethodHit {
-        GuardedMathTag(u8),
-        Normal(Value, Value),
-    }
     let math_flags =
         flags & (FLAG_GET_METHOD_GUARDED_MATH_UNARY | FLAG_GET_METHOD_GUARDED_MATH_BINARY);
-    let hit = gcache.with_fast_borrowed_value(realm, |global_val| {
-        if math_flags != 0
-            && let Some(obj) = global_val.as_object()
-            && !obj.blocks_inline_object_read()
-            && let Some(native) = site.cache.get_own_same_realm_native(domain, realm, obj)
-        {
-            let tag = if (math_flags & FLAG_GET_METHOD_GUARDED_MATH_UNARY) != 0 {
+    if math_flags != 0 {
+        let realm = meta.realm();
+        let domain = meta.domain();
+        if let Some(code) = gcache.with_fast_borrowed_value(realm, |global_val| {
+            let obj = global_val.as_object()?;
+            if obj.blocks_inline_object_read() {
+                return None;
+            }
+            let native = site.cache.get_own_same_realm_native(domain, realm, obj)?;
+            if (math_flags & FLAG_GET_METHOD_GUARDED_MATH_UNARY) != 0 {
                 guarded_math_unary_code(native)
             } else {
                 GuardedMathBinaryOp::from_native(native).map(|op| op as u8)
-            };
-            if let Some(code) = tag {
-                return Some(GlobalMethodHit::GuardedMathTag(code));
             }
-        }
-        let mut callee = Value::undefined();
-        if fast_get_named_method_into(realm, domain, bc, global_val, site, &mut callee) {
-            Some(GlobalMethodHit::Normal(
-                crate::bytecode::frame_bank::clone_value_fast(global_val),
-                callee,
-            ))
-        } else {
-            None
-        }
-    });
-    match hit {
-        Some(GlobalMethodHit::GuardedMathTag(code)) => {
+        }) {
+            let regs = regs.as_slice_mut(&tables);
             if regs[dst_idx].is_heap_value() {
                 clear_slot_cold(&mut regs[dst_idx]);
             } else {
                 regs[dst_idx] = Value::undefined();
             }
             store_number_slot(&mut regs[dst_idx + 1], f64::from(code));
-            true
+            return true;
         }
-        Some(GlobalMethodHit::Normal(recv, callee)) => {
-            store_slot(&mut regs[dst_idx], recv);
-            store_slot(&mut regs[dst_idx + 1], callee);
-            true
-        }
-        None => false,
     }
+    try_fast_get_method_named_global_normal(regs.as_slice_mut(&tables), dst_idx, meta, gcache, site)
 }
 
 /// Method lookup helper (`obj.m(...)`): keeps prototype-method IC lookup
@@ -624,6 +634,9 @@ pub(super) fn try_fast_get_method_named<'s, 'c>(
     frame: super::unchecked::FrameRef<'s, 'c>,
     inst: OpInst<'s, 'c, { RegOp::GetMethodNamed as u8 }>,
 ) -> bool {
+    if (inst.flags() & FLAG_GET_METHOD_GLOBAL_RECV) != 0 {
+        return try_fast_get_method_named_global(regs, frame, inst);
+    }
     let tables = frame.tables();
     let regs = regs.as_slice_mut(&tables);
     let active = frame.active_ref().get();
@@ -631,17 +644,6 @@ pub(super) fn try_fast_get_method_named<'s, 'c>(
     let site = tables.named_get_site_at(inst.named_get_site_imm());
     let raw = inst.raw();
     let dst_idx = raw.a as usize;
-    if (raw.flags & FLAG_GET_METHOD_GLOBAL_RECV) != 0 {
-        return try_fast_get_method_named_global(
-            regs,
-            active,
-            meta,
-            dst_idx,
-            raw.c as usize,
-            raw.flags,
-            site,
-        );
-    }
     let recv_reg = raw.b;
     let local_slot_reg = raw.c;
     let (recv_idx, out_idx, copy_recv_to_dst) = if local_slot_reg != NO_REG {

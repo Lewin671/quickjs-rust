@@ -14,7 +14,7 @@ use super::{
     frame_bank::{
         CONSTRUCT, DIRECT_MUTABLE_UPVALUES, EXEC_STATIC_ACTIVE, FAST_CAPTURED_CELLS, FrameStorage,
         HAS_INLINE_CELLS, LAZY_ARGUMENTS, LEXICAL_THIS, PREFIX, READONLY_UPVALUES, clear_slot,
-        receiver_for_used_this, store_into_undefined_slot, store_number_slot,
+        clear_slot_cold, receiver_for_used_this, store_into_undefined_slot, store_number_slot,
     },
     frame_stack::FrameExit,
     ir::{
@@ -1278,22 +1278,34 @@ pub(super) fn try_guarded_math_unary_in_regs(
     let Some([recv_slot, callee_slot, arg_slot]) = regs.get_mut(b..b + 3) else {
         return false;
     };
-    if recv_slot.is_undefined() {
+    let is_sentinel = recv_slot.is_undefined();
+    let native = if is_sentinel {
         let Some(code) = callee_slot.as_number() else {
             return false;
         };
         let Some(native) = super::reg_code::guarded_math_unary_from_code(code as u8) else {
             return false;
         };
-        let Some(argument) = arg_slot.as_number() else {
+        native
+    } else {
+        let Some(function) = callee_slot.as_function() else {
             return false;
         };
-        let Some(result) = super::vm_call::math_unary(native, argument) else {
+        let Some(native) = function.native_kind() else {
             return false;
         };
-        let old_arg = std::mem::replace(arg_slot, Value::undefined());
-        debug_assert!(!old_arg.is_heap_value());
-        std::mem::forget(old_arg);
+        native
+    };
+    let Some(argument) = arg_slot.as_number() else {
+        return false;
+    };
+    let Some(result) = super::vm_call::math_unary(native, argument) else {
+        return false;
+    };
+    let old_arg = std::mem::replace(arg_slot, Value::undefined());
+    debug_assert!(!old_arg.is_heap_value());
+    std::mem::forget(old_arg);
+    if is_sentinel {
         let old_callee = std::mem::replace(callee_slot, Value::undefined());
         debug_assert!(!old_callee.is_heap_value());
         std::mem::forget(old_callee);
@@ -1309,35 +1321,23 @@ pub(super) fn try_guarded_math_unary_in_regs(
                 }
             }
         }
-        #[cfg(test)]
-        GUARDED_MATH_UNARY_HITS.with(|hits| hits.set(hits.get() + 1));
-        return true;
-    }
-    if let Some(function) = callee_slot.as_function()
-        && let Some(native) = function.native_kind()
-        && let Some(argument) = arg_slot.as_number()
-        && let Some(result) = super::vm_call::math_unary(native, argument)
-    {
-        let old_arg = std::mem::replace(arg_slot, Value::undefined());
-        debug_assert!(!old_arg.is_heap_value());
-        std::mem::forget(old_arg);
-        clear_slot(callee_slot);
+    } else {
+        clear_slot_cold(callee_slot);
         if discard {
-            clear_slot(recv_slot);
+            clear_slot_cold(recv_slot);
         } else if dst == base {
             store_number_slot(recv_slot, result);
         } else {
-            clear_slot(recv_slot);
+            clear_slot_cold(recv_slot);
             let dst_slot = &mut regs[usize::from(dst)];
             if !dst_slot.overwrite_if_number(result) {
                 store_number_slot(dst_slot, result);
             }
         }
-        #[cfg(test)]
-        GUARDED_MATH_UNARY_HITS.with(|hits| hits.set(hits.get() + 1));
-        return true;
     }
-    false
+    #[cfg(test)]
+    GUARDED_MATH_UNARY_HITS.with(|hits| hits.set(hits.get() + 1));
+    true
 }
 
 #[inline(always)]
@@ -1378,54 +1378,27 @@ pub(super) fn try_guarded_math_binary_in_regs(regs: &mut [Value], inst: &RegInst
     let Some([recv_slot, callee_slot, arg0_slot, arg1_slot]) = regs.get_mut(base..base + 4) else {
         return false;
     };
-    if recv_slot.is_undefined() {
+    let is_sentinel = recv_slot.is_undefined();
+    let op = if is_sentinel {
         let Some(code) = callee_slot.as_number() else {
             return false;
         };
         let Some(op) = GuardedMathBinaryOp::from_code(code as u8) else {
             return false;
         };
-        let Some(a) = arg0_slot.as_number() else {
+        op
+    } else {
+        let Some(op) = GuardedMathBinaryOp::from_code(inst.flags & FLAG_MATH_BIN_OP_MASK) else {
             return false;
         };
-        let Some(b) = arg1_slot.as_number() else {
+        let Some(function) = callee_slot.as_function() else {
             return false;
         };
-        let result = eval_guarded_math_binary(op, a, b);
-        let old_b = std::mem::replace(arg1_slot, Value::undefined());
-        debug_assert!(!old_b.is_heap_value());
-        std::mem::forget(old_b);
-        let old_a = std::mem::replace(arg0_slot, Value::undefined());
-        debug_assert!(!old_a.is_heap_value());
-        std::mem::forget(old_a);
-        let old_callee = std::mem::replace(callee_slot, Value::undefined());
-        debug_assert!(!old_callee.is_heap_value());
-        std::mem::forget(old_callee);
-        if (inst.flags & 0x40) == 0 {
-            if inst.a == inst.b {
-                let old_recv = std::mem::replace(recv_slot, Value::number(result));
-                debug_assert!(!old_recv.is_heap_value());
-                std::mem::forget(old_recv);
-            } else {
-                let dst_slot = &mut regs[usize::from(inst.a)];
-                if !dst_slot.overwrite_if_number(result) {
-                    store_number_slot(dst_slot, result);
-                }
-            }
+        if function.bound.is_some() || function.native_kind() != Some(op.native_function()) {
+            return false;
         }
-        #[cfg(test)]
-        GUARDED_MATH_BINARY_HITS.with(|hits| hits.set(hits.get() + 1));
-        return true;
-    }
-    let Some(op) = GuardedMathBinaryOp::from_code(inst.flags & FLAG_MATH_BIN_OP_MASK) else {
-        return false;
+        op
     };
-    let Some(function) = callee_slot.as_function() else {
-        return false;
-    };
-    if function.bound.is_some() || function.native_kind() != Some(op.native_function()) {
-        return false;
-    }
     let Some(a) = arg0_slot.as_number() else {
         return false;
     };
@@ -1439,16 +1412,35 @@ pub(super) fn try_guarded_math_binary_in_regs(regs: &mut [Value], inst: &RegInst
     let old_a = std::mem::replace(arg0_slot, Value::undefined());
     debug_assert!(!old_a.is_heap_value());
     std::mem::forget(old_a);
-    clear_slot(callee_slot);
-    if (inst.flags & 0x40) != 0 {
-        clear_slot(recv_slot);
-    } else if inst.a == inst.b {
-        store_number_slot(recv_slot, result);
+    let discard = (inst.flags & 0x40) != 0;
+    if is_sentinel {
+        let old_callee = std::mem::replace(callee_slot, Value::undefined());
+        debug_assert!(!old_callee.is_heap_value());
+        std::mem::forget(old_callee);
+        if !discard {
+            if inst.a == inst.b {
+                let old_recv = std::mem::replace(recv_slot, Value::number(result));
+                debug_assert!(!old_recv.is_heap_value());
+                std::mem::forget(old_recv);
+            } else {
+                let dst_slot = &mut regs[usize::from(inst.a)];
+                if !dst_slot.overwrite_if_number(result) {
+                    store_number_slot(dst_slot, result);
+                }
+            }
+        }
     } else {
-        clear_slot(recv_slot);
-        let dst_slot = &mut regs[usize::from(inst.a)];
-        if !dst_slot.overwrite_if_number(result) {
-            store_number_slot(dst_slot, result);
+        clear_slot_cold(callee_slot);
+        if discard {
+            clear_slot_cold(recv_slot);
+        } else if inst.a == inst.b {
+            store_number_slot(recv_slot, result);
+        } else {
+            clear_slot_cold(recv_slot);
+            let dst_slot = &mut regs[usize::from(inst.a)];
+            if !dst_slot.overwrite_if_number(result) {
+                store_number_slot(dst_slot, result);
+            }
         }
     }
     #[cfg(test)]

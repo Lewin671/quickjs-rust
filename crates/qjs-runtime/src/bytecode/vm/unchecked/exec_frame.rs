@@ -234,20 +234,6 @@ pub(super) unsafe fn stage_call_local_args(
     copy_count: usize,
     raw: &RegInst,
 ) {
-    if (raw.flags & FLAG_CALL_CONTIGUOUS_TEMPS) != 0 {
-        let argc = call_local_or_global_argc(raw);
-        // SAFETY: Verified contiguous caller temp range `arg0..arg0+argc` and
-        // initialized `Undefined` destination parameter slots `param_base..param_base+copy_count`.
-        unsafe {
-            super::exec_frame_calls::stage_contiguous_temp_args(
-                regs_base.add(arg0),
-                callee_regs_ptr.add(param_base),
-                argc,
-                copy_count,
-            );
-        }
-        return;
-    }
     let temp_flags = raw.flags & (FLAG_CALL_ARG0_TEMP | FLAG_CALL_ARG1_TEMP);
     // SAFETY: Caller verified all source and destination slot bounds and
     // initialized `Undefined` destination parameter slots.
