@@ -117,12 +117,6 @@ fn pack_gc_id((tag, addr): (u8, usize)) -> GcId {
     (u64::from(tag) << 56) | (addr as u64)
 }
 
-#[inline(always)]
-#[cfg(debug_assertions)]
-fn gc_id_tag(id: GcId) -> u8 {
-    (id >> 56) as u8
-}
-
 /// Fast avalanche hasher for packed 64-bit `GcId` node identities.
 ///
 /// Heap allocations from `SizeClassAllocator` are aligned to 32–64 bytes, so a
@@ -873,7 +867,7 @@ impl<'a> GcVisitor<'a> {
                     debug_assert!(
                         nodes[target_idx].trial_count > 0,
                         "trial_count underflow on GC node kind {}",
-                        gc_id_tag(id)
+                        (id >> 56) as u8
                     );
                     nodes[target_idx].trial_count = nodes[target_idx].trial_count.saturating_sub(1);
                 }
@@ -1671,7 +1665,7 @@ fn collect_cycles_and_sweep_inner(
                 debug_assert!(
                     base >= entry.in_degree,
                     "single-pass in_degree overflow on GC node kind {}",
-                    gc_id_tag(entry.identity)
+                    (entry.identity >> 56) as u8
                 );
                 entry.trial_count = base.saturating_sub(entry.in_degree);
                 if arm_orphan_roots {
