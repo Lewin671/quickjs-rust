@@ -139,6 +139,51 @@ impl ObjectRef {
             Some(_) => None,
         }
     }
+
+    /// Fast overwrite of an existing own writable data property on an ordinary
+    /// non-global object, releasing the store borrow before dropping any
+    /// displaced heap value. Declines (`false`) exotics, symbols, `globalThis`,
+    /// String wrappers (`STRING_INDICES`), missing keys, accessors, and
+    /// read-only properties so callers fall back to full computed-property
+    /// semantics.
+    #[inline]
+    pub(crate) fn try_overwrite_ordinary_string_prop_fast(
+        &self,
+        key: &crate::JsString,
+        value: &Value,
+    ) -> bool {
+        const SYMBOL_PRIMITIVE_BIT: u16 = 1 << 7;
+        const DECLINE_MASK: u16 = super::flags::GLOBAL_OBJECT
+            | super::flags::GLOBAL_PROMOTED
+            | super::flags::ARRAY_PROTOTYPE
+            | super::flags::TYPED_ARRAY
+            | super::flags::MODULE_NAMESPACE
+            | super::flags::STRING_INDICES
+            | SYMBOL_PRIMITIVE_BIT;
+        if (self.0.flags.get() & DECLINE_MASK) != 0 {
+            return false;
+        }
+        let mut store = self.0.properties.borrow_mut();
+        let Some(key_id) = key.property_key_id(store.domain()) else {
+            return false;
+        };
+        let Some(slot) = store.writable_own_data_slot_by_id(key_id) else {
+            return false;
+        };
+        store.prepare_guarded_write();
+        let Some(target) = store.slot_value_mut(slot) else {
+            return false;
+        };
+        let cloned = crate::bytecode::frame_bank::clone_value_fast(value);
+        let old = std::mem::replace(target, cloned);
+        if !old.is_heap_value() {
+            std::mem::forget(old);
+            return true;
+        }
+        drop(store);
+        crate::bytecode::frame_bank::drop_heap_value_cold(old);
+        true
+    }
     pub(crate) fn own_data_slot(&self, key: &str) -> Option<usize> {
         if self.0.flag(super::flags::MODULE_NAMESPACE) || self.virtual_index_property(key).is_some()
         {

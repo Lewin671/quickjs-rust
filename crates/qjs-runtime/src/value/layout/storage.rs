@@ -202,7 +202,7 @@ impl Layout {
                 .copied();
         }
         debug_assert!(data.index.allocated());
-        let position = data.index.probe_uncounted(key).position?;
+        let position = data.index.find_position(key)?;
         (position < self.len).then(|| data.entries[position])
     }
     #[cfg(any(test, debug_assertions))]

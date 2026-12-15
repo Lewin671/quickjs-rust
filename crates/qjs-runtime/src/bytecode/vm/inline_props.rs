@@ -1339,16 +1339,7 @@ pub(super) fn try_fast_set_prop<'s, 'c, const SLOW: bool>(
         }
     }
     let Some(number) = regs.get(key_reg).as_number() else {
-        let tables = frame.tables();
-        return try_fast_set_string_prop(
-            regs.as_slice_mut(&tables),
-            frame.meta().realm(),
-            inst.raw().a,
-            obj_reg.raw_u16(),
-            key_reg.raw_u16(),
-            val_reg.raw_u16(),
-            flags,
-        );
+        return try_fast_set_string_prop(regs, frame, inst);
     };
     let Some(index) = array_index_from_number(number) else {
         return false;
@@ -1465,73 +1456,93 @@ pub(super) fn try_fast_set_prop<'s, 'c, const SLOW: bool>(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[cold]
 #[inline(never)]
-fn try_fast_set_string_prop(
-    regs: &mut [Value],
+fn try_fast_set_string_prop_create_or_special(
     realm: &Realm,
-    dst: u16,
-    obj_reg: u16,
-    key_reg: u16,
-    val_reg: u16,
-    flags: u8,
+    object: &crate::ObjectRef,
+    key: &crate::JsString,
+    value: &Value,
 ) -> bool {
-    let Some(key) = regs[key_reg as usize].as_js_string() else {
-        return false;
-    };
-    let Some(object) = regs[obj_reg as usize].as_object() else {
-        return false;
-    };
     if object.is_global_object_flagged() {
         return false;
     }
-    // Fast overwrite of an existing own writable data property using lock-free
-    // cached `KeyId` resolution (avoiding `WeakKeyLease::upgrade`). On miss or
-    // property creation, fall back to `write_or_create_computed_data_key`, which
-    // routes newly created dynamic keys through `define_dynamic` and checks all
-    // exotic/prototype/extensibility invariants in one pass.
-    if !matches!(
-        object.write_existing_own_data_property_js(key, &regs[val_reg as usize]),
+    match object.write_existing_own_data_property_js(key, value) {
+        OwnDataPropertyWrite::Written => return true,
+        OwnDataPropertyWrite::ReadOnly => return false,
+        OwnDataPropertyWrite::NeedsSlowPath => {}
+    }
+    let lease = key.intern_property_key_lease(realm.atoms());
+    matches!(
+        object
+            .write_or_create_computed_data_key(&lease, value)
+            .result,
         OwnDataPropertyWrite::Written
-    ) {
-        let lease = key.intern_property_key_lease(realm.atoms());
-        if !matches!(
-            object
-                .write_or_create_computed_data_key(&lease, &regs[val_reg as usize])
-                .result,
-            OwnDataPropertyWrite::Written
-        ) {
-            return false;
-        }
+    )
+}
+
+#[inline(never)]
+fn try_fast_set_string_prop<'s, 'c>(
+    mut regs: RegWindow<'s, '_>,
+    frame: super::unchecked::FrameRef<'s, 'c>,
+    inst: OpInst<'s, 'c, { RegOp::SetProp as u8 }>,
+) -> bool {
+    let flags = inst.flags();
+    let obj_reg = inst.set_prop_obj_reg();
+    let key_reg = inst.set_prop_key_reg();
+    let val_reg = inst.reg_c();
+    let Some(key) = regs.get(key_reg).as_js_string() else {
+        return false;
+    };
+    let Some(object) = regs.get(obj_reg).as_object() else {
+        return false;
+    };
+    // Fast overwrite of an existing own writable data property on an ordinary
+    // non-global object without materializing `tables` or `realm`. On miss,
+    // creation, or special objects, fall back to the cold helper.
+    if !object.try_overwrite_ordinary_string_prop_fast(key, regs.get(val_reg))
+        && !try_fast_set_string_prop_create_or_special(
+            frame.meta().realm(),
+            object,
+            key,
+            regs.get(val_reg),
+        )
+    {
+        return false;
     }
     let obj_is_local = (flags & FLAG_SET_OBJ_LOCAL) != 0;
     let key_is_local = (flags & FLAG_SET_KEY_LOCAL) != 0;
     let val_is_local = (flags & FLAG_SET_VAL_LOCAL) != 0;
-    let discard_res = (flags & FLAG_SET_DISCARD) != 0;
-    if discard_res {
-        if !val_is_local {
-            clear_slot(&mut regs[val_reg as usize]);
+    if (flags & FLAG_SET_DISCARD) != 0 {
+        if !val_is_local && regs.get(val_reg).is_heap_value() {
+            clear_slot_cold(regs.get_mut(val_reg));
         }
         if !key_is_local {
-            clear_slot(&mut regs[key_reg as usize]);
+            clear_slot_cold(regs.get_mut(key_reg));
         }
         if !obj_is_local {
-            clear_slot(&mut regs[obj_reg as usize]);
+            clear_slot_cold(regs.get_mut(obj_reg));
         }
-    } else {
-        let out = if val_is_local {
-            crate::bytecode::vm_bindings::clone_local_value(&regs[val_reg as usize])
-        } else {
-            std::mem::replace(&mut regs[val_reg as usize], Value::undefined())
-        };
-        if !key_is_local && dst != key_reg {
-            clear_slot(&mut regs[key_reg as usize]);
-        }
-        if !obj_is_local && dst != obj_reg {
-            clear_slot(&mut regs[obj_reg as usize]);
-        }
-        store_slot(&mut regs[dst as usize], out);
+        return true;
     }
+    let dst = inst.raw().a;
+    let obj_reg = obj_reg.raw_u16();
+    let key_reg = key_reg.raw_u16();
+    let val_reg = val_reg.raw_u16();
+    let tables = frame.tables();
+    let regs = regs.as_slice_mut(&tables);
+    let out = if val_is_local {
+        crate::bytecode::vm_bindings::clone_local_value(&regs[val_reg as usize])
+    } else {
+        std::mem::replace(&mut regs[val_reg as usize], Value::undefined())
+    };
+    if !key_is_local && dst != key_reg {
+        clear_slot(&mut regs[key_reg as usize]);
+    }
+    if !obj_is_local && dst != obj_reg {
+        clear_slot(&mut regs[obj_reg as usize]);
+    }
+    store_slot(&mut regs[dst as usize], out);
     true
 }
 

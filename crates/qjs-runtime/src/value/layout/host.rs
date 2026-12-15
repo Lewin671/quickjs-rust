@@ -123,10 +123,21 @@ impl NamedStore {
             (OwnDataPropertyRead::NeedsSlowPath, None)
         } else {
             (
-                OwnDataPropertyRead::Data(self.values[position].clone()),
+                OwnDataPropertyRead::Data(crate::bytecode::frame_bank::clone_value_fast(
+                    &self.values[position],
+                )),
                 Some(position),
             )
         }
+    }
+    #[inline(always)]
+    pub(crate) fn writable_own_data_slot_by_id(&self, key_id: KeyId) -> Option<usize> {
+        if self.layout.len == 0 {
+            return None;
+        }
+        let entry = self.layout.entry_for_key(key_id)?;
+        ((entry.attrs.0 & (Attributes::ACCESSOR | Attributes::WRITABLE)) == Attributes::WRITABLE)
+            .then_some(entry.slot as usize)
     }
     pub(crate) fn own_data_read(&self, key: &str) -> OwnDataPropertyRead {
         if self.layout.len == 0 {

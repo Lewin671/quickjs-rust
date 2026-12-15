@@ -79,6 +79,21 @@ impl IdIndex {
         crate::diagnostics::count!(property_id_probes);
         self.probe_uncounted(key)
     }
+    #[inline(always)]
+    pub(super) fn find_position(&self, key: KeyId) -> Option<usize> {
+        let buckets = self.buckets.as_slice();
+        let mask = buckets.len().checked_sub(1)?;
+        debug_assert!(buckets.len().is_power_of_two());
+        let mut bucket = ((key.get().wrapping_mul(0x9e37_79b1) >> self.hash_shift) as usize) & mask;
+        loop {
+            let entry = buckets[bucket];
+            match entry.key {
+                Some(candidate) if candidate == key => return Some(entry.position as usize),
+                None if entry.position != TOMBSTONE => return None,
+                _ => bucket = (bucket + 1) & mask,
+            }
+        }
+    }
     pub(super) fn probe_uncounted(&self, key: KeyId) -> IdProbe {
         let mask = self.buckets.len() - 1;
         let mut bucket = (key.get().wrapping_mul(0x9e37_79b1) >> self.hash_shift) as usize;
