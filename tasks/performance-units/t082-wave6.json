@@ -1,0 +1,63 @@
+{
+  "schema_version": 3,
+  "unit_kind": "leaf",
+  "artifact_type": "quickjs-performance-unit",
+  "unit_id": "t082-wave6",
+  "base_sha": "582fa5c3120a3d69a383519dee28d0b83db01f42",
+  "queue": {
+    "candidate_sha": "582fa5c3120a3d69a383519dee28d0b83db01f42",
+    "sha256": "f23d096824d58df96cb05bd899b59c0279b76d891cce44930f7fc9a7924776f4"
+  },
+  "priority": {
+    "mode": "queue",
+    "opportunity_ids": [
+      "external/sunspider-1.0/date-format-tofte"
+    ],
+    "rank_ceiling": 4,
+    "override_reason": null
+  },
+  "mechanism": {
+    "summary": "T082 Wave 6 (R3 clean mechanisms 1 + 3 + 5) on top of Q6 582fa5c3: (1) Single-pass cycle GC & pre-sized snapshot tables (gc.rs): non-heap Value fast exit in GcVisitor::visit_value, skipping duplicate initial sweep_unused_retained_layouts on early_orphan_teardown, compacting the 7 weak buckets into primary_seeds with empty-seed fast exit and 2x pre-sized nodes/index_map, and fusing internal in_degree counting directly into Discover (breaking Bytecode/IcDomainGuard/TemplateCache/ModuleGraph cycle edges before visit_edges on early_orphan_teardown) so Pass 2 TrialDelete is skipped whenever !arm_orphan_roots || early_orphan_teardown; (2) Megamorphic SetPropNamed & compact slice-free try_fast_set_named (mega_cache.rs, atom.rs, named_property_cache/{misses,stores}.rs, slot_reads.rs, vm/unchecked/{spec,mod,verify_calls}.rs, inline_props.rs): MEGA_WRITABLE_BIT and lock-free MegaTable::{write_shared_into,write_owned_into} with out-of-borrow drop, primitive-to-primitive slot overwrite fast path, FieldKind::OptReg on SetPropNamed.b, unified RegWindow slice-free/meta-free static-discard fast path handling both borrowed and owned temp-heap stores, and outlined try_fast_set_named_general shrinking try_fast_set_named::<false> from 1,936 B to 1,360 B (-576 B); (3) Promoted-global loop-span miss_streak reset, bounded pending_extra_rechecks refresh, single-hop try_binary_global_promoted inlined into try_fast_global_op_promoted, unchecked::to_int32_fast bitwise ops, and fast_binary_global_number shifts (promoted_globals.rs, inline_data_global.rs). Preserves exact run_frame_dispatch::<false> size (12,112 B, 189 spills, 87 movabsq, 0 canon_nan).",
+    "generality": "General ECMA-262 runtime, cycle-collector, property inline-cache, and register-VM optimizations across cycle collection, megamorphic/monomorphic property stores, and promoted global numeric/bitwise loops. Zero benchmark names, source shapes, bytecode templates, unauthorized unsafe outside bytecode/vm/unchecked/**, or new dependencies.",
+    "semantic_risks": [
+      "Single-pass Discover+in_degree cycle collection must produce the exact same trial-deleted internal reference counts as the two-pass Discover+TrialDelete algorithm for every cycle graph, including early_orphan_teardown where Bytecode/IcDomainGuard/TemplateCache/ModuleGraph cycle edges are broken before edge discovery.",
+      "MegaTable own-data writes must strictly admit only ordinary non-global objects with writable own data properties (excluding globalThis, read-only slots, accessors, exotics, and foreign domains), call store.prepare_guarded_write() for prototype-mode invalidation, and release NamedStore borrows before dropping displaced heap values.",
+      "try_fast_set_named owned temp-heap fast path must verify obj_reg_r != val_reg_r before taking val_reg_r and restore val_reg_r identically on non-object, blocks_inline_object_write, or Err(restored) fallback.",
+      "Promoted-global loop-span miss_streak reset and pending_extra_rechecks must preserve exact global property visibility, non-number bailouts, and ECMA-262 ToInt32/ToUint32 semantics for <<, >>, >>>, &, ^, and |."
+    ]
+  },
+  "profile_evidence": [
+    {
+      "source": "ext-sunspider-1.0-date-format-tofte/receipt.json",
+      "sha256": "ac1544713bd86957819946d03ea9f6f95151b465691c6ca26910bc9dd88bf64a",
+      "base_sha": "582fa5c3120a3d69a383519dee28d0b83db01f42",
+      "opportunity_ids": [
+        "external/sunspider-1.0/date-format-tofte"
+      ],
+      "inclusive_fraction": 0.341,
+      "shared_cost": "Q6 #3 external opportunity (1.2666x NG at 582fa5c3, binary c9a0e0ba...) with 256 / 751 (34.1%) inclusive samples inside gc::collect_cycles_and_sweep_inner (including 51 GcVisitor::record_id<visit_binding_cell>, 42 madvise, 41 collect_cycles_and_sweep_inner self, 25 GcVisitor::visit_value, 24 GcVisitor::record_id<visit_functions>); pre-freeze iMac R3 screen 20261215T025302Z-t082-wave6-screen-r3 (1d98baba) measured date-format-tofte 0.9019x wall / 0.9350x insns, broad/property_write 0.9453x insns, cdjs 0.9135x wall / 0.9629x insns, math-partial-sums 0.9670x wall / 0.9702x insns, bitops-bitwise-and 0.9560x wall / 0.9729x insns, access-nbody 0.9761x insns, ALL87 0.9969x insns (0/87 > 1.03x insns; 86/87 <= 1.0036x insns; all 11 development cases <= 1.0000x insns)."
+    }
+  ],
+  "fast_gate": {
+    "target_ids": [
+      "external/sunspider-1.0/date-format-tofte"
+    ],
+    "target_max_candidate_over_base": 0.965,
+    "max_attempts": 2
+  },
+  "promotion_gate": {
+    "require_complete_broad": true,
+    "require_complete_external": true,
+    "require_test262_zero_gap": true
+  },
+  "layout_gate": {
+    "policy_path": "benchmarks/policies/imac-x86_64-rust1.95-fat1-layout-v8.json",
+    "policy_sha256": "639016daf92c61fb3b4c4c16030148127627fa819bf4441465313cf5701bebb5",
+    "mechanism_class": "cpu-work",
+    "memory_wall_targets": [],
+    "panel_required": true,
+    "panel_pairs": 5,
+    "held_out_pairs": 30,
+    "formal_blocks": 30
+  }
+}
