@@ -1,0 +1,64 @@
+{
+  "schema_version": 3,
+  "unit_kind": "leaf",
+  "artifact_type": "quickjs-performance-unit",
+  "unit_id": "t082-wave9",
+  "base_sha": "b51fd43dfc92b66929299dcc088096ba5d6465f3",
+  "queue": {
+    "candidate_sha": "b51fd43dfc92b66929299dcc088096ba5d6465f3",
+    "sha256": "a2845490af1bd7a32f227c2e617d920ab33f801fccf428f391856b05253f1418"
+  },
+  "priority": {
+    "mode": "queue",
+    "opportunity_ids": [
+      "external/sunspider-1.0/math-partial-sums"
+    ],
+    "rank_ceiling": 4,
+    "override_reason": null
+  },
+  "mechanism": {
+    "summary": "T082 Wave 9 (R3 clean mechanisms) on top of Q9 b51fd43d: (1) Monotonic O(1) `%Math%` `StructuralDependency` (`context/realm.rs`, `math.rs`, `value/layout/prototype.rs`, `value/object/slot_reads.rs`, `global_binding_cache.rs`) + zero-`HeapRc` fused global `Math.<op>` (`reg_code.rs`, `reg_lower/math_fuse.rs`, `bytecode/vm/inline_math.rs`, 3-line routing in `dispatch.rs::try_guarded_math_in_regs`, `vm_call.rs`): fuses `LoadGlobal(\"Math\") + Dup + GetPropNamed + 1..=2 pure args + CallResolved*` into a single `FUSED_GLOBAL_MATH_BIT` instruction guarded by `GlobalBindingCache::matches_fast_object_addr`, `PROMOTED_GLOBALS` mirror checks, and monotonic `%Math%` pristine state, eliminating per-call `LoadGlobal(\"Math\")`, `GetMethodNamed`, and `HeapRc` clone/drop churn while falling back with exact ECMA-262 order on any mutation, shadowing, or non-number coercion; (2) Signed numeric literal folding (`-Number`/`+Number`, preserving `-0.0` bit-identically in `compiler_expr.rs`) and unrolled 5..=8-arg register move (`exec_frame_calls.rs::move_args_5_to_8` eliminating `_platform_memmove` FFI calls); (3) Compact 32-byte `ArrayColdData` with `HoleSet` (`value/array/holes.rs`), pre-sized `Array(len)` capacity reservation, direct dense array append (`index == elements.len()` with `cold == None` and prototype index-hazard guard) and `CreateDataProperty`-exact `try_define_plain_dense_index` (`value/array.rs`, `inline_props.rs`), plus outlined cold `>= 2`-hop prototype walks and absent-element fallbacks (`slot_reads.rs`, `inline_props.rs`); (4) Zero-allocation `Array.prototype` iteration with hoisted `CallbackPlan::DirectLeaf` (`array/iteration.rs`) and move-based `Array.prototype.sort` `merge_sort` + `DirectLeafArgs::Pair` (`array/sort.rs`, `vm.rs`); (5) `Entries::Mono` IC acceleration in `get_slow_into`, 4-way `AddEntry` with `MONO_MEGA_SENTINEL` guard, shared-version guard on `is_non_index_string_wrapper_key`, and `SMALL_INT_KEY_MAX` fast path (`named_property_cache.rs`, `stores.rs`, `misses.rs`, `property/atom.rs`). Preserves exact `run_frame_dispatch::<false>` size (`12,112 B`, `189` spills, `87` `movabsq`, `0` `canon_nan`) and `try_fast_global_op_promoted` (`7,680 B`).",
+    "generality": "General ECMA-262 compiler literal folding, monotonic built-in intrinsic dependency and fused `Math.<op>` dispatch, unrolled multi-argument register moves, compact dense/holed array storage and append, zero-allocation `Array.prototype` higher-order iteration and merge-sort, and inline-cache optimizations. Zero benchmark names, source shapes, bytecode templates, unauthorized unsafe outside `bytecode/vm/unchecked/**`, or new dependencies.",
+    "semantic_risks": [
+      "Monotonic `%Math%` `StructuralDependency` must invalidate permanently on any `%Math%` value overwrite, structural/property/prototype mutation, or realm teardown, and `try_fused_global_math_in_regs` must check `can_fast_read_global`, `PROMOTED_GLOBALS` mirror masks, `binding_cells().generation()`, and `math_object_addr` before skipping lookup; cold fallback must preserve exact `globalThis.Math` -> `Math.<op>` -> arg -> `ToNumber`/`valueOf()` ordering.",
+      "Signed numeric literal folding must keep `-0.0` bit-distinct from `+0.0` in the constant pool and never fold non-numeric literals.",
+      "Dense array sequential append (`index == elements.len()`) must require `cold.get().is_none()`, `index < MAX_DENSE_STORAGE_LENGTH`, `!frozen()`, `extensible()`, `index < length || length_writable()`, and `realm_array_has_no_index_hazard`, dropping `RefMut` before releasing any overwritten heap `Value`; `try_define_plain_dense_index` must enforce `CreateDataProperty` invariants.",
+      "`CallbackPlan::DirectLeaf` in `Array.prototype` iteration must require `lexical_scope_proof == 0`, `is_direct_leaf_function`, and `frame_call_plan_if_admitted` so `with`/dynamic scopes, proxies, bound/native/async/generator callbacks, and mid-loop array mutations retain exact ECMA-262 behavior.",
+      "`Entries::Mono` fast paths in `get_slow_into` must keep `MONO_PROTO_CONST_BIT` restricted to `Entries::MonoFirst` and early-exit on `ACCESSOR` entries."
+    ]
+  },
+  "profile_evidence": [
+    {
+      "source": "ext-sunspider-1.0-math-partial-sums/receipt.json",
+      "sha256": "25762de16b0a3bab6ee78f35c5efa70459b2942f71856ccc9e193a510914e806",
+      "base_sha": "b51fd43dfc92b66929299dcc088096ba5d6465f3",
+      "opportunity_ids": [
+        "external/sunspider-1.0/math-partial-sums"
+      ],
+      "inclusive_fraction": 0.255,
+      "shared_cost": "Q9 #2 external opportunity (1.2852x NG at b51fd43d, binary 36e05a0c...) with 145 / 569 (25.5%) inclusive samples in `try_guarded_math_in_regs` (117/569) + `try_fast_get_method_named` (28/569) plus `LoadGlobal(\"Math\")` inside `try_fast_global_op_promoted`/`try_fast_global_op` (179/569) and runtime `Unary(Minus)` on `-0.5`; pre-freeze iMac R3 screen `20261215T183015Z-t082-wave9-screen-r3` (`39c0b53d`) measured `external/sunspider-1.0/math-partial-sums` `0.8752x` wall / `0.8896x` insns, `broad/math_abs` `0.5698x` wall / `0.5510x` insns, `imaging-gaussian-blur` `0.7736x` wall / `0.7849x` insns, `development/immutable/persistent` `0.9342x` wall / `0.9645x` insns, `development/moment/dates` `0.9471x` wall / `0.9661x` insns, `development/d3-delaunay/tessellate` `0.9508x` wall / `0.9672x` insns, `external/sunspider-1.0/crypto-md5` `0.9544x` wall / `0.9624x` insns, `hash-map` `0.9295x` wall / `0.9382x` insns, max insns across all 87 cases `1.0079x`, ALL87 `0.9700x` wall / `0.9765x` insns."
+    }
+  ],
+  "fast_gate": {
+    "target_ids": [
+      "external/sunspider-1.0/math-partial-sums"
+    ],
+    "target_max_candidate_over_base": 0.95,
+    "max_attempts": 2
+  },
+  "promotion_gate": {
+    "require_complete_broad": true,
+    "require_complete_external": true,
+    "require_test262_zero_gap": true
+  },
+  "layout_gate": {
+    "policy_path": "benchmarks/policies/imac-x86_64-rust1.95-fat1-layout-v8.json",
+    "policy_sha256": "639016daf92c61fb3b4c4c16030148127627fa819bf4441465313cf5701bebb5",
+    "mechanism_class": "cpu-work",
+    "memory_wall_targets": [],
+    "panel_required": true,
+    "panel_pairs": 5,
+    "held_out_pairs": 30,
+    "formal_blocks": 30
+  }
+}
