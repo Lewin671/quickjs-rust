@@ -1,0 +1,63 @@
+{
+  "schema_version": 3,
+  "unit_kind": "leaf",
+  "artifact_type": "quickjs-performance-unit",
+  "unit_id": "t082-wave7",
+  "base_sha": "85eb88c260f6ca3e4646b7c335ffdd4e7f60debd",
+  "queue": {
+    "candidate_sha": "85eb88c260f6ca3e4646b7c335ffdd4e7f60debd",
+    "sha256": "f5cdc15ccb9fdbfe3a9b7fc9659182d27e1a7117bd1b1d3a0987947e5bf63ccd"
+  },
+  "priority": {
+    "mode": "queue",
+    "opportunity_ids": [
+      "external/sunspider-1.0/math-partial-sums"
+    ],
+    "rank_ceiling": 4,
+    "override_reason": null
+  },
+  "mechanism": {
+    "summary": "T082 Wave 7 (R2 clean mechanisms 2 + 3 + 4) on top of Q7 85eb88c2: (1) In-segment borrowed static callee pushes for direct-leaf CallGlobal and CallLocal with global/local upvalue callees (`exec_frame_calls.rs`, `exec_frame_entry.rs`, `frame_bank.rs`): `push_borrowed_static_callee_frame` (`#[inline(never)]`) pushes static-active callees without cloning the callee `Rc<Function>` or exiting the fast segment, lazily cloning borrowed callees only in `commit_switched_frames_cold`; (2) Dense promoted `extra_values` & pinned guarded Math (`promoted_globals.rs`, `slot_reads.rs`, `frame_bank.rs`, `exec_frame.rs`, `exec_frame_entry.rs`, `generator_fast.rs`, `inline_data_global.rs`, `dispatch.rs`, `vm_call.rs`, `vm_call_fast.rs`): splits `value_bits: Cell<u64>` into dense 8-byte `extra_values: Box<[Cell<u64>]>`, validates `extra_sloppy_mask == 0` in `cache_valid` while excluding names colliding with `!sloppy_global_fallback` locals, caches `EntryColdEnv.promoted: *const PromotedGlobalsCache`, unifies `try_fast_global_op_promoted` (`8,192 -> 7,680 B`) checking `extra_slot(cidx)` before 104-byte `global_caches` with `DoubleOffset::pinned()`, and inlines `try_guarded_math_{unary,binary}_in_regs` with `DoubleOffset::pinned()` into out-of-line `try_guarded_math_in_regs`; (3) Fast monomorphic cached getter invocation & single-pass miss outcome (`named_property_cache.rs`, `prop_ops.rs`, `vm_props.rs`): `CacheData::hot_mono_accessor` checks `first_active && (flags & 7) == ACCESSOR` before `with_named_target`, `cached_get_named_miss_outcome` calls `read_outcome_after_data_miss` with `Some(self.realm().atoms())` (zero `self.context()`, zero duplicate `cache.get_value`), and `invoke_cached_accessor` routes eligible JS getters directly to `eval_shared_stack_direct_leaf`. Preserves exact `run_frame_dispatch::<false>` size (`12,112 B`, `189` spills, `87` `movabsq`, `0` `canon_nan`).",
+    "generality": "General ECMA-262 register-VM call-frame, promoted global binding, guarded Math intrinsic, and inline-cached accessor optimizations. Zero benchmark names, source shapes, bytecode templates, unauthorized unsafe outside `bytecode/vm/unchecked/**`, or new dependencies.",
+    "semantic_risks": [
+      "Borrowed static callee pushes must never retain dangling pointers across `FrameStorage` growth or segment exit, and `commit_switched_frames_cold` must materialize owned callee references for every surviving borrowed frame before returning to outer VM dispatch.",
+      "`EntryColdEnv.promoted` raw pointer must be derived after `reserve_fast_headroom`, detached before any `&mut ColdFrame` borrow or segment exit, and re-derived on caller restoration; `extra_slot`-first dispatch must hold only when `extra_sloppy_mask & local_init_mask == 0` and no `!sloppy_global_fallback` local shares the name.",
+      "Guarded Math fast paths with `DoubleOffset::pinned()` must preserve exact IEEE-754 / ECMA-262 semantics, non-number bailouts, and dropped-slot refcount safety.",
+      "`hot_mono_accessor` and `read_outcome_after_data_miss` must drop all `RefCell` borrows before invoking getters, preserve `undefined` return for setter-only accessors, propagate getter exceptions, and fall back cleanly on proxies, exotics, and string primitives."
+    ]
+  },
+  "profile_evidence": [
+    {
+      "source": "ext-sunspider-1.0-math-partial-sums/receipt.json",
+      "sha256": "461823f3a1aefc0bdd66120ed93ba72e241c15cc564aba4dfc209197cea701d2",
+      "base_sha": "85eb88c260f6ca3e4646b7c335ffdd4e7f60debd",
+      "opportunity_ids": [
+        "external/sunspider-1.0/math-partial-sums"
+      ],
+      "inclusive_fraction": 0.576,
+      "shared_cost": "Q7 #2 external opportunity (1.3785x NG at 85eb88c2, binary c691e7f4...) with 329 / 571 (57.6%) inclusive samples directly inside `try_fast_global_op_promoted` / `try_fast_global_op` (183 / 571 = 32.0%) and `try_guarded_math_in_regs` (`try_guarded_math_unary_in_regs` + `try_guarded_math_binary_in_regs`, 146 / 571 = 25.6%); pre-freeze iMac R2 screen `20261215T084137Z-t082-wave7-screen-r2` (`b21734ad`) measured `math-partial-sums` `0.9326x` wall / `0.9025x` insns, `bitops-bitwise-and` `0.9470x` wall / `0.8907x` insns, `hash-map` `0.9537x` wall / `0.9366x` insns, `meriyah/parse` `0.9768x` wall / `0.9885x` insns, `broad/top_level_function_call` `0.9798x` insns, `broad/math_abs` `0.9479x` wall / `0.9881x` insns, ALL87 `0.9964x` insns (0/87 > 1.01x insns; all 6 sentinels <= 1.0011x insns)."
+    }
+  ],
+  "fast_gate": {
+    "target_ids": [
+      "external/sunspider-1.0/math-partial-sums"
+    ],
+    "target_max_candidate_over_base": 0.97,
+    "max_attempts": 2
+  },
+  "promotion_gate": {
+    "require_complete_broad": true,
+    "require_complete_external": true,
+    "require_test262_zero_gap": true
+  },
+  "layout_gate": {
+    "policy_path": "benchmarks/policies/imac-x86_64-rust1.95-fat1-layout-v8.json",
+    "policy_sha256": "639016daf92c61fb3b4c4c16030148127627fa819bf4441465313cf5701bebb5",
+    "mechanism_class": "cpu-work",
+    "memory_wall_targets": [],
+    "panel_required": true,
+    "panel_pairs": 5,
+    "held_out_pairs": 30,
+    "formal_blocks": 30
+  }
+}
