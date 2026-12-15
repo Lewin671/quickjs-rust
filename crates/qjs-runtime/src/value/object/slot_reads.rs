@@ -634,6 +634,7 @@ impl ObjectRef {
         expected_layout_id: u64,
         pairs: &[(u16, u32)],
         extra_slots: &[crate::bytecode::PromotedExtraSlot],
+        extra_values: &[std::cell::Cell<u64>],
         regs: &mut [Value],
     ) -> bool {
         if self.named_kind() != Some(0) {
@@ -646,11 +647,11 @@ impl ObjectRef {
         {
             return false;
         }
-        for slot in extra_slots {
+        for (slot, val_bits) in extra_slots.iter().zip(extra_values) {
             let Some(n) = store.load_guarded_number(slot.prop_slot as usize) else {
                 return false;
             };
-            slot.value_bits.set(n.to_bits());
+            val_bits.set(n.to_bits());
         }
         for &(local_slot, prop_slot) in pairs {
             let Some(val) = store.load_guarded_data(prop_slot as usize) else {
@@ -670,6 +671,7 @@ impl ObjectRef {
         expected_layout_id: u64,
         pairs: &[(u16, u32)],
         extra_slots: &[crate::bytecode::PromotedExtraSlot],
+        extra_values: &[std::cell::Cell<u64>],
         regs: &mut [Value],
         upvalues: Option<&[Option<crate::binding::BindingCell>]>,
     ) {
@@ -682,8 +684,8 @@ impl ObjectRef {
                 expected_layout_id,
                 "promoted globalThis layout must remain invariant during segment"
             );
-            for slot in extra_slots {
-                let n = f64::from_bits(slot.value_bits.get());
+            for (slot, val_bits) in extra_slots.iter().zip(extra_values) {
+                let n = f64::from_bits(val_bits.get());
                 let ok = store.overwrite_guarded_number(slot.prop_slot as usize, n);
                 debug_assert!(ok, "promoted extra global slot must exist");
                 if let Some(cell) = slot.cell.as_ref() {

@@ -100,7 +100,7 @@ pub(super) unsafe fn commit_switched_frames_cold(
                 // Never retain a raw `cells_ptr` past Phase 1; `cell_base` persists in `prefix[3]`.
                 f.tail = pack_exec_tail(0, NO_AUX);
             } else if i > boundary_depth
-                && (f.flags & (CLEAN_SIMPLE | EXEC_STATIC_ACTIVE | EXEC_HAS_COLD_ENV))
+                && (f.flags & (CLEAN_SIMPLE | EXEC_STATIC_ACTIVE))
                     == (CLEAN_SIMPLE | EXEC_STATIC_ACTIVE)
             {
                 let callee_slot = f.aux_or_written();
@@ -379,10 +379,20 @@ pub(in crate::bytecode::vm) fn enter_fast_segment<
                 std::ptr::null()
             };
             if !cold_ptr.is_null() || !owner_ptr.is_null() || !entry_root_env.is_null() {
-                // SAFETY: `cold_env_ptr` points to the live stack slot `cold_env_slot`.
+                // SAFETY: `cold_env_ptr` points to the live stack slot `cold_env_slot`,
+                // and `cold_ptr` (when non-null) points to the immutable `ColdFrame`.
                 unsafe {
+                    let promoted = if cold_ptr.is_null() {
+                        std::ptr::null()
+                    } else {
+                        (*cold_ptr)
+                            .promoted_globals
+                            .as_deref()
+                            .map_or(std::ptr::null(), std::ptr::from_ref)
+                    };
                     cold_env_ptr.write(EntryColdEnv {
                         cold: cold_ptr,
+                        promoted,
                         owner: owner_ptr,
                         root_env: entry_root_env,
                         cells_ptr: entry_cells_ptr,

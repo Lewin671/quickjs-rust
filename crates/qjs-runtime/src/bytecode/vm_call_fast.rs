@@ -14,7 +14,7 @@ use super::{
     frame_bank::{
         CONSTRUCT, DIRECT_MUTABLE_UPVALUES, EXEC_STATIC_ACTIVE, FAST_CAPTURED_CELLS, FrameStorage,
         HAS_INLINE_CELLS, LAZY_ARGUMENTS, LEXICAL_THIS, PREFIX, READONLY_UPVALUES, clear_slot,
-        receiver_for_used_this, store_into_undefined_slot, store_number_slot,
+        receiver_for_used_this, store_into_undefined_slot, store_number_slot_pinned,
     },
     frame_stack::FrameExit,
     ir::{
@@ -1286,10 +1286,14 @@ fn eval_guarded_math_binary(op: GuardedMathBinaryOp, a: f64, b: f64) -> f64 {
     }
 }
 
-/// Out-of-line fast path for 2-arg `RegOp::CallResolvedGuardedMathUnary`
-/// (`imm == 2`), invoked via `vm_call::try_guarded_math_in_regs`.
-#[inline(never)]
-pub(super) fn try_guarded_math_binary_in_regs(regs: &mut [Value], inst: &RegInst) -> bool {
+/// Fast path for 2-arg `RegOp::CallResolvedGuardedMathUnary` (`imm == 2`),
+/// inlined into `try_guarded_math_in_regs` with a pinned `DoubleOffset`.
+#[inline(always)]
+pub(super) fn try_guarded_math_binary_in_regs(
+    regs: &mut [Value],
+    inst: &RegInst,
+    num_off: crate::value::DoubleOffset,
+) -> bool {
     let Some(op) = GuardedMathBinaryOp::from_code(inst.flags & FLAG_MATH_BIN_OP_MASK) else {
         return false;
     };
@@ -1303,10 +1307,10 @@ pub(super) fn try_guarded_math_binary_in_regs(regs: &mut [Value], inst: &RegInst
     if function.bound.is_some() || function.native_kind() != Some(op.native_function()) {
         return false;
     }
-    let Some(a) = arg0_slot.as_number() else {
+    let Some(a) = arg0_slot.as_number_pinned(num_off) else {
         return false;
     };
-    let Some(b) = arg1_slot.as_number() else {
+    let Some(b) = arg1_slot.as_number_pinned(num_off) else {
         return false;
     };
     let result = eval_guarded_math_binary(op, a, b);
@@ -1320,13 +1324,10 @@ pub(super) fn try_guarded_math_binary_in_regs(regs: &mut [Value], inst: &RegInst
     if (inst.flags & 0x40) != 0 {
         clear_slot(recv_slot);
     } else if inst.a == inst.b {
-        store_number_slot(recv_slot, result);
+        store_number_slot_pinned(recv_slot, result, num_off);
     } else {
         clear_slot(recv_slot);
-        let dst_slot = &mut regs[usize::from(inst.a)];
-        if !dst_slot.overwrite_if_number(result) {
-            store_number_slot(dst_slot, result);
-        }
+        store_number_slot_pinned(&mut regs[usize::from(inst.a)], result, num_off);
     }
     #[cfg(test)]
     GUARDED_MATH_BINARY_HITS.with(|hits| hits.set(hits.get() + 1));

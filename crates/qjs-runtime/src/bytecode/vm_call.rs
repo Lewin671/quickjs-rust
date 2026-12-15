@@ -25,7 +25,7 @@ use crate::{
 
 use super::frame_bank::{
     CONSTRUCT, clear_slot, drop_value_fast, receiver_for_used_this, store_into_undefined_slot,
-    store_number_slot, store_slot,
+    store_number_slot_pinned, store_slot,
 };
 use super::frame_stack::FrameExit;
 use super::vm::Vm;
@@ -47,12 +47,13 @@ pub(super) fn guarded_math_unary_hits() -> usize {
     GUARDED_MATH_UNARY_HITS.with(Cell::get)
 }
 
-#[inline]
+#[inline(always)]
 pub(super) fn try_guarded_math_unary_in_regs(
     regs: &mut [Value],
     dst: u16,
     base: u16,
     discard: bool,
+    num_off: crate::value::DoubleOffset,
 ) -> bool {
     let b = usize::from(base);
     let Some([recv_slot, callee_slot, arg_slot]) = regs.get_mut(b..b + 3) else {
@@ -60,7 +61,7 @@ pub(super) fn try_guarded_math_unary_in_regs(
     };
     if let Some(function) = callee_slot.as_function()
         && let Some(native) = function.native_kind()
-        && let Some(argument) = arg_slot.as_number()
+        && let Some(argument) = arg_slot.as_number_pinned(num_off)
         && let Some(result) = math_unary(native, argument)
     {
         let old_arg = std::mem::replace(arg_slot, Value::undefined());
@@ -70,13 +71,10 @@ pub(super) fn try_guarded_math_unary_in_regs(
         if discard {
             clear_slot(recv_slot);
         } else if dst == base {
-            store_number_slot(recv_slot, result);
+            store_number_slot_pinned(recv_slot, result, num_off);
         } else {
             clear_slot(recv_slot);
-            let dst_slot = &mut regs[usize::from(dst)];
-            if !dst_slot.overwrite_if_number(result) {
-                store_number_slot(dst_slot, result);
-            }
+            store_number_slot_pinned(&mut regs[usize::from(dst)], result, num_off);
         }
         #[cfg(test)]
         GUARDED_MATH_UNARY_HITS.with(|hits| hits.set(hits.get() + 1));
@@ -670,13 +668,14 @@ impl Vm<'_, '_> {
         inst: super::reg_code::RegInst,
     ) -> Result<Option<FrameExit>, RuntimeError> {
         let discard = (inst.flags & 0x40) != 0;
+        let num_off = crate::value::DoubleOffset::pinned();
         if inst.imm == 1 {
-            if try_guarded_math_unary_in_regs(self.regs_mut(), inst.a, inst.b, discard) {
+            if try_guarded_math_unary_in_regs(self.regs_mut(), inst.a, inst.b, discard, num_off) {
                 return Ok(None);
             }
             return self.call_resolved_with_discard(inst.a, inst.b, 1, discard);
         }
-        if try_guarded_math_binary_in_regs(self.regs_mut(), &inst) {
+        if try_guarded_math_binary_in_regs(self.regs_mut(), &inst, num_off) {
             return Ok(None);
         }
         self.call_resolved_with_discard(inst.a, inst.b, 2, discard)

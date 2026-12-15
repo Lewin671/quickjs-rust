@@ -274,14 +274,16 @@ impl Vm<'_, '_> {
         if let Some(value) = cache.get_value(&object, None) {
             return Ok(value);
         }
-        if let Some(property) = cache.accessor(&object) {
+        if let Some(property) = cache.hot_mono_accessor(&object) {
             return self.invoke_cached_accessor(property, object);
         }
-        if let Some(value) = self.cached_get_named_miss(&object, name, cache) {
-            return Ok(value);
-        }
-        if let Some(property) = cache.accessor(&object) {
-            return self.invoke_cached_accessor(property, object);
+        if let Some(outcome) = self.cached_get_named_miss_outcome(&object, name, cache) {
+            return match outcome {
+                super::super::named_property_cache::ReadOutcome::Value(value) => Ok(value),
+                super::super::named_property_cache::ReadOutcome::Accessor(property) => {
+                    self.invoke_cached_accessor(property, object)
+                }
+            };
         }
         if let Some(result) = self.try_direct_leaf_getter(&object, key) {
             return result;

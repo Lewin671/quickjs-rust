@@ -1414,6 +1414,30 @@ impl CacheData {
         );
         value
     }
+    #[inline(always)]
+    pub(super) fn hot_mono_accessor(&self, value: &Value) -> Option<Property> {
+        let entry = self.hot_mono()?;
+        if (entry.flags & 7) != ACCESSOR {
+            return None;
+        }
+        self.hot_mono_accessor_hit(entry, value)
+    }
+    #[inline(never)]
+    fn hot_mono_accessor_hit(&self, entry: &Entry, value: &Value) -> Option<Property> {
+        value.with_named_target(|t| {
+            if !entry.matches(t) {
+                count_event(t, Event::Miss);
+                return None;
+            }
+            #[cfg(debug_assertions)]
+            self.verify_hot(entry, t);
+            count_event(t, Event::Hit);
+            match entry.fetch(t) {
+                Some(ReadOutcome::Accessor(p)) => Some(p),
+                _ => None,
+            }
+        })?
+    }
     pub(super) fn accessor(&self, value: &Value) -> Option<Property> {
         value.with_named_target(|t| {
             if let Some(entry) = self.hot_mono() {
@@ -1438,6 +1462,19 @@ impl CacheData {
             }
         })?
     }
+    #[cold]
+    #[inline(never)]
+    pub(super) fn read_outcome_after_data_miss(
+        &self,
+        value: &Value,
+        key: &KeyLease,
+        site_domain: Option<&AtomDomain>,
+    ) -> Option<ReadOutcome> {
+        value.with_named_target(|t| {
+            self.read_target_after_data_miss(t, key.js_string(), Some(key), site_domain)
+        })?
+    }
+    #[cfg(test)]
     #[inline(always)]
     pub(super) fn read_value(
         &self,
@@ -1448,6 +1485,7 @@ impl CacheData {
         self.get_value(value, env)
             .or_else(|| self.read_key_slow(value, key, env.map(|e| e.realm().atoms())))
     }
+    #[cfg(test)]
     #[cold]
     #[inline(never)]
     fn read_key_slow(

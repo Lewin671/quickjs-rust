@@ -500,6 +500,22 @@ pub(in crate::bytecode::vm) fn exec_frame_cold(frame: &ExecFrame) -> Option<&Col
 }
 
 #[inline(always)]
+pub(in crate::bytecode::vm) fn exec_frame_promoted_globals(
+    frame: &ExecFrame,
+) -> Option<&crate::bytecode::vm::promoted_globals::PromotedGlobalsCache> {
+    if (frame.flags & EXEC_HAS_COLD_ENV) == 0 {
+        return None;
+    }
+    // SAFETY: `EXEC_HAS_COLD_ENV` guarantees `frame.tail` points to the live
+    // stack-scoped `EntryColdEnv` and `promoted` points into the frame's
+    // immutable Phase-1 `ColdFrame::promoted_globals` (Invariant 4).
+    unsafe {
+        let ptr = (*frame.tail).promoted;
+        if ptr.is_null() { None } else { Some(&*ptr) }
+    }
+}
+
+#[inline(always)]
 pub(in crate::bytecode::vm) fn exec_frame_owner(frame: &ExecFrame) -> Option<&ActivationContext> {
     if (frame.flags & EXEC_HAS_COLD_ENV) == 0 {
         return None;
@@ -745,8 +761,10 @@ impl<'s, 'c> ExecFrameRef<'s, 'c> {
     }
 
     #[inline(always)]
-    pub(in crate::bytecode::vm) fn cold(&self) -> Option<&'c ColdFrame> {
-        exec_frame_cold(self.get())
+    pub(in crate::bytecode::vm) fn promoted_globals(
+        &self,
+    ) -> Option<&'c crate::bytecode::vm::promoted_globals::PromotedGlobalsCache> {
+        exec_frame_promoted_globals(self.get())
     }
 
     #[inline(always)]
@@ -1187,8 +1205,17 @@ impl<'c> ExecCtx<'c> {
                 std::ptr::null()
             };
             if !cold_ptr.is_null() || !owner_ptr.is_null() || !root_env.is_null() {
+                let promoted = if cold_ptr.is_null() {
+                    std::ptr::null()
+                } else {
+                    (*cold_ptr)
+                        .promoted_globals
+                        .as_deref()
+                        .map_or(std::ptr::null(), std::ptr::from_ref)
+                };
                 self.cold_env_slot.write(EntryColdEnv {
                     cold: cold_ptr,
+                    promoted,
                     owner: owner_ptr,
                     root_env,
                     cells_ptr,

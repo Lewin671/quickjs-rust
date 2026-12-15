@@ -1114,9 +1114,16 @@ fn try_guarded_math_in_regs<'s, 'c>(
 ) -> bool {
     let tables = frame.tables();
     let slice = regs.as_slice_mut(&tables);
+    let num_off = crate::value::DoubleOffset::pinned();
     if raw.imm == 1 {
-        vm_call::try_guarded_math_unary_in_regs(slice, raw.a, raw.b, (raw.flags & 0x40) != 0)
+        vm_call::try_guarded_math_unary_in_regs(
+            slice,
+            raw.a,
+            raw.b,
+            (raw.flags & 0x40) != 0,
+            num_off,
+        )
     } else {
-        vm_call::try_guarded_math_binary_in_regs(slice, raw)
+        vm_call::try_guarded_math_binary_in_regs(slice, raw, num_off)
     }
 }

@@ -219,6 +219,7 @@ pub(in crate::bytecode::vm) fn resume_fast_generator_segment<
     };
     let mut cold_env_slot = EntryColdEnv {
         cold: cold_ptr,
+        promoted: std::ptr::null(),
         owner: owner_ptr,
         root_env: root_env_ptr,
         cells_ptr: std::ptr::null(),

@@ -182,6 +182,7 @@ pub(in crate::bytecode) const fn encode_written_range_count(count: u8) -> u32 {
 #[derive(Clone, Copy)]
 pub(in crate::bytecode) struct EntryColdEnv {
     pub(in crate::bytecode) cold: *const super::vm::ColdFrame,
+    pub(in crate::bytecode) promoted: *const super::vm::promoted_globals::PromotedGlobalsCache,
     pub(in crate::bytecode) owner: *const ActivationContext,
     pub(in crate::bytecode) root_env: *const ActivationContext,
     pub(in crate::bytecode) cells_ptr: *const Option<crate::function::BindingCell>,

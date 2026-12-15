@@ -36,7 +36,6 @@ thread_local! {
 pub(crate) struct PromotedExtraSlot {
     pub(crate) prop_slot: u32,
     pub(crate) cell: Option<BindingCell>,
-    pub(crate) value_bits: Cell<u64>,
 }
 
 pub(in crate::bytecode) struct PromotedGlobalsCache {
@@ -45,8 +44,13 @@ pub(in crate::bytecode) struct PromotedGlobalsCache {
     realm_generation: u64,
     has_backward_branch: bool,
     promoted_mask: u64,
+    /// Bitmask of `sloppy_global_fallback` slots belonging to promoted
+    /// `extra_slots` (verified `0` on segment entry in `cache_valid` so Phase 1
+    /// can consult `extra_slot(cidx)` directly without touching `global_caches`).
+    extra_sloppy_mask: u128,
     pairs: Box<[(u16, u32)]>,
     extra_slots: Box<[PromotedExtraSlot]>,
+    extra_values: Box<[Cell<u64>]>,
     extra_cache_map: Box<[u8]>,
     orig_authoritative_slots: u128,
     orig_local_init_mask: u128,
@@ -65,10 +69,7 @@ impl PromotedGlobalsCache {
     #[inline(always)]
     pub(super) fn extra_slot(&self, cache_idx: usize) -> Option<&Cell<u64>> {
         let &mapped = self.extra_cache_map.get(cache_idx)?;
-        if mapped == u8::MAX {
-            return None;
-        }
-        Some(&self.extra_slots[usize::from(mapped)].value_bits)
+        self.extra_values.get(usize::from(mapped))
     }
 
     #[inline(always)]
@@ -263,11 +264,16 @@ impl Vm<'_, '_> {
                     c.pending_extra_rechecks,
                     c.max_miss_pc,
                     c.miss_streak,
+                    c.extra_sloppy_mask,
                 )
             });
-        let cache_valid = prev_cache_meta.is_some_and(|(lid, rgen, _, pending, _, _)| {
-            lid == layout_id && rgen == realm_gen && pending == 0
-        });
+        let cache_valid =
+            prev_cache_meta.is_some_and(|(lid, rgen, _, pending, _, _, sloppy_mask)| {
+                lid == layout_id
+                    && rgen == realm_gen
+                    && pending == 0
+                    && (self.active.local_init_mask & sloppy_mask) == 0
+            });
 
         if !cache_valid {
             let header_flags = storage.frames[top_idx].flags;
@@ -295,7 +301,9 @@ impl Vm<'_, '_> {
             }
             let mut pairs: Vec<(u16, u32)> = Vec::new();
             let mut promoted_mask = 0_u64;
+            let mut extra_sloppy_mask = 0_u128;
             let mut extra_slots: Vec<PromotedExtraSlot> = Vec::new();
+            let mut extra_values: Vec<Cell<u64>> = Vec::new();
             let mut extra_cache_map: Vec<u8> = Vec::new();
             let mut has_written_extra_candidates = false;
             let mut saw_non_num_extra_candidate = false;
@@ -395,6 +403,13 @@ impl Vm<'_, '_> {
                         let Some(name) = strings.get(cidx) else {
                             continue;
                         };
+                        if bc
+                            .locals
+                            .iter()
+                            .any(|l| !l.sloppy_global_fallback && l.name == *name)
+                        {
+                            continue;
+                        }
                         let cell = realm.binding_cells().cell(name);
                         if let Some(ref c) = cell
                             && (c.metadata().kind != BindingKind::ObjectStorage
@@ -419,30 +434,31 @@ impl Vm<'_, '_> {
                         if extra_cache_map.is_empty() {
                             extra_cache_map.resize(global_caches.len(), u8::MAX);
                         }
+                        if cache.sloppy_fallback_slot != NO_REG {
+                            extra_sloppy_mask |= 1_u128 << cache.sloppy_fallback_slot;
+                        }
+                        debug_assert!(extra_slots.len() < u8::MAX as usize);
                         extra_cache_map[cidx] = extra_slots.len() as u8;
-                        extra_slots.push(PromotedExtraSlot {
-                            prop_slot,
-                            cell,
-                            value_bits: Cell::new(0),
-                        });
+                        extra_slots.push(PromotedExtraSlot { prop_slot, cell });
+                        extra_values.push(Cell::new(0));
                     }
                 }
             }
             let empty_and_permanent =
                 !has_loop || (pairs.is_empty() && !has_written_extra_candidates);
             let same_layout_no_growth =
-                prev_cache_meta.filter(|&(lid, rgen, prev_len, _, _, _)| {
+                prev_cache_meta.filter(|&(lid, rgen, prev_len, _, _, _, _)| {
                     lid == layout_id && rgen == realm_gen && extra_slots.len() <= prev_len
                 });
             let pending_extra_rechecks = if !saw_non_num_extra_candidate {
                 0
-            } else if let Some((_, _, _, prev_pending, _, _)) = same_layout_no_growth {
+            } else if let Some((_, _, _, prev_pending, _, _, _)) = same_layout_no_growth {
                 prev_pending.saturating_sub(1)
             } else {
                 4
             };
             let (max_miss_pc, miss_streak) = match same_layout_no_growth {
-                Some((_, _, _, _, prev_max_miss, prev_streak)) => (prev_max_miss, prev_streak),
+                Some((_, _, _, _, prev_max_miss, prev_streak, _)) => (prev_max_miss, prev_streak),
                 None => (u32::MAX, 0),
             };
             let Some(cold) = storage.frame_cold_mut(top_idx) else {
@@ -454,8 +470,10 @@ impl Vm<'_, '_> {
                 realm_generation: realm_gen,
                 has_backward_branch: has_loop,
                 promoted_mask,
+                extra_sloppy_mask,
                 pairs: pairs.into_boxed_slice(),
                 extra_slots: extra_slots.into_boxed_slice(),
+                extra_values: extra_values.into_boxed_slice(),
                 extra_cache_map: extra_cache_map.into_boxed_slice(),
                 orig_authoritative_slots: 0,
                 orig_local_init_mask: 0,
@@ -501,6 +519,7 @@ impl Vm<'_, '_> {
                 layout_id,
                 &cache.pairs,
                 &cache.extra_slots,
+                &cache.extra_values,
                 frame_regs,
             ) {
                 return false;
@@ -664,6 +683,7 @@ impl Vm<'_, '_> {
                     cache.global_layout_id,
                     &cache.pairs,
                     &cache.extra_slots,
+                    &cache.extra_values,
                     frame_regs,
                     Some(&cold.local_upvalues),
                 );

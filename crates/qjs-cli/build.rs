@@ -20,20 +20,15 @@ fn main() {
     let order = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("cargo sets the manifest dir"))
         .join(filename);
     println!("cargo:rerun-if-changed={}", order.display());
-    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
-        // Reserve a 16 MiB main-thread stack directly in LC_MAIN so the CLI
-        // runs on the main thread without spawning a 16 MiB worker pthread.
-        println!("cargo:rustc-link-arg-bin=qjs=-Wl,-stack_size,0x1000000");
-        if order.is_file() {
-            if env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64") {
-                // ld can move __text's start when the order changes. Page alignment
-                // makes the pin's starting offset independent of the previous link.
-                println!("cargo:rustc-link-arg-bin=qjs=-Wl,-sectalign,__TEXT,__text,1000");
-            }
-            println!(
-                "cargo:rustc-link-arg-bin=qjs=-Wl,-order_file,{}",
-                order.display()
-            );
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") && order.is_file() {
+        if env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64") {
+            // ld can move __text's start when the order changes. Page alignment
+            // makes the pin's starting offset independent of the previous link.
+            println!("cargo:rustc-link-arg-bin=qjs=-Wl,-sectalign,__TEXT,__text,1000");
         }
+        println!(
+            "cargo:rustc-link-arg-bin=qjs=-Wl,-order_file,{}",
+            order.display()
+        );
     }
 }

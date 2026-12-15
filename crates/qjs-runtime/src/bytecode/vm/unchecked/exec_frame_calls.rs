@@ -830,7 +830,7 @@ impl<'c> ExecCtx<'c> {
     /// Caller verified `frame_ptr.add(1) < self.frame_limit`, `raw` operand
     /// bounds, `args_fast`, and that `desc` comes from a `Function` rooted by
     /// `aux_tag` for the duration of Phase 1.
-    #[inline(always)]
+    #[inline(never)]
     unsafe fn push_borrowed_static_callee_frame<'s>(
         &self,
         frame_ptr: *mut ExecFrame,

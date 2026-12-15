@@ -516,12 +516,13 @@ impl Vm<'_, '_> {
     }
     #[cold]
     #[inline(never)]
-    pub(super) fn cached_get_named_miss(
+    pub(super) fn cached_get_named_miss_outcome(
         &mut self,
         object: &Value,
         name: &crate::property::atom::Atom,
         cache: &NamedPropertyCache,
-    ) -> Option<Value> {
+    ) -> Option<super::named_property_cache::ReadOutcome> {
+        use super::named_property_cache::ReadOutcome;
         if object.as_js_string().is_some() {
             let key = name.js_string();
             if !key.eq_str("length")
@@ -533,12 +534,15 @@ impl Vm<'_, '_> {
                 && cache.record_existing_data(proto, key, Some(self.realm().atoms()))
                 && let Some(value) = cache.get(proto)
             {
-                return Some(value);
+                return Some(ReadOutcome::Value(value));
             }
         }
         cache
-            .read_value(object, name, Some(&self.context()))
-            .or_else(|| self.try_direct_get_string(object, name.js_string()))
+            .read_outcome_after_data_miss(object, name, Some(self.realm().atoms()))
+            .or_else(|| {
+                self.try_direct_get_string(object, name.js_string())
+                    .map(ReadOutcome::Value)
+            })
     }
 
     fn try_direct_get_symbol(&mut self, object: &Value, symbol: &ObjectRef) -> Option<Value> {
