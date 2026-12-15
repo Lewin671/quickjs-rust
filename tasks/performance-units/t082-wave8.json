@@ -1,0 +1,63 @@
+{
+  "schema_version": 3,
+  "unit_kind": "leaf",
+  "artifact_type": "quickjs-performance-unit",
+  "unit_id": "t082-wave8",
+  "base_sha": "b06c1afc4e4f340c11c6331dd505a62060b876b3",
+  "queue": {
+    "candidate_sha": "b06c1afc4e4f340c11c6331dd505a62060b876b3",
+    "sha256": "649712be39efdc41fd513196ba09a7e8369574d74298ae6d20d4451bfdecf390"
+  },
+  "priority": {
+    "mode": "queue",
+    "opportunity_ids": [
+      "development/lodash/transform"
+    ],
+    "rank_ceiling": 4,
+    "override_reason": null
+  },
+  "mechanism": {
+    "summary": "T082 Wave 8 (R2 clean mechanisms 1 + 2 + 3B + 4) on top of Q8 b06c1afc: (1) Phase-1 non-number & captured-operand binary/compare fast paths + safe Phase-1 primitive string concatenation (`inline_data_binary.rs`, `operations.rs`, `unchecked/mod.rs`, `bytecode/mod.rs`, `vm_props.rs`): adds `#[cold] #[inline(never)]` Phase-1 fallbacks for `Binary`, `BinaryConst`, `StrictEqConst`, `CompareJumpFalse`, and `CompareConstJumpFalse` reading captured/global-cached non-number operands via `with_captured_local_ref` / `local_global_caches` and evaluating `eval_binary_without_env` / `eval_non_number_compare_inline` without exiting T4 single-segment execution, extends `eval_binary_without_env` to callback-free `Number|Boolean|Null|Undefined` numeric/bitwise ops, and adds safe Phase-1 primitive string concatenation (`RegOp::Add` / `RegOp::AddConst`) guarded by verifier-backed `NonTermInst::followed_by_compound_string_store` to preserve 100% of Phase-2 `prepare_*_string_reuse` in-place buffer reuse; (2) Hoisted `Array.prototype.sort` / `toSorted` `ComparatorPlan` & zero-duplicate natural-run merge skip (`array/sort.rs`): classifies `DefaultLexicographic` / `DirectLeaf` (when `lexical_scope_proof == 0`) / `DirectLeafSlow` / slice-based `General` once per `merge_sort`, fast-paths `result.as_number()`, and skips already-ordered adjacent runs (`src[mid - 1] <= src[mid]`) while reusing a failed boundary comparison so no `(i, j)` pair is ever compared twice; (3) Zero-refcount `realm_array_has_no_index_hazard` & by-reference `push_borrowed_static_callee_frame(&desc)` (`value/object.rs`, `inline_props.rs`, `unchecked/exec_frame_calls.rs`): eliminates `Option<Prototype>` `HeapRc` clone/drop churn on dense array growth checks and eliminates 64-byte stack copies of `BorrowedStaticCallee` across call-frame pushes. Preserves exact `run_frame_dispatch::<false>` size (`12,112 B`, `189` spills, `87` `movabsq`, `0` `canon_nan`) and `try_fast_global_op_promoted` (`7,680 B`).",
+    "generality": "General ECMA-262 register-VM binary/comparison, string concatenation, `Array.prototype.sort` merge-sort, dense array prototype guard, and call-frame ABI optimizations. Zero benchmark names, source shapes, bytecode templates, unauthorized unsafe outside `bytecode/vm/unchecked/**`, or new dependencies.",
+    "semantic_risks": [
+      "`NonTermInst::followed_by_compound_string_store` relies on `VerifiedInsts` proving a trailing terminator and `Dup`/`BindingBoundary` being non-terminators so lookahead never steps out of bounds; Phase-1 string `Add` must defer shared non-empty left strings to Phase 2 before compound stores or global-root fused assigns and clone `right` before moving `left` on `s += s`.",
+      "Captured/non-number Phase-1 binary and compare fallbacks must bail out cleanly on TDZ uninitialized cells, objects/symbols/BigInts requiring `ToPrimitive` or `TypeError`, and read-only `const` lexical cells before clearing any non-local temporary operand registers.",
+      "`ComparatorPlan` in `Array.prototype.sort` / `toSorted` must only cache `DirectLeaf` when `lexical_scope_proof == 0` so mid-sort mutations to a `with` scope object still observe dynamic shadowing, and `merge_runs` must preserve sort stability without duplicating boundary comparisons.",
+      "`realm_array_has_no_index_hazard` zero-clone prototype checks must remain exact for exotic/mutated prototypes and own indexed properties."
+    ]
+  },
+  "profile_evidence": [
+    {
+      "source": "dev-lodash-transform/receipt.json",
+      "sha256": "75081eef7814e6042420c9b47c04dd61e1d9478f5ade9e61c528c316fa0fea26",
+      "base_sha": "b06c1afc4e4f340c11c6331dd505a62060b876b3",
+      "opportunity_ids": [
+        "development/lodash/transform"
+      ],
+      "inclusive_fraction": 0.675,
+      "shared_cost": "Q8 #2 development opportunity (1.3436x NG at b06c1afc, binary 48addf06...) with 497 / 736 (67.5%) inclusive samples in `sorted_array_values -> call_direct_leaf_function -> eval_shared_stack_direct_leaf`, of which 375 / 736 (51.0%) exited T4 single-segment execution into `finish_t4_after_segment_exit -> Vm::run_completion` on captured non-number `cold_binary` (`value !== undefined` against UMD-captured `var undefined;`); pre-freeze iMac R2 screen `20261215T122906Z-t082-wave8-screen-r2` (`bb02e73a`) measured `development/lodash/transform` `0.8131x` wall / `0.7997x` insns, `development/immutable/persistent` `0.9739x` wall / `0.9488x` insns, `development/moment/dates` `0.9663x` wall / `0.9804x` insns, `date-format-xparb` `0.9065x` wall / `0.8859x` insns, `string-validate-input` `0.8869x` wall / `0.8706x` insns, `string-base64` `0.8166x` wall / `0.7943x` insns, Broad `1.0000x` insns, ALL87 `0.9852x` insns / `0.9956x` wall."
+    }
+  ],
+  "fast_gate": {
+    "target_ids": [
+      "development/lodash/transform"
+    ],
+    "target_max_candidate_over_base": 0.95,
+    "max_attempts": 2
+  },
+  "promotion_gate": {
+    "require_complete_broad": true,
+    "require_complete_external": true,
+    "require_test262_zero_gap": true
+  },
+  "layout_gate": {
+    "policy_path": "benchmarks/policies/imac-x86_64-rust1.95-fat1-layout-v8.json",
+    "policy_sha256": "639016daf92c61fb3b4c4c16030148127627fa819bf4441465313cf5701bebb5",
+    "mechanism_class": "cpu-work",
+    "memory_wall_targets": [],
+    "panel_required": true,
+    "panel_pairs": 5,
+    "held_out_pairs": 30,
+    "formal_blocks": 30
+  }
+}
