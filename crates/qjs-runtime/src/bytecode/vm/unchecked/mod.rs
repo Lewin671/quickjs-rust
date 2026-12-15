@@ -1550,20 +1550,6 @@ impl<'s, 'r> RegWindow<'s, 'r> {
         // `tables.regs_len` contiguous `Value` slots for the borrow duration.
         unsafe { std::slice::from_raw_parts_mut(self.base.as_ptr(), tables.regs_len) }
     }
-
-    /// Reconstructs `&mut [Value]` directly from `frame.width()` without
-    /// loading `VerifiedInsts` tables (used by out-of-line `PromotedGlobalsCache`
-    /// fast paths).
-    #[inline(always)]
-    pub(super) fn as_frame_slice_mut(&mut self, frame: FrameRef<'s, '_>) -> &mut [Value] {
-        let len = usize::from(frame.width());
-        #[cfg(debug_assertions)]
-        debug_assert_eq!(len, self.len);
-        // SAFETY: `Brand<'s>` ties `frame` to the same active `ExecFrame` from
-        // which `self.base` and `self.len` (`usize::from(frame.width())`) were
-        // constructed at `enter_segment` / `apply_regs`.
-        unsafe { std::slice::from_raw_parts_mut(self.base.as_ptr(), len) }
-    }
 }
 
 /// Verified table view backed by the single co-owned [`VerifiedInsts`]
