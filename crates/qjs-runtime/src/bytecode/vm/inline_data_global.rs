@@ -336,9 +336,83 @@ fn try_fast_global_op_promoted<'s, 'c>(
         };
     }
     let num_off = crate::value::DoubleOffset::pinned();
+    let promoted_cache = frame.promoted_globals();
+    if let Some(promoted) = promoted_cache {
+        let regs_slice = regs.as_frame_slice_mut(frame);
+        match raw.op {
+            RegOp::LoadGlobal => {
+                if let Some(cell_bits) = promoted.extra_slot(raw.imm as usize) {
+                    store_number_slot_pinned(
+                        &mut regs_slice[usize::from(raw.a)],
+                        f64::from_bits(cell_bits.get()),
+                        num_off,
+                    );
+                    return true;
+                }
+            }
+            RegOp::StoreGlobalStrict => {
+                if let Some(cell_bits) = promoted.extra_slot(raw.imm as usize) {
+                    if let Some(n) = regs_slice[usize::from(raw.a)].as_number_pinned(num_off) {
+                        cell_bits.set(n.to_bits());
+                        return true;
+                    }
+                    return false;
+                }
+            }
+            RegOp::StoreLocalOrGlobalSloppy => {
+                let cidx = raw.imm as usize;
+                if let Some(cell_bits) = promoted.extra_slot(cidx) {
+                    #[cfg(debug_assertions)]
+                    {
+                        let cache = &frame.bytecode().reg_code.global_caches()[cidx];
+                        let fslot = raw.b;
+                        let active = frame.active_ref().get();
+                        debug_assert!(
+                            cache.sloppy_fallback_slot == fslot
+                                && usize::from(fslot) < 128
+                                && (active.local_init_mask & (1_u128 << fslot)) == 0
+                        );
+                    }
+                    if let Some(n) = regs_slice[usize::from(raw.a)].as_number_pinned(num_off) {
+                        cell_bits.set(n.to_bits());
+                        return true;
+                    }
+                    return false;
+                }
+            }
+            RegOp::BinaryGlobal if raw.imm >= 2 && raw.imm != 3 && (raw.flags >> 5) == 1 => {
+                let lhs_cidx = raw.b as usize;
+                if let Some(cell_bits) = promoted.extra_slot(lhs_cidx) {
+                    #[cfg(debug_assertions)]
+                    if raw.imm == 4 {
+                        let lhs_cache = &frame.bytecode().reg_code.global_caches()[lhs_cidx];
+                        let fslot = raw.a;
+                        let active = frame.active_ref().get();
+                        debug_assert!(
+                            lhs_cache.sloppy_fallback_slot == fslot
+                                && usize::from(fslot) < 128
+                                && (active.local_init_mask & (1_u128 << fslot)) == 0
+                        );
+                    }
+                    let rhs_idx = usize::from(raw.c);
+                    if frame.active_ref().get().fast_read_slot_hot(rhs_idx)
+                        && let Some(right) = regs_slice[rhs_idx].as_number_pinned(num_off)
+                        && let Some(n) = fast_binary_global_number(
+                            raw.flags & 0x1f,
+                            f64::from_bits(cell_bits.get()),
+                            right,
+                        )
+                    {
+                        cell_bits.set(n.to_bits());
+                        return true;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
     let active = frame.active_ref().get();
     let mask = promoted_slots_mask(active);
-    let promoted_cache = frame.promoted_globals();
     let tables = frame.tables();
     let regs_slice = regs.as_slice_mut(&tables);
     let reg_code = &frame.bytecode().reg_code;

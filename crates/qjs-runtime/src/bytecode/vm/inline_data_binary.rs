@@ -16,8 +16,8 @@ use super::{
 use crate::Value;
 use crate::binding::BindingCell;
 use crate::bytecode::frame_bank::{
-    CLEAN_GLOBAL_SCRIPT, FAST_CAPTURED_CELLS, FAST_RECEIVED_INDEX_BITS, HAS_MODULE_IMPORTS,
-    clear_slot, store_bool_slot, store_number_slot, store_slot,
+    CLEAN_GLOBAL_SCRIPT, FAST_CAPTURED_CELLS, FAST_RECEIVED_INDEX_BITS, HAS_GLOBAL_ROOT,
+    HAS_MODULE_IMPORTS, clear_slot, store_bool_slot, store_number_slot, store_slot,
 };
 use crate::bytecode::reg_code::{
     FLAG_BIN_ASSIGN_DST, FLAG_BIN_CONST_STATIC, FLAG_BIN_LHS_LOCAL, FLAG_BIN_OP_MASK,
@@ -107,7 +107,10 @@ pub(in crate::bytecode::vm) fn try_binary_slow<'s, 'c>(
     let active = frame.active_ref().get();
     let meta = frame.meta();
     let raw = inst.raw();
-    try_binary_slow_inline(regs, active, meta, raw.a, raw.b, raw.c, raw.flags)
+    if try_binary_slow_inline(regs, active, meta, raw.a, raw.b, raw.c, raw.flags) {
+        return true;
+    }
+    try_binary_non_number_slow(regs, active, meta, raw.a, raw.b, raw.c, raw.flags)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -185,7 +188,8 @@ pub(in crate::bytecode::vm) fn try_binary_const_slow<'s, 'c>(
     let active = frame.active_ref().get();
     let meta = frame.meta();
     let raw = inst.raw();
-    try_binary_const_slow_inline(
+    let flags = raw.flags & !FLAG_BIN_CONST_STATIC;
+    if try_binary_const_slow_inline(
         regs,
         active,
         meta,
@@ -193,7 +197,19 @@ pub(in crate::bytecode::vm) fn try_binary_const_slow<'s, 'c>(
         raw.a,
         raw.b,
         raw.c as usize,
-        raw.flags & !FLAG_BIN_CONST_STATIC,
+        flags,
+    ) {
+        return true;
+    }
+    try_binary_const_non_number_slow(
+        regs,
+        active,
+        meta,
+        tables.constants(),
+        raw.a,
+        raw.b,
+        raw.c as usize,
+        flags,
     )
 }
 
@@ -408,9 +424,24 @@ fn try_binary_miss_cold<'s, 'c>(
         active.fast_read_opt_two_hot(raw.b as usize, lhs_local, raw.c as usize, rhs_local)
             && (!assign_dst || active.fast_assign_slot_hot(raw.a as usize));
     if fast_ok {
+        if raw.op == RegOp::Add
+            && let Some(handled) = try_fast_string_concat_binary(
+                regs,
+                meta.header_flags(),
+                inst.followed_by_compound_string_store(),
+                raw.a,
+                raw.b,
+                raw.c,
+                flags,
+            )
+        {
+            return handled;
+        }
         try_non_number_binary_fast(regs, raw.a, raw.b, raw.c, flags)
+    } else if try_binary_slow_inline(regs, active, meta, raw.a, raw.b, raw.c, flags) {
+        true
     } else {
-        try_binary_slow_inline(regs, active, meta, raw.a, raw.b, raw.c, flags)
+        try_binary_non_number_slow(regs, active, meta, raw.a, raw.b, raw.c, flags)
     }
 }
 
@@ -483,9 +514,34 @@ fn try_binary_const_miss_cold<'s, 'c>(
     let fast_ok = (!lhs_local || active.fast_read_slot_hot(raw.b as usize))
         && (!assign_dst || active.fast_assign_slot_hot(raw.a as usize));
     if fast_ok {
+        if raw.op == RegOp::AddConst
+            && let Some(handled) = try_fast_string_concat_const(
+                regs,
+                constants,
+                meta.header_flags(),
+                inst.followed_by_compound_string_store(),
+                raw.a,
+                raw.b,
+                raw.c as usize,
+                flags,
+            )
+        {
+            return handled;
+        }
         try_binary_const_non_number(regs, constants, raw.a, raw.b, raw.c as usize, flags)
+    } else if try_binary_const_slow_inline(
+        regs,
+        active,
+        meta,
+        constants,
+        raw.a,
+        raw.b,
+        raw.c as usize,
+        flags,
+    ) {
+        true
     } else {
-        try_binary_const_slow_inline(
+        try_binary_const_non_number_slow(
             regs,
             active,
             meta,
@@ -607,13 +663,14 @@ pub(in crate::bytecode::vm) fn try_compare_jump_false_general<'s, 'c>(
         }
     {
         (eval_number_compare_code(l, r, op_code)?, true)
+    } else if let Some(cond) = try_compare_numbers_slow(
+        regs, active, meta, left_reg, right_reg, lhs_local, rhs_local, op_code,
+    ) {
+        (cond, true)
     } else {
-        (
-            try_compare_numbers_slow(
-                regs, active, meta, left_reg, right_reg, lhs_local, rhs_local, op_code,
-            )?,
-            true,
-        )
+        try_compare_non_number_slow(
+            regs, active, meta, left_reg, right_reg, lhs_local, rhs_local, op_code,
+        )?
     };
     let write_dst = !cond || !pop_fallthrough;
     if !prim {
@@ -739,19 +796,20 @@ pub(in crate::bytecode::vm) fn try_compare_const_jump_false_general<'s, 'c>(
         }
     {
         (eval_number_compare_code(left, right, op_code)?, true)
+    } else if let Some(cond) = try_compare_const_numbers_slow(
+        regs,
+        active,
+        meta,
+        constants,
+        left_reg as usize,
+        const_idx,
+        op_code,
+    ) {
+        (cond, true)
     } else {
-        (
-            try_compare_const_numbers_slow(
-                regs,
-                active,
-                meta,
-                constants,
-                left_reg as usize,
-                const_idx,
-                op_code,
-            )?,
-            true,
-        )
+        try_compare_const_non_number_slow(
+            regs, active, meta, constants, left_reg, lhs_local, const_idx, op_code,
+        )?
     };
     let write_dst = !cond || !pop_fallthrough;
     if !prim && !lhs_local && (!write_dst || dst != left_reg) {
@@ -863,4 +921,328 @@ pub(in crate::bytecode::vm) fn try_compare_global_const_numbers<'s, 'c>(
     let right = tables.const_at(inst.const_c()).as_number()?;
     let left = cache.try_load_number(meta.realm())?;
     eval_number_compare(left, right, decode_binary_op(inst.flags()))
+}
+
+/// Safe Phase-1 primitive string concatenation for `RegOp::Add` (`fast_ok`),
+/// preserving Phase-2 `prepare_*_string_reuse` in-place buffer reuse whenever
+/// a shared non-empty left string is headed for a compound assignment store.
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn try_fast_string_concat_binary(
+    regs: &mut [Value],
+    header_flags: u32,
+    followed_by_compound_store: bool,
+    dst: u16,
+    left_reg: u16,
+    right_reg: u16,
+    flags: u8,
+) -> Option<bool> {
+    let left = &regs[left_reg as usize];
+    let right = &regs[right_reg as usize];
+    if !(left.is_string() || right.is_string())
+        || !crate::bytecode::vm_string_append::is_appendable(left)
+        || !crate::bytecode::vm_string_append::is_appendable(right)
+    {
+        return None;
+    }
+    let lhs_local = (flags & FLAG_BIN_LHS_LOCAL) != 0;
+    let rhs_local = (flags & FLAG_BIN_RHS_LOCAL) != 0;
+    let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
+    let can_detach_fused_local =
+        assign_dst && lhs_local && dst == left_reg && (header_flags & HAS_GLOBAL_ROOT) == 0;
+    if let crate::ValueView::String(left_str) = left.view()
+        && left_str.len_units() > 0
+        && !left_str.is_unique()
+    {
+        if assign_dst {
+            if !can_detach_fused_local {
+                return Some(false);
+            }
+        } else if followed_by_compound_store {
+            return Some(false);
+        }
+    }
+    let move_left = !lhs_local || can_detach_fused_local;
+    let move_right = !rhs_local && left_reg != right_reg;
+    let (left_val, right_val) = if left_reg == right_reg {
+        let right_val = regs[right_reg as usize].clone();
+        let left_val = if move_left {
+            std::mem::replace(&mut regs[left_reg as usize], Value::undefined())
+        } else {
+            regs[left_reg as usize].clone()
+        };
+        (left_val, right_val)
+    } else {
+        let right_val = if move_right {
+            std::mem::replace(&mut regs[right_reg as usize], Value::undefined())
+        } else {
+            regs[right_reg as usize].clone()
+        };
+        let left_val = if move_left {
+            std::mem::replace(&mut regs[left_reg as usize], Value::undefined())
+        } else {
+            regs[left_reg as usize].clone()
+        };
+        (left_val, right_val)
+    };
+    match crate::bytecode::vm_string_append::concat_primitives(left_val, right_val) {
+        Ok(value) => {
+            if assign_dst {
+                crate::diagnostics::count!(authoritative_assign_local_hits);
+            }
+            store_slot(&mut regs[dst as usize], value);
+            Some(true)
+        }
+        Err((l, r)) => {
+            if move_left {
+                regs[left_reg as usize] = l;
+            }
+            if move_right {
+                regs[right_reg as usize] = r;
+            }
+            Some(false)
+        }
+    }
+}
+
+/// Safe Phase-1 primitive string concatenation for `RegOp::AddConst` (`fast_ok`),
+/// preserving Phase-2 compound buffer reuse whenever a shared non-empty left
+/// string precedes a compound store or targets a global-root local.
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn try_fast_string_concat_const(
+    regs: &mut [Value],
+    constants: &[Value],
+    header_flags: u32,
+    followed_by_compound_store: bool,
+    dst: u16,
+    left_reg: u16,
+    const_idx: usize,
+    flags: u8,
+) -> Option<bool> {
+    let right = constants.get(const_idx)?;
+    let left = &regs[left_reg as usize];
+    if !(left.is_string() || right.is_string())
+        || !crate::bytecode::vm_string_append::is_appendable(left)
+        || !crate::bytecode::vm_string_append::is_appendable(right)
+    {
+        return None;
+    }
+    let lhs_local = (flags & FLAG_BIN_LHS_LOCAL) != 0;
+    let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
+    let can_detach_fused_local =
+        assign_dst && lhs_local && dst == left_reg && (header_flags & HAS_GLOBAL_ROOT) == 0;
+    if let crate::ValueView::String(left_str) = left.view()
+        && left_str.len_units() > 0
+        && !left_str.is_unique()
+    {
+        if assign_dst {
+            if !can_detach_fused_local {
+                return Some(false);
+            }
+        } else if followed_by_compound_store {
+            return Some(false);
+        }
+    }
+    let move_left = !lhs_local || can_detach_fused_local;
+    let left_val = if move_left {
+        std::mem::replace(&mut regs[left_reg as usize], Value::undefined())
+    } else {
+        regs[left_reg as usize].clone()
+    };
+    let right_val = right.clone();
+    match crate::bytecode::vm_string_append::concat_primitives(left_val, right_val) {
+        Ok(value) => {
+            if assign_dst {
+                crate::diagnostics::count!(authoritative_assign_local_hits);
+            }
+            store_slot(&mut regs[dst as usize], value);
+            Some(true)
+        }
+        Err((l, _r)) => {
+            if move_left {
+                regs[left_reg as usize] = l;
+            }
+            Some(false)
+        }
+    }
+}
+
+#[inline(always)]
+fn read_slow_operand_value(
+    regs: &[Value],
+    active: &ActiveFrameCache,
+    meta: FrameMeta<'_>,
+    reg: u16,
+    is_local: bool,
+) -> Option<Value> {
+    if !is_local || (reg < 128 && (active.fast_read_locals & (1_u128 << reg)) != 0) {
+        return Some(crate::bytecode::vm_bindings::clone_local_value(
+            &regs[reg as usize],
+        ));
+    }
+    if let Some(val) = super::with_captured_local_ref(active, meta, reg as usize, |v| {
+        Some(crate::bytecode::vm_bindings::clone_local_value(v))
+    }) {
+        return Some(val);
+    }
+    if (meta.header_flags() & HAS_GLOBAL_ROOT) != 0
+        && meta.fast_global_guards(active)
+        && let Some(Some(cache)) = meta
+            .bytecode()
+            .reg_code
+            .local_global_caches
+            .get(reg as usize)
+    {
+        let mut out = Value::undefined();
+        if cache.try_load_into(meta.realm(), &mut out) {
+            return Some(out);
+        }
+    }
+    None
+}
+
+#[inline(always)]
+fn write_slow_binary_dst(
+    regs: &mut [Value],
+    active: &ActiveFrameCache,
+    meta: FrameMeta<'_>,
+    dst: u16,
+    assign_dst: bool,
+    value: Value,
+) -> Option<bool> {
+    if !assign_dst {
+        store_slot(&mut regs[dst as usize], value);
+        return Some(true);
+    }
+    if dst < 128 && (active.fast_assign_locals & (1_u128 << dst)) != 0 {
+        store_slot(&mut regs[dst as usize], value);
+        crate::diagnostics::count!(authoritative_assign_local_hits);
+        return Some(true);
+    }
+    let dst_idx = dst as usize;
+    let hf = meta.header_flags();
+    if (hf & FAST_CAPTURED_CELLS) != 0
+        && dst_idx < FAST_RECEIVED_INDEX_BITS
+        && has_realm_slot_bit(active.initialized_mutable_slots, dst_idx)
+    {
+        let idx = meta.bytecode().fast_received_index[dst_idx];
+        if idx != u8::MAX
+            && let Some(owner) = meta.callee_fn()
+            && let Some(cell) = owner.upvalues.get(usize::from(idx))
+        {
+            cell.replace_initialized_mutable(value);
+            return Some(false);
+        }
+    }
+    try_assign_captured_value(active, meta, dst_idx, value).then_some(false)
+}
+
+#[allow(clippy::too_many_arguments)]
+#[cold]
+#[inline(never)]
+fn try_binary_non_number_slow(
+    regs: &mut [Value],
+    active: &ActiveFrameCache,
+    meta: FrameMeta<'_>,
+    dst: u16,
+    left_reg: u16,
+    right_reg: u16,
+    flags: u8,
+) -> bool {
+    let op = decode_binary_op(flags & FLAG_BIN_OP_MASK);
+    let lhs_local = (flags & FLAG_BIN_LHS_LOCAL) != 0;
+    let rhs_local = (flags & FLAG_BIN_RHS_LOCAL) != 0;
+    let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
+    let Some(left) = read_slow_operand_value(regs, active, meta, left_reg, lhs_local) else {
+        return false;
+    };
+    let Some(right) = read_slow_operand_value(regs, active, meta, right_reg, rhs_local) else {
+        return false;
+    };
+    let Some(value) = crate::operations::eval_binary_without_env(&left, op, &right) else {
+        return false;
+    };
+    let Some(wrote_reg) = write_slow_binary_dst(regs, active, meta, dst, assign_dst, value) else {
+        return false;
+    };
+    if !rhs_local && (!wrote_reg || dst != right_reg) {
+        clear_slot(&mut regs[right_reg as usize]);
+    }
+    if !lhs_local && (!wrote_reg || dst != left_reg) {
+        clear_slot(&mut regs[left_reg as usize]);
+    }
+    true
+}
+
+#[allow(clippy::too_many_arguments)]
+#[cold]
+#[inline(never)]
+fn try_binary_const_non_number_slow(
+    regs: &mut [Value],
+    active: &ActiveFrameCache,
+    meta: FrameMeta<'_>,
+    constants: &[Value],
+    dst: u16,
+    left_reg: u16,
+    const_idx: usize,
+    flags: u8,
+) -> bool {
+    let op = decode_binary_op(flags & FLAG_BIN_OP_MASK);
+    let lhs_local = (flags & FLAG_BIN_LHS_LOCAL) != 0;
+    let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
+    let Some(right) = constants.get(const_idx) else {
+        return false;
+    };
+    let Some(left) = read_slow_operand_value(regs, active, meta, left_reg, lhs_local) else {
+        return false;
+    };
+    let Some(value) = crate::operations::eval_binary_without_env(&left, op, right) else {
+        return false;
+    };
+    let Some(wrote_reg) = write_slow_binary_dst(regs, active, meta, dst, assign_dst, value) else {
+        return false;
+    };
+    if !lhs_local && (!wrote_reg || dst != left_reg) {
+        clear_slot(&mut regs[left_reg as usize]);
+    }
+    true
+}
+
+#[allow(clippy::too_many_arguments)]
+#[cold]
+#[inline(never)]
+fn try_compare_non_number_slow(
+    regs: &[Value],
+    active: &ActiveFrameCache,
+    meta: FrameMeta<'_>,
+    left_reg: u16,
+    right_reg: u16,
+    lhs_local: bool,
+    rhs_local: bool,
+    op_code: u8,
+) -> Option<(bool, bool)> {
+    let left = read_slow_operand_value(regs, active, meta, left_reg, lhs_local)?;
+    let right = read_slow_operand_value(regs, active, meta, right_reg, rhs_local)?;
+    let cond = eval_non_number_compare_inline(&left, &right, op_code)?;
+    Some((cond, false))
+}
+
+#[allow(clippy::too_many_arguments)]
+#[cold]
+#[inline(never)]
+fn try_compare_const_non_number_slow(
+    regs: &[Value],
+    active: &ActiveFrameCache,
+    meta: FrameMeta<'_>,
+    constants: &[Value],
+    left_reg: u16,
+    lhs_local: bool,
+    const_idx: usize,
+    op_code: u8,
+) -> Option<(bool, bool)> {
+    let right = constants.get(const_idx)?;
+    let left = read_slow_operand_value(regs, active, meta, left_reg, lhs_local)?;
+    let cond = eval_non_number_compare_inline(&left, right, op_code)?;
+    Some((cond, false))
 }

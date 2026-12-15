@@ -761,6 +761,11 @@ impl<'s, 'c> ExecFrameRef<'s, 'c> {
     }
 
     #[inline(always)]
+    pub(in crate::bytecode::vm) fn width(&self) -> u16 {
+        self.get().width
+    }
+
+    #[inline(always)]
     pub(in crate::bytecode::vm) fn promoted_globals(
         &self,
     ) -> Option<&'c crate::bytecode::vm::promoted_globals::PromotedGlobalsCache> {

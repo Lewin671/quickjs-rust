@@ -990,6 +990,20 @@ impl ObjectRef {
         self.0.properties.borrow().prototype()
     }
 
+    /// Pure identity check for an ordinary object [[Prototype]] without cloning
+    /// `Prototype` (`HeapRc` refcount churn).
+    #[inline]
+    pub(crate) fn prototype_is_object_ptr(&self, expected: &ObjectRef) -> bool {
+        self.0.properties.borrow().prototype_is_object(expected)
+    }
+
+    /// True iff this object's [[Prototype]] slot is `null` (`None`), without
+    /// cloning `Prototype`.
+    #[inline]
+    pub(crate) fn prototype_is_none(&self) -> bool {
+        self.0.properties.borrow().prototype_ref().is_none()
+    }
+
     /// This object's [[Prototype]] when it is an ordinary object.
     ///
     /// Separate from `prototype_slot` because a property-read cache only ever

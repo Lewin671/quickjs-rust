@@ -1439,3 +1439,91 @@ fn verifies_call_operand_and_cache_bounds() {
         );
     }
 }
+
+#[test]
+fn non_term_inst_followed_by_compound_string_store_miri() {
+    // Direct AssignLocal after Add.
+    let direct = verify_with_counts(
+        vec![
+            RegInst::op_abc(RegOp::Add, 2, 0, 1),
+            RegInst::op_ab(RegOp::AssignLocal, 0, 2),
+            RegInst::op_a(RegOp::Return, 0),
+        ]
+        .into_boxed_slice(),
+        3,
+        0,
+        0,
+        0,
+        0,
+    )
+    .expect("direct store");
+    let mut regs = vec![Value::undefined(); 3];
+    let mut seen_direct = false;
+    enter_segment_fn(&mut regs, &direct, 0, |code, _regs, _tables, pc| {
+        let fetched = pc.fetch(
+            #[cfg(debug_assertions)]
+            code,
+        );
+        let inst = fetched.narrow::<{ RegOp::Add as u8 }>().as_non_term();
+        seen_direct = inst.followed_by_compound_string_store();
+        (0, SegmentTag::Miss, RegInst::new(RegOp::Unreachable))
+    });
+    assert!(seen_direct);
+
+    // Dup + BindingBoundary chain before StoreGlobalSloppy.
+    let chain = verify_with_counts(
+        vec![
+            RegInst::op_abc(RegOp::Add, 2, 0, 1),
+            RegInst::op_ab(RegOp::Dup, 2, 2),
+            RegInst::new(RegOp::BindingBoundary),
+            RegInst::full(RegOp::StoreGlobalSloppy, 0, 2, 0, 0, 0),
+            RegInst::op_a(RegOp::Return, 2),
+        ]
+        .into_boxed_slice(),
+        3,
+        0,
+        0,
+        0,
+        1,
+    )
+    .expect("chain store");
+    let mut seen_chain = false;
+    enter_segment_fn(&mut regs, &chain, 0, |code, _regs, _tables, pc| {
+        let fetched = pc.fetch(
+            #[cfg(debug_assertions)]
+            code,
+        );
+        let inst = fetched.narrow::<{ RegOp::Add as u8 }>().as_non_term();
+        seen_chain = inst.followed_by_compound_string_store();
+        (0, SegmentTag::Miss, RegInst::new(RegOp::Unreachable))
+    });
+    assert!(seen_chain);
+
+    // Dup + BindingBoundary followed by Return terminator (must NOT step past Return).
+    let term = verify_with_counts(
+        vec![
+            RegInst::op_abc(RegOp::Add, 2, 0, 1),
+            RegInst::op_ab(RegOp::Dup, 2, 2),
+            RegInst::new(RegOp::BindingBoundary),
+            RegInst::op_a(RegOp::Return, 2),
+        ]
+        .into_boxed_slice(),
+        3,
+        0,
+        0,
+        0,
+        0,
+    )
+    .expect("term");
+    let mut seen_term = true;
+    enter_segment_fn(&mut regs, &term, 0, |code, _regs, _tables, pc| {
+        let fetched = pc.fetch(
+            #[cfg(debug_assertions)]
+            code,
+        );
+        let inst = fetched.narrow::<{ RegOp::Add as u8 }>().as_non_term();
+        seen_term = inst.followed_by_compound_string_store();
+        (0, SegmentTag::Miss, RegInst::new(RegOp::Unreachable))
+    });
+    assert!(!seen_term);
+}

@@ -540,6 +540,37 @@ pub(crate) fn eval_binary_without_env(left: &Value, op: BinaryOp, right: &Value)
         BinaryOp::Instanceof => {
             return eval_instanceof_without_env(left, right).map(Value::boolean);
         }
+        BinaryOp::Add
+        | BinaryOp::Sub
+        | BinaryOp::Mul
+        | BinaryOp::Div
+        | BinaryOp::Rem
+        | BinaryOp::Pow
+        | BinaryOp::Shl
+        | BinaryOp::Shr
+        | BinaryOp::UShr
+        | BinaryOp::BitwiseAnd
+        | BinaryOp::BitwiseOr
+        | BinaryOp::BitwiseXor => {
+            // Only pure numeric/boolean/null/undefined primitives: excludes
+            // `Object` (which carries Symbol primitives whose `ToNumber` throws
+            // `TypeError` and objects with `ToPrimitive`), `BigInt`, and `String`.
+            let l = match left.view() {
+                crate::ValueView::Number(n) => n,
+                crate::ValueView::Boolean(b) => f64::from(u8::from(b)),
+                crate::ValueView::Null => 0.0,
+                crate::ValueView::Undefined => f64::NAN,
+                _ => return None,
+            };
+            let r = match right.view() {
+                crate::ValueView::Number(n) => n,
+                crate::ValueView::Boolean(b) => f64::from(u8::from(b)),
+                crate::ValueView::Null => 0.0,
+                crate::ValueView::Undefined => f64::NAN,
+                _ => return None,
+            };
+            return crate::bytecode::fast_number_binary_numbers(l, op, r);
+        }
         _ => return None,
     };
     Some(Value::boolean(if op == BinaryOp::Eq {
@@ -1733,5 +1764,46 @@ mod tests {
             out,
             Value::string_from_utf8("0000000000001110111001111|7|false:false:vv")
         );
+    }
+
+    #[test]
+    fn eval_binary_without_env_primitive_numeric_and_bitwise_preserves_symbol_bigint_object() {
+        use BinaryOp::*;
+        assert_eq!(
+            eval_binary_without_env(&Value::boolean(true), BitwiseOr, &Value::number(0.0)),
+            Some(Value::number(1.0))
+        );
+        assert_eq!(
+            eval_binary_without_env(&Value::null(), Add, &Value::boolean(true)),
+            Some(Value::number(1.0))
+        );
+        assert_eq!(
+            eval_binary_without_env(&Value::undefined(), BitwiseOr, &Value::number(0.0)),
+            Some(Value::number(0.0))
+        );
+        assert_eq!(
+            eval_binary_without_env(&Value::boolean(false), Shl, &Value::number(1.0)),
+            Some(Value::number(0.0))
+        );
+        let add_undef = eval_binary_without_env(&Value::undefined(), Add, &Value::number(1.0))
+            .expect("undefined + 1 is NaN");
+        assert!(add_undef.as_number().is_some_and(f64::is_nan));
+
+        let sym = crate::eval("Symbol('num')").expect("symbol");
+        let obj = crate::eval("({ valueOf() { return 2; } })").expect("object");
+        let bi = crate::eval("1n").expect("bigint");
+        let s = Value::string_from_utf8("2");
+        for blocked in [&sym, &obj, &bi, &s] {
+            for op in [Add, Sub, Mul, BitwiseOr, Shl] {
+                assert_eq!(
+                    eval_binary_without_env(blocked, op, &Value::number(1.0)),
+                    None
+                );
+                assert_eq!(
+                    eval_binary_without_env(&Value::number(1.0), op, blocked),
+                    None
+                );
+            }
+        }
     }
 }

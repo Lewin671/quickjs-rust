@@ -1072,6 +1072,45 @@ impl<'s, 'c> NonTermInst<'s, 'c> {
             brand: self.brand,
         }
     }
+
+    /// Returns `true` iff the next instruction after `self` (skipping any
+    /// `RegOp::Dup | RegOp::BindingBoundary` non-terminators) is an unfused
+    /// compound-assignment store whose Phase-2 `Add` handler runs
+    /// `prepare_compound_string_reuse`.
+    #[inline(always)]
+    pub(super) fn followed_by_compound_string_store(&self) -> bool {
+        const {
+            assert!(
+                !op_spec(RegOp::Dup).terminator && !op_spec(RegOp::BindingBoundary).terminator,
+                "compound string lookahead only skips non-terminators"
+            );
+        }
+        // SAFETY: `VerifiedInsts::verify_with_static_proof` proves the last
+        // instruction of every non-empty verified slice is a terminator, and
+        // `NonTermInst` is constructed solely for non-terminators, so
+        // `self.ptr.add(1)` is strictly inside `[code.base, code.base + len)`.
+        // Advancing past `Dup` / `BindingBoundary` (both non-terminators) can
+        // never step past the slice's trailing terminator.
+        unsafe {
+            let mut next = self.ptr.add(1);
+            loop {
+                #[cfg(debug_assertions)]
+                debug_assert!(next < self.code_end);
+                let op = (*next).op;
+                if matches!(op, RegOp::Dup | RegOp::BindingBoundary) {
+                    next = next.add(1);
+                } else {
+                    return matches!(
+                        op,
+                        RegOp::AssignLocal
+                            | RegOp::StoreGlobalStrict
+                            | RegOp::StoreGlobalSloppy
+                            | RegOp::StoreLocalOrGlobalSloppy
+                    );
+                }
+            }
+        }
+    }
 }
 
 impl<'s, 'c> FetchedInst<'s, 'c> {
@@ -1510,6 +1549,20 @@ impl<'s, 'r> RegWindow<'s, 'r> {
         // `enter_segment` call as `self`, so `self.base` is valid for
         // `tables.regs_len` contiguous `Value` slots for the borrow duration.
         unsafe { std::slice::from_raw_parts_mut(self.base.as_ptr(), tables.regs_len) }
+    }
+
+    /// Reconstructs `&mut [Value]` directly from `frame.width()` without
+    /// loading `VerifiedInsts` tables (used by out-of-line `PromotedGlobalsCache`
+    /// fast paths).
+    #[inline(always)]
+    pub(super) fn as_frame_slice_mut(&mut self, frame: FrameRef<'s, '_>) -> &mut [Value] {
+        let len = usize::from(frame.width());
+        #[cfg(debug_assertions)]
+        debug_assert_eq!(len, self.len);
+        // SAFETY: `Brand<'s>` ties `frame` to the same active `ExecFrame` from
+        // which `self.base` and `self.len` (`usize::from(frame.width())`) were
+        // constructed at `enter_segment` / `apply_regs`.
+        unsafe { std::slice::from_raw_parts_mut(self.base.as_ptr(), len) }
     }
 }
 

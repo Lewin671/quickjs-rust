@@ -1792,7 +1792,7 @@ pub(super) fn eval_number_binary_into(
 
 /// Evaluates a binary operation whose operands are already known to be
 /// ECMAScript Numbers. Used by non-hot slow-path helpers.
-pub(super) fn fast_number_binary_numbers(left: f64, op: BinaryOp, right: f64) -> Option<Value> {
+pub(crate) fn fast_number_binary_numbers(left: f64, op: BinaryOp, right: f64) -> Option<Value> {
     let mut out = Value::undefined();
     if eval_number_binary_into(&mut out, left, op, right) {
         Some(out)

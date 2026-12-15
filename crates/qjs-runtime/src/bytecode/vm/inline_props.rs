@@ -627,15 +627,12 @@ fn realm_array_has_no_index_hazard(realm: &Realm, elements: &crate::ArrayRef) ->
     else {
         return false;
     };
-    elements.uses_prototype_object(array_prototype)
-        && matches!(
-            array_prototype.prototype_slot(),
-            Some(crate::Prototype::Object(ref prototype))
-                if prototype.ptr_eq(object_prototype)
-        )
-        && object_prototype.prototype_slot().is_none()
-        && !array_prototype.has_own_index_property()
+    !array_prototype.has_own_index_property()
         && !object_prototype.has_own_index_property()
+        && (elements.has_default_seed_no_own_props(realm)
+            || elements.uses_prototype_object(array_prototype))
+        && array_prototype.prototype_is_object_ptr(object_prototype)
+        && object_prototype.prototype_is_none()
 }
 
 #[inline(always)]

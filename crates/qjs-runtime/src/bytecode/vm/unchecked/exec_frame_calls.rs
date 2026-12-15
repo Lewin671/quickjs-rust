@@ -246,15 +246,16 @@ impl<'c> ExecCtx<'c> {
                 let is_stable_upvalue = callee_slot < 64
                     && ((&*cur.bytecode).stable_readonly_upvalue_slots & (1_u64 << callee_slot))
                         != 0;
+                let can_self_rec = (cur.flags & SELF_REC_MASK) == EXEC_STATIC_ACTIVE;
                 let resolved = {
                     let guard = cell.borrow_state();
                     if let crate::binding::BindingState::Initialized(val) = &*guard
                         && let Some(f) = val.as_function()
                     {
                         let plan = f.frame_call_plan.get();
-                        let self_borrowed_slot = if f.address() == owner.address()
+                        let self_borrowed_slot = if can_self_rec
+                            && f.address() == owner.address()
                             && (plan & PLAN_PLAIN_NO_RECV_FAST) != 0
-                            && (cur.flags & SELF_REC_MASK) == EXEC_STATIC_ACTIVE
                         {
                             let fn_addr = f.address();
                             let cur_slot = cur.aux_or_written();
@@ -351,7 +352,7 @@ impl<'c> ExecCtx<'c> {
                         return self.push_borrowed_static_callee_frame(
                             frame_ptr,
                             after_pc,
-                            desc,
+                            &desc,
                             BORROWED_CALLER_UPVALUE_FLAG | u32::from(idx),
                             raw,
                         );
@@ -778,7 +779,7 @@ impl<'c> ExecCtx<'c> {
                             return self.push_borrowed_static_callee_frame(
                                 frame_ptr,
                                 after_pc,
-                                desc,
+                                &desc,
                                 BORROWED_GLOBAL_CACHE_FLAG | (str_idx as u32),
                                 raw,
                             );
@@ -835,7 +836,7 @@ impl<'c> ExecCtx<'c> {
         &self,
         frame_ptr: *mut ExecFrame,
         after_pc: AfterPc<'s>,
-        desc: BorrowedStaticCallee,
+        desc: &BorrowedStaticCallee,
         aux_tag: u32,
         raw: &RegInst,
     ) -> Option<ExecFrameRef<'s, 'c>> {
@@ -1499,25 +1500,9 @@ pub(super) unsafe fn move_args_5_to_8(src: *mut Value, dst: *mut Value, count: u
                 "move_args_5_to_8 requires Undefined destination slots"
             );
         }
-        std::ptr::copy_nonoverlapping(src, dst, 4);
-        src.write(Value::undefined());
-        src.add(1).write(Value::undefined());
-        src.add(2).write(Value::undefined());
-        src.add(3).write(Value::undefined());
-
-        std::ptr::copy_nonoverlapping(src.add(4), dst.add(4), 1);
-        src.add(4).write(Value::undefined());
-        if count >= 6 {
-            std::ptr::copy_nonoverlapping(src.add(5), dst.add(5), 1);
-            src.add(5).write(Value::undefined());
-            if count >= 7 {
-                std::ptr::copy_nonoverlapping(src.add(6), dst.add(6), 1);
-                src.add(6).write(Value::undefined());
-                if count == 8 {
-                    std::ptr::copy_nonoverlapping(src.add(7), dst.add(7), 1);
-                    src.add(7).write(Value::undefined());
-                }
-            }
+        std::ptr::copy_nonoverlapping(src, dst, count);
+        for i in 0..count {
+            src.add(i).write(Value::undefined());
         }
     }
 }
