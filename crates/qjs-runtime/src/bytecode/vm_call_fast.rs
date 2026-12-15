@@ -1243,7 +1243,18 @@ impl Vm<'_, '_> {
 
 #[cfg(test)]
 thread_local! {
+    static GUARDED_MATH_UNARY_HITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static GUARDED_MATH_BINARY_HITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn reset_guarded_math_unary_hits() {
+    GUARDED_MATH_UNARY_HITS.with(|hits| hits.set(0));
+}
+
+#[cfg(test)]
+pub(super) fn guarded_math_unary_hits() -> usize {
+    GUARDED_MATH_UNARY_HITS.with(std::cell::Cell::get)
 }
 
 #[cfg(test)]
@@ -1254,6 +1265,79 @@ pub(super) fn reset_guarded_math_binary_hits() {
 #[cfg(test)]
 pub(super) fn guarded_math_binary_hits() -> usize {
     GUARDED_MATH_BINARY_HITS.with(std::cell::Cell::get)
+}
+
+#[inline]
+pub(super) fn try_guarded_math_unary_in_regs(
+    regs: &mut [Value],
+    dst: u16,
+    base: u16,
+    discard: bool,
+) -> bool {
+    let b = usize::from(base);
+    let Some([recv_slot, callee_slot, arg_slot]) = regs.get_mut(b..b + 3) else {
+        return false;
+    };
+    if recv_slot.is_undefined() {
+        let Some(code) = callee_slot.as_number() else {
+            return false;
+        };
+        let Some(native) = super::reg_code::guarded_math_unary_from_code(code as u8) else {
+            return false;
+        };
+        let Some(argument) = arg_slot.as_number() else {
+            return false;
+        };
+        let Some(result) = super::vm_call::math_unary(native, argument) else {
+            return false;
+        };
+        let old_arg = std::mem::replace(arg_slot, Value::undefined());
+        debug_assert!(!old_arg.is_heap_value());
+        std::mem::forget(old_arg);
+        let old_callee = std::mem::replace(callee_slot, Value::undefined());
+        debug_assert!(!old_callee.is_heap_value());
+        std::mem::forget(old_callee);
+        if !discard {
+            if dst == base {
+                let old_recv = std::mem::replace(recv_slot, Value::number(result));
+                debug_assert!(!old_recv.is_heap_value());
+                std::mem::forget(old_recv);
+            } else {
+                let dst_slot = &mut regs[usize::from(dst)];
+                if !dst_slot.overwrite_if_number(result) {
+                    store_number_slot(dst_slot, result);
+                }
+            }
+        }
+        #[cfg(test)]
+        GUARDED_MATH_UNARY_HITS.with(|hits| hits.set(hits.get() + 1));
+        return true;
+    }
+    if let Some(function) = callee_slot.as_function()
+        && let Some(native) = function.native_kind()
+        && let Some(argument) = arg_slot.as_number()
+        && let Some(result) = super::vm_call::math_unary(native, argument)
+    {
+        let old_arg = std::mem::replace(arg_slot, Value::undefined());
+        debug_assert!(!old_arg.is_heap_value());
+        std::mem::forget(old_arg);
+        clear_slot(callee_slot);
+        if discard {
+            clear_slot(recv_slot);
+        } else if dst == base {
+            store_number_slot(recv_slot, result);
+        } else {
+            clear_slot(recv_slot);
+            let dst_slot = &mut regs[usize::from(dst)];
+            if !dst_slot.overwrite_if_number(result) {
+                store_number_slot(dst_slot, result);
+            }
+        }
+        #[cfg(test)]
+        GUARDED_MATH_UNARY_HITS.with(|hits| hits.set(hits.get() + 1));
+        return true;
+    }
+    false
 }
 
 #[inline(always)]
@@ -1290,11 +1374,50 @@ fn eval_guarded_math_binary(op: GuardedMathBinaryOp, a: f64, b: f64) -> f64 {
 /// (`imm == 2`), invoked via `vm_call::try_guarded_math_in_regs`.
 #[inline(never)]
 pub(super) fn try_guarded_math_binary_in_regs(regs: &mut [Value], inst: &RegInst) -> bool {
-    let Some(op) = GuardedMathBinaryOp::from_code(inst.flags & FLAG_MATH_BIN_OP_MASK) else {
-        return false;
-    };
     let base = usize::from(inst.b);
     let Some([recv_slot, callee_slot, arg0_slot, arg1_slot]) = regs.get_mut(base..base + 4) else {
+        return false;
+    };
+    if recv_slot.is_undefined() {
+        let Some(code) = callee_slot.as_number() else {
+            return false;
+        };
+        let Some(op) = GuardedMathBinaryOp::from_code(code as u8) else {
+            return false;
+        };
+        let Some(a) = arg0_slot.as_number() else {
+            return false;
+        };
+        let Some(b) = arg1_slot.as_number() else {
+            return false;
+        };
+        let result = eval_guarded_math_binary(op, a, b);
+        let old_b = std::mem::replace(arg1_slot, Value::undefined());
+        debug_assert!(!old_b.is_heap_value());
+        std::mem::forget(old_b);
+        let old_a = std::mem::replace(arg0_slot, Value::undefined());
+        debug_assert!(!old_a.is_heap_value());
+        std::mem::forget(old_a);
+        let old_callee = std::mem::replace(callee_slot, Value::undefined());
+        debug_assert!(!old_callee.is_heap_value());
+        std::mem::forget(old_callee);
+        if (inst.flags & 0x40) == 0 {
+            if inst.a == inst.b {
+                let old_recv = std::mem::replace(recv_slot, Value::number(result));
+                debug_assert!(!old_recv.is_heap_value());
+                std::mem::forget(old_recv);
+            } else {
+                let dst_slot = &mut regs[usize::from(inst.a)];
+                if !dst_slot.overwrite_if_number(result) {
+                    store_number_slot(dst_slot, result);
+                }
+            }
+        }
+        #[cfg(test)]
+        GUARDED_MATH_BINARY_HITS.with(|hits| hits.set(hits.get() + 1));
+        return true;
+    }
+    let Some(op) = GuardedMathBinaryOp::from_code(inst.flags & FLAG_MATH_BIN_OP_MASK) else {
         return false;
     };
     let Some(function) = callee_slot.as_function() else {
@@ -1331,6 +1454,54 @@ pub(super) fn try_guarded_math_binary_in_regs(regs: &mut [Value], inst: &RegInst
     #[cfg(test)]
     GUARDED_MATH_BINARY_HITS.with(|hits| hits.set(hits.get() + 1));
     true
+}
+
+impl Vm<'_, '_> {
+    /// Slow coercion fallback when `GetMethodNamed(FLAG_GET_METHOD_GUARDED_MATH_*)`
+    /// wrote a zero-refcount sentinel (`recv == undefined`, `callee == code`),
+    /// preserving exact ECMA-262 left-to-right `ToNumber` order and exceptions.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn eval_guarded_math_sentinel(
+        &mut self,
+        inst: RegInst,
+    ) -> Result<Option<FrameExit>, RuntimeError> {
+        let base = inst.b;
+        let discard = (inst.flags & 0x40) != 0;
+        let tag = self.take_reg(base + 1);
+        let code = tag.as_number().expect("guarded math sentinel tag") as u8;
+        if inst.imm == 1 {
+            let arg = self.take_reg(base + 2);
+            let native = super::reg_code::guarded_math_unary_from_code(code)
+                .expect("valid guarded math unary sentinel");
+            let num_res = self.with_context(|env| crate::conversion::to_number_with_env(arg, env));
+            let Some(num) = self.handle_runtime_result(num_res)? else {
+                return Ok(None);
+            };
+            let result = super::vm_call::math_unary(native, num)
+                .expect("guarded math unary sentinel must map to unary op");
+            if !discard {
+                self.write_reg(inst.a, Value::number(result));
+            }
+            return Ok(None);
+        }
+        let arg0 = self.take_reg(base + 2);
+        let arg1 = self.take_reg(base + 3);
+        let op = GuardedMathBinaryOp::from_code(code).expect("valid guarded math binary sentinel");
+        let a_res = self.with_context(|env| crate::conversion::to_number_with_env(arg0, env));
+        let Some(a) = self.handle_runtime_result(a_res)? else {
+            return Ok(None);
+        };
+        let b_res = self.with_context(|env| crate::conversion::to_number_with_env(arg1, env));
+        let Some(b) = self.handle_runtime_result(b_res)? else {
+            return Ok(None);
+        };
+        let result = eval_guarded_math_binary(op, a, b);
+        if !discard {
+            self.write_reg(inst.a, Value::number(result));
+        }
+        Ok(None)
+    }
 }
 
 #[cfg(test)]

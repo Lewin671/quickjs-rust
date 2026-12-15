@@ -112,10 +112,113 @@ pub(super) const FLAG_UPDATE_PRODUCE_VALUE: u8 = 0x02;
 pub(super) const FLAG_UPDATE_POSTFIX: u8 = 0x04;
 pub(super) const FLAG_UPDATE_STATIC: u8 = 0x80;
 
+// Flag bit layout for `RegOp::GetMethodNamed`.
+/// Receiver is resolved from `global_caches[inst.c]` (`inst.b == NO_REG`,
+/// writing receiver to `inst.a` and callee to `inst.a + 1`).
+pub(super) const FLAG_GET_METHOD_GLOBAL_RECV: u8 = 0x01;
+/// Paired with a same-block 1-arg `CallResolvedGuardedMathUnary`; allows
+/// zero-refcount sentinel encoding (`recv = undefined`, `callee = unary code`).
+pub(super) const FLAG_GET_METHOD_GUARDED_MATH_UNARY: u8 = 0x02;
+/// Paired with a same-block 2-arg `CallResolvedGuardedMathUnary`; allows
+/// zero-refcount sentinel encoding (`recv = undefined`, `callee = binary code`).
+pub(super) const FLAG_GET_METHOD_GUARDED_MATH_BINARY: u8 = 0x04;
+
 // Flag bit layout for `RegOp::CallLocal` and `RegOp::CallGlobal`
-// (low 2 bits encode `argc` in `0..=2`, bit 6 (`0x40`) encodes `discard`).
+// (when `FLAG_CALL_CONTIGUOUS_TEMPS` is 0: low 2 bits encode `argc` in `0..=2`,
+//  bits 3/4 mark temp arg0/arg1; when `FLAG_CALL_CONTIGUOUS_TEMPS` is set:
+//  `argc` in `3..=MAX_CONTIGUOUS_CALL_ARGC` is stored in `c` for `CallLocal`
+//  and `b` for `CallGlobal`, with arguments in `dst + 1 .. dst + 1 + argc`;
+//  bit 6 (`0x40`) always encodes `discard`).
 pub(super) const FLAG_CALL_ARG0_TEMP: u8 = 0x08;
 pub(super) const FLAG_CALL_ARG1_TEMP: u8 = 0x10;
+pub(super) const FLAG_CALL_CONTIGUOUS_TEMPS: u8 = 0x20;
+pub(super) const MAX_CONTIGUOUS_CALL_ARGC: usize = 16;
+
+#[inline(always)]
+pub(in crate::bytecode) const fn call_local_or_global_argc(inst: &RegInst) -> usize {
+    if (inst.flags & FLAG_CALL_CONTIGUOUS_TEMPS) != 0 {
+        if matches!(inst.op, RegOp::CallLocal) {
+            inst.c as usize
+        } else {
+            inst.b as usize
+        }
+    } else {
+        (inst.flags & 0x03) as usize
+    }
+}
+
+pub(super) const GUARDED_MATH_UNARY_NATIVES: [crate::NativeFunction; 27] = [
+    crate::NativeFunction::MathAbs,
+    crate::NativeFunction::MathSqrt,
+    crate::NativeFunction::MathFloor,
+    crate::NativeFunction::MathCeil,
+    crate::NativeFunction::MathTrunc,
+    crate::NativeFunction::MathRound,
+    crate::NativeFunction::MathSin,
+    crate::NativeFunction::MathCos,
+    crate::NativeFunction::MathTan,
+    crate::NativeFunction::MathExp,
+    crate::NativeFunction::MathLog,
+    crate::NativeFunction::MathAcos,
+    crate::NativeFunction::MathAcosh,
+    crate::NativeFunction::MathAsin,
+    crate::NativeFunction::MathAsinh,
+    crate::NativeFunction::MathAtan,
+    crate::NativeFunction::MathAtanh,
+    crate::NativeFunction::MathCbrt,
+    crate::NativeFunction::MathCosh,
+    crate::NativeFunction::MathExpm1,
+    crate::NativeFunction::MathLog1p,
+    crate::NativeFunction::MathLog10,
+    crate::NativeFunction::MathLog2,
+    crate::NativeFunction::MathSinh,
+    crate::NativeFunction::MathTanh,
+    crate::NativeFunction::MathSign,
+    crate::NativeFunction::MathFround,
+];
+
+#[inline(always)]
+pub(super) const fn guarded_math_unary_code(native: crate::NativeFunction) -> Option<u8> {
+    match native {
+        crate::NativeFunction::MathAbs => Some(0),
+        crate::NativeFunction::MathSqrt => Some(1),
+        crate::NativeFunction::MathFloor => Some(2),
+        crate::NativeFunction::MathCeil => Some(3),
+        crate::NativeFunction::MathTrunc => Some(4),
+        crate::NativeFunction::MathRound => Some(5),
+        crate::NativeFunction::MathSin => Some(6),
+        crate::NativeFunction::MathCos => Some(7),
+        crate::NativeFunction::MathTan => Some(8),
+        crate::NativeFunction::MathExp => Some(9),
+        crate::NativeFunction::MathLog => Some(10),
+        crate::NativeFunction::MathAcos => Some(11),
+        crate::NativeFunction::MathAcosh => Some(12),
+        crate::NativeFunction::MathAsin => Some(13),
+        crate::NativeFunction::MathAsinh => Some(14),
+        crate::NativeFunction::MathAtan => Some(15),
+        crate::NativeFunction::MathAtanh => Some(16),
+        crate::NativeFunction::MathCbrt => Some(17),
+        crate::NativeFunction::MathCosh => Some(18),
+        crate::NativeFunction::MathExpm1 => Some(19),
+        crate::NativeFunction::MathLog1p => Some(20),
+        crate::NativeFunction::MathLog10 => Some(21),
+        crate::NativeFunction::MathLog2 => Some(22),
+        crate::NativeFunction::MathSinh => Some(23),
+        crate::NativeFunction::MathTanh => Some(24),
+        crate::NativeFunction::MathSign => Some(25),
+        crate::NativeFunction::MathFround => Some(26),
+        _ => None,
+    }
+}
+
+#[inline(always)]
+pub(super) const fn guarded_math_unary_from_code(code: u8) -> Option<crate::NativeFunction> {
+    if (code as usize) < GUARDED_MATH_UNARY_NATIVES.len() {
+        Some(GUARDED_MATH_UNARY_NATIVES[code as usize])
+    } else {
+        None
+    }
+}
 
 // Flag bit layout for `RegOp::CallResolvedGuardedMathUnary` with `imm == 2`
 // (low 3 bits encode [`GuardedMathBinaryOp`], bit 6 (`0x40`) encodes `discard`).
@@ -165,6 +268,18 @@ impl GuardedMathBinaryOp {
             Self::Atan2 => crate::NativeFunction::MathAtan2,
             Self::Min => crate::NativeFunction::MathMin,
             Self::Max => crate::NativeFunction::MathMax,
+        }
+    }
+
+    #[inline(always)]
+    pub(super) const fn from_native(native: crate::NativeFunction) -> Option<Self> {
+        match native {
+            crate::NativeFunction::MathPow => Some(Self::Pow),
+            crate::NativeFunction::MathImul => Some(Self::Imul),
+            crate::NativeFunction::MathAtan2 => Some(Self::Atan2),
+            crate::NativeFunction::MathMin => Some(Self::Min),
+            crate::NativeFunction::MathMax => Some(Self::Max),
+            _ => None,
         }
     }
 }

@@ -31,20 +31,21 @@ impl CacheData {
         site_domain: Option<&AtomDomain>,
     ) {
         let target = NamedTarget::Object(object);
-        self.record_resolution(
-            target,
-            key.js_string(),
-            &Resolution {
-                probe: Probe::Data {
-                    slot: slot as u32,
-                    writable: true,
-                },
-                holder: None,
-                inherited: false,
-                first_holder: false,
+        let resolution = Resolution {
+            probe: Probe::Data {
+                slot: slot as u32,
+                writable: true,
             },
-            site_domain,
-        );
+            holder: None,
+            inherited: false,
+            first_holder: false,
+        };
+        self.record_resolution(target, key.js_string(), &resolution, site_domain);
+        if self.mono_layout_id.get() == MONO_MEGA_SENTINEL
+            && let Some(domain) = site_domain
+        {
+            misses::record_mega_resolution(domain, target, key, &resolution);
+        }
         if !created
             || !target.policy().enabled
             || !object.is_ordinary_named()
@@ -297,9 +298,20 @@ impl CacheData {
     fn write_slow_in_domain(
         &self,
         domain: &AtomDomain,
+        bytecode: Option<&crate::Bytecode>,
+        site_name: Option<crate::bytecode::linked_code::PropertyNameId>,
         object: &ObjectRef,
         value: &Value,
     ) -> Option<OwnDataPropertyWrite> {
+        if self.mono_layout_id.get() == MONO_MEGA_SENTINEL {
+            if let (Some(bc), Some(name_id)) = (bytecode, site_name)
+                && let Some(key) = bc.linked_property_name_if_linked(domain, name_id)
+                && domain.mega_write_linked_shared(object, key, value)
+            {
+                return Some(OwnDataPropertyWrite::Written);
+            }
+            return None;
+        }
         let state = self.state.borrow();
         if let Entries::SharedPoly(poly) = &state.entries
             && let Some(res) = object.write_poly_shared_slot_by_id_ref(
@@ -393,9 +405,22 @@ impl CacheData {
     fn write_slow_owned_in_domain(
         &self,
         domain: &AtomDomain,
+        bytecode: Option<&crate::Bytecode>,
+        site_name: Option<crate::bytecode::linked_code::PropertyNameId>,
         object: &ObjectRef,
         value: Value,
     ) -> Result<OwnDataPropertyWrite, Value> {
+        if self.mono_layout_id.get() == MONO_MEGA_SENTINEL {
+            if let (Some(bc), Some(name_id)) = (bytecode, site_name)
+                && let Some(key) = bc.linked_property_name_if_linked(domain, name_id)
+            {
+                return match domain.mega_write_linked_owned(object, key, value) {
+                    Ok(()) => Ok(OwnDataPropertyWrite::Written),
+                    Err(restored) => Err(restored),
+                };
+            }
+            return Err(value);
+        }
         let state = self.state.borrow();
         let value = if let Entries::SharedPoly(poly) = &state.entries {
             match object.write_poly_shared_slot_by_id_owned(
@@ -501,6 +526,8 @@ impl CacheData {
     pub(in crate::bytecode) fn write_non_global_written_in_domain(
         &self,
         domain: &AtomDomain,
+        bytecode: Option<&crate::Bytecode>,
+        site_name: Option<crate::bytecode::linked_code::PropertyNameId>,
         object: &ObjectRef,
         value: &Value,
     ) -> bool {
@@ -522,7 +549,7 @@ impl CacheData {
             }
         }
         matches!(
-            self.write_slow_in_domain(domain, object, value),
+            self.write_slow_in_domain(domain, bytecode, site_name, object, value),
             Some(OwnDataPropertyWrite::Written)
         )
     }
@@ -554,7 +581,7 @@ impl CacheData {
                 return None;
             }
         }
-        self.write_slow_in_domain(domain, object, value)
+        self.write_slow_in_domain(domain, None, None, object, value)
     }
 
     #[inline(always)]
@@ -605,6 +632,8 @@ impl CacheData {
     pub(in crate::bytecode) fn write_non_global_owned_in_domain(
         &self,
         domain: &AtomDomain,
+        bytecode: Option<&crate::Bytecode>,
+        site_name: Option<crate::bytecode::linked_code::PropertyNameId>,
         object: &ObjectRef,
         value: Value,
     ) -> Result<OwnDataPropertyWrite, Value> {
@@ -630,7 +659,7 @@ impl CacheData {
         } else {
             value
         };
-        self.write_slow_owned_in_domain(domain, object, value)
+        self.write_slow_owned_in_domain(domain, bytecode, site_name, object, value)
     }
 
     #[cfg(test)]
@@ -644,7 +673,7 @@ impl CacheData {
         if object.is_global_object_flagged() {
             return Err(value);
         }
-        self.write_non_global_owned_in_domain(domain, object, value)
+        self.write_non_global_owned_in_domain(domain, None, None, object, value)
     }
     #[cfg(test)]
     pub(in crate::bytecode) fn write_hot(

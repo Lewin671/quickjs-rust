@@ -186,15 +186,24 @@ impl<'c> ExecCtx<'c> {
 
             let copy_count = argc.min(param_count);
             if lazy_args && argc >= 1 {
-                store_into_undefined_slot(
-                    &mut *callee_regs_ptr.add(num_regs),
-                    clone_local_value(&*regs_base.add(arg0)),
-                );
-                if argc >= 2 {
+                if (raw.flags & crate::bytecode::reg_code::FLAG_CALL_CONTIGUOUS_TEMPS) != 0 {
+                    for i in 0..argc {
+                        store_into_undefined_slot(
+                            &mut *callee_regs_ptr.add(num_regs + i),
+                            clone_local_value(&*regs_base.add(arg0 + i)),
+                        );
+                    }
+                } else {
                     store_into_undefined_slot(
-                        &mut *callee_regs_ptr.add(num_regs + 1),
-                        clone_local_value(&*regs_base.add(arg1)),
+                        &mut *callee_regs_ptr.add(num_regs),
+                        clone_local_value(&*regs_base.add(arg0)),
                     );
+                    if argc >= 2 {
+                        store_into_undefined_slot(
+                            &mut *callee_regs_ptr.add(num_regs + 1),
+                            clone_local_value(&*regs_base.add(arg1)),
+                        );
+                    }
                 }
             }
             debug_assert!(copy_count == 0 || param_base + copy_count <= num_regs);

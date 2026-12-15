@@ -112,7 +112,12 @@ fn walks_every_reg_op_and_enforces_op_spec_table() {
         } else {
             0
         };
-        let valid = RegInst::full(op, 0, 0, 0, 0, valid_imm);
+        let valid_c = if op == RegOp::GetMethodNamed {
+            NO_REG
+        } else {
+            0
+        };
+        let valid = RegInst::full(op, 0, 0, 0, valid_c, valid_imm);
         let stream = vec![valid, RegInst::op_a(RegOp::Return, 0)].into_boxed_slice();
         assert!(
             verify_with_counts(stream, 4, 1, 1, 1, 1).is_ok(),
@@ -1438,4 +1443,125 @@ fn verifies_call_operand_and_cache_bounds() {
             "expected InvalidCallFlags for {bad_inst:?}"
         );
     }
+
+    // Wave 6: valid and invalid contiguous-temp CallLocal/CallGlobal and
+    // global-receiver / guarded-math GetMethodNamed instructions.
+    use crate::bytecode::reg_code::{
+        FLAG_CALL_CONTIGUOUS_TEMPS, FLAG_GET_METHOD_GLOBAL_RECV,
+        FLAG_GET_METHOD_GUARDED_MATH_BINARY, FLAG_GET_METHOD_GUARDED_MATH_UNARY,
+    };
+    let valid_wave6 = vec![
+        RegInst::full(RegOp::CallLocal, FLAG_CALL_CONTIGUOUS_TEMPS, 1, 0, 3, 0),
+        RegInst::full(
+            RegOp::CallGlobal,
+            FLAG_CALL_CONTIGUOUS_TEMPS | 0x40,
+            1,
+            3,
+            0,
+            0,
+        ),
+        RegInst::full(
+            RegOp::GetMethodNamed,
+            FLAG_GET_METHOD_GLOBAL_RECV | FLAG_GET_METHOD_GUARDED_MATH_UNARY,
+            0,
+            NO_REG,
+            0,
+            0,
+        ),
+        RegInst::full(
+            RegOp::GetMethodNamed,
+            FLAG_GET_METHOD_GLOBAL_RECV | FLAG_GET_METHOD_GUARDED_MATH_BINARY,
+            0,
+            NO_REG,
+            0,
+            0,
+        ),
+        RegInst::op_a(RegOp::Return, 0),
+    ]
+    .into_boxed_slice();
+    assert!(verify_with_counts(valid_wave6, 5, 0, 1, 0, 1).is_ok());
+
+    let bad_contig_oob = vec![
+        RegInst::full(RegOp::CallLocal, FLAG_CALL_CONTIGUOUS_TEMPS, 1, 0, 4, 0),
+        RegInst::op_a(RegOp::Return, 0),
+    ]
+    .into_boxed_slice();
+    assert_eq!(
+        verify_with_counts(bad_contig_oob, 5, 0, 0, 0, 0).unwrap_err(),
+        VerifyError::RegOutOfBounds {
+            pc: 0,
+            reg: 5,
+            num_registers: 5,
+        }
+    );
+
+    let bad_contig_argc = vec![
+        RegInst::full(RegOp::CallGlobal, FLAG_CALL_CONTIGUOUS_TEMPS, 1, 2, 0, 0),
+        RegInst::op_a(RegOp::Return, 0),
+    ]
+    .into_boxed_slice();
+    assert_eq!(
+        verify_with_counts(bad_contig_argc, 5, 0, 0, 0, 1).unwrap_err(),
+        VerifyError::InvalidCallArgc {
+            pc: 0,
+            op: RegOp::CallGlobal,
+            argc: 2,
+        }
+    );
+
+    let bad_contig_alias = vec![
+        RegInst::full(RegOp::CallLocal, FLAG_CALL_CONTIGUOUS_TEMPS, 0, 2, 3, 0),
+        RegInst::op_a(RegOp::Return, 0),
+    ]
+    .into_boxed_slice();
+    assert_eq!(
+        verify_with_counts(bad_contig_alias, 5, 0, 0, 0, 0).unwrap_err(),
+        VerifyError::InvalidCallFlags {
+            pc: 0,
+            op: RegOp::CallLocal,
+            flags: FLAG_CALL_CONTIGUOUS_TEMPS,
+        }
+    );
+
+    let bad_gm_flags = vec![
+        RegInst::full(
+            RegOp::GetMethodNamed,
+            FLAG_GET_METHOD_GUARDED_MATH_UNARY,
+            0,
+            NO_REG,
+            0,
+            0,
+        ),
+        RegInst::op_a(RegOp::Return, 0),
+    ]
+    .into_boxed_slice();
+    assert_eq!(
+        verify_with_counts(bad_gm_flags, 4, 0, 1, 0, 1).unwrap_err(),
+        VerifyError::InvalidCallFlags {
+            pc: 0,
+            op: RegOp::GetMethodNamed,
+            flags: FLAG_GET_METHOD_GUARDED_MATH_UNARY,
+        }
+    );
+
+    let bad_gm_gcache_oob = vec![
+        RegInst::full(
+            RegOp::GetMethodNamed,
+            FLAG_GET_METHOD_GLOBAL_RECV,
+            0,
+            NO_REG,
+            1,
+            0,
+        ),
+        RegInst::op_a(RegOp::Return, 0),
+    ]
+    .into_boxed_slice();
+    assert_eq!(
+        verify_with_counts(bad_gm_gcache_oob, 4, 0, 1, 0, 1).unwrap_err(),
+        VerifyError::GlobalCacheOutOfBounds {
+            pc: 0,
+            index: 1,
+            num_caches: 1,
+        }
+    );
 }

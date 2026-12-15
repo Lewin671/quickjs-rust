@@ -294,7 +294,7 @@ fn is_non_index_string_wrapper_key(name: &crate::JsString) -> bool {
 /// proxies, foreign domains, and untrackable prototype chains.
 #[cold]
 #[inline(never)]
-fn record_mega_resolution(
+pub(super) fn record_mega_resolution(
     domain: &AtomDomain,
     target: NamedTarget<'_>,
     key: &KeyLease,
@@ -316,7 +316,12 @@ fn record_mega_resolution(
     object.with_named_mut(NamedStore::materialize_layout);
     let (layout_id, epoch) = object.with_named(|s| (s.layout_id(), s.mega_epoch()));
     let admission = match resolution.probe {
-        Probe::Data { slot, .. } if !resolution.inherited => MegaAdmission::OwnData { slot },
+        Probe::Data { slot, writable } if !resolution.inherited => MegaAdmission::OwnData {
+            slot,
+            writable: writable
+                && !object.is_global_object_flagged()
+                && !key.js_string().eq_str("globalThis"),
+        },
         Probe::Data { .. } if resolution.inherited => {
             let Some(validity) = target.chain_dependency() else {
                 return;

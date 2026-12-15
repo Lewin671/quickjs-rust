@@ -792,6 +792,7 @@ impl GcNode {
 struct SnapshotEntry {
     identity: (u8, usize),
     node: GcNode,
+    in_degree: usize,
     trial_count: usize,
     marked: bool,
 }
@@ -834,18 +835,22 @@ impl<'a> GcVisitor<'a> {
         match &mut self.action {
             VisitorAction::Discover {
                 nodes, index_map, ..
-            } => {
-                if let std::collections::hash_map::Entry::Vacant(entry) = index_map.entry(id) {
+            } => match index_map.entry(id) {
+                std::collections::hash_map::Entry::Vacant(entry) => {
                     let idx = nodes.len();
                     entry.insert(idx);
                     nodes.push(SnapshotEntry {
                         identity: id,
                         node: make_node(),
+                        in_degree: 1,
                         trial_count: 0,
                         marked: false,
                     });
                 }
-            }
+                std::collections::hash_map::Entry::Occupied(entry) => {
+                    nodes[*entry.get()].in_degree += 1;
+                }
+            },
             VisitorAction::TrialDelete { nodes, index_map } => {
                 if let Some(&target_idx) = index_map.get(&id) {
                     debug_assert!(
@@ -873,6 +878,9 @@ impl<'a> GcVisitor<'a> {
 
     #[inline]
     pub(crate) fn visit_value(&mut self, value: &Value) {
+        if !value.is_heap_value() {
+            return;
+        }
         match value.view() {
             crate::ValueView::Object(v) => self.visit_object(v),
             crate::ValueView::Array(v) => self.visit_array(v),
@@ -1222,6 +1230,7 @@ fn push_unique_seed(
         nodes.push(SnapshotEntry {
             identity: id,
             node,
+            in_degree: 0,
             trial_count: 0,
             marked: false,
         });
@@ -1324,9 +1333,14 @@ fn collect_cycles_and_sweep_inner(
         crate::diagnostics::count!(gc_normal_collections);
     }
 
+    let early_orphan_teardown = arm_orphan_roots && !group.has_other_orphaned_groups();
+
     // Release cached shape transitions whose only strong reference is the LRU cache
     // so any Symbol keys held solely by dead shapes drop before snapshotting.
-    atoms.sweep_unused_retained_layouts();
+    // (`early_orphan_teardown` runs this right after tearing down realm globals.)
+    if !early_orphan_teardown {
+        atoms.sweep_unused_retained_layouts();
+    }
 
     let mut foreign_domains: Vec<AtomDomain> = Vec::new();
     let mut deferred_teardown: Vec<Value> = Vec::new();
@@ -1338,7 +1352,6 @@ fn collect_cycles_and_sweep_inner(
     // global trees drop directly via `Rc` instead of entering `nodes`/`index_map`.
     // When another orphaned group exists on this thread, skip early teardown
     // and execute the full pre-D1 discovery order across all 34 `GcNode` kinds.
-    let early_orphan_teardown = arm_orphan_roots && !group.has_other_orphaned_groups();
     if early_orphan_teardown {
         {
             let mut caches = gc.bound_caches.borrow_mut();
@@ -1377,17 +1390,17 @@ fn collect_cycles_and_sweep_inner(
         atoms.sweep_unused_retained_layouts();
     }
 
-    let mut nodes: Vec<SnapshotEntry> = Vec::new();
-    let mut index_map: GcIdentityMap<usize> = GcIdentityMap::default();
-
-    // 1. Upgrade live registered weak handles and compact dead buckets.
+    // 1. Upgrade live registered weak handles and compact dead buckets first so
+    //    `nodes` and `index_map` can be pre-sized in one allocation (and skipped
+    //    entirely when zero primary allocations remain).
+    let mut primary_seeds: Vec<GcNode> = Vec::new();
     {
         let mut bucket = gc.objects.borrow_mut();
         bucket.items.retain(|weak| {
             let Some(v) = weak.upgrade() else {
                 return false;
             };
-            push_unique_seed(GcNode::Object(v), &mut nodes, &mut index_map);
+            primary_seeds.push(GcNode::Object(v));
             true
         });
         bucket.prune_at = bucket
@@ -1402,7 +1415,7 @@ fn collect_cycles_and_sweep_inner(
             let Some(v) = weak.upgrade() else {
                 return false;
             };
-            push_unique_seed(GcNode::Array(v), &mut nodes, &mut index_map);
+            primary_seeds.push(GcNode::Array(v));
             true
         });
         bucket.prune_at = bucket
@@ -1417,7 +1430,7 @@ fn collect_cycles_and_sweep_inner(
             let Some(v) = weak.upgrade() else {
                 return false;
             };
-            push_unique_seed(GcNode::Function(v), &mut nodes, &mut index_map);
+            primary_seeds.push(GcNode::Function(v));
             true
         });
         bucket.prune_at = bucket
@@ -1432,7 +1445,7 @@ fn collect_cycles_and_sweep_inner(
             let Some(v) = weak.upgrade() else {
                 return false;
             };
-            push_unique_seed(GcNode::Proxy(v), &mut nodes, &mut index_map);
+            primary_seeds.push(GcNode::Proxy(v));
             true
         });
         bucket.prune_at = bucket
@@ -1447,7 +1460,7 @@ fn collect_cycles_and_sweep_inner(
             let Some(v) = weak.upgrade() else {
                 return false;
             };
-            push_unique_seed(GcNode::Map(v), &mut nodes, &mut index_map);
+            primary_seeds.push(GcNode::Map(v));
             true
         });
         bucket.prune_at = bucket
@@ -1462,7 +1475,7 @@ fn collect_cycles_and_sweep_inner(
             let Some(v) = weak.upgrade() else {
                 return false;
             };
-            push_unique_seed(GcNode::Set(v), &mut nodes, &mut index_map);
+            primary_seeds.push(GcNode::Set(v));
             true
         });
         bucket.prune_at = bucket
@@ -1477,7 +1490,7 @@ fn collect_cycles_and_sweep_inner(
             let Some(v) = weak.upgrade() else {
                 return false;
             };
-            push_unique_seed(GcNode::Realm(v), &mut nodes, &mut index_map);
+            primary_seeds.push(GcNode::Realm(v));
             true
         });
         bucket.prune_at = bucket
@@ -1487,29 +1500,84 @@ fn collect_cycles_and_sweep_inner(
             .max(INITIAL_PRUNE_THRESHOLD);
     }
 
-    // Transitively discover all reachable GcNodes (BindingCells, ScopeLeases, Accessors, etc.).
-    let mut cursor = 0;
-    while cursor < nodes.len() {
-        let current = nodes[cursor].node.clone();
-        let mut visitor = GcVisitor {
-            domain: atoms,
-            action: VisitorAction::Discover {
-                nodes: &mut nodes,
-                index_map: &mut index_map,
-                foreign_domains: &mut foreign_domains,
-            },
-        };
-        current.visit_edges(&mut visitor);
-        drop(current);
-        cursor += 1;
-    }
+    let mut reclaimed = 0usize;
+    if primary_seeds.is_empty() {
+        if arm_orphan_roots {
+            if !early_orphan_teardown {
+                {
+                    let mut caches = gc.bound_caches.borrow_mut();
+                    for entry in caches.items.drain(..) {
+                        entry.clear_for_domain(atoms);
+                    }
+                    caches.prune_at = INITIAL_PRUNE_THRESHOLD;
+                }
+                {
+                    let mut shapes = gc.object_shapes.borrow_mut();
+                    for weak in shapes.items.drain(..) {
+                        if let Some(shape) = weak.upgrade() {
+                            shape.clear_for_domain(atoms);
+                        }
+                    }
+                    shapes.prune_at = INITIAL_PRUNE_THRESHOLD;
+                }
+            }
+            if let Ok(mut roots) = gc.orphan_roots.try_borrow_mut() {
+                roots.clear();
+            }
+            gc.debt_threshold.set(compute_next_debt_threshold(0));
+            group.prune_dead_realms();
+            drop(_busy_guard);
+            return 0;
+        }
+        gc.debt_threshold.set(compute_next_debt_threshold(0));
+        group.prune_dead_realms();
+    } else {
+        let initial_cap = primary_seeds.len().saturating_mul(2);
+        let mut nodes: Vec<SnapshotEntry> = Vec::with_capacity(initial_cap);
+        let mut index_map: GcIdentityMap<usize> =
+            GcIdentityMap::with_capacity_and_hasher(initial_cap, Default::default());
+        for seed in primary_seeds {
+            push_unique_seed(seed, &mut nodes, &mut index_map);
+        }
 
-    // On orphan teardown (`live_services == 0`), clear any remaining discovered
-    // Bytecode/IC/Template/ModuleGraph caches (and bound_caches/object_shapes +
-    // realm global environments when early teardown was skipped because another
-    // orphaned group exists) before trial-deletion counting.
-    if arm_orphan_roots {
-        if !early_orphan_teardown {
+        // Transitively discover all reachable GcNodes (BindingCells, ScopeLeases, Accessors, etc.)
+        // while accumulating exact physical `in_degree` counts in the same pass.
+        let mut cursor = 0;
+        while cursor < nodes.len() {
+            let current = nodes[cursor].node.clone();
+            if early_orphan_teardown {
+                match &current {
+                    GcNode::Realm(realm) => {
+                        realm.teardown_global_environment(&mut deferred_teardown);
+                    }
+                    GcNode::Bytecode(v) => v.clear_cycle_edges(atoms),
+                    GcNode::IcDomainGuard(v) => v.clear_cycle_edges(atoms),
+                    GcNode::TemplateCache(_) => {
+                        current.clear_cycle_edges(atoms, &mut deferred_teardown);
+                    }
+                    GcNode::ModuleGraph(v) => {
+                        if let Ok(mut graph) = v.try_borrow_mut() {
+                            graph.demote_cached_namespaces(&mut deferred_teardown);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let mut visitor = GcVisitor {
+                domain: atoms,
+                action: VisitorAction::Discover {
+                    nodes: &mut nodes,
+                    index_map: &mut index_map,
+                    foreign_domains: &mut foreign_domains,
+                },
+            };
+            current.visit_edges(&mut visitor);
+            drop(current);
+            cursor += 1;
+        }
+
+        let need_trial_delete_pass = arm_orphan_roots && !early_orphan_teardown;
+        if need_trial_delete_pass {
             {
                 let mut caches = gc.bound_caches.borrow_mut();
                 for entry in caches.items.drain(..) {
@@ -1526,23 +1594,23 @@ fn collect_cycles_and_sweep_inner(
                 }
                 shapes.prune_at = INITIAL_PRUNE_THRESHOLD;
             }
-        }
-        for entry in &nodes {
-            match &entry.node {
-                GcNode::Realm(realm) => {
-                    realm.teardown_global_environment(&mut deferred_teardown);
-                }
-                GcNode::Bytecode(v) => v.clear_cycle_edges(atoms),
-                GcNode::IcDomainGuard(v) => v.clear_cycle_edges(atoms),
-                GcNode::TemplateCache(_) => {
-                    entry.node.clear_cycle_edges(atoms, &mut deferred_teardown);
-                }
-                GcNode::ModuleGraph(v) => {
-                    if let Ok(mut graph) = v.try_borrow_mut() {
-                        graph.demote_cached_namespaces(&mut deferred_teardown);
+            for entry in &nodes {
+                match &entry.node {
+                    GcNode::Realm(realm) => {
+                        realm.teardown_global_environment(&mut deferred_teardown);
                     }
+                    GcNode::Bytecode(v) => v.clear_cycle_edges(atoms),
+                    GcNode::IcDomainGuard(v) => v.clear_cycle_edges(atoms),
+                    GcNode::TemplateCache(_) => {
+                        entry.node.clear_cycle_edges(atoms, &mut deferred_teardown);
+                    }
+                    GcNode::ModuleGraph(v) => {
+                        if let Ok(mut graph) = v.try_borrow_mut() {
+                            graph.demote_cached_namespaces(&mut deferred_teardown);
+                        }
+                    }
+                    _ => {}
                 }
-                _ => {}
             }
         }
         // Release any non-discovered values removed above before measuring
@@ -1550,170 +1618,186 @@ fn collect_cycles_and_sweep_inner(
         if !deferred_teardown.is_empty() {
             teardown::release(std::mem::take(&mut deferred_teardown));
         }
-    }
 
-    // Record exact external+internal strong count (excluding `nodes`'s single handle).
-    let mut initial_counts: Vec<usize> = if arm_orphan_roots {
-        Vec::with_capacity(nodes.len())
-    } else {
-        Vec::new()
-    };
-    for entry in &mut nodes {
-        let strong = entry.node.strong_count();
-        debug_assert!(strong >= 1);
-        let base = strong - 1;
-        entry.trial_count = base;
-        if arm_orphan_roots {
-            initial_counts.push(base);
-        }
-    }
-
-    // 2. Trial deletion: subtract every physical owning edge inside the snapshot.
-    for idx in 0..nodes.len() {
-        let current = nodes[idx].node.clone();
-        let mut visitor = GcVisitor {
-            domain: atoms,
-            action: VisitorAction::TrialDelete {
-                nodes: &mut nodes,
-                index_map: &index_map,
-            },
+        // Record exact external+internal strong count (excluding `nodes`'s single handle),
+        // and directly subtract `in_degree` on the single-pass path (`!need_trial_delete_pass`).
+        let mut initial_counts: Vec<usize> = if arm_orphan_roots {
+            Vec::with_capacity(nodes.len())
+        } else {
+            Vec::new()
         };
-        current.visit_edges(&mut visitor);
-    }
-
-    // 3. Seed mark queue with externally rooted nodes (`trial_count > 0`).
-    let mut mark_queue: VecDeque<usize> = VecDeque::new();
-    let mut new_orphan_roots: Vec<OrphanRoot> = Vec::new();
-    for (idx, entry) in nodes.iter_mut().enumerate() {
-        if entry.trial_count > 0 {
-            entry.marked = true;
-            if arm_orphan_roots && let Some(handle) = entry.node.arm_orphan_sweep() {
-                let internal_refs = initial_counts[idx].saturating_sub(entry.trial_count);
-                new_orphan_roots.push(OrphanRoot {
-                    handle,
-                    internal_refs,
-                });
+        if need_trial_delete_pass {
+            for entry in &mut nodes {
+                let strong = entry.node.strong_count();
+                debug_assert!(strong >= 1);
+                let base = strong - 1;
+                entry.trial_count = base;
+                initial_counts.push(base);
             }
-            mark_queue.push_back(idx);
-        }
-    }
-    if arm_orphan_roots && let Ok(mut roots) = gc.orphan_roots.try_borrow_mut() {
-        *roots = new_orphan_roots;
-    }
-
-    // 4. Strong reachability + O(V + E) linear-time Ephemeron fixed-point solver.
-    let mut ephemeron_waiters: GcIdentityMap<Vec<usize>> = GcIdentityMap::default();
-    while let Some(idx) = mark_queue.pop_front() {
-        let node_id = nodes[idx].identity;
-        if let Some(waiting_values) = ephemeron_waiters.remove(&node_id) {
-            for val_idx in waiting_values {
-                if !nodes[val_idx].marked {
-                    nodes[val_idx].marked = true;
-                    mark_queue.push_back(val_idx);
+            // 2. Trial deletion: subtract every physical owning edge inside the snapshot.
+            for idx in 0..nodes.len() {
+                let current = nodes[idx].node.clone();
+                let mut visitor = GcVisitor {
+                    domain: atoms,
+                    action: VisitorAction::TrialDelete {
+                        nodes: &mut nodes,
+                        index_map: &index_map,
+                    },
+                };
+                current.visit_edges(&mut visitor);
+            }
+        } else {
+            for entry in &mut nodes {
+                let strong = entry.node.strong_count();
+                debug_assert!(strong >= 1);
+                let base = strong - 1;
+                debug_assert!(
+                    base >= entry.in_degree,
+                    "single-pass in_degree overflow on GC node kind {}",
+                    entry.identity.0
+                );
+                entry.trial_count = base.saturating_sub(entry.in_degree);
+                if arm_orphan_roots {
+                    initial_counts.push(base);
                 }
             }
         }
 
-        let current = nodes[idx].node.clone();
-        if let GcNode::Object(ref obj) = current
-            && obj.is_weak_map()
-        {
-            obj.with_weak_map(|slots| {
-                for (weak_key, val) in slots.entries_iter() {
-                    let Some(val_id) = crate::value::WeakTarget::value_identity(val) else {
-                        continue;
-                    };
-                    let Some(&val_idx) = index_map.get(&val_id) else {
-                        continue;
-                    };
-                    if nodes[val_idx].marked || !weak_key.is_alive() {
-                        continue;
-                    }
-                    let key_id = weak_key.identity();
-                    match index_map.get(&key_id) {
-                        Some(&key_idx) => {
-                            if nodes[key_idx].marked {
-                                nodes[val_idx].marked = true;
-                                mark_queue.push_back(val_idx);
-                            } else {
-                                ephemeron_waiters.entry(key_id).or_default().push(val_idx);
-                            }
-                        }
-                        None => {
-                            // Key is alive outside the snapshot (external root).
+        // 3. Seed mark queue with externally rooted nodes (`trial_count > 0`).
+        let mut mark_queue: VecDeque<usize> = VecDeque::new();
+        let mut new_orphan_roots: Vec<OrphanRoot> = Vec::new();
+        for (idx, entry) in nodes.iter_mut().enumerate() {
+            if entry.trial_count > 0 {
+                entry.marked = true;
+                if arm_orphan_roots && let Some(handle) = entry.node.arm_orphan_sweep() {
+                    let internal_refs = initial_counts[idx].saturating_sub(entry.trial_count);
+                    new_orphan_roots.push(OrphanRoot {
+                        handle,
+                        internal_refs,
+                    });
+                }
+                mark_queue.push_back(idx);
+            }
+        }
+        if arm_orphan_roots && let Ok(mut roots) = gc.orphan_roots.try_borrow_mut() {
+            *roots = new_orphan_roots;
+        }
+
+        // 4. Strong reachability + O(V + E) linear-time Ephemeron fixed-point solver.
+        if !mark_queue.is_empty() {
+            let mut ephemeron_waiters: GcIdentityMap<Vec<usize>> = GcIdentityMap::default();
+            while let Some(idx) = mark_queue.pop_front() {
+                let node_id = nodes[idx].identity;
+                if let Some(waiting_values) = ephemeron_waiters.remove(&node_id) {
+                    for val_idx in waiting_values {
+                        if !nodes[val_idx].marked {
                             nodes[val_idx].marked = true;
                             mark_queue.push_back(val_idx);
                         }
                     }
                 }
-            });
-        }
 
-        let mut visitor = GcVisitor {
-            domain: atoms,
-            action: VisitorAction::MarkStrong {
-                nodes: &mut nodes,
-                index_map: &index_map,
-                mark_queue: &mut mark_queue,
-            },
-        };
-        current.visit_edges(&mut visitor);
-    }
+                let current = nodes[idx].node.clone();
+                if let GcNode::Object(ref obj) = current
+                    && obj.is_weak_map()
+                {
+                    obj.with_weak_map(|slots| {
+                        for (weak_key, val) in slots.entries_iter() {
+                            let Some(val_id) = crate::value::WeakTarget::value_identity(val) else {
+                                continue;
+                            };
+                            let Some(&val_idx) = index_map.get(&val_id) else {
+                                continue;
+                            };
+                            if nodes[val_idx].marked || !weak_key.is_alive() {
+                                continue;
+                            }
+                            let key_id = weak_key.identity();
+                            match index_map.get(&key_id) {
+                                Some(&key_idx) => {
+                                    if nodes[key_idx].marked {
+                                        nodes[val_idx].marked = true;
+                                        mark_queue.push_back(val_idx);
+                                    } else {
+                                        ephemeron_waiters.entry(key_id).or_default().push(val_idx);
+                                    }
+                                }
+                                None => {
+                                    // Key is alive outside the snapshot (external root).
+                                    nodes[val_idx].marked = true;
+                                    mark_queue.push_back(val_idx);
+                                }
+                            }
+                        }
+                    });
+                }
 
-    // 5. Sweep dead/unmarked keys from marked WeakMaps before tearing down unmarked nodes.
-    for entry in &nodes {
-        if entry.marked
-            && let GcNode::Object(ref obj) = entry.node
-            && obj.is_weak_map()
-        {
-            obj.with_weak_map_mut(|slots| {
-                slots.sweep_with_predicate(
-                    |weak_key| {
-                        index_map
-                            .get(&weak_key.identity())
-                            .is_none_or(|&key_idx| nodes[key_idx].marked)
+                let mut visitor = GcVisitor {
+                    domain: atoms,
+                    action: VisitorAction::MarkStrong {
+                        nodes: &mut nodes,
+                        index_map: &index_map,
+                        mark_queue: &mut mark_queue,
                     },
-                    &mut deferred_teardown,
-                );
-            });
-        }
-    }
-
-    // 6. Sever outgoing edges on all unmarked nodes while `nodes` keeps each allocation pinned,
-    //    and update the live-proportional auto-GC threshold from surviving tracked allocations.
-    #[cfg(feature = "perf-counters")]
-    {
-        let snapshot_len = nodes.len() as u64;
-        crate::diagnostics::update(|counters| counters.gc_snapshot_nodes += snapshot_len);
-    }
-    let mut reclaimed = 0usize;
-    let mut surviving_tracked = 0usize;
-    for entry in &nodes {
-        if entry.marked {
-            if entry.node.is_tracked_allocation() {
-                surviving_tracked += 1;
+                };
+                current.visit_edges(&mut visitor);
             }
-        } else {
-            if entry.node.is_primary() {
-                reclaimed += 1;
+
+            // 5. Sweep dead/unmarked keys from marked WeakMaps before tearing down unmarked nodes.
+            for entry in &nodes {
+                if entry.marked
+                    && let GcNode::Object(ref obj) = entry.node
+                    && obj.is_weak_map()
+                {
+                    obj.with_weak_map_mut(|slots| {
+                        slots.sweep_with_predicate(
+                            |weak_key| {
+                                index_map
+                                    .get(&weak_key.identity())
+                                    .is_none_or(|&key_idx| nodes[key_idx].marked)
+                            },
+                            &mut deferred_teardown,
+                        );
+                    });
+                }
             }
-            entry.node.clear_cycle_edges(atoms, &mut deferred_teardown);
         }
-    }
-    gc.debt_threshold
-        .set(compute_next_debt_threshold(surviving_tracked));
 
-    // Drop snapshot vector and iteratively release any deferred ownership chains.
-    drop(nodes);
-    drop(index_map);
-    if !deferred_teardown.is_empty() {
-        teardown::release(deferred_teardown);
-    }
+        // 6. Sever outgoing edges on all unmarked nodes while `nodes` keeps each allocation pinned,
+        //    and update the live-proportional auto-GC threshold from surviving tracked allocations.
+        #[cfg(feature = "perf-counters")]
+        {
+            let snapshot_len = nodes.len() as u64;
+            crate::diagnostics::update(|counters| counters.gc_snapshot_nodes += snapshot_len);
+        }
+        let mut surviving_tracked = 0usize;
+        for entry in &nodes {
+            if entry.marked {
+                if entry.node.is_tracked_allocation() {
+                    surviving_tracked += 1;
+                }
+            } else {
+                if entry.node.is_primary() {
+                    reclaimed += 1;
+                }
+                entry.node.clear_cycle_edges(atoms, &mut deferred_teardown);
+            }
+        }
+        gc.debt_threshold
+            .set(compute_next_debt_threshold(surviving_tracked));
 
-    // Sweep any cached layouts whose last receiver was part of a reclaimed cycle,
-    // and prune dead realm entries from the communicating-realm registry.
-    atoms.sweep_unused_retained_layouts();
-    group.prune_dead_realms();
+        // Drop snapshot vector and iteratively release any deferred ownership chains.
+        drop(nodes);
+        drop(index_map);
+        if !deferred_teardown.is_empty() {
+            teardown::release(deferred_teardown);
+        }
+
+        // Sweep any cached layouts whose last receiver was part of a reclaimed cycle,
+        // and prune dead realm entries from the communicating-realm registry.
+        atoms.sweep_unused_retained_layouts();
+        group.prune_dead_realms();
+    }
 
     if arm_orphan_roots {
         // No embedder handle can observe WeakSet/WeakMap/FinalizationRegistry

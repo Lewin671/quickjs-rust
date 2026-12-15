@@ -263,6 +263,9 @@ const _: () = {
     assert!(matches!(decode_binary_op(1), qjs_ast::BinaryOp::Sub));
     assert!(matches!(decode_binary_op(2), qjs_ast::BinaryOp::Mul));
     assert!(matches!(decode_binary_op(3), qjs_ast::BinaryOp::Div));
+    assert!(matches!(decode_binary_op(6), qjs_ast::BinaryOp::Shl));
+    assert!(matches!(decode_binary_op(7), qjs_ast::BinaryOp::Shr));
+    assert!(matches!(decode_binary_op(8), qjs_ast::BinaryOp::UShr));
     assert!(matches!(
         decode_binary_op(13),
         qjs_ast::BinaryOp::BitwiseAnd
@@ -281,20 +284,24 @@ fn is_promoted_mirror_slot(active: &ActiveFrameCache, slot: usize) -> bool {
 
 #[inline(always)]
 fn fast_binary_global_number(op_code: u8, left: f64, right: f64) -> Option<f64> {
+    use crate::bytecode::vm::unchecked::to_int32_fast;
     match op_code {
         0 => Some(left + right),
         1 => Some(left - right),
         2 => Some(left * right),
         3 => Some(left / right),
-        13 => Some(f64::from(
-            crate::to_int32_number(left) & crate::to_int32_number(right),
+        6 => Some(f64::from(
+            to_int32_fast(left).wrapping_shl((to_int32_fast(right) as u32) & 31),
         )),
-        14 => Some(f64::from(
-            crate::to_int32_number(left) ^ crate::to_int32_number(right),
+        7 => Some(f64::from(
+            to_int32_fast(left).wrapping_shr((to_int32_fast(right) as u32) & 31),
         )),
-        15 => Some(f64::from(
-            crate::to_int32_number(left) | crate::to_int32_number(right),
+        8 => Some(f64::from(
+            (to_int32_fast(left) as u32).wrapping_shr((to_int32_fast(right) as u32) & 31),
         )),
+        13 => Some(f64::from(to_int32_fast(left) & to_int32_fast(right))),
+        14 => Some(f64::from(to_int32_fast(left) ^ to_int32_fast(right))),
+        15 => Some(f64::from(to_int32_fast(left) | to_int32_fast(right))),
         _ => None,
     }
 }
@@ -329,12 +336,21 @@ fn try_fast_global_op_promoted<'s, 'c>(
             _ => false,
         };
     }
-    if raw.op == RegOp::BinaryGlobal {
-        return try_binary_global_promoted(regs, frame, inst);
-    }
     let active = frame.active_ref().get();
     let tables = frame.tables();
     let regs_slice = regs.as_slice_mut(&tables);
+    let promoted_cache = frame.cold().and_then(|c| c.promoted_globals.as_deref());
+    if raw.op == RegOp::BinaryGlobal {
+        return try_binary_global_promoted(
+            regs_slice,
+            active,
+            &frame.bytecode().reg_code,
+            frame.realm(),
+            tables.constants(),
+            promoted_cache,
+            raw,
+        );
+    }
     match raw.op {
         RegOp::StoreGlobalSloppy => {
             let slot = usize::from(raw.b);
@@ -352,10 +368,7 @@ fn try_fast_global_op_promoted<'s, 'c>(
                 }
                 return true;
             }
-            if let Some(cell_bits) = frame
-                .cold()
-                .and_then(|c| c.promoted_globals.as_deref())
-                .and_then(|p| p.extra_slot(raw.imm as usize))
+            if let Some(cell_bits) = promoted_cache.and_then(|p| p.extra_slot(raw.imm as usize))
                 && let Some(n) = regs_slice[usize::from(raw.a)].as_number()
             {
                 cell_bits.set(n.to_bits());
@@ -373,10 +386,7 @@ fn try_fast_global_op_promoted<'s, 'c>(
             {
                 return false;
             }
-            if let Some(cell_bits) = frame
-                .cold()
-                .and_then(|c| c.promoted_globals.as_deref())
-                .and_then(|p| p.extra_slot(cidx))
+            if let Some(cell_bits) = promoted_cache.and_then(|p| p.extra_slot(cidx))
                 && let Some(n) = regs_slice[usize::from(raw.a)].as_number()
             {
                 cell_bits.set(n.to_bits());
@@ -412,11 +422,7 @@ fn try_fast_global_op_promoted<'s, 'c>(
                 regs_slice[slot].overwrite_if_number(cur + delta);
                 return true;
             }
-            if let Some(cell_bits) = frame
-                .cold()
-                .and_then(|c| c.promoted_globals.as_deref())
-                .and_then(|p| p.extra_slot(cidx))
-            {
+            if let Some(cell_bits) = promoted_cache.and_then(|p| p.extra_slot(cidx)) {
                 let delta = match decode_update_op(raw.flags & 0x03) {
                     qjs_ast::UpdateOp::Increment => 1.0,
                     qjs_ast::UpdateOp::Decrement => -1.0,
@@ -444,10 +450,7 @@ fn try_fast_global_op_promoted<'s, 'c>(
                 }
                 return true;
             }
-            if let Some(cell_bits) = frame
-                .cold()
-                .and_then(|c| c.promoted_globals.as_deref())
-                .and_then(|p| p.extra_slot(raw.imm as usize))
+            if let Some(cell_bits) = promoted_cache.and_then(|p| p.extra_slot(raw.imm as usize))
                 && let Some(n) = regs_slice[usize::from(raw.a)].as_number()
             {
                 cell_bits.set(n.to_bits());
@@ -462,11 +465,7 @@ fn try_fast_global_op_promoted<'s, 'c>(
                 copy_reg_slot_fast(regs_slice, usize::from(raw.a), slot);
                 return true;
             }
-            if let Some(cell_bits) = frame
-                .cold()
-                .and_then(|c| c.promoted_globals.as_deref())
-                .and_then(|p| p.extra_slot(raw.imm as usize))
-            {
+            if let Some(cell_bits) = promoted_cache.and_then(|p| p.extra_slot(raw.imm as usize)) {
                 let n = f64::from_bits(cell_bits.get());
                 let dst = usize::from(raw.a);
                 if !regs_slice[dst].overwrite_if_number(n) {
@@ -483,21 +482,18 @@ fn try_fast_global_op_promoted<'s, 'c>(
     }
 }
 
-#[inline(never)]
-fn try_binary_global_promoted<'s, 'c>(
-    mut regs: RegWindow<'s, '_>,
-    frame: FrameRef<'s, 'c>,
-    inst: NonTermInst<'s, 'c>,
+#[inline(always)]
+fn try_binary_global_promoted(
+    regs_slice: &mut [Value],
+    active: &ActiveFrameCache,
+    reg_code: &crate::bytecode::reg_code::RegCode,
+    realm: &crate::context::Realm,
+    constants: &[Value],
+    promoted_cache: Option<&crate::bytecode::vm::promoted_globals::PromotedGlobalsCache>,
+    raw: &RegInst,
 ) -> bool {
-    let raw = inst.raw();
     let op_code = raw.flags & 0x1f;
     let rhs_kind = raw.flags >> 5;
-    let active = frame.active_ref().get();
-    let tables = frame.tables();
-    let regs_slice = regs.as_slice_mut(&tables);
-    let reg_code = &frame.bytecode().reg_code;
-    let realm = frame.realm();
-    let constants = tables.constants();
     if raw.imm >= 2 {
         let store_mode = raw.imm as u8;
         let lhs_cidx = raw.b as usize;
@@ -522,11 +518,7 @@ fn try_binary_global_promoted<'s, 'c>(
                 return false;
             };
             (n, None)
-        } else if let Some(cell_bits) = frame
-            .cold()
-            .and_then(|c| c.promoted_globals.as_deref())
-            .and_then(|p| p.extra_slot(lhs_cidx))
-        {
+        } else if let Some(cell_bits) = promoted_cache.and_then(|p| p.extra_slot(lhs_cidx)) {
             (f64::from_bits(cell_bits.get()), Some(cell_bits))
         } else {
             return false;
@@ -556,11 +548,7 @@ fn try_binary_global_promoted<'s, 'c>(
                         return false;
                     };
                     n
-                } else if let Some(cell_bits) = frame
-                    .cold()
-                    .and_then(|c| c.promoted_globals.as_deref())
-                    .and_then(|p| p.extra_slot(rhs_idx))
-                {
+                } else if let Some(cell_bits) = promoted_cache.and_then(|p| p.extra_slot(rhs_idx)) {
                     f64::from_bits(cell_bits.get())
                 } else {
                     let Some(n) = rhs_cache.try_load_number(realm) else {
@@ -604,11 +592,7 @@ fn try_binary_global_promoted<'s, 'c>(
         let slot = usize::from(cache.mirror_slot);
         if is_promoted_mirror_slot(active, slot) {
             regs_slice[slot].as_number()
-        } else if let Some(cell_bits) = frame
-            .cold()
-            .and_then(|c| c.promoted_globals.as_deref())
-            .and_then(|p| p.extra_slot(idx))
-        {
+        } else if let Some(cell_bits) = promoted_cache.and_then(|p| p.extra_slot(idx)) {
             Some(f64::from_bits(cell_bits.get()))
         } else {
             cache.try_load_number(realm)

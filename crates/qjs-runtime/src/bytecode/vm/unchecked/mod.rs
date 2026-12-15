@@ -38,13 +38,13 @@ use crate::Value;
 use crate::bytecode::frame_bank::{copy_value_into_slot, store_slot};
 use crate::bytecode::global_binding_cache::GlobalBindingCache;
 use crate::bytecode::reg_code::{
-    FLAG_CALL_ARG0_TEMP, FLAG_CALL_ARG1_TEMP, FLAG_MATH_BIN_OP_MASK, FLAG_SET_KEY_LOCAL,
-    FLAG_SET_OBJ_LOCAL, FLAG_UPDATE_PRODUCE_VALUE, GuardedMathBinaryOp, NO_REG, NamedGetSite,
+    FLAG_SET_KEY_LOCAL, FLAG_SET_OBJ_LOCAL, FLAG_UPDATE_PRODUCE_VALUE, NO_REG, NamedGetSite,
     NamedSetSite, RegInst, RegOp,
 };
 
 mod num_conv;
 mod spec;
+mod verify_calls;
 mod verify_error;
 pub(crate) use num_conv::to_int32_fast;
 #[cfg(test)]
@@ -240,239 +240,10 @@ impl VerifiedInsts {
                     }
                 }
             }
-            // Verify call operand bounds once at compile/verification time so
-            // in-dispatch call trampolines (`try_fast_call_*`) can index caller
-            // registers and global caches without per-call bounds branches.
-            match inst.op {
-                RegOp::Call | RegOp::CallResolved | RegOp::New => {
-                    if (inst.flags & 0x40) == 0 && inst.a >= num_registers {
-                        return Err(VerifyError::RegOutOfBounds {
-                            pc,
-                            reg: inst.a,
-                            num_registers,
-                        });
-                    }
-                    let extra = if matches!(inst.op, RegOp::CallResolved) {
-                        2_usize
-                    } else {
-                        1_usize
-                    };
-                    let end = usize::from(inst.b)
-                        .saturating_add(extra)
-                        .checked_add(inst.imm as usize);
-                    if end.is_none_or(|e| e > usize::from(num_registers)) {
-                        return Err(VerifyError::RegOutOfBounds {
-                            pc,
-                            reg: inst.b,
-                            num_registers,
-                        });
-                    }
-                }
-                RegOp::CallLocal => {
-                    const ALLOWED_FLAGS: u8 =
-                        0x03 | FLAG_CALL_ARG0_TEMP | FLAG_CALL_ARG1_TEMP | 0x40;
-                    if (inst.flags & !ALLOWED_FLAGS) != 0 {
-                        return Err(VerifyError::InvalidCallFlags {
-                            pc,
-                            op: inst.op,
-                            flags: inst.flags,
-                        });
-                    }
-                    if (inst.flags & 0x40) == 0 && inst.a >= num_registers {
-                        return Err(VerifyError::RegOutOfBounds {
-                            pc,
-                            reg: inst.a,
-                            num_registers,
-                        });
-                    }
-                    if inst.b >= num_registers {
-                        return Err(VerifyError::RegOutOfBounds {
-                            pc,
-                            reg: inst.b,
-                            num_registers,
-                        });
-                    }
-                    let argc = (inst.flags & 0x03) as usize;
-                    if argc > 2 {
-                        return Err(VerifyError::InvalidCallArgc {
-                            pc,
-                            op: inst.op,
-                            argc: argc as u8,
-                        });
-                    }
-                    let arg0_temp = (inst.flags & FLAG_CALL_ARG0_TEMP) != 0;
-                    let arg1_temp = (inst.flags & FLAG_CALL_ARG1_TEMP) != 0;
-                    if (argc < 1 && arg0_temp) || (argc < 2 && arg1_temp) {
-                        return Err(VerifyError::InvalidCallFlags {
-                            pc,
-                            op: inst.op,
-                            flags: inst.flags,
-                        });
-                    }
-                    if argc >= 1 && inst.c >= num_registers {
-                        return Err(VerifyError::RegOutOfBounds {
-                            pc,
-                            reg: inst.c,
-                            num_registers,
-                        });
-                    }
-                    if argc >= 2 && (inst.imm as usize) >= usize::from(num_registers) {
-                        return Err(VerifyError::RegOutOfBounds {
-                            pc,
-                            reg: inst.imm as u16,
-                            num_registers,
-                        });
-                    }
-                    if (arg0_temp && inst.b == inst.c)
-                        || (arg1_temp && inst.b == inst.imm as u16)
-                        || (arg0_temp && arg1_temp && inst.c == inst.imm as u16)
-                    {
-                        return Err(VerifyError::InvalidCallFlags {
-                            pc,
-                            op: inst.op,
-                            flags: inst.flags,
-                        });
-                    }
-                }
-                RegOp::CallGlobal => {
-                    const ALLOWED_FLAGS: u8 =
-                        0x03 | FLAG_CALL_ARG0_TEMP | FLAG_CALL_ARG1_TEMP | 0x40;
-                    if (inst.flags & !ALLOWED_FLAGS) != 0 {
-                        return Err(VerifyError::InvalidCallFlags {
-                            pc,
-                            op: inst.op,
-                            flags: inst.flags,
-                        });
-                    }
-                    if (inst.flags & 0x40) == 0 && inst.a >= num_registers {
-                        return Err(VerifyError::RegOutOfBounds {
-                            pc,
-                            reg: inst.a,
-                            num_registers,
-                        });
-                    }
-                    let index = inst.imm as usize;
-                    if index >= num_global_caches {
-                        return Err(VerifyError::GlobalCacheOutOfBounds {
-                            pc,
-                            index,
-                            num_caches: num_global_caches,
-                        });
-                    }
-                    let argc = (inst.flags & 0x03) as usize;
-                    if argc > 2 {
-                        return Err(VerifyError::InvalidCallArgc {
-                            pc,
-                            op: inst.op,
-                            argc: argc as u8,
-                        });
-                    }
-                    let arg0_temp = (inst.flags & FLAG_CALL_ARG0_TEMP) != 0;
-                    let arg1_temp = (inst.flags & FLAG_CALL_ARG1_TEMP) != 0;
-                    if (argc < 1 && arg0_temp) || (argc < 2 && arg1_temp) {
-                        return Err(VerifyError::InvalidCallFlags {
-                            pc,
-                            op: inst.op,
-                            flags: inst.flags,
-                        });
-                    }
-                    if argc >= 1 && inst.b >= num_registers {
-                        return Err(VerifyError::RegOutOfBounds {
-                            pc,
-                            reg: inst.b,
-                            num_registers,
-                        });
-                    }
-                    if argc >= 2 && inst.c >= num_registers {
-                        return Err(VerifyError::RegOutOfBounds {
-                            pc,
-                            reg: inst.c,
-                            num_registers,
-                        });
-                    }
-                    if arg0_temp && arg1_temp && inst.b == inst.c {
-                        return Err(VerifyError::InvalidCallFlags {
-                            pc,
-                            op: inst.op,
-                            flags: inst.flags,
-                        });
-                    }
-                }
-                RegOp::CallResolvedGuardedMathUnary => match inst.imm {
-                    1 => {
-                        if (inst.flags & !0x40) != 0 {
-                            return Err(VerifyError::InvalidCallFlags {
-                                pc,
-                                op: inst.op,
-                                flags: inst.flags,
-                            });
-                        }
-                        if (inst.flags & 0x40) == 0 && inst.a >= num_registers {
-                            return Err(VerifyError::RegOutOfBounds {
-                                pc,
-                                reg: inst.a,
-                                num_registers,
-                            });
-                        }
-                        if usize::from(inst.b).saturating_add(3) > usize::from(num_registers) {
-                            return Err(VerifyError::RegOutOfBounds {
-                                pc,
-                                reg: inst.b.saturating_add(2),
-                                num_registers,
-                            });
-                        }
-                    }
-                    2 => {
-                        if (inst.flags & !(FLAG_MATH_BIN_OP_MASK | 0x40)) != 0
-                            || GuardedMathBinaryOp::from_code(inst.flags & FLAG_MATH_BIN_OP_MASK)
-                                .is_none()
-                        {
-                            return Err(VerifyError::InvalidCallFlags {
-                                pc,
-                                op: inst.op,
-                                flags: inst.flags,
-                            });
-                        }
-                        if (inst.flags & 0x40) == 0 && inst.a >= num_registers {
-                            return Err(VerifyError::RegOutOfBounds {
-                                pc,
-                                reg: inst.a,
-                                num_registers,
-                            });
-                        }
-                        if usize::from(inst.b).saturating_add(4) > usize::from(num_registers) {
-                            return Err(VerifyError::RegOutOfBounds {
-                                pc,
-                                reg: inst.b.saturating_add(3),
-                                num_registers,
-                            });
-                        }
-                    }
-                    other => {
-                        return Err(VerifyError::InvalidCallArgc {
-                            pc,
-                            op: inst.op,
-                            argc: other.min(u32::from(u8::MAX)) as u8,
-                        });
-                    }
-                },
-                RegOp::CallDirectEval
-                | RegOp::CallSpread
-                | RegOp::CallDirectEvalSpread
-                | RegOp::CallResolvedSpread
-                | RegOp::NewSpread
-                | RegOp::SuperCall
-                | RegOp::SuperCallSpread
-                    if inst.a != NO_REG && inst.a >= num_registers =>
-                {
-                    return Err(VerifyError::RegOutOfBounds {
-                        pc,
-                        reg: inst.a,
-                        num_registers,
-                    });
-                }
-                _ => {}
-            }
+            // Verify call and method-lookup operand bounds once at compile/verification
+            // time so in-dispatch trampolines index caller registers and global caches
+            // without per-call bounds branches.
+            verify_calls::verify_call_or_method_inst(pc, inst, num_registers, num_global_caches)?;
         }
         crate::bytecode::reg_lower::verify_static_local_flags(
             &insts,
@@ -971,6 +742,18 @@ impl<'s, 'c, const OP: u8> OpInst<'s, 'c, OP> {
             );
         }
         Reg(self.raw().b as usize, self.brand)
+    }
+
+    #[inline(always)]
+    pub(super) fn opt_reg_b(&self) -> Option<Reg<'s>> {
+        const {
+            assert!(
+                matches!(Self::SPEC.b, FieldKind::OptReg),
+                "opt_reg_b called on opcode without FieldKind::OptReg for b"
+            );
+        }
+        let b = self.raw().b;
+        (b != NO_REG).then_some(Reg(b as usize, self.brand))
     }
 
     #[inline(always)]

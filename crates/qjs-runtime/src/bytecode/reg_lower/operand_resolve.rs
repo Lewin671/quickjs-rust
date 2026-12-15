@@ -763,65 +763,16 @@ pub(super) fn lower_with_operand_resolution(
                     else {
                         unreachable!();
                     };
-                    let top = lowerer.vstack.pop().expect("Dup operand");
-                    lowerer.prepare_effect_below(lowerer.vstack.len(), scope);
-                    let base_d = lowerer.vstack.len();
-                    let math_bin_op = matches!(&top, VirtualOp::Global { name } if name == "Math")
-                        .then(|| GuardedMathBinaryOp::from_name(&key))
-                        .flatten();
-                    let site_idx = lowerer.intern_named_get(key, name, cache);
-                    match top {
-                        VirtualOp::This { .. } => {
-                            let dst = lowerer.temp(base_d);
-                            lowerer.emit(
-                                RegInst::op_a_imm(RegOp::GetThisMethodNamed, dst, site_idx),
-                                scope,
-                            );
-                            lowerer.vstack.push(VirtualOp::Reg { reg: dst });
-                            lowerer.vstack.push(VirtualOp::Reg { reg: dst + 1 });
-                        }
-                        VirtualOp::Local {
-                            slot,
-                            fast_local: true,
-                            ..
-                        } => {
-                            let dst = lowerer.temp(base_d);
-                            lowerer.emit(
-                                RegInst::full(
-                                    RegOp::GetMethodNamed,
-                                    0,
-                                    dst,
-                                    NO_REG,
-                                    slot,
-                                    site_idx,
-                                ),
-                                scope,
-                            );
-                            lowerer.vstack.push(VirtualOp::Reg { reg: dst });
-                            lowerer.vstack.push(VirtualOp::Reg { reg: dst + 1 });
-                        }
-                        other => {
-                            let recv_reg = lowerer.temp(base_d);
-                            lowerer.materialize_value(other, recv_reg, scope);
-                            let callee_reg = lowerer.temp(base_d + 1);
-                            lowerer.emit(
-                                RegInst::full(
-                                    RegOp::GetMethodNamed,
-                                    0,
-                                    callee_reg,
-                                    recv_reg,
-                                    NO_REG,
-                                    site_idx,
-                                ),
-                                scope,
-                            );
-                            lowerer.vstack.push(VirtualOp::Reg { reg: recv_reg });
-                            lowerer.vstack.push(VirtualOp::Reg { reg: callee_reg });
-                            if let Some(op) = math_bin_op {
-                                lowerer.pending_math_binary.push((base_d, op));
-                            }
-                        }
-                    }
+                    lowerer.lower_dup_get_method(
+                        key,
+                        name,
+                        cache,
+                        &code_slots[pc + 2..],
+                        &pinned[pc + 2..],
+                        &hard_barrier[pc + 2..],
+                        &has_reference_event[pc + 2..],
+                        scope,
+                    );
                     pc_start[pc + 1] = lowerer.insts.len();
                     pc += 2;
                 } else if !is_ref

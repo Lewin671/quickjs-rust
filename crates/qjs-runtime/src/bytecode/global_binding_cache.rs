@@ -327,6 +327,30 @@ pub(super) enum GlobalCallTarget {
 
 impl GlobalBindingCache {
     #[inline(always)]
+    pub(super) fn with_fast_borrowed_value<R>(
+        &self,
+        realm: &Realm,
+        f: impl FnOnce(&Value) -> Option<R>,
+    ) -> Option<R> {
+        let expected_id = self.fast_layout_id.get();
+        if expected_id != 0
+            && self.fast_realm_addr.get() == Rc::as_ptr(realm) as usize
+            && self.fast_realm_gen.get() == realm.binding_cells().generation()
+            && let Some(global_this) = realm.global_object()
+        {
+            let slot = (self.fast_slot_flags.get() & FAST_GLOBAL_SLOT_MASK) as usize;
+            return global_this.with_named(|store| {
+                if store.layout_id().get() != expected_id || !store.domain().ptr_eq(realm.atoms()) {
+                    return None;
+                }
+                let value = store.slot_value(slot)?;
+                f(value)
+            });
+        }
+        None
+    }
+
+    #[inline(always)]
     pub(super) fn load_global_call_target(
         &self,
         realm: &Realm,

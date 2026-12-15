@@ -1005,6 +1005,44 @@ impl CacheData {
         self.get_slow_into(domain, bytecode, site_name, object, dst)
     }
 
+    /// Zero-refcount monomorphic own-shared lookup returning the `NativeFunction`
+    /// kind of an unbound same-realm builtin stored on `object` (used by
+    /// guarded `Math.*` pre-arg resolution).
+    #[inline(always)]
+    pub(super) fn get_own_same_realm_native(
+        &self,
+        domain: &AtomDomain,
+        realm: &crate::context::Realm,
+        object: &ObjectRef,
+    ) -> Option<crate::NativeFunction> {
+        let expected_id = self.mono_layout_id.get();
+        if expected_id.wrapping_sub(1) < (MONO_MEGA_SENTINEL - 1) {
+            let raw = self.mono_slot_flags.get();
+            if (raw as i32) >= 0 {
+                let slot = (raw & MONO_SLOT_MASK) as usize;
+                let native = object.with_named(|store| {
+                    if store.layout_id().get() != expected_id || !store.domain().ptr_eq(domain) {
+                        return None;
+                    }
+                    let func = store.slot_value(slot)?.as_function()?;
+                    if func.bound.is_some() || !Rc::ptr_eq(func.creation_realm(), realm) {
+                        return None;
+                    }
+                    func.native_kind()
+                });
+                if native.is_some() {
+                    #[cfg(debug_assertions)]
+                    if (raw & MONO_VERIFY_BIT) != 0 {
+                        self.verify_mono(NamedTarget::Object(object));
+                    }
+                    count_event(NamedTarget::Object(object), Event::Hit);
+                    return native;
+                }
+            }
+        }
+        None
+    }
+
     /// Tier-B monomorphic prototype-constant / own-shared method read for
     /// `try_fast_get_method_named` and `try_fast_get_this_method_named`.
     /// Checks `MONO_PROTO_CONST_BIT` first so prototype-method hits avoid

@@ -54,8 +54,11 @@ pub(in crate::bytecode) struct PromotedGlobalsCache {
     orig_fast_read_locals: u128,
     orig_fast_assign_locals: u128,
     num_locals: usize,
+    entry_pc: u32,
     max_miss_pc: u32,
     miss_streak: u8,
+    pending_extra_rechecks: u8,
+    backward_jump_pcs: Box<[u32]>,
 }
 
 impl PromotedGlobalsCache {
@@ -249,10 +252,22 @@ impl Vm<'_, '_> {
         };
 
         // 2. Refresh or reuse the cached `(local_slot, global_prop_slot)` + `extra_slots`.
-        let cache_valid = storage
+        let prev_cache_meta = storage
             .frame_cold(top_idx)
             .and_then(|c| c.promoted_globals.as_deref())
-            .is_some_and(|c| c.global_layout_id == layout_id && c.realm_generation == realm_gen);
+            .map(|c| {
+                (
+                    c.global_layout_id,
+                    c.realm_generation,
+                    c.extra_slots.len(),
+                    c.pending_extra_rechecks,
+                    c.max_miss_pc,
+                    c.miss_streak,
+                )
+            });
+        let cache_valid = prev_cache_meta.is_some_and(|(lid, rgen, _, pending, _, _)| {
+            lid == layout_id && rgen == realm_gen && pending == 0
+        });
 
         if !cache_valid {
             let header_flags = storage.frames[top_idx].flags;
@@ -268,11 +283,22 @@ impl Vm<'_, '_> {
             );
             let loop_span = backward_branch_loop_span(&bc.reg_code.insts);
             let has_loop = loop_span.is_some();
+            let mut backward_jump_pcs: Vec<u32> = Vec::new();
+            if has_loop {
+                for (pc, inst) in bc.reg_code.insts.iter().enumerate() {
+                    if crate::bytecode::vm::unchecked::op_has_jump_target_imm(inst.op)
+                        && (inst.imm as usize) <= pc
+                    {
+                        backward_jump_pcs.push(pc as u32);
+                    }
+                }
+            }
             let mut pairs: Vec<(u16, u32)> = Vec::new();
             let mut promoted_mask = 0_u64;
             let mut extra_slots: Vec<PromotedExtraSlot> = Vec::new();
             let mut extra_cache_map: Vec<u8> = Vec::new();
             let mut has_written_extra_candidates = false;
+            let mut saw_non_num_extra_candidate = false;
             if let Some((min_loop, max_loop)) = loop_span {
                 let global_caches = bc.reg_code.global_caches();
                 if is_global_script {
@@ -381,8 +407,11 @@ impl Vm<'_, '_> {
                         else {
                             continue;
                         };
-                        if !is_num
-                            || pairs.iter().any(|&(_, existing)| existing == prop_slot)
+                        if !is_num {
+                            saw_non_num_extra_candidate = true;
+                            continue;
+                        }
+                        if pairs.iter().any(|&(_, existing)| existing == prop_slot)
                             || extra_slots.iter().any(|s| s.prop_slot == prop_slot)
                         {
                             continue;
@@ -401,6 +430,21 @@ impl Vm<'_, '_> {
             }
             let empty_and_permanent =
                 !has_loop || (pairs.is_empty() && !has_written_extra_candidates);
+            let same_layout_no_growth =
+                prev_cache_meta.filter(|&(lid, rgen, prev_len, _, _, _)| {
+                    lid == layout_id && rgen == realm_gen && extra_slots.len() <= prev_len
+                });
+            let pending_extra_rechecks = if !saw_non_num_extra_candidate {
+                0
+            } else if let Some((_, _, _, prev_pending, _, _)) = same_layout_no_growth {
+                prev_pending.saturating_sub(1)
+            } else {
+                4
+            };
+            let (max_miss_pc, miss_streak) = match same_layout_no_growth {
+                Some((_, _, _, _, prev_max_miss, prev_streak)) => (prev_max_miss, prev_streak),
+                None => (u32::MAX, 0),
+            };
             let Some(cold) = storage.frame_cold_mut(top_idx) else {
                 return false;
             };
@@ -419,8 +463,11 @@ impl Vm<'_, '_> {
                 orig_fast_read_locals: 0,
                 orig_fast_assign_locals: 0,
                 num_locals,
-                max_miss_pc: u32::MAX,
-                miss_streak: 0,
+                entry_pc: 0,
+                max_miss_pc,
+                miss_streak,
+                pending_extra_rechecks,
+                backward_jump_pcs: backward_jump_pcs.into_boxed_slice(),
             }));
             if empty_and_permanent {
                 storage.frames[top_idx].flags &= !SEGMENT_GLOBAL_PROMOTABLE;
@@ -464,6 +511,7 @@ impl Vm<'_, '_> {
             cache.orig_fast_read_locals = self.active.fast_read_locals;
             cache.orig_fast_assign_locals = self.active.fast_assign_locals;
             cache.num_locals = num_locals;
+            cache.entry_pc = storage.frames[top_idx].pc;
             cache.global_this.set_global_promoted(true);
             cache.promoted_mask
         };
@@ -619,7 +667,12 @@ impl Vm<'_, '_> {
                     frame_regs,
                     Some(&cold.local_upvalues),
                 );
-                if exit_tag == SegmentTag::Interrupt && !nested_exit {
+                let crossed_loop_exit = !nested_exit
+                    && cache
+                        .backward_jump_pcs
+                        .iter()
+                        .any(|&jump_pc| cache.entry_pc <= jump_pc && (exit_pc as u32) > jump_pc);
+                if (exit_tag == SegmentTag::Interrupt && !nested_exit) || crossed_loop_exit {
                     cache.miss_streak = 0;
                 } else if exit_tag == SegmentTag::Miss {
                     // Straight-line startup misses advance `exit_pc` strictly

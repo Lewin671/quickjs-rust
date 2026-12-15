@@ -803,32 +803,36 @@ pub(super) fn compute_written_ranges(
             }
             RegOp::GetMethodNamed => {
                 mark(inst.a);
-                if inst.c != NO_REG {
+                if inst.b == NO_REG || inst.c != NO_REG {
                     mark(inst.a.saturating_add(1));
                 }
             }
             RegOp::CallLocal => {
-                let argc = u16::from(inst.flags & 0x03);
+                let argc = crate::bytecode::reg_code::call_local_or_global_argc(&inst) as u16;
                 for offset in 0..=argc {
                     mark(inst.a.saturating_add(offset));
                 }
-                if argc >= 1 && (inst.flags & FLAG_CALL_ARG0_TEMP) != 0 {
-                    mark(inst.c);
-                }
-                if argc >= 2 && (inst.flags & FLAG_CALL_ARG1_TEMP) != 0 {
-                    mark(inst.imm as u16);
+                if (inst.flags & crate::bytecode::reg_code::FLAG_CALL_CONTIGUOUS_TEMPS) == 0 {
+                    if argc >= 1 && (inst.flags & FLAG_CALL_ARG0_TEMP) != 0 {
+                        mark(inst.c);
+                    }
+                    if argc >= 2 && (inst.flags & FLAG_CALL_ARG1_TEMP) != 0 {
+                        mark(inst.imm as u16);
+                    }
                 }
             }
             RegOp::CallGlobal => {
-                let argc = u16::from(inst.flags & 0x03);
+                let argc = crate::bytecode::reg_code::call_local_or_global_argc(&inst) as u16;
                 for offset in 0..=argc {
                     mark(inst.a.saturating_add(offset));
                 }
-                if argc >= 1 && (inst.flags & FLAG_CALL_ARG0_TEMP) != 0 {
-                    mark(inst.b);
-                }
-                if argc >= 2 && (inst.flags & FLAG_CALL_ARG1_TEMP) != 0 {
-                    mark(inst.c);
+                if (inst.flags & crate::bytecode::reg_code::FLAG_CALL_CONTIGUOUS_TEMPS) == 0 {
+                    if argc >= 1 && (inst.flags & FLAG_CALL_ARG0_TEMP) != 0 {
+                        mark(inst.b);
+                    }
+                    if argc >= 2 && (inst.flags & FLAG_CALL_ARG1_TEMP) != 0 {
+                        mark(inst.c);
+                    }
                 }
             }
             RegOp::AsyncIteratorComplete => {

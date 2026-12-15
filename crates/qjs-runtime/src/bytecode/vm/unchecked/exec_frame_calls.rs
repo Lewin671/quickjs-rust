@@ -22,7 +22,9 @@ use crate::bytecode::frame_bank::{
     store_into_undefined_slot,
 };
 use crate::bytecode::ir::{Bytecode, FrameTemplate};
-use crate::bytecode::reg_code::{FLAG_CALL_ARG0_TEMP, FLAG_CALL_ARG1_TEMP, NO_REG, RegInst, RegOp};
+use crate::bytecode::reg_code::{
+    FLAG_CALL_ARG0_TEMP, FLAG_CALL_ARG1_TEMP, FLAG_CALL_CONTIGUOUS_TEMPS, NO_REG, RegInst, RegOp,
+};
 use crate::bytecode::vm::frame_access::ALL_LOCALS_FAST_READ;
 use crate::bytecode::vm::inline_data::FrameMeta;
 use crate::bytecode::vm::promoted_globals::promoted_slots_mask;
@@ -57,10 +59,9 @@ impl<'c> ExecCtx<'c> {
         if self.interrupt_state.get() != 0 || next_ptr >= self.frame_limit {
             return None;
         }
-        let argc = (raw.flags & 0x03) as usize;
+        let (arg0, arg1, argc, dst, temp_flags) = decode_call_local_or_global(raw);
         let callee_slot = usize::from(raw.b);
-        let arg0 = usize::from(raw.c);
-        let arg1 = raw.imm as usize;
+        let contiguous = (temp_flags & FLAG_CALL_CONTIGUOUS_TEMPS) != 0;
         // SAFETY: `next_ptr < self.frame_limit` lies in `storage.frames` spare
         // capacity and respects `allow_fast_calls` & `max_js_frames`; caller
         // register bounds are proven by `VerifiedInsts::verify_with_static_proof`
@@ -70,19 +71,24 @@ impl<'c> ExecCtx<'c> {
             let cur = &*frame_ptr;
             let cur_width = usize::from(cur.width);
             debug_assert!(callee_slot < cur_width);
-            debug_assert!(argc < 1 || arg0 < cur_width);
-            debug_assert!(argc < 2 || arg1 < cur_width);
+            if contiguous {
+                debug_assert!(arg0 + argc <= cur_width);
+            } else {
+                debug_assert!(argc < 1 || arg0 < cur_width);
+                debug_assert!(argc < 2 || arg1 < cur_width);
+            }
             let active_ref = &*cur.active_ptr;
             let all_fast = (active_ref.fast_local_flags & ALL_LOCALS_FAST_READ) != 0;
             let fast_ok = if all_fast {
                 true
             } else {
                 fast_read_slot_128(active_ref, callee_slot)
-                    && (argc == 0
-                        || (((raw.flags & FLAG_CALL_ARG0_TEMP) != 0
+                    && (contiguous
+                        || argc == 0
+                        || (((temp_flags & FLAG_CALL_ARG0_TEMP) != 0
                             || fast_read_slot_128(active_ref, arg0))
                             && (argc < 2
-                                || (raw.flags & FLAG_CALL_ARG1_TEMP) != 0
+                                || (temp_flags & FLAG_CALL_ARG1_TEMP) != 0
                                 || fast_read_slot_128(active_ref, arg1))))
             };
             if !fast_ok {
@@ -155,11 +161,6 @@ impl<'c> ExecCtx<'c> {
                 copy_count,
                 raw,
             );
-            let dst = if (raw.flags & 0x40) != 0 {
-                NO_REG
-            } else {
-                raw.a
-            };
             debug_assert!(dst == NO_REG || usize::from(dst) < cur_width);
             let realm = func.creation_realm();
             next_ptr.write(ExecFrame {
@@ -197,23 +198,22 @@ impl<'c> ExecCtx<'c> {
         after_pc: AfterPc<'s>,
         raw: &RegInst,
     ) -> Option<ExecFrameRef<'s, 'c>> {
-        let argc = (raw.flags & 0x03) as usize;
+        let (arg0, arg1, argc, dst, temp_flags) = decode_call_local_or_global(raw);
         let callee_slot = usize::from(raw.b);
-        let arg0 = usize::from(raw.c);
-        let arg1 = raw.imm as usize;
+        let contiguous = (temp_flags & FLAG_CALL_CONTIGUOUS_TEMPS) != 0;
         // SAFETY: Preconditions established by `try_fast_call_local`.
         unsafe {
             let cur = &*frame_ptr;
             let active_ref = &*cur.active_ptr;
             let all_fast = (active_ref.fast_local_flags & ALL_LOCALS_FAST_READ) != 0;
-            let args_fast = if all_fast {
+            let args_fast = if all_fast || contiguous {
                 true
             } else {
                 argc == 0
-                    || (((raw.flags & FLAG_CALL_ARG0_TEMP) != 0
+                    || (((temp_flags & FLAG_CALL_ARG0_TEMP) != 0
                         || fast_read_slot_128(active_ref, arg0))
                         && (argc < 2
-                            || (raw.flags & FLAG_CALL_ARG1_TEMP) != 0
+                            || (temp_flags & FLAG_CALL_ARG1_TEMP) != 0
                             || fast_read_slot_128(active_ref, arg1)))
             };
             // Direct `FAST_CAPTURED_CELLS` received-upvalue path:
@@ -312,11 +312,6 @@ impl<'c> ExecCtx<'c> {
                             copy_count,
                             raw,
                         );
-                        let dst = if (raw.flags & 0x40) != 0 {
-                            NO_REG
-                        } else {
-                            raw.a
-                        };
                         debug_assert_eq!(cur.flags & EXEC_ENTRY_FRAME, 0);
                         let wr_hi = (cur.tail.addr() as u64) & !0xFFFF_FFFF_u64;
                         next_ptr.write(ExecFrame {
@@ -366,15 +361,11 @@ impl<'c> ExecCtx<'c> {
         after_pc: AfterPc<'s>,
         raw: &RegInst,
     ) -> Option<ExecFrameRef<'s, 'c>> {
-        let argc = (raw.flags & 0x03) as usize;
-        let temp_flags = raw.flags & (FLAG_CALL_ARG0_TEMP | FLAG_CALL_ARG1_TEMP);
+        let (arg0, arg1, argc, dst, temp_flags) = decode_call_local_or_global(raw);
+        let contiguous = (temp_flags & FLAG_CALL_CONTIGUOUS_TEMPS) != 0;
         let arg0_temp = (temp_flags & FLAG_CALL_ARG0_TEMP) != 0;
         let arg1_temp = (temp_flags & FLAG_CALL_ARG1_TEMP) != 0;
         let callee_slot = usize::from(raw.b);
-        let arg0 = usize::from(raw.c);
-        let arg1 = raw.imm as usize;
-        let discard = (raw.flags & 0x40) != 0;
-        let dst = if discard { NO_REG } else { raw.a };
         // SAFETY: Preconditions established by `try_fast_call_local`.
         unsafe {
             let cur = &*frame_ptr;
@@ -418,44 +409,60 @@ impl<'c> ExecCtx<'c> {
                         let copy_count = argc.min(usize::from(tpl.param_count));
                         let all_fast = (active_ref.fast_local_flags & ALL_LOCALS_FAST_READ) != 0;
                         let mut args_ok = true;
-                        for (k, arg_slot, is_temp) in [(0, arg0, arg0_temp), (1, arg1, arg1_temp)]
-                            .into_iter()
-                            .take(argc)
-                        {
-                            let ok = if is_temp
-                                || all_fast
-                                || fast_read_slot_128(active_ref, arg_slot)
+                        if contiguous {
+                            stage_call_local_args(
+                                regs_base,
+                                callee_regs_ptr,
+                                param_base,
+                                arg0,
+                                arg1,
+                                copy_count,
+                                raw,
+                            );
+                        } else {
+                            for (k, arg_slot, is_temp) in
+                                [(0, arg0, arg0_temp), (1, arg1, arg1_temp)]
+                                    .into_iter()
+                                    .take(argc)
                             {
-                                if k < copy_count {
-                                    store_into_undefined_slot(
-                                        &mut *callee_regs_ptr.add(param_base + k),
-                                        clone_local_value(&*regs_base.add(arg_slot)),
-                                    );
-                                }
-                                true
-                            } else if bit_in_u128(rslots, arg_slot)
-                                && let Some(arg_cell) =
-                                    upvalues.get(arg_slot).and_then(Option::as_ref)
-                            {
-                                if k < copy_count {
-                                    arg_cell
-                                        .copy_value_into(&mut *callee_regs_ptr.add(param_base + k))
+                                let ok = if is_temp
+                                    || all_fast
+                                    || fast_read_slot_128(active_ref, arg_slot)
+                                {
+                                    if k < copy_count {
+                                        store_into_undefined_slot(
+                                            &mut *callee_regs_ptr.add(param_base + k),
+                                            clone_local_value(&*regs_base.add(arg_slot)),
+                                        );
+                                    }
+                                    true
+                                } else if bit_in_u128(rslots, arg_slot)
+                                    && let Some(arg_cell) =
+                                        upvalues.get(arg_slot).and_then(Option::as_ref)
+                                {
+                                    if k < copy_count {
+                                        arg_cell.copy_value_into(
+                                            &mut *callee_regs_ptr.add(param_base + k),
+                                        )
+                                    } else {
+                                        arg_cell.is_initialized()
+                                    }
                                 } else {
-                                    arg_cell.is_initialized()
+                                    false
+                                };
+                                if !ok {
+                                    if k == 1 && copy_count >= 1 {
+                                        clear_slot(&mut *callee_regs_ptr.add(param_base));
+                                    }
+                                    args_ok = false;
+                                    break;
                                 }
-                            } else {
-                                false
-                            };
-                            if !ok {
-                                if k == 1 && copy_count >= 1 {
-                                    clear_slot(&mut *callee_regs_ptr.add(param_base));
-                                }
-                                args_ok = false;
-                                break;
                             }
                         }
                         if args_ok {
-                            clear_temp_call_args(regs_base, arg0, arg1, argc, temp_flags);
+                            if !contiguous {
+                                clear_temp_call_args(regs_base, arg0, arg1, argc, temp_flags);
+                            }
                             self.flush_caller_active_before_push(frame_ptr);
                             let next_ptr = frame_ptr.add(1);
                             let (callee_flags, callee_active_ptr) = self
@@ -508,6 +515,9 @@ impl<'c> ExecCtx<'c> {
     ) -> Option<ExecFrameRef<'s, 'c>> {
         let callee_slot = usize::from(raw.b);
         let (arg0, arg1, argc, dst, temp_flags) = decode_call_local_or_global(raw);
+        if (temp_flags & FLAG_CALL_CONTIGUOUS_TEMPS) != 0 {
+            return None;
+        }
         // SAFETY: Preconditions established by `try_fast_call_local`.
         unsafe {
             let cur = &*frame_ptr;
@@ -617,18 +627,21 @@ impl<'c> ExecCtx<'c> {
         if self.interrupt_state.get() != 0 || next_ptr >= self.frame_limit {
             return None;
         }
-        let argc = (raw.flags & 0x03) as usize;
+        let (arg0, arg1, argc, dst, temp_flags) = decode_call_local_or_global(raw);
+        let contiguous = (temp_flags & FLAG_CALL_CONTIGUOUS_TEMPS) != 0;
         let str_idx = raw.imm as usize;
-        let arg0 = usize::from(raw.b);
-        let arg1 = usize::from(raw.c);
         // SAFETY: `frame_ptr` points to the active initialized `ExecFrame`, and
-        // `VerifiedInsts::verify_with_static_proof` proved `arg0`/`arg1`/`dst`
-        // and `str_idx` bounds once at verification time.
+        // `VerifiedInsts::verify_with_static_proof` proved operand and `str_idx`
+        // bounds once at verification time.
         unsafe {
             let cur = &*frame_ptr;
             let cur_width = usize::from(cur.width);
-            debug_assert!(argc < 1 || arg0 < cur_width);
-            debug_assert!(argc < 2 || arg1 < cur_width);
+            if contiguous {
+                debug_assert!(arg0 + argc <= cur_width);
+            } else {
+                debug_assert!(argc < 1 || arg0 < cur_width);
+                debug_assert!(argc < 2 || arg1 < cur_width);
+            }
             let _ = cur_width;
             let active_ref = &*cur.active_ptr;
             let cur_bc = &*cur.bytecode;
@@ -647,14 +660,14 @@ impl<'c> ExecCtx<'c> {
                 return None;
             }
             let all_fast = (active_ref.fast_local_flags & ALL_LOCALS_FAST_READ) != 0;
-            let args_fast = if all_fast {
+            let args_fast = if all_fast || contiguous {
                 true
             } else {
                 argc == 0
-                    || (((raw.flags & FLAG_CALL_ARG0_TEMP) != 0
+                    || (((temp_flags & FLAG_CALL_ARG0_TEMP) != 0
                         || fast_read_slot_128(active_ref, arg0))
                         && (argc < 2
-                            || (raw.flags & FLAG_CALL_ARG1_TEMP) != 0
+                            || (temp_flags & FLAG_CALL_ARG1_TEMP) != 0
                             || fast_read_slot_128(active_ref, arg1)))
             };
             let realm = exec_frame_realm(cur);
@@ -723,11 +736,6 @@ impl<'c> ExecCtx<'c> {
                                     copy_count,
                                     raw,
                                 );
-                                let dst = if (raw.flags & 0x40) != 0 {
-                                    NO_REG
-                                } else {
-                                    raw.a
-                                };
                                 debug_assert!(dst == NO_REG || usize::from(dst) < cur_width);
                                 debug_assert_eq!(cur.flags & EXEC_ENTRY_FRAME, 0);
                                 let wr_hi = (cur.tail.addr() as u64) & !0xFFFF_FFFF_u64;
@@ -1442,6 +1450,52 @@ pub(super) unsafe fn move_args_many_cold(src: *mut Value, dst: *mut Value, count
     }
 }
 
+/// Moves `copy_count` contiguous caller temp arguments from `src_args` into
+/// `dst_args` (initialized to `Value::undefined()`) and clears any surplus
+/// caller arguments `copy_count..argc`.
+///
+/// # Safety
+/// `src_args..src_args.add(argc)` and `dst_args..dst_args.add(copy_count)` must
+/// be non-overlapping valid `Value` ranges with `dst_args` initialized to
+/// `Value::undefined()` and `copy_count <= argc`.
+#[inline(always)]
+pub(super) unsafe fn stage_contiguous_temp_args(
+    src_args: *mut Value,
+    dst_args: *mut Value,
+    argc: usize,
+    copy_count: usize,
+) {
+    debug_assert!(copy_count <= argc);
+    // SAFETY: Preconditions established by caller.
+    unsafe {
+        if copy_count <= 4 {
+            if copy_count >= 1 {
+                let a0 = std::ptr::replace(src_args, Value::undefined());
+                store_into_undefined_slot(&mut *dst_args, a0);
+                if copy_count >= 2 {
+                    let a1 = std::ptr::replace(src_args.add(1), Value::undefined());
+                    store_into_undefined_slot(&mut *dst_args.add(1), a1);
+                    if copy_count >= 3 {
+                        let a2 = std::ptr::replace(src_args.add(2), Value::undefined());
+                        store_into_undefined_slot(&mut *dst_args.add(2), a2);
+                        if copy_count == 4 {
+                            let a3 = std::ptr::replace(src_args.add(3), Value::undefined());
+                            store_into_undefined_slot(&mut *dst_args.add(3), a3);
+                        }
+                    }
+                }
+            }
+        } else if copy_count <= 8 {
+            move_args_5_to_8(src_args, dst_args, copy_count);
+        } else {
+            move_args_many_cold(src_args, dst_args, copy_count);
+        }
+        if argc > copy_count {
+            clear_extra_args_cold(src_args.add(copy_count), argc - copy_count);
+        }
+    }
+}
+
 /// Cold helper clearing surplus call arguments (`argc > param_count`) so
 /// `try_fast_call_or_resolved` has zero inline `drop_erased_header` calls in
 /// its hot commit path.
@@ -1450,7 +1504,7 @@ pub(super) unsafe fn move_args_many_cold(src: *mut Value, dst: *mut Value, count
 /// `start..start.add(count)` must point to valid live `Value` slots.
 #[cold]
 #[inline(never)]
-unsafe fn clear_extra_args_cold(start: *mut Value, count: usize) {
+pub(super) unsafe fn clear_extra_args_cold(start: *mut Value, count: usize) {
     // SAFETY: Caller verified `start..start.add(count)` are valid live `Value` slots.
     unsafe {
         for i in 0..count {

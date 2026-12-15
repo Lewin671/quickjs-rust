@@ -466,6 +466,12 @@ impl ObjectRef {
         let Some(target) = store.slot_value_mut(slot) else {
             return false;
         };
+        if !value.is_heap_value() && !target.is_heap_value() {
+            let old =
+                std::mem::replace(target, crate::bytecode::frame_bank::clone_value_fast(value));
+            std::mem::forget(old);
+            return true;
+        }
         let cloned = crate::bytecode::frame_bank::clone_value_fast(value);
         let old = std::mem::replace(target, cloned);
         if !old.is_heap_value() {

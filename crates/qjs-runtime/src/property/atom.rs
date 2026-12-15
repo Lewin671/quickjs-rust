@@ -380,6 +380,56 @@ impl AtomDomain {
         table.probe_into(self, object, key.id().get(), dst)
     }
 
+    /// Overwrites an own writable data slot via the domain's bounded
+    /// megamorphic cache from `&Value` for a non-global ordinary object whose
+    /// `key` is proven linked to `self`.
+    #[inline]
+    pub(crate) fn mega_write_linked_shared(
+        &self,
+        object: &ObjectRef,
+        key: &KeyLease,
+        value: &Value,
+    ) -> bool {
+        crate::diagnostics::count!(ic_mega_lookups);
+        let Some(table) = self.0.mega_cache.get() else {
+            crate::diagnostics::count!(ic_mega_misses_empty);
+            return false;
+        };
+        debug_assert!(self.0.ic_policy.enabled);
+        debug_assert!(key.belongs_to(self));
+        debug_assert!(!object.is_global_object_flagged());
+        if !object.is_ordinary_named() {
+            crate::diagnostics::count!(ic_mega_misses_invalid);
+            return false;
+        }
+        table.write_shared_into(self, object, key.id().get(), value)
+    }
+
+    /// Overwrites an own writable data slot via the domain's bounded
+    /// megamorphic cache moving `value` in for a non-global ordinary object
+    /// whose `key` is proven linked to `self`.
+    #[inline]
+    pub(crate) fn mega_write_linked_owned(
+        &self,
+        object: &ObjectRef,
+        key: &KeyLease,
+        value: Value,
+    ) -> Result<(), Value> {
+        crate::diagnostics::count!(ic_mega_lookups);
+        let Some(table) = self.0.mega_cache.get() else {
+            crate::diagnostics::count!(ic_mega_misses_empty);
+            return Err(value);
+        };
+        debug_assert!(self.0.ic_policy.enabled);
+        debug_assert!(key.belongs_to(self));
+        debug_assert!(!object.is_global_object_flagged());
+        if !object.is_ordinary_named() {
+            crate::diagnostics::count!(ic_mega_misses_invalid);
+            return Err(value);
+        }
+        table.write_owned_into(self, object, key.id().get(), value)
+    }
+
     /// Probes the domain's bounded megamorphic cache for an ordinary object in
     /// this domain, releasing all `RefCell` borrows before writing `dst`.
     #[cfg(test)]
