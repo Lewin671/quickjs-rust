@@ -481,26 +481,6 @@ impl Vm<'_, '_> {
         self.with_context(|env| direct_leaf_getter(receiver, key, env))
     }
 
-    #[inline(always)]
-    pub(super) fn try_cached_get_named(
-        &mut self,
-        object: &Value,
-        name: &crate::property::atom::Atom,
-        cache: &NamedPropertyCache,
-    ) -> Option<Value> {
-        if let Some(value) = object.unconditional_named_js_hook(name.js_string()) {
-            return Some(value);
-        }
-        if let Some(receiver) = object.as_object()
-            && receiver.is_typed_array_exotic()
-            && name.js_string().eq_str("length")
-        {
-            return Self::cached_typed_array_length(object, receiver, cache);
-        }
-        cache
-            .get_value(object, Some(&self.context()))
-            .or_else(|| self.cached_get_named_miss(object, name, cache))
-    }
     /// The IC proves the current accessor before this side-effect-free builtin
     /// shortcut; custom accessors still execute through the ordinary call path.
     #[inline(never)]
@@ -536,7 +516,7 @@ impl Vm<'_, '_> {
     }
     #[cold]
     #[inline(never)]
-    fn cached_get_named_miss(
+    pub(super) fn cached_get_named_miss(
         &mut self,
         object: &Value,
         name: &crate::property::atom::Atom,

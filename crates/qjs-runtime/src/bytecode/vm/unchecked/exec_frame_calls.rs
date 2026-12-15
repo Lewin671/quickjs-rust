@@ -15,12 +15,14 @@ use super::exec_frame::{
 };
 use super::{AfterPc, OpInst};
 use crate::bytecode::frame_bank::{
-    BORROWED_ANCESTOR_DELTA_MASK, BORROWED_ANCESTOR_FLAG, CLEAN_GLOBAL_SCRIPT, CONSTRUCT,
+    BORROWED_ANCESTOR_DELTA_MASK, BORROWED_ANCESTOR_FLAG, BORROWED_CALLER_UPVALUE_FLAG,
+    BORROWED_GLOBAL_CACHE_FLAG, BORROWED_PAYLOAD_MASK, CLEAN_GLOBAL_SCRIPT, CONSTRUCT,
     EXEC_ENTRY_FRAME, EXEC_HAS_COLD_ENV, EXEC_IS_ROOT, EXEC_STATIC_ACTIVE, EntryColdEnv, ExecFrame,
     FAST_CAPTURED_CELLS, HAS_GLOBAL_ROOT, HAS_INLINE_CELLS, HAS_OWNER, LAZY_ARGUMENTS, NO_AUX,
     PREFIX, PROMOTED_GLOBALS, RECEIVER, TARGET, clear_slot, pack_exec_tail,
     store_into_undefined_slot,
 };
+use crate::bytecode::global_binding_cache::{BorrowedStaticCallee, borrowed_static_callee_of};
 use crate::bytecode::ir::{Bytecode, FrameTemplate};
 use crate::bytecode::reg_code::{FLAG_CALL_ARG0_TEMP, FLAG_CALL_ARG1_TEMP, NO_REG, RegInst, RegOp};
 use crate::bytecode::vm::frame_access::ALL_LOCALS_FAST_READ;
@@ -238,8 +240,12 @@ impl<'c> ExecCtx<'c> {
                 enum FastCapturedCallee {
                     None,
                     SelfRecursive(u32),
+                    BorrowedStatic(BorrowedStaticCallee),
                     Owned(Function, u16),
                 }
+                let is_stable_upvalue = callee_slot < 64
+                    && ((&*cur.bytecode).stable_readonly_upvalue_slots & (1_u64 << callee_slot))
+                        != 0;
                 let resolved = {
                     let guard = cell.borrow_state();
                     if let crate::binding::BindingState::Initialized(val) = &*guard
@@ -260,7 +266,7 @@ impl<'c> ExecCtx<'c> {
                             } else if (cur_slot & BORROWED_ANCESTOR_FLAG) != 0 {
                                 let d = cur_slot & BORROWED_ANCESTOR_DELTA_MASK;
                                 let next_d = d + 1;
-                                if next_d < BORROWED_ANCESTOR_FLAG {
+                                if next_d <= BORROWED_ANCESTOR_DELTA_MASK {
                                     let anc = &*frame_ptr.sub(d as usize);
                                     (*anc.regs_ptr.sub(PREFIX))
                                         .as_function()
@@ -277,6 +283,9 @@ impl<'c> ExecCtx<'c> {
                         };
                         if let Some(borrowed_slot) = self_borrowed_slot {
                             FastCapturedCallee::SelfRecursive(borrowed_slot)
+                        } else if is_stable_upvalue && let Some(desc) = borrowed_static_callee_of(f)
+                        {
+                            FastCapturedCallee::BorrowedStatic(desc)
                         } else if plain_call_admits_in_dispatch(f, plan, cur.flags) {
                             FastCapturedCallee::Owned(f.clone(), plan)
                         } else {
@@ -337,6 +346,15 @@ impl<'c> ExecCtx<'c> {
                         crate::diagnostics::count!(same_vm_frame_entries);
                         crate::diagnostics::count!(in_dispatch_fast_calls);
                         return Some(ExecFrameRef::from_ptr(next_ptr));
+                    }
+                    FastCapturedCallee::BorrowedStatic(desc) => {
+                        return self.push_borrowed_static_callee_frame(
+                            frame_ptr,
+                            after_pc,
+                            desc,
+                            BORROWED_CALLER_UPVALUE_FLAG | u32::from(idx),
+                            raw,
+                        );
                     }
                     FastCapturedCallee::Owned(func, plan) => {
                         if (plan & (PLAN_HAS_INLINE_CELLS | PLAN_LAZY_ARGUMENTS)) != 0 {
@@ -686,7 +704,7 @@ impl<'c> ExecCtx<'c> {
                             } else if (cur_slot & BORROWED_ANCESTOR_FLAG) != 0 {
                                 let d = cur_slot & BORROWED_ANCESTOR_DELTA_MASK;
                                 let next_d = d + 1;
-                                if next_d < BORROWED_ANCESTOR_FLAG {
+                                if next_d <= BORROWED_ANCESTOR_DELTA_MASK {
                                     let anc = &*frame_ptr.sub(d as usize);
                                     (*anc.regs_ptr.sub(PREFIX))
                                         .as_function()
@@ -753,6 +771,20 @@ impl<'c> ExecCtx<'c> {
                         }
                         cache.load_borrowed_callee(realm)?
                     }
+                    crate::bytecode::global_binding_cache::GlobalCallTarget::BorrowedPinned(
+                        desc,
+                    ) => {
+                        if str_idx <= BORROWED_PAYLOAD_MASK as usize {
+                            return self.push_borrowed_static_callee_frame(
+                                frame_ptr,
+                                after_pc,
+                                desc,
+                                BORROWED_GLOBAL_CACHE_FLAG | (str_idx as u32),
+                                raw,
+                            );
+                        }
+                        cache.load_borrowed_callee(realm)?
+                    }
                     crate::bytecode::global_binding_cache::GlobalCallTarget::Action(action) => {
                         action
                     }
@@ -784,6 +816,81 @@ impl<'c> ExecCtx<'c> {
                 }
                 BorrowedCalleeAction::NotFast => None,
             }
+        }
+    }
+
+    /// Zero-`Rc::clone` / zero-`Rc::drop` push for a rooted static-active,
+    /// non-capturing, non-closure-creating `CallGlobal` or `FAST_CAPTURED_CELLS`
+    /// `CallLocal` leaf callee. Leaves `prefix[0]` as `Undefined` and encodes
+    /// the rooting tag (`BORROWED_GLOBAL_CACHE_FLAG | str_idx` or
+    /// `BORROWED_CALLER_UPVALUE_FLAG | upv_idx`) in `aux_or_written` for
+    /// forward-pass materialization in `commit_switched_frames_cold`.
+    ///
+    /// # Safety
+    /// Caller verified `frame_ptr.add(1) < self.frame_limit`, `raw` operand
+    /// bounds, `args_fast`, and that `desc` comes from a `Function` rooted by
+    /// `aux_tag` for the duration of Phase 1.
+    #[inline(always)]
+    unsafe fn push_borrowed_static_callee_frame<'s>(
+        &self,
+        frame_ptr: *mut ExecFrame,
+        after_pc: AfterPc<'s>,
+        desc: BorrowedStaticCallee,
+        aux_tag: u32,
+        raw: &RegInst,
+    ) -> Option<ExecFrameRef<'s, 'c>> {
+        debug_assert_ne!(aux_tag, NO_AUX);
+        // SAFETY: Caller verified `frame_ptr` and `raw` bounds; `avail_slots`
+        // is checked before mutating any callee register slot.
+        unsafe {
+            let cur = &*frame_ptr;
+            if (cur.flags & PROMOTED_CALL_GUARD) != 0 && (desc.plan & PLAN_GLOBAL_ISOLATED) == 0 {
+                return None;
+            }
+            let cur_width = usize::from(cur.width);
+            let callee_width = usize::from(desc.callee_width);
+            let regs_base = cur.regs_ptr;
+            let avail_slots = self.regs_end.offset_from(regs_base) as usize;
+            let callee_rel = cur_width + PREFIX;
+            if callee_rel + callee_width > avail_slots {
+                return None;
+            }
+            self.flush_caller_active_before_push(frame_ptr);
+            let next_ptr = frame_ptr.add(1);
+            let callee_regs_ptr = regs_base.add(callee_rel);
+            (*frame_ptr).resume_pc = after_pc.0;
+            let (arg0, arg1, argc, dst, _temp_flags) = decode_call_local_or_global(raw);
+            let copy_count = argc.min(usize::from(desc.param_count));
+            let param_base = usize::from(desc.param_base);
+            debug_assert!(copy_count == 0 || param_base + copy_count <= callee_width);
+            debug_assert!(dst == NO_REG || usize::from(dst) < cur_width);
+            stage_call_local_args(
+                regs_base,
+                callee_regs_ptr,
+                param_base,
+                arg0,
+                arg1,
+                copy_count,
+                raw,
+            );
+            next_ptr.write(ExecFrame {
+                regs_ptr: callee_regs_ptr,
+                active_ptr: desc.active_ptr,
+                resume_pc: desc.resume_pc,
+                bytecode: desc.bytecode,
+                realm: desc.realm,
+                tail: pack_exec_tail(desc.written_ranges_hi, aux_tag),
+                base: 0,
+                pc: 0,
+                flags: desc.callee_flags,
+                width: desc.callee_width,
+                dst,
+            });
+            crate::diagnostics::count!(ordinary_call_attempts);
+            crate::diagnostics::count!(direct_leaf_frames);
+            crate::diagnostics::count!(same_vm_frame_entries);
+            crate::diagnostics::count!(in_dispatch_fast_calls);
+            Some(ExecFrameRef::from_ptr(next_ptr))
         }
     }
 

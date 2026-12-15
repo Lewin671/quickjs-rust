@@ -174,6 +174,41 @@ impl Vm<'_, '_> {
         Ok(value)
     }
 
+    fn invoke_cached_accessor(
+        &mut self,
+        property: crate::Property,
+        receiver: Value,
+    ) -> Result<Value, RuntimeError> {
+        let Some((getter, _)) = property.into_accessor_parts() else {
+            return Ok(Value::undefined());
+        };
+        let Some(getter) = getter else {
+            return Ok(Value::undefined());
+        };
+        if let Some(func) = getter.as_function()
+            && func.native_entry.is_none()
+            && let Some(plan) = super::super::vm_call_fast::frame_call_plan_if_admitted(func)
+        {
+            self.runtime
+                .stack_policy
+                .check_call_entry_in_realm(self.realm())?;
+            crate::diagnostics::count!(ordinary_call_attempts);
+            crate::diagnostics::count!(direct_leaf_frames);
+            return super::eval_shared_stack_direct_leaf(
+                getter,
+                receiver,
+                None,
+                &[],
+                self.runtime,
+                plan,
+                false,
+            );
+        }
+        self.with_context(|env| {
+            crate::function::call_function(getter, receiver, Vec::new(), env, false)
+        })
+    }
+
     pub(super) fn get_named_prop_value(
         &mut self,
         obj_reg: u16,
@@ -191,28 +226,15 @@ impl Vm<'_, '_> {
             }
             let direct_eval_lookup =
                 self.direct_eval_with_stack() && self.current_bytecode().local_is_from_env(slot);
-            if self.slot_is_authoritative(slot) && !direct_eval_lookup {
-                let cached = if slot < self.num_locals() && self.is_local_initialized(slot) {
-                    let object = self.regs()[slot].clone();
-                    if let Some(value) = object.unconditional_named_js_hook(key) {
-                        Some(value)
-                    } else if let Some(receiver) = (object).as_object()
-                        && receiver.is_typed_array_exotic()
-                        && key.eq_str("length")
-                    {
-                        Self::cached_typed_array_length(&object, receiver, cache)
-                    } else {
-                        let context = self.context();
-                        cache.read_value(&object, name, Some(&context))
-                    }
-                } else {
-                    None
-                };
-                if let Some(value) = cached {
-                    return Ok(value);
-                }
+            if self.slot_is_authoritative(slot)
+                && !direct_eval_lookup
+                && slot < self.num_locals()
+                && self.is_local_initialized(slot)
+            {
+                crate::bytecode::vm_bindings::clone_local_value(&self.regs()[slot])
+            } else {
+                self.load_local(slot)?
             }
-            self.load_local(slot)?
         } else {
             self.take_reg(obj_reg)
         };
@@ -239,18 +261,32 @@ impl Vm<'_, '_> {
                 ),
             });
         }
-        let value = if let Some(value) = self.try_cached_get_named(&object, name, cache) {
-            value
-        } else if let Some(property) = cache.accessor(&object) {
-            self.with_context(|env| {
-                crate::property::property_descriptor_value(Some(property), object, env)
-            })?
-        } else if let Some(result) = self.try_direct_leaf_getter(&object, key) {
-            result?
-        } else {
-            self.with_context(|env| get_property(object, key, env))?
-        };
-        Ok(value)
+        if let Some(value) = object.unconditional_named_js_hook(key) {
+            return Ok(value);
+        }
+        if let Some(receiver) = object.as_object()
+            && receiver.is_typed_array_exotic()
+            && key.eq_str("length")
+            && let Some(value) = Self::cached_typed_array_length(&object, receiver, cache)
+        {
+            return Ok(value);
+        }
+        if let Some(value) = cache.get_value(&object, None) {
+            return Ok(value);
+        }
+        if let Some(property) = cache.accessor(&object) {
+            return self.invoke_cached_accessor(property, object);
+        }
+        if let Some(value) = self.cached_get_named_miss(&object, name, cache) {
+            return Ok(value);
+        }
+        if let Some(property) = cache.accessor(&object) {
+            return self.invoke_cached_accessor(property, object);
+        }
+        if let Some(result) = self.try_direct_leaf_getter(&object, key) {
+            return result;
+        }
+        self.with_context(|env| get_property(object, key, env))
     }
 
     pub(in crate::bytecode) fn get_named_prop_of_value(

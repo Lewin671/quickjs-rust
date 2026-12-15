@@ -13,19 +13,24 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use crate::{
-    JsString, Value,
+    Function, JsString, Value,
     binding::BindingKind,
     function::{BindingCell, Realm},
     value::layout::{LayoutVersion, NamedStore},
 };
 
 use super::{
-    frame_bank::{DIRECT_EVAL_WITH_STACK, HAS_GLOBAL_ROOT, store_slot},
+    frame_bank::{
+        DIRECT_EVAL_WITH_STACK, DIRECT_MUTABLE_UPVALUES, EXEC_STATIC_ACTIVE, FAST_CAPTURED_CELLS,
+        HAS_AUX, HAS_GLOBAL_ROOT, HAS_INLINE_CELLS, HAS_OWNER, LAZY_ARGUMENTS, READONLY_UPVALUES,
+        store_into_undefined_slot, store_slot,
+    },
     ir::{Bytecode, Local},
     named_property_cache::NamedPropertyCache,
-    reg_code::NO_REG,
+    reg_code::{NO_REG, RegInst},
     vm::ActiveFrameCache,
     vm_bindings::clone_local_value,
+    vm_call_fast::{PLAN_NO_UPVALUES, PLAN_PLAIN_NO_RECV_FAST, PLAN_UPVALUE_KIND_MASK},
 };
 
 #[derive(Debug)]
@@ -65,6 +70,12 @@ enum GlobalStoreEntry {
 struct GlobalCacheState {
     load: GlobalLoadEntry,
     store: GlobalStoreEntry,
+    /// Cycle-GC-tracked strong root for a static-active, non-capturing,
+    /// non-closure-creating `CallGlobal` callee pinned once at this site so
+    /// subsequent Phase-1 calls borrow it with zero `Rc::clone` and zero
+    /// `Rc::drop`. Cleared in `GlobalBindingCache::clear` and `populate_load`
+    /// (both Phase-2 only); never overwritten during Phase 1 once set.
+    pinned_callee: Option<Function>,
 }
 
 impl Default for GlobalCacheState {
@@ -72,6 +83,7 @@ impl Default for GlobalCacheState {
         Self {
             load: GlobalLoadEntry::Empty,
             store: GlobalStoreEntry::Empty,
+            pinned_callee: None,
         }
     }
 }
@@ -97,6 +109,7 @@ pub(super) struct GlobalBindingCache {
     fast_realm_gen: Cell<u64>,
     fast_layout_id: Cell<u64>,
     fast_slot_flags: Cell<u32>,
+    fast_callee_addr: Cell<usize>,
     state: RefCell<GlobalCacheState>,
 }
 
@@ -111,6 +124,7 @@ impl Clone for GlobalBindingCache {
             fast_realm_gen: Cell::new(0),
             fast_layout_id: Cell::new(0),
             fast_slot_flags: Cell::new(0),
+            fast_callee_addr: Cell::new(0),
             state: RefCell::new(GlobalCacheState::default()),
         }
     }
@@ -151,6 +165,7 @@ impl GlobalBindingCache {
             fast_realm_gen: Cell::new(0),
             fast_layout_id: Cell::new(0),
             fast_slot_flags: Cell::new(0),
+            fast_callee_addr: Cell::new(0),
             state: RefCell::new(GlobalCacheState::default()),
         }
     }
@@ -160,6 +175,7 @@ impl GlobalBindingCache {
         self.fast_realm_gen.set(0);
         self.fast_layout_id.set(0);
         self.fast_slot_flags.set(0);
+        self.fast_callee_addr.set(0);
         *self.state.borrow_mut() = GlobalCacheState::default();
     }
 
@@ -175,6 +191,9 @@ impl GlobalBindingCache {
                     visitor.visit_binding_cell(cell);
                 }
             }
+            if let Some(func) = &state.pinned_callee {
+                visitor.visit_function(func);
+            }
         }
     }
 
@@ -183,8 +202,10 @@ impl GlobalBindingCache {
         let state = self.state.borrow();
         self.fast_layout_id.get() == 0
             && self.fast_realm_addr.get() == 0
+            && self.fast_callee_addr.get() == 0
             && matches!(state.load, GlobalLoadEntry::Empty)
             && matches!(state.store, GlobalStoreEntry::Empty)
+            && state.pinned_callee.is_none()
     }
 
     #[inline(always)]
@@ -315,23 +336,120 @@ impl GlobalBindingCache {
     }
 }
 
+/// Copy descriptor for a static-active, non-capturing, non-closure-creating
+/// leaf JS callee rooted for the duration of Phase 1 (either in
+/// `GlobalCacheState::pinned_callee` or in a caller's immutable received
+/// upvalue cell). All raw pointers reference immutable heap-allocated
+/// `Bytecode`/`FrameTemplate`/`Realm` storage owned by that rooted `Function`.
+#[derive(Clone, Copy)]
+pub(in crate::bytecode) struct BorrowedStaticCallee {
+    pub(in crate::bytecode) plan: u16,
+    pub(in crate::bytecode) callee_width: u16,
+    pub(in crate::bytecode) param_count: u16,
+    pub(in crate::bytecode) param_base: u16,
+    pub(in crate::bytecode) callee_flags: u32,
+    pub(in crate::bytecode) active_ptr: *mut ActiveFrameCache,
+    pub(in crate::bytecode) resume_pc: *const RegInst,
+    pub(in crate::bytecode) bytecode: *const Bytecode,
+    pub(in crate::bytecode) realm: *const Realm,
+    pub(in crate::bytecode) written_ranges_hi: u64,
+}
+
+const BORROWED_STATIC_REQUIRED_MASK: u32 = EXEC_STATIC_ACTIVE
+    | READONLY_UPVALUES
+    | DIRECT_MUTABLE_UPVALUES
+    | FAST_CAPTURED_CELLS
+    | HAS_INLINE_CELLS
+    | LAZY_ARGUMENTS
+    | HAS_OWNER
+    | HAS_AUX;
+
+/// Returns a `BorrowedStaticCallee` descriptor iff `func` is a warmed
+/// `PLAN_NO_UPVALUES | PLAN_PLAIN_NO_RECV_FAST` static-active leaf function
+/// that creates no closures (so Phase 1 never queries `exec_frame_callee_fn_raw`
+/// on its frame).
+#[inline(always)]
+pub(in crate::bytecode) fn borrowed_static_callee_of(
+    func: &Function,
+) -> Option<BorrowedStaticCallee> {
+    let plan = func.frame_call_plan.get();
+    if (plan & PLAN_PLAIN_NO_RECV_FAST) == 0 || (plan & PLAN_UPVALUE_KIND_MASK) != PLAN_NO_UPVALUES
+    {
+        return None;
+    }
+    let active_ptr = func.fast_active_ptr.get();
+    let callee_flags = func.fast_exec_flags.get();
+    if active_ptr.is_null() || (callee_flags & BORROWED_STATIC_REQUIRED_MASK) != EXEC_STATIC_ACTIVE
+    {
+        return None;
+    }
+    let bc = func.bytecode.as_deref()?;
+    let tpl = bc.frame_template()?;
+    if tpl.creates_closures() {
+        return None;
+    }
+    debug_assert_eq!(func.lexical_scope_proof.get(), 0);
+    Some(BorrowedStaticCallee {
+        plan,
+        callee_width: tpl.num_registers,
+        param_count: tpl.param_count,
+        param_base: tpl.contiguous_param_base,
+        callee_flags,
+        active_ptr,
+        resume_pc: bc.reg_code.insts.as_ptr(),
+        bytecode: bc as *const Bytecode,
+        realm: func.creation_realm() as *const Realm,
+        written_ranges_hi: tpl.written_ranges_hi,
+    })
+}
+
 /// Fast global-call target resolved directly from `GlobalBindingCache`.
 ///
-/// `SelfRecursive(fn_addr)` avoids cloning `Function` (`Rc::clone`) when a
-/// `CallGlobal` targets the caller's own bytecode and `PLAN_PLAIN_NO_RECV_FAST`
-/// function identity (verified against the owning ancestor's `Function::address()`).
+/// - `SelfRecursive(fn_addr)` avoids `Rc::clone` when `CallGlobal` targets the
+///   caller's own bytecode and `PLAN_PLAIN_NO_RECV_FAST` function identity.
+/// - `BorrowedPinned(desc)` avoids `Rc::clone` and `Rc::drop` for static-active
+///   non-capturing leaf callees pinned in `GlobalCacheState::pinned_callee`.
 pub(super) enum GlobalCallTarget {
     SelfRecursive(usize),
+    BorrowedPinned(BorrowedStaticCallee),
     Action(super::vm_call_fast::BorrowedCalleeAction),
 }
 
 impl GlobalBindingCache {
+    #[cold]
+    #[inline(never)]
+    fn pin_callee_once_cold(&self, func: Function) {
+        if self.fast_callee_addr.get() == 0 {
+            let addr = func.address();
+            self.state.borrow_mut().pinned_callee = Some(func);
+            self.fast_callee_addr.set(addr);
+        }
+    }
+
+    /// Materializes `pinned_callee` into an uninitialized callee `prefix[0]`
+    /// slot during `commit_switched_frames_cold`.
+    #[cold]
+    #[inline(never)]
+    pub(in crate::bytecode) fn copy_pinned_callee_into(&self, dst: &mut Value) -> bool {
+        let func = self.state.borrow().pinned_callee.clone();
+        if let Some(func) = func {
+            store_into_undefined_slot(dst, Value::function(func));
+            true
+        } else {
+            false
+        }
+    }
+
     #[inline(always)]
     pub(super) fn load_global_call_target(
         &self,
         realm: &Realm,
         cur_bytecode: *const super::ir::Bytecode,
     ) -> Option<GlobalCallTarget> {
+        enum FastLookup {
+            Direct(GlobalCallTarget),
+            PinOnce(Function, BorrowedStaticCallee),
+        }
         let expected_id = self.fast_layout_id.get();
         if expected_id != 0
             && self.fast_realm_addr.get() == Rc::as_ptr(realm) as usize
@@ -339,24 +457,46 @@ impl GlobalBindingCache {
             && let Some(global_this) = realm.global_object()
         {
             let slot = (self.fast_slot_flags.get() & FAST_GLOBAL_SLOT_MASK) as usize;
+            let cached_addr = self.fast_callee_addr.get();
             let hit = global_this.with_named(|store| {
                 if store.layout_id().get() != expected_id || !store.domain().ptr_eq(realm.atoms()) {
                     return None;
                 }
                 let value = store.slot_value(slot)?;
-                if let Some(f) = value.as_function()
-                    && f.bytecode.as_deref().map(std::ptr::from_ref) == Some(cur_bytecode)
-                    && (f.frame_call_plan.get() & super::vm_call_fast::PLAN_PLAIN_NO_RECV_FAST) != 0
-                {
-                    debug_assert_eq!(f.lexical_scope_proof.get(), 0);
-                    return Some(GlobalCallTarget::SelfRecursive(f.address()));
+                if let Some(f) = value.as_function() {
+                    if f.bytecode.as_deref().map(std::ptr::from_ref) == Some(cur_bytecode)
+                        && (f.frame_call_plan.get() & PLAN_PLAIN_NO_RECV_FAST) != 0
+                    {
+                        debug_assert_eq!(f.lexical_scope_proof.get(), 0);
+                        return Some(FastLookup::Direct(GlobalCallTarget::SelfRecursive(
+                            f.address(),
+                        )));
+                    }
+                    let addr = f.address();
+                    if cached_addr == addr {
+                        if let Some(desc) = borrowed_static_callee_of(f) {
+                            return Some(FastLookup::Direct(GlobalCallTarget::BorrowedPinned(
+                                desc,
+                            )));
+                        }
+                    } else if cached_addr == 0
+                        && let Some(desc) = borrowed_static_callee_of(f)
+                    {
+                        return Some(FastLookup::PinOnce(f.clone(), desc));
+                    }
                 }
-                Some(GlobalCallTarget::Action(
+                Some(FastLookup::Direct(GlobalCallTarget::Action(
                     super::vm_call_fast::classify_borrowed_callee(value),
-                ))
+                )))
             });
-            if hit.is_some() {
-                return hit;
+            if let Some(found) = hit {
+                return Some(match found {
+                    FastLookup::Direct(target) => target,
+                    FastLookup::PinOnce(func, desc) => {
+                        self.pin_callee_once_cold(func);
+                        GlobalCallTarget::BorrowedPinned(desc)
+                    }
+                });
             }
         }
         self.load_borrowed_callee_slow(realm)
@@ -440,6 +580,8 @@ impl GlobalBindingCache {
         self.fast_realm_addr.set(0);
         self.fast_realm_gen.set(0);
         self.fast_slot_flags.set(0);
+        self.fast_callee_addr.set(0);
+        self.state.borrow_mut().pinned_callee = None;
         let try_sync_fast_global_slot = |global_this: &crate::ObjectRef, allow_store_bit: bool| {
             if !realm.atoms().ic_policy().enabled
                 || global_this.named_kind() != Some(0)

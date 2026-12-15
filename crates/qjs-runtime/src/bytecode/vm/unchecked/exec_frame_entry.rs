@@ -18,7 +18,8 @@ use super::exec_frame::{
 use super::{Brand, Pc, RegWindow, SegmentTag};
 use crate::Value;
 use crate::bytecode::frame_bank::{
-    BORROWED_ANCESTOR_DELTA_MASK, BORROWED_ANCESTOR_FLAG, CLEAN_SIMPLE, DIRECT_MUTABLE_UPVALUES,
+    BORROWED_ANCESTOR_DELTA_MASK, BORROWED_ANCESTOR_FLAG, BORROWED_CALLER_UPVALUE_FLAG,
+    BORROWED_GLOBAL_CACHE_FLAG, BORROWED_PAYLOAD_MASK, CLEAN_SIMPLE, DIRECT_MUTABLE_UPVALUES,
     EXEC_ENTRY_FRAME, EXEC_HAS_COLD_ENV, EXEC_IN_SEGMENT, EXEC_IS_ROOT, EXEC_STATIC_ACTIVE,
     EXEC_TRANSIENT_FLAGS, EntryColdEnv, ExecFrame, FrameStorage, HAS_AUX, HAS_INLINE_CELLS,
     HAS_OWNER, NO_AUX, PREFIX, PROMOTE_RO_UPVALUES, PROMOTED_RO_UPVALUES, READONLY_UPVALUES,
@@ -56,11 +57,11 @@ pub(super) fn reserve_fast_headroom(storage: &mut FrameStorage, top_end: usize) 
 }
 
 /// Cold Phase-1 exit commit when the active frame changed (`!still_entry`):
-/// walks backwards from `end_idx` over ONLY the contiguous suffix of frames
-/// carrying `EXEC_IN_SEGMENT` (`O(1)` when returning into an ancestor or
-/// exiting from a shallow push), converting each caller's `resume_pc` to
-/// `pc: u32`, clearing `EXEC_IN_SEGMENT`, and materializing any surviving
-/// borrowed-callee `FAST_CALL_NO_UPVALUES` frames into `prefix[0]`.
+/// locates the contiguous `EXEC_IN_SEGMENT` suffix ending at `end_idx` and
+/// walks it **forward** (`first_seg_idx..=end_idx`) so every caller's `base`
+/// and `prefix[0]` are materialized before any child frame materializes a
+/// borrowed callee (`caller.regs[slot]`, `BORROWED_ANCESTOR_FLAG`,
+/// `BORROWED_CALLER_UPVALUE_FLAG`, or `BORROWED_GLOBAL_CACHE_FLAG`).
 ///
 /// # Safety
 /// `frame_base[0..=end_idx]` must be live initialized `ExecFrame`s and
@@ -76,12 +77,20 @@ pub(super) unsafe fn commit_switched_frames_cold(
 ) {
     // SAFETY: Caller guarantees `frame_base[0..=end_idx]` and `regs_base` validity.
     unsafe {
-        let mut i = end_idx;
+        let mut first_seg_idx = end_idx + 1;
+        let mut scan = end_idx;
         loop {
-            let f = &mut *frame_base.add(i);
-            if (f.flags & EXEC_IN_SEGMENT) == 0 {
+            if ((*frame_base.add(scan)).flags & EXEC_IN_SEGMENT) == 0 {
                 break;
             }
+            first_seg_idx = scan;
+            if scan == boundary_depth {
+                break;
+            }
+            scan -= 1;
+        }
+        for i in first_seg_idx..=end_idx {
+            let f = &mut *frame_base.add(i);
             f.flags &= !(EXEC_IN_SEGMENT | EXEC_IS_ROOT | EXEC_HAS_COLD_ENV);
             f.base = f.regs_ptr.offset_from(regs_base) as u32;
             if i < end_idx && !f.resume_pc.is_null() {
@@ -101,22 +110,31 @@ pub(super) unsafe fn commit_switched_frames_cold(
                         let delta = (callee_slot & BORROWED_ANCESTOR_DELTA_MASK) as usize;
                         debug_assert!(delta > 0 && i >= delta);
                         let ancestor = &*frame_base.add(i - delta);
-                        let ancestor_regs = if (ancestor.flags & EXEC_IN_SEGMENT) != 0 {
-                            ancestor.regs_ptr
-                        } else {
-                            regs_base.add(ancestor.base as usize)
-                        };
+                        let ancestor_regs = regs_base.add(ancestor.base as usize);
                         store_into_undefined_slot(
                             &mut *callee_regs.sub(PREFIX),
                             clone_local_value(&*ancestor_regs.sub(PREFIX)),
                         );
+                    } else if (callee_slot & BORROWED_CALLER_UPVALUE_FLAG) != 0 {
+                        let upv_idx = (callee_slot & BORROWED_PAYLOAD_MASK) as usize;
+                        let caller = &*frame_base.add(i - 1);
+                        let caller_regs = regs_base.add(caller.base as usize);
+                        let caller_fn = (*caller_regs.sub(PREFIX))
+                            .as_function()
+                            .expect("borrowed caller-upvalue frame requires materialized caller");
+                        let ok = caller_fn.upvalues[upv_idx]
+                            .copy_value_into(&mut *callee_regs.sub(PREFIX));
+                        debug_assert!(ok, "stable readonly upvalue cell must be initialized");
+                    } else if (callee_slot & BORROWED_GLOBAL_CACHE_FLAG) != 0 {
+                        let str_idx = (callee_slot & BORROWED_PAYLOAD_MASK) as usize;
+                        let caller = &*frame_base.add(i - 1);
+                        let caller_bc = &*caller.bytecode;
+                        let ok = caller_bc.reg_code.global_caches()[str_idx]
+                            .copy_pinned_callee_into(&mut *callee_regs.sub(PREFIX));
+                        debug_assert!(ok, "borrowed global-cache callee must be pinned");
                     } else {
                         let caller = &*frame_base.add(i - 1);
-                        let caller_regs = if (caller.flags & EXEC_IN_SEGMENT) != 0 {
-                            caller.regs_ptr
-                        } else {
-                            regs_base.add(caller.base as usize)
-                        };
+                        let caller_regs = regs_base.add(caller.base as usize);
                         store_into_undefined_slot(
                             &mut *callee_regs.sub(PREFIX),
                             clone_local_value(&*caller_regs.add(callee_slot as usize)),
@@ -125,10 +143,6 @@ pub(super) unsafe fn commit_switched_frames_cold(
                     f.set_aux_or_written(NO_AUX);
                 }
             }
-            if i == boundary_depth {
-                break;
-            }
-            i -= 1;
         }
         let end_f = &mut *frame_base.add(end_idx);
         end_f.pc = exit_pc as u32;

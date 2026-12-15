@@ -577,6 +577,9 @@ impl CacheData {
     #[inline(always)]
     fn data_value(&self, target: NamedTarget<'_>) -> Option<Value> {
         if let Some(entry) = self.hot_mono() {
+            if (entry.flags & 7) == ACCESSOR {
+                return None;
+            }
             if entry.flags & (7 | OWN) == DATA | OWN {
                 return self.versioned_own_value(entry, target);
             }
@@ -832,6 +835,9 @@ impl CacheData {
     pub(super) fn get_function_into(&self, func: &crate::Function, dst: &mut Value) -> bool {
         let target = NamedTarget::Function(func);
         if let Some(entry) = self.hot_mono() {
+            if (entry.flags & 7) == ACCESSOR {
+                return false;
+            }
             let kind_own = entry.flags & (7 | OWN);
             if kind_own == DATA | OWN {
                 let hit = func.load_own_version_slot_into(&entry.version, entry.slot as usize, dst);
@@ -892,6 +898,9 @@ impl CacheData {
         value
             .with_named_target(|target| {
                 if let Some(entry) = self.hot_mono() {
+                    if (entry.flags & 7) == ACCESSOR {
+                        return false;
+                    }
                     let kind_own = entry.flags & (7 | OWN);
                     if kind_own == DATA
                         && let Some(chain) = entry.chain.as_deref()
@@ -1184,6 +1193,9 @@ impl CacheData {
             return false;
         }
         if let Some(entry) = self.hot_mono() {
+            if (entry.flags & 7) == ACCESSOR {
+                return false;
+            }
             if expected_id != 0 && (self.mono_slot_flags.get() as i32) < 0 {
                 if object.matches_shared_layout_id(domain, expected_id)
                     && let Some(chain) = entry.chain.as_deref()
@@ -1403,9 +1415,27 @@ impl CacheData {
         value
     }
     pub(super) fn accessor(&self, value: &Value) -> Option<Property> {
-        value.with_named_target(|t| match self.cached(t, true) {
-            Some(ReadOutcome::Accessor(p)) => Some(p),
-            _ => None,
+        value.with_named_target(|t| {
+            if let Some(entry) = self.hot_mono() {
+                if (entry.flags & 7) != ACCESSOR {
+                    return None;
+                }
+                if !entry.matches(t) {
+                    count_event(t, Event::Miss);
+                    return None;
+                }
+                #[cfg(debug_assertions)]
+                self.verify_hot(entry, t);
+                count_event(t, Event::Hit);
+                return match entry.fetch(t) {
+                    Some(ReadOutcome::Accessor(p)) => Some(p),
+                    _ => None,
+                };
+            }
+            match self.cached(t, true) {
+                Some(ReadOutcome::Accessor(p)) => Some(p),
+                _ => None,
+            }
         })?
     }
     #[inline(always)]

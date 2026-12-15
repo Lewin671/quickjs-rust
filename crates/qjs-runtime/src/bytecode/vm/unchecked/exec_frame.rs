@@ -40,14 +40,15 @@ use std::ptr::NonNull;
 
 use super::{AfterPc, Brand, CodeRef, Pc, RegWindow, SegmentTag, VerifiedInsts, VerifiedTables};
 use crate::bytecode::frame_bank::{
-    BORROWED_ANCESTOR_DELTA_MASK, CLEAN_SIMPLE, CONSTRUCT, DIRECT_EVAL_WITH_STACK,
-    DIRECT_MUTABLE_UPVALUES, EXEC_ENTRY_FRAME, EXEC_HAS_COLD_ENV, EXEC_IN_SEGMENT, EXEC_IS_ROOT,
-    EXEC_STATIC_ACTIVE, EntryColdEnv, ExecFrame, FAST_CAPTURED_CELLS, FAST_RECEIVED_INDEX_BITS,
-    FrameAux, HAS_AUX, HAS_GLOBAL_ROOT, HAS_INLINE_CELLS, HAS_OWNER, LAZY_ARGUMENTS, NO_AUX,
-    OwnerChunk, PREFIX, PROMOTE_EXTRA_GLOBALS, PROMOTE_GLOBAL_SLOTS, PROMOTE_RO_UPVALUES,
-    PROMOTED_GLOBALS, PROMOTED_RO_UPVALUES, READONLY_UPVALUES, RECEIVER, TARGET,
-    WRITTEN_RANGE_COUNT_MANY, WRITTEN_RANGE_COUNT_SHIFT, clear_slot, pack_inline_cell_prefix3,
-    store_slot, unpack_inline_cell_base, unpack_inline_cell_init_mask,
+    BORROWED_ANCESTOR_DELTA_MASK, BORROWED_ANCESTOR_FLAG, BORROWED_GLOBAL_CACHE_FLAG, CLEAN_SIMPLE,
+    CONSTRUCT, DIRECT_EVAL_WITH_STACK, DIRECT_MUTABLE_UPVALUES, EXEC_ENTRY_FRAME,
+    EXEC_HAS_COLD_ENV, EXEC_IN_SEGMENT, EXEC_IS_ROOT, EXEC_STATIC_ACTIVE, EntryColdEnv, ExecFrame,
+    FAST_CAPTURED_CELLS, FAST_RECEIVED_INDEX_BITS, FrameAux, HAS_AUX, HAS_GLOBAL_ROOT,
+    HAS_INLINE_CELLS, HAS_OWNER, LAZY_ARGUMENTS, NO_AUX, OwnerChunk, PREFIX, PROMOTE_EXTRA_GLOBALS,
+    PROMOTE_GLOBAL_SLOTS, PROMOTE_RO_UPVALUES, PROMOTED_GLOBALS, PROMOTED_RO_UPVALUES,
+    READONLY_UPVALUES, RECEIVER, TARGET, WRITTEN_RANGE_COUNT_MANY, WRITTEN_RANGE_COUNT_SHIFT,
+    clear_slot, pack_inline_cell_prefix3, store_slot, unpack_inline_cell_base,
+    unpack_inline_cell_init_mask,
 };
 use crate::bytecode::frame_stack::is_constructor_return_object;
 use crate::bytecode::ir::{Bytecode, FrameTemplate};
@@ -394,18 +395,25 @@ pub(super) unsafe fn exec_frame_callee_fn_raw<'r>(
         if (f.flags & (EXEC_STATIC_ACTIVE | EXEC_HAS_COLD_ENV)) == EXEC_STATIC_ACTIVE {
             debug_assert_eq!(f.flags & HAS_INLINE_CELLS, 0);
             let slot = f.aux_or_written();
-            if (slot as i32) >= 0 {
+            if slot < BORROWED_GLOBAL_CACHE_FLAG {
                 let caller = &*frame_ptr.sub(1);
                 debug_assert!(!caller.regs_ptr.is_null());
                 return (*caller.regs_ptr.add(slot as usize)).as_function();
             }
-            if slot != NO_AUX {
+            if (slot & BORROWED_ANCESTOR_FLAG) != 0 && slot != NO_AUX {
                 let delta = (slot & BORROWED_ANCESTOR_DELTA_MASK) as usize;
                 debug_assert!(delta > 0);
                 let ancestor = &*frame_ptr.sub(delta);
                 debug_assert!(!ancestor.regs_ptr.is_null());
                 return (*ancestor.regs_ptr.sub(PREFIX)).as_function();
             }
+            debug_assert!(
+                slot == NO_AUX
+                    || (f.flags
+                        & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES | FAST_CAPTURED_CELLS))
+                        == 0,
+                "borrowed global/upvalue callee frames must not capture upvalues"
+            );
         }
         None
     }

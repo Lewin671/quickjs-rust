@@ -8,7 +8,7 @@ use super::{
 use crate::Value;
 use crate::bytecode::frame_bank::{
     CLEAN_GLOBAL_SCRIPT, HAS_GLOBAL_ROOT, PROMOTED_GLOBALS, PROMOTED_RO_UPVALUES,
-    copy_reg_slot_fast, store_slot,
+    copy_reg_slot_fast, store_number_slot_pinned, store_slot,
 };
 use crate::bytecode::reference_admission::AdmissionContext;
 use crate::bytecode::reg_code::{NO_REG, RegInst, RegOp, decode_binary_op, decode_update_op};
@@ -20,7 +20,6 @@ use crate::bytecode::vm::unchecked::{FrameRef, NonTermInst, RegWindow};
 /// Out-of-line 2-pointer handler for `RegOp::BindingBoundary` elision when
 /// `SLOW || (header_flags & REFERENCE_HOOKS) != 0`. Keeps x86_64 SysV ABI at
 /// zero stack arguments and avoids reloading `active` in `run_frame_dispatch`.
-#[cold]
 #[inline(never)]
 pub(in crate::bytecode::vm) fn try_elide_binding_boundary<'s, 'c>(
     frame: FrameRef<'s, 'c>,
@@ -278,8 +277,13 @@ const _: () = {
 };
 
 #[inline(always)]
+fn mask_has_slot(mask: u64, slot: usize) -> bool {
+    slot < 64 && (mask & (1_u64 << slot)) != 0
+}
+
+#[inline(always)]
 fn is_promoted_mirror_slot(active: &ActiveFrameCache, slot: usize) -> bool {
-    slot < 64 && (promoted_slots_mask(active) & (1_u64 << slot)) != 0
+    mask_has_slot(promoted_slots_mask(active), slot)
 }
 
 #[inline(always)]
@@ -308,6 +312,168 @@ fn fast_binary_global_number(op_code: u8, left: f64, right: f64) -> Option<f64> 
 
 #[inline(never)]
 fn try_fast_global_op_promoted<'s, 'c>(
+    mut regs: RegWindow<'s, '_>,
+    frame: FrameRef<'s, 'c>,
+    inst: NonTermInst<'s, 'c>,
+) -> bool {
+    if (frame.header_flags() & PROMOTED_GLOBALS) != 0 {
+        let active = frame.active_ref().get();
+        let mask = promoted_slots_mask(active);
+        if mask != 0 {
+            let raw = inst.raw();
+            let tables = frame.tables();
+            let regs_slice = regs.as_slice_mut(&tables);
+            let num_off = crate::value::DoubleOffset::pinned();
+            let caches = frame.bytecode().reg_code.global_caches();
+            match raw.op {
+                RegOp::BinaryGlobal => {
+                    let op_code = raw.flags & 0x1f;
+                    let rhs_kind = raw.flags >> 5;
+                    if raw.imm >= 2 {
+                        let store_mode = raw.imm as u8;
+                        let slot = if store_mode == 3 {
+                            usize::from(raw.a)
+                        } else if store_mode == 2 {
+                            usize::from(caches[usize::from(raw.b)].mirror_slot)
+                        } else {
+                            usize::from(NO_REG)
+                        };
+                        if mask_has_slot(mask, slot)
+                            && let Some(left) = regs_slice[slot].as_number_pinned(num_off)
+                        {
+                            let rhs_idx = usize::from(raw.c);
+                            let right = match rhs_kind {
+                                1 if active.fast_read_slot_hot(rhs_idx) => {
+                                    regs_slice[rhs_idx].as_number_pinned(num_off)
+                                }
+                                2 => tables
+                                    .constants()
+                                    .get(rhs_idx)
+                                    .and_then(|v| v.as_number_pinned(num_off)),
+                                0 => {
+                                    let rslot = usize::from(caches[rhs_idx].mirror_slot);
+                                    if mask_has_slot(mask, rslot) {
+                                        regs_slice[rslot].as_number_pinned(num_off)
+                                    } else {
+                                        None
+                                    }
+                                }
+                                _ => None,
+                            };
+                            if let Some(right) = right
+                                && let Some(n) = fast_binary_global_number(op_code, left, right)
+                            {
+                                store_number_slot_pinned(&mut regs_slice[slot], n, num_off);
+                                return true;
+                            }
+                        }
+                    } else {
+                        let dst = usize::from(raw.a);
+                        if raw.imm == 0 || active.fast_assign_slot_hot(dst) {
+                            let pair = if rhs_kind == 3 {
+                                let lhs_idx = usize::from(raw.b);
+                                let rslot = usize::from(caches[usize::from(raw.c)].mirror_slot);
+                                if active.fast_read_slot_hot(lhs_idx) && mask_has_slot(mask, rslot)
+                                {
+                                    regs_slice[lhs_idx]
+                                        .as_number_pinned(num_off)
+                                        .zip(regs_slice[rslot].as_number_pinned(num_off))
+                                } else {
+                                    None
+                                }
+                            } else {
+                                let lslot = usize::from(caches[usize::from(raw.b)].mirror_slot);
+                                if mask_has_slot(mask, lslot)
+                                    && let Some(left) = regs_slice[lslot].as_number_pinned(num_off)
+                                {
+                                    let rhs_idx = usize::from(raw.c);
+                                    let right = match rhs_kind {
+                                        0 => {
+                                            let rslot = usize::from(caches[rhs_idx].mirror_slot);
+                                            if mask_has_slot(mask, rslot) {
+                                                regs_slice[rslot].as_number_pinned(num_off)
+                                            } else {
+                                                None
+                                            }
+                                        }
+                                        1 if active.fast_read_slot_hot(rhs_idx) => {
+                                            regs_slice[rhs_idx].as_number_pinned(num_off)
+                                        }
+                                        2 => tables
+                                            .constants()
+                                            .get(rhs_idx)
+                                            .and_then(|v| v.as_number_pinned(num_off)),
+                                        _ => None,
+                                    };
+                                    right.map(|right| (left, right))
+                                } else {
+                                    None
+                                }
+                            };
+                            if let Some((left, right)) = pair
+                                && let Some(n) = fast_binary_global_number(op_code, left, right)
+                            {
+                                store_number_slot_pinned(&mut regs_slice[dst], n, num_off);
+                                return true;
+                            }
+                        }
+                    }
+                }
+                RegOp::UpdateGlobal => {
+                    let kind = raw.flags >> 2;
+                    let slot = if kind == 1 {
+                        usize::from(raw.b)
+                    } else if kind == 0 {
+                        usize::from(caches[raw.imm as usize].mirror_slot)
+                    } else {
+                        usize::from(NO_REG)
+                    };
+                    if mask_has_slot(mask, slot)
+                        && let Some(cur) = regs_slice[slot].as_number_pinned(num_off)
+                    {
+                        let delta = match decode_update_op(raw.flags & 0x03) {
+                            qjs_ast::UpdateOp::Increment => 1.0,
+                            qjs_ast::UpdateOp::Decrement => -1.0,
+                        };
+                        store_number_slot_pinned(&mut regs_slice[slot], cur + delta, num_off);
+                        return true;
+                    }
+                }
+                RegOp::StoreGlobalSloppy | RegOp::StoreGlobalStrict => {
+                    let slot = if raw.op == RegOp::StoreGlobalSloppy {
+                        usize::from(raw.b)
+                    } else {
+                        usize::from(caches[raw.imm as usize].mirror_slot)
+                    };
+                    if mask_has_slot(mask, slot) {
+                        let src = usize::from(raw.a);
+                        if let Some(n) = regs_slice[src].as_number_pinned(num_off) {
+                            store_number_slot_pinned(&mut regs_slice[slot], n, num_off);
+                            return true;
+                        }
+                        if src != slot {
+                            let val = std::mem::replace(&mut regs_slice[src], Value::undefined());
+                            store_slot(&mut regs_slice[slot], val);
+                        }
+                        return true;
+                    }
+                }
+                RegOp::LoadGlobal => {
+                    let slot = usize::from(caches[raw.imm as usize].mirror_slot);
+                    if mask_has_slot(mask, slot) {
+                        copy_reg_slot_fast(regs_slice, usize::from(raw.a), slot);
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    try_fast_global_op_promoted_slow(regs, frame, inst)
+}
+
+#[inline(never)]
+fn try_fast_global_op_promoted_slow<'s, 'c>(
     mut regs: RegWindow<'s, '_>,
     frame: FrameRef<'s, 'c>,
     inst: NonTermInst<'s, 'c>,

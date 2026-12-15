@@ -920,6 +920,15 @@ pub(super) fn try_inline_general_op<'s, 'c>(
     inst: NonTermInst<'s, 'c>,
 ) -> bool {
     let raw = inst.raw();
+    if raw.op == RegOp::BindingBoundary {
+        crate::diagnostics::count!(binding_boundary_events);
+        if (raw.flags & crate::bytecode::reg_code::FLAG_BOUNDARY_HAS_STARTS) != 0
+            && (frame.header_flags() & crate::bytecode::frame_bank::REFERENCE_HOOKS) != 0
+        {
+            return try_elide_binding_boundary(frame, raw);
+        }
+        return true;
+    }
     if raw.op == RegOp::IteratorStep {
         let tables = frame.tables();
         return crate::bytecode::vm_iter_fast::try_fast_iterator_step_in_regs(
@@ -941,16 +950,6 @@ fn try_inline_general_op_rest<'s, 'c>(
 ) -> bool {
     let raw = inst.raw();
     match raw.op {
-        RegOp::BindingBoundary => {
-            crate::diagnostics::count!(binding_boundary_events);
-            if (raw.flags & crate::bytecode::reg_code::FLAG_BOUNDARY_HAS_STARTS) != 0
-                && (frame.header_flags() & crate::bytecode::frame_bank::REFERENCE_HOOKS) != 0
-            {
-                try_elide_binding_boundary(frame, raw)
-            } else {
-                true
-            }
-        }
         RegOp::ForInKeyIsEnumerable => {
             let tables = frame.tables();
             try_for_in_key_is_enumerable_in_regs(regs.as_slice_mut(&tables), raw)

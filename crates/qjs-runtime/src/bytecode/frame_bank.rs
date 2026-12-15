@@ -11,13 +11,20 @@ use std::rc::Rc;
 
 pub(crate) const PREFIX: usize = 4;
 pub(in crate::bytecode) const NO_AUX: u32 = u32::MAX;
-/// High-bit tag in `ExecFrame::tail`'s low 32 bits for self-recursive
-/// `EXEC_STATIC_ACTIVE` frames borrowing an ancestor frame's `prefix[0]`
-/// callee `Function` (`ancestor = frame.sub(delta)`, where `delta` is stored
-/// in the low 31 bits), avoiding `Rc::clone` on push and `Rc::drop` on return.
-/// Materialized into `prefix[0]` in `commit_switched_frames_cold` on exit.
+/// High-bit tags in `ExecFrame::tail`'s low 32 bits (`!= NO_AUX`) for
+/// `EXEC_STATIC_ACTIVE` (`!HAS_INLINE_CELLS`) frames borrowing their callee
+/// `Function` without `Rc::clone` on push or `Rc::drop` on return:
+/// - `0x0000_0000..BORROWED_GLOBAL_CACHE_FLAG`: caller register `callee_slot`.
+/// - `BORROWED_GLOBAL_CACHE_FLAG | str_idx`: caller's `GlobalBindingCache[str_idx].pinned_callee`.
+/// - `BORROWED_CALLER_UPVALUE_FLAG | upv_idx`: caller's `Function.upvalues[upv_idx]`.
+/// - `BORROWED_ANCESTOR_FLAG | delta`: ancestor `frame.sub(delta)` `prefix[0]`.
+///
+/// Materialized into `prefix[0]` in forward order by `commit_switched_frames_cold`.
+pub(in crate::bytecode) const BORROWED_GLOBAL_CACHE_FLAG: u32 = 1_u32 << 29;
+pub(in crate::bytecode) const BORROWED_CALLER_UPVALUE_FLAG: u32 = 1_u32 << 30;
 pub(in crate::bytecode) const BORROWED_ANCESTOR_FLAG: u32 = 1_u32 << 31;
-pub(in crate::bytecode) const BORROWED_ANCESTOR_DELTA_MASK: u32 = !BORROWED_ANCESTOR_FLAG;
+pub(in crate::bytecode) const BORROWED_PAYLOAD_MASK: u32 = 0x1FFF_FFFF;
+pub(in crate::bytecode) const BORROWED_ANCESTOR_DELTA_MASK: u32 = BORROWED_PAYLOAD_MASK;
 /// Bitmask for the 20-bit `cell_base` packed in `prefix[3]` alongside the
 /// 32-bit dynamic `local_init_mask` (`20 + 32 = 52 <= 53` exact `f64` bits).
 pub(in crate::bytecode) const INLINE_CELL_BASE_MASK: u64 = (1_u64 << 20) - 1;

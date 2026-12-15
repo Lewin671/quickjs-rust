@@ -18,6 +18,7 @@ use qjs_runtime::{
     module_specifier_code_units, module_specifier_to_utf8_lossy,
 };
 
+#[cfg(any(test, not(target_os = "macos")))]
 const CLI_THREAD_STACK_BYTES: usize = 16 * 1024 * 1024;
 
 const CLI_RUNTIME_OPTIONS: RuntimeOptions = RuntimeOptions {
@@ -63,6 +64,9 @@ Options:
 }
 
 fn main() -> ExitCode {
+    #[cfg(target_os = "macos")]
+    let result = run();
+    #[cfg(not(target_os = "macos"))]
     let result = std::thread::Builder::new()
         .name("qjs-main".into())
         .stack_size(CLI_THREAD_STACK_BYTES)
@@ -196,17 +200,12 @@ fn run() -> Result<(), CliError> {
         let source = args.next().ok_or_else(|| CliError {
             message: "missing source after -e".to_owned(),
         })?;
-        let referrer = env::current_dir()
-            .map(|dir| dir.join("<eval>").to_string_lossy().into_owned())
-            .unwrap_or_else(|_| "<eval>".to_owned());
-        (source, vec!["-e".to_owned()], referrer)
+        (source, vec!["-e".to_owned()], "<eval>".to_owned())
     } else {
         let source = fs::read_to_string(&first).map_err(|error| CliError {
             message: format!("failed to read `{first}`: {error}"),
         })?;
-        let referrer = fs::canonicalize(&first)
-            .map(|path| path.to_string_lossy().into_owned())
-            .unwrap_or_else(|_| first.clone());
+        let referrer = first.clone();
         let script_args = std::iter::once(first).chain(args).collect();
         (source, script_args, referrer)
     };
@@ -288,9 +287,7 @@ fn run_repl_with_io<R: BufRead, W: Write>(
     prompts: bool,
     options: HostOptions,
 ) -> Result<(), CliError> {
-    let referrer = env::current_dir()
-        .map(|dir| dir.join("<repl>").to_string_lossy().into_owned())
-        .unwrap_or_else(|_| "<repl>".to_owned());
+    let referrer = "<repl>".to_owned();
     let script_args = ["<repl>".to_owned()];
     let runtime = cli_runtime()?;
     let realm = runtime.main_realm();
@@ -388,9 +385,16 @@ impl ModuleResolver for FsResolver {
     ) -> Result<qjs_runtime::ResolvedModule, ModuleResolveError> {
         let host_specifier = module_specifier_to_host_path(specifier)?;
         let display_specifier = module_specifier_to_utf8_lossy(specifier);
-        let base_dir = Path::new(referrer)
-            .parent()
-            .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+        let base_dir = if matches!(referrer, "<eval>" | "<repl>") {
+            env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+        } else {
+            let canonical_ref =
+                fs::canonicalize(referrer).unwrap_or_else(|_| PathBuf::from(referrer));
+            canonical_ref
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+        };
         let candidate = base_dir.join(&host_specifier);
         let canonical = fs::canonicalize(&candidate).map_err(|error| ModuleResolveError {
             message: format!("Cannot resolve module '{display_specifier}': {error}"),
@@ -715,5 +719,51 @@ mod tests {
             .expect("spawn 16 MiB qjs-main thread")
             .join()
             .expect("join 16 MiB qjs-main thread");
+    }
+
+    #[test]
+    fn fs_resolver_handles_lazy_eval_and_symlinked_script_referrers() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let root =
+            std::env::temp_dir().join(format!("qjs-cli-lazy-ref-{}-{stamp}", std::process::id()));
+        let real_dir = root.join("real");
+        let link_dir = root.join("link");
+        std::fs::create_dir_all(&real_dir).expect("create real dir");
+        std::fs::create_dir_all(&link_dir).expect("create link dir");
+        let dep_path = real_dir.join("dep.mjs");
+        let entry_path = real_dir.join("entry.js");
+        let symlink_entry = link_dir.join("entry-link.js");
+        std::fs::write(&dep_path, "export const value = 42;\n").expect("write dep.mjs");
+        std::fs::write(&entry_path, "export {};\n").expect("write entry.js");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&entry_path, &symlink_entry).expect("create symlink");
+
+        let mut resolver = FsResolver;
+        let rel_spec = qjs_runtime::JsString::from("./dep.mjs");
+        #[cfg(unix)]
+        {
+            let resolved = resolver
+                .resolve(&rel_spec, symlink_entry.to_str().expect("utf8 symlink"))
+                .expect("resolve relative import from symlinked script");
+            assert_eq!(
+                resolved.key,
+                std::fs::canonicalize(&dep_path)
+                    .expect("canonical dep")
+                    .to_string_lossy()
+            );
+            assert!(resolved.source.contains("42"));
+        }
+        let abs_spec = qjs_runtime::JsString::from(dep_path.to_str().expect("utf8 dep"));
+        let resolved_eval = resolver
+            .resolve(&abs_spec, "<eval>")
+            .expect("resolve from <eval> referrer");
+        assert!(resolved_eval.source.contains("42"));
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

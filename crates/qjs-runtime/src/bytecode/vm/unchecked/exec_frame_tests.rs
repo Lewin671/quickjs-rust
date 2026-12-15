@@ -1336,3 +1336,140 @@ fn wave6_mega_store_owned_temp_and_promoted_shifts_under_miri() {
         assert_eq!(full, Ok(Value::string_from_utf8("5|7|true")));
     }
 }
+
+#[test]
+fn wave7_borrowed_global_upvalue_calls_promoted_globals_and_getters_under_miri() {
+    // 1. Borrowed `CallGlobal` (`BORROWED_GLOBAL_CACHE_FLAG`) + mid-call global
+    //    rebind + Phase-1 unwind materialization + promoted global mirror ops +
+    //    borrowed `FAST_CAPTURED_CELLS` `CallLocal` (`BORROWED_CALLER_UPVALUE_FLAG`)
+    //    multi-frame unwind under Miri.
+    let (out, _, _) = eval_under_miri(
+        r##"
+        function add2(a, b) {
+            return (a + b) | 0;
+        }
+        function rol2(n, c) {
+            return (n << c) | (n >>> (32 - c));
+        }
+        function callAdd(x) {
+            return add2(x, 1);
+        }
+        function rebindAndThrow(flag) {
+            if (flag) {
+                rebindTarget = function() { return 999; };
+                throw "rebound-boom";
+            }
+            return 7;
+        }
+        var rebindTarget = rebindAndThrow;
+        function invokeRebind(f) {
+            return rebindTarget(f);
+        }
+        var sum = 0;
+        for (var i = 0; i < 6; i++) {
+            sum = add2(sum, rol2(callAdd(i), 1));
+        }
+        // Warm `rebindTarget` pinned callee, then trigger mid-call rebind + throw.
+        var r1 = invokeRebind(false);
+        var r2 = invokeRebind(false);
+        var caughtGlobal = "";
+        try {
+            invokeRebind(true);
+        } catch (e) {
+            caughtGlobal = e;
+        }
+        var r3 = invokeRebind(false);
+
+        // 2. Borrowed `FAST_CAPTURED_CELLS` `CallLocal` sibling leaf helper + unwind.
+        var iifeRes = (function() {
+            function leaf(a, b) {
+                if (a < 0) throw "leaf-boom";
+                return a * 3 + b;
+            }
+            function mid(x) {
+                return leaf(x, 2) + leaf(x + 1, 1);
+            }
+            var acc = 0;
+            for (var k = 0; k < 5; k++) {
+                acc += mid(k);
+            }
+            var caughtLeaf = "";
+            try {
+                mid(-1);
+            } catch (e) {
+                caughtLeaf = e;
+            }
+            return acc + ":" + caughtLeaf;
+        })();
+
+        // 3. Promoted global mirror ops (`BinaryGlobal`, `UpdateGlobal`, `LoadGlobal`, `StoreGlobal`).
+        var pgA = 1;
+        var pgB = 2;
+        for (var p = 0; p < 8; p++) {
+            pgA = pgA + pgB;
+            pgB++;
+        }
+
+        // 4. Monomorphic & polymorphic getters, setter-only, throwing getter, and shape transition.
+        function makeGetterObj(x, boom) {
+            return {
+                _x: x,
+                _boom: boom,
+                get val() {
+                    if (this._boom) throw "get-boom";
+                    return this._x * 2;
+                },
+                set setOnly(_v) {},
+            };
+        }
+        var g1 = makeGetterObj(10, false);
+        var g2 = makeGetterObj(20, false);
+        var g3 = makeGetterObj(0, true);
+        function readVal(o) { return o.val; }
+        function readSetOnly(o) { return o.setOnly; }
+        var gSum = readVal(g1) + readVal(g2) + readVal(g1);
+        var setOnlyIsUndef = (readSetOnly(g1) === undefined) && (readSetOnly(g2) === undefined);
+        var caughtGetter = "";
+        try {
+            readVal(g3);
+        } catch (e) {
+            caughtGetter = e;
+        }
+        // Shape transition at the same `GetPropNamed` site: getter object -> plain data object.
+        var dataTransition = readVal({ val: 77 });
+
+        sum + "|" + (r1 + r2) + "|" + caughtGlobal + "|" + r3 + "|" + iifeRes + "|" +
+        pgA + ":" + pgB + "|" + gSum + "|" + setOnlyIsUndef + "|" + caughtGetter + "|" + dataTransition;
+        "##,
+        128,
+    );
+    assert_eq!(
+        out,
+        Ok(Value::string_from_utf8(
+            "42|14|rebound-boom|999|90:leaf-boom|45:10|80|true|get-boom|77"
+        ))
+    );
+
+    // Cycle-GC & teardown check with pinned `CallGlobal` callees + inherited prototype getters.
+    #[cfg(not(miri))]
+    {
+        let rt = crate::Runtime::new();
+        let realm = rt.main_realm();
+        assert_eq!(
+            realm.eval(
+                "function f(a, b) { return a + b; }\
+                 function driver(n) { var s = 0; for (var i = 0; i < n; i++) s = f(s, i); return s; }\
+                 var proto = {};\
+                 Object.defineProperty(proto, 'key', { get: function() { return this._k; } });\
+                 var a = Object.create(proto); a._k = 11;\
+                 var b = Object.create(proto); b._k = 22;\
+                 function rk(o) { return o.key; }\
+                 driver(20) + '|' + (rk(a) + rk(b) + rk(a) + rk({ key: 5 }));"
+            ),
+            Ok(Value::string_from_utf8("190|49"))
+        );
+        rt.collect_garbage();
+        assert_eq!(realm.eval("driver(10);"), Ok(Value::number(45.0)));
+        drop(rt);
+    }
+}

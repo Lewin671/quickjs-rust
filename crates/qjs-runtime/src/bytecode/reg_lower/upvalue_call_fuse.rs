@@ -604,6 +604,7 @@ fn propagate_stable_upvalues_into_child(
     }
     let child = Rc::make_mut(child_rc);
     if child_slot_stable != 0 {
+        child.stable_readonly_upvalue_slots |= child_slot_stable as u64;
         rewrite_child_reg_code_for_stable_callees(child, child_slot_stable);
     }
     if child_received_stable != 0 {

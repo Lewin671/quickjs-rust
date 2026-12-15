@@ -621,6 +621,11 @@ pub struct Bytecode {
     /// allocation belongs to the body, not to any of its activations.
     pub(super) binding_plan: Box<super::binding_plan::BindingPlan>,
     pub(super) fast_received_index: [u8; super::frame_bank::FAST_RECEIVED_INDEX_BITS],
+    /// Bitmask of low received-upvalue local slots (`< 64`) proven by
+    /// `upvalue_call_fuse` to have zero writes in the entire compilation unit,
+    /// zero TDZ (`let`/`const`), zero `sloppy_global_fallback`, and zero
+    /// dynamic scope (`eval`/`with`/`dynamic_scope_tree`).
+    pub(in crate::bytecode) stable_readonly_upvalue_slots: u64,
     received_upvalue_slots: Vec<usize>,
     /// Whether direct-call frame setup may need per-local upvalue storage for
     /// an outer capture or sloppy global fallback. Module imports are tracked
@@ -705,6 +710,7 @@ impl Bytecode {
             parameter_slots: self.parameter_slots.clone(),
             binding_plan: self.binding_plan.clone(),
             fast_received_index: self.fast_received_index,
+            stable_readonly_upvalue_slots: self.stable_readonly_upvalue_slots,
             received_upvalue_slots: self.received_upvalue_slots.clone(),
             has_direct_local_upvalue_routes: self.has_direct_local_upvalue_routes,
             direct_readonly_received_upvalue_slots: self.direct_readonly_received_upvalue_slots,
@@ -793,6 +799,7 @@ impl Bytecode {
             parameter_slots,
             binding_plan: Box::default(),
             fast_received_index,
+            stable_readonly_upvalue_slots: 0,
             received_upvalue_slots,
             has_direct_local_upvalue_routes,
             direct_readonly_received_upvalue_slots: 0,
