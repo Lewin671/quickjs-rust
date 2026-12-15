@@ -197,3 +197,25 @@ fn dense_sort_matches_the_element_wise_reads_and_writes() {
         ))
     );
 }
+
+#[test]
+fn sort_comparator_observes_mid_sort_with_scope_shadowing() {
+    assert_eq!(
+        eval(
+            "var dir = 1;
+             var scope = {};
+             var calls = [];
+             var probe;
+             with (scope) {
+                 probe = function(a, b) {
+                     calls.push(dir);
+                     scope.dir = -1;
+                     return (a - b) * dir;
+                 };
+             }
+             var out = [3, 1, 2, 0].sort(probe);
+             calls.join(',') + '|' + out.join(',');"
+        ),
+        Ok(Value::string("1,-1,-1,-1,-1|3,2,1,0".into()))
+    );
+}

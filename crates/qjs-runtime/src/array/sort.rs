@@ -164,7 +164,12 @@ impl ComparatorPlan {
             return Self::DefaultLexicographic;
         };
         let callee = Value::function(function.clone());
-        if crate::function::is_direct_leaf_function(&callee) {
+        // Only cache the direct-leaf plan across comparisons when the function
+        // carries no retained dynamic lexical (`with`) chain; otherwise a
+        // mid-sort mutation to the `with` object can invalidate the proof.
+        if function.lexical_scope_proof.get() == 0
+            && crate::function::is_direct_leaf_function(&callee)
+        {
             if let Some(plan) = crate::bytecode::frame_call_plan_if_admitted(function) {
                 Self::DirectLeaf { callee, plan }
             } else {
