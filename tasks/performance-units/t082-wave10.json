@@ -1,0 +1,64 @@
+{
+  "schema_version": 3,
+  "unit_kind": "leaf",
+  "artifact_type": "quickjs-performance-unit",
+  "unit_id": "t082-wave10",
+  "base_sha": "ee471934409c06e51f4a83e198b26af4f02984ad",
+  "queue": {
+    "candidate_sha": "ee471934409c06e51f4a83e198b26af4f02984ad",
+    "sha256": "6b3d0fca45e8bb2013ea3d9c6286e142b680fc2c0072bc60abc5302f931d65e2"
+  },
+  "priority": {
+    "mode": "queue",
+    "opportunity_ids": [
+      "external/sunspider-1.0/bitops-3bit-bits-in-byte"
+    ],
+    "rank_ceiling": 4,
+    "override_reason": null
+  },
+  "mechanism": {
+    "summary": "T082 Wave 10 (R3 clean mechanisms) on top of Q10 ee471934: (1) Left-constant binary & compare commutation (`reg_lower/operand_ops.rs`, `operand_resolve.rs`): commutes `(VirtualOp::Const, rhs)` into `BinaryConst`, `CompareConstJumpFalse`, and `CompareGlobalConstJumpFalse` for `===`/`!==`, non-object `==`/`!=`, numeric `< <-> >`/`<= <-> >=`, and numeric `*`/`&`/`|`/`^` (excluding `Add`), aliasing materialized `VirtualOp::Reg` directly to eliminate redundant `LoadConst` instructions and temp slots in hot dispatch loops (e.g. `3 & (bi3b >> ...)` in `fast3bitlookup`); (2) Recursive pure-literal constant folding (`compiler_expr.rs`, 64-node budget): folds pure `Number`/`Boolean`/`Null` unary (`-`/`+`/`~`/`!`/`void`) and 20 numeric binary trees into `Op::LoadConst`, unlocking downstream `BinaryConst`/`StrictEqConst`/`CallLocal` fusion; (3) Fast `i32` reciprocal & power-of-two remainder (`vm_props.rs::fast_number_rem_f64`): replaces saturating `f64 as u32` + hardware `divl` with exact `to_bits()` `-0.0`-safe `i32` guard plus `u & (d - 1)` for powers of two and `u % 3` reciprocal multiply; (4) Contiguous multi-argument (`argc >= 3`, `CALL_CONTIGUOUS_ARGS_TAG`) in-dispatch `CallLocal`/`CallGlobal` (`exec_frame_calls_multi.rs`, `exec_frame_calls.rs`, `verify_calls.rs`, `upvalue_call_fuse.rs`) plus `BindingCell::is_permanently_immutable()` zero-clone `BorrowedStatic` captured callees; (5) Monotonic `%Array%[@@species]` `StructuralDependency` (`array/install.rs`, `array/species.rs`, `context/realm.rs`), per-realm 16-flavor `Function` `NamedStorage` seed cache (`function/value/construction.rs`, `named.rs`), zero-clone `eval_instanceof_without_env` (`operations.rs`), streamlined `read_computed_string_prop_fast` with outlined `read_string_wrapper_index_cold` + 2-arg prototype chain (`slot_reads.rs`), 4-GPR `CacheData::try_write_mono_shared` + `clear_slot_cold` (`stores.rs`, `inline_props.rs`), packed 64-bit `GcId` (`gc.rs`), and `EMPTY_PAGES = 128` (`qjs-cli/src/allocator.rs`). Preserves exact `run_frame_dispatch::<false>` size (`12,112 B`, `2,933` insns, `189` spills, `87` `movabsq`, `0` `canon_nan`).",
+    "generality": "General ECMA-262 compiler constant folding and commutative operand lowering, algebraic integer remainder fast paths, contiguous multi-argument register-VM call trampolines, monotonic `%Array%[@@species]` dependency, per-realm function named-storage templates, zero-clone `instanceof` / computed property reads, and allocator/GC layout tuning. Zero benchmark names, source shapes, bytecode templates, unauthorized unsafe outside `bytecode/vm/unchecked/**`, or new dependencies.",
+    "semantic_risks": [
+      "Left-constant commutation must exclude `Add` (string concatenation non-commutativity), guard `==`/`!=` with `!const_val.is_object()`, guard `<`/`<=`/`>`/`>=` and `*`/`&`/`|`/`^` with `const_val.is_number()`, and rely on all `BinaryConst`/`StrictEqConst`/`CompareConstJumpFalse`/`CmpConstStrictEqJumpFalse` handlers clearing `!lhs_local && dst != lhs_reg` heap temporaries.",
+      "Recursive pure-literal constant folding must bound AST traversal (`MAX_CONST_FOLD_NODES = 64`), preserve `-0.0` bit identity, fold `void expr` only when `expr` is proven pure, and restrict binary folding to two folded `Number` values using exact `crate::operations` helpers.",
+      "`fast_number_rem_f64` must reject `-0.0` via `(li as f64).to_bits() == left.to_bits()` and handle `ri == i32::MIN` safely via `ri.unsigned_abs()`.",
+      "Contiguous multi-arg `CallLocal`/`CallGlobal` (`CALL_CONTIGUOUS_ARGS_TAG`) must verify register disjointness and clear surplus/error temp arguments; `BindingCell::is_permanently_immutable()` must hold only for initialized non-mutable lexical bindings.",
+      "Monotonic `%Array%[@@species]` dependency must invalidate on any `Array[@@species]`, `Array.prototype.constructor`, or prototype mutation; per-realm function seeds must stay isolated per realm and release cleanly on `Runtime::drop`."
+    ]
+  },
+  "profile_evidence": [
+    {
+      "source": "ext-sunspider-1.0-bitops-3bit-bits-in-byte/receipt.json",
+      "sha256": "99335ed18639d3adf0f3de66dfc9650e6b5ec61ff3115b65459a4ceb96b923e3",
+      "base_sha": "ee471934409c06e51f4a83e198b26af4f02984ad",
+      "opportunity_ids": [
+        "external/sunspider-1.0/bitops-3bit-bits-in-byte"
+      ],
+      "inclusive_fraction": 0.829,
+      "shared_cost": "Q10 #3 external opportunity (1.1987x NG at ee471934, binary 150fdc3b...) with 440 / 531 (82.9%) inclusive samples in `run_frame_dispatch::<false>` executing `fast3bitlookup`'s three left-constant `3 & (bi3b >> ...)` expressions (each previously emitting redundant `LoadConst 3` + 2-reg `Binary` instead of commuted `BinaryConst`), plus 53 / 531 in `try_fast_call_local` and 38 / 531 in `try_fast_return`; pre-freeze iMac screen R4 `20261216T013447Z-t082-wave10-screen-r4` (`2061e6fe`) measured `external/sunspider-1.0/bitops-3bit-bits-in-byte` `0.9157x` wall (`max 0.9365x`) / `0.9857x` insns (`-4.45%` below `1/wall_band = 0.9602x`), `broad/closure_allocation_call` `0.8323x` wall / `0.8421x` insns, `external/jetstream3-js-subset/stanford-crypto-aes` `0.9482x` wall, `development/moment/dates` `0.9736x` wall, `broad/property_dynamic_read` `0.9780x` wall / `1.0000x` insns, `development/immutable/persistent` `0.9807x` wall, and 0 / 87 instruction alerts (`> 1.01000`, max `1.00857x`)."
+    }
+  ],
+  "fast_gate": {
+    "target_ids": [
+      "external/sunspider-1.0/bitops-3bit-bits-in-byte"
+    ],
+    "target_max_candidate_over_base": 0.95,
+    "max_attempts": 2
+  },
+  "promotion_gate": {
+    "require_complete_broad": true,
+    "require_complete_external": true,
+    "require_test262_zero_gap": true
+  },
+  "layout_gate": {
+    "policy_path": "benchmarks/policies/imac-x86_64-rust1.95-fat1-layout-v8.json",
+    "policy_sha256": "639016daf92c61fb3b4c4c16030148127627fa819bf4441465313cf5701bebb5",
+    "mechanism_class": "cpu-work",
+    "memory_wall_targets": [],
+    "panel_required": true,
+    "panel_pairs": 5,
+    "held_out_pairs": 30,
+    "formal_blocks": 30
+  }
+}
