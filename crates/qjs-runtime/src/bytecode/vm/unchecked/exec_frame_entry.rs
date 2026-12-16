@@ -187,10 +187,19 @@ pub(super) fn demote_promoted_ro_frames(
             };
             let strip = if is_miss {
                 if frame_pc < tpl.ro_loop_min_pc {
-                    // Pre-loop prologue miss (e.g. setup/padding before entering
-                    // the loop): keep `PROMOTE_RO_UPVALUES` armed and charge zero
-                    // demotes so the frame re-promotes at loop entry.
-                    PROMOTED_RO_UPVALUES
+                    // Pre-loop prologue miss: charge one demote so functions that
+                    // repeatedly miss/return before their loop saturate and stop
+                    // promoting, while keeping `PROMOTE_RO_UPVALUES` armed on this
+                    // frame while still under the limit so real loops re-promote
+                    // and reset the counter upon completing cleanly.
+                    if is_top {
+                        tpl.note_ro_upvalue_demote(1);
+                    }
+                    if tpl.ro_upvalue_promotion_enabled() {
+                        PROMOTED_RO_UPVALUES
+                    } else {
+                        PROMOTED_RO_UPVALUES | PROMOTE_RO_UPVALUES
+                    }
                 } else if frame_pc > tpl.ro_loop_max_pc {
                     // Post-loop epilogue miss: loop already completed cleanly.
                     if is_top {

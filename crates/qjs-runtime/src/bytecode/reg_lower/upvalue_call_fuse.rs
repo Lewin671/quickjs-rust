@@ -563,7 +563,8 @@ fn compute_stable_local_pcs(
                     && (!cleared || max_clear_pc[slot] < init_pc)
                     && matches!(
                         &code[init_pc - 1],
-                        Op::NewFunction { bytecode, .. } if bytecode.frame_template().is_some()
+                        Op::NewFunction { bytecode, .. }
+                            if bytecode.frame_template().is_some_and(|tpl| !tpl.uses_this())
                     )
                 {
                     if local.hoisted && !cleared {
@@ -1556,6 +1557,22 @@ mod tests {
         assert!(
             !call_native.iter().any(|i| i.op == RegOp::CallLocal),
             "native-builtin var alias must not fuse into CallLocal: {call_native:?}"
+        );
+
+        // 5. Sloppy `this`-using constructors (`var Ctor = function(x) { this.x = x; }`)
+        //    must NOT fuse into `CallLocal` (plain calls fail `plain_call_admits_in_dispatch`).
+        let ctor_code = lower_script(
+            "(function() { \
+               var Ctor = function(x) { this.x = x; return this; }; \
+               function callCtor(a) { return Ctor(a + 1); } \
+               return callCtor(3); \
+             })",
+        );
+        let ctor_iife = &ctor_code.reg_code.functions[0].bytecode;
+        let call_ctor = &*ctor_iife.reg_code.functions[0].bytecode.reg_code.insts;
+        assert!(
+            !call_ctor.iter().any(|i| i.op == RegOp::CallLocal),
+            "this-using var constructor must not fuse into CallLocal: {call_ctor:?}"
         );
     }
 }

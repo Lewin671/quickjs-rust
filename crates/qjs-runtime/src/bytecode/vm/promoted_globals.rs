@@ -732,8 +732,15 @@ impl Vm<'_, '_> {
                 };
                 if exit_tag == SegmentTag::Miss {
                     if miss_pc < tpl.ro_loop_min_pc {
-                        // Pre-loop prologue miss: keep `PROMOTE_RO_UPVALUES` armed
-                        // so the frame re-promotes when entering the loop.
+                        // Pre-loop prologue miss: charge one demote so early-exiting
+                        // functions saturate, while keeping `PROMOTE_RO_UPVALUES`
+                        // armed on this frame while still under the limit.
+                        if !nested_exit {
+                            tpl.note_ro_upvalue_demote(1);
+                        }
+                        if !tpl.ro_upvalue_promotion_enabled() {
+                            storage.frames[top_idx].flags &= !PROMOTE_RO_UPVALUES;
+                        }
                     } else if miss_pc > tpl.ro_loop_max_pc {
                         storage.frames[top_idx].flags &= !PROMOTE_RO_UPVALUES;
                         if !nested_exit {
@@ -1294,6 +1301,43 @@ mod tests {
             assert!(
                 tpl.ro_upvalue_promotion_enabled(),
                 "pre-loop and post-loop misses must not saturate RO_UPVALUE_DEMOTE_LIMIT"
+            );
+
+            // Companion check: a function that repeatedly hits a pre-loop miss
+            // and returns early without completing a promoted loop must saturate
+            // `RO_UPVALUE_DEMOTE_LIMIT` and stop promoting.
+            let thrash_val = realm
+                .eval(
+                    r#"
+                    var side = 0;
+                    function nonIso() { side = side + 1; return side; }
+                    function roVal(x) { return x; }
+                    function earlyThrash(flag) {
+                        var v = nonIso();
+                        if (flag) return v;
+                        var acc = 0;
+                        for (var i = 0; i < 8; i++) {
+                            acc += roVal(i);
+                        }
+                        return acc + v;
+                    }
+                    for (var k = 0; k < 12; k++) {
+                        earlyThrash(true);
+                    }
+                    earlyThrash;
+                    "#,
+                )
+                .expect("early-exit pre-loop thrash");
+            let thrash_fn = thrash_val.as_function().expect("function");
+            let thrash_tpl = thrash_fn
+                .bytecode
+                .as_deref()
+                .expect("bc")
+                .frame_template()
+                .expect("tpl");
+            assert!(
+                !thrash_tpl.ro_upvalue_promotion_enabled(),
+                "repeated pre-loop misses without loop completion must saturate RO_UPVALUE_DEMOTE_LIMIT"
             );
         }
     }

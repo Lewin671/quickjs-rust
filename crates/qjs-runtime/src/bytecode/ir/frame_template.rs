@@ -14,7 +14,7 @@ use crate::bytecode::reg_code::{NO_REG, RegOp};
 use crate::bytecode::vm::ActiveFrameCache;
 use crate::bytecode::vm::frame_access::{all_locals_mask, compute_fast_local_flags};
 
-pub(in crate::bytecode) const RO_UPVALUE_DEMOTE_LIMIT: u8 = 4;
+pub(in crate::bytecode) const RO_UPVALUE_DEMOTE_LIMIT: u8 = 8;
 
 /// Maximum own Scope-0 captured slots initialized inline via `FrameStorage::cells`.
 pub(in crate::bytecode) const MAX_INLINE_CELL_SLOTS: usize = 16;

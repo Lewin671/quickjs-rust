@@ -612,8 +612,11 @@ impl NamedGetSite {
         let is_non_index = !is_length
             && crate::string::canonical_string_index(&key).is_none()
             && crate::array_index_property_key(&key).is_none();
-        let is_non_canonical_numeric =
-            !is_length && crate::typed_array::canonical_numeric_index(&key).is_none();
+        let is_non_canonical_numeric = !is_length
+            && (!matches!(
+                key.as_bytes().first(),
+                Some(b'0'..=b'9' | b'-' | b'N' | b'I')
+            ) || crate::typed_array::canonical_numeric_index(&key).is_none());
         let js_key = JsString::from(&*key);
         Self {
             #[cfg(test)]
