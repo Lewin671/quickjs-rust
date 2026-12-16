@@ -258,3 +258,81 @@ fn addition_honours_to_primitive_anywhere_on_the_chain() {
         ))
     );
 }
+
+#[test]
+fn string_primitive_missing_property_ic_and_prototype_getter_invalidation() {
+    assert_eq!(
+        eval(
+            r#"
+            function probeMono(x) { return x._isAMomentObject; }
+            function probePoly(x) { return x._isAMomentObject; }
+            function probeMega(x) { return x._isAMomentObject; }
+
+            // Warm Mono (string only), SharedPoly (string + 2 shapes), Mega (>6 shapes).
+            var m = 0, p = 0, g = 0;
+            var polyObjs = ["2020-01-01", { _isAMomentObject: 1 }, { a: 1, _isAMomentObject: 2 }];
+            var megaObjs = [
+                "2020-01-01",
+                { a: 1 }, { b: 1 }, { c: 1 }, { d: 1 },
+                { e: 1 }, { f: 1 }, { g: 1 }, { h: 1 }
+            ];
+            for (var i = 0; i < 40; i++) {
+                if (probeMono("2020-01-01") === undefined) m++;
+                if (probePoly(polyObjs[i % polyObjs.length]) === undefined) p++;
+                if (probeMega(megaObjs[i % megaObjs.length]) === undefined) g++;
+            }
+
+            // Installing a strict getter on String.prototype must invalidate all 3 ICs
+            // and observe primitive `this` (`typeof this === 'string'`).
+            Object.defineProperty(String.prototype, "_isAMomentObject", {
+                configurable: true,
+                get: function() { "use strict"; return typeof this + ":" + this.length; }
+            });
+            var strictOut = [
+                probeMono("abc"),
+                probePoly("abcd"),
+                probeMega("ab")
+            ].join(",");
+
+            // Sloppy getter must observe boxed object `this`.
+            Object.defineProperty(String.prototype, "_isAMomentObject", {
+                configurable: true,
+                get: function() { return typeof this + ":" + this.valueOf(); }
+            });
+            var sloppyOut = [
+                probeMono("xy"),
+                probePoly("z"),
+                probeMega("ok")
+            ].join(",");
+
+            delete String.prototype._isAMomentObject;
+            var afterDelete = (probeMono("x") === undefined) + "," +
+                              (probePoly("x") === undefined) + "," +
+                              (probeMega("x") === undefined);
+
+            // Megamorphic sites must keep exotic index and `length` semantics on boxed `new String(...)`.
+            function probeMegaLen(x) { return x.length; }
+            function probeMegaIdx(x) { return x[0]; }
+            var boxed = new String("abc");
+            var shapes = [
+                { a: 1, length: 1, 0: "0" }, { b: 1, length: 2, 0: "1" },
+                { c: 1, length: 3, 0: "2" }, { d: 1, length: 4, 0: "3" },
+                { e: 1, length: 5, 0: "4" }, { f: 1, length: 6, 0: "5" },
+                "2020-01-01", boxed
+            ];
+            for (var j = 0; j < 24; j++) {
+                probeMegaLen(shapes[j % shapes.length]);
+                probeMegaIdx(shapes[j % shapes.length]);
+            }
+            var boxedCheck = probeMegaLen(boxed) + ":" + probeMegaIdx(boxed) + ":" +
+                             probeMegaLen("hi") + ":" + probeMegaIdx("hi");
+            m + ":" + p + ":" + g + "|" + strictOut + "|" + sloppyOut + "|" + afterDelete + "|" + boxedCheck;
+            "#
+        ),
+        Ok(Value::string(
+            "40:14:40|string:3,string:4,string:2|object:xy,object:z,object:ok|true,true,true|3:a:2:h"
+                .to_owned()
+                .into()
+        ))
+    );
+}

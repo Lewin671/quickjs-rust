@@ -585,19 +585,12 @@ impl Vm<'_, '_> {
         cache: &NamedPropertyCache,
     ) -> Option<super::named_property_cache::ReadOutcome> {
         use super::named_property_cache::ReadOutcome;
-        if object.as_js_string().is_some() {
-            let key = name.js_string();
-            if !key.eq_str("length")
-                && key
-                    .as_ascii()
-                    .and_then(crate::string::canonical_string_index)
-                    .is_none()
-                && let Some(proto) = self.realm().string_prototype_ref()
-                && cache.record_existing_data(proto, key, Some(self.realm().atoms()))
-                && let Some(value) = cache.get(proto)
-            {
-                return Some(ReadOutcome::Value(value));
-            }
+        if object.as_js_string().is_some()
+            && let Some(proto) = self.realm().string_prototype_ref()
+            && let Some(value) =
+                cache.read_or_record_string_prototype(proto, name, Some(self.realm().atoms()))
+        {
+            return Some(ReadOutcome::Value(value));
         }
         cache
             .read_outcome_after_data_miss(object, name, Some(self.realm().atoms()))

@@ -219,6 +219,16 @@ impl Function {
         crate::value::heap_rc::HeapRc::as_ptr(&self.0) as usize
     }
 
+    #[inline(always)]
+    pub(crate) fn gc_slot(&self) -> u32 {
+        crate::value::heap_rc::HeapRc::gc_slot(&self.0)
+    }
+
+    #[inline(always)]
+    pub(crate) fn set_gc_slot(&self, slot: u32) {
+        crate::value::heap_rc::HeapRc::set_gc_slot(&self.0, slot);
+    }
+
     pub(crate) fn prevent_extensions(&self) {
         self.ensure_default_prototype();
         self.auxiliary.extensible.set(false);

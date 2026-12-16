@@ -133,6 +133,39 @@ impl CacheData {
     }
     #[cold]
     #[inline(never)]
+    pub(in crate::bytecode) fn read_or_record_string_prototype(
+        &self,
+        proto: &ObjectRef,
+        atom: &crate::property::atom::Atom,
+        site_domain: Option<&AtomDomain>,
+    ) -> Option<Value> {
+        let key = atom.js_string();
+        if !is_non_index_string_wrapper_key(key) {
+            return None;
+        }
+        let target = NamedTarget::Object(proto);
+        let key_opt = site_domain.filter(|d| atom.belongs_to(d)).map(|_| atom);
+        let resolution = self.resolve_read(target, key, key_opt)?;
+        if matches!(resolution.probe, Probe::Accessor { .. } | Probe::Exotic) {
+            return None;
+        }
+        self.record_resolution(target, key, &resolution, site_domain);
+        if self.mono_layout_id.get() == MONO_MEGA_SENTINEL
+            && let Some(domain) = site_domain
+        {
+            if let Some(lease) = key_opt {
+                record_mega_resolution(domain, target, lease, &resolution);
+            } else if let Some(lease) = domain.find_js_string(key) {
+                record_mega_resolution(domain, target, &lease, &resolution);
+            }
+        }
+        match resolution.fetch(target)? {
+            ReadOutcome::Value(value) => Some(value),
+            ReadOutcome::Accessor(_) => None,
+        }
+    }
+    #[cold]
+    #[inline(never)]
     pub(super) fn record_resolution(
         &self,
         target: NamedTarget<'_>,
@@ -248,6 +281,7 @@ impl CacheData {
         self.first_active.set(false);
         self.mono_layout_id.set(0);
         self.mono_slot_flags.set(0);
+        let allow_sw_key = is_non_index_string_wrapper_key(name);
         state.entries.record(
             Entry {
                 version,
@@ -257,6 +291,7 @@ impl CacheData {
             },
             &self.first,
             site_domain,
+            allow_sw_key,
         );
         if matches!(state.entries, Entries::Mega) {
             state.add = None;
@@ -264,11 +299,11 @@ impl CacheData {
         }
         self.first_active
             .set(matches!(state.entries, Entries::MonoFirst));
-        let allow_string_wrapper = state
-            .entries
-            .mono(&self.first)
-            .is_some_and(|e| e.version.is_shared())
-            && is_non_index_string_wrapper_key(name);
+        let allow_string_wrapper = allow_sw_key
+            && state
+                .entries
+                .mono(&self.first)
+                .is_some_and(|e| e.version.is_shared());
         self.sync_mono_fast_path(&state, site_domain, allow_string_wrapper);
     }
     #[cfg(test)]
@@ -315,7 +350,10 @@ pub(super) fn record_mega_resolution(
     let NamedTarget::Object(object) = target else {
         return;
     };
-    if object.named_kind() != Some(0) {
+    let kind = object.named_kind();
+    let allow_ro_string_wrapper =
+        kind == Some(3) && is_non_index_string_wrapper_key(key.js_string());
+    if kind != Some(0) && !allow_ro_string_wrapper {
         return;
     }
     if !object.with_named(|s| s.domain().ptr_eq(domain)) {
@@ -327,6 +365,7 @@ pub(super) fn record_mega_resolution(
         Probe::Data { slot, writable } if !resolution.inherited => MegaAdmission::OwnData {
             slot,
             writable: writable
+                && kind == Some(0)
                 && !object.is_global_object_flagged()
                 && !key.js_string().eq_str("globalThis"),
         },

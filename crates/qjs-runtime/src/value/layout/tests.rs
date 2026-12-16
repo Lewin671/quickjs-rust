@@ -172,9 +172,10 @@ fn same_integer_in_foreign_domain_cannot_address_a_slot() {
 #[test]
 fn live_shapes_exceed_cache_bound_and_keep_all_edges() {
     let owner = owner();
+    let pad = "x".repeat(MAX_CACHED_BYTES / 2500);
     let mut live = Vec::new();
     for n in 0..5100 {
-        let key = owner.domain().intern(&format!("key{n}"));
+        let key = owner.domain().intern(&format!("key{n}_{pad}"));
         let mut store = owner.empty_store();
         store.define(&key, data(n as f64)).unwrap();
         live.push((store, key));

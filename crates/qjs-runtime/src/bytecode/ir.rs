@@ -12,7 +12,7 @@
 //! instruction after construction; a lowered stream (`virtual_object`) keeps
 //! the original offsets one-for-one.
 
-use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
+use std::{cell::RefCell, rc::Rc};
 
 use qjs_ast::{BinaryOp, FunctionParams, ObjectPropertyKind, UnaryOp, UpdateOp};
 
@@ -793,6 +793,43 @@ impl Bytecode {
                 fast_received_index[slot] = idx as u8;
             }
         }
+        let mut cached_hoisted_slots = Vec::new();
+        let mut cached_hoisted_mask = 0_u128;
+        let mut cached_mutable_mask = 0_u128;
+        let mut any_sloppy_global_fallback = false;
+        for (slot, local) in locals.iter().enumerate() {
+            if local.hoisted {
+                if let Ok(slot_u32) = u32::try_from(slot) {
+                    cached_hoisted_slots.push(slot_u32);
+                }
+                if slot < u128::BITS as usize {
+                    cached_hoisted_mask |= 1_u128 << slot;
+                }
+            }
+            if local.mutable && slot < u128::BITS as usize {
+                cached_mutable_mask |= 1_u128 << slot;
+            }
+            if local.sloppy_global_fallback {
+                any_sloppy_global_fallback = true;
+            }
+        }
+        let arguments_slot = local_slots.get("arguments").copied();
+        let analysis = analyze_ops_single_pass(
+            &code,
+            &locals,
+            arguments_slot,
+            &received_upvalue_slots,
+            scope_plan.is_none(),
+        );
+        let cached_needs_arguments_object = match &scope_plan {
+            Some((scopes, _)) => scopes.implicit_arguments.is_some(),
+            None => analysis.needs_arguments_object,
+        };
+        let direct_readonly_received_upvalue_slots = if any_sloppy_global_fallback {
+            0
+        } else {
+            analysis.readonly_received_upvalue_slots
+        };
         let mut bytecode = Self {
             local_slots,
             constant_return,
@@ -802,12 +839,12 @@ impl Bytecode {
             stable_readonly_upvalue_slots: 0,
             received_upvalue_slots,
             has_direct_local_upvalue_routes,
-            direct_readonly_received_upvalue_slots: 0,
-            readonly_received_upvalue_slots: 0,
+            direct_readonly_received_upvalue_slots,
+            readonly_received_upvalue_slots: analysis.readonly_received_upvalue_slots,
             locals,
-            global_names: collect_global_names(&code),
+            global_names: analysis.global_names,
             global_lexical_names,
-            sloppy_global_assignment_names: collect_sloppy_global_assignment_names(&code),
+            sloppy_global_assignment_names: analysis.sloppy_global_assignment_names,
             global_scope,
             strict,
             reg_code: super::reg_code::RegCode::default(),
@@ -816,108 +853,26 @@ impl Bytecode {
             ic_domain: IcDomainGuard::default(),
             has_domain_state: false,
             template_objects: Rc::new(RefCell::new(Vec::new())),
-            cached_closure_referenced_global_names: Vec::new(),
-            cached_written_binding_names: Vec::new(),
-            cached_closure_written_binding_names: Vec::new(),
-            cached_creates_closures: false,
-            cached_creates_capturing_closures: false,
-            cached_needs_arguments_object: false,
-            cached_reads_arguments: false,
-            cached_contains_direct_eval: false,
-            cached_can_suspend: false,
-            cached_contains_top_level_await: false,
-            cached_contains_with: false,
-            cached_contains_super_operation: false,
-            cached_uses_lexical_this: false,
-            cached_used_local_slots: Box::default(),
-            cached_hoisted_slots: Vec::new(),
-            cached_hoisted_mask: 0,
-            cached_mutable_mask: 0,
+            cached_closure_referenced_global_names: analysis.closure_referenced_global_names,
+            cached_written_binding_names: analysis.written_binding_names,
+            cached_closure_written_binding_names: analysis.closure_written_binding_names,
+            cached_creates_closures: analysis.creates_closures,
+            cached_creates_capturing_closures: analysis.creates_capturing_closures,
+            cached_needs_arguments_object,
+            cached_reads_arguments: arguments_slot.is_some() || analysis.loads_arguments_global,
+            cached_contains_direct_eval: analysis.contains_direct_eval,
+            cached_can_suspend: analysis.can_suspend,
+            cached_contains_top_level_await: analysis.contains_top_level_await,
+            cached_contains_with: analysis.contains_with,
+            cached_contains_super_operation: analysis.contains_super_operation,
+            cached_uses_lexical_this: analysis.uses_lexical_this,
+            cached_used_local_slots: analysis.used_local_slots,
+            cached_hoisted_slots,
+            cached_hoisted_mask,
+            cached_mutable_mask,
             cached_authoritative_mask_clean: 0,
             frame_template: None,
             direct_eval_code: false,
-        };
-        bytecode.cached_closure_referenced_global_names =
-            bytecode.compute_closure_referenced_global_names(&code);
-        bytecode.cached_written_binding_names = bytecode.compute_written_binding_names(&code);
-        bytecode.cached_closure_written_binding_names =
-            bytecode.compute_closure_written_binding_names(&code);
-        bytecode.cached_hoisted_slots = bytecode
-            .locals
-            .iter()
-            .enumerate()
-            .filter(|(_, local)| local.hoisted)
-            .filter_map(|(slot, _)| u32::try_from(slot).ok())
-            .collect();
-        bytecode.cached_hoisted_mask = bytecode
-            .locals
-            .iter()
-            .enumerate()
-            .take(u128::BITS as usize)
-            .fold(0_u128, |mask, (slot, local)| {
-                mask | if local.hoisted { 1_u128 << slot } else { 0 }
-            });
-        bytecode.cached_mutable_mask = bytecode
-            .locals
-            .iter()
-            .enumerate()
-            .take(u128::BITS as usize)
-            .fold(0_u128, |mask, (slot, local)| {
-                mask | if local.mutable { 1_u128 << slot } else { 0 }
-            });
-        bytecode.cached_creates_closures = bytecode.compute_creates_closures(&code);
-        bytecode.cached_creates_capturing_closures =
-            bytecode.compute_creates_capturing_closures(&code);
-        bytecode.cached_needs_arguments_object = scope_plan.as_ref().map_or_else(
-            || bytecode.compute_needs_arguments_object(&code),
-            |(scopes, _)| scopes.implicit_arguments.is_some(),
-        );
-        bytecode.cached_reads_arguments = bytecode.local_slot("arguments").is_some()
-            || code
-                .iter()
-                .any(|op| matches!(op, Op::LoadGlobal(name) if name == "arguments"));
-        bytecode.cached_contains_direct_eval = code.iter().any(|op| {
-            matches!(
-                op,
-                Op::CallDirectEval { .. } | Op::CallDirectEvalSpread { .. }
-            )
-        });
-        bytecode.cached_can_suspend = code
-            .iter()
-            .any(|op| matches!(op, Op::Yield | Op::Await | Op::YieldDelegate { .. }));
-        bytecode.cached_contains_top_level_await = code.iter().any(|op| matches!(op, Op::Await));
-        bytecode.cached_contains_with = code
-            .iter()
-            .any(|op| matches!(op, Op::EnterWith | Op::ExitWith));
-        bytecode.cached_contains_super_operation = code.iter().any(|op| {
-            matches!(
-                op,
-                Op::SuperCall(_)
-                    | Op::SuperCallSpread
-                    | Op::SuperGet { .. }
-                    | Op::SuperReference
-                    | Op::SuperGetComputed
-                    | Op::SuperSet { .. }
-                    | Op::SuperSetComputed { .. }
-                    | Op::SuperMethod { .. }
-                    | Op::SuperMethodComputed
-            )
-        });
-        bytecode.cached_uses_lexical_this = bytecode.compute_uses_lexical_this(&code);
-        bytecode.cached_used_local_slots = (0..bytecode.locals.len())
-            .map(|slot| code.iter().any(|op| op_touches_local_slot(op, slot)))
-            .collect::<Vec<_>>()
-            .into_boxed_slice();
-        bytecode.readonly_received_upvalue_slots =
-            bytecode.compute_readonly_received_upvalue_slots(&code);
-        bytecode.direct_readonly_received_upvalue_slots = if bytecode
-            .locals
-            .iter()
-            .any(|local| local.sloppy_global_fallback)
-        {
-            0
-        } else {
-            bytecode.readonly_received_upvalue_slots
         };
         *bytecode.binding_plan = super::binding_plan::BindingPlan::compile(&bytecode, &code);
         let (scopes, eval) = scope_plan.unwrap_or_default();
@@ -1034,44 +989,12 @@ impl Bytecode {
         &self.cached_closure_referenced_global_names
     }
 
-    fn compute_closure_referenced_global_names(&self, code: &[Op]) -> Vec<String> {
-        let mut names: BTreeSet<&str> = self.global_names.iter().map(String::as_str).collect();
-        for local in &self.locals {
-            if !local.sloppy_global_fallback && !local.from_env {
-                names.remove(local.name.as_str());
-            }
-        }
-        super::ir_names::collect_nested_global_names_from_ops(code, &mut names);
-        names.into_iter().map(str::to_owned).collect()
-    }
-
     pub(crate) fn written_binding_names(&self) -> Vec<String> {
         self.cached_written_binding_names.clone()
     }
 
-    fn compute_written_binding_names(&self, code: &[Op]) -> Vec<String> {
-        let mut names = BTreeSet::new();
-        collect_written_binding_names_from_ops(self, code, &mut names);
-        for local in &self.locals {
-            if !local.sloppy_global_fallback && !local.from_env {
-                names.remove(local.name.as_str());
-            }
-        }
-        names.into_iter().map(str::to_owned).collect()
-    }
-
     pub(super) fn closure_written_binding_names_ref(&self) -> &[String] {
         &self.cached_closure_written_binding_names
-    }
-
-    fn compute_closure_written_binding_names(&self, code: &[Op]) -> Vec<String> {
-        let mut names: BTreeSet<&str> = self
-            .cached_written_binding_names
-            .iter()
-            .map(String::as_str)
-            .collect();
-        super::ir_names::collect_nested_written_binding_names_from_ops(code, &mut names);
-        names.into_iter().map(str::to_owned).collect()
     }
 
     pub(crate) fn global_lexical_names(&self) -> &[String] {
@@ -1283,54 +1206,8 @@ impl Bytecode {
         self.cached_creates_closures
     }
 
-    fn compute_creates_closures(&self, code: &[Op]) -> bool {
-        code.iter()
-            .any(|op| matches!(op, Op::NewFunction { .. } | Op::NewClass { .. }))
-    }
-
     pub(crate) fn creates_capturing_closures(&self) -> bool {
         self.cached_creates_capturing_closures
-    }
-
-    fn compute_creates_capturing_closures(&self, code: &[Op]) -> bool {
-        code.iter().any(|op| match op {
-            Op::NewFunction {
-                lexical_captures,
-                lexical_this,
-                ..
-            } => *lexical_this || !lexical_captures.is_empty(),
-            Op::NewClass { .. } => true,
-            _ => false,
-        })
-    }
-
-    fn compute_readonly_received_upvalue_slots(&self, code: &[Op]) -> u128 {
-        if self.cached_creates_capturing_closures
-            || self.cached_contains_direct_eval
-            || self.cached_contains_with
-            || self.received_upvalue_slots.is_empty()
-        {
-            return 0;
-        }
-        let mut slots = 0_u128;
-        for &slot in &self.received_upvalue_slots {
-            if slot >= u128::BITS as usize {
-                return 0;
-            }
-            slots |= 1_u128 << slot;
-        }
-        let writes_or_rebinds_received = code.iter().any(|op| {
-            let mut mutated = false;
-            op.for_each_local_slot_access(|slot, access| {
-                if access != LocalSlotAccess::ObserveRead
-                    && self.received_upvalue_slots.contains(&slot)
-                {
-                    mutated = true;
-                }
-            });
-            mutated
-        });
-        if writes_or_rebinds_received { 0 } else { slots }
     }
 
     pub(crate) fn contains_top_level_await(&self) -> bool {
@@ -1339,23 +1216,6 @@ impl Bytecode {
 
     pub(crate) fn uses_lexical_this(&self) -> bool {
         self.cached_uses_lexical_this
-    }
-
-    fn compute_uses_lexical_this(&self, code: &[Op]) -> bool {
-        code.iter().any(|op| {
-            matches!(op, Op::LoadThis)
-                || matches!(op, Op::LoadGlobal(name) if name == "this")
-                || matches!(
-                    op,
-                    Op::SuperCall(_)
-                        | Op::SuperCallSpread
-                        | Op::SuperGet { .. }
-                        | Op::SuperReference
-                        | Op::SuperGetComputed
-                        | Op::SuperSet { .. }
-                        | Op::SuperSetComputed { .. }
-                )
-        })
     }
 
     pub(crate) fn contains_direct_eval(&self) -> bool {
@@ -1393,43 +1253,6 @@ impl Bytecode {
         self.cached_reads_arguments
     }
 
-    fn compute_needs_arguments_object(&self, code: &[Op]) -> bool {
-        if self.global_names.iter().any(|name| name == "arguments") {
-            return true;
-        }
-        if code.iter().any(|op| {
-            matches!(
-                op,
-                Op::CallDirectEval { .. } | Op::CallDirectEvalSpread { .. }
-            )
-        }) {
-            return true;
-        }
-        if code.iter().any(|op| {
-            matches!(op, Op::DeleteIdent(name) if name == "arguments")
-                || matches!(op, Op::DeleteIdentWith { name, .. } if name == "arguments")
-        }) {
-            return true;
-        }
-        let Some(arguments_slot) = self.local_slot("arguments") else {
-            return false;
-        };
-        self.creates_closures()
-            || code.iter().any(|op| match op {
-                Op::LoadLocal(slot) | Op::LoadLocalOrUndefined(slot) => *slot == arguments_slot,
-                Op::LoadIdentWith {
-                    slot: Some(slot), ..
-                }
-                | Op::LoadResolvedIdentWith {
-                    slot: Some(slot), ..
-                }
-                | Op::TypeofIdentWith {
-                    slot: Some(slot), ..
-                } => *slot == arguments_slot,
-                _ => false,
-            })
-    }
-
     pub(crate) fn uses_local_binding(&self, binding_name: &str) -> bool {
         let Some(slot) = self.local_slot(binding_name) else {
             return false;
@@ -1449,171 +1272,307 @@ fn collect_local_slots(locals: &[Local]) -> crate::value::name_hash::NameMap<Str
     slots
 }
 
-/// Whether `op` names `slot` as a frame local it reads, writes, or clears.
-fn op_touches_local_slot(op: &Op, target: usize) -> bool {
-    let mut touched = false;
-    op.for_each_local_slot_access(|slot, _| {
-        if slot == target {
-            touched = true;
-        }
-    });
-    touched
+struct SinglePassAnalysis {
+    global_names: Vec<String>,
+    sloppy_global_assignment_names: Vec<String>,
+    closure_referenced_global_names: Vec<String>,
+    written_binding_names: Vec<String>,
+    closure_written_binding_names: Vec<String>,
+    creates_closures: bool,
+    creates_capturing_closures: bool,
+    needs_arguments_object: bool,
+    loads_arguments_global: bool,
+    contains_direct_eval: bool,
+    can_suspend: bool,
+    contains_top_level_await: bool,
+    contains_with: bool,
+    contains_super_operation: bool,
+    uses_lexical_this: bool,
+    used_local_slots: Box<[bool]>,
+    readonly_received_upvalue_slots: u128,
 }
 
-fn collect_written_binding_names_from_ops<'a>(
-    bytecode: &'a Bytecode,
-    code: &'a [Op],
-    names: &mut BTreeSet<&'a str>,
-) {
+#[inline]
+fn finish_sorted_unique(mut raw: Vec<&str>) -> Vec<String> {
+    if raw.is_empty() {
+        return Vec::new();
+    }
+    raw.sort_unstable();
+    raw.dedup();
+    raw.into_iter().map(str::to_owned).collect()
+}
+
+fn analyze_ops_single_pass(
+    code: &[Op],
+    locals: &[Local],
+    arguments_slot: Option<usize>,
+    received_upvalue_slots: &[usize],
+    compute_needs_arguments: bool,
+) -> SinglePassAnalysis {
+    let mut global_names_raw: Vec<&str> = Vec::new();
+    let mut sloppy_assign_raw: Vec<&str> = Vec::new();
+    let mut written_raw: Vec<&str> = Vec::new();
+    let mut nested_global_raw: Vec<&str> = Vec::new();
+    let mut nested_written_raw: Vec<&str> = Vec::new();
+    let mut used_local_slots = vec![false; locals.len()].into_boxed_slice();
+
+    let mut received_mask = 0_u128;
+    let mut received_fits = !received_upvalue_slots.is_empty();
+    for &slot in received_upvalue_slots {
+        if slot >= u128::BITS as usize {
+            received_fits = false;
+            received_mask = 0;
+            break;
+        }
+        received_mask |= 1_u128 << slot;
+    }
+
+    let mut creates_closures = false;
+    let mut creates_capturing_closures = false;
+    let mut loads_arguments_global = false;
+    let mut loads_arguments_slot = false;
+    let mut deletes_arguments = false;
+    let mut contains_direct_eval = false;
+    let mut can_suspend = false;
+    let mut contains_top_level_await = false;
+    let mut contains_with = false;
+    let mut contains_super_operation = false;
+    let mut uses_lexical_this = false;
+    let mut writes_or_rebinds_received = false;
+
     for op in code {
+        op.for_each_local_slot_access(|slot, access| {
+            if let Some(used) = used_local_slots.get_mut(slot) {
+                *used = true;
+            }
+            if received_fits
+                && access != LocalSlotAccess::ObserveRead
+                && slot < u128::BITS as usize
+                && (received_mask & (1_u128 << slot)) != 0
+            {
+                writes_or_rebinds_received = true;
+            }
+        });
         match op {
+            Op::LoadGlobal(name) => {
+                global_names_raw.push(name.as_str());
+                if name == "arguments" {
+                    loads_arguments_global = true;
+                } else if name == "this" {
+                    uses_lexical_this = true;
+                }
+            }
             Op::StoreGlobalStrict(name)
             | Op::StoreGlobalSloppy { name, .. }
-            | Op::AppendStringLiteralGlobal { name, .. }
-            | Op::StoreLocalOrGlobalSloppy { name, .. }
-            | Op::StoreIdentWith {
-                name, slot: None, ..
+            | Op::AppendStringLiteralGlobal { name, .. } => {
+                global_names_raw.push(name.as_str());
+                written_raw.push(name.as_str());
             }
-            | Op::StoreResolvedIdentWith {
-                name, slot: None, ..
-            } => {
-                names.insert(name.as_str());
+            Op::StoreLocalOrGlobalSloppy { name, .. } => {
+                global_names_raw.push(name.as_str());
+                sloppy_assign_raw.push(name.as_str());
+                written_raw.push(name.as_str());
+            }
+            Op::TypeofGlobal(name) => {
+                global_names_raw.push(name.as_str());
+            }
+            Op::DeleteIdent(name) => {
+                global_names_raw.push(name.as_str());
+                if name == "arguments" {
+                    deletes_arguments = true;
+                }
+            }
+            Op::DeleteIdentWith { name, .. } if name == "arguments" => {
+                deletes_arguments = true;
             }
             Op::StoreLocal(slot)
             | Op::AssignLocal(slot)
-            | Op::AppendStringLiteralLocal { slot, .. }
-            | Op::StoreIdentWith {
-                slot: Some(slot), ..
-            }
-            | Op::StoreResolvedIdentWith {
-                slot: Some(slot), ..
-            } => {
-                if let Some(local) = bytecode
-                    .locals
-                    .get(*slot)
-                    .filter(|local| !local.compiler_temporary)
-                {
-                    names.insert(local.name.as_str());
+            | Op::AppendStringLiteralLocal { slot, .. } => {
+                if let Some(local) = locals.get(*slot).filter(|local| !local.compiler_temporary) {
+                    written_raw.push(local.name.as_str());
                 }
+            }
+            Op::LoadLocal(slot) | Op::LoadLocalOrUndefined(slot)
+                if arguments_slot == Some(*slot) =>
+            {
+                loads_arguments_slot = true;
+            }
+            Op::LoadIdentWith { name, slot, .. }
+            | Op::LoadResolvedIdentWith { name, slot, .. }
+            | Op::TypeofIdentWith { name, slot } => {
+                if let Some(slot) = slot {
+                    if arguments_slot == Some(*slot) {
+                        loads_arguments_slot = true;
+                    }
+                } else {
+                    global_names_raw.push(name.as_str());
+                }
+            }
+            Op::ResolveIdentWith {
+                name, slot: None, ..
+            } => {
+                global_names_raw.push(name.as_str());
+            }
+            Op::StoreIdentWith { name, slot, .. }
+            | Op::StoreResolvedIdentWith { name, slot, .. } => {
+                if let Some(slot) = slot {
+                    if let Some(local) = locals.get(*slot).filter(|local| !local.compiler_temporary)
+                    {
+                        written_raw.push(local.name.as_str());
+                    }
+                } else {
+                    global_names_raw.push(name.as_str());
+                    written_raw.push(name.as_str());
+                }
+            }
+            Op::NewFunction {
+                bytecode,
+                lexical_captures,
+                lexical_this,
+                ..
+            } => {
+                creates_closures = true;
+                if *lexical_this || !lexical_captures.is_empty() {
+                    creates_capturing_closures = true;
+                }
+                global_names_raw.extend(bytecode.global_names().iter().map(String::as_str));
+                nested_global_raw.extend(
+                    bytecode
+                        .closure_referenced_global_names_ref()
+                        .iter()
+                        .map(String::as_str),
+                );
+                nested_written_raw.extend(
+                    bytecode
+                        .closure_written_binding_names_ref()
+                        .iter()
+                        .map(String::as_str),
+                );
+            }
+            Op::NewClass { definition } => {
+                creates_closures = true;
+                creates_capturing_closures = true;
+                super::ir_names::extend_class_global_names(definition, &mut global_names_raw);
+                super::ir_names::extend_class_nested_closure_names(
+                    definition,
+                    &mut nested_global_raw,
+                    &mut nested_written_raw,
+                );
+            }
+            Op::LoadThis => {
+                uses_lexical_this = true;
+            }
+            Op::CallDirectEval { .. } | Op::CallDirectEvalSpread { .. } => {
+                contains_direct_eval = true;
+            }
+            Op::Yield | Op::YieldDelegate { .. } => {
+                can_suspend = true;
+            }
+            Op::Await => {
+                can_suspend = true;
+                contains_top_level_await = true;
+            }
+            Op::EnterWith | Op::ExitWith => {
+                contains_with = true;
+            }
+            Op::SuperCall(_)
+            | Op::SuperCallSpread
+            | Op::SuperGet { .. }
+            | Op::SuperReference
+            | Op::SuperGetComputed
+            | Op::SuperSet { .. }
+            | Op::SuperSetComputed { .. } => {
+                contains_super_operation = true;
+                uses_lexical_this = true;
+            }
+            Op::SuperMethod { .. } | Op::SuperMethodComputed => {
+                contains_super_operation = true;
             }
             _ => {}
         }
     }
-}
 
-fn collect_global_names(code: &[Op]) -> Vec<String> {
-    let mut names = BTreeSet::new();
-    collect_global_names_from_ops(code, &mut names);
-    names.into_iter().map(str::to_owned).collect()
-}
+    let global_names = finish_sorted_unique(global_names_raw);
+    let sloppy_global_assignment_names = finish_sorted_unique(sloppy_assign_raw);
 
-fn collect_global_names_from_ops<'a>(code: &'a [Op], names: &mut BTreeSet<&'a str>) {
-    for op in code {
-        match op {
-            Op::LoadGlobal(name)
-            | Op::StoreGlobalStrict(name)
-            | Op::StoreGlobalSloppy { name, .. }
-            | Op::AppendStringLiteralGlobal { name, .. }
-            | Op::TypeofGlobal(name)
-            | Op::DeleteIdent(name) => {
-                names.insert(name.as_str());
-            }
-            Op::StoreLocalOrGlobalSloppy { name, .. } => {
-                names.insert(name.as_str());
-            }
-            Op::LoadIdentWith {
-                name, slot: None, ..
-            }
-            | Op::ResolveIdentWith {
-                name, slot: None, ..
-            }
-            | Op::LoadResolvedIdentWith {
-                name, slot: None, ..
-            }
-            | Op::StoreIdentWith {
-                name, slot: None, ..
-            }
-            | Op::StoreResolvedIdentWith {
-                name, slot: None, ..
-            }
-            | Op::TypeofIdentWith { name, slot: None } => {
-                names.insert(name.as_str());
-            }
-            Op::NewFunction { bytecode, .. } => {
-                names.extend(bytecode.global_names().iter().map(String::as_str));
-            }
-            Op::NewClass { definition } => {
-                names.extend(
-                    definition
-                        .constructor
-                        .bytecode
-                        .global_names()
-                        .iter()
-                        .map(String::as_str),
-                );
-                for element in &definition.elements {
-                    match element {
-                        ClassElementDef::Method(method) => {
-                            names.extend(method.bytecode.global_names().iter().map(String::as_str));
-                        }
-                        ClassElementDef::Field(field) => {
-                            if let Some(initializer) = &field.initializer {
-                                names.extend(
-                                    initializer
-                                        .bytecode
-                                        .global_names()
-                                        .iter()
-                                        .map(String::as_str),
-                                );
-                            }
-                        }
-                        ClassElementDef::Private(element) => match element {
-                            ClassPrivateElementDef::Field { initializer, .. } => {
-                                if let Some(initializer) = initializer {
-                                    names.extend(
-                                        initializer
-                                            .bytecode
-                                            .global_names()
-                                            .iter()
-                                            .map(String::as_str),
-                                    );
-                                }
-                            }
-                            ClassPrivateElementDef::Method { def, .. }
-                            | ClassPrivateElementDef::Getter { def, .. }
-                            | ClassPrivateElementDef::Setter { def, .. } => {
-                                names
-                                    .extend(def.bytecode.global_names().iter().map(String::as_str));
-                            }
-                        },
-                        ClassElementDef::StaticBlock(block) => {
-                            names.extend(block.bytecode.global_names().iter().map(String::as_str));
-                        }
-                    }
-                }
-                for element in &definition.private_elements {
-                    match element {
-                        ClassPrivateElementDef::Field { initializer, .. } => {
-                            if let Some(initializer) = initializer {
-                                names.extend(
-                                    initializer
-                                        .bytecode
-                                        .global_names()
-                                        .iter()
-                                        .map(String::as_str),
-                                );
-                            }
-                        }
-                        ClassPrivateElementDef::Method { def, .. }
-                        | ClassPrivateElementDef::Getter { def, .. }
-                        | ClassPrivateElementDef::Setter { def, .. } => {
-                            names.extend(def.bytecode.global_names().iter().map(String::as_str));
-                        }
-                    }
-                }
-            }
-            _ => {}
+    let local_non_env: Vec<&str> = if global_names.is_empty() && written_raw.is_empty() {
+        Vec::new()
+    } else {
+        let mut names: Vec<&str> = locals
+            .iter()
+            .filter(|local| !local.sloppy_global_fallback && !local.from_env)
+            .map(|local| local.name.as_str())
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        names
+    };
+    let is_local_non_env =
+        |name: &str| !local_non_env.is_empty() && local_non_env.binary_search(&name).is_ok();
+
+    let mut closure_ref_raw: Vec<&str> =
+        Vec::with_capacity(global_names.len() + nested_global_raw.len());
+    for name in &global_names {
+        if !is_local_non_env(name.as_str()) {
+            closure_ref_raw.push(name.as_str());
         }
+    }
+    closure_ref_raw.extend(nested_global_raw);
+    let closure_referenced_global_names = finish_sorted_unique(closure_ref_raw);
+
+    written_raw.retain(|name| !is_local_non_env(name));
+    let written_binding_names = finish_sorted_unique(written_raw);
+
+    let closure_written_binding_names = if nested_written_raw.is_empty() {
+        written_binding_names.clone()
+    } else {
+        let mut combined: Vec<&str> =
+            Vec::with_capacity(written_binding_names.len() + nested_written_raw.len());
+        combined.extend(written_binding_names.iter().map(String::as_str));
+        combined.extend(nested_written_raw);
+        finish_sorted_unique(combined)
+    };
+
+    let needs_arguments_object = if compute_needs_arguments {
+        global_names
+            .binary_search_by(|n| n.as_str().cmp("arguments"))
+            .is_ok()
+            || contains_direct_eval
+            || deletes_arguments
+            || (arguments_slot.is_some() && (creates_closures || loads_arguments_slot))
+    } else {
+        false
+    };
+
+    let readonly_received_upvalue_slots = if !received_fits
+        || creates_capturing_closures
+        || contains_direct_eval
+        || contains_with
+        || writes_or_rebinds_received
+    {
+        0
+    } else {
+        received_mask
+    };
+
+    SinglePassAnalysis {
+        global_names,
+        sloppy_global_assignment_names,
+        closure_referenced_global_names,
+        written_binding_names,
+        closure_written_binding_names,
+        creates_closures,
+        creates_capturing_closures,
+        needs_arguments_object,
+        loads_arguments_global,
+        contains_direct_eval,
+        can_suspend,
+        contains_top_level_await,
+        contains_with,
+        contains_super_operation,
+        uses_lexical_this,
+        used_local_slots,
+        readonly_received_upvalue_slots,
     }
 }
 
@@ -1624,20 +1583,6 @@ pub(super) enum ObjectRestExclusion {
     Literal(JsString),
     /// A local slot holding an already evaluated ToPropertyKey result.
     Local(usize),
-}
-
-fn collect_sloppy_global_assignment_names(code: &[Op]) -> Vec<String> {
-    let mut names = BTreeSet::new();
-    collect_sloppy_global_assignment_names_from_ops(code, &mut names);
-    names.into_iter().collect()
-}
-
-fn collect_sloppy_global_assignment_names_from_ops(code: &[Op], names: &mut BTreeSet<String>) {
-    for op in code {
-        if let Op::StoreLocalOrGlobalSloppy { name, .. } = op {
-            names.insert(name.clone());
-        }
-    }
 }
 
 #[cfg(test)]

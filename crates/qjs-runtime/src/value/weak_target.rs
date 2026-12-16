@@ -70,6 +70,39 @@ impl WeakTarget {
     }
 
     #[inline]
+    pub(crate) fn gc_slot(&self) -> u32 {
+        match self {
+            Self::Object(v) => v.gc_slot(),
+            Self::Array(v) => v.gc_slot(),
+            Self::Function(v) => v.gc_slot(),
+            Self::Proxy(v) => v.gc_slot(),
+            Self::Map(v) => v.gc_slot(),
+            Self::Set(v) => v.gc_slot(),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn value_gc_slot(value: &Value) -> u32 {
+        if !value.is_heap_value() {
+            return super::heap_rc::GC_SLOT_UNVISITED;
+        }
+        match value.view() {
+            crate::ValueView::Object(v) => v.gc_slot(),
+            crate::ValueView::Array(v) => v.gc_slot(),
+            crate::ValueView::Function(v) => v.gc_slot(),
+            crate::ValueView::Proxy(v) => v.gc_slot(),
+            crate::ValueView::Map(v) => v.gc_slot(),
+            crate::ValueView::Set(v) => v.gc_slot(),
+            crate::ValueView::Number(_)
+            | crate::ValueView::BigInt(_)
+            | crate::ValueView::String(_)
+            | crate::ValueView::Boolean(_)
+            | crate::ValueView::Null
+            | crate::ValueView::Undefined => super::heap_rc::GC_SLOT_UNVISITED,
+        }
+    }
+
+    #[inline]
     pub(crate) fn identity(&self) -> (u8, usize) {
         match self {
             Self::Object(v) => (1, v.address()),

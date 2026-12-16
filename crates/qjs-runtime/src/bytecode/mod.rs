@@ -56,6 +56,7 @@ mod upvalue_resolver;
 mod util;
 mod vm;
 pub(crate) use vm::ActiveFrameCache;
+pub(crate) use vm::PinnedDirectLeafPair;
 pub(crate) use vm::promoted_globals::PromotedExtraSlot;
 pub(crate) use vm::to_int32_fast;
 mod vm_binding_debug;
@@ -260,16 +261,6 @@ pub(crate) fn eval_shared_stack_direct_leaf(
         call_plan,
         is_construct,
     )
-}
-
-pub(crate) fn eval_shared_stack_direct_leaf_pair(
-    callee: Value,
-    left: &Value,
-    right: &Value,
-    runtime: &mut crate::context::RuntimeServices,
-    call_plan: u16,
-) -> Result<Value, RuntimeError> {
-    vm::eval_shared_stack_direct_leaf_pair(callee, left, right, runtime, call_plan)
 }
 
 /// The immutable source of received-upvalue cells for a slot-seeded call.

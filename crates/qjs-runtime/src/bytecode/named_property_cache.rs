@@ -336,7 +336,11 @@ impl Entries {
             _ => None,
         }
     }
-    fn poly(ways: Box<[Entry; 4]>, site_domain: Option<&AtomDomain>) -> Self {
+    fn poly(
+        ways: Box<[Entry; 4]>,
+        site_domain: Option<&AtomDomain>,
+        allow_string_wrapper: bool,
+    ) -> Self {
         let mut layout_ids = [0_u64; 4];
         let mut slots = [0_u32; 4];
         let mut all_shared_poly = true;
@@ -345,12 +349,17 @@ impl Entries {
                 all_shared_poly = false;
                 break;
             };
-            if let Some(packed) = packed_opt
-                && let Some(domain) = site_domain
-                && let Some(id) = ways[i].version.shared_ordinary_layout_id_in(domain)
-            {
-                layout_ids[i] = id.get();
-                slots[i] = packed;
+            if let Some(packed) = packed_opt {
+                let allow_sw = allow_string_wrapper && (packed & POLY_NON_OWN_BIT) != 0;
+                if let Some(domain) = site_domain {
+                    if let Some((id, _)) = ways[i].version.shared_layout_id_in(domain, allow_sw) {
+                        layout_ids[i] = id.get();
+                        slots[i] = packed;
+                    } else {
+                        all_shared_poly = false;
+                        break;
+                    }
+                }
             }
         }
         if all_shared_poly {
@@ -363,7 +372,13 @@ impl Entries {
             Self::Poly(ways)
         }
     }
-    fn record(&mut self, entry: Entry, first: &OnceCell<Entry>, site_domain: Option<&AtomDomain>) {
+    fn record(
+        &mut self,
+        entry: Entry,
+        first: &OnceCell<Entry>,
+        site_domain: Option<&AtomDomain>,
+        allow_string_wrapper: bool,
+    ) {
         match self {
             Self::Empty if first.get().is_none() => {
                 first.set(entry).expect("first monomorphic entry");
@@ -385,6 +400,7 @@ impl Entries {
                     *self = Self::poly(
                         Box::new([old.clone(), entry, Entry::empty(), Entry::empty()]),
                         site_domain,
+                        allow_string_wrapper,
                     );
                 }
             }
@@ -396,6 +412,7 @@ impl Entries {
                 *self = Self::poly(
                     Box::new([*old, entry, Entry::empty(), Entry::empty()]),
                     site_domain,
+                    allow_string_wrapper,
                 );
             }
             Self::Poly(_) | Self::SharedPoly(_) => {
@@ -406,7 +423,7 @@ impl Entries {
                 };
                 if let Some(slot) = ways.iter_mut().find(|e| e.same_guard(&entry) || e.stale()) {
                     *slot = entry;
-                    *self = Self::poly(ways, site_domain);
+                    *self = Self::poly(ways, site_domain, allow_string_wrapper);
                 } else {
                     crate::diagnostics::count!(ic_poly_overflow_to_mega);
                     *self = Self::Mega;
@@ -581,6 +598,17 @@ impl CacheData {
             if (entry.flags & 7) == ACCESSOR {
                 return None;
             }
+            if (entry.flags & 7) == MISSING {
+                if entry.matches(target) {
+                    #[cfg(debug_assertions)]
+                    self.verify_hot(entry, target);
+                    count_event(target, Event::Hit);
+                    return Some(Value::undefined());
+                }
+                crate::diagnostics::count!(ic_misses_mono_site);
+                count_event(target, Event::Miss);
+                return None;
+            }
             if entry.flags & (7 | OWN) == DATA | OWN {
                 return self.versioned_own_value(entry, target);
             }
@@ -654,6 +682,19 @@ impl CacheData {
                 },
             );
             return value;
+        }
+        if let Some(entry) = state.entries.mono(&self.first)
+            && (entry.flags & 7) == MISSING
+        {
+            if entry.matches(target) {
+                #[cfg(debug_assertions)]
+                self.verify_entry(&state, entry, target);
+                count_event(target, Event::Hit);
+                return Some(Value::undefined());
+            }
+            crate::diagnostics::count!(ic_misses_mono_site);
+            count_event(target, Event::Miss);
+            return None;
         }
         if let Some(entry) = state.entries.mono(&self.first)
             && entry.flags & 7 == DATA
@@ -923,6 +964,18 @@ impl CacheData {
                             crate::bytecode::frame_bank::store_slot(dst, val);
                             return true;
                         }
+                        return false;
+                    }
+                    if (entry.flags & 7) == MISSING {
+                        if entry.matches(target) {
+                            #[cfg(debug_assertions)]
+                            self.verify_hot(entry, target);
+                            crate::bytecode::frame_bank::clear_slot(dst);
+                            count_event(target, Event::Hit);
+                            return true;
+                        }
+                        crate::diagnostics::count!(ic_misses_mono_site);
+                        count_event(target, Event::Miss);
                         return false;
                     }
                     if entry.flags & (7 | FIRST_HOLDER) == DATA | FIRST_HOLDER

@@ -71,7 +71,7 @@ const _: () = {
     assert!(std::mem::size_of::<Value>() == 16);
 };
 
-const MAX_CACHED_BYTES: usize = 1024 * 1024;
+const MAX_CACHED_BYTES: usize = 8 * 1024 * 1024;
 pub(crate) const DICTIONARY_WIDTH: usize = 128;
 /// Maximum slot index assignable by [`LayoutData::append`], enforced at slot
 /// assignment so 29-bit IC slot fields (`MONO_SLOT_MASK`) can never alias

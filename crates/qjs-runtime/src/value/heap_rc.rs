@@ -63,8 +63,13 @@ pub(crate) enum HeapKind {
     BigInt = 7,
 }
 
-/// Uniform 12-byte intrusive header placed at byte offset `0` of every
-/// [`HeapBox<T>`].
+/// Sentinel `HeapHeader::gc_slot` value indicating a node is not currently
+/// present in an active GC snapshot.
+pub(crate) const GC_SLOT_UNVISITED: u32 = u32::MAX;
+
+/// Uniform 16-byte intrusive header placed at byte offset `0` of every
+/// [`HeapBox<T>`]. Uses the 4 bytes of alignment padding before 8-byte-aligned
+/// payloads to carry `gc_slot` at zero per-object size cost.
 #[repr(C)]
 pub(crate) struct HeapHeader {
     strong: Cell<u32>,
@@ -72,6 +77,7 @@ pub(crate) struct HeapHeader {
     kind: HeapKind,
     flags: Cell<u8>,
     _pad: u16,
+    gc_slot: Cell<u32>,
 }
 
 impl HeapHeader {
@@ -162,9 +168,10 @@ unsafe impl HeapPayload for BigInt {
 }
 
 const _: () = {
-    assert!(std::mem::size_of::<HeapHeader>() == 12);
+    assert!(std::mem::size_of::<HeapHeader>() == 16);
     assert!(std::mem::align_of::<HeapHeader>() == 4);
     assert!(std::mem::align_of::<HeapBox<u8>>() == 8);
+    assert!(std::mem::size_of::<HeapBox<ObjectData>>() == 16 + std::mem::size_of::<ObjectData>());
     assert!(std::mem::size_of::<HeapRc<BigInt>>() == 8);
     assert!(std::mem::size_of::<Option<HeapRc<BigInt>>>() == 8);
     assert!(std::mem::size_of::<HeapWeak<BigInt>>() == 8);
@@ -373,6 +380,7 @@ impl<T: HeapPayload> HeapRc<T> {
                 kind: T::KIND,
                 flags: Cell::new(0),
                 _pad: 0,
+                gc_slot: Cell::new(GC_SLOT_UNVISITED),
             },
             payload: ManuallyDrop::new(value),
         }));
@@ -485,6 +493,19 @@ impl<T: HeapPayload> HeapRc<T> {
     #[inline(always)]
     pub(crate) fn strong_count(this: &Self) -> usize {
         this.header().strong.get() as usize
+    }
+
+    /// Returns this allocation's transient GC snapshot index (`GC_SLOT_UNVISITED`
+    /// when outside an active GC pass).
+    #[inline(always)]
+    pub(crate) fn gc_slot(this: &Self) -> u32 {
+        this.header().gc_slot.get()
+    }
+
+    /// Updates this allocation's transient GC snapshot index.
+    #[inline(always)]
+    pub(crate) fn set_gc_slot(this: &Self, slot: u32) {
+        this.header().gc_slot.set(slot);
     }
 
     /// Returns the number of external weak references (excluding the implicit
@@ -703,6 +724,18 @@ impl<T: HeapPayload> HeapWeak<T> {
         unsafe { self.ptr.as_ref() }
     }
 
+    /// Returns this allocation's transient GC snapshot index when still alive
+    /// (`strong > 0`), or [`GC_SLOT_UNVISITED`] otherwise.
+    #[inline(always)]
+    pub(crate) fn gc_slot(&self) -> u32 {
+        let header = self.header();
+        if header.strong.get() == 0 {
+            GC_SLOT_UNVISITED
+        } else {
+            header.gc_slot.get()
+        }
+    }
+
     /// Attempts to upgrade this weak handle to a strong [`HeapRc<T>`].
     /// Returns `None` if all strong references have already been dropped.
     #[inline]
@@ -873,9 +906,10 @@ mod tests {
 
     #[test]
     fn layout_sizes_and_alignment() {
-        assert_eq!(std::mem::size_of::<HeapHeader>(), 12);
+        assert_eq!(std::mem::size_of::<HeapHeader>(), 16);
         assert_eq!(std::mem::align_of::<HeapHeader>(), 4);
         assert_eq!(std::mem::align_of::<HeapBox<u8>>(), 8);
+        assert_eq!(std::mem::size_of::<HeapBox<u64>>(), 24);
         assert_eq!(std::mem::size_of::<HeapRc<BigInt>>(), 8);
         assert_eq!(std::mem::size_of::<Option<HeapRc<BigInt>>>(), 8);
         assert_eq!(std::mem::size_of::<HeapWeak<BigInt>>(), 8);

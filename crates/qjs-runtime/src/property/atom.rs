@@ -355,10 +355,10 @@ impl AtomDomain {
         Some(text)
     }
 
-    /// Probes the domain's bounded megamorphic cache for an ordinary object in
-    /// this domain when `key` is already proven to belong to `self` (e.g., from
-    /// `Bytecode::linked_property_name_if_linked`), writing directly into `dst`
-    /// after releasing all `RefCell` borrows.
+    /// Probes the domain's bounded megamorphic cache for an ordinary object or
+    /// `String` wrapper/prototype in this domain when `key` is already proven
+    /// to belong to `self` (e.g., from `Bytecode::linked_property_name_if_linked`),
+    /// writing directly into `dst` after releasing all `RefCell` borrows.
     #[inline]
     pub(crate) fn mega_lookup_linked_into(
         &self,
@@ -373,7 +373,7 @@ impl AtomDomain {
         };
         debug_assert!(self.0.ic_policy.enabled);
         debug_assert!(key.belongs_to(self));
-        if !object.is_ordinary_named() {
+        if !object.is_ordinary_or_string_wrapper_named() {
             crate::diagnostics::count!(ic_mega_misses_invalid);
             return false;
         }

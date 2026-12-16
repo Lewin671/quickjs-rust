@@ -60,6 +60,11 @@ impl ArrayWeakRef {
     pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
         HeapWeak::ptr_eq(&self.0, &other.0)
     }
+
+    #[inline(always)]
+    pub(crate) fn gc_slot(&self) -> u32 {
+        self.0.gc_slot()
+    }
 }
 
 impl std::fmt::Debug for ArrayWeakRef {
@@ -518,6 +523,16 @@ impl ArrayRef {
     /// Identity of the shared storage, for hashing this reference as a key.
     pub(crate) fn address(&self) -> usize {
         HeapRc::as_ptr(&self.0) as usize
+    }
+
+    #[inline(always)]
+    pub(crate) fn gc_slot(&self) -> u32 {
+        HeapRc::gc_slot(&self.0)
+    }
+
+    #[inline(always)]
+    pub(crate) fn set_gc_slot(&self, slot: u32) {
+        HeapRc::set_gc_slot(&self.0, slot);
     }
 
     pub(crate) fn len(&self) -> usize {

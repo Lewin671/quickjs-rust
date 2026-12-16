@@ -153,17 +153,21 @@ fn array_sort_comparator(
     }
 }
 
+#[allow(clippy::large_enum_variant)]
 enum ComparatorPlan {
     DefaultLexicographic,
-    DirectLeaf { callee: Value, plan: u16 },
+    DirectLeaf(crate::bytecode::PinnedDirectLeafPair),
     DirectLeafSlow { callee: Value },
     General { callee: Value },
 }
 
 impl ComparatorPlan {
-    fn from_option(comparator: Option<&Function>) -> Self {
+    fn from_option(
+        comparator: Option<&Function>,
+        runtime: &mut crate::context::RuntimeServices,
+    ) -> Result<Self, RuntimeError> {
         let Some(function) = comparator else {
-            return Self::DefaultLexicographic;
+            return Ok(Self::DefaultLexicographic);
         };
         let callee = Value::function(function.clone());
         // Only cache the direct-leaf plan across comparisons when the function
@@ -173,12 +177,20 @@ impl ComparatorPlan {
             && crate::function::is_direct_leaf_function(&callee)
         {
             if let Some(plan) = crate::bytecode::frame_call_plan_if_admitted(function) {
-                Self::DirectLeaf { callee, plan }
+                Ok(Self::DirectLeaf(
+                    crate::bytecode::PinnedDirectLeafPair::new(callee, plan, runtime)?,
+                ))
             } else {
-                Self::DirectLeafSlow { callee }
+                Ok(Self::DirectLeafSlow { callee })
             }
         } else {
-            Self::General { callee }
+            Ok(Self::General { callee })
+        }
+    }
+
+    fn unpin(&mut self, runtime: &mut crate::context::RuntimeServices) {
+        if let Self::DirectLeaf(pair) = self {
+            pair.unpin(runtime);
         }
     }
 }
@@ -198,7 +210,18 @@ fn merge_sort(
     if len <= 1 {
         return Ok(());
     }
-    let plan = ComparatorPlan::from_option(comparator);
+    let mut plan = ComparatorPlan::from_option(comparator, env.runtime)?;
+    let res = merge_sort_with_plan(values, &mut plan, env);
+    plan.unpin(env.runtime);
+    res
+}
+
+fn merge_sort_with_plan(
+    values: &mut Vec<Value>,
+    plan: &mut ComparatorPlan,
+    env: &mut crate::context::Context<'_>,
+) -> Result<(), RuntimeError> {
+    let len = values.len();
     let mut buffer: Vec<Value> = (0..len).map(|_| Value::undefined()).collect();
     let mut width = 1;
     while width < len {
@@ -207,7 +230,7 @@ fn merge_sort(
             let left = start;
             let mid = (start + width).min(len);
             let right = (start + 2 * width).min(len);
-            merge_runs(values, &mut buffer, left, mid, right, &plan, env)?;
+            merge_runs(values, &mut buffer, left, mid, right, plan, env)?;
             start += 2 * width;
         }
         std::mem::swap(values, &mut buffer);
@@ -231,7 +254,7 @@ fn merge_runs(
     left: usize,
     mid: usize,
     right: usize,
-    plan: &ComparatorPlan,
+    plan: &mut ComparatorPlan,
     env: &mut crate::context::Context<'_>,
 ) -> Result<(), RuntimeError> {
     if mid >= right {
@@ -277,21 +300,11 @@ fn merge_runs(
 fn compare_values(
     left: &Value,
     right: &Value,
-    plan: &ComparatorPlan,
+    plan: &mut ComparatorPlan,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Ordering, RuntimeError> {
     let result = match plan {
-        ComparatorPlan::DirectLeaf { callee, plan } => {
-            crate::diagnostics::count!(ordinary_call_attempts);
-            crate::diagnostics::count!(direct_leaf_frames);
-            crate::bytecode::eval_shared_stack_direct_leaf_pair(
-                callee.clone(),
-                left,
-                right,
-                env.runtime,
-                *plan,
-            )?
-        }
+        ComparatorPlan::DirectLeaf(pair) => pair.eval_pair(left, right, env.runtime)?,
         ComparatorPlan::DirectLeafSlow { callee } => crate::function::call_direct_leaf_function(
             callee.clone(),
             Value::undefined(),
@@ -322,7 +335,10 @@ fn compare_values(
     };
     let order = match result.as_number() {
         Some(n) => n,
-        None => to_number_with_env(result, env)?,
+        None => {
+            plan.unpin(env.runtime);
+            to_number_with_env(result, env)?
+        }
     };
     if order.is_nan() || order == 0.0 {
         Ok(Ordering::Equal)

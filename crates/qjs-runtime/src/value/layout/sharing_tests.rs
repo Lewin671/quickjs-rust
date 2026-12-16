@@ -118,8 +118,9 @@ fn last_delete_restores_parent_but_other_delete_detaches() {
 #[test]
 fn live_fanout_survives_strong_cache_eviction_without_misses() {
     let owner = owner();
+    let pad = "x".repeat(MAX_CACHED_BYTES / 1000);
     let keys: Vec<_> = (0..2000)
-        .map(|n| owner.domain().intern(&format!("first{n}")))
+        .map(|n| owner.domain().intern(&format!("first{n}_{pad}")))
         .collect();
     let b = owner.domain().intern("b");
     let mut live = Vec::new();

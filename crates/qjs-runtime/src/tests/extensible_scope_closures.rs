@@ -96,6 +96,77 @@ fn closures_that_create_closures_keep_their_chain_for_descendants() {
     );
 }
 
+#[test]
+fn holder_only_scope_cursor_breaks_eval_helper_cycles_and_tracks_dynamic_vars() {
+    let rt = crate::Runtime::new();
+    let realm = rt.main_realm();
+    // 1. Tofte-style eval calling hoisted helpers + primitive dynamic `var` shadowing:
+    //    must form zero `ScopeLease <-> Function` cycles so `a` drops synchronously via Rc
+    //    once `kept_alive` clears at the end of the turn (no `collect_garbage()` needed).
+    assert_eq!(
+        realm.eval(
+            "var wrA, PFX = '';
+             function tofteStyle() {
+                 function a() { return String(Math.abs(-7)); }
+                 function b() { return PFX + Math.abs(-3); }
+                 wrA = new WeakRef(a);
+                 var before = eval('a()');
+                 eval('var PFX = \"S\";');
+                 var mid = b();
+                 var delOk = eval('delete PFX');
+                 var after = b();
+                 return before + '|' + mid + '|' + delOk + '|' + after;
+             }
+             tofteStyle();",
+        ),
+        Ok(Value::string("7|S3|true|3".into())),
+    );
+    assert_eq!(
+        realm.eval("wrA.deref() === undefined"),
+        Ok(Value::boolean(true))
+    );
+
+    // 2. Dynamic closure declared inside `eval` still shadows/deletes cleanly and
+    //    reclaims on cycle GC.
+    assert_eq!(
+        realm.eval(
+            "var wr;
+             function runWithEval(code) {
+                 function a() { return String(Math.abs(-7)); }
+                 function b() { return String(Math.abs(-3)); }
+                 wr = new WeakRef(a);
+                 var before = eval('a()') + ':' + b();
+                 eval(code);
+                 var mid = a() + ':' + b();
+                 var delOk = eval('delete String');
+                 var after = a() + ':' + b();
+                 return before + '|' + mid + '|' + delOk + '|' + after;
+             }
+             runWithEval('var String = function(x) { return \"S\" + x; };');",
+        ),
+        Ok(Value::string("7:3|S7:S3|true|7:3".into())),
+    );
+    rt.collect_garbage();
+    assert_eq!(
+        realm.eval("wr.deref() === undefined"),
+        Ok(Value::boolean(true))
+    );
+    // 3. Inner block lexical bindings must still outrank `eval("var x = ...")`
+    //    executed outside the block.
+    assert_eq!(
+        realm.eval(
+            "function innerBlock() {
+                 var g;
+                 { let x = 1; g = function() { return x + Math.abs(-2); }; }
+                 eval('var x = 99;');
+                 return g();
+             }
+             innerBlock();"
+        ),
+        Ok(Value::number(3.0)),
+    );
+}
+
 #[cfg(feature = "perf-counters")]
 mod tiers {
     //! Closures whose chain resolves their free names globally take the

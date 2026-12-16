@@ -1,155 +1,185 @@
-use std::collections::BTreeSet;
+use super::ir::{ClassDefinition, ClassElementDef, ClassPrivateElementDef};
 
-use super::ir::{ClassElementDef, ClassPrivateElementDef, Op};
-
-pub(super) fn collect_nested_global_names_from_ops<'a>(
-    code: &'a [Op],
-    names: &mut BTreeSet<&'a str>,
+pub(super) fn extend_class_global_names<'a>(
+    definition: &'a ClassDefinition,
+    names: &mut Vec<&'a str>,
 ) {
-    for op in code {
-        match op {
-            Op::NewFunction { bytecode, .. } => {
-                for name in bytecode.closure_referenced_global_names_ref() {
-                    names.insert(name.as_str());
+    names.extend(
+        definition
+            .constructor
+            .bytecode
+            .global_names()
+            .iter()
+            .map(String::as_str),
+    );
+    for element in &definition.elements {
+        match element {
+            ClassElementDef::Method(method) => {
+                names.extend(method.bytecode.global_names().iter().map(String::as_str));
+            }
+            ClassElementDef::Field(field) => {
+                if let Some(initializer) = &field.initializer {
+                    names.extend(
+                        initializer
+                            .bytecode
+                            .global_names()
+                            .iter()
+                            .map(String::as_str),
+                    );
                 }
             }
-            Op::NewClass { definition } => {
-                for name in definition
-                    .constructor
-                    .bytecode
+            ClassElementDef::Private(element) => {
+                extend_private_class_element_global_names(element, names);
+            }
+            ClassElementDef::StaticBlock(block) => {
+                names.extend(block.bytecode.global_names().iter().map(String::as_str));
+            }
+        }
+    }
+    for element in &definition.private_elements {
+        extend_private_class_element_global_names(element, names);
+    }
+}
+
+fn extend_private_class_element_global_names<'a>(
+    element: &'a ClassPrivateElementDef,
+    names: &mut Vec<&'a str>,
+) {
+    match element {
+        ClassPrivateElementDef::Field { initializer, .. } => {
+            if let Some(initializer) = initializer {
+                names.extend(
+                    initializer
+                        .bytecode
+                        .global_names()
+                        .iter()
+                        .map(String::as_str),
+                );
+            }
+        }
+        ClassPrivateElementDef::Method { def, .. }
+        | ClassPrivateElementDef::Getter { def, .. }
+        | ClassPrivateElementDef::Setter { def, .. } => {
+            names.extend(def.bytecode.global_names().iter().map(String::as_str));
+        }
+    }
+}
+
+pub(super) fn extend_class_nested_closure_names<'a>(
+    definition: &'a ClassDefinition,
+    global_names: &mut Vec<&'a str>,
+    written_names: &mut Vec<&'a str>,
+) {
+    global_names.extend(
+        definition
+            .constructor
+            .bytecode
+            .closure_referenced_global_names_ref()
+            .iter()
+            .map(String::as_str),
+    );
+    written_names.extend(
+        definition
+            .constructor
+            .bytecode
+            .closure_written_binding_names_ref()
+            .iter()
+            .map(String::as_str),
+    );
+    for element in &definition.elements {
+        match element {
+            ClassElementDef::Method(def) => {
+                global_names.extend(
+                    def.bytecode
+                        .closure_referenced_global_names_ref()
+                        .iter()
+                        .map(String::as_str),
+                );
+                written_names.extend(
+                    def.bytecode
+                        .closure_written_binding_names_ref()
+                        .iter()
+                        .map(String::as_str),
+                );
+            }
+            ClassElementDef::Field(def) => {
+                if let Some(initializer) = &def.initializer {
+                    global_names.extend(
+                        initializer
+                            .bytecode
+                            .closure_referenced_global_names_ref()
+                            .iter()
+                            .map(String::as_str),
+                    );
+                    written_names.extend(
+                        initializer
+                            .bytecode
+                            .closure_written_binding_names_ref()
+                            .iter()
+                            .map(String::as_str),
+                    );
+                }
+            }
+            ClassElementDef::Private(def) => {
+                extend_private_class_nested_closure_names(def, global_names, written_names);
+            }
+            ClassElementDef::StaticBlock(def) => {
+                global_names.extend(
+                    def.bytecode
+                        .closure_referenced_global_names_ref()
+                        .iter()
+                        .map(String::as_str),
+                );
+                written_names.extend(
+                    def.bytecode
+                        .closure_written_binding_names_ref()
+                        .iter()
+                        .map(String::as_str),
+                );
+            }
+        }
+    }
+}
+
+fn extend_private_class_nested_closure_names<'a>(
+    element: &'a ClassPrivateElementDef,
+    global_names: &mut Vec<&'a str>,
+    written_names: &mut Vec<&'a str>,
+) {
+    match element {
+        ClassPrivateElementDef::Field { initializer, .. } => {
+            if let Some(initializer) = initializer {
+                global_names.extend(
+                    initializer
+                        .bytecode
+                        .closure_referenced_global_names_ref()
+                        .iter()
+                        .map(String::as_str),
+                );
+                written_names.extend(
+                    initializer
+                        .bytecode
+                        .closure_written_binding_names_ref()
+                        .iter()
+                        .map(String::as_str),
+                );
+            }
+        }
+        ClassPrivateElementDef::Method { def, .. }
+        | ClassPrivateElementDef::Getter { def, .. }
+        | ClassPrivateElementDef::Setter { def, .. } => {
+            global_names.extend(
+                def.bytecode
                     .closure_referenced_global_names_ref()
-                {
-                    names.insert(name.as_str());
-                }
-                for element in &definition.elements {
-                    collect_class_element_global_names(element, names);
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-pub(super) fn collect_nested_written_binding_names_from_ops<'a>(
-    code: &'a [Op],
-    names: &mut BTreeSet<&'a str>,
-) {
-    for op in code {
-        match op {
-            Op::NewFunction { bytecode, .. } => {
-                for name in bytecode.closure_written_binding_names_ref() {
-                    names.insert(name.as_str());
-                }
-            }
-            Op::NewClass { definition } => {
-                for name in definition
-                    .constructor
-                    .bytecode
+                    .iter()
+                    .map(String::as_str),
+            );
+            written_names.extend(
+                def.bytecode
                     .closure_written_binding_names_ref()
-                {
-                    names.insert(name.as_str());
-                }
-                for element in &definition.elements {
-                    collect_class_element_written_names(element, names);
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-fn collect_class_element_global_names<'a>(
-    element: &'a ClassElementDef,
-    names: &mut BTreeSet<&'a str>,
-) {
-    match element {
-        ClassElementDef::Method(def) => {
-            for name in def.bytecode.closure_referenced_global_names_ref() {
-                names.insert(name.as_str());
-            }
-        }
-        ClassElementDef::Field(def) => {
-            if let Some(initializer) = &def.initializer {
-                for name in initializer.bytecode.closure_referenced_global_names_ref() {
-                    names.insert(name.as_str());
-                }
-            }
-        }
-        ClassElementDef::Private(def) => collect_private_class_element_global_names(def, names),
-        ClassElementDef::StaticBlock(def) => {
-            for name in def.bytecode.closure_referenced_global_names_ref() {
-                names.insert(name.as_str());
-            }
-        }
-    }
-}
-
-fn collect_private_class_element_global_names<'a>(
-    element: &'a ClassPrivateElementDef,
-    names: &mut BTreeSet<&'a str>,
-) {
-    match element {
-        ClassPrivateElementDef::Field { initializer, .. } => {
-            if let Some(initializer) = initializer {
-                for name in initializer.bytecode.closure_referenced_global_names_ref() {
-                    names.insert(name.as_str());
-                }
-            }
-        }
-        ClassPrivateElementDef::Method { def, .. }
-        | ClassPrivateElementDef::Getter { def, .. }
-        | ClassPrivateElementDef::Setter { def, .. } => {
-            for name in def.bytecode.closure_referenced_global_names_ref() {
-                names.insert(name.as_str());
-            }
-        }
-    }
-}
-
-fn collect_class_element_written_names<'a>(
-    element: &'a ClassElementDef,
-    names: &mut BTreeSet<&'a str>,
-) {
-    match element {
-        ClassElementDef::Method(def) => {
-            for name in def.bytecode.closure_written_binding_names_ref() {
-                names.insert(name.as_str());
-            }
-        }
-        ClassElementDef::Field(def) => {
-            if let Some(initializer) = &def.initializer {
-                for name in initializer.bytecode.closure_written_binding_names_ref() {
-                    names.insert(name.as_str());
-                }
-            }
-        }
-        ClassElementDef::Private(def) => collect_private_class_element_written_names(def, names),
-        ClassElementDef::StaticBlock(def) => {
-            for name in def.bytecode.closure_written_binding_names_ref() {
-                names.insert(name.as_str());
-            }
-        }
-    }
-}
-
-fn collect_private_class_element_written_names<'a>(
-    element: &'a ClassPrivateElementDef,
-    names: &mut BTreeSet<&'a str>,
-) {
-    match element {
-        ClassPrivateElementDef::Field { initializer, .. } => {
-            if let Some(initializer) = initializer {
-                for name in initializer.bytecode.closure_written_binding_names_ref() {
-                    names.insert(name.as_str());
-                }
-            }
-        }
-        ClassPrivateElementDef::Method { def, .. }
-        | ClassPrivateElementDef::Getter { def, .. }
-        | ClassPrivateElementDef::Setter { def, .. } => {
-            for name in def.bytecode.closure_written_binding_names_ref() {
-                names.insert(name.as_str());
-            }
+                    .iter()
+                    .map(String::as_str),
+            );
         }
     }
 }

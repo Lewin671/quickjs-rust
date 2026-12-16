@@ -130,6 +130,11 @@ impl FunctionWeakRef {
     pub(crate) fn upgrade(&self) -> Option<Function> {
         self.0.upgrade().map(Function)
     }
+
+    #[inline(always)]
+    pub(crate) fn gc_slot(&self) -> u32 {
+        self.0.gc_slot()
+    }
 }
 
 impl fmt::Debug for FunctionWeakRef {

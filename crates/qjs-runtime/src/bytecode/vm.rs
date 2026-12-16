@@ -45,11 +45,13 @@ mod inline_specialized;
 pub(crate) mod promoted_globals;
 mod prop_ops;
 mod rare_ops;
+mod t4_pair;
 pub(super) mod unchecked;
 
 use dispatch::DispatchSegment;
 pub(crate) use frame_access::ActiveFrameCache;
 pub(in crate::bytecode) use frame_access::ColdFrame;
+pub(crate) use t4_pair::PinnedDirectLeafPair;
 pub(crate) use unchecked::to_int32_fast;
 use unchecked::{Pc, Reg};
 

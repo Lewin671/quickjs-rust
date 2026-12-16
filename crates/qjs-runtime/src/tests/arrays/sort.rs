@@ -276,3 +276,49 @@ fn computed_multi_hop_proto_small_int_and_holey_array_reads() {
         ))
     );
 }
+
+#[test]
+fn pinned_direct_leaf_sort_handles_valueof_reentrancy_and_mid_sort_throws() {
+    assert_eq!(
+        eval(
+            r#"
+            // 1. Clean direct-leaf numeric & object sort + toSorted.
+            var nums = [9, 1, 8, 2, 7, 3, 6, 4, 5, 0];
+            var sortedCopy = nums.toSorted(function (a, b) { return a - b; });
+            nums.sort(function (a, b) { return b - a; });
+
+            // 2. Comparator returning object with re-entrant `valueOf()` that runs a nested sort.
+            var innerRuns = 0;
+            var objResult = [4, 2, 3, 1].sort(function (a, b) {
+                return {
+                    valueOf: function () {
+                        innerRuns++;
+                        var inner = [3, 1, 2].sort(function (x, y) { return x - y; });
+                        if (inner.join(",") !== "1,2,3") throw new Error("nested sort corrupted");
+                        return a - b;
+                    }
+                };
+            });
+
+            // 3. Comparator throwing mid-sort must unwind cleanly so subsequent sorts succeed.
+            var calls = 0;
+            var caught = "";
+            try {
+                [5, 3, 4, 1, 2].sort(function (a, b) {
+                    calls++;
+                    if (calls === 3) throw new RangeError("boom");
+                    return a - b;
+                });
+            } catch (e) {
+                caught = e.name + ":" + e.message;
+            }
+            var afterThrow = [3, 1, 2].sort(function (a, b) { return a - b; });
+            sortedCopy.join(",") + "|" + nums.join(",") + "|" + objResult.join(",") + "|" +
+                (innerRuns > 0) + "|" + caught + "|" + afterThrow.join(",");
+            "#
+        ),
+        Ok(Value::string(
+            "0,1,2,3,4,5,6,7,8,9|9,8,7,6,5,4,3,2,1,0|1,2,3,4|true|RangeError:boom|1,2,3".into()
+        ))
+    );
+}

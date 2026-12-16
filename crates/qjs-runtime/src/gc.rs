@@ -73,6 +73,8 @@
 //!
 //!   Primitive `String`s and `Symbol`s never pin `RealmState` and drop via `Rc`.
 
+mod weak_sweep;
+
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, VecDeque},
@@ -550,6 +552,34 @@ impl GcNode {
     }
 
     #[inline]
+    fn inline_gc_slot(&self) -> Option<u32> {
+        Some(match self {
+            Self::Object(v) => v.gc_slot(),
+            Self::Array(v) => v.gc_slot(),
+            Self::Function(v) => v.gc_slot(),
+            Self::Proxy(v) => v.gc_slot(),
+            Self::Map(v) => v.gc_slot(),
+            Self::Set(v) => v.gc_slot(),
+            Self::BindingCell(v) => v.gc_slot(),
+            _ => return None,
+        })
+    }
+
+    #[inline]
+    fn set_inline_gc_slot(&self, slot: u32) {
+        match self {
+            Self::Object(v) => v.set_gc_slot(slot),
+            Self::Array(v) => v.set_gc_slot(slot),
+            Self::Function(v) => v.set_gc_slot(slot),
+            Self::Proxy(v) => v.set_gc_slot(slot),
+            Self::Map(v) => v.set_gc_slot(slot),
+            Self::Set(v) => v.set_gc_slot(slot),
+            Self::BindingCell(v) => v.set_gc_slot(slot),
+            _ => {}
+        }
+    }
+
+    #[inline]
     fn strong_count(&self) -> usize {
         match self {
             Self::Object(v) => v.strong_count(),
@@ -807,6 +837,34 @@ struct SnapshotEntry {
     marked: bool,
 }
 
+/// RAII wrapper ensuring every visited inline-slotted `GcNode` resets its
+/// `gc_slot` back to `GC_SLOT_UNVISITED` on normal exit or unwind.
+struct SnapshotNodes(Vec<SnapshotEntry>);
+
+impl Drop for SnapshotNodes {
+    fn drop(&mut self) {
+        let unvisited = crate::value::heap_rc::GC_SLOT_UNVISITED;
+        for entry in &self.0 {
+            entry.node.set_inline_gc_slot(unvisited);
+        }
+    }
+}
+
+impl std::ops::Deref for SnapshotNodes {
+    type Target = Vec<SnapshotEntry>;
+    #[inline(always)]
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for SnapshotNodes {
+    #[inline(always)]
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
 enum VisitorAction<'a> {
     Discover {
         nodes: &'a mut Vec<SnapshotEntry>,
@@ -838,6 +896,57 @@ impl<'a> GcVisitor<'a> {
     #[inline]
     pub(crate) fn follows_weak_map_values(&self) -> bool {
         !matches!(self.action, VisitorAction::MarkStrong { .. })
+    }
+
+    #[inline]
+    fn record_slotted(
+        &mut self,
+        slot: u32,
+        set_slot: impl FnOnce(u32),
+        raw_id: (u8, usize),
+        make_node: impl FnOnce() -> GcNode,
+    ) {
+        let unvisited = crate::value::heap_rc::GC_SLOT_UNVISITED;
+        match &mut self.action {
+            VisitorAction::Discover { nodes, .. } => {
+                if slot != unvisited {
+                    nodes[slot as usize].in_degree += 1;
+                } else {
+                    let idx = u32::try_from(nodes.len()).expect("GC snapshot exceeds u32::MAX");
+                    debug_assert!(idx != unvisited);
+                    set_slot(idx);
+                    nodes.push(SnapshotEntry {
+                        identity: pack_gc_id(raw_id),
+                        node: make_node(),
+                        in_degree: 1,
+                        trial_count: 0,
+                        marked: false,
+                    });
+                }
+            }
+            VisitorAction::TrialDelete { nodes, .. } => {
+                if slot != unvisited {
+                    let idx = slot as usize;
+                    debug_assert!(
+                        nodes[idx].trial_count > 0,
+                        "trial_count underflow on GC node kind {}",
+                        raw_id.0
+                    );
+                    nodes[idx].trial_count = nodes[idx].trial_count.saturating_sub(1);
+                }
+            }
+            VisitorAction::MarkStrong {
+                nodes, mark_queue, ..
+            } => {
+                if slot != unvisited {
+                    let idx = slot as usize;
+                    if !nodes[idx].marked {
+                        nodes[idx].marked = true;
+                        mark_queue.push_back(idx);
+                    }
+                }
+            }
+        }
     }
 
     #[inline]
@@ -939,7 +1048,12 @@ impl<'a> GcVisitor<'a> {
             self.record_foreign_domain(|| object.atom_domain());
             return;
         }
-        self.record_id((1, object.address()), || GcNode::Object(object.clone()));
+        self.record_slotted(
+            object.gc_slot(),
+            |idx| object.set_gc_slot(idx),
+            (1, object.address()),
+            || GcNode::Object(object.clone()),
+        );
     }
 
     #[inline]
@@ -948,7 +1062,12 @@ impl<'a> GcVisitor<'a> {
             self.record_foreign_domain(|| array.atom_domain());
             return;
         }
-        self.record_id((2, array.address()), || GcNode::Array(array.clone()));
+        self.record_slotted(
+            array.gc_slot(),
+            |idx| array.set_gc_slot(idx),
+            (2, array.address()),
+            || GcNode::Array(array.clone()),
+        );
     }
 
     #[inline]
@@ -957,9 +1076,12 @@ impl<'a> GcVisitor<'a> {
             self.record_foreign_domain(|| function.atom_domain());
             return;
         }
-        self.record_id((3, function.address()), || {
-            GcNode::Function(function.clone())
-        });
+        self.record_slotted(
+            function.gc_slot(),
+            |idx| function.set_gc_slot(idx),
+            (3, function.address()),
+            || GcNode::Function(function.clone()),
+        );
     }
 
     #[inline]
@@ -968,7 +1090,12 @@ impl<'a> GcVisitor<'a> {
             self.record_foreign_domain(|| proxy.atom_domain());
             return;
         }
-        self.record_id((4, proxy.address()), || GcNode::Proxy(proxy.clone()));
+        self.record_slotted(
+            proxy.gc_slot(),
+            |idx| proxy.set_gc_slot(idx),
+            (4, proxy.address()),
+            || GcNode::Proxy(proxy.clone()),
+        );
     }
 
     #[inline]
@@ -977,7 +1104,12 @@ impl<'a> GcVisitor<'a> {
             self.record_foreign_domain(|| map.atom_domain());
             return;
         }
-        self.record_id((5, map.address()), || GcNode::Map(map.clone()));
+        self.record_slotted(
+            map.gc_slot(),
+            |idx| map.set_gc_slot(idx),
+            (5, map.address()),
+            || GcNode::Map(map.clone()),
+        );
     }
 
     #[inline]
@@ -986,7 +1118,12 @@ impl<'a> GcVisitor<'a> {
             self.record_foreign_domain(|| set.atom_domain());
             return;
         }
-        self.record_id((6, set.address()), || GcNode::Set(set.clone()));
+        self.record_slotted(
+            set.gc_slot(),
+            |idx| set.set_gc_slot(idx),
+            (6, set.address()),
+            || GcNode::Set(set.clone()),
+        );
     }
 
     #[inline]
@@ -1011,7 +1148,12 @@ impl<'a> GcVisitor<'a> {
 
     #[inline]
     pub(crate) fn visit_binding_cell(&mut self, cell: &BindingCell) {
-        self.record_id((7, cell.address()), || GcNode::BindingCell(cell.clone()));
+        self.record_slotted(
+            cell.gc_slot(),
+            |idx| cell.set_gc_slot(idx),
+            (7, cell.address()),
+            || GcNode::BindingCell(cell.clone()),
+        );
     }
 
     #[inline]
@@ -1235,6 +1377,24 @@ fn push_unique_seed(
     index_map: &mut GcIdentityMap<usize>,
 ) {
     let id = node.identity();
+    if let Some(slot) = node.inline_gc_slot() {
+        let unvisited = crate::value::heap_rc::GC_SLOT_UNVISITED;
+        if slot != unvisited {
+            debug_assert!(nodes.get(slot as usize).is_some_and(|e| e.identity == id));
+            return;
+        }
+        let idx = u32::try_from(nodes.len()).expect("GC snapshot exceeds u32::MAX");
+        debug_assert!(idx != unvisited);
+        node.set_inline_gc_slot(idx);
+        nodes.push(SnapshotEntry {
+            identity: id,
+            node,
+            in_degree: 0,
+            trial_count: 0,
+            marked: false,
+        });
+        return;
+    }
     if let std::collections::hash_map::Entry::Vacant(entry) = index_map.entry(id) {
         let idx = nodes.len();
         entry.insert(idx);
@@ -1402,114 +1562,66 @@ fn collect_cycles_and_sweep_inner(
     }
 
     // 1. Upgrade live registered weak handles and compact dead buckets first so
-    //    `nodes` and `index_map` can be pre-sized in one allocation (and skipped
-    //    entirely when zero primary allocations remain).
+    //    `nodes` can be pre-sized in one allocation (and skipped entirely when
+    //    zero primary allocations remain).
+    fn collect_bucket_seeds<W, T>(
+        bucket: &RefCell<WeakBucket<W>>,
+        mut upgrade: impl FnMut(&W) -> Option<T>,
+        mut wrap: impl FnMut(T) -> GcNode,
+        out: &mut Vec<GcNode>,
+    ) {
+        let mut bucket = bucket.borrow_mut();
+        bucket.items.retain(|weak| {
+            let Some(v) = upgrade(weak) else {
+                return false;
+            };
+            out.push(wrap(v));
+            true
+        });
+        bucket.prune_at = bucket
+            .items
+            .len()
+            .saturating_mul(2)
+            .max(INITIAL_PRUNE_THRESHOLD);
+    }
     let mut primary_seeds: Vec<GcNode> = Vec::new();
-    {
-        let mut bucket = gc.objects.borrow_mut();
-        bucket.items.retain(|weak| {
-            let Some(v) = weak.upgrade() else {
-                return false;
-            };
-            primary_seeds.push(GcNode::Object(v));
-            true
-        });
-        bucket.prune_at = bucket
-            .items
-            .len()
-            .saturating_mul(2)
-            .max(INITIAL_PRUNE_THRESHOLD);
-    }
-    {
-        let mut bucket = gc.arrays.borrow_mut();
-        bucket.items.retain(|weak| {
-            let Some(v) = weak.upgrade() else {
-                return false;
-            };
-            primary_seeds.push(GcNode::Array(v));
-            true
-        });
-        bucket.prune_at = bucket
-            .items
-            .len()
-            .saturating_mul(2)
-            .max(INITIAL_PRUNE_THRESHOLD);
-    }
-    {
-        let mut bucket = gc.functions.borrow_mut();
-        bucket.items.retain(|weak| {
-            let Some(v) = weak.upgrade() else {
-                return false;
-            };
-            primary_seeds.push(GcNode::Function(v));
-            true
-        });
-        bucket.prune_at = bucket
-            .items
-            .len()
-            .saturating_mul(2)
-            .max(INITIAL_PRUNE_THRESHOLD);
-    }
-    {
-        let mut bucket = gc.proxies.borrow_mut();
-        bucket.items.retain(|weak| {
-            let Some(v) = weak.upgrade() else {
-                return false;
-            };
-            primary_seeds.push(GcNode::Proxy(v));
-            true
-        });
-        bucket.prune_at = bucket
-            .items
-            .len()
-            .saturating_mul(2)
-            .max(INITIAL_PRUNE_THRESHOLD);
-    }
-    {
-        let mut bucket = gc.maps.borrow_mut();
-        bucket.items.retain(|weak| {
-            let Some(v) = weak.upgrade() else {
-                return false;
-            };
-            primary_seeds.push(GcNode::Map(v));
-            true
-        });
-        bucket.prune_at = bucket
-            .items
-            .len()
-            .saturating_mul(2)
-            .max(INITIAL_PRUNE_THRESHOLD);
-    }
-    {
-        let mut bucket = gc.sets.borrow_mut();
-        bucket.items.retain(|weak| {
-            let Some(v) = weak.upgrade() else {
-                return false;
-            };
-            primary_seeds.push(GcNode::Set(v));
-            true
-        });
-        bucket.prune_at = bucket
-            .items
-            .len()
-            .saturating_mul(2)
-            .max(INITIAL_PRUNE_THRESHOLD);
-    }
-    {
-        let mut bucket = gc.realms.borrow_mut();
-        bucket.items.retain(|weak| {
-            let Some(v) = weak.upgrade() else {
-                return false;
-            };
-            primary_seeds.push(GcNode::Realm(v));
-            true
-        });
-        bucket.prune_at = bucket
-            .items
-            .len()
-            .saturating_mul(2)
-            .max(INITIAL_PRUNE_THRESHOLD);
-    }
+    collect_bucket_seeds(
+        &gc.objects,
+        ObjectWeakRef::upgrade,
+        GcNode::Object,
+        &mut primary_seeds,
+    );
+    collect_bucket_seeds(
+        &gc.arrays,
+        ArrayWeakRef::upgrade,
+        GcNode::Array,
+        &mut primary_seeds,
+    );
+    collect_bucket_seeds(
+        &gc.functions,
+        FunctionWeakRef::upgrade,
+        GcNode::Function,
+        &mut primary_seeds,
+    );
+    collect_bucket_seeds(
+        &gc.proxies,
+        ProxyWeakRef::upgrade,
+        GcNode::Proxy,
+        &mut primary_seeds,
+    );
+    collect_bucket_seeds(
+        &gc.maps,
+        MapWeakRef::upgrade,
+        GcNode::Map,
+        &mut primary_seeds,
+    );
+    collect_bucket_seeds(
+        &gc.sets,
+        SetWeakRef::upgrade,
+        GcNode::Set,
+        &mut primary_seeds,
+    );
+    collect_bucket_seeds(&gc.realms, Weak::upgrade, GcNode::Realm, &mut primary_seeds);
 
     let mut reclaimed = 0usize;
     if primary_seeds.is_empty() {
@@ -1543,10 +1655,9 @@ fn collect_cycles_and_sweep_inner(
         gc.debt_threshold.set(compute_next_debt_threshold(0));
         group.prune_dead_realms();
     } else {
-        let initial_cap = primary_seeds.len().saturating_mul(4);
-        let mut nodes: Vec<SnapshotEntry> = Vec::with_capacity(initial_cap);
-        let mut index_map: GcIdentityMap<usize> =
-            GcIdentityMap::with_capacity_and_hasher(initial_cap, Default::default());
+        let initial_cap = primary_seeds.len().saturating_mul(2);
+        let mut nodes = SnapshotNodes(Vec::with_capacity(initial_cap));
+        let mut index_map: GcIdentityMap<usize> = GcIdentityMap::default();
         for seed in primary_seeds {
             push_unique_seed(seed, &mut nodes, &mut index_map);
         }
@@ -1605,7 +1716,7 @@ fn collect_cycles_and_sweep_inner(
                 }
                 shapes.prune_at = INITIAL_PRUNE_THRESHOLD;
             }
-            for entry in &nodes {
+            for entry in &nodes.0 {
                 match &entry.node {
                     GcNode::Realm(realm) => {
                         realm.teardown_global_environment(&mut deferred_teardown);
@@ -1638,7 +1749,7 @@ fn collect_cycles_and_sweep_inner(
             Vec::new()
         };
         if need_trial_delete_pass {
-            for entry in &mut nodes {
+            for entry in &mut nodes.0 {
                 let strong = entry.node.strong_count();
                 debug_assert!(strong >= 1);
                 let base = strong - 1;
@@ -1658,7 +1769,7 @@ fn collect_cycles_and_sweep_inner(
                 current.visit_edges(&mut visitor);
             }
         } else {
-            for entry in &mut nodes {
+            for entry in &mut nodes.0 {
                 let strong = entry.node.strong_count();
                 debug_assert!(strong >= 1);
                 let base = strong - 1;
@@ -1713,33 +1824,30 @@ fn collect_cycles_and_sweep_inner(
                     && obj.is_weak_map()
                 {
                     obj.with_weak_map(|slots| {
+                        let unvisited = crate::value::heap_rc::GC_SLOT_UNVISITED;
                         for (weak_key, val) in slots.entries_iter() {
-                            let Some(val_id) =
-                                crate::value::WeakTarget::value_identity(val).map(pack_gc_id)
-                            else {
+                            let val_slot = crate::value::WeakTarget::value_gc_slot(val);
+                            if val_slot == unvisited {
                                 continue;
-                            };
-                            let Some(&val_idx) = index_map.get(&val_id) else {
-                                continue;
-                            };
+                            }
+                            let val_idx = val_slot as usize;
                             if nodes[val_idx].marked || !weak_key.is_alive() {
                                 continue;
                             }
-                            let key_id = pack_gc_id(weak_key.identity());
-                            match index_map.get(&key_id) {
-                                Some(&key_idx) => {
-                                    if nodes[key_idx].marked {
-                                        nodes[val_idx].marked = true;
-                                        mark_queue.push_back(val_idx);
-                                    } else {
-                                        ephemeron_waiters.entry(key_id).or_default().push(val_idx);
-                                    }
-                                }
-                                None => {
-                                    // Key is alive outside the snapshot (external root).
+                            let key_slot = weak_key.gc_slot();
+                            if key_slot != unvisited {
+                                let key_idx = key_slot as usize;
+                                if nodes[key_idx].marked {
                                     nodes[val_idx].marked = true;
                                     mark_queue.push_back(val_idx);
+                                } else {
+                                    let key_id = pack_gc_id(weak_key.identity());
+                                    ephemeron_waiters.entry(key_id).or_default().push(val_idx);
                                 }
+                            } else {
+                                // Key is alive outside the snapshot (external root).
+                                nodes[val_idx].marked = true;
+                                mark_queue.push_back(val_idx);
                             }
                         }
                     });
@@ -1757,17 +1865,17 @@ fn collect_cycles_and_sweep_inner(
             }
 
             // 5. Sweep dead/unmarked keys from marked WeakMaps before tearing down unmarked nodes.
-            for entry in &nodes {
+            for entry in &nodes.0 {
                 if entry.marked
                     && let GcNode::Object(ref obj) = entry.node
                     && obj.is_weak_map()
                 {
                     obj.with_weak_map_mut(|slots| {
+                        let unvisited = crate::value::heap_rc::GC_SLOT_UNVISITED;
                         slots.sweep_with_predicate(
                             |weak_key| {
-                                index_map
-                                    .get(&pack_gc_id(weak_key.identity()))
-                                    .is_none_or(|&key_idx| nodes[key_idx].marked)
+                                let key_slot = weak_key.gc_slot();
+                                key_slot == unvisited || nodes[key_slot as usize].marked
                             },
                             &mut deferred_teardown,
                         );
@@ -1784,7 +1892,7 @@ fn collect_cycles_and_sweep_inner(
             crate::diagnostics::update(|counters| counters.gc_snapshot_nodes += snapshot_len);
         }
         let mut surviving_tracked = 0usize;
-        for entry in &nodes {
+        for entry in &nodes.0 {
             if entry.marked {
                 if entry.node.is_tracked_allocation() {
                     surviving_tracked += 1;
@@ -1823,90 +1931,7 @@ fn collect_cycles_and_sweep_inner(
     }
 
     // 7. Sweep dead WeakSet/WeakMap buckets and enqueue FinalizationRegistry cleanup jobs.
-    {
-        let mut ws_bucket = gc.weak_sets.borrow_mut();
-        ws_bucket.items.retain(|weak| {
-            let Some(obj) = weak.upgrade() else {
-                return false;
-            };
-            obj.with_weak_set_mut(|slots| slots.sweep_dead());
-            true
-        });
-        ws_bucket.prune_at = ws_bucket
-            .items
-            .len()
-            .saturating_mul(2)
-            .max(INITIAL_PRUNE_THRESHOLD);
-    }
-    {
-        let mut wm_pending = Vec::new();
-        let mut wm_bucket = gc.weak_maps.borrow_mut();
-        wm_bucket.items.retain(|weak| {
-            let Some(obj) = weak.upgrade() else {
-                return false;
-            };
-            obj.with_weak_map_mut(|slots| slots.sweep_dead(&mut wm_pending));
-            true
-        });
-        wm_bucket.prune_at = wm_bucket
-            .items
-            .len()
-            .saturating_mul(2)
-            .max(INITIAL_PRUNE_THRESHOLD);
-        drop(wm_bucket);
-        if !wm_pending.is_empty() {
-            teardown::release(wm_pending);
-        }
-    }
-
-    let mut registries_to_enqueue: Vec<ObjectWeakRef> = Vec::new();
-    {
-        let mut fr_bucket = gc.finalization_registries.borrow_mut();
-        fr_bucket.items.retain(|weak| {
-            let Some(fr) = weak.upgrade() else {
-                return false;
-            };
-            let should_enqueue = fr
-                .with_finalization_registry_mut(|slots| {
-                    let mut has_dead_target = false;
-                    for cell in &mut slots.cells {
-                        if cell
-                            .unregister_token
-                            .as_ref()
-                            .is_some_and(|token| !token.is_alive())
-                        {
-                            cell.unregister_token = None;
-                        }
-                        if cell
-                            .target
-                            .as_ref()
-                            .is_some_and(|target| !target.is_alive())
-                        {
-                            cell.target = None;
-                        }
-                        if cell.target.is_none() {
-                            has_dead_target = true;
-                        }
-                    }
-                    if has_dead_target && !slots.cleanup_queued {
-                        slots.cleanup_queued = true;
-                        true
-                    } else {
-                        false
-                    }
-                })
-                .unwrap_or(false);
-            if should_enqueue {
-                registries_to_enqueue.push(fr.downgrade());
-            }
-            true
-        });
-        fr_bucket.prune_at = fr_bucket
-            .items
-            .len()
-            .saturating_mul(2)
-            .max(INITIAL_PRUNE_THRESHOLD);
-    }
+    let registries_to_enqueue = weak_sweep::sweep_weak_collections_and_collect_registries(gc);
 
     drop(_busy_guard);
     for registry in registries_to_enqueue {

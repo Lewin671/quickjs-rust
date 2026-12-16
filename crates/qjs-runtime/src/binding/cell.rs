@@ -42,8 +42,12 @@ struct CellStorage {
     meta: BindingMetaRef,
     cached_number: Cell<Option<EncodedNumber>>,
     invalidated: Cell<bool>,
+    gc_slot: Cell<u32>,
     state: RefCell<BindingState>,
 }
+
+#[cfg(all(target_pointer_width = "64", not(feature = "portable-value")))]
+const _: () = assert!(std::mem::size_of::<CellStorage>() <= 56);
 
 #[derive(Clone)]
 pub(crate) struct BindingCell(Rc<CellStorage>);
@@ -110,6 +114,7 @@ impl BindingCell {
             meta,
             cached_number: Cell::new(cached),
             invalidated: Cell::new(false),
+            gc_slot: Cell::new(crate::value::heap_rc::GC_SLOT_UNVISITED),
             state: RefCell::new(state),
         }))
     }
@@ -219,6 +224,7 @@ impl BindingCell {
             meta: self.0.meta.clone(),
             cached_number: Cell::new(self.0.cached_number.get()),
             invalidated: Cell::new(self.0.invalidated.get()),
+            gc_slot: Cell::new(crate::value::heap_rc::GC_SLOT_UNVISITED),
             state: RefCell::new(self.0.state.borrow().clone()),
         }))
     }
@@ -706,6 +712,16 @@ impl BindingCell {
 
     pub(crate) fn strong_count(&self) -> usize {
         Rc::strong_count(&self.0)
+    }
+
+    #[inline(always)]
+    pub(crate) fn gc_slot(&self) -> u32 {
+        self.0.gc_slot.get()
+    }
+
+    #[inline(always)]
+    pub(crate) fn set_gc_slot(&self, slot: u32) {
+        self.0.gc_slot.set(slot);
     }
 
     pub(crate) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {

@@ -15,6 +15,7 @@ pub(super) struct ScopeInstances {
     activation: u64,
     leases: Vec<Option<Rc<ScopeLease>>>,
     holders: Vec<Option<Rc<VarHolder>>>,
+    holder_only_root: Option<Rc<ScopeLease>>,
     with_base: usize,
 }
 
@@ -25,6 +26,9 @@ impl ScopeInstances {
         }
         for holder in self.holders.iter().flatten() {
             visitor.visit_var_holder(holder);
+        }
+        if let Some(lease) = &self.holder_only_root {
+            visitor.visit_scope_lease(lease);
         }
     }
 }
@@ -544,6 +548,167 @@ impl Vm<'_, '_> {
         })
     }
 
+    /// Returns `true` when `child` (and all of its descendants) can only ever
+    /// observe dynamic `var`/`function` bindings inserted into `parent`'s
+    /// `ScopeId(0)` `VarHolder` by a non-strict direct `eval`, never `parent`'s
+    /// static `ScopeId(0)` declarative cells. Retaining a holder-only
+    /// `ScopeLease` (`cells: []`, `own_vars: Some(holder)`) avoids promoting
+    /// `parent`'s static locals at closure-creation time and breaks
+    /// `ScopeLease -> BindingCell -> Function -> ScopeCursor -> ScopeLease`
+    /// reference cycles when `parent` returns.
+    fn closure_needs_only_parent_var_holder(
+        &self,
+        parent: &super::ir::Bytecode,
+        child: &super::ir::Bytecode,
+    ) -> bool {
+        if parent.global_scope
+            || parent.is_direct_eval_code()
+            || parent.self_name_binding().is_some()
+            || parent.is_strict()
+            || !parent.contains_direct_eval()
+            || self.scope_cursor().is_some()
+            || !self.with_stack().is_empty()
+            || child.has_dynamic_scope_tree()
+        {
+            return false;
+        }
+        let is_top_fn_scope = |id: ScopeId| -> bool {
+            if id == ScopeId(0) {
+                return true;
+            }
+            parent.binding_plan.scopes.get(id.0).is_some_and(|sc| {
+                sc.kind == ScopeKind::FunctionBody
+                    && sc.parent == Some(ScopeId(0))
+                    && sc.variable_target == ScopeId(0)
+            })
+        };
+        let active_scope = parent
+            .binding_plan
+            .pc_scopes
+            .get(self.ip().saturating_sub(1))
+            .copied()
+            .unwrap_or(ScopeId(0));
+        if !is_top_fn_scope(active_scope)
+            || self.binding_scope().is_some_and(|s| !is_top_fn_scope(s))
+        {
+            return false;
+        }
+        let Some(root_scope) = parent.binding_plan.scopes.first() else {
+            return false;
+        };
+        if root_scope.variable_target != ScopeId(0)
+            || root_scope.kind == ScopeKind::With
+            || !parent
+                .binding_plan
+                .scopes
+                .iter()
+                .all(|s| s.kind != ScopeKind::FunctionBody || s.variable_target == ScopeId(0))
+        {
+            return false;
+        }
+        if !child.binding_plan.received.iter().all(|route| {
+            matches!(
+                *route,
+                super::binding_captures::CaptureRoute::ParentLocal(slot)
+                    if parent.locals.get(slot.0).is_some_and(|local| {
+                        !local.is_received_upvalue() && !local.sloppy_global_fallback
+                    })
+            )
+        }) {
+            return false;
+        }
+        let active_lookup = (active_scope != ScopeId(0))
+            .then(|| &parent.binding_plan.scopes[active_scope.0].lookup);
+        let bound_lookup = self
+            .binding_scope()
+            .filter(|&s| s != ScopeId(0) && s != active_scope)
+            .map(|s| &parent.binding_plan.scopes[s.0].lookup);
+        child.global_names().iter().all(|name| {
+            let n = name.as_str();
+            n != "arguments"
+                && !root_scope.lookup.contains_key(n)
+                && !active_lookup.is_some_and(|m| m.contains_key(n))
+                && !bound_lookup.is_some_and(|m| m.contains_key(n))
+        })
+    }
+
+    fn prepare_holder_only_root_cursor(&mut self) -> Option<ScopeCursor> {
+        let top = self.top_index();
+        if let Some(cold) = self.runtime.active_storage.frame_cold(top)
+            && let Some(instances) = cold.scope_instances.borrow().as_deref()
+            && let Some(lease) = instances.holder_only_root.as_ref()
+        {
+            return Some(ScopeCursor {
+                head: lease.clone(),
+                variable: lease.clone(),
+            });
+        }
+        let has_instances = self
+            .runtime
+            .active_storage
+            .frame_cold(top)
+            .is_some_and(|cold| cold.scope_instances.borrow().is_some());
+        if !has_instances {
+            let activation_id = self.env_mut().variable_identity().activation;
+            let cold = self.cold_mut();
+            let mut storage = cold.scope_instances.borrow_mut();
+            if storage.is_none() {
+                *storage = Some(Box::new(ScopeInstances {
+                    activation: activation_id,
+                    ..ScopeInstances::default()
+                }));
+            }
+        }
+        let owner_scopes = self.current_bytecode().binding_plan.scopes.clone();
+        let can_suspend = self.current_bytecode().can_suspend();
+        let domain = self.realm().atoms().clone();
+        let mut storage = self
+            .runtime
+            .active_storage
+            .frame_cold(top)
+            .expect("cold frame")
+            .scope_instances
+            .borrow_mut();
+        let instances = storage.as_mut().expect("initialized scope instances");
+        if let Some(lease) = instances.holder_only_root.as_ref() {
+            return Some(ScopeCursor {
+                head: lease.clone(),
+                variable: lease.clone(),
+            });
+        }
+        if instances.holders.is_empty() {
+            instances.holders.push(None);
+        }
+        let holder = instances.holders[0]
+            .get_or_insert_with(|| {
+                Rc::new(VarHolder::new(
+                    VariableEnvIdentity {
+                        activation: instances.activation,
+                        boundary: ScopeId(0),
+                    },
+                    domain,
+                    can_suspend,
+                ))
+            })
+            .clone();
+        crate::diagnostics::count!(scope_lease_allocations);
+        let lease = Rc::new(ScopeLease {
+            descriptor: ScopeDescriptorRef {
+                owner: owner_scopes,
+                id: ScopeId(0),
+            },
+            parent: None,
+            cells: Box::new([]),
+            object: None,
+            own_vars: Some(holder),
+        });
+        instances.holder_only_root = Some(lease.clone());
+        Some(ScopeCursor {
+            head: lease.clone(),
+            variable: lease,
+        })
+    }
+
     pub(super) fn closure_scope_cursor(
         &mut self,
         child: &super::ir::Bytecode,
@@ -554,15 +719,19 @@ impl Vm<'_, '_> {
                 cursor.needs_crossing_lookup(|name| child.references_free_name_tree(name))
             })
             || !self.with_stack().is_empty()
-            || (!current.global_scope
-                && !current.is_strict()
-                && current.contains_direct_eval()
-                && !Self::closure_immune_to_parent_direct_eval(current, child))
         {
-            self.prepare_scope_cursor()
-        } else {
-            None
+            return self.prepare_scope_cursor();
         }
+        if !current.global_scope && !current.is_strict() && current.contains_direct_eval() {
+            if Self::closure_immune_to_parent_direct_eval(current, child) {
+                return None;
+            }
+            if self.closure_needs_only_parent_var_holder(current, child) {
+                return self.prepare_holder_only_root_cursor();
+            }
+            return self.prepare_scope_cursor();
+        }
+        None
     }
 
     #[cfg(debug_assertions)]

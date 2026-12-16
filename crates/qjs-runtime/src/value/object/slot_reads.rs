@@ -624,6 +624,23 @@ impl ObjectRef {
         res
     }
 
+    /// Single-bitmask check equivalent to `matches!(self.named_kind(), Some(0 | 3))`
+    /// (ordinary object or `String` wrapper/prototype; safe for read-only `MegaTable`
+    /// lookups because `record_mega_resolution` only admits non-index, non-`"length"`
+    /// keys for `named_kind() == Some(3)`).
+    #[inline(always)]
+    pub(crate) fn is_ordinary_or_string_wrapper_named(&self) -> bool {
+        const SYMBOL_PRIMITIVE_BIT: u16 = 1 << 7;
+        const NON_MEGA_READ_MASK: u16 = super::flags::ARRAY_PROTOTYPE
+            | super::flags::TYPED_ARRAY
+            | super::flags::MODULE_NAMESPACE
+            | SYMBOL_PRIMITIVE_BIT
+            | super::flags::GLOBAL_PROMOTED;
+        let res = (self.0.flags.get() & NON_MEGA_READ_MASK) == 0;
+        debug_assert_eq!(res, matches!(self.named_kind(), Some(0 | 3)));
+        res
+    }
+
     #[inline(always)]
     pub(crate) fn named_kind(&self) -> Option<u8> {
         if self.is_module_namespace_exotic()

@@ -1121,3 +1121,57 @@ fn orphaned_foreign_self_cycles_reclaim_across_all_container_and_node_kinds() {
     .join()
     .expect("orphan foreign-cycle test thread panicked");
 }
+
+#[test]
+fn inline_gc_slot_resets_cleanly_across_repeated_cycles_and_weakmap_ephemerons() {
+    let rt = new_gc_runtime();
+    let realm = rt.main_realm();
+
+    realm
+        .eval(
+            r#"
+            var liveKey = { id: "live" };
+            var wm = new WeakMap();
+            var liveVal = { tag: "keep" };
+            liveVal.self = liveVal;
+            wm.set(liveKey, liveVal);
+            liveVal = null;
+            var liveValRef = new WeakRef(wm.get(liveKey));
+            var deadRefs = [];
+            "#,
+        )
+        .unwrap();
+
+    for round in 0..4 {
+        realm
+            .eval(&format!(
+                r#"
+                (function () {{
+                    var obj = {{ round: {round} }};
+                    var arr = [obj];
+                    var m = new Map([[obj, arr]]);
+                    var s = new Set([m]);
+                    var fn = function () {{ return obj.round + arr.length + m.size + s.size; }};
+                    obj.fn = fn;
+                    obj.arr = arr;
+                    obj.m = m;
+                    obj.s = s;
+                    wm.set(obj, {{ cycleBack: obj, fn: fn }});
+                    deadRefs.push(new WeakRef(obj), new WeakRef(arr), new WeakRef(fn), new WeakRef(m), new WeakRef(s));
+                }})();
+                "#
+            ))
+            .unwrap();
+        rt.collect_garbage();
+        assert_eq!(
+            realm.eval("liveValRef.deref() !== undefined && wm.get(liveKey).tag === 'keep'"),
+            Ok(Value::boolean(true)),
+            "live ephemeron value must survive GC round {round}"
+        );
+        assert_eq!(
+            realm.eval("deadRefs.every((r) => r.deref() === undefined)"),
+            Ok(Value::boolean(true)),
+            "cyclic Object/Array/Function/Map/Set/WeakMap nodes must reclaim in round {round}"
+        );
+    }
+}

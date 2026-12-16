@@ -181,6 +181,9 @@ pub(crate) struct ScopeLease {
 }
 impl ScopeLease {
     pub(crate) fn binding(&self, name: &str) -> Option<CellReference> {
+        if self.cells.is_empty() {
+            return None;
+        }
         let id = self.descriptor.lookup.get(name)?;
         let ordinal = self
             .descriptor
