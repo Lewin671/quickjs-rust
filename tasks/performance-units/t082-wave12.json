@@ -1,0 +1,63 @@
+{
+  "schema_version": 3,
+  "unit_kind": "leaf",
+  "artifact_type": "quickjs-performance-unit",
+  "unit_id": "t082-wave12",
+  "base_sha": "47e759657ddf4c848de194a68532ccf87ac05cdb",
+  "queue": {
+    "candidate_sha": "47e759657ddf4c848de194a68532ccf87ac05cdb",
+    "sha256": "c19182893979aaa82fbe2fb66eb42a3be9e90af8b7dfff2684c92627f47c4da1"
+  },
+  "priority": {
+    "mode": "queue",
+    "opportunity_ids": [
+      "external/sunspider-1.0/date-format-tofte"
+    ],
+    "rank_ceiling": 4,
+    "override_reason": null
+  },
+  "mechanism": {
+    "summary": "T082 Wave 12 (R2 clean mechanisms 1–4) on top of Q12 47e75965: (1) Holder-only `ScopeCursor` for direct-eval inner closures (`binding/scope.rs`, `bytecode/vm_scopes.rs`): adds `ScopeInstances.holder_only_root` (with GC edge tracing), `ScopeLease::binding` empty-cells fast return, `closure_needs_only_parent_var_holder` (admitting `ScopeId(0)` or `ScopeKind::FunctionBody` with `parent == Some(ScopeId(0)) && variable_target == ScopeId(0)` when the closure has no parent `scope_cursor`/`with_stack`, no inner dynamic scopes, and no `global_names()` colliding with `arguments` or root/active/bound lookups), and `prepare_holder_only_root_cursor` sharing `instances.holders[0]` without capturing a `ScopeLease` cell table, breaking the `ScopeLease <-> BindingCell <-> Function` cycle on direct-eval helper closures so `Rc` drops synchronously on return without triggering exit cycle GC; (2) `MAX_CACHED_BYTES = 8 MiB` & complete `String.prototype` IC + `MegaTable` read admission (`value/layout/mod.rs`, `named_property_cache.rs`, `named_property_cache/misses.rs`, `vm_props.rs`, `value/object/slot_reads.rs`, `property/atom.rs`): increases layout transition cache ceiling to 8 MiB, admits non-index `String.prototype` data reads into `NamedPropertyCache` (`read_or_record_string_prototype`), guards `Entries::poly` with `allow_string_wrapper` + `POLY_NON_OWN_BIT` + non-zero `LayoutId`, adds `MISSING` fast paths, and uses 1-bitmask `ObjectRef::is_ordinary_or_string_wrapper_named` in read-only `AtomDomain::mega_lookup_linked_into` (keeping `is_ordinary_named()` on writes); (3) Single-pass O(N) `Bytecode::build` & zero-hash inline `gc_slot` (`bytecode/ir.rs`, `bytecode/ir_names.rs`, `value/heap_rc.rs`, `binding/cell.rs`, `value/weak_target.rs`, `gc.rs`, `gc/weak_sweep.rs`): collapses 17 sequential op analysis passes into `analyze_ops_single_pass`, stores `gc_slot: Cell<u32>` inside existing 4-byte alignment padding of `HeapHeader` (`size_of == 16`, `HeapBox<u64> == 24`) and `CellStorage`, and replaces `GcVisitor`/`WeakMap` hash-map lookups with direct inline slot indexing plus RAII `SnapshotNodes` drop-reset; (4) Pinned T4 pair-comparator session for `Array.prototype.sort` / `toSorted` (`bytecode/vm/t4_pair.rs`, `bytecode/vm.rs`, `array/sort.rs`): reuses one pinned direct-leaf frame across `ComparatorPlan::DirectLeaf` sort comparisons when `lexical_scope_proof == 0` with guaranteed `unpin` on `Ok`/`Err`, non-`Return` exits, and before re-entrant `to_number_with_env`. Zero edits to `dispatch.rs`, `inline_data_global.rs`, `inline_props.rs`, or `bytecode/vm/unchecked/**`, preserving 100% byte-identical x86_64 hot VM codegen (`run_frame_dispatch::<false>` `12,144 B`, `189` spills, `0` `canon_nan`; `fast_get_named_non_object_into` `560 B`).",
+    "generality": "General ECMA-262 direct-eval lexical environment lifetime optimization, primitive `String.prototype` / `MegaTable` read inline caching, O(N) bytecode lowering analysis, inline-indexed cycle GC tracing, and pinned T4 direct-leaf callback invocation for `Array.prototype.sort`/`toSorted`. Zero benchmark names, source shapes, bytecode templates, new `unsafe` blocks, or new dependencies.",
+    "semantic_risks": [
+      "Holder-only `ScopeCursor` must preserve live visibility of `eval(\"var ...\")` bindings added or deleted on the enclosing function's `VariableHolder`, never bypass inner-block `let`/`const`/`catch`/`with` shadowing or parameter-default independent `FunctionBody` scopes, and exclude any closure whose transitive `global_names()` could match `arguments` or a root/active/bound local binding.",
+      "`String.prototype` IC and `MegaTable` read admission must reject canonical string index and `length` keys (`is_non_index_string_wrapper_key`), reject `Probe::Accessor | Probe::Exotic` so `String.prototype` getters observe exact strict/sloppy `this` boxing, keep `Entries::SharedPoly` writes strictly rejecting `POLY_NON_OWN_BIT` and `MegaTable` writes strictly enforcing `is_ordinary_named()`, and invalidate on prototype/layout mutations.",
+      "Inline `gc_slot` must remain strictly within existing 4-byte padding of `HeapHeader` and `CellStorage`, return `GC_SLOT_UNVISITED` when `strong == 0` or across foreign domains, and reset every visited node's `gc_slot` via `SnapshotNodes::drop` before `teardown::release` and `sweep_orphaned_foreign_domains` even on unwind.",
+      "`PinnedDirectLeafPair` must enforce the exact same preconditions as `eval_shared_stack_direct_leaf_inner` plus `lexical_scope_proof == 0`, clear all written registers (including parameter slots) on every `Return`, transfer ownership on any non-`Return` exit via `self.pinned.take()`, and unconditionally `unpin` before re-entrant `to_number_with_env` or returning from `merge_sort`."
+    ]
+  },
+  "profile_evidence": [
+    {
+      "source": "ext-sunspider-1.0-date-format-tofte/receipt.json",
+      "sha256": "87d8acac7bf2cb875f1b39b7a2b7510679d4345fec55cf20b5f28ceb58d29daf",
+      "base_sha": "47e759657ddf4c848de194a68532ccf87ac05cdb",
+      "opportunity_ids": [
+        "external/sunspider-1.0/date-format-tofte"
+      ],
+      "inclusive_fraction": 0.250,
+      "shared_cost": "Q12 #4 external opportunity (1.1324x NG at 47e75965, binary f2e983ab...) with 203 / 811 (25.0%) inclusive samples in `RuntimeServices::drop` cycle GC driven by 63k-node `ScopeLease <-> BindingCell <-> Function` cycles from direct-eval closures, plus compilation/String.prototype/sort overhead shared with `immutable/persistent`, `lodash/transform`, `moment/dates`, `meriyah/parse`, and `cdjs`; pre-freeze iMac screen R2 `20261216T115103Z-t082-wave12-r2-screen` (`c110c784`) measured `external/sunspider-1.0/date-format-tofte` `0.7186x` wall (`[0.6992, 0.7352]`) / `0.8092x` insns (`-28.14%` wall, projecting `~0.814x` NG), `development/immutable/persistent` `0.9489x` wall / `0.9826x` insns, `external/jetstream3-js-subset/cdjs` `0.9412x` wall / `0.9880x` insns, `development/lodash/transform` `0.9829x` wall / `0.9967x` insns, `development/moment/dates` `0.9901x` wall, `development/meriyah/parse` `0.9907x` wall, `external/sunspider-1.0/3d-raytrace` `0.9869x` wall, and 0 / 87 instruction alerts (`> 1.01000`, max `1.00395x`)."
+    }
+  ],
+  "fast_gate": {
+    "target_ids": [
+      "external/sunspider-1.0/date-format-tofte"
+    ],
+    "target_max_candidate_over_base": 0.95,
+    "max_attempts": 2
+  },
+  "promotion_gate": {
+    "require_complete_broad": true,
+    "require_complete_external": true,
+    "require_test262_zero_gap": true
+  },
+  "layout_gate": {
+    "policy_path": "benchmarks/policies/imac-x86_64-rust1.95-fat1-layout-v8.json",
+    "policy_sha256": "639016daf92c61fb3b4c4c16030148127627fa819bf4441465313cf5701bebb5",
+    "mechanism_class": "cpu-work",
+    "memory_wall_targets": [],
+    "panel_required": true,
+    "panel_pairs": 5,
+    "held_out_pairs": 30,
+    "formal_blocks": 30
+  }
+}
