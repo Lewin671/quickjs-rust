@@ -284,7 +284,6 @@ pub(super) fn try_fast_get_named_op<'s, const SLOW: bool>(
                     meta.realm(),
                     meta.bytecode(),
                     obj_ref,
-                    receiver,
                     site,
                     dst_slot,
                 );
@@ -451,7 +450,7 @@ pub(super) fn fast_get_named_hot_into(
                 )
             } else {
                 crate::bytecode::vm_props::fast_get_named_blocked_object_into(
-                    realm, bytecode, object, receiver, site, dst,
+                    realm, bytecode, object, site, dst,
                 )
             }
         }
@@ -1883,25 +1882,11 @@ pub(super) fn try_fast_get_prop<'s, 'c, const SLOW: bool>(
         let Some(index) = array_index_from_number(number) else {
             return false;
         };
-        let obj_ref = regs.get(obj_reg);
-        let value = if let Some(object) = obj_ref.as_object() {
-            if let Some(value) = crate::typed_array::try_read_index_value_fast(object, index) {
-                value
-            } else if index < crate::value::MAX_DENSE_STORAGE_LENGTH
-                && let Some(value) = read_computed_number_prop_fallback(
-                    frame.realm(),
-                    frame.domain(),
-                    obj_ref,
-                    index,
-                )
-            {
-                value
-            } else {
-                return false;
-            }
-        } else if index >= crate::value::MAX_DENSE_STORAGE_LENGTH {
+        if index >= crate::value::MAX_DENSE_STORAGE_LENGTH {
             return false;
-        } else if let Some(elements) = obj_ref.as_array() {
+        }
+        let obj_ref = regs.get(obj_reg);
+        let value = if let Some(elements) = obj_ref.as_array() {
             if let Some(value) = elements.direct_dense_index_value(index) {
                 value
             } else if let Some(value) =
@@ -1916,6 +1901,16 @@ pub(super) fn try_fast_get_prop<'s, 'c, const SLOW: bool>(
                 return false;
             };
             Value::string(crate::JsString::from_code_unit(u))
+        } else if let Some(object) = obj_ref.as_object() {
+            if let Some(value) = crate::typed_array::try_read_index_value_fast(object, index) {
+                value
+            } else if let Some(value) =
+                read_computed_number_prop_fallback(frame.realm(), frame.domain(), obj_ref, index)
+            {
+                value
+            } else {
+                return false;
+            }
         } else {
             return false;
         };

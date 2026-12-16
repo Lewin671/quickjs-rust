@@ -558,8 +558,13 @@ fn compute_stable_local_pcs(
                 if !cleared && local.hoisted_function && init_pc < hoisted_prologue_end {
                     0
                 } else if !has_suspension_ops
+                    && init_pc > 0
                     && init_pc < entry_straight_line_end
                     && (!cleared || max_clear_pc[slot] < init_pc)
+                    && matches!(
+                        &code[init_pc - 1],
+                        Op::NewFunction { bytecode, .. } if bytecode.frame_template().is_some()
+                    )
                 {
                     if local.hoisted && !cleared {
                         0
@@ -1535,6 +1540,22 @@ mod tests {
         assert!(
             !gen_early.iter().any(|i| i.op == RegOp::CallLocal),
             "generator suspension before var init must disqualify fusion: {gen_early:?}"
+        );
+
+        // 4. Native-builtin aliases (`var nativeAlias = Math.abs`) must NOT fuse
+        //    into `CallLocal` (would bypass `Call`'s fast in-place native path).
+        let native_code = lower_script(
+            "(function() { \
+               var nativeAlias = Math.abs; \
+               function callNative(x) { return nativeAlias(x - 1); } \
+               return callNative(-5); \
+             })",
+        );
+        let native_iife = &native_code.reg_code.functions[0].bytecode;
+        let call_native = &*native_iife.reg_code.functions[0].bytecode.reg_code.insts;
+        assert!(
+            !call_native.iter().any(|i| i.op == RegOp::CallLocal),
+            "native-builtin var alias must not fuse into CallLocal: {call_native:?}"
         );
     }
 }
