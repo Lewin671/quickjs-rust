@@ -1335,44 +1335,35 @@ pub(super) fn lower_with_operand_resolution(
                                 && lowerer.can_short_string_idx
                                 && const_idx <= u32::from(u16::MAX) =>
                         {
-                            let str_idx = u16::try_from(lowerer.tables.intern_string(name))
-                                .expect("global str u16");
-                            lowerer.emit(
-                                RegInst::full(
-                                    RegOp::CompareGlobalConstJumpFalse,
-                                    encode_binary_op(binop),
-                                    dst,
-                                    str_idx,
-                                    const_idx as u16,
-                                    u32::try_from(target).expect("jump target u32"),
-                                ),
-                                scope,
+                            lowerer.emit_compare_global_const_jump_false(
+                                binop, name, const_idx, dst, target, scope,
+                            );
+                        }
+                        (VirtualOp::Const { const_idx }, VirtualOp::Global { name })
+                            if pop_fallthrough
+                                && lowerer.can_short_string_idx
+                                && const_idx <= u32::from(u16::MAX)
+                                && let Some(commuted) =
+                                    lowerer.commute_left_const_compare(binop, const_idx) =>
+                        {
+                            lowerer.emit_compare_global_const_jump_false(
+                                commuted, name, const_idx, dst, target, scope,
                             );
                         }
                         (lhs_op, VirtualOp::Const { const_idx })
                             if const_idx <= u32::from(u16::MAX) =>
                         {
-                            let (lhs_reg, lhs_flag) = match lhs_op {
-                                VirtualOp::Local {
-                                    slot,
-                                    non_sloppy: true,
-                                    ..
-                                } => (slot, FLAG_CMP_LHS_LOCAL),
-                                other => {
-                                    let r = lowerer.materialize_value(other, dst, scope);
-                                    (r, 0)
-                                }
-                            };
-                            lowerer.emit(
-                                RegInst::full(
-                                    RegOp::CompareConstJumpFalse,
-                                    encode_binary_op(binop) | lhs_flag | pop_flag,
-                                    dst,
-                                    lhs_reg,
-                                    const_idx as u16,
-                                    u32::try_from(target).expect("jump target u32"),
-                                ),
-                                scope,
+                            lowerer.emit_compare_const_jump_false(
+                                binop, lhs_op, const_idx, dst, pop_flag, target, false, scope,
+                            );
+                        }
+                        (VirtualOp::Const { const_idx }, rhs_op)
+                            if const_idx <= u32::from(u16::MAX)
+                                && let Some(commuted) =
+                                    lowerer.commute_left_const_compare(binop, const_idx) =>
+                        {
+                            lowerer.emit_compare_const_jump_false(
+                                commuted, rhs_op, const_idx, dst, pop_flag, target, true, scope,
                             );
                         }
                         (lhs_op, rhs_op) => {
@@ -1483,27 +1474,30 @@ pub(super) fn lower_with_operand_resolution(
                     (lhs_op, VirtualOp::Const { const_idx })
                         if const_idx <= u32::from(u16::MAX) =>
                     {
-                        let (lhs_reg, lhs_flag) = match lhs_op {
-                            VirtualOp::Local {
-                                slot,
-                                non_sloppy: true,
-                                ..
-                            } => (slot, FLAG_BIN_LHS_LOCAL),
-                            other => {
-                                let r =
-                                    lowerer.materialize_value(other, lowerer.temp(base_d), scope);
-                                (r, 0)
-                            }
-                        };
-                        lowerer.emit(
-                            RegInst::full(
-                                RegOp::BinaryConst,
-                                encode_binary_op(binop) | lhs_flag | assign_flag,
-                                dst,
-                                lhs_reg,
-                                const_idx as u16,
-                                0,
-                            ),
+                        lowerer.emit_binary_const(
+                            binop,
+                            lhs_op,
+                            const_idx,
+                            dst,
+                            base_d,
+                            assign_flag,
+                            false,
+                            scope,
+                        );
+                    }
+                    (VirtualOp::Const { const_idx }, rhs_op)
+                        if const_idx <= u32::from(u16::MAX)
+                            && let Some(commuted) =
+                                lowerer.commute_left_const_binary(binop, const_idx) =>
+                    {
+                        lowerer.emit_binary_const(
+                            commuted,
+                            rhs_op,
+                            const_idx,
+                            dst,
+                            base_d,
+                            assign_flag,
+                            true,
                             scope,
                         );
                     }

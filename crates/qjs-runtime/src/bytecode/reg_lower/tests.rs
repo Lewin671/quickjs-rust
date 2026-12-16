@@ -1743,3 +1743,165 @@ fn static_local_stamping_covers_binary_binary_const_compare_const_and_unary() {
         Ok(Value::string("-1,-1,5,92,-11".into()))
     );
 }
+
+#[test]
+fn wave10_left_const_commutation_const_folding_and_fast_rem() {
+    use crate::bytecode::reg_code::encode_binary_op;
+    let compile_reg = |src: &str| {
+        let program = qjs_parser::parse_script(src).expect("parse");
+        crate::bytecode::compile_script(&program).expect("compile")
+    };
+    // 1. Left-const commutation lowers `3 & (0xe994 >> (b & 7) * 3)` using BinaryConst
+    //    (with rhs `VirtualOp::Reg` aliased directly into `BinaryConst`) and commutes
+    //    left-const comparisons into CompareConstJumpFalse / CompareGlobalConstJumpFalse.
+    let fast3_src = r#"
+        function fast3bitlookup(b) {
+            let c, bi3b = 0xE994;
+            c  = 3 & (bi3b >> ((b << 1) & 14));
+            c += 3 & (bi3b >> ((b >> 2) & 14));
+            c += 3 & (bi3b >> ((b >> 5) & 6));
+            return c;
+        }
+        function cmpLeftConst(x) {
+            let r = 0;
+            if (10 < x) r += 1;
+            if (10 <= x) r += 2;
+            if (10 > x) r += 4;
+            if (10 >= x) r += 8;
+            if (0 === x) r += 16;
+            if (0 !== x) r += 32;
+            if (10 < gVal) r += 64;
+            return r;
+        }
+        function addNotCommuted(s) { return 1 + s; }
+    "#;
+    let bc = compile_reg(fast3_src);
+    let fast3_insts = &bc.reg_code.functions[0].bytecode.reg_code.insts;
+    let bin_const_and_count = fast3_insts
+        .iter()
+        .filter(|i| {
+            i.op == RegOp::BinaryConst
+                && (i.flags & FLAG_BIN_OP_MASK) == encode_binary_op(qjs_ast::BinaryOp::BitwiseAnd)
+        })
+        .count();
+    assert!(
+        bin_const_and_count >= 6,
+        "expected all 6 bitwise-and ops (3 inner + 3 left-const `3 & ...`) to lower to BinaryConst, got {bin_const_and_count}: {fast3_insts:?}"
+    );
+    let cmp_insts = &bc.reg_code.functions[1].bytecode.reg_code.insts;
+    assert!(
+        cmp_insts
+            .iter()
+            .any(|i| i.op == RegOp::CompareConstJumpFalse),
+        "expected CompareConstJumpFalse for left-const comparisons: {cmp_insts:?}"
+    );
+    assert!(
+        cmp_insts
+            .iter()
+            .any(|i| i.op == RegOp::CompareGlobalConstJumpFalse),
+        "expected CompareGlobalConstJumpFalse for `10 < gVal`: {cmp_insts:?}"
+    );
+    let add_insts = &bc.reg_code.functions[2].bytecode.reg_code.insts;
+    assert!(
+        !add_insts
+            .iter()
+            .any(|i| matches!(i.op, RegOp::BinaryConst | RegOp::AddConst)),
+        "1 + s must NOT be commuted into BinaryConst/AddConst: {add_insts:?}"
+    );
+
+    // 2. Recursive pure-literal constant folding collapses bitmask/unary trees into LoadConst.
+    let fold_src = r#"
+        function foldedMask(x) {
+            return (x & (2 | 16 | 128 | 32 | 64)) === (2 | 16 | 128 | 32 | 64);
+        }
+        function foldedUnaries(x) {
+            if (x === void 0) return !0;
+            if (x === ~0) return !1;
+            return -0;
+        }
+    "#;
+    let fold_bc = compile_reg(fold_src);
+    let mask_insts = &fold_bc.reg_code.functions[0].bytecode.reg_code.insts;
+    assert!(
+        !mask_insts.iter().any(|i| {
+            i.op == RegOp::Binary
+                && (i.flags & FLAG_BIN_OP_MASK) == encode_binary_op(qjs_ast::BinaryOp::BitwiseOr)
+        }),
+        "expected `2 | 16 | 128 | 32 | 64` to fold at compile time: {mask_insts:?}"
+    );
+    let unary_insts = &fold_bc.reg_code.functions[1].bytecode.reg_code.insts;
+    assert!(
+        !unary_insts.iter().any(|i| i.op == RegOp::Unary),
+        "expected `void 0`, `!0`, `!1`, `~0`, `-0` to fold without RegOp::Unary: {unary_insts:?}"
+    );
+
+    // 3. Semantic edge cases for left-const commutation, constant folding, and fast_number_rem_f64.
+    let eval_src = r#"
+        function fast3bitlookup(b) {
+            let c, bi3b = 0xE994;
+            c  = 3 & (bi3b >> ((b << 1) & 14));
+            c += 3 & (bi3b >> ((b >> 2) & 14));
+            c += 3 & (bi3b >> ((b >> 5) & 6));
+            return c;
+        }
+        let bitSum = 0;
+        for (let b = 0; b < 256; b++) bitSum += fast3bitlookup(b);
+
+        // Non-commutative Add + relational edge cases (Number, -0, NaN, BigInt, String, Symbol, valueOf)
+        let addRes = (1 + "x") + ":" + ("x" + 1);
+        let rel = [
+            10 < 11, 10 < 10, 10 <= 10, 10 > 9, 10 >= 10,
+            0 < -0, 0 <= -0, 0 > -0, 0 >= -0,
+            10 < NaN, 10 <= NaN, 10 > NaN, 10 >= NaN,
+            NaN < 10, NaN <= 10, NaN > 10, NaN >= 10,
+            2 < "10", 10 < 11n, 10 >= 10n, NaN <= 1n,
+        ].map(b => b ? "1" : "0").join("");
+
+        let symErr = 0;
+        try { if (1 < Symbol("s")) symErr = -1; } catch (e) { symErr += e.name === "TypeError" ? 1 : 0; }
+        try { if (1 * Symbol("s")) symErr = -1; } catch (e) { symErr += e.name === "TypeError" ? 1 : 0; }
+        try { let _ = 1 * 2n; } catch (e) { symErr += e.name === "TypeError" ? 1 : 0; }
+
+        let log = "";
+        let obj = { valueOf() { log += "v"; return 12; } };
+        let voOk = (10 < obj) && (12 == obj) && (2 * obj === 24) && (3 & obj) === 0;
+        // Heap temp rhs cleared cleanly when dst != lhs_reg
+        let heapCmp = ("ab" === ("a" + "b")) && (null == ({ valueOf() { return 1; } })) === false;
+        let dynEq = (10 < (obj.valueOf() + 1)) && ("xy" === ("x" + "y"));
+
+        // Constant folding edge cases (including -0.0 preservation & non-folding of side effects)
+        let side = 0;
+        function bump() { side++; return 1; }
+        let foldOk = ((2 | 16 | 128 | 32 | 64) === 242)
+            && (void 0 === undefined)
+            && (!0 === true)
+            && (!1 === false)
+            && (~0 === -1)
+            && Object.is(-0, -0)
+            && (1 / (-0) === -Infinity)
+            && (void bump() === undefined)
+            && (side === 1);
+
+        // fast_number_rem_f64 edge cases (through a function parameter to prevent constant folding)
+        function rem(a, b) { return a % b; }
+        let remOk = Object.is(rem(-0, 3), -0)
+            && Object.is(rem(0, 3), 0)
+            && (rem(7, 3) === 1)
+            && (rem(35, 32) === 3)
+            && (rem(5, -4) === 1)
+            && (rem(5, -2147483648) === 5)
+            && Number.isNaN(rem(5, 0))
+            && (rem(3000000000, 7) === 4)
+            && (rem(-5, 3) === -2)
+            && Object.is((-0) % 3, -0);
+
+        [bitSum, addRes, rel, symErr, log, voOk, heapCmp, dynEq, foldOk, remOk].join("|");
+    "#;
+    let rt = crate::Runtime::new();
+    assert_eq!(
+        rt.main_realm().eval(eval_src),
+        Ok(Value::string(
+            "1024|1x:x1|101110101000000001110|3|vvvvv|true|true|true|true|true".into()
+        ))
+    );
+}

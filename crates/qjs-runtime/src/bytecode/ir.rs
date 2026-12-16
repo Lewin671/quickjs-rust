@@ -993,7 +993,6 @@ impl Bytecode {
             || !bytecode.reg_code.named_set_sites().is_empty()
             || !bytecode.reg_code.global_caches().is_empty()
             || !bytecode.reg_code.local_global_caches.is_empty()
-            || !bytecode.reg_code.upvalue_callee_caches.is_empty()
             || !bytecode.reg_code.enum_caches.is_empty()
             || !bytecode.reg_code.templates.is_empty();
         bytecode.frame_template = FrameTemplate::compute(&bytecode);

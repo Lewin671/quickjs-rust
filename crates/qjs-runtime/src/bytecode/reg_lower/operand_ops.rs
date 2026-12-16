@@ -11,12 +11,12 @@ use qjs_ast::{BinaryOp, UnaryOp};
 use crate::binding::ScopeId;
 use crate::bytecode::ir::{NamedPropertyCache, Op, PropertyNameId, decode_index_receiver};
 use crate::bytecode::reg_code::{
-    CALL_CONTIGUOUS_ARGS_TAG, FLAG_CALL_ARG0_TEMP, FLAG_CALL_ARG1_TEMP, FLAG_DST_ASSIGN_LOCAL,
-    FLAG_GET_ASSIGN_DST, FLAG_GET_KEY_LOCAL, FLAG_GET_OBJ_LOCAL, FLAG_SET_DISCARD,
-    FLAG_SET_KEY_LOCAL, FLAG_SET_NAMED_OBJ_LOCAL, FLAG_SET_NAMED_OBJ_THIS,
-    FLAG_SET_NAMED_VAL_LOCAL, FLAG_SET_OBJ_LOCAL, FLAG_SET_STRICT, FLAG_SET_VAL_LOCAL,
-    FLAG_SRC_LOCAL, FLAG_UNARY_SRC_LOCAL, NO_REG, RegInst, RegOp, encode_binary_op,
-    encode_unary_op,
+    CALL_CONTIGUOUS_ARGS_TAG, FLAG_BIN_LHS_LOCAL, FLAG_CALL_ARG0_TEMP, FLAG_CALL_ARG1_TEMP,
+    FLAG_CMP_LHS_LOCAL, FLAG_DST_ASSIGN_LOCAL, FLAG_GET_ASSIGN_DST, FLAG_GET_KEY_LOCAL,
+    FLAG_GET_OBJ_LOCAL, FLAG_SET_DISCARD, FLAG_SET_KEY_LOCAL, FLAG_SET_NAMED_OBJ_LOCAL,
+    FLAG_SET_NAMED_OBJ_THIS, FLAG_SET_NAMED_VAL_LOCAL, FLAG_SET_OBJ_LOCAL, FLAG_SET_STRICT,
+    FLAG_SET_VAL_LOCAL, FLAG_SRC_LOCAL, FLAG_UNARY_SRC_LOCAL, NO_REG, RegInst, RegOp,
+    encode_binary_op, encode_unary_op,
 };
 
 use super::operand_resolve::{CtmpAlias, DstTarget, Lowerer, VirtualOp};
@@ -1129,5 +1129,148 @@ impl Lowerer<'_> {
             self.finish_dst_target(dst, dst_target);
         }
         Ok(extra)
+    }
+
+    /// Returns the equivalent operator for `rhs <op'> const` when lowering
+    /// `const <binop> rhs` as a `CompareConstJumpFalse` / `CompareGlobalConstJumpFalse`.
+    ///
+    /// - `===` / `!==`: symmetric for every constant value.
+    /// - `==` / `!=`: symmetric whenever `const` is not an object (no `ToPrimitive`
+    ///   on the constant, so `ToPrimitive(rhs)` runs identically in both orders).
+    /// - `<` / `<=` / `>` / `>=`: flips `< <-> >` and `<= <-> >=` when `const` is a
+    ///   `Number` (never throws or coerces, never takes the both-strings path, and
+    ///   matches `eval_relational` for `Number`, `BigInt`, `String`, `Symbol`,
+    ///   `Object`, `NaN`, and `-0.0`).
+    pub(super) fn commute_left_const_compare(
+        &self,
+        binop: BinaryOp,
+        const_idx: u32,
+    ) -> Option<BinaryOp> {
+        let const_val = self.constants.get(const_idx as usize)?;
+        match binop {
+            BinaryOp::StrictEq | BinaryOp::StrictNe => Some(binop),
+            BinaryOp::Eq | BinaryOp::Ne if !const_val.is_object() => Some(binop),
+            BinaryOp::Lt if const_val.is_number() => Some(BinaryOp::Gt),
+            BinaryOp::Le if const_val.is_number() => Some(BinaryOp::Ge),
+            BinaryOp::Gt if const_val.is_number() => Some(BinaryOp::Lt),
+            BinaryOp::Ge if const_val.is_number() => Some(BinaryOp::Le),
+            _ => None,
+        }
+    }
+
+    /// Returns the equivalent operator for `rhs <op'> const` when lowering
+    /// `const <binop> rhs` as `BinaryConst`.
+    ///
+    /// Extends [`Self::commute_left_const_compare`] with `*`, `&`, `|`, and `^`
+    /// when `const` is a `Number` (`Add` is intentionally excluded because
+    /// string concatenation is non-commutative).
+    pub(super) fn commute_left_const_binary(
+        &self,
+        binop: BinaryOp,
+        const_idx: u32,
+    ) -> Option<BinaryOp> {
+        if let Some(commuted) = self.commute_left_const_compare(binop, const_idx) {
+            return Some(commuted);
+        }
+        let const_val = self.constants.get(const_idx as usize)?;
+        match binop {
+            BinaryOp::Mul | BinaryOp::BitwiseAnd | BinaryOp::BitwiseOr | BinaryOp::BitwiseXor
+                if const_val.is_number() =>
+            {
+                Some(binop)
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn emit_compare_global_const_jump_false(
+        &mut self,
+        binop: BinaryOp,
+        name: String,
+        const_idx: u32,
+        dst: u16,
+        target: usize,
+        scope: ScopeId,
+    ) {
+        let str_idx = u16::try_from(self.tables.intern_string(name)).expect("global str u16");
+        self.emit(
+            RegInst::full(
+                RegOp::CompareGlobalConstJumpFalse,
+                encode_binary_op(binop),
+                dst,
+                str_idx,
+                const_idx as u16,
+                u32::try_from(target).expect("jump target u32"),
+            ),
+            scope,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn emit_compare_const_jump_false(
+        &mut self,
+        binop: BinaryOp,
+        operand: VirtualOp,
+        const_idx: u32,
+        dst: u16,
+        pop_flag: u8,
+        target: usize,
+        allow_reg_alias: bool,
+        scope: ScopeId,
+    ) {
+        let (lhs_reg, lhs_flag) = match operand {
+            VirtualOp::Local {
+                slot,
+                non_sloppy: true,
+                ..
+            } => (slot, FLAG_CMP_LHS_LOCAL),
+            VirtualOp::Reg { reg } if allow_reg_alias => (reg, 0),
+            other => (self.materialize_value(other, dst, scope), 0),
+        };
+        self.emit(
+            RegInst::full(
+                RegOp::CompareConstJumpFalse,
+                encode_binary_op(binop) | lhs_flag | pop_flag,
+                dst,
+                lhs_reg,
+                const_idx as u16,
+                u32::try_from(target).expect("jump target u32"),
+            ),
+            scope,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn emit_binary_const(
+        &mut self,
+        binop: BinaryOp,
+        operand: VirtualOp,
+        const_idx: u32,
+        dst: u16,
+        base_d: usize,
+        assign_flag: u8,
+        allow_reg_alias: bool,
+        scope: ScopeId,
+    ) {
+        let (lhs_reg, lhs_flag) = match operand {
+            VirtualOp::Local {
+                slot,
+                non_sloppy: true,
+                ..
+            } => (slot, FLAG_BIN_LHS_LOCAL),
+            VirtualOp::Reg { reg } if allow_reg_alias => (reg, 0),
+            other => (self.materialize_value(other, self.temp(base_d), scope), 0),
+        };
+        self.emit(
+            RegInst::full(
+                RegOp::BinaryConst,
+                encode_binary_op(binop) | lhs_flag | assign_flag,
+                dst,
+                lhs_reg,
+                const_idx as u16,
+                0,
+            ),
+            scope,
+        );
     }
 }

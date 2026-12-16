@@ -453,33 +453,12 @@ impl Compiler {
                 argument,
                 ..
             } => self.compile_delete(argument),
-            Expr::Unary {
-                op: UnaryOp::Minus,
-                argument,
-                ..
-            } if matches!(argument.as_ref(), Expr::Literal(Literal::Number { .. })) => {
-                let Expr::Literal(Literal::Number { raw, .. }) = argument.as_ref() else {
-                    unreachable!("checked literal number");
-                };
-                let value = Value::number(-super::util::parse_number_literal(raw)?);
-                let slot = self.const_slot(value);
-                self.emit(Op::LoadConst(slot));
-                Ok(())
-            }
-            Expr::Unary {
-                op: UnaryOp::Plus,
-                argument,
-                ..
-            } if matches!(argument.as_ref(), Expr::Literal(Literal::Number { .. })) => {
-                let Expr::Literal(Literal::Number { raw, .. }) = argument.as_ref() else {
-                    unreachable!("checked literal number");
-                };
-                let value = Value::number(super::util::parse_number_literal(raw)?);
-                let slot = self.const_slot(value);
-                self.emit(Op::LoadConst(slot));
-                Ok(())
-            }
             Expr::Unary { op, argument, .. } => {
+                if let Some(value) = try_eval_const_expr(expr)? {
+                    let slot = self.const_slot(value);
+                    self.emit(Op::LoadConst(slot));
+                    return Ok(());
+                }
                 self.compile_expr(argument)?;
                 self.emit(Op::Unary(*op));
                 Ok(())
@@ -1154,6 +1133,11 @@ impl Compiler {
                 self.compile_short_circuit(left, right, Op::JumpIfNotNullish)
             }
             _ => {
+                if let Some(value) = try_eval_const_binary(left, op, right)? {
+                    let slot = self.const_slot(value);
+                    self.emit(Op::LoadConst(slot));
+                    return Ok(());
+                }
                 self.compile_expr(left)?;
                 self.compile_expr(right)?;
                 self.emit(Op::Binary(op));
@@ -1300,4 +1284,159 @@ fn for_init_has_await_using(init: Option<&ForInit>) -> bool {
             ..
         })
     )
+}
+
+const MAX_CONST_FOLD_NODES: usize = 64;
+
+fn try_eval_const_expr(expr: &Expr) -> Result<Option<Value>, RuntimeError> {
+    let mut budget = MAX_CONST_FOLD_NODES;
+    try_eval_const_expr_budget(expr, &mut budget)
+}
+
+fn try_eval_const_binary(
+    left: &Expr,
+    op: BinaryOp,
+    right: &Expr,
+) -> Result<Option<Value>, RuntimeError> {
+    let mut budget = MAX_CONST_FOLD_NODES;
+    try_eval_const_binary_budget(left, op, right, &mut budget)
+}
+
+fn const_to_number(value: &Value) -> Option<f64> {
+    match value.view() {
+        crate::ValueView::Number(n) => Some(n),
+        crate::ValueView::Boolean(b) => Some(if b { 1.0 } else { 0.0 }),
+        crate::ValueView::Null => Some(0.0),
+        crate::ValueView::Undefined => Some(f64::NAN),
+        _ => None,
+    }
+}
+
+fn try_eval_const_expr_budget(
+    expr: &Expr,
+    budget: &mut usize,
+) -> Result<Option<Value>, RuntimeError> {
+    if *budget == 0 {
+        return Ok(None);
+    }
+    *budget -= 1;
+    match expr {
+        Expr::Literal(Literal::Number { raw, .. }) => {
+            Ok(Some(Value::number(parse_number_literal(raw)?)))
+        }
+        Expr::Literal(Literal::Boolean { value, .. }) => Ok(Some(Value::boolean(*value))),
+        Expr::Literal(Literal::Null { .. }) => Ok(Some(Value::null())),
+        Expr::Unary { op, argument, .. } => match op {
+            UnaryOp::Minus | UnaryOp::Plus | UnaryOp::BitwiseNot | UnaryOp::Not | UnaryOp::Void => {
+                let Some(val) = try_eval_const_expr_budget(argument, budget)? else {
+                    return Ok(None);
+                };
+                let folded = match op {
+                    UnaryOp::Void => Value::undefined(),
+                    UnaryOp::Not => Value::boolean(!crate::is_truthy(&val)),
+                    UnaryOp::Plus => {
+                        let Some(n) = const_to_number(&val) else {
+                            return Ok(None);
+                        };
+                        Value::number(n)
+                    }
+                    UnaryOp::Minus => {
+                        let Some(n) = const_to_number(&val) else {
+                            return Ok(None);
+                        };
+                        Value::number(-n)
+                    }
+                    UnaryOp::BitwiseNot => {
+                        let Some(n) = const_to_number(&val) else {
+                            return Ok(None);
+                        };
+                        Value::number(f64::from(!crate::to_int32_number(n)))
+                    }
+                    UnaryOp::Typeof | UnaryOp::Delete => unreachable!(),
+                };
+                Ok(Some(folded))
+            }
+            UnaryOp::Typeof | UnaryOp::Delete => Ok(None),
+        },
+        Expr::Binary {
+            left, op, right, ..
+        } => try_eval_const_binary_budget(left, *op, right, budget),
+        _ => Ok(None),
+    }
+}
+
+fn try_eval_const_binary_budget(
+    left: &Expr,
+    op: BinaryOp,
+    right: &Expr,
+    budget: &mut usize,
+) -> Result<Option<Value>, RuntimeError> {
+    if !matches!(
+        op,
+        BinaryOp::Add
+            | BinaryOp::Sub
+            | BinaryOp::Mul
+            | BinaryOp::Div
+            | BinaryOp::Rem
+            | BinaryOp::Pow
+            | BinaryOp::BitwiseAnd
+            | BinaryOp::BitwiseOr
+            | BinaryOp::BitwiseXor
+            | BinaryOp::Shl
+            | BinaryOp::Shr
+            | BinaryOp::UShr
+            | BinaryOp::Lt
+            | BinaryOp::Le
+            | BinaryOp::Gt
+            | BinaryOp::Ge
+            | BinaryOp::Eq
+            | BinaryOp::StrictEq
+            | BinaryOp::Ne
+            | BinaryOp::StrictNe
+    ) {
+        return Ok(None);
+    }
+    let Some(lval) = try_eval_const_expr_budget(left, budget)? else {
+        return Ok(None);
+    };
+    let Some(rval) = try_eval_const_expr_budget(right, budget)? else {
+        return Ok(None);
+    };
+    let (Some(l), Some(r)) = (lval.as_number(), rval.as_number()) else {
+        return Ok(None);
+    };
+    let out = match op {
+        BinaryOp::Add => Value::number(l + r),
+        BinaryOp::Sub => Value::number(l - r),
+        BinaryOp::Mul => Value::number(l * r),
+        BinaryOp::Div => Value::number(l / r),
+        BinaryOp::Rem => Value::number(crate::operations::number_remainder(l, r)),
+        BinaryOp::Pow => Value::number(crate::operations::number_exponentiate(l, r)),
+        BinaryOp::BitwiseAnd => Value::number(f64::from(
+            crate::to_int32_number(l) & crate::to_int32_number(r),
+        )),
+        BinaryOp::BitwiseOr => Value::number(f64::from(
+            crate::to_int32_number(l) | crate::to_int32_number(r),
+        )),
+        BinaryOp::BitwiseXor => Value::number(f64::from(
+            crate::to_int32_number(l) ^ crate::to_int32_number(r),
+        )),
+        BinaryOp::Shl => Value::number(f64::from(
+            crate::to_int32_number(l) << (crate::to_uint32_number(r) & 0x1f),
+        )),
+        BinaryOp::Shr => Value::number(f64::from(
+            crate::to_int32_number(l) >> (crate::to_uint32_number(r) & 0x1f),
+        )),
+        BinaryOp::UShr => Value::number(f64::from(
+            crate::to_uint32_number(l) >> (crate::to_uint32_number(r) & 0x1f),
+        )),
+        BinaryOp::Lt => Value::boolean(l < r),
+        BinaryOp::Le => Value::boolean(l <= r),
+        BinaryOp::Gt => Value::boolean(l > r),
+        BinaryOp::Ge => Value::boolean(l >= r),
+        BinaryOp::Eq | BinaryOp::StrictEq => Value::boolean(l == r),
+        BinaryOp::Ne | BinaryOp::StrictNe => Value::boolean(l != r),
+        _ => unreachable!(),
+    };
+    Ok(Some(out))
 }

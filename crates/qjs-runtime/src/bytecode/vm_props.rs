@@ -1651,10 +1651,18 @@ pub(super) fn fast_number_binary(left: &Value, op: BinaryOp, right: &Value) -> O
 
 #[inline(never)]
 fn fast_number_rem_f64(left: f64, right: f64) -> f64 {
-    let li = left as u32;
+    let li = left as i32;
     let ri = right as i32;
-    if left.is_sign_positive() && (li as f64) == left && ri != 0 && (ri as f64) == right {
-        f64::from(li % ri.unsigned_abs())
+    if li >= 0 && (li as f64).to_bits() == left.to_bits() && ri != 0 && (ri as f64) == right {
+        let u = li as u32;
+        let d = ri.unsigned_abs();
+        if d.is_power_of_two() {
+            f64::from(u & (d - 1))
+        } else if d == 3 {
+            f64::from(u % 3)
+        } else {
+            f64::from(u % d)
+        }
     } else {
         number_remainder_cold(left, right)
     }

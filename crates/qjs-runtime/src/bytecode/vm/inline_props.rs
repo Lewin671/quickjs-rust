@@ -792,7 +792,7 @@ pub(super) fn try_fast_set_named<'s, 'c, const SLOW: bool>(
             }
         }
         let val_ref = regs.get(val_reg_r);
-        if val_is_local || !val_ref.is_heap_value() {
+        if !val_ref.is_heap_value() || val_is_local {
             let Some(receiver) = regs.get(obj_reg_r).as_object() else {
                 return false;
             };
@@ -812,7 +812,7 @@ pub(super) fn try_fast_set_named<'s, 'c, const SLOW: bool>(
             };
             if written {
                 if !obj_is_local {
-                    clear_slot(regs.get_mut(obj_reg_r));
+                    clear_slot_cold(regs.get_mut(obj_reg_r));
                 }
                 return true;
             }
@@ -837,7 +837,7 @@ pub(super) fn try_fast_set_named<'s, 'c, const SLOW: bool>(
             ) {
                 Ok(OwnDataPropertyWrite::Written) => {
                     if !obj_is_local {
-                        clear_slot(regs.get_mut(obj_reg_r));
+                        clear_slot_cold(regs.get_mut(obj_reg_r));
                     }
                     true
                 }
@@ -927,7 +927,7 @@ fn try_fast_set_named_general<'s, 'c, const SLOW: bool>(
         ) {
             Ok(OwnDataPropertyWrite::Written) => {
                 if !obj_is_local {
-                    clear_slot(&mut regs[obj_reg as usize]);
+                    clear_slot_cold(&mut regs[obj_reg as usize]);
                 }
                 true
             }
@@ -953,10 +953,10 @@ fn try_fast_set_named_general<'s, 'c, const SLOW: bool>(
     ) {
         if discard_res {
             if !val_is_local && val_is_heap {
-                clear_slot(&mut regs[val_reg as usize]);
+                clear_slot_cold(&mut regs[val_reg as usize]);
             }
             if !obj_is_local {
-                clear_slot(&mut regs[obj_reg as usize]);
+                clear_slot_cold(&mut regs[obj_reg as usize]);
             }
         } else {
             finish_set_named_keep_result(regs, dst, obj_reg, val_reg, !obj_is_local, val_is_local);

@@ -1701,9 +1701,9 @@ fn wave10_contiguous_call_local_and_global_miri() {
         }
         const rOverwrite = callG(4);
 
-        // 7. UpvalueCalleeCache: BORROWED_STATIC (hoisted fn & lexical const, 2-arg & 4-arg),
-        //    OWNED_STATIC (capturing sibling helpers, 2-arg & 4-arg), multi-iteration re-pinning
-        //    (fresh BindingCells per outer activation, zero ABA), and lexical const TDZ before init.
+        // 7. Immutable upvalue BorrowedStatic (hoisted fn & lexical const, 2-arg & 4-arg),
+        //    owned capturing sibling helpers (2-arg & 4-arg), fresh BindingCells per outer
+        //    activation, and lexical const TDZ before init.
         let rUpvCache = 0;
         let rConstTdz = 0;
         for (let iter = 1; iter <= 5; iter++) {
@@ -1810,38 +1810,6 @@ fn wave10_species_function_seeds_instanceof_and_gc() {
         assert_eq!(out, Value::string_from_utf8("true:true:true:true:5:6"));
         runtime.collect_garbage();
     } // triggers orphan teardown on Runtime::drop
-
-    // 2b. Multi-realm Bytecode reuse with UpvalueCalleeCache across dropped/recreated realms.
-    {
-        let program = qjs_parser::parse_script(
-            r#"
-            (function(seed) {
-                function add2(a, b) { return a + b; }
-                const add4 = (a, b, c, d) => a + b + c + d;
-                function mid(x) { return add2(x, seed) + add4(x, 1, 2, seed); }
-                let total = 0;
-                for (let i = 0; i < 4; i++) total += mid(i);
-                return total;
-            })(globalThis.seed);
-            "#,
-        )
-        .expect("parse upvalue cache script");
-        let bc = crate::compile_script(&program).expect("compile upvalue cache script");
-        let rt = crate::Runtime::new();
-        for round in 1..=4 {
-            let realm = rt.create_realm();
-            realm
-                .eval(&format!("globalThis.seed = {round};"))
-                .expect("set seed");
-            let out = realm.eval_bytecode_for_test(&bc).expect("eval bytecode");
-            let expected = (0..4)
-                .map(|i| (i + round) + (i + 1 + 2 + round))
-                .sum::<i32>() as f64;
-            assert_eq!(out, Value::number(expected));
-            drop(realm);
-            rt.collect_garbage();
-        }
-    }
 
     // 3. Zero-clone eval_instanceof_without_env: 1..5 hops, primitive LHS skipping getter,
     //    custom Symbol.hasInstance, and Symbol prototype throwing TypeError.
