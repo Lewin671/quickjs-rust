@@ -1,0 +1,63 @@
+{
+  "schema_version": 3,
+  "unit_kind": "leaf",
+  "artifact_type": "quickjs-performance-unit",
+  "unit_id": "t082-wave11",
+  "base_sha": "31445c5397a487c0a72cd94e135bbbd770d19b8a",
+  "queue": {
+    "candidate_sha": "31445c5397a487c0a72cd94e135bbbd770d19b8a",
+    "sha256": "9692810e33e05eaaac0743480d8a0cffe110770d3b14841af1c6af1a1c4481e5"
+  },
+  "priority": {
+    "mode": "queue",
+    "opportunity_ids": [
+      "development/d3-delaunay/tessellate"
+    ],
+    "rank_ceiling": 4,
+    "override_reason": null
+  },
+  "mechanism": {
+    "summary": "T082 Wave 11 (R4 clean mechanisms 1–5) on top of Q11 31445c53: (1) TypedArray Phase-1 inline property & method IC (`reg_code.rs`, `value/property.rs`, `named_property_cache/constants.rs`, `named_property_cache.rs`, `vm_props.rs`, `vm/inline_props.rs`): adds 1-byte ASCII pre-filtered `NamedGetSite::is_non_canonical_numeric`, `WeakAccessorState::is_alive()`, `Constant::Accessor { native_getter }` (`CacheData::has_cached_native_getter`, `read_outcome_in_domain`), `Vm::cached_typed_array_length_into`, and a 5-arg `#[cold] #[inline(never)] vm_props::fast_get_named_blocked_object_into` (deriving `realm.atoms()` internally to preserve `'frame: loop` codegen) serving TypedArray `.length` and non-canonical-numeric prototype properties/methods (e.g., `.subarray()`) inside Phase-1 dispatch without bailing to Phase-2; (2) Loop-span read-only upvalue promotion (`ir/slot_access.rs`, `ir/frame_template.rs`, `vm/unchecked/exec_frame_entry.rs`, `vm/unchecked/generator_fast.rs`, `vm/promoted_globals.rs`): tracks `ro_loop_min_pc..=ro_loop_max_pc` on `FrameTemplate` with `RO_UPVALUE_DEMOTE_LIMIT = 8` and `reset_ro_upvalue_demotes()`, charging 1 demote on pre-loop misses so early-exiting functions saturate cleanly while genuine hot loops stay armed and reset on in-loop `SegmentTag::Interrupt` or post-loop exit; (3) Zero-`Rc`-churn `BorrowedStatic` for `PLAN_GLOBAL_ISOLATED` callees (`exec_frame_calls.rs`, `exec_frame_calls_multi.rs`): admits `(is_immutable_upvalue || (plan & PLAN_GLOBAL_ISOLATED) != 0) && borrowed_static_callee_of(f)` to `BORROWED_CALLER_UPVALUE_FLAG`; (4) Zero-allocation entry-block `var`/`const`/`let` upvalue call fusion (`reg_lower/upvalue_call_fuse.rs`): fast-returns when a function contains no `Op::NewFunction | Op::NewClass`, computes scalar `entry_straight_line_end`, restricts non-`hoisted_function` entry-block initializers to `Op::NewFunction` whose `FrameTemplate` has `!tpl.uses_this()`, and runs a zero-allocation `has_stable_load && has_call` pre-scan before rewriting child `RegCode`; (5) T4 direct-leaf fast entry & cleanup (`vm.rs::eval_shared_stack_direct_leaf_inner`): pre-populates `frame_hdr.{bytecode,realm}` and clears 0/1/2 packed `written_ranges_hi` ranges directly with inline `clear_slot`. Preserves `run_frame_dispatch::<false>` hot-loop codegen (`12,144 B`, `+32 B` cold stub only, `189` spills, `87` `movabsq`, `0` `canon_nan`) and zero growth in `try_fast_global_op_promoted` / `try_fast_return` / `try_fast_call_local_slow` / `fast_get_named_non_object_into`.",
+    "generality": "General ECMA-262 TypedArray exotic property/prototype inline caching (preserving CanonicalNumericIndexString and detached/resizable buffer semantics), loop-span read-only upvalue promotion hysteresis, zero-`Rc`-churn borrowed static callees for global-isolated functions, entry-block function-binding call lowering, and direct-leaf frame entry/cleanup. Zero benchmark names, source shapes, bytecode templates, unauthorized unsafe outside `bytecode/vm/unchecked/**`, or new dependencies.",
+    "semantic_risks": [
+      "TypedArray Phase-1 IC must reject canonical numeric index strings (`is_non_canonical_numeric`), detached or out-of-bounds resizable ArrayBuffers (`cached_typed_array_length_into`), custom/shadowed `%TypedArray%.prototype.length` getters (`has_cached_native_getter` + weak accessor liveness), and global-promoted TypedArrays (`!is_global_promoted()`).",
+      "Loop-span RO upvalue promotion must preserve exact invalidation on any captured-cell mutation or bailout, saturate after `RO_UPVALUE_DEMOTE_LIMIT = 8` pre-loop misses without infinite promotion thrashing, and only reset `ro_upvalue_demotes` on verified in-loop interrupts or post-loop exits.",
+      "`PLAN_GLOBAL_ISOLATED` `BORROWED_CALLER_UPVALUE_FLAG` admission must guarantee the callee cannot overwrite its own captured binding cell or observe mutable parent upvalue aliasing; verified under Miri including IIFE mutable-capture + `valueOf()` re-entrancy.",
+      "Entry-block upvalue call fusion must exclude control-flow merge targets (`entry_straight_line_end`), native/non-`NewFunction` initializers, and `this`-using functions (`!tpl.uses_this()`) so sloppy-mode `this` and constructor calls never route through `CallLocal`."
+    ]
+  },
+  "profile_evidence": [
+    {
+      "source": "dev-d3-delaunay-tessellate/receipt.json",
+      "sha256": "5b64aae5ce315ce628e626f3fdcce7cf9b811bf813c60cb899eb4c8543254e50",
+      "base_sha": "31445c5397a487c0a72cd94e135bbbd770d19b8a",
+      "opportunity_ids": [
+        "development/d3-delaunay/tessellate"
+      ],
+      "inclusive_fraction": 0.685,
+      "shared_cost": "Q11 #3 development opportunity (1.0846x NG at 31445c53, binary a2e9f603...) with 320 / 467 (68.5%) inclusive samples in `Vm::dispatch` (`163` in `run_frame_dispatch`, `60` in `try_fast_get_prop`, and `~146 / 467` exiting Phase 1 on TypedArray `.length` / `.subarray()` reads); pre-freeze iMac screen R4 `20261216T070858Z-t082-wave11-screen-r4` (`b5ffc2ba`) measured `development/d3-delaunay/tessellate` `0.8590x` wall (`[0.8531, 0.8730]`) / `0.8812x` insns (`-12.2%` below `1/wall_band = 0.9812x`, projecting to `~0.932x` NG), `external/sunspider-1.0/crypto-sha1` `0.9273x` wall / `0.9274x` insns, `external/jetstream3-js-subset/gaussian-blur` `0.9418x` wall / `0.9501x` insns, `external/sunspider-1.0/3d-morph` `0.9814x` wall / `0.9792x` insns, `sentinel/recursive_call_tree` `0.9654x` wall / `0.9984x` insns, `development/immutable/persistent` `1.00033x` insns, and 0 / 87 instruction alerts (`> 1.01000`, max `1.00321x`)."
+    }
+  ],
+  "fast_gate": {
+    "target_ids": [
+      "development/d3-delaunay/tessellate"
+    ],
+    "target_max_candidate_over_base": 0.95,
+    "max_attempts": 2
+  },
+  "promotion_gate": {
+    "require_complete_broad": true,
+    "require_complete_external": true,
+    "require_test262_zero_gap": true
+  },
+  "layout_gate": {
+    "policy_path": "benchmarks/policies/imac-x86_64-rust1.95-fat1-layout-v8.json",
+    "policy_sha256": "639016daf92c61fb3b4c4c16030148127627fa819bf4441465313cf5701bebb5",
+    "mechanism_class": "cpu-work",
+    "memory_wall_targets": [],
+    "panel_required": true,
+    "panel_pairs": 5,
+    "held_out_pairs": 30,
+    "formal_blocks": 30
+  }
+}
