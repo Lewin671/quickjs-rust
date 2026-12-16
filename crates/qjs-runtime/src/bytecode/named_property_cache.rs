@@ -1485,6 +1485,56 @@ impl CacheData {
             }
         })?
     }
+    pub(super) fn has_cached_native_getter(
+        &self,
+        value: &Value,
+        expected: crate::function::NativeFunction,
+    ) -> bool {
+        value
+            .with_named_target(|t| {
+                if let Some(entry) = self.hot_mono() {
+                    if (entry.flags & 7) != ACCESSOR {
+                        return false;
+                    }
+                    if !entry.matches(t) {
+                        count_event(t, Event::Miss);
+                        return false;
+                    }
+                    if entry
+                        .chain
+                        .as_deref()
+                        .and_then(|c| c.constant.as_ref())
+                        .is_some_and(|c| c.has_native_getter(expected))
+                    {
+                        #[cfg(debug_assertions)]
+                        self.verify_hot(entry, t);
+                        count_event(t, Event::Hit);
+                        return true;
+                    }
+                    return false;
+                }
+                let state = self.state.borrow();
+                let Some(entry) = state.entries.find(t, &self.first) else {
+                    return false;
+                };
+                if (entry.flags & 7) != ACCESSOR {
+                    return false;
+                }
+                if entry
+                    .chain
+                    .as_deref()
+                    .and_then(|c| c.constant.as_ref())
+                    .is_some_and(|c| c.has_native_getter(expected))
+                {
+                    #[cfg(debug_assertions)]
+                    self.verify_entry(&state, entry, t);
+                    count_event(t, Event::Hit);
+                    return true;
+                }
+                false
+            })
+            .unwrap_or(false)
+    }
     pub(super) fn accessor(&self, value: &Value) -> Option<Property> {
         value.with_named_target(|t| {
             if let Some(entry) = self.hot_mono() {
@@ -1547,8 +1597,16 @@ impl CacheData {
         })?
     }
     pub(super) fn read_outcome(&self, value: &Value, name: &str) -> Option<ReadOutcome> {
+        self.read_outcome_in_domain(value, name, None)
+    }
+    pub(super) fn read_outcome_in_domain(
+        &self,
+        value: &Value,
+        name: &str,
+        site_domain: Option<&AtomDomain>,
+    ) -> Option<ReadOutcome> {
         let name_js = crate::JsString::from(name);
-        value.with_named_target(|t| self.read_target(t, &name_js, None, None))?
+        value.with_named_target(|t| self.read_target(t, &name_js, None, site_domain))?
     }
     #[cfg(test)]
     pub(super) fn read_object(&self, object: &ObjectRef, name: &str) -> Option<Value> {

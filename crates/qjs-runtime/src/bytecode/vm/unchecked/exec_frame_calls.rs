@@ -297,7 +297,7 @@ impl<'c> ExecCtx<'c> {
                         };
                         if let Some(borrowed_slot) = self_borrowed_slot {
                             FastCapturedCallee::SelfRecursive(borrowed_slot)
-                        } else if is_immutable_upvalue
+                        } else if (is_immutable_upvalue || (plan & PLAN_GLOBAL_ISOLATED) != 0)
                             && let Some(desc) = borrowed_static_callee_of(f)
                         {
                             FastCapturedCallee::BorrowedStatic(desc)

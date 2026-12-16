@@ -95,18 +95,16 @@ pub(super) fn compute_promote_ro_upvalues(
     insts: &[crate::bytecode::reg_code::RegInst],
     received_upvalues_len: usize,
     received_upvalue_mask: u128,
-) -> bool {
+) -> Option<(u32, u32)> {
     use crate::bytecode::reg_code::{
         FLAG_BIN_LHS_LOCAL, FLAG_BIN_RHS_LOCAL, FLAG_CALL_ARG0_TEMP, FLAG_CALL_ARG1_TEMP,
         FLAG_CMP_LHS_LOCAL, FLAG_CMP_RHS_LOCAL, FLAG_SRC_LOCAL, FLAG_UNARY_SRC_LOCAL, RegOp,
     };
     if received_upvalues_len == 0 || received_upvalues_len > 8 || (received_upvalue_mask >> 64) != 0
     {
-        return false;
+        return None;
     }
-    let Some((min_loop, max_loop)) = backward_branch_loop_span(insts) else {
-        return false;
-    };
+    let (min_loop, max_loop) = backward_branch_loop_span(insts)?;
     let ro_mask = received_upvalue_mask as u64;
     let has_ro = |slot: u16| slot < 64 && (ro_mask & (1_u64 << slot)) != 0;
     let mut reads_ro = false;
@@ -144,10 +142,10 @@ pub(super) fn compute_promote_ro_upvalues(
             | RegOp::EnterTry
             | RegOp::Throw
             | RegOp::DeleteIdent
-            | RegOp::DeleteProp => return false,
+            | RegOp::DeleteProp => return None,
             RegOp::BinaryGlobal => {
                 if inst.imm >= 2 {
-                    return false;
+                    return None;
                 }
                 let rhs_kind = inst.flags >> 5;
                 if (rhs_kind == 1 && has_ro(inst.c)) || (rhs_kind == 3 && has_ro(inst.b)) {
@@ -175,7 +173,7 @@ pub(super) fn compute_promote_ro_upvalues(
             RegOp::CallResolvedGuardedMathUnary
                 if (inst.imm & crate::bytecode::reg_code::FUSED_GLOBAL_MATH_BIT) != 0 =>
             {
-                return false;
+                return None;
             }
             RegOp::Add | RegOp::Sub | RegOp::Mul | RegOp::Binary
                 if ((inst.flags & FLAG_BIN_LHS_LOCAL) != 0 && has_ro(inst.b))
@@ -232,7 +230,7 @@ pub(super) fn compute_promote_ro_upvalues(
             _ => {}
         }
     }
-    reads_ro
+    reads_ro.then_some((min_loop as u32, max_loop as u32))
 }
 
 pub(super) fn compute_promote_extra_globals(

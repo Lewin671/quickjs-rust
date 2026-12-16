@@ -339,16 +339,19 @@ pub(in crate::bytecode::vm) const fn op_spec(op: RegOp) -> OpSpec {
         | RegOp::Await
         | RegOp::YieldDelegate => OpSpec::TERMINATOR,
 
+        RegOp::LoadGlobal | RegOp::StoreGlobalStrict => {
+            OpSpec::new(F::Reg, F::Other, F::Other, I::Other, false)
+        }
+        RegOp::StoreGlobalSloppy | RegOp::StoreLocalOrGlobalSloppy => {
+            OpSpec::new(F::Reg, F::Reg, F::Other, I::Other, false)
+        }
+
         // --- Other cold / segment-exit opcodes (checked in OOL / frame handlers) ---
         RegOp::LoadLocalOrUndefined
         | RegOp::LoadNewTarget
         | RegOp::AppendStringLiteralLocal
         | RegOp::AppendStringLiteralGlobal
         | RegOp::DefineGlobalVar
-        | RegOp::LoadGlobal
-        | RegOp::StoreGlobalStrict
-        | RegOp::StoreGlobalSloppy
-        | RegOp::StoreLocalOrGlobalSloppy
         | RegOp::UpdateGlobal
         | RegOp::TypeofGlobal
         | RegOp::DeleteIdent

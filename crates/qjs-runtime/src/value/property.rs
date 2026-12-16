@@ -40,6 +40,11 @@ pub(crate) struct Property {
 #[derive(Clone, Debug)]
 pub(crate) struct WeakAccessorState(std::rc::Weak<AccessorState>);
 impl WeakAccessorState {
+    #[inline(always)]
+    pub(crate) fn is_alive(&self) -> bool {
+        self.0.strong_count() > 0
+    }
+
     pub(crate) fn upgrade(&self, enumerable: bool, configurable: bool) -> Option<Property> {
         Some(Property::from_shared_accessors(
             self.0.upgrade()?,

@@ -379,7 +379,7 @@ pub(in crate::bytecode::vm) fn resume_fast_generator_segment<
     }
 
     if promoted_ro_count.get() != 0 {
-        demote_promoted_ro_frames(storage, None, exit_tag == SegmentTag::Miss);
+        demote_promoted_ro_frames(storage, None, exit_tag, exit_pc);
     }
 
     debug_assert!(

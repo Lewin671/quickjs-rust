@@ -1069,6 +1069,46 @@ impl<'s, 'c> NonTermInst<'s, 'c> {
         unsafe { &*self.ptr }
     }
 
+    /// Returns `(op, verified_reg_a, global_cache_idx)` when `self` is one of
+    /// the verified global load/store ops (`LoadGlobal`, `StoreGlobalStrict`,
+    /// `StoreGlobalSloppy`, `StoreLocalOrGlobalSloppy`).
+    #[inline(always)]
+    pub(in crate::bytecode::vm) fn global_reg_a_if_load_or_store(
+        &self,
+    ) -> Option<(RegOp, Reg<'s>, usize)> {
+        const {
+            assert!(matches!(op_spec(RegOp::LoadGlobal).a, FieldKind::Reg));
+            assert!(matches!(
+                op_spec(RegOp::StoreGlobalStrict).a,
+                FieldKind::Reg
+            ));
+            assert!(matches!(
+                op_spec(RegOp::StoreGlobalSloppy).a,
+                FieldKind::Reg
+            ));
+            assert!(matches!(
+                op_spec(RegOp::StoreLocalOrGlobalSloppy).a,
+                FieldKind::Reg
+            ));
+        }
+        let raw = self.raw();
+        if matches!(
+            raw.op,
+            RegOp::LoadGlobal
+                | RegOp::StoreGlobalStrict
+                | RegOp::StoreGlobalSloppy
+                | RegOp::StoreLocalOrGlobalSloppy
+        ) {
+            Some((
+                raw.op,
+                Reg(usize::from(raw.a), self.brand),
+                raw.imm as usize,
+            ))
+        } else {
+            None
+        }
+    }
+
     #[inline(always)]
     pub(super) fn step(&self) -> PcStep<'s> {
         PcStep {

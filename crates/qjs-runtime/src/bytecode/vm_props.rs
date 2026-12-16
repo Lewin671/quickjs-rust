@@ -481,6 +481,63 @@ impl Vm<'_, '_> {
         self.with_context(|env| direct_leaf_getter(receiver, key, env))
     }
 
+    /// Phase-1 TypedArray `.length` IC fast path writing directly into `dst`:
+    /// verifies the cached `%TypedArray%.prototype.length` native getter without
+    /// cloning `Property` / upgrading `Weak`s on warm mono or poly hits, warms
+    /// the cache on first access, serves shadowed own data properties, and
+    /// declines custom JS getters to Phase 2.
+    #[inline(never)]
+    pub(in crate::bytecode) fn cached_typed_array_length_into(
+        domain: &crate::property::atom::AtomDomain,
+        value: &Value,
+        object: &ObjectRef,
+        cache: &NamedPropertyCache,
+        dst: &mut Value,
+    ) -> bool {
+        if cache.has_cached_native_getter(value, NativeFunction::TypedArrayPrototypeLength) {
+            super::frame_bank::store_number_slot(
+                dst,
+                crate::typed_array::typed_array_length(object) as f64,
+            );
+            return true;
+        }
+        if let Some(property) = cache.accessor(value) {
+            if matches!(
+                property.getter().as_ref().map(|v| v.view()),
+                Some(crate::ValueView::Function(getter))
+                    if getter.native_kind() == Some(NativeFunction::TypedArrayPrototypeLength)
+            ) {
+                super::frame_bank::store_number_slot(
+                    dst,
+                    crate::typed_array::typed_array_length(object) as f64,
+                );
+                return true;
+            }
+            return false;
+        }
+        use super::named_property_cache::ReadOutcome;
+        match cache.read_outcome_in_domain(value, "length", Some(domain)) {
+            Some(ReadOutcome::Value(v)) => {
+                super::frame_bank::store_slot(dst, v);
+                true
+            }
+            Some(ReadOutcome::Accessor(property))
+                if matches!(
+                    property.getter().as_ref().map(|v| v.view()),
+                    Some(crate::ValueView::Function(getter))
+                        if getter.native_kind() == Some(NativeFunction::TypedArrayPrototypeLength)
+                ) =>
+            {
+                super::frame_bank::store_number_slot(
+                    dst,
+                    crate::typed_array::typed_array_length(object) as f64,
+                );
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// The IC proves the current accessor before this side-effect-free builtin
     /// shortcut; custom accessors still execute through the ordinary call path.
     #[inline(never)]
@@ -489,6 +546,11 @@ impl Vm<'_, '_> {
         object: &ObjectRef,
         cache: &NamedPropertyCache,
     ) -> Option<Value> {
+        if cache.has_cached_native_getter(value, NativeFunction::TypedArrayPrototypeLength) {
+            return Some(Value::number(
+                crate::typed_array::typed_array_length(object) as f64,
+            ));
+        }
         if let Some(property) = cache.accessor(value) {
             return matches!(
                 property.getter().as_ref().map(|v| v.view()),

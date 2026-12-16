@@ -603,6 +603,7 @@ pub(super) struct NamedGetSite {
     pub(super) cache: NamedPropertyCache,
     pub(super) is_length: bool,
     pub(super) is_non_index: bool,
+    pub(super) is_non_canonical_numeric: bool,
 }
 
 impl NamedGetSite {
@@ -611,6 +612,8 @@ impl NamedGetSite {
         let is_non_index = !is_length
             && crate::string::canonical_string_index(&key).is_none()
             && crate::array_index_property_key(&key).is_none();
+        let is_non_canonical_numeric =
+            !is_length && crate::typed_array::canonical_numeric_index(&key).is_none();
         let js_key = JsString::from(&*key);
         Self {
             #[cfg(test)]
@@ -620,6 +623,7 @@ impl NamedGetSite {
             cache,
             is_length,
             is_non_index,
+            is_non_canonical_numeric,
         }
     }
 }

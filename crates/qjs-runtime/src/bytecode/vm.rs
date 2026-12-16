@@ -253,7 +253,17 @@ fn eval_shared_stack_direct_leaf_inner(
     let Some(func) = callee.as_function() else {
         unreachable!("eval_shared_stack_direct_leaf requires a Function callee");
     };
-    let (num_regs, uses_this, lexical_this, copy_count, contiguous_param_base) = {
+    let (
+        num_regs,
+        uses_this,
+        lexical_this,
+        copy_count,
+        contiguous_param_base,
+        bc_ptr,
+        realm_ptr,
+        written_range_count,
+        written_ranges_hi,
+    ) = {
         let bc = func.bytecode.as_deref().expect("checked template bytecode");
         let tpl = bc.frame_template().expect("checked frame template");
         (
@@ -262,6 +272,10 @@ fn eval_shared_stack_direct_leaf_inner(
             func.lexical_this,
             arguments.len().min(tpl.param_slots.len()),
             tpl.contiguous_param_base,
+            std::ptr::from_ref(bc),
+            std::ptr::from_ref(func.creation_realm()),
+            tpl.written_range_count,
+            tpl.written_ranges_hi,
         )
     };
     let width = if lazy_args {
@@ -398,7 +412,10 @@ fn eval_shared_stack_direct_leaf_inner(
                 lexical_this,
             )?;
             let top = runtime.active_storage.frames.len() - 1;
-            runtime.active_storage.frames[top].active_ptr = act_ptr;
+            let frame_hdr = &mut runtime.active_storage.frames[top];
+            frame_hdr.active_ptr = act_ptr;
+            frame_hdr.bytecode = bc_ptr;
+            frame_hdr.realm = realm_ptr;
             let inline_ok = stage_t4_arguments(
                 &mut runtime.active_storage,
                 top,
@@ -448,17 +465,33 @@ fn eval_shared_stack_direct_leaf_inner(
                     Value::undefined(),
                 );
                 let (before_frame, frame_tail) = storage.registers.split_at_mut(callee_base);
-                let bc = before_frame[callee_base - PREFIX]
-                    .as_function()
-                    .expect("T4 callee function")
-                    .bytecode
-                    .as_deref()
-                    .expect("T4 callee bytecode");
-                super::frame_bank::clear_written(
-                    &mut frame_tail[..num_regs],
-                    &bc.reg_code.written_ranges,
-                    false,
-                );
+                if written_range_count == 0 {
+                    // Nothing written in frame registers.
+                } else if u32::from(written_range_count)
+                    == super::frame_bank::WRITTEN_RANGE_COUNT_MANY
+                {
+                    let bc = before_frame[callee_base - PREFIX]
+                        .as_function()
+                        .expect("T4 callee function")
+                        .bytecode
+                        .as_deref()
+                        .expect("T4 callee bytecode");
+                    super::frame_bank::clear_written(
+                        &mut frame_tail[..num_regs],
+                        &bc.reg_code.written_ranges,
+                        false,
+                    );
+                } else {
+                    let wr = ((written_ranges_hi >> 32) as u32).to_ne_bytes();
+                    for slot in &mut frame_tail[usize::from(wr[0])..usize::from(wr[1])] {
+                        super::frame_bank::clear_slot_cold(slot);
+                    }
+                    if written_range_count == 2 {
+                        for slot in &mut frame_tail[usize::from(wr[2])..usize::from(wr[3])] {
+                            super::frame_bank::clear_slot_cold(slot);
+                        }
+                    }
+                }
                 if lazy_args && width > num_regs {
                     for slot in &mut frame_tail[num_regs..width] {
                         super::frame_bank::clear_slot(slot);

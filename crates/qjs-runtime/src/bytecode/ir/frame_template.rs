@@ -74,6 +74,8 @@ pub(in crate::bytecode) struct FrameTemplate {
     pub(in crate::bytecode) fast_assign_locals: u128,
     pub(in crate::bytecode) base_authoritative_slots: u128,
     pub(in crate::bytecode) all_locals_mask: u128,
+    pub(in crate::bytecode) ro_loop_min_pc: u32,
+    pub(in crate::bytecode) ro_loop_max_pc: u32,
     pub(in crate::bytecode) ro_upvalue_demotes: Cell<u8>,
     pub(in crate::bytecode) clean_active: ActiveFrameCache,
     pub(in crate::bytecode) clean_active_init_mutable: ActiveFrameCache,
@@ -134,6 +136,11 @@ impl FrameTemplate {
             self.ro_upvalue_demotes
                 .set(cur.saturating_add(delta).min(RO_UPVALUE_DEMOTE_LIMIT));
         }
+    }
+
+    #[inline(always)]
+    pub(in crate::bytecode) fn reset_ro_upvalue_demotes(&self) {
+        self.ro_upvalue_demotes.set(0);
     }
 
     pub(super) fn compute(bc: &Bytecode) -> Option<Box<Self>> {
@@ -415,13 +422,17 @@ impl FrameTemplate {
             && !has_inline_cells
             && lazy_arguments_slot.is_none()
             && slot_access::is_reg_code_global_isolated(&bc.reg_code.insts);
-        let promote_ro_upvalues = !has_inline_cells
-            && lazy_arguments_slot.is_none()
-            && slot_access::compute_promote_ro_upvalues(
+        let ro_loop_span = if !has_inline_cells && lazy_arguments_slot.is_none() {
+            slot_access::compute_promote_ro_upvalues(
                 &bc.reg_code.insts,
                 received_upvalues.len(),
                 received_upvalue_mask,
-            );
+            )
+        } else {
+            None
+        };
+        let promote_ro_upvalues = ro_loop_span.is_some();
+        let (ro_loop_min_pc, ro_loop_max_pc) = ro_loop_span.unwrap_or((u32::MAX, 0));
         let static_active_safe = static_active_base && !promote_ro_upvalues;
         let promote_extra_globals = !has_dynamic_scope
             && !has_inline_cells
@@ -517,6 +528,8 @@ impl FrameTemplate {
             fast_assign_locals,
             base_authoritative_slots,
             all_locals_mask,
+            ro_loop_min_pc,
+            ro_loop_max_pc,
             ro_upvalue_demotes: Cell::new(0),
             clean_active,
             clean_active_init_mutable,

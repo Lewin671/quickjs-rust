@@ -157,8 +157,11 @@ pub(super) unsafe fn commit_switched_frames_cold(
 pub(super) fn demote_promoted_ro_frames(
     storage: &mut FrameStorage,
     skip_idx: Option<usize>,
-    is_miss: bool,
+    exit_tag: SegmentTag,
+    exit_pc: usize,
 ) {
+    let is_miss = exit_tag == SegmentTag::Miss;
+    let is_interrupt = exit_tag == SegmentTag::Interrupt;
     let len = storage.frames.len();
     for idx in 0..len {
         if skip_idx == Some(idx) {
@@ -176,18 +179,44 @@ pub(super) fn demote_promoted_ro_frames(
         let tpl = unsafe { (&*bc_ptr).frame_template() };
         if let Some(tpl) = tpl {
             clear_ro_upvalues_slice(&mut storage.registers[base..base + width], tpl);
-            let strip = if is_miss {
-                PROMOTED_RO_UPVALUES | PROMOTE_RO_UPVALUES
+            let is_top = idx + 1 == len;
+            let frame_pc = if is_top {
+                exit_pc as u32
             } else {
+                storage.frames[idx].pc
+            };
+            let strip = if is_miss {
+                if frame_pc < tpl.ro_loop_min_pc {
+                    // Pre-loop prologue miss (e.g. setup/padding before entering
+                    // the loop): keep `PROMOTE_RO_UPVALUES` armed and charge zero
+                    // demotes so the frame re-promotes at loop entry.
+                    PROMOTED_RO_UPVALUES
+                } else if frame_pc > tpl.ro_loop_max_pc {
+                    // Post-loop epilogue miss: loop already completed cleanly.
+                    if is_top {
+                        tpl.reset_ro_upvalue_demotes();
+                    }
+                    PROMOTED_RO_UPVALUES | PROMOTE_RO_UPVALUES
+                } else {
+                    if is_top {
+                        tpl.note_ro_upvalue_demote(1);
+                    }
+                    PROMOTED_RO_UPVALUES | PROMOTE_RO_UPVALUES
+                }
+            } else {
+                if is_interrupt
+                    && is_top
+                    && tpl.ro_loop_min_pc <= frame_pc
+                    && frame_pc <= tpl.ro_loop_max_pc
+                {
+                    tpl.reset_ro_upvalue_demotes();
+                }
                 PROMOTED_RO_UPVALUES
             };
             let frame = &mut storage.frames[idx];
             frame.flags &= !strip;
             if (frame.flags & EXEC_STATIC_ACTIVE) != 0 {
                 frame.active_ptr = std::ptr::from_ref(&tpl.clean_active).cast_mut();
-            }
-            if is_miss && idx + 1 == len {
-                tpl.note_ro_upvalue_demote(1);
             }
         }
     }
@@ -670,7 +699,8 @@ pub(in crate::bytecode::vm) fn enter_fast_segment<
             } else {
                 None
             },
-            exit_tag == SegmentTag::Miss,
+            exit_tag,
+            exit_pc,
         );
     }
 

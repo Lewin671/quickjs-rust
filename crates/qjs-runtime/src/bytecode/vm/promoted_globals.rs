@@ -725,9 +725,32 @@ impl Vm<'_, '_> {
                 && let Some(tpl) = bc.frame_template()
             {
                 clear_ro_upvalues_slice(&mut frame_tail[..frame_width], tpl);
-                if exit_tag == SegmentTag::Miss && !nested_exit {
-                    storage.frames[top_idx].flags &= !PROMOTE_RO_UPVALUES;
-                    tpl.note_ro_upvalue_demote(1);
+                let miss_pc = if !nested_exit {
+                    exit_pc as u32
+                } else {
+                    frame_pc
+                };
+                if exit_tag == SegmentTag::Miss {
+                    if miss_pc < tpl.ro_loop_min_pc {
+                        // Pre-loop prologue miss: keep `PROMOTE_RO_UPVALUES` armed
+                        // so the frame re-promotes when entering the loop.
+                    } else if miss_pc > tpl.ro_loop_max_pc {
+                        storage.frames[top_idx].flags &= !PROMOTE_RO_UPVALUES;
+                        if !nested_exit {
+                            tpl.reset_ro_upvalue_demotes();
+                        }
+                    } else {
+                        storage.frames[top_idx].flags &= !PROMOTE_RO_UPVALUES;
+                        if !nested_exit {
+                            tpl.note_ro_upvalue_demote(1);
+                        }
+                    }
+                } else if exit_tag == SegmentTag::Interrupt
+                    && !nested_exit
+                    && tpl.ro_loop_min_pc <= miss_pc
+                    && miss_pc <= tpl.ro_loop_max_pc
+                {
+                    tpl.reset_ro_upvalue_demotes();
                 }
             }
         }
@@ -1232,5 +1255,46 @@ mod tests {
             ),
             Value::boolean(true)
         );
+
+        // 15. Loop-span RO upvalue promotion survives pre-loop and post-loop misses
+        //     without saturating `RO_UPVALUE_DEMOTE_LIMIT`.
+        {
+            let runtime = Runtime::new();
+            let realm = runtime.create_realm();
+            let fval = realm
+                .eval(
+                    r#"
+                    function helper(x, y) { return (x + y) | 0; }
+                    function work(arr) {
+                        arr[arr.length + 5] = 1;
+                        var scratch = Array(8);
+                        var acc = 0;
+                        for (var i = 0; i < 16; i++) {
+                            scratch[i & 7] = helper(i, 3);
+                            acc = helper(acc, scratch[i & 7]);
+                        }
+                        return Array(acc, scratch[0]);
+                    }
+                    var sum = 0;
+                    for (var r = 0; r < 8; r++) {
+                        sum += work([1, 2])[0];
+                    }
+                    if (sum !== 8 * 168) throw new Error("bad sum: " + sum);
+                    work;
+                    "#,
+                )
+                .expect("loop-span ro promotion");
+            let f = fval.as_function().expect("function");
+            let tpl = f
+                .bytecode
+                .as_deref()
+                .expect("bc")
+                .frame_template()
+                .expect("tpl");
+            assert!(
+                tpl.ro_upvalue_promotion_enabled(),
+                "pre-loop and post-loop misses must not saturate RO_UPVALUE_DEMOTE_LIMIT"
+            );
+        }
     }
 }

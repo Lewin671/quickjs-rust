@@ -264,23 +264,22 @@ pub(super) fn try_fast_get_named_op<'s, const SLOW: bool>(
                     break 'hit Value::number(text.len_units() as f64);
                 }
             }
-            if let Some(receiver) = obj_ref.as_object() {
-                if !receiver.blocks_inline_object_read() {
-                    match site.cache.get_mono_own_shared(domain, receiver) {
-                        MonoOwnSharedGet::Hit(v) => break 'hit v,
-                        MonoOwnSharedGet::MonoMiss => return false,
-                        MonoOwnSharedGet::NonMono => {
-                            break 'written site.cache.get_slow_into(
-                                domain,
-                                Some(meta.bytecode()),
-                                Some(site.name),
-                                receiver,
-                                dst_slot,
-                            );
-                        }
+            if let Some(receiver) = obj_ref.as_object()
+                && !receiver.blocks_inline_object_read()
+            {
+                match site.cache.get_mono_own_shared(domain, receiver) {
+                    MonoOwnSharedGet::Hit(v) => break 'hit v,
+                    MonoOwnSharedGet::MonoMiss => return false,
+                    MonoOwnSharedGet::NonMono => {
+                        break 'written site.cache.get_slow_into(
+                            domain,
+                            Some(meta.bytecode()),
+                            Some(site.name),
+                            receiver,
+                            dst_slot,
+                        );
                     }
                 }
-                return false;
             }
             if obj_ref.is_heap_value() {
                 break 'written fast_get_named_non_object_into(
@@ -436,7 +435,8 @@ pub(super) fn fast_get_named_hot_into(
         crate::ValueView::Object(receiver) if !receiver.blocks_inline_object_read() => site
             .cache
             .get_hot_own_shared_into(domain, Some(bytecode), Some(site.name), receiver, dst),
-        crate::ValueView::Array(_)
+        crate::ValueView::Object(_)
+        | crate::ValueView::Array(_)
         | crate::ValueView::Function(_)
         | crate::ValueView::Map(_)
         | crate::ValueView::Set(_)
@@ -602,6 +602,19 @@ fn fast_get_named_method_into(
 ) -> bool {
     let receiver = match object.view() {
         crate::ValueView::Object(receiver) if !receiver.blocks_inline_object_read() => receiver,
+        crate::ValueView::Object(receiver)
+            if site.is_non_canonical_numeric
+                && receiver.is_typed_array_exotic()
+                && !receiver.is_global_promoted() =>
+        {
+            return site.cache.get_slow_into(
+                domain,
+                Some(bytecode),
+                Some(site.name),
+                receiver,
+                dst,
+            );
+        }
         crate::ValueView::String(_) if site.is_non_index => {
             let Some(proto) = realm.string_prototype_ref() else {
                 return false;
@@ -1851,11 +1864,25 @@ pub(super) fn try_fast_get_prop<'s, 'c, const SLOW: bool>(
         let Some(index) = array_index_from_number(number) else {
             return false;
         };
-        if index >= crate::value::MAX_DENSE_STORAGE_LENGTH {
-            return false;
-        }
         let obj_ref = regs.get(obj_reg);
-        let value = if let Some(elements) = obj_ref.as_array() {
+        let value = if let Some(object) = obj_ref.as_object() {
+            if let Some(value) = crate::typed_array::try_read_index_value_fast(object, index) {
+                value
+            } else if index < crate::value::MAX_DENSE_STORAGE_LENGTH
+                && let Some(value) = read_computed_number_prop_fallback(
+                    frame.realm(),
+                    frame.domain(),
+                    obj_ref,
+                    index,
+                )
+            {
+                value
+            } else {
+                return false;
+            }
+        } else if index >= crate::value::MAX_DENSE_STORAGE_LENGTH {
+            return false;
+        } else if let Some(elements) = obj_ref.as_array() {
             if let Some(value) = elements.direct_dense_index_value(index) {
                 value
             } else if let Some(value) =
@@ -1870,16 +1897,6 @@ pub(super) fn try_fast_get_prop<'s, 'c, const SLOW: bool>(
                 return false;
             };
             Value::string(crate::JsString::from_code_unit(u))
-        } else if let Some(object) = obj_ref.as_object() {
-            if let Some(value) = crate::typed_array::try_read_index_value_fast(object, index) {
-                value
-            } else if let Some(value) =
-                read_computed_number_prop_fallback(frame.realm(), frame.domain(), obj_ref, index)
-            {
-                value
-            } else {
-                return false;
-            }
         } else {
             return false;
         };
@@ -1926,6 +1943,18 @@ fn fast_get_named_non_object_into(
     dst: &mut Value,
 ) -> bool {
     match object.view() {
+        crate::ValueView::Object(receiver)
+            if receiver.is_typed_array_exotic() && !receiver.is_global_promoted() =>
+        {
+            if site.is_length {
+                Vm::cached_typed_array_length_into(domain, object, receiver, &site.cache, dst)
+            } else if site.is_non_canonical_numeric {
+                site.cache
+                    .get_slow_into(domain, Some(bytecode), Some(site.name), receiver, dst)
+            } else {
+                false
+            }
+        }
         crate::ValueView::Function(func) => site.cache.get_function_into(func, dst),
         crate::ValueView::Array(_) | crate::ValueView::Map(_) | crate::ValueView::Set(_) => {
             site.cache.get_value_into(object, dst)

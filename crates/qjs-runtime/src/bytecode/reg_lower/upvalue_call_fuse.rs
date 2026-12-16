@@ -342,15 +342,27 @@ fn collect_descendant_written_parent_locals(code: &[Op]) -> Option<u128> {
 ///
 /// Always returns `0` for `global_scope`, dynamic scope trees (`eval`/`with`),
 /// or functions with non-trivial parameter prologues (`prologue_end > 0`), and
-/// never admits `let`/`const` lexicals.
-pub(super) fn compute_hoisted_readonly_locals_mask(
+/// Computes per-local stability start PCs (`0..128`) for unaliased non-global,
+/// non-dynamic functions without parameter-expression prologues.
+///
+/// For each local `slot < 128`, `stable_from_pc[slot]` is:
+/// - `0` when the local is never written/cleared after frame entry or hoisted
+///   function/var prologue (including non-TDZ `var` bindings with a single
+///   `InitStore` in the non-suspending entry straight-line prefix).
+/// - `init_pc + 1` when a lexical `const`/`let` binding has zero writes/clears
+///   and a single `InitStore` at `init_pc < entry_straight_line_end` in a
+///   non-suspending function: `init_pc` strictly dominates every `op_pc > init_pc`,
+///   so any closure instantiated at `op_pc > init_pc` can never observe TDZ or
+///   a subsequent mutation.
+/// - `usize::MAX` otherwise (unstable).
+fn compute_stable_local_pcs(
     code: &[Op],
     plan: &BindingPlan,
     locals: &[Local],
     global_scope: bool,
-) -> u128 {
+) -> Option<[usize; 128]> {
     if global_scope || plan.dynamic_scope_tree || plan.prologue_end.is_some_and(|p| p > 0) {
-        return 0;
+        return None;
     }
 
     let mut mapped_or_args_mask = 0_u128;
@@ -378,14 +390,17 @@ pub(super) fn compute_hoisted_readonly_locals_mask(
             && !local.is_received_upvalue()
             && local.name != "this"
             && (mapped_or_args_mask & bit) == 0
-            && (local.hoisted_function || local.hoisted || local.parameter)
         {
             candidates |= bit;
         }
     }
     if candidates == 0 {
-        return 0;
+        return None;
     }
+
+    let has_suspension_ops = code
+        .iter()
+        .any(|op| matches!(op, Op::Yield | Op::Await | Op::YieldDelegate { .. }));
 
     // Hoisted FunctionDeclarations are instantiated at the start of the body
     // via pure `NewFunction` + `StoreLocal` pairs (with optional scope-entry
@@ -404,7 +419,85 @@ pub(super) fn compute_hoisted_readonly_locals_mask(
         }
     }
 
-    let mut init_stores = [0_u8; 128];
+    // Entry straight-line prefix: every `pc < entry_straight_line_end` executes
+    // strictly in order from `pc = 0` before any branch, jump, try handler,
+    // return/throw, with/iteration scope, or suspension point, and no jump or
+    // exception handler targets `1..=pc`. Thus any `init_pc < entry_straight_line_end`
+    // executes at most once per activation and strictly dominates every `op_pc > init_pc`.
+    let mut is_target = vec![false; code.len() + 1];
+    for op in code {
+        match *op {
+            Op::Jump(t)
+            | Op::JumpIfFalse(t)
+            | Op::JumpIfTrue(t)
+            | Op::JumpIfNotNullish(t)
+            | Op::AbruptJump(t)
+            | Op::BeginFinally(t)
+                if t <= code.len() =>
+            {
+                is_target[t] = true;
+            }
+            Op::EnterTry {
+                catch,
+                finally,
+                end,
+                ..
+            } => {
+                if let Some(c) = catch
+                    && c <= code.len()
+                {
+                    is_target[c] = true;
+                }
+                if let Some(f) = finally
+                    && f <= code.len()
+                {
+                    is_target[f] = true;
+                }
+                if end <= code.len() {
+                    is_target[end] = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut entry_straight_line_end = 0_usize;
+    for (pc, op) in code.iter().enumerate() {
+        if is_target[pc] {
+            break;
+        }
+        let breaks_entry = matches!(
+            op,
+            Op::Jump(_)
+                | Op::JumpIfFalse(_)
+                | Op::JumpIfTrue(_)
+                | Op::JumpIfNotNullish(_)
+                | Op::AbruptJump(_)
+                | Op::EnterTry { .. }
+                | Op::ExitTry
+                | Op::BeginFinally(_)
+                | Op::EndFinally
+                | Op::Return
+                | Op::Throw
+                | Op::ThrowReferenceError(_)
+                | Op::EnterWith
+                | Op::ExitWith
+                | Op::FreshIterationScope(_)
+                | Op::EnterDisposableScope
+                | Op::DisposeScope
+                | Op::Yield
+                | Op::Await
+                | Op::YieldDelegate { .. }
+        );
+        if breaks_entry {
+            break;
+        }
+        entry_straight_line_end = pc + 1;
+    }
+
+    let mut init_counts = [0_u8; 128];
+    let mut first_init_pc = [usize::MAX; 128];
+    let mut has_clear = 0_u128;
+    let mut max_clear_pc = [0_usize; 128];
     let mut disqualified = 0_u128;
     for (pc, op) in code.iter().enumerate() {
         op.for_each_local_slot_access(|slot, access| {
@@ -417,15 +510,17 @@ pub(super) fn compute_hoisted_readonly_locals_mask(
             }
             match access {
                 LocalSlotAccess::ObserveRead => {}
-                LocalSlotAccess::ObserveWrite | LocalSlotAccess::Clear => {
+                LocalSlotAccess::ObserveWrite => {
                     disqualified |= bit;
                 }
+                LocalSlotAccess::Clear => {
+                    has_clear |= bit;
+                    max_clear_pc[slot] = pc;
+                }
                 LocalSlotAccess::InitStore => {
-                    if locals[slot].hoisted_function
-                        && pc < hoisted_prologue_end
-                        && init_stores[slot] == 0
-                    {
-                        init_stores[slot] = 1;
+                    if init_counts[slot] == 0 {
+                        init_counts[slot] = 1;
+                        first_init_pc[slot] = pc;
                     } else {
                         disqualified |= bit;
                     }
@@ -434,39 +529,103 @@ pub(super) fn compute_hoisted_readonly_locals_mask(
         });
     }
 
-    let Some(descendant_written) = collect_descendant_written_parent_locals(code) else {
-        return 0;
-    };
+    let descendant_written = collect_descendant_written_parent_locals(code)?;
     disqualified |= descendant_written;
 
-    let mut result = candidates & !disqualified;
-    let mut rem = result;
+    let surviving = candidates & !disqualified;
+    if surviving == 0 {
+        return None;
+    }
+
+    let mut stable_from_pc = [usize::MAX; 128];
+    let mut any_stable = false;
+    let mut rem = surviving;
     while rem != 0 {
         let slot = rem.trailing_zeros() as usize;
         rem &= rem - 1;
         let bit = 1_u128 << slot;
-        if locals[slot].hoisted_function && init_stores[slot] != 1 {
-            result &= !bit;
+        let cleared = (has_clear & bit) != 0;
+        let local = &locals[slot];
+        let from_pc = match init_counts[slot] {
+            0 => {
+                if !cleared && (local.parameter || local.hoisted) && !local.hoisted_function {
+                    0
+                } else {
+                    usize::MAX
+                }
+            }
+            1 => {
+                let init_pc = first_init_pc[slot];
+                if !cleared && local.hoisted_function && init_pc < hoisted_prologue_end {
+                    0
+                } else if !has_suspension_ops
+                    && init_pc < entry_straight_line_end
+                    && (!cleared || max_clear_pc[slot] < init_pc)
+                {
+                    if local.hoisted && !cleared {
+                        0
+                    } else {
+                        init_pc + 1
+                    }
+                } else {
+                    usize::MAX
+                }
+            }
+            _ => usize::MAX,
+        };
+        if from_pc != usize::MAX {
+            stable_from_pc[slot] = from_pc;
+            any_stable = true;
         }
     }
-    result
+    any_stable.then_some(stable_from_pc)
 }
 
-/// Propagates the current function's hoisted-readonly local mask into nested
+/// Computes the bitmask of local slots (`< 128`) in the current function that
+/// are globally read-only from `pc = 0` (hoisted functions, parameters, and
+/// non-TDZ `var` bindings with at most one entry-block initialization and zero
+/// writes/clears anywhere in this function or its descendants).
+pub(super) fn compute_hoisted_readonly_locals_mask(
+    code: &[Op],
+    plan: &BindingPlan,
+    locals: &[Local],
+    global_scope: bool,
+) -> u128 {
+    let Some(stable_from_pc) = compute_stable_local_pcs(code, plan, locals, global_scope) else {
+        return 0;
+    };
+    let mut mask = 0_u128;
+    for (slot, &from_pc) in stable_from_pc.iter().enumerate() {
+        if from_pc == 0 {
+            mask |= 1_u128 << slot;
+        }
+    }
+    mask
+}
+
+/// Propagates the current function's stable read-only local mask into nested
 /// child functions and class bodies after `link_children`, fusing flushed
-/// received-upvalue `LoadLocal(t, slot) + <args> + Call(t, t, argc <= 2)`
-/// sequences into `CallLocal` with temp-arg flags.
+/// received-upvalue `LoadLocal(t, slot) + <args> + Call(t, t, argc)` sequences
+/// into `CallLocal`.
 pub(super) fn fuse_child_hoisted_readonly_calls(
     code: &mut [Op],
     plan: &BindingPlan,
     locals: &[Local],
     global_scope: bool,
 ) {
-    let parent_stable = compute_hoisted_readonly_locals_mask(code, plan, locals, global_scope);
-    if parent_stable == 0 {
+    let Some(stable_from_pc) = compute_stable_local_pcs(code, plan, locals, global_scope) else {
         return;
-    }
-    for op in code.iter_mut() {
+    };
+    for (op_pc, op) in code.iter_mut().enumerate() {
+        let mut parent_stable = 0_u128;
+        for (slot, &from_pc) in stable_from_pc.iter().enumerate() {
+            if from_pc <= op_pc {
+                parent_stable |= 1_u128 << slot;
+            }
+        }
+        if parent_stable == 0 {
+            continue;
+        }
         match op {
             Op::NewFunction { bytecode, .. } => {
                 propagate_stable_upvalues_into_child(bytecode, parent_stable, 0);
@@ -1277,6 +1436,68 @@ mod tests {
                             .is_some_and(FusedMathOp::is_binary)))
             }),
             "unexpected 2-arg CallResolvedGuardedMathUnary in neg: {neg_insts:?}"
+        );
+    }
+
+    #[test]
+    fn entry_block_var_and_dominated_const_upvalue_call_fusion() {
+        // 1. Entry-block single-init `var helper = ...` is globally stable for
+        //    both hoisted functions and later closures in non-suspending IIFEs.
+        let umd_code = lower_script(
+            "(function() { \
+               var helper = function(x) { return x + 1; }; \
+               function hoistedCaller(a) { return helper(a * 2); } \
+               var laterCaller = function(a) { return helper(a + 3); }; \
+               return hoistedCaller(4) + laterCaller(5); \
+             })",
+        );
+        let umd_iife = &umd_code.reg_code.functions[0].bytecode;
+        let hoisted_insts = &*umd_iife.reg_code.functions[0].bytecode.reg_code.insts;
+        let later_insts = &*umd_iife.reg_code.functions[2].bytecode.reg_code.insts;
+        assert!(
+            hoisted_insts.iter().any(|i| i.op == RegOp::CallLocal),
+            "expected CallLocal for hoistedCaller calling entry-block var: {hoisted_insts:?}"
+        );
+        assert!(
+            later_insts.iter().any(|i| i.op == RegOp::CallLocal),
+            "expected CallLocal for laterCaller calling entry-block var: {later_insts:?}"
+        );
+
+        // 2. Dominated `const` fuses into closures created AFTER init_pc, while
+        //    hoisted functions BEFORE init_pc still preserve TDZ ReferenceError order.
+        let const_code = lower_script(
+            "function outer() { \
+               function early() { return c(side()); } \
+               const c = function(x) { return x + 1; }; \
+               const late = function(x) { return c(x + 2); }; \
+               return [early, late]; \
+             }",
+        );
+        let const_outer = &const_code.reg_code.functions[0].bytecode;
+        let early_insts = &*const_outer.reg_code.functions[0].bytecode.reg_code.insts;
+        let late_insts = &*const_outer.reg_code.functions[2].bytecode.reg_code.insts;
+        assert!(
+            !early_insts.iter().any(|i| i.op == RegOp::CallLocal),
+            "hoisted closure before const init must not fuse: {early_insts:?}"
+        );
+        assert!(
+            late_insts.iter().any(|i| i.op == RegOp::CallLocal),
+            "dominated closure after const init must fuse: {late_insts:?}"
+        );
+
+        // 3. Generator suspending before `var helper = ...` must NOT fuse into hoisted closure.
+        let gen_code = lower_script(
+            "function* gen() { \
+               function early() { return h(side()); } \
+               yield early; \
+               var h = function(x) { return x; }; \
+             }",
+        );
+        let gen_outer = &gen_code.reg_code.functions[0].bytecode;
+        let gen_early = &*gen_outer.reg_code.functions[0].bytecode.reg_code.insts;
+        assert!(
+            !gen_early.iter().any(|i| i.op == RegOp::CallLocal),
+            "generator suspension before var init must disqualify fusion: {gen_early:?}"
         );
     }
 }

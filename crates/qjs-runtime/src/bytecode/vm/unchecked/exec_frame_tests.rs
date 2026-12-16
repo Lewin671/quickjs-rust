@@ -1855,3 +1855,99 @@ fn wave10_species_function_seeds_instanceof_and_gc() {
         ))
     );
 }
+
+#[test]
+fn wave11_borrowed_isolated_and_promoted_extra_miri() {
+    // 1. `PLAN_GLOBAL_ISOLATED` `BorrowedStatic` (`BORROWED_CALLER_UPVALUE_FLAG`)
+    //    survives adversarial `valueOf()` mutating the captured cell mid-call,
+    //    `wrc == 2` inlined `try_fast_return`, and promoted `extra_slot` ops.
+    let src = r#"
+        function isoAdd(x, y) { return (x + y) | 0; }
+        function isoAdd4(a, b, c, d) {
+            var s = (a + b) | 0;
+            var t = (c + d) | 0;
+            return (s + t) | 0;
+        }
+        function runIso(x, y) {
+            return isoAdd(x, y) + isoAdd4(x, y, 1, 2);
+        }
+        var warm = runIso(3, 4);
+        var mutated = false;
+        var evil = {
+            valueOf: function() {
+                if (!mutated) {
+                    mutated = true;
+                    isoAdd = function() { return -999; };
+                }
+                return 10;
+            }
+        };
+        // Inside `isoAdd(evil, 5)`, `evil.valueOf()` overwrites `isoAdd` after
+        // Phase-1 exit must already have materialized `isoAdd` into `prefix[0]`.
+        var afterMut = runIso(evil, 5);
+        function extraLoop(n) {
+            wg1 = 1;
+            wg2 = 2;
+            for (var k = 0; k < n; k++) {
+                wg1 = wg1 + wg2;
+                wg2 = wg2 + 1;
+            }
+            return wg1 + wg2;
+        }
+        warm + "|" + afterMut + "|" + extraLoop(5);
+        "#;
+    let (res, _, _) = eval_under_miri(src, 128);
+    assert_eq!(
+        res.expect("wave11 borrowed isolated and promoted extra under Miri"),
+        Value::string_from_utf8("17|33|28")
+    );
+}
+
+#[cfg(not(miri))]
+#[test]
+fn wave11_typed_array_phase1_and_t4_fast_path() {
+    // TypedArray `.length` (mono + poly + shadowed + custom getter),
+    // TypedArray methods (`subarray`), CanonicalNumericIndexString (`NaN`),
+    // and T4 `Array.prototype.sort` callback.
+    let ta_out = crate::eval(
+        r#"
+        var f64 = new Float64Array([1.5, 2.5, 3.5]);
+        var u32 = new Uint32Array([10, 20, 30, 40]);
+        var i32 = new Int32Array([-1, -2]);
+        function lenMono(a) { return a.length; }
+        function lenPoly(a) { return a.length; }
+        function subLen(a, s, e) { return a.subarray(s, e).length; }
+        function readIdx(a, i) { return a[i]; }
+        var monoSum = 0;
+        var polySum = 0;
+        var subSum = 0;
+        for (var i = 0; i < 6; i++) {
+            monoSum += lenMono(f64) + readIdx(f64, i & 1);
+            polySum += lenPoly(f64) + lenPoly(u32) + lenPoly(i32);
+            subSum += subLen(u32, 1, 3);
+        }
+        Object.defineProperty(u32, "length", { value: 99, configurable: true });
+        var shadowVal = lenPoly(u32);
+        delete u32.length;
+        var taProto = Object.getPrototypeOf(Uint32Array.prototype);
+        var origDesc = Object.getOwnPropertyDescriptor(taProto, "length");
+        var customCalls = 0;
+        Object.defineProperty(taProto, "length", {
+            get: function() { customCalls++; return 77; },
+            configurable: true,
+        });
+        var customVal = lenMono(f64);
+        Object.defineProperty(taProto, "length", origDesc);
+        Object.prototype.NaN = 123;
+        function readNaN(x) { return x.NaN; }
+        var taNaN = readNaN(f64);
+        delete Object.prototype.NaN;
+        var sorted = [5, 1, 4, 2, 3].sort(function(a, b) { return a - b; }).join(",");
+        [monoSum, polySum, subSum, shadowVal, customVal, customCalls, taNaN === undefined, sorted].join("|");
+        "#,
+    );
+    assert_eq!(
+        ta_out,
+        Ok(Value::string_from_utf8("30|54|12|99|77|1|true|1,2,3,4,5"))
+    );
+}

@@ -336,9 +336,32 @@ fn try_fast_global_op_promoted<'s, 'c>(
         };
     }
     let num_off = crate::value::DoubleOffset::pinned();
+    let promoted_cache = frame.promoted_globals();
+    if let Some(p) = promoted_cache
+        && let Some((op, reg_a, cidx)) = inst.global_reg_a_if_load_or_store()
+        && let Some(cell_bits) = p.extra_slot(cidx)
+    {
+        match op {
+            RegOp::LoadGlobal => {
+                store_number_slot_pinned(
+                    regs.get_mut(reg_a),
+                    f64::from_bits(cell_bits.get()),
+                    num_off,
+                );
+                return true;
+            }
+            RegOp::StoreLocalOrGlobalSloppy | RegOp::StoreGlobalStrict => {
+                if let Some(n) = regs.get(reg_a).as_number_pinned(num_off) {
+                    cell_bits.set(n.to_bits());
+                    return true;
+                }
+                return false;
+            }
+            _ => {}
+        }
+    }
     let active = frame.active_ref().get();
     let mask = promoted_slots_mask(active);
-    let promoted_cache = frame.promoted_globals();
     let tables = frame.tables();
     let regs_slice = regs.as_slice_mut(&tables);
     let reg_code = &frame.bytecode().reg_code;

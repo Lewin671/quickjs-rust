@@ -55,6 +55,7 @@ pub(crate) enum Constant {
         pair: WeakAccessorState,
         enumerable: bool,
         configurable: bool,
+        native_getter: Option<crate::function::NativeFunction>,
     },
 }
 impl Constant {
@@ -68,13 +69,31 @@ impl Constant {
             }
             Some(match fetch_probe(target, probe)? {
                 ReadOutcome::Value(value) => Self::Data(ConstantValue::new(&value)),
-                ReadOutcome::Accessor(property) => Self::Accessor {
-                    pair: property.weak_accessors()?,
-                    enumerable: property.enumerable,
-                    configurable: property.configurable,
-                },
+                ReadOutcome::Accessor(property) => {
+                    let native_getter = property
+                        .getter()
+                        .and_then(Value::as_function)
+                        .and_then(crate::Function::native_kind);
+                    Self::Accessor {
+                        pair: property.weak_accessors()?,
+                        enumerable: property.enumerable,
+                        configurable: property.configurable,
+                        native_getter,
+                    }
+                }
             })
         })?
+    }
+    #[inline(always)]
+    pub(super) fn has_native_getter(&self, expected: crate::function::NativeFunction) -> bool {
+        matches!(
+            self,
+            Self::Accessor {
+                pair,
+                native_getter,
+                ..
+            } if *native_getter == Some(expected) && pair.is_alive()
+        )
     }
     #[inline(always)]
     pub(crate) fn data(&self) -> Option<Value> {
@@ -141,6 +160,7 @@ impl Constant {
                 pair,
                 enumerable,
                 configurable,
+                ..
             } => ReadOutcome::Accessor(pair.upgrade(*enumerable, *configurable)?),
         })
     }
