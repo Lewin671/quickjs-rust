@@ -47,7 +47,7 @@ use crate::bytecode::frame_bank::{
     HAS_INLINE_CELLS, HAS_OWNER, LAZY_ARGUMENTS, NO_AUX, OwnerChunk, PREFIX, PROMOTE_EXTRA_GLOBALS,
     PROMOTE_GLOBAL_SLOTS, PROMOTE_RO_UPVALUES, PROMOTED_GLOBALS, PROMOTED_RO_UPVALUES,
     READONLY_UPVALUES, RECEIVER, TARGET, WRITTEN_RANGE_COUNT_MANY, WRITTEN_RANGE_COUNT_SHIFT,
-    clear_slot, clear_slot_cold, pack_inline_cell_prefix3, store_slot, unpack_inline_cell_base,
+    clear_slot, pack_inline_cell_prefix3, store_slot, unpack_inline_cell_base,
     unpack_inline_cell_init_mask,
 };
 use crate::bytecode::frame_stack::is_constructor_return_object;
@@ -1352,15 +1352,16 @@ impl<'c> ExecCtx<'c> {
                     let mut p = regs_base.add(usize::from(wr[0]));
                     let end_p = regs_base.add(usize::from(wr[1]));
                     while p < end_p {
-                        clear_slot_cold(&mut *p);
+                        clear_slot(&mut *p);
                         p = p.add(1);
                     }
                     if wrc == 2 {
-                        let mut p2 = regs_base.add(usize::from(wr[2]));
-                        let end_p2 = regs_base.add(usize::from(wr[3]));
-                        while p2 < end_p2 {
-                            clear_slot_cold(&mut *p2);
-                            p2 = p2.add(1);
+                        let wr = ((cur.tail.addr() as u64 >> 32) as u32).to_ne_bytes();
+                        let mut p = regs_base.add(usize::from(wr[2]));
+                        let end_p = regs_base.add(usize::from(wr[3]));
+                        while p < end_p {
+                            clear_slot(&mut *p);
+                            p = p.add(1);
                         }
                     }
                 }
@@ -1506,16 +1507,12 @@ impl<'c> ExecCtx<'c> {
                     let mut p = regs_base.add(usize::from(wr[0]));
                     let end_p = regs_base.add(usize::from(wr[1]));
                     while p < end_p {
-                        clear_slot_cold(&mut *p);
+                        clear_slot(&mut *p);
                         p = p.add(1);
                     }
                     if wrc == 2 {
-                        let mut p2 = regs_base.add(usize::from(wr[2]));
-                        let end_p2 = regs_base.add(usize::from(wr[3]));
-                        while p2 < end_p2 {
-                            clear_slot_cold(&mut *p2);
-                            p2 = p2.add(1);
-                        }
+                        let wr2 = (((*frame_ptr).tail.addr() as u64 >> 32) as u32).to_ne_bytes();
+                        clear_reg_range_cold(regs_base, usize::from(wr2[2]), usize::from(wr2[3]));
                     }
                 }
             }

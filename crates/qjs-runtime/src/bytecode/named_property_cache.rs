@@ -130,6 +130,7 @@ pub(super) enum ReadOutcome {
     Value(Value),
     Accessor(Property),
 }
+#[cfg(any(test, debug_assertions))]
 impl ReadOutcome {
     fn value(self) -> Option<Value> {
         match self {

@@ -364,6 +364,12 @@ fn compute_stable_local_pcs(
     if global_scope || plan.dynamic_scope_tree || plan.prologue_end.is_some_and(|p| p > 0) {
         return None;
     }
+    if !code
+        .iter()
+        .any(|op| matches!(op, Op::NewFunction { .. } | Op::NewClass { .. }))
+    {
+        return None;
+    }
 
     let mut mapped_or_args_mask = 0_u128;
     if let Some(slot) = plan.arguments_slot
@@ -422,49 +428,10 @@ fn compute_stable_local_pcs(
     // Entry straight-line prefix: every `pc < entry_straight_line_end` executes
     // strictly in order from `pc = 0` before any branch, jump, try handler,
     // return/throw, with/iteration scope, or suspension point, and no jump or
-    // exception handler targets `1..=pc`. Thus any `init_pc < entry_straight_line_end`
+    // exception handler targets `0..=pc`. Thus any `init_pc < entry_straight_line_end`
     // executes at most once per activation and strictly dominates every `op_pc > init_pc`.
-    let mut is_target = vec![false; code.len() + 1];
-    for op in code {
-        match *op {
-            Op::Jump(t)
-            | Op::JumpIfFalse(t)
-            | Op::JumpIfTrue(t)
-            | Op::JumpIfNotNullish(t)
-            | Op::AbruptJump(t)
-            | Op::BeginFinally(t)
-                if t <= code.len() =>
-            {
-                is_target[t] = true;
-            }
-            Op::EnterTry {
-                catch,
-                finally,
-                end,
-                ..
-            } => {
-                if let Some(c) = catch
-                    && c <= code.len()
-                {
-                    is_target[c] = true;
-                }
-                if let Some(f) = finally
-                    && f <= code.len()
-                {
-                    is_target[f] = true;
-                }
-                if end <= code.len() {
-                    is_target[end] = true;
-                }
-            }
-            _ => {}
-        }
-    }
     let mut entry_straight_line_end = 0_usize;
     for (pc, op) in code.iter().enumerate() {
-        if is_target[pc] {
-            break;
-        }
         let breaks_entry = matches!(
             op,
             Op::Jump(_)
@@ -492,6 +459,38 @@ fn compute_stable_local_pcs(
             break;
         }
         entry_straight_line_end = pc + 1;
+    }
+    if entry_straight_line_end > 0 {
+        for op in code {
+            match *op {
+                Op::Jump(t)
+                | Op::JumpIfFalse(t)
+                | Op::JumpIfTrue(t)
+                | Op::JumpIfNotNullish(t)
+                | Op::AbruptJump(t)
+                | Op::BeginFinally(t) => {
+                    entry_straight_line_end = entry_straight_line_end.min(t);
+                }
+                Op::EnterTry {
+                    catch,
+                    finally,
+                    end,
+                    ..
+                } => {
+                    if let Some(c) = catch {
+                        entry_straight_line_end = entry_straight_line_end.min(c);
+                    }
+                    if let Some(f) = finally {
+                        entry_straight_line_end = entry_straight_line_end.min(f);
+                    }
+                    entry_straight_line_end = entry_straight_line_end.min(end);
+                }
+                _ => {}
+            }
+            if entry_straight_line_end == 0 {
+                break;
+            }
+        }
     }
 
     let mut init_counts = [0_u8; 128];
@@ -616,22 +615,41 @@ pub(super) fn fuse_child_hoisted_readonly_calls(
     let Some(stable_from_pc) = compute_stable_local_pcs(code, plan, locals, global_scope) else {
         return;
     };
+    let mut base_stable = 0_u128;
+    let mut delayed = [(0_usize, 0_u128); 128];
+    let mut delayed_len = 0_usize;
+    for (slot, &from_pc) in stable_from_pc.iter().enumerate() {
+        if from_pc == 0 {
+            base_stable |= 1_u128 << slot;
+        } else if from_pc != usize::MAX {
+            delayed[delayed_len] = (from_pc, 1_u128 << slot);
+            delayed_len += 1;
+        }
+    }
+    let delayed = &delayed[..delayed_len];
     for (op_pc, op) in code.iter_mut().enumerate() {
-        let mut parent_stable = 0_u128;
-        for (slot, &from_pc) in stable_from_pc.iter().enumerate() {
-            if from_pc <= op_pc {
-                parent_stable |= 1_u128 << slot;
-            }
-        }
-        if parent_stable == 0 {
-            continue;
-        }
         match op {
             Op::NewFunction { bytecode, .. } => {
-                propagate_stable_upvalues_into_child(bytecode, parent_stable, 0);
+                let mut parent_stable = base_stable;
+                for &(from_pc, bit) in delayed {
+                    if from_pc <= op_pc {
+                        parent_stable |= bit;
+                    }
+                }
+                if parent_stable != 0 {
+                    propagate_stable_upvalues_into_child(bytecode, parent_stable, 0);
+                }
             }
             Op::NewClass { definition } => {
-                propagate_into_class_def(definition, parent_stable, 0);
+                let mut parent_stable = base_stable;
+                for &(from_pc, bit) in delayed {
+                    if from_pc <= op_pc {
+                        parent_stable |= bit;
+                    }
+                }
+                if parent_stable != 0 {
+                    propagate_into_class_def(definition, parent_stable, 0);
+                }
             }
             _ => {}
         }
@@ -896,6 +914,25 @@ pub(super) fn rewrite_child_reg_code_for_stable_callees(child: &mut Bytecode, st
         return;
     }
     let num_locals = child.reg_code.num_locals;
+    let mut has_stable_load = false;
+    let mut has_call = false;
+    for inst in old_insts {
+        if inst.op == RegOp::Call {
+            has_call = true;
+        } else if inst.op == RegOp::LoadLocal
+            && inst.a >= num_locals
+            && usize::from(inst.b) < FAST_RECEIVED_INDEX_BITS
+            && (stable_slots & (1_u128 << inst.b)) != 0
+        {
+            has_stable_load = true;
+        }
+        if has_stable_load && has_call {
+            break;
+        }
+    }
+    if !(has_stable_load && has_call) {
+        return;
+    }
 
     let mut pinned = vec![false; old_len + 1];
     pinned[0] = true;

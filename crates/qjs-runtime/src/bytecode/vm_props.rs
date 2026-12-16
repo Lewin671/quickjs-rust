@@ -1944,3 +1944,28 @@ pub(super) fn array_index_from_number(number: f64) -> Option<usize> {
         None
     }
 }
+
+#[cold]
+#[inline(never)]
+pub(super) fn fast_get_named_blocked_object_into(
+    realm: &crate::context::Realm,
+    bytecode: &super::ir::Bytecode,
+    object: &Value,
+    receiver: &ObjectRef,
+    site: &super::reg_code::NamedGetSite,
+    dst: &mut Value,
+) -> bool {
+    if receiver.is_typed_array_exotic() && !receiver.is_global_promoted() {
+        let domain = realm.atoms();
+        if site.is_length {
+            Vm::cached_typed_array_length_into(domain, object, receiver, &site.cache, dst)
+        } else if site.is_non_canonical_numeric {
+            site.cache
+                .get_slow_into(domain, Some(bytecode), Some(site.name), receiver, dst)
+        } else {
+            false
+        }
+    } else {
+        false
+    }
+}

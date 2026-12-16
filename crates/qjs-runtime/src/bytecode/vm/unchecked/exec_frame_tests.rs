@@ -1885,6 +1885,14 @@ fn wave11_borrowed_isolated_and_promoted_extra_miri() {
         // Inside `isoAdd(evil, 5)`, `evil.valueOf()` overwrites `isoAdd` after
         // Phase-1 exit must already have materialized `isoAdd` into `prefix[0]`.
         var afterMut = runIso(evil, 5);
+        // Also cover mutable lexical capture (`FAST_CAPTURED_CELLS` + `BORROWED_CALLER_UPVALUE_FLAG`).
+        var iifeMut = (function() {
+            let isoMut = function(a, b) { return (a | 0) + (b | 0); };
+            function callMut(x, y) { return isoMut(x, y); }
+            var w = callMut(2, 3);
+            var ev = { valueOf: function() { isoMut = null; return 10; } };
+            return w + callMut(ev, 4);
+        })();
         function extraLoop(n) {
             wg1 = 1;
             wg2 = 2;
@@ -1894,12 +1902,12 @@ fn wave11_borrowed_isolated_and_promoted_extra_miri() {
             }
             return wg1 + wg2;
         }
-        warm + "|" + afterMut + "|" + extraLoop(5);
+        warm + "|" + afterMut + "|" + iifeMut + "|" + extraLoop(5);
         "#;
     let (res, _, _) = eval_under_miri(src, 128);
     assert_eq!(
         res.expect("wave11 borrowed isolated and promoted extra under Miri"),
-        Value::string_from_utf8("17|33|28")
+        Value::string_from_utf8("17|33|19|28")
     );
 }
 

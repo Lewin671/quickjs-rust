@@ -438,7 +438,7 @@ impl BindingCell {
             BindingState::Initialized(value) => {
                 let cloned = crate::bytecode::frame_bank::clone_value_fast(value);
                 drop(state);
-                crate::bytecode::frame_bank::store_slot_cold_drop(dst, cloned);
+                crate::bytecode::frame_bank::store_slot(dst, cloned);
                 true
             }
             _ => false,
@@ -470,7 +470,7 @@ impl BindingCell {
                 }
             }
         };
-        crate::bytecode::frame_bank::store_slot_cold_drop(dst, cloned);
+        crate::bytecode::frame_bank::store_slot(dst, cloned);
         true
     }
 

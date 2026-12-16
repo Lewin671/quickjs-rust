@@ -1369,15 +1369,6 @@ pub(crate) fn clear_slot_cold(dst: &mut Value) {
     drop_value_cold_if_heap(old);
 }
 
-/// Stores `value` into `dst`, routing any replaced heap value through
-/// [`drop_heap_value_cold`] so hot register-load helpers targeting mostly
-/// `Undefined`/primitive slots avoid an inline `drop_erased_header` block.
-#[cfg_attr(not(debug_assertions), inline(always))]
-pub(crate) fn store_slot_cold_drop(dst: &mut Value, value: Value) {
-    let old = std::mem::replace(dst, value);
-    drop_value_cold_if_heap(old);
-}
-
 /// Resets `dst` to `undefined`, writing `undefined` first before dropping any
 /// replaced heap value.
 #[cfg_attr(not(debug_assertions), inline(always))]

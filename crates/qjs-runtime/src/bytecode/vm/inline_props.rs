@@ -264,22 +264,30 @@ pub(super) fn try_fast_get_named_op<'s, const SLOW: bool>(
                     break 'hit Value::number(text.len_units() as f64);
                 }
             }
-            if let Some(receiver) = obj_ref.as_object()
-                && !receiver.blocks_inline_object_read()
-            {
-                match site.cache.get_mono_own_shared(domain, receiver) {
-                    MonoOwnSharedGet::Hit(v) => break 'hit v,
-                    MonoOwnSharedGet::MonoMiss => return false,
-                    MonoOwnSharedGet::NonMono => {
-                        break 'written site.cache.get_slow_into(
-                            domain,
-                            Some(meta.bytecode()),
-                            Some(site.name),
-                            receiver,
-                            dst_slot,
-                        );
+            if let Some(receiver) = obj_ref.as_object() {
+                if !receiver.blocks_inline_object_read() {
+                    match site.cache.get_mono_own_shared(domain, receiver) {
+                        MonoOwnSharedGet::Hit(v) => break 'hit v,
+                        MonoOwnSharedGet::MonoMiss => return false,
+                        MonoOwnSharedGet::NonMono => {
+                            break 'written site.cache.get_slow_into(
+                                domain,
+                                Some(meta.bytecode()),
+                                Some(site.name),
+                                receiver,
+                                dst_slot,
+                            );
+                        }
                     }
                 }
+                break 'written crate::bytecode::vm_props::fast_get_named_blocked_object_into(
+                    meta.realm(),
+                    meta.bytecode(),
+                    obj_ref,
+                    receiver,
+                    site,
+                    dst_slot,
+                );
             }
             if obj_ref.is_heap_value() {
                 break 'written fast_get_named_non_object_into(
@@ -432,11 +440,22 @@ pub(super) fn fast_get_named_hot_into(
     dst: &mut Value,
 ) -> bool {
     match object.view() {
-        crate::ValueView::Object(receiver) if !receiver.blocks_inline_object_read() => site
-            .cache
-            .get_hot_own_shared_into(domain, Some(bytecode), Some(site.name), receiver, dst),
-        crate::ValueView::Object(_)
-        | crate::ValueView::Array(_)
+        crate::ValueView::Object(receiver) => {
+            if !receiver.blocks_inline_object_read() {
+                site.cache.get_hot_own_shared_into(
+                    domain,
+                    Some(bytecode),
+                    Some(site.name),
+                    receiver,
+                    dst,
+                )
+            } else {
+                crate::bytecode::vm_props::fast_get_named_blocked_object_into(
+                    realm, bytecode, object, receiver, site, dst,
+                )
+            }
+        }
+        crate::ValueView::Array(_)
         | crate::ValueView::Function(_)
         | crate::ValueView::Map(_)
         | crate::ValueView::Set(_)
@@ -1943,18 +1962,6 @@ fn fast_get_named_non_object_into(
     dst: &mut Value,
 ) -> bool {
     match object.view() {
-        crate::ValueView::Object(receiver)
-            if receiver.is_typed_array_exotic() && !receiver.is_global_promoted() =>
-        {
-            if site.is_length {
-                Vm::cached_typed_array_length_into(domain, object, receiver, &site.cache, dst)
-            } else if site.is_non_canonical_numeric {
-                site.cache
-                    .get_slow_into(domain, Some(bytecode), Some(site.name), receiver, dst)
-            } else {
-                false
-            }
-        }
         crate::ValueView::Function(func) => site.cache.get_function_into(func, dst),
         crate::ValueView::Array(_) | crate::ValueView::Map(_) | crate::ValueView::Set(_) => {
             site.cache.get_value_into(object, dst)

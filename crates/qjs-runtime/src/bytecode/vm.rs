@@ -484,11 +484,11 @@ fn eval_shared_stack_direct_leaf_inner(
                 } else {
                     let wr = ((written_ranges_hi >> 32) as u32).to_ne_bytes();
                     for slot in &mut frame_tail[usize::from(wr[0])..usize::from(wr[1])] {
-                        super::frame_bank::clear_slot_cold(slot);
+                        super::frame_bank::clear_slot(slot);
                     }
                     if written_range_count == 2 {
                         for slot in &mut frame_tail[usize::from(wr[2])..usize::from(wr[3])] {
-                            super::frame_bank::clear_slot_cold(slot);
+                            super::frame_bank::clear_slot(slot);
                         }
                     }
                 }

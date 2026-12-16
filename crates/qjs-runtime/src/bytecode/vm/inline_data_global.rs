@@ -312,7 +312,8 @@ fn try_fast_global_op_promoted<'s, 'c>(
     inst: NonTermInst<'s, 'c>,
 ) -> bool {
     let raw = inst.raw();
-    if (frame.header_flags() & PROMOTED_GLOBALS) == 0 {
+    let header_flags = frame.header_flags();
+    if (header_flags & PROMOTED_GLOBALS) == 0 {
         // `PROMOTED_RO_UPVALUES`: reads cannot mutate any upvalue cell; global
         // writes must exit the segment so RO upvalues are demoted before
         // `globalThis` is mutated.
@@ -336,8 +337,8 @@ fn try_fast_global_op_promoted<'s, 'c>(
         };
     }
     let num_off = crate::value::DoubleOffset::pinned();
-    let promoted_cache = frame.promoted_globals();
-    if let Some(p) = promoted_cache
+    if (header_flags & crate::bytecode::frame_bank::PROMOTE_EXTRA_GLOBALS) != 0
+        && let Some(p) = frame.promoted_globals()
         && let Some((op, reg_a, cidx)) = inst.global_reg_a_if_load_or_store()
         && let Some(cell_bits) = p.extra_slot(cidx)
     {
@@ -350,7 +351,9 @@ fn try_fast_global_op_promoted<'s, 'c>(
                 );
                 return true;
             }
-            RegOp::StoreLocalOrGlobalSloppy | RegOp::StoreGlobalStrict => {
+            RegOp::StoreGlobalSloppy
+            | RegOp::StoreLocalOrGlobalSloppy
+            | RegOp::StoreGlobalStrict => {
                 if let Some(n) = regs.get(reg_a).as_number_pinned(num_off) {
                     cell_bits.set(n.to_bits());
                     return true;
@@ -360,6 +363,7 @@ fn try_fast_global_op_promoted<'s, 'c>(
             _ => {}
         }
     }
+    let promoted_cache = frame.promoted_globals();
     let active = frame.active_ref().get();
     let mask = promoted_slots_mask(active);
     let tables = frame.tables();
