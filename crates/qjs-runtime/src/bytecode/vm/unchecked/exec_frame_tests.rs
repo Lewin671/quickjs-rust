@@ -1701,12 +1701,39 @@ fn wave10_contiguous_call_local_and_global_miri() {
         }
         const rOverwrite = callG(4);
 
-        rTak + "|" + rGlobal + "|" + rLocal + "|" + rOrder + "|" + rErrs + "|" + rOverwrite;
+        // 7. UpvalueCalleeCache: BORROWED_STATIC (hoisted fn & lexical const, 2-arg & 4-arg),
+        //    OWNED_STATIC (capturing sibling helpers, 2-arg & 4-arg), multi-iteration re-pinning
+        //    (fresh BindingCells per outer activation, zero ABA), and lexical const TDZ before init.
+        let rUpvCache = 0;
+        let rConstTdz = 0;
+        for (let iter = 1; iter <= 5; iter++) {
+            const bias = iter * 10;
+            function leaf2(x, y) { return x + y; }
+            function leaf4(a, b, c, d) { return a + b + c + d; }
+            function cap2(x, y) { return leaf2(x, y) + bias; }
+            function cap4(a, b, c, d) { return leaf4(a, b, c, d) + bias; }
+            function callBeforeConst() { return constLeaf(1, 2); }
+            try { callBeforeConst(); } catch (e) { rConstTdz++; }
+            const constLeaf = (x, y) => x * y + 1;
+            const constLeaf4 = (a, b, c, d) => a + b * 2 + c * 3 + d * 4;
+            function driver() {
+                let s = 0;
+                for (let k = 0; k < 3; k++) {
+                    s += leaf2(k, iter) + leaf4(k, 1, 2, iter);
+                    s += cap2(k, iter) + cap4(k, 1, 2, iter);
+                    s += constLeaf(k, iter) + constLeaf4(k, 1, 2, iter);
+                }
+                return s;
+            }
+            rUpvCache += driver();
+        }
+
+        rTak + "|" + rGlobal + "|" + rLocal + "|" + rOrder + "|" + rErrs + "|" + rOverwrite + "|" + rUpvCache + ":" + rConstTdz;
         "#;
     let (res, _, _) = eval_under_miri(src, 128);
     assert_eq!(
         res.expect("wave10 contiguous call_local/call_global under Miri"),
-        Value::string_from_utf8("3|344|309|first:60/second:6|1:1|66")
+        Value::string_from_utf8("3|344|309|first:60/second:6|1:1|66|1605:5")
     );
 }
 
@@ -1783,6 +1810,38 @@ fn wave10_species_function_seeds_instanceof_and_gc() {
         assert_eq!(out, Value::string_from_utf8("true:true:true:true:5:6"));
         runtime.collect_garbage();
     } // triggers orphan teardown on Runtime::drop
+
+    // 2b. Multi-realm Bytecode reuse with UpvalueCalleeCache across dropped/recreated realms.
+    {
+        let program = qjs_parser::parse_script(
+            r#"
+            (function(seed) {
+                function add2(a, b) { return a + b; }
+                const add4 = (a, b, c, d) => a + b + c + d;
+                function mid(x) { return add2(x, seed) + add4(x, 1, 2, seed); }
+                let total = 0;
+                for (let i = 0; i < 4; i++) total += mid(i);
+                return total;
+            })(globalThis.seed);
+            "#,
+        )
+        .expect("parse upvalue cache script");
+        let bc = crate::compile_script(&program).expect("compile upvalue cache script");
+        let rt = crate::Runtime::new();
+        for round in 1..=4 {
+            let realm = rt.create_realm();
+            realm
+                .eval(&format!("globalThis.seed = {round};"))
+                .expect("set seed");
+            let out = realm.eval_bytecode_for_test(&bc).expect("eval bytecode");
+            let expected = (0..4)
+                .map(|i| (i + round) + (i + 1 + 2 + round))
+                .sum::<i32>() as f64;
+            assert_eq!(out, Value::number(expected));
+            drop(realm);
+            rt.collect_garbage();
+        }
+    }
 
     // 3. Zero-clone eval_instanceof_without_env: 1..5 hops, primitive LHS skipping getter,
     //    custom Symbol.hasInstance, and Symbol prototype throwing TypeError.

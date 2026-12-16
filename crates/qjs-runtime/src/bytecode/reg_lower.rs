@@ -16,9 +16,11 @@ use std::rc::Rc;
 use qjs_ast::BinaryOp;
 
 use super::binding_plan::BindingPlan;
+use super::frame_bank::FAST_RECEIVED_INDEX_BITS;
 use super::global_binding_cache::GlobalBindingCache;
 use super::ir::{Local, Op, decode_index_receiver};
 use super::reg_code::{FLAG_BIN_OP_MASK, FLAG_CMP_OP_MASK, NO_REG, RegCode, RegInst, RegOp};
+use super::upvalue_callee_cache::UpvalueCalleeCache;
 
 mod branch_diversity;
 mod ctmp_forward;
@@ -525,6 +527,23 @@ pub(super) fn verify_and_lower(
     } else {
         Rc::from([])
     };
+    let upvalue_callee_caches: Rc<[UpvalueCalleeCache]> = if global_scope {
+        Rc::from([])
+    } else {
+        let received_count = locals
+            .iter()
+            .filter(|local| local.is_received_upvalue())
+            .count()
+            .min(FAST_RECEIVED_INDEX_BITS);
+        if received_count == 0 {
+            Rc::from([])
+        } else {
+            (0..received_count)
+                .map(|_| UpvalueCalleeCache::default())
+                .collect::<Vec<_>>()
+                .into()
+        }
+    };
     let strings = tables.strings.into_boxed_slice();
     debug_assert_eq!(strings.len(), global_caches.len());
 
@@ -548,6 +567,7 @@ pub(super) fn verify_and_lower(
         written_ranges,
         strings,
         local_global_caches,
+        upvalue_callee_caches,
         append_strings: tables.append_strings.into_boxed_slice(),
         append_globals: tables.append_globals.into_boxed_slice(),
         with_sites: tables.with_sites.into_boxed_slice(),

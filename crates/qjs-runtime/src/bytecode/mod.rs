@@ -52,6 +52,7 @@ mod reference_admission;
 mod reference_plan;
 mod reg_code;
 mod reg_lower;
+mod upvalue_callee_cache;
 mod upvalue_resolver;
 mod util;
 mod vm;

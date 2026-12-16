@@ -20,6 +20,7 @@ use crate::bytecode::frame_bank::{
 use crate::bytecode::global_binding_cache::{BorrowedStaticCallee, borrowed_static_callee_of};
 use crate::bytecode::ir::{Bytecode, FrameTemplate};
 use crate::bytecode::reg_code::{CALL_CONTIGUOUS_ARGS_TAG, NO_REG, RegInst};
+use crate::bytecode::upvalue_callee_cache::UPVALUE_CALLEE_BORROWED_STATIC;
 use crate::bytecode::vm::frame_access::ALL_LOCALS_FAST_READ;
 use crate::bytecode::vm::inline_data::FrameMeta;
 use crate::bytecode::vm::promoted_globals::promoted_slots_mask;
@@ -331,8 +332,8 @@ impl<'c> ExecCtx<'c> {
     /// (`argc >= 3`, contiguous moved temp arguments starting at `raw.c`).
     ///
     /// # Safety
-    /// Caller verified `frame_ptr.add(1) < self.frame_limit` and `raw` is a
-    /// verified `RegOp::CallLocal` with `(raw.flags & 0x03) == CALL_CONTIGUOUS_ARGS_TAG`.
+    /// Caller verified `frame_ptr` is a live `ExecFrame` within `[frame_base, frames_cap)`
+    /// and `raw` is a verified `RegOp::CallLocal` with `(raw.flags & 0x03) == CALL_CONTIGUOUS_ARGS_TAG`.
     #[inline(never)]
     pub(super) unsafe fn try_fast_call_local_contiguous<'s>(
         &self,
@@ -341,6 +342,11 @@ impl<'c> ExecCtx<'c> {
         raw: &RegInst,
     ) -> Option<ExecFrameRef<'s, 'c>> {
         debug_assert_eq!(raw.flags & 0x03, CALL_CONTIGUOUS_ARGS_TAG);
+        // SAFETY: `frame_ptr` is within `[frame_base, frames_cap)`.
+        let next_ptr = unsafe { frame_ptr.add(1) };
+        if self.interrupt_state.get() != 0 || next_ptr >= self.frame_limit {
+            return None;
+        }
         let callee_slot = usize::from(raw.b);
         let arg_start = usize::from(raw.c);
         let argc = raw.imm as usize;
@@ -398,7 +404,6 @@ impl<'c> ExecCtx<'c> {
                     return None;
                 }
                 self.flush_caller_active_before_push(frame_ptr);
-                let next_ptr = frame_ptr.add(1);
                 let callee_regs_ptr = regs_base.add(callee_rel);
                 let (callee_flags, callee_active_ptr) =
                     self.install_callee_active_and_flags(callee_regs_ptr, func, tpl, plan);
@@ -448,6 +453,68 @@ impl<'c> ExecCtx<'c> {
                 && let Some(owner) = exec_frame_callee_fn_raw(frame_ptr)
                 && let Some(cell) = owner.upvalues.get(usize::from(idx))
             {
+                let cur_bc = &*cur.bytecode;
+                if let Some(ucache) = cur_bc.reg_code.upvalue_callee_caches.get(usize::from(idx))
+                    && ucache.cell_addr() == cell.address()
+                {
+                    let kind = ucache.kind();
+                    let plan = ucache.plan();
+                    if (cur.flags & PROMOTED_CALL_GUARD) != 0 && (plan & PLAN_GLOBAL_ISOLATED) == 0
+                    {
+                        return None;
+                    }
+                    let callee_width = usize::from(ucache.callee_width());
+                    let regs_base = cur.regs_ptr;
+                    let avail_slots = self.regs_end.offset_from(regs_base) as usize;
+                    let callee_rel = cur_width + PREFIX;
+                    if callee_rel + callee_width > avail_slots {
+                        return None;
+                    }
+                    let maybe_owned = if kind == UPVALUE_CALLEE_BORROWED_STATIC {
+                        None
+                    } else {
+                        Some(ucache.clone_pinned_callee()?)
+                    };
+                    self.flush_caller_active_before_push(frame_ptr);
+                    let callee_regs_ptr = regs_base.add(callee_rel);
+                    (*frame_ptr).resume_pc = after_pc.0;
+                    let aux_or_written = if let Some(func) = maybe_owned {
+                        store_into_undefined_slot(
+                            &mut *callee_regs_ptr.sub(PREFIX),
+                            Value::function(func),
+                        );
+                        NO_AUX
+                    } else {
+                        BORROWED_CALLER_UPVALUE_FLAG | u32::from(idx)
+                    };
+                    let copy_count = argc.min(usize::from(ucache.param_count()));
+                    let param_base = usize::from(ucache.param_base());
+                    debug_assert!(copy_count == 0 || param_base + copy_count <= callee_width);
+                    move_contiguous_args(
+                        regs_base.add(arg_start),
+                        callee_regs_ptr.add(param_base),
+                        argc,
+                        copy_count,
+                    );
+                    next_ptr.write(ExecFrame {
+                        regs_ptr: callee_regs_ptr,
+                        active_ptr: ucache.active_ptr(),
+                        resume_pc: ucache.resume_pc(),
+                        bytecode: ucache.bytecode(),
+                        realm: ucache.realm(),
+                        tail: pack_exec_tail(ucache.written_ranges_hi(), aux_or_written),
+                        base: 0,
+                        pc: 0,
+                        flags: ucache.callee_flags(),
+                        width: callee_width as u16,
+                        dst,
+                    });
+                    crate::diagnostics::count!(ordinary_call_attempts);
+                    crate::diagnostics::count!(direct_leaf_frames);
+                    crate::diagnostics::count!(same_vm_frame_entries);
+                    crate::diagnostics::count!(in_dispatch_fast_calls);
+                    return Some(ExecFrameRef::from_ptr(next_ptr));
+                }
                 const SELF_REC_MASK: u32 = EXEC_STATIC_ACTIVE
                     | EXEC_ENTRY_FRAME
                     | EXEC_HAS_COLD_ENV
@@ -459,12 +526,12 @@ impl<'c> ExecCtx<'c> {
                 enum FastCapturedContiguous {
                     None,
                     SelfRecursive(u32),
-                    BorrowedStatic(BorrowedStaticCallee),
+                    BorrowedStatic(BorrowedStaticCallee, Function),
                     Owned(Function, u16),
                 }
                 let is_stable_upvalue = callee_slot < 64
-                    && ((&*cur.bytecode).stable_readonly_upvalue_slots & (1_u64 << callee_slot))
-                        != 0;
+                    && (cur_bc.stable_readonly_upvalue_slots & (1_u64 << callee_slot)) != 0;
+                let is_immutable_upvalue = is_stable_upvalue || cell.is_permanently_immutable();
                 let can_self_rec = (cur.flags & SELF_REC_MASK) == EXEC_STATIC_ACTIVE;
                 let resolved = {
                     let guard = cell.borrow_state();
@@ -506,9 +573,10 @@ impl<'c> ExecCtx<'c> {
                         };
                         if let Some(borrowed_slot) = self_borrowed_slot {
                             FastCapturedContiguous::SelfRecursive(borrowed_slot)
-                        } else if is_stable_upvalue && let Some(desc) = borrowed_static_callee_of(f)
+                        } else if is_immutable_upvalue
+                            && let Some(desc) = borrowed_static_callee_of(f)
                         {
-                            FastCapturedContiguous::BorrowedStatic(desc)
+                            FastCapturedContiguous::BorrowedStatic(desc, f.clone())
                         } else if plain_call_admits_in_dispatch(f, plan, cur.flags) {
                             FastCapturedContiguous::Owned(f.clone(), plan)
                         } else {
@@ -529,7 +597,13 @@ impl<'c> ExecCtx<'c> {
                             dst,
                         );
                     }
-                    FastCapturedContiguous::BorrowedStatic(desc) => {
+                    FastCapturedContiguous::BorrowedStatic(desc, func) => {
+                        if let Some(ucache) =
+                            cur_bc.reg_code.upvalue_callee_caches.get(usize::from(idx))
+                        {
+                            ucache.populate_cold(cell, &func, cur.bytecode);
+                        }
+                        drop(func);
                         return self.push_borrowed_static_contiguous(
                             frame_ptr,
                             after_pc,
@@ -541,6 +615,13 @@ impl<'c> ExecCtx<'c> {
                         );
                     }
                     FastCapturedContiguous::Owned(func, plan) => {
+                        if is_immutable_upvalue
+                            && (plan & PLAN_PLAIN_NO_RECV_FAST) != 0
+                            && let Some(ucache) =
+                                cur_bc.reg_code.upvalue_callee_caches.get(usize::from(idx))
+                        {
+                            ucache.populate_cold(cell, &func, cur.bytecode);
+                        }
                         return self.push_owned_contiguous(
                             frame_ptr, after_pc, func, plan, arg_start, argc, dst,
                         );
@@ -556,8 +637,8 @@ impl<'c> ExecCtx<'c> {
     /// (`argc >= 3`, contiguous moved temp arguments starting at `raw.b`).
     ///
     /// # Safety
-    /// Caller verified `frame_ptr.add(1) < self.frame_limit` and `raw` is a
-    /// verified `RegOp::CallGlobal` with `(raw.flags & 0x03) == CALL_CONTIGUOUS_ARGS_TAG`.
+    /// Caller verified `frame_ptr` is a live `ExecFrame` within `[frame_base, frames_cap)`
+    /// and `raw` is a verified `RegOp::CallGlobal` with `(raw.flags & 0x03) == CALL_CONTIGUOUS_ARGS_TAG`.
     #[inline(never)]
     pub(super) unsafe fn try_fast_call_global_contiguous<'s>(
         &self,
@@ -566,6 +647,11 @@ impl<'c> ExecCtx<'c> {
         raw: &RegInst,
     ) -> Option<ExecFrameRef<'s, 'c>> {
         debug_assert_eq!(raw.flags & 0x03, CALL_CONTIGUOUS_ARGS_TAG);
+        // SAFETY: `frame_ptr` is within `[frame_base, frames_cap)`.
+        let next_ptr = unsafe { frame_ptr.add(1) };
+        if self.interrupt_state.get() != 0 || next_ptr >= self.frame_limit {
+            return None;
+        }
         let arg_start = usize::from(raw.b);
         let argc = usize::from(raw.c);
         let str_idx = raw.imm as usize;

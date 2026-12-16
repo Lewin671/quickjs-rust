@@ -182,6 +182,7 @@ pub(crate) struct BoundDomainCaches {
     ic_domain: Weak<IcDomainState>,
     global_caches: Weak<[super::global_binding_cache::GlobalBindingCache]>,
     local_global_caches: Weak<[Option<super::global_binding_cache::GlobalBindingCache>]>,
+    upvalue_callee_caches: Weak<[super::upvalue_callee_cache::UpvalueCalleeCache]>,
     named_get_sites: Weak<[super::reg_code::NamedGetSite]>,
     named_set_sites: Weak<[super::reg_code::NamedSetSite]>,
     enum_caches: Weak<[super::enumerate_keys_cache::EnumerateKeysCache]>,
@@ -235,6 +236,11 @@ impl BoundDomainCaches {
             }
             if let Some(caches) = self.local_global_caches.upgrade() {
                 for cache in caches.iter().flatten() {
+                    cache.clear();
+                }
+            }
+            if let Some(caches) = self.upvalue_callee_caches.upgrade() {
+                for cache in caches.iter() {
                     cache.clear();
                 }
             }
@@ -474,6 +480,7 @@ impl Bytecode {
             ic_domain: Rc::downgrade(&self.ic_domain.0),
             global_caches: Rc::downgrade(self.reg_code.global_caches()),
             local_global_caches: Rc::downgrade(&self.reg_code.local_global_caches),
+            upvalue_callee_caches: Rc::downgrade(&self.reg_code.upvalue_callee_caches),
             named_get_sites: Rc::downgrade(self.reg_code.named_get_sites()),
             named_set_sites: Rc::downgrade(self.reg_code.named_set_sites()),
             enum_caches: Rc::downgrade(&self.reg_code.enum_caches),
@@ -488,6 +495,9 @@ impl Bytecode {
                 cache.visit_gc_edges(visitor);
             }
             for cache in self.reg_code.local_global_caches.iter().flatten() {
+                cache.visit_gc_edges(visitor);
+            }
+            for cache in self.reg_code.upvalue_callee_caches.iter() {
                 cache.visit_gc_edges(visitor);
             }
         }
@@ -535,6 +545,9 @@ impl Bytecode {
             for cache in self.reg_code.local_global_caches.iter().flatten() {
                 cache.clear();
             }
+            for cache in self.reg_code.upvalue_callee_caches.iter() {
+                cache.clear();
+            }
             for cache in self.reg_code.enum_caches.iter() {
                 cache.clear();
             }
@@ -561,6 +574,9 @@ impl Bytecode {
             cache.clear();
         }
         for cache in self.reg_code.local_global_caches.iter().flatten() {
+            cache.clear();
+        }
+        for cache in self.reg_code.upvalue_callee_caches.iter() {
             cache.clear();
         }
         for cache in self.reg_code.enum_caches.iter() {

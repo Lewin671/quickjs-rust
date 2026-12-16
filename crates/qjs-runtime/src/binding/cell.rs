@@ -227,6 +227,17 @@ impl BindingCell {
         &self.0.meta
     }
 
+    /// Returns `true` when this cell is a non-deletable lexical `const`
+    /// binding whose value can never change once initialized.
+    #[inline(always)]
+    pub(crate) fn is_permanently_immutable(&self) -> bool {
+        let meta = self.metadata();
+        !meta.mutable
+            && !meta.deletable
+            && meta.kind == BindingKind::Lexical
+            && meta.strict_write == WritePolicy::Throw
+    }
+
     #[inline(always)]
     pub(crate) fn is_initialized(&self) -> bool {
         self.0.cached_number.get().is_some()

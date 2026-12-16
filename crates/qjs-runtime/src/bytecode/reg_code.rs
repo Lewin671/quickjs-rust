@@ -19,6 +19,7 @@ use super::ir::{
     ObjectRestExclusion, PropertyNameId,
 };
 use super::named_property_cache::NamedPropertyCache;
+use super::upvalue_callee_cache::UpvalueCalleeCache;
 
 /// Sentinel register operand indicating "no register" (e.g. when a property read
 /// fuses its receiver from a local slot carried in `inst.c`).
@@ -688,6 +689,7 @@ pub(super) struct RegCode {
     pub(super) written_ranges: Box<[std::ops::Range<u16>]>,
     pub(super) strings: Box<[String]>,
     pub(super) local_global_caches: Rc<[Option<GlobalBindingCache>]>,
+    pub(super) upvalue_callee_caches: Rc<[UpvalueCalleeCache]>,
     pub(super) append_strings: Box<[JsString]>,
     pub(super) append_globals: Box<[AppendGlobalSite]>,
     pub(super) with_sites: Box<[WithIdentSite]>,
@@ -735,6 +737,14 @@ impl RegCode {
                 .cloned()
                 .collect::<Vec<_>>()
                 .into(),
+            upvalue_callee_caches: if self.upvalue_callee_caches.is_empty() {
+                Rc::from([])
+            } else {
+                (0..self.upvalue_callee_caches.len())
+                    .map(|_| UpvalueCalleeCache::default())
+                    .collect::<Vec<_>>()
+                    .into()
+            },
             append_strings: self.append_strings.clone(),
             append_globals: self.append_globals.clone(),
             with_sites: self.with_sites.clone(),
