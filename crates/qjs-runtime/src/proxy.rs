@@ -518,10 +518,7 @@ pub(crate) fn proxy_delete_property(
     let target = proxy.target_result()?;
     let handler = proxy.handler_result()?;
     let Some(trap) = proxy_trap(handler.clone(), "deleteProperty", env)? else {
-        if let crate::ValueView::Proxy(inner) = target.view() {
-            return proxy_delete_property(inner.clone(), key, env);
-        }
-        return Ok(ordinary_delete_property(target, key));
+        return crate::property::delete_property_key(target, key, env);
     };
     let result = call_function(
         trap,
@@ -1191,48 +1188,6 @@ fn proxy_trap(
             thrown: None,
             message: format!("TypeError: Proxy {name} trap is not callable"),
         }),
-    }
-}
-
-fn ordinary_delete_property(target: Value, key: &PropertyKey) -> bool {
-    match (target.into_owned(), key) {
-        (crate::ValueOwned::Object(object), PropertyKey::String(key)) => {
-            if crate::typed_array::is_typed_array_object(&object)
-                && let Some(ascii) = key.as_ascii()
-                && let crate::typed_array::IndexedDelete::Handled(success) =
-                    crate::typed_array::delete_indexed_element(&object, ascii)
-            {
-                return success;
-            }
-            object.delete_own_property_js(key)
-        }
-        (crate::ValueOwned::Object(object), PropertyKey::Symbol(symbol)) => {
-            object.delete_own_symbol_property(symbol)
-        }
-        (crate::ValueOwned::Array(array), PropertyKey::String(key)) => {
-            if let Some(index) = key.as_ascii().and_then(crate::array_index_property_key) {
-                array.delete_index(index)
-            } else {
-                !key.eq_str("length") && array.delete_js_property(key)
-            }
-        }
-        (crate::ValueOwned::Array(array), PropertyKey::Symbol(symbol)) => {
-            array.delete_own_symbol_property(symbol)
-        }
-        (crate::ValueOwned::Function(function), PropertyKey::String(key)) => {
-            crate::function_delete_own_js_property(&function, key)
-        }
-        (crate::ValueOwned::Function(function), PropertyKey::Symbol(symbol)) => {
-            crate::function_delete_own_symbol_property(&function, symbol)
-        }
-        (crate::ValueOwned::Map(map), key) => {
-            ordinary_delete_property(Value::object(map.object()), key)
-        }
-        (crate::ValueOwned::Set(set), key) => {
-            ordinary_delete_property(Value::object(set.object()), key)
-        }
-        (crate::ValueOwned::Proxy(proxy), key) => ordinary_delete_property(proxy.target(), key),
-        _ => true,
     }
 }
 

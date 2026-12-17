@@ -184,18 +184,16 @@ pub(super) fn set_array_like_length(
     length: usize,
     env: &mut crate::context::Context<'_>,
 ) -> Result<(), RuntimeError> {
-    if crate::object::define_property_on_value_key(
+    super::mutation::set_array_like_property_with_error(
         target,
-        PropertyKey::from("length"),
-        Property::data(Value::number(length as f64), false, true, false),
+        "length".to_owned(),
+        Value::number(length as f64),
         env,
-    )? {
-        return Ok(());
-    }
-    Err(RuntimeError {
-        thrown: None,
-        message: "TypeError: Array.prototype.concat cannot set result length".to_owned(),
-    })
+        || RuntimeError {
+            thrown: None,
+            message: "TypeError: Array.prototype.concat cannot set result length".to_owned(),
+        },
+    )
 }
 
 fn is_array_species_receiver(value: &Value) -> Result<bool, RuntimeError> {

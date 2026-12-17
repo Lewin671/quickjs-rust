@@ -12,8 +12,7 @@ use qjs_ast::{BinaryOp, UnaryOp};
 use crate::value::{OwnDataPropertyRead, OwnDataPropertyWrite};
 use crate::{
     JsString, NativeFunction, ObjectRef, Property, PropertyKey, RuntimeError, Value,
-    array_prototype, function_delete_own_js_property, function_delete_own_symbol_property,
-    function_own_js_property_descriptor, function_own_property_names,
+    array_prototype, function_own_js_property_descriptor, function_own_property_names,
     inherited_primitive_prototype_js_descriptor, property_value_key,
     property_value_key_with_receiver, string, symbol,
 };
@@ -1340,109 +1339,7 @@ pub(super) fn delete_property_key(
     key: &PropertyKey,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    match key {
-        PropertyKey::String(key) => delete_property(object, key, env),
-        PropertyKey::Symbol(symbol) => delete_symbol_property(object, symbol, env),
-    }
-}
-
-fn delete_property(
-    object: Value,
-    key: &JsString,
-    env: &mut crate::context::Context<'_>,
-) -> Result<Value, RuntimeError> {
-    match object.into_owned() {
-        crate::ValueOwned::Object(object) if crate::symbol::is_symbol_primitive(&object) => {
-            Ok(Value::boolean(true))
-        }
-        crate::ValueOwned::Object(object) => {
-            if crate::typed_array::is_typed_array_object(&object)
-                && let Some(ascii) = key.as_ascii()
-                && let crate::typed_array::IndexedDelete::Handled(success) =
-                    crate::typed_array::delete_indexed_element(&object, ascii)
-            {
-                return Ok(Value::boolean(success));
-            }
-            let deleted = object.delete_own_property_js(key);
-            if deleted {
-                env.forget_deleted_global_object_js_property(&object, key);
-            }
-            Ok(Value::boolean(deleted))
-        }
-        crate::ValueOwned::Proxy(proxy) => Ok(Value::boolean(crate::proxy::proxy_delete_property(
-            proxy,
-            &PropertyKey::String(key.clone()),
-            env,
-        )?)),
-        crate::ValueOwned::Map(map) => Ok(Value::boolean(map.object().delete_own_property_js(key))),
-        crate::ValueOwned::Set(set) => Ok(Value::boolean(set.object().delete_own_property_js(key))),
-        crate::ValueOwned::Array(elements) => Ok(Value::boolean(
-            if let Some(index) = key.as_ascii().and_then(crate::array_index_property_key) {
-                elements.delete_index(index)
-            } else {
-                elements.delete_js_property(key)
-            },
-        )),
-        crate::ValueOwned::Function(function) => Ok(Value::boolean(
-            function_delete_own_js_property(&function, key),
-        )),
-        crate::ValueOwned::String(s) => {
-            // String objects have non-configurable indexed character properties.
-            if let Some(index) = key.as_ascii().and_then(|ascii| {
-                (!ascii.is_empty()
-                    && ascii.bytes().all(|b| b.is_ascii_digit())
-                    && (ascii.len() == 1 || !ascii.starts_with('0')))
-                .then(|| ascii.parse::<usize>().ok())
-                .flatten()
-            }) {
-                Ok(Value::boolean(index >= s.len_units()))
-            } else {
-                Ok(Value::boolean(true))
-            }
-        }
-        crate::ValueOwned::Null | crate::ValueOwned::Undefined => Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: cannot delete property of null or undefined".to_owned(),
-        }),
-        _ => Ok(Value::boolean(true)),
-    }
-}
-
-fn delete_symbol_property(
-    object: Value,
-    symbol: &ObjectRef,
-    env: &mut crate::context::Context<'_>,
-) -> Result<Value, RuntimeError> {
-    match object.into_owned() {
-        crate::ValueOwned::Object(object) if crate::symbol::is_symbol_primitive(&object) => {
-            Ok(Value::boolean(true))
-        }
-        crate::ValueOwned::Object(object) => {
-            Ok(Value::boolean(object.delete_own_symbol_property(symbol)))
-        }
-        crate::ValueOwned::Proxy(proxy) => Ok(Value::boolean(crate::proxy::proxy_delete_property(
-            proxy,
-            &PropertyKey::Symbol(symbol.clone()),
-            env,
-        )?)),
-        crate::ValueOwned::Map(map) => Ok(Value::boolean(
-            map.object().delete_own_symbol_property(symbol),
-        )),
-        crate::ValueOwned::Set(set) => Ok(Value::boolean(
-            set.object().delete_own_symbol_property(symbol),
-        )),
-        crate::ValueOwned::Function(function) => Ok(Value::boolean(
-            function_delete_own_symbol_property(&function, symbol),
-        )),
-        crate::ValueOwned::Array(elements) => {
-            Ok(Value::boolean(elements.delete_own_symbol_property(symbol)))
-        }
-        crate::ValueOwned::Null | crate::ValueOwned::Undefined => Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: cannot delete property of null or undefined".to_owned(),
-        }),
-        _ => Ok(Value::boolean(true)),
-    }
+    crate::property::delete_property_key(object, key, env).map(Value::boolean)
 }
 
 #[inline(always)]

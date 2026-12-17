@@ -301,43 +301,7 @@ fn delete_property(
     key: PropertyKey,
     env: &mut crate::context::Context<'_>,
 ) -> Result<(), RuntimeError> {
-    match target.into_owned() {
-        crate::ValueOwned::Object(object) => match key {
-            PropertyKey::String(key) => object.delete_own_property_js(&key),
-            PropertyKey::Symbol(symbol) => object.delete_own_symbol_property(&symbol),
-        },
-        crate::ValueOwned::Array(elements) => match key {
-            PropertyKey::String(key) => {
-                if let Some(index) = key.as_ascii().and_then(crate::array_index_property_key) {
-                    elements.delete_index(index)
-                } else {
-                    elements.delete_js_property(&key)
-                }
-            }
-            PropertyKey::Symbol(symbol) => elements.delete_own_symbol_property(&symbol),
-        },
-        crate::ValueOwned::Function(function) => match key {
-            PropertyKey::String(key) => crate::function_delete_own_js_property(&function, &key),
-            PropertyKey::Symbol(symbol) => {
-                crate::function_delete_own_symbol_property(&function, &symbol)
-            }
-        },
-        crate::ValueOwned::Map(map) => {
-            delete_property(Value::object(map.object()), key, env)?;
-            true
-        }
-        crate::ValueOwned::Set(set) => {
-            delete_property(Value::object(set.object()), key, env)?;
-            true
-        }
-        crate::ValueOwned::Proxy(proxy) => crate::proxy::proxy_delete_property(proxy, &key, env)?,
-        crate::ValueOwned::String(_)
-        | crate::ValueOwned::Number(_)
-        | crate::ValueOwned::BigInt(_)
-        | crate::ValueOwned::Boolean(_)
-        | crate::ValueOwned::Null
-        | crate::ValueOwned::Undefined => true,
-    };
+    let _ = crate::property::delete_property_key(target, &key, env)?;
     Ok(())
 }
 

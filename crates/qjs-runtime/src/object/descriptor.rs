@@ -166,138 +166,145 @@ pub(crate) fn define_property_descriptor_on_value_key(
     descriptor: PropertyDescriptor,
     env: &mut crate::context::Context<'_>,
 ) -> Result<bool, RuntimeError> {
-    let key = match key {
-        PropertyKey::String(key) => key,
-        PropertyKey::Symbol(symbol) => {
-            return define_symbol_property_descriptor_on_value(target, symbol, descriptor, env);
-        }
-    };
-    match (target).view() {
-        crate::ValueView::Object(object) => {
-            if object.is_array_prototype_exotic() {
-                return super::define_array_prototype_property(object, &key, descriptor, env);
-            }
-            if crate::typed_array::is_typed_array_object(object)
-                && let Some(ascii) = key.as_ascii()
-            {
-                match crate::typed_array::define_indexed_property_descriptor(
-                    object,
-                    ascii,
-                    &descriptor,
-                    env,
-                )? {
-                    crate::typed_array::IndexedDefine::Defined => return Ok(true),
-                    crate::typed_array::IndexedDefine::Rejected => return Ok(false),
-                    crate::typed_array::IndexedDefine::NotIndexed => {}
+    match target.view() {
+        crate::ValueView::Object(object) => match key {
+            PropertyKey::String(key) => {
+                if object.is_array_prototype_exotic() {
+                    return super::define_array_prototype_property(object, &key, descriptor, env);
                 }
-            }
-            if object.is_module_namespace_exotic()
-                && let Some(existing) = object.own_property_js(&key)
-            {
-                return Ok(is_compatible_module_namespace_export_define(
-                    &existing,
-                    &descriptor,
-                ));
-            }
-            let existing = object.own_property_js(&key);
-            let defines_new_property = existing.is_none();
-            let mapped_argument = mapped_argument_accessors(existing.as_ref());
-            let original_descriptor = descriptor.clone();
-            let descriptor = mapped_argument_descriptor(descriptor, mapped_argument.as_ref(), env)?;
-            let property = if let (Some(existing), Some(_)) =
-                (existing.as_ref(), mapped_argument.as_ref())
-                && !original_descriptor.is_accessor_descriptor()
-                && original_descriptor.writable == Some(false)
-            {
-                let Some(property) =
-                    resolve_mapped_argument_non_writable_definition(existing, descriptor)
-                else {
-                    return Ok(false);
+                if crate::typed_array::is_typed_array_object(object)
+                    && let Some(ascii) = key.as_ascii()
+                {
+                    match crate::typed_array::define_indexed_property_descriptor(
+                        object,
+                        ascii,
+                        &descriptor,
+                        env,
+                    )? {
+                        crate::typed_array::IndexedDefine::Defined => return Ok(true),
+                        crate::typed_array::IndexedDefine::Rejected => return Ok(false),
+                        crate::typed_array::IndexedDefine::NotIndexed => {}
+                    }
+                }
+                if object.is_module_namespace_exotic()
+                    && let Some(existing) = object.own_property_js(&key)
+                {
+                    return Ok(is_compatible_module_namespace_export_define(
+                        &existing,
+                        &descriptor,
+                    ));
+                }
+                let existing = object.own_property_js(&key);
+                let defines_new_property = existing.is_none();
+                let mapped_argument = mapped_argument_accessors(existing.as_ref());
+                let original_descriptor = descriptor.clone();
+                let descriptor =
+                    mapped_argument_descriptor(descriptor, mapped_argument.as_ref(), env)?;
+                let property = if let (Some(existing), Some(_)) =
+                    (existing.as_ref(), mapped_argument.as_ref())
+                    && !original_descriptor.is_accessor_descriptor()
+                    && original_descriptor.writable == Some(false)
+                {
+                    let Some(property) =
+                        resolve_mapped_argument_non_writable_definition(existing, descriptor)
+                    else {
+                        return Ok(false);
+                    };
+                    property
+                } else {
+                    let Some(property) = resolve_property_definition(existing, descriptor) else {
+                        return Ok(false);
+                    };
+                    property
                 };
-                property
-            } else {
+                if defines_new_property && !object.is_extensible() {
+                    return Ok(false);
+                }
+                if let Some(mapped_argument) = mapped_argument
+                    && let Some(value) = original_descriptor.value
+                {
+                    set_mapped_argument_value(&mapped_argument, value, env)?;
+                }
+                object.define_js_property(&key, property);
+                env.sync_realm_global_object_js_property(object, &key);
+                Ok(true)
+            }
+            PropertyKey::Symbol(symbol) => {
+                Ok(define_ordinary_object_symbol(object, symbol, descriptor))
+            }
+        },
+        crate::ValueView::Map(map) => {
+            Ok(define_ordinary_object_key(&map.object(), key, descriptor))
+        }
+        crate::ValueView::Set(set) => {
+            Ok(define_ordinary_object_key(&set.object(), key, descriptor))
+        }
+        crate::ValueView::Function(function) => match key {
+            PropertyKey::String(key) => {
+                let existing = function_own_js_property_descriptor(function, &key);
+                let defines_new_property = existing.is_none();
                 let Some(property) = resolve_property_definition(existing, descriptor) else {
                     return Ok(false);
                 };
-                property
-            };
-            if defines_new_property && !object.is_extensible() {
-                return Ok(false);
+                if defines_new_property && !function.is_extensible() {
+                    return Ok(false);
+                }
+                function.define_js_property(&key, property);
+                Ok(true)
             }
-            if let Some(mapped_argument) = mapped_argument
-                && let Some(value) = original_descriptor.value
-            {
-                set_mapped_argument_value(&mapped_argument, value, env)?;
+            PropertyKey::Symbol(symbol) => {
+                let existing = function.own_symbol_property(&symbol);
+                let defines_new_property = existing.is_none();
+                let Some(property) = resolve_property_definition(existing, descriptor) else {
+                    return Ok(false);
+                };
+                if defines_new_property && !function.is_extensible() {
+                    return Ok(false);
+                }
+                function.define_symbol_property(symbol, property);
+                Ok(true)
             }
-            object.define_js_property(&key, property);
-            env.sync_realm_global_object_js_property(object, &key);
-            Ok(true)
-        }
-        crate::ValueView::Map(map) => {
-            let object = map.object();
-            let existing = object.own_property_js(&key);
-            let defines_new_property = existing.is_none();
-            let Some(property) = resolve_property_definition(existing, descriptor) else {
-                return Ok(false);
-            };
-            if defines_new_property && !object.is_extensible() {
-                return Ok(false);
+        },
+        crate::ValueView::Array(elements) => match key {
+            PropertyKey::String(key) => {
+                if key.eq_str("length") {
+                    return define_array_length_property(elements, descriptor, env);
+                }
+                let existing = crate::array_own_js_property_descriptor(elements, &key);
+                let defines_new_property = existing.is_none();
+                let Some(property) = resolve_property_definition(existing, descriptor) else {
+                    return Ok(false);
+                };
+                if defines_new_property && !elements.is_extensible() {
+                    return Ok(false);
+                }
+                if array_index_key(&key)
+                    .is_some_and(|index| index >= elements.len() && !elements.is_length_writable())
+                {
+                    return Ok(false);
+                }
+                elements.define_js_property(&key, property);
+                Ok(true)
             }
-            object.define_js_property(&key, property);
-            Ok(true)
-        }
-        crate::ValueView::Set(set) => {
-            let object = set.object();
-            let existing = object.own_property_js(&key);
-            let defines_new_property = existing.is_none();
-            let Some(property) = resolve_property_definition(existing, descriptor) else {
-                return Ok(false);
-            };
-            if defines_new_property && !object.is_extensible() {
-                return Ok(false);
+            PropertyKey::Symbol(symbol) => {
+                let existing = elements.own_symbol_property(&symbol);
+                let defines_new_property = existing.is_none();
+                let Some(property) = resolve_property_definition(existing, descriptor) else {
+                    return Ok(false);
+                };
+                if defines_new_property && !elements.is_extensible() {
+                    return Ok(false);
+                }
+                elements.define_symbol_property(symbol, property);
+                Ok(true)
             }
-            object.define_js_property(&key, property);
-            Ok(true)
-        }
-        crate::ValueView::Function(function) => {
-            let existing = function_own_js_property_descriptor(function, &key);
-            let defines_new_property = existing.is_none();
-            let Some(property) = resolve_property_definition(existing, descriptor) else {
-                return Ok(false);
-            };
-            if defines_new_property && !function.is_extensible() {
-                return Ok(false);
-            }
-            function.define_js_property(&key, property);
-            Ok(true)
-        }
-        crate::ValueView::Array(elements) => {
-            if key.eq_str("length") {
-                return define_array_length_property(elements, descriptor, env);
-            }
-            let existing = crate::array_own_js_property_descriptor(elements, &key);
-            let defines_new_property = existing.is_none();
-            let Some(property) = resolve_property_definition(existing, descriptor.clone()) else {
-                return Ok(false);
-            };
-            if defines_new_property && !elements.is_extensible() {
-                return Ok(false);
-            }
-            if array_index_key(&key)
-                .is_some_and(|index| index >= elements.len() && !elements.is_length_writable())
-            {
-                return Ok(false);
-            }
-            elements.define_js_property(&key, property);
-            Ok(true)
-        }
+        },
         crate::ValueView::Proxy(proxy) => {
-            let proxy_key = PropertyKey::String(key);
             let forward_descriptor = descriptor.clone();
-            let forward_key = proxy_key.clone();
+            let forward_key = key.clone();
             crate::proxy::proxy_define_property(
                 proxy.clone(),
-                &proxy_key,
+                &key,
                 &descriptor,
                 env,
                 move |target, env| {
@@ -315,6 +322,45 @@ pub(crate) fn define_property_descriptor_on_value_key(
             unreachable!("define property target validation should reject unsupported values")
         }
     }
+}
+
+fn define_ordinary_object_key(
+    object: &ObjectRef,
+    key: PropertyKey,
+    descriptor: PropertyDescriptor,
+) -> bool {
+    match key {
+        PropertyKey::String(key) => {
+            let existing = object.own_property_js(&key);
+            let defines_new_property = existing.is_none();
+            let Some(property) = resolve_property_definition(existing, descriptor) else {
+                return false;
+            };
+            if defines_new_property && !object.is_extensible() {
+                return false;
+            }
+            object.define_js_property(&key, property);
+            true
+        }
+        PropertyKey::Symbol(symbol) => define_ordinary_object_symbol(object, symbol, descriptor),
+    }
+}
+
+fn define_ordinary_object_symbol(
+    object: &ObjectRef,
+    symbol: ObjectRef,
+    descriptor: PropertyDescriptor,
+) -> bool {
+    let existing = object.own_symbol_property(&symbol);
+    let defines_new_property = existing.is_none();
+    let Some(property) = resolve_property_definition(existing, descriptor) else {
+        return false;
+    };
+    if defines_new_property && !object.is_extensible() {
+        return false;
+    }
+    object.define_symbol_property(symbol, property);
+    true
 }
 
 fn define_array_length_property(
@@ -580,100 +626,6 @@ fn array_index_key(key: &JsString) -> Option<usize> {
     key.as_ascii().and_then(crate::array_index_property_key)
 }
 
-fn define_symbol_property_descriptor_on_value(
-    target: Value,
-    symbol: ObjectRef,
-    descriptor: PropertyDescriptor,
-    env: &mut crate::context::Context<'_>,
-) -> Result<bool, RuntimeError> {
-    match (target).view() {
-        crate::ValueView::Object(object) => {
-            let existing = object.own_symbol_property(&symbol);
-            let defines_new_property = existing.is_none();
-            let Some(property) = resolve_property_definition(existing, descriptor) else {
-                return Ok(false);
-            };
-            if defines_new_property && !object.is_extensible() {
-                return Ok(false);
-            }
-            object.define_symbol_property(symbol, property);
-            Ok(true)
-        }
-        crate::ValueView::Map(map) => {
-            let object = map.object();
-            let existing = object.own_symbol_property(&symbol);
-            let defines_new_property = existing.is_none();
-            let Some(property) = resolve_property_definition(existing, descriptor) else {
-                return Ok(false);
-            };
-            if defines_new_property && !object.is_extensible() {
-                return Ok(false);
-            }
-            object.define_symbol_property(symbol, property);
-            Ok(true)
-        }
-        crate::ValueView::Set(set) => {
-            let object = set.object();
-            let existing = object.own_symbol_property(&symbol);
-            let defines_new_property = existing.is_none();
-            let Some(property) = resolve_property_definition(existing, descriptor) else {
-                return Ok(false);
-            };
-            if defines_new_property && !object.is_extensible() {
-                return Ok(false);
-            }
-            object.define_symbol_property(symbol, property);
-            Ok(true)
-        }
-        crate::ValueView::Function(function) => {
-            let existing = function.own_symbol_property(&symbol);
-            let defines_new_property = existing.is_none();
-            let Some(property) = resolve_property_definition(existing, descriptor) else {
-                return Ok(false);
-            };
-            if defines_new_property && !function.is_extensible() {
-                return Ok(false);
-            }
-            function.define_symbol_property(symbol, property);
-            Ok(true)
-        }
-        crate::ValueView::Array(elements) => {
-            let existing = elements.own_symbol_property(&symbol);
-            let defines_new_property = existing.is_none();
-            let Some(property) = resolve_property_definition(existing, descriptor) else {
-                return Ok(false);
-            };
-            if defines_new_property && !elements.is_extensible() {
-                return Ok(false);
-            }
-            elements.define_symbol_property(symbol, property);
-            Ok(true)
-        }
-        crate::ValueView::Proxy(proxy) => {
-            let proxy_key = PropertyKey::Symbol(symbol.clone());
-            let forward_descriptor = descriptor.clone();
-            crate::proxy::proxy_define_property(
-                proxy.clone(),
-                &proxy_key,
-                &descriptor,
-                env,
-                move |target, env| {
-                    define_symbol_property_descriptor_on_value(
-                        target,
-                        symbol,
-                        forward_descriptor,
-                        env,
-                    )
-                },
-            )
-        }
-        _ => {
-            ensure_define_property_target(&target)?;
-            Ok(false)
-        }
-    }
-}
-
 fn module_namespace_export_descriptor(
     object: &ObjectRef,
     key: &JsString,
@@ -722,225 +674,12 @@ pub(crate) fn define_property_on_value_key(
     descriptor: Property,
     env: &mut crate::context::Context<'_>,
 ) -> Result<bool, RuntimeError> {
-    let key = match key {
-        PropertyKey::String(key) => key,
-        PropertyKey::Symbol(symbol) => {
-            return define_symbol_property_on_value(target, symbol, descriptor, env);
-        }
-    };
-    match (target).view() {
-        crate::ValueView::Object(object) => {
-            if crate::typed_array::is_typed_array_object(object)
-                && let Some(ascii) = key.as_ascii()
-            {
-                let typed_array_descriptor =
-                    PropertyDescriptor::from_complete_property(descriptor.clone());
-                match crate::typed_array::define_indexed_property_descriptor(
-                    object,
-                    ascii,
-                    &typed_array_descriptor,
-                    env,
-                )? {
-                    crate::typed_array::IndexedDefine::Defined => return Ok(true),
-                    crate::typed_array::IndexedDefine::Rejected => return Ok(false),
-                    crate::typed_array::IndexedDefine::NotIndexed => {}
-                }
-            }
-            if !object.has_own_property_js(&key) && !object.is_extensible() {
-                return Ok(false);
-            }
-            if object
-                .own_property_js(&key)
-                .is_some_and(|property| !is_compatible_descriptor(&property, &descriptor))
-            {
-                return Ok(false);
-            }
-            object.define_js_property(&key, descriptor);
-            env.sync_realm_global_object_js_property(object, &key);
-            Ok(true)
-        }
-        crate::ValueView::Map(map) => {
-            let object = map.object();
-            if !object.has_own_property_js(&key) && !object.is_extensible() {
-                return Ok(false);
-            }
-            if object
-                .own_property_js(&key)
-                .is_some_and(|property| !is_compatible_descriptor(&property, &descriptor))
-            {
-                return Ok(false);
-            }
-            object.define_js_property(&key, descriptor);
-            Ok(true)
-        }
-        crate::ValueView::Set(set) => {
-            let object = set.object();
-            if !object.has_own_property_js(&key) && !object.is_extensible() {
-                return Ok(false);
-            }
-            if object
-                .own_property_js(&key)
-                .is_some_and(|property| !is_compatible_descriptor(&property, &descriptor))
-            {
-                return Ok(false);
-            }
-            object.define_js_property(&key, descriptor);
-            Ok(true)
-        }
-        crate::ValueView::Function(function) => {
-            let existing = function_own_js_property_descriptor(function, &key);
-            if existing.is_none() && !function.is_extensible() {
-                return Ok(false);
-            }
-            if existing.is_some_and(|property| !is_compatible_descriptor(&property, &descriptor)) {
-                return Ok(false);
-            }
-            function.define_js_property(&key, descriptor);
-            Ok(true)
-        }
-        crate::ValueView::Array(elements) => {
-            let existing = crate::array_own_js_property_descriptor(elements, &key);
-            if existing.is_none() && !elements.is_extensible() {
-                return Ok(false);
-            }
-            if existing.is_some_and(|property| !is_compatible_descriptor(&property, &descriptor)) {
-                return Ok(false);
-            }
-            if key.eq_str("length") {
-                if !matches!(descriptor.value.view(), crate::ValueView::Undefined) {
-                    elements.set_len(crate::to_length_with_env(descriptor.value, env)?);
-                }
-                elements.set_length_writable(descriptor.writable);
-            } else if array_index_key(&key)
-                .is_some_and(|index| index >= elements.len() && !elements.is_length_writable())
-            {
-                return Ok(false);
-            } else {
-                elements.define_js_property(&key, descriptor);
-            }
-            Ok(true)
-        }
-        crate::ValueView::Proxy(proxy) => {
-            let proxy_key = PropertyKey::String(key);
-            let proxy_descriptor = PropertyDescriptor::from_complete_property(descriptor.clone());
-            let forward_key = proxy_key.clone();
-            crate::proxy::proxy_define_property(
-                proxy.clone(),
-                &proxy_key,
-                &proxy_descriptor,
-                env,
-                move |target, env| {
-                    define_property_on_value_key(target, forward_key, descriptor, env)
-                },
-            )
-        }
-        _ => {
-            ensure_define_property_target(&target)?;
-            unreachable!("define property target validation should reject unsupported values")
-        }
-    }
-}
-
-fn define_symbol_property_on_value(
-    target: Value,
-    symbol: ObjectRef,
-    descriptor: Property,
-    env: &mut crate::context::Context<'_>,
-) -> Result<bool, RuntimeError> {
-    match (target).view() {
-        crate::ValueView::Object(object) => {
-            if !object.has_own_symbol_property(&symbol) && !object.is_extensible() {
-                return Ok(false);
-            }
-            if object
-                .own_symbol_property(&symbol)
-                .is_some_and(|property| !is_compatible_descriptor(&property, &descriptor))
-            {
-                return Ok(false);
-            }
-            object.define_symbol_property(symbol, descriptor);
-            Ok(true)
-        }
-        crate::ValueView::Map(map) => {
-            let object = map.object();
-            if !object.has_own_symbol_property(&symbol) && !object.is_extensible() {
-                return Ok(false);
-            }
-            if object
-                .own_symbol_property(&symbol)
-                .is_some_and(|property| !is_compatible_descriptor(&property, &descriptor))
-            {
-                return Ok(false);
-            }
-            object.define_symbol_property(symbol, descriptor);
-            Ok(true)
-        }
-        crate::ValueView::Set(set) => {
-            let object = set.object();
-            if !object.has_own_symbol_property(&symbol) && !object.is_extensible() {
-                return Ok(false);
-            }
-            if object
-                .own_symbol_property(&symbol)
-                .is_some_and(|property| !is_compatible_descriptor(&property, &descriptor))
-            {
-                return Ok(false);
-            }
-            object.define_symbol_property(symbol, descriptor);
-            Ok(true)
-        }
-        crate::ValueView::Function(function) => {
-            if !function.has_own_symbol_property(&symbol) && !function.is_extensible() {
-                return Ok(false);
-            }
-            if function
-                .own_symbol_property(&symbol)
-                .is_some_and(|property| !is_compatible_descriptor(&property, &descriptor))
-            {
-                return Ok(false);
-            }
-            function.define_symbol_property(symbol, descriptor);
-            Ok(true)
-        }
-        crate::ValueView::Array(elements) => {
-            if !elements.has_own_symbol_property(&symbol) && !elements.is_extensible() {
-                return Ok(false);
-            }
-            if elements
-                .own_symbol_property(&symbol)
-                .is_some_and(|property| !is_compatible_descriptor(&property, &descriptor))
-            {
-                return Ok(false);
-            }
-            elements.define_symbol_property(symbol, descriptor);
-            Ok(true)
-        }
-        crate::ValueView::Proxy(proxy) => {
-            let proxy_key = PropertyKey::Symbol(symbol.clone());
-            let proxy_descriptor = PropertyDescriptor::from_complete_property(descriptor.clone());
-            crate::proxy::proxy_define_property(
-                proxy.clone(),
-                &proxy_key,
-                &proxy_descriptor,
-                env,
-                move |target, env| define_symbol_property_on_value(target, symbol, descriptor, env),
-            )
-        }
-        _ => {
-            ensure_define_property_target(&target)?;
-            Ok(false)
-        }
-    }
-}
-
-fn is_compatible_descriptor(existing: &Property, descriptor: &Property) -> bool {
-    if existing.configurable {
-        return true;
-    }
-    if descriptor.configurable {
-        return false;
-    }
-    existing.writable || !descriptor.writable
+    define_property_descriptor_on_value_key(
+        target,
+        key,
+        PropertyDescriptor::from_complete_property(descriptor),
+        env,
+    )
 }
 
 fn ensure_define_property_target(target: &Value) -> Result<(), RuntimeError> {
@@ -993,5 +732,91 @@ mod tests {
 
         assert_eq!(array.direct_dense_index_value(0), Some(Value::number(3.0)));
         assert_eq!(array.direct_dense_index_value(1), Some(Value::number(5.0)));
+    }
+
+    #[test]
+    fn unified_delete_and_define_preserve_exotic_semantics() {
+        let out = crate::eval(
+            r#"
+            // 1. Reflect.deleteProperty on Function + Symbol (configurable vs non-configurable)
+            function fnTarget() {}
+            const sCfg = Symbol("cfg");
+            const sFix = Symbol("fix");
+            Object.defineProperty(fnTarget, sCfg, { value: 1, configurable: true });
+            Object.defineProperty(fnTarget, sFix, { value: 2, configurable: false });
+            const dCfg = Reflect.deleteProperty(fnTarget, sCfg);
+            const dFix = Reflect.deleteProperty(fnTarget, sFix);
+            const hasCfgAfter = sCfg in fnTarget;
+            const hasFixAfter = sFix in fnTarget;
+
+            // 2. Nested Proxy deleteProperty invokes inner trap and propagates revoked inner Proxy TypeError
+            let innerCalls = 0;
+            const innerObj = { a: 1 };
+            const innerProxy = new Proxy(innerObj, {
+                deleteProperty(t, k) {
+                    innerCalls++;
+                    return delete t[k];
+                },
+            });
+            const outerProxy = new Proxy(innerProxy, {});
+            const dNested = Reflect.deleteProperty(outerProxy, "a");
+
+            const rev = Proxy.revocable({ b: 2 }, {});
+            const wrapRev = new Proxy(rev.proxy, {});
+            rev.revoke();
+            let revThrew = false;
+            try {
+                Reflect.deleteProperty(wrapRev, "b");
+            } catch (e) {
+                revThrew = e instanceof TypeError;
+            }
+
+            // 3. Proxy around globalThis deletes global property and stays visible
+            globalThis.__phase3_proxy_del = 42;
+            const gProxy = new Proxy(globalThis, {});
+            const dGlobal = delete gProxy.__phase3_proxy_del;
+            const hasGlobal = "__phase3_proxy_del" in globalThis;
+
+            // 4. JSON.parse reviver deleting Array element keeps Array semantics
+            const parsed = JSON.parse("[10, 20, 30]", (k, v) => (k === "1" ? undefined : v));
+            const jsonOk = parsed.length === 3 && parsed[0] === 10 && !(1 in parsed) && parsed[2] === 30;
+
+            // 5. Array.prototype.concat custom species invokes length setter (ES2025 Set)
+            let observedLen = -1;
+            class CustomSpecies extends Array {
+                constructor() {
+                    super();
+                    return {
+                        set length(v) { observedLen = v; },
+                    };
+                }
+            }
+            const src = [1, 2];
+            src.constructor = { [Symbol.species]: CustomSpecies };
+            const concatted = src.concat([3]);
+
+            // 6. Mapped arguments redefinition via class/computed property paths respects descriptor rules
+            function mappedArgs(x) {
+                Object.defineProperty(arguments, "0", { value: 99, writable: false });
+                return x + ":" + arguments[0];
+            }
+            const mappedOk = mappedArgs(5);
+            const delStrLen = delete "abc".length;
+
+            [
+                dCfg, dFix, hasCfgAfter, hasFixAfter,
+                dNested, innerCalls, "a" in innerObj,
+                revThrew, dGlobal, hasGlobal,
+                jsonOk, observedLen, concatted[2], mappedOk, delStrLen,
+            ].join("|");
+            "#,
+        )
+        .expect("eval");
+        assert_eq!(
+            out,
+            Value::string_from_utf8(
+                "true|false|false|true|true|1|false|true|true|false|true|3|3|99:99|false"
+            )
+        );
     }
 }
