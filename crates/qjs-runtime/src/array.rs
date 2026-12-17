@@ -17,9 +17,9 @@ mod splice;
 mod unshift;
 
 pub(crate) use array_like::{
-    array_like_length, array_like_values_from_receiver, array_like_values_with_env,
-    for_each_iterable_value_with_env, iterable_values_from_method_with_env,
-    iterable_values_with_env,
+    array_like_length, array_like_values_from_array, array_like_values_from_receiver,
+    array_like_values_with_env, for_each_iterable_value_with_env,
+    iterable_values_from_method_with_env, iterable_values_with_env,
 };
 pub(crate) use constructor::{
     ArrayFromAsyncState, native_array, native_array_from, native_array_from_async,

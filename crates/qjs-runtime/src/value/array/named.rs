@@ -26,7 +26,17 @@ impl ArrayRef {
         &self,
         write: impl FnOnce(&mut super::super::layout::NamedStore) -> R,
     ) -> R {
-        write(&mut self.0.named_store_mut())
+        let out = {
+            let mut store = self.0.named_store_mut();
+            let out = write(&mut store);
+            self.0
+                .state
+                .set_has_indexed_named(store.has_any_array_index());
+            out
+        };
+        #[cfg(debug_assertions)]
+        self.0.debug_assert_state_invariants();
+        out
     }
     pub(crate) fn with_key_domain<R>(
         &self,

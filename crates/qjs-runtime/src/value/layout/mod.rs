@@ -278,7 +278,19 @@ impl NamedStore {
         Ok(())
     }
     pub(crate) fn has_any_array_index(&self) -> bool {
-        self.layout.len != 0 && self.layout.data.borrow().index_count != 0
+        if self.layout.len == 0 {
+            return false;
+        }
+        let data = self.layout.data.borrow();
+        if data.index_count == 0 {
+            return false;
+        }
+        if self.layout.len == data.keys.len() {
+            return true;
+        }
+        data.keys[..self.layout.len]
+            .iter()
+            .any(|key| key.array_index().is_some())
     }
     pub(crate) fn has_any_enumerable_string_key(&self) -> bool {
         self.layout.has_any_enumerable_string_key()

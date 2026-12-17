@@ -125,9 +125,9 @@ impl HoleSet {
 
 impl super::ArrayRef {
     /// Direct dense overwrite (`index < elements.len()`) or zero-clone
-    /// sequential append / pre-sized fill (`index == elements.len()` with
-    /// `cold == None`), avoiding `ArrayRef::clone`, `ArrayRef::set`, and
-    /// `Vec::resize`.
+    /// sequential append / pre-sized fill (`index == elements.len()` with no
+    /// holes or own indexed descriptors), avoiding `ArrayRef::clone`,
+    /// `ArrayRef::set`, and `Vec::resize`.
     #[inline]
     pub(crate) fn try_write_or_append_dense_index_owned(
         &self,
@@ -138,7 +138,7 @@ impl super::ArrayRef {
         if index >= super::MAX_DENSE_STORAGE_LENGTH || self.0.state.frozen() {
             return Err(value);
         }
-        if self.0.cold.get().is_none() {
+        if !self.0.state.has_holes_or_indexed_named() {
             let Ok(mut elements) = self.0.elements.try_borrow_mut() else {
                 return Err(value);
             };
@@ -176,7 +176,7 @@ impl super::ArrayRef {
         if index >= super::MAX_DENSE_STORAGE_LENGTH || self.0.state.frozen() {
             return false;
         }
-        if self.0.cold.get().is_none() {
+        if !self.0.state.has_holes_or_indexed_named() {
             let Ok(mut elements) = self.0.elements.try_borrow_mut() else {
                 return false;
             };
@@ -204,22 +204,16 @@ impl super::ArrayRef {
         self.try_overwrite_dense_index(index, value)
     }
 
-    /// Defines a single dense element at `index` on a freshly created plain
-    /// extensible array without consulting the prototype chain (exact
-    /// `CreateDataProperty` semantics for `Array.prototype.map` / `filter`).
+    /// Defines a single dense element at `index` on a plain extensible array
+    /// without consulting the prototype chain (exact `CreateDataProperty`
+    /// semantics for `Array.prototype.map` / `filter`).
     #[inline]
     pub(crate) fn try_define_plain_dense_index(
         &self,
         index: usize,
         value: crate::Value,
     ) -> Result<(), crate::Value> {
-        if index >= super::MAX_DENSE_STORAGE_LENGTH
-            || self.0.cold.get().is_some()
-            || !self.0.state.extensible()
-            || self.0.state.sealed()
-            || self.0.state.frozen()
-            || !self.0.state.length_writable()
-        {
+        if index >= super::MAX_DENSE_STORAGE_LENGTH || !self.0.state.can_fast_define_plain_dense() {
             return Err(value);
         }
         let Ok(mut elements) = self.0.elements.try_borrow_mut() else {

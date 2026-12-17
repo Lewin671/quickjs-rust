@@ -994,7 +994,10 @@ fn create_list_from_array_like(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Vec<Value>, RuntimeError> {
     match value.view() {
-        crate::ValueView::Array(array) => Ok(array.to_vec()),
+        crate::ValueView::Array(array) => {
+            let length = array.len();
+            crate::array::array_like_values_from_array(array.clone(), length, env)
+        }
         crate::ValueView::Object(_)
         | crate::ValueView::Function(_)
         | crate::ValueView::Map(_)

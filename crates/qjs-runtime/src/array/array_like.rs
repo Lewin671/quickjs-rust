@@ -40,7 +40,10 @@ pub(crate) fn array_like_values_with_env(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Vec<Value>, RuntimeError> {
     match value.into_owned() {
-        crate::ValueOwned::Array(array) => Ok(array.to_vec()),
+        crate::ValueOwned::Array(array) => {
+            let length = array.len();
+            array_like_values_from_array(array, length, env)
+        }
         crate::ValueOwned::String(value) => Ok(value
             .code_units_iter()
             .map(|unit| Value::string(crate::JsString::from_code_unit(unit)))
@@ -215,7 +218,7 @@ pub(crate) fn array_like_values_from_receiver(
                 .map(|index| property_value(receiver.clone(), &index.to_string(), env))
                 .collect()
         }
-        crate::ValueOwned::Array(array) => Ok(array.to_vec()),
+        crate::ValueOwned::Array(array) => array_like_values_from_array(array, length, env),
         crate::ValueOwned::String(value) => Ok(value
             .code_units_iter()
             .map(|unit| Value::string(crate::JsString::from_code_unit(unit)))
@@ -230,6 +233,34 @@ pub(crate) fn array_like_values_from_receiver(
             .collect()),
         _ => Ok(Vec::new()),
     }
+}
+
+pub(crate) fn array_like_values_from_array(
+    array: crate::ArrayRef,
+    length: usize,
+    env: &mut crate::context::Context<'_>,
+) -> Result<Vec<Value>, RuntimeError> {
+    if length == array.len()
+        && let Some(values) = array.dense_argument_values(env)
+    {
+        return Ok(values);
+    }
+    if !array.has_holes_or_indexed_named()
+        && !array.prototype_chain_intercepts_index_write(env)
+        && let Some(values) = array.clone_implicit_tail_values(length)
+    {
+        return Ok(values);
+    }
+    let receiver = Value::array(array);
+    let mut values = Vec::with_capacity(length.min(1024));
+    for index in 0..length {
+        values.push(crate::property::property_index_value(
+            receiver.clone(),
+            index,
+            env,
+        )?);
+    }
+    Ok(values)
 }
 
 fn object_array_like_values(

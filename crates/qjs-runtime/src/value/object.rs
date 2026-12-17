@@ -949,6 +949,7 @@ impl ObjectRef {
     /// non-writable data property.
     pub(crate) fn has_own_index_property(&self) -> bool {
         self.0.index_property_count.get() > 0
+            || self.is_typed_array_exotic()
             || (self.0.flag(flags::STRING_INDICES)
                 && self.string_data().is_some_and(|s| !s.is_empty()))
     }

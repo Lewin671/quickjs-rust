@@ -1,6 +1,7 @@
 use crate::{
-    PropertyKey, RuntimeError, Value, array::array_like_values_from_receiver, construct_function,
-    ensure_constructor, property_value_key, symbol, to_length_with_env,
+    PropertyKey, RuntimeError, Value,
+    array::{array_like_values_from_array, array_like_values_from_receiver},
+    construct_function, ensure_constructor, property_value_key, symbol, to_length_with_env,
 };
 
 pub(crate) fn native_reflect_apply(
@@ -101,7 +102,10 @@ pub(crate) fn reflect_argument_list(
 ) -> Result<Vec<Value>, RuntimeError> {
     ensure_reflect_object_argument_list(&value, name)?;
     match value.into_owned() {
-        crate::ValueOwned::Array(array) => Ok(array.to_vec()),
+        crate::ValueOwned::Array(array) => {
+            let length = array.len();
+            array_like_values_from_array(array, length, env)
+        }
         value @ (crate::ValueOwned::Object(_)
         | crate::ValueOwned::Function(_)
         | crate::ValueOwned::Map(_)

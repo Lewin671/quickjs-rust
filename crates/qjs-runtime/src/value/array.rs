@@ -8,6 +8,7 @@
 
 mod holes;
 mod named;
+mod properties;
 mod state;
 use holes::HoleSet;
 use named::SeedRead;
@@ -205,9 +206,37 @@ impl ArrayData {
                 let seed = self.seed.take().expect("array seed before named mutation");
                 crate::diagnostics::count!(property_array_seed_releases);
                 crate::diagnostics::count!(property_array_named_materializations);
+                self.state.set_named_materialized(true);
                 Box::new(RefCell::new(seed.fork_empty_store()))
             })
             .borrow_mut()
+    }
+    #[cfg(debug_assertions)]
+    fn debug_assert_state_invariants(&self) {
+        let cold_has_holes = self
+            .cold_if_present()
+            .and_then(|cold| cold.holes.try_borrow().ok().map(|h| !h.is_empty()))
+            .unwrap_or(false);
+        debug_assert_eq!(
+            self.state.has_holes(),
+            cold_has_holes,
+            "ArrayRef PackedState::HAS_HOLES out of sync with cold.holes"
+        );
+        let named_mat = self.materialized_named().is_some();
+        debug_assert_eq!(
+            self.state.named_materialized(),
+            named_mat,
+            "ArrayRef PackedState::NAMED_MATERIALIZED out of sync with cold.named"
+        );
+        let cold_has_indexed = self
+            .materialized_named()
+            .and_then(|named| named.try_borrow().ok().map(|s| s.has_any_array_index()))
+            .unwrap_or(false);
+        debug_assert_eq!(
+            self.state.has_indexed_named(),
+            cold_has_indexed,
+            "ArrayRef PackedState::HAS_INDEXED_NAMED out of sync with cold.named"
+        );
     }
     fn defer_named_children(&mut self, pending: &mut Vec<Value>) {
         if let Some(cold) = self.cold.get_mut() {
@@ -234,14 +263,12 @@ impl ArrayData {
         self.cold.get().map(Box::as_ref)
     }
 
+    #[inline(always)]
     fn has_hole(&self, index: usize) -> bool {
-        self.cold_if_present()
-            .is_some_and(|cold| cold.holes.borrow().contains(index))
-    }
-
-    fn holes_are_empty(&self) -> bool {
-        self.cold_if_present()
-            .is_none_or(|cold| cold.holes.borrow().is_empty())
+        self.state.has_holes()
+            && self
+                .cold_if_present()
+                .is_some_and(|cold| cold.holes.borrow().contains(index))
     }
 
     fn properties_are_empty(&self) -> bool {
@@ -250,15 +277,12 @@ impl ArrayData {
 
     #[inline(always)]
     fn has_property_at_index(&self, index: usize) -> bool {
-        self.materialized_named().is_some() && self.named_property_at_index(index)
+        self.state.has_indexed_named() && self.named_property_at_index(index)
     }
 
     #[inline(never)]
     fn named_property_at_index(&self, index: usize) -> bool {
         self.named_store().is_some_and(|properties| {
-            if !properties.has_any_array_index() {
-                return false;
-            }
             let mut digits = [0_u8; std::mem::size_of::<usize>() * 3];
             properties.contains_text(format_array_index(index, &mut digits))
         })
@@ -306,15 +330,7 @@ impl ArrayRef {
     }
     pub(crate) fn push_literal_hole(&self) {
         let idx = self.0.state.length();
-        let mut elements = self.0.elements.borrow_mut();
-        if idx == elements.len() && idx < MAX_DENSE_STORAGE_LENGTH {
-            elements.push(Value::undefined());
-            self.0.cold().holes.borrow_mut().insert(idx);
-            self.0.state.set_length(idx + 1);
-            return;
-        }
-        drop(elements);
-        if idx < MAX_ARRAY_INDEX {
+        if idx <= MAX_ARRAY_INDEX {
             self.0.state.set_length(idx + 1);
         }
     }
@@ -413,6 +429,7 @@ impl ArrayRef {
         };
         if !holes.is_empty() {
             *data.cold().holes.borrow_mut() = holes;
+            data.state.set_has_holes(true);
         }
         crate::diagnostics::count!(property_array_seed_headers);
         let array = Self(HeapRc::new(data));
@@ -501,11 +518,13 @@ impl ArrayRef {
         if let Some(cold) = self.0.cold_if_present() {
             if let Ok(mut holes) = cold.holes.try_borrow_mut() {
                 holes.clear();
+                self.0.state.set_has_holes(false);
             }
             if let Some(named) = self.0.materialized_named()
                 && let Ok(mut store) = named.try_borrow_mut()
             {
                 store.clear_cycle_edges(pending);
+                self.0.state.set_has_indexed_named(false);
             }
         }
         if let Some(seed) = self.0.seed.take() {
@@ -587,25 +606,89 @@ impl ArrayRef {
         self.own_symbol_property(symbol)
     }
 
+    #[cfg(test)]
     pub(crate) fn to_vec(&self) -> Vec<Value> {
         self.0.elements.borrow().clone()
     }
 
+    #[inline(always)]
+    pub(crate) fn has_holes_or_indexed_named(&self) -> bool {
+        self.0.state.has_holes_or_indexed_named()
+    }
+
+    /// Clones materialized prefix elements and pads with `undefined` up to
+    /// `length` when the array has no holes or own indexed descriptors.
+    pub(crate) fn clone_implicit_tail_values(&self, length: usize) -> Option<Vec<Value>> {
+        if self.0.state.has_holes_or_indexed_named() || length > MAX_DENSE_STORAGE_LENGTH {
+            return None;
+        }
+        let elements = self.0.elements.try_borrow().ok()?;
+        let copy_len = elements.len().min(length);
+        let mut out = Vec::with_capacity(length);
+        for value in &elements[..copy_len] {
+            out.push(crate::bytecode::frame_bank::clone_value_fast(value));
+        }
+        out.resize(length, Value::undefined());
+        Some(out)
+    }
+
     pub(crate) fn pop(&self) -> Option<Value> {
-        let mut elements = self.0.elements.borrow_mut();
-        let index = self.0.state.length().checked_sub(1)?;
-        self.0.state.set_length(index);
-        if let Some(cold) = self.0.cold_if_present() {
-            cold.holes.borrow_mut().remove(index);
-            if let Some(named) = self.0.materialized_named() {
-                named.borrow_mut().remove_text(&index.to_string());
+        let mut removed_named = None;
+        let popped = {
+            let mut elements = self.0.elements.borrow_mut();
+            let index = self.0.state.length().checked_sub(1)?;
+            self.0.state.set_length(index);
+            let was_hole = if self.0.state.has_holes()
+                && let Some(cold) = self.0.cold_if_present()
+            {
+                let mut holes = cold.holes.borrow_mut();
+                let removed = holes.remove(index);
+                if removed && holes.is_empty() {
+                    self.0.state.set_has_holes(false);
+                }
+                removed
+            } else {
+                false
+            };
+            if self.0.state.has_indexed_named()
+                && let Some(named) = self.0.materialized_named()
+            {
+                let mut digits = [0_u8; std::mem::size_of::<usize>() * 3];
+                let key = format_array_index(index, &mut digits);
+                let mut store = named.borrow_mut();
+                removed_named = store.remove_text(key);
+                if removed_named.is_some() {
+                    self.0
+                        .state
+                        .set_has_indexed_named(store.has_any_array_index());
+                }
             }
-        }
-        if index + 1 == elements.len() {
-            elements.pop()
-        } else {
-            None
-        }
+            if index + 1 == elements.len() {
+                let value = elements.pop();
+                if self.0.state.has_holes()
+                    && let Some(cold) = self.0.cold_if_present()
+                {
+                    let mut holes = cold.holes.borrow_mut();
+                    while let Some(last) = elements.len().checked_sub(1) {
+                        if holes.remove(last) {
+                            elements.pop();
+                        } else {
+                            break;
+                        }
+                    }
+                    if holes.is_empty() {
+                        self.0.state.set_has_holes(false);
+                    }
+                }
+                if was_hole { None } else { value }
+            } else {
+                None
+            }
+        };
+        drop(removed_named);
+        #[cfg(debug_assertions)]
+        self.0.debug_assert_state_invariants();
+        popped
     }
 
     /// Moves `values` directly into a fully dense, writable array's storage,
@@ -616,11 +699,7 @@ impl ArrayRef {
         &self,
         values: Vec<Value>,
     ) -> Result<(), Vec<Value>> {
-        let plain_cold = self.0.cold_if_present().is_none_or(|cold| {
-            cold.holes.try_borrow().is_ok_and(|holes| holes.is_empty())
-                && self.0.properties_are_empty()
-        });
-        if !plain_cold || self.0.state.frozen() {
+        if self.0.state.has_holes_or_indexed_named() || self.0.state.frozen() {
             return Err(values);
         }
         let Ok(mut elements) = self.0.elements.try_borrow_mut() else {
@@ -637,22 +716,13 @@ impl ArrayRef {
 
     /// Defines `values` as own data elements from index `start`, as
     /// CreateDataPropertyOrThrow at each index would, when nothing can
-    /// intercept or refuse a definition: no recorded holes or own
-    /// properties (a definition never consults the prototype), extensible,
+    /// intercept or refuse a definition: no recorded holes or own indexed
+    /// descriptors (a definition never consults the prototype), extensible,
     /// and `start` at the dense end of storage or, for an array of only
     /// holes, at zero with `values` filling it. `false`, with the array
     /// unchanged, otherwise.
     pub(crate) fn define_plain_elements(&self, start: usize, values: &[Value]) -> bool {
-        let plain_cold = self.0.cold_if_present().is_none_or(|cold| {
-            cold.holes.try_borrow().is_ok_and(|holes| holes.is_empty())
-                && self.0.properties_are_empty()
-        });
-        if !plain_cold
-            || !self.0.state.extensible()
-            || self.0.state.sealed()
-            || self.0.state.frozen()
-            || !self.0.state.length_writable()
-        {
+        if !self.0.state.can_fast_define_plain_dense() {
             return false;
         }
         let Ok(mut elements) = self.0.elements.try_borrow_mut() else {
@@ -705,11 +775,11 @@ impl ArrayRef {
         _env: &crate::context::Context<'_>,
         read: impl FnOnce(&[Value]) -> R,
     ) -> Option<R> {
-        let elements = self.0.elements.borrow();
-        if self.0.state.length() != elements.len() || !self.0.holes_are_empty() {
+        if self.0.state.has_holes_or_indexed_named() {
             return None;
         }
-        if !self.0.properties_are_empty() {
+        let elements = self.0.elements.borrow();
+        if self.0.state.length() != elements.len() {
             return None;
         }
         Some(read(&elements))
@@ -784,12 +854,7 @@ impl ArrayRef {
         if start >= end {
             return true;
         }
-        if self.0.state.frozen()
-            || self.0.state.sealed()
-            || !self.0.state.extensible()
-            || !self.0.state.length_writable()
-            || !self.0.holes_are_empty()
-            || !self.0.properties_are_empty()
+        if !self.0.state.can_fast_define_plain_dense()
             || end > self.0.state.length()
             || end > MAX_DENSE_STORAGE_LENGTH
         {
@@ -821,13 +886,7 @@ impl ArrayRef {
         growth: usize,
         mutate: impl FnOnce(&mut Vec<Value>) -> R,
     ) -> Option<R> {
-        if self.0.state.frozen()
-            || self.0.state.sealed()
-            || !self.0.state.extensible()
-            || !self.0.state.length_writable()
-            || !self.0.holes_are_empty()
-            || !self.0.properties_are_empty()
-        {
+        if !self.0.state.can_fast_define_plain_dense() {
             return None;
         }
         if growth > 0 && self.prototype_chain_intercepts_index_write_with(fallback_prototype) {
@@ -867,7 +926,7 @@ impl ArrayRef {
     /// inlined primitive clone. Anything else takes the full check.
     #[inline]
     pub(crate) fn plain_dense_index_value(&self, index: usize) -> Option<Value> {
-        if self.0.cold.get().is_some() {
+        if self.0.state.has_holes_or_indexed_named() {
             return self.direct_dense_index_value(index);
         }
         let elements = self.0.elements.borrow();
@@ -881,15 +940,12 @@ impl ArrayRef {
         })
     }
 
-    /// Thin inline fast path for dense arrays with no cold metadata (no holes
-    /// and no materialized own named properties). Returns `None` for sparse,
-    /// holey, out-of-bounds, or named-property arrays so the caller falls back
-    /// to the full lookup path.
+    /// Thin inline fast path for dense arrays with no holes and no own indexed
+    /// descriptors (non-indexed own named properties do not block this path).
     #[cfg_attr(debug_assertions, inline(never))]
     #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn direct_dense_index_fast(&self, index: usize) -> Option<Value> {
-        if self.0.cold.get().is_none()
-            && index < self.0.state.length()
+        if self.0.state.can_fast_read_dense(index)
             && let Ok(elements) = self.0.elements.try_borrow()
             && let Some(value) = elements.get(index)
         {
@@ -898,12 +954,13 @@ impl ArrayRef {
         None
     }
 
-    /// True iff this array has no cold metadata (no holes, no own named/symbol
-    /// properties, untouched prototype seed), its seed is `realm`'s canonical
-    /// `%Array.prototype%` seed, and every index in `0..length` is stored densely.
+    /// True iff this array has no holes, no materialized own named/symbol
+    /// properties (untouched `%Array.prototype%` seed), its seed is `realm`'s
+    /// canonical `%Array.prototype%` seed, and every index in `0..length` is
+    /// stored densely.
     #[inline]
     pub(crate) fn is_plain_dense_in_realm(&self, realm: &crate::function::Realm) -> bool {
-        if self.0.cold.get().is_some() {
+        if self.0.state.has_holes() || self.0.state.named_materialized() {
             return false;
         }
         let Some(realm_seed) = realm.array_named_seed_ref() else {
@@ -922,7 +979,7 @@ impl ArrayRef {
     /// still uses `realm`'s canonical `%Array.prototype%` seed (holes permitted).
     #[inline]
     pub(crate) fn has_default_seed_no_own_props(&self, realm: &crate::function::Realm) -> bool {
-        if self.0.materialized_named().is_some() {
+        if self.0.state.named_materialized() {
             return false;
         }
         let Some(realm_seed) = realm.array_named_seed_ref() else {
@@ -943,12 +1000,13 @@ impl ArrayRef {
         }
     }
 
-    /// Extracts all elements from a plain dense array (`cold.is_none()` and
-    /// `elements.len() == length`). Moves the backing `Vec` in O(1) when this
-    /// handle is the sole owner; otherwise clones the slice in one borrow.
+    /// Extracts all elements from a dense array (no holes, no own indexed
+    /// descriptors, and `elements.len() == length`). Moves the backing `Vec`
+    /// in O(1) when this handle is the sole owner; otherwise clones the slice
+    /// in one borrow.
     #[inline]
     pub(crate) fn try_take_plain_dense_elements(self) -> Result<Vec<Value>, Self> {
-        if self.0.cold.get().is_some() {
+        if self.0.state.has_holes_or_indexed_named() {
             return Err(self);
         }
         let len = self.0.state.length();
@@ -980,13 +1038,11 @@ impl ArrayRef {
         if index >= self.0.state.length() {
             return None;
         }
-        if let Some(cold) = self.0.cold_if_present() {
-            if cold.holes.borrow().contains(index) {
-                return None;
-            }
-            if cold.named.get().is_some() && self.0.named_property_at_index(index) {
-                return None;
-            }
+        if self.0.state.has_holes() && self.0.has_hole(index) {
+            return None;
+        }
+        if self.0.state.has_indexed_named() && self.0.named_property_at_index(index) {
+            return None;
         }
         self.0
             .elements
@@ -1008,12 +1064,7 @@ impl ArrayRef {
         &self,
         mutate: impl FnOnce(&mut [Value]) -> R,
     ) -> Option<R> {
-        if self.0.state.frozen()
-            || self.0.cold_if_present().is_some_and(|cold| {
-                !cold.holes.try_borrow().is_ok_and(|holes| holes.is_empty())
-                    || !self.0.properties_are_empty()
-            })
-        {
+        if self.0.state.frozen() || self.0.state.has_holes_or_indexed_named() {
             return None;
         }
         let mut elements = self.0.elements.try_borrow_mut().ok()?;
@@ -1037,10 +1088,7 @@ impl ArrayRef {
                 .iter()
                 .any(|existing| existing.ptr_eq(array))
                 || array.0.state.frozen()
-                || array.0.cold_if_present().is_some_and(|cold| {
-                    !cold.holes.try_borrow().is_ok_and(|holes| holes.is_empty())
-                        || !array.0.properties_are_empty()
-                })
+                || array.0.state.has_holes_or_indexed_named()
             {
                 return None;
             }
@@ -1085,24 +1133,16 @@ impl ArrayRef {
             .any(|(receiver, array)| receiver != writer_receiver && writer.ptr_eq(array))
             || !writer.0.state.extensible()
             || writer.0.state.frozen()
+            || writer.0.state.has_holes_or_indexed_named()
             || start_index >= MAX_DENSE_STORAGE_LENGTH
         {
-            return None;
-        }
-        if writer.0.cold_if_present().is_some_and(|cold| {
-            !cold.holes.try_borrow().is_ok_and(|holes| holes.is_empty())
-                || !writer.0.properties_are_empty()
-        }) {
             return None;
         }
         for (receiver, array) in arrays.iter().enumerate() {
             if receiver == writer_receiver {
                 continue;
             }
-            if array.0.cold_if_present().is_some_and(|cold| {
-                !cold.holes.try_borrow().is_ok_and(|holes| holes.is_empty())
-                    || !array.0.properties_are_empty()
-            }) {
+            if array.0.state.has_holes_or_indexed_named() {
                 return None;
             }
         }
@@ -1139,10 +1179,7 @@ impl ArrayRef {
         &self,
         read: impl FnOnce(&[Value]) -> R,
     ) -> Option<R> {
-        if self.0.cold_if_present().is_some_and(|cold| {
-            !cold.holes.try_borrow().is_ok_and(|holes| holes.is_empty())
-                || !self.0.properties_are_empty()
-        }) {
+        if self.0.state.has_holes_or_indexed_named() {
             return None;
         }
         let elements = self.0.elements.try_borrow().ok()?;
@@ -1162,10 +1199,7 @@ impl ArrayRef {
         read: impl FnOnce(&[Ref<'a, Vec<Value>>]) -> R,
     ) -> Option<R> {
         for array in arrays {
-            if array.0.cold_if_present().is_some_and(|cold| {
-                !cold.holes.try_borrow().is_ok_and(|holes| holes.is_empty())
-                    || !array.0.properties_are_empty()
-            }) {
+            if array.0.state.has_holes_or_indexed_named() {
                 return None;
             }
         }
@@ -1183,14 +1217,12 @@ impl ArrayRef {
 
     /// An existing own dense writable data element shadows every prototype.
     /// A target hole or named indexed descriptor retains ordinary [[Set]].
-    /// Thin inline overwrite for dense, non-frozen arrays with no cold metadata
-    /// (no holes and no materialized own named properties).
+    /// Thin inline overwrite for dense, non-frozen arrays with no holes and no
+    /// own indexed descriptors (non-indexed own named properties are allowed).
     #[cfg_attr(debug_assertions, inline(never))]
     #[cfg_attr(not(debug_assertions), inline(always))]
     pub(crate) fn try_overwrite_dense_index_fast(&self, index: usize, value: &Value) -> bool {
-        if !self.0.state.frozen()
-            && self.0.cold.get().is_none()
-            && index < self.0.state.length()
+        if self.0.state.can_fast_overwrite_dense(index)
             && let Ok(mut elements) = self.0.elements.try_borrow_mut()
             && let Some(target) = elements.get_mut(index)
         {
@@ -1297,7 +1329,9 @@ impl ArrayRef {
         if index > MAX_ARRAY_INDEX {
             return self.set_property(index.to_string(), value);
         }
-        if let Some(named) = self.0.materialized_named() {
+        if self.0.state.has_indexed_named()
+            && let Some(named) = self.0.materialized_named()
+        {
             let mut digits = [0_u8; std::mem::size_of::<usize>() * 3];
             let key = format_array_index(index, &mut digits);
             let mut properties = named.borrow_mut();
@@ -1311,55 +1345,80 @@ impl ArrayRef {
                 }
             }
         }
-        let mut elements = self.0.elements.borrow_mut();
-        if index < elements.len() && !self.0.has_hole(index) {
-            if self.0.state.frozen() {
+        let displaced = {
+            let mut elements = self.0.elements.borrow_mut();
+            if index < elements.len() && !self.0.has_hole(index) {
+                if self.0.state.frozen() {
+                    return false;
+                }
+                let old = std::mem::replace(&mut elements[index], value);
+                drop(elements);
+                crate::bytecode::frame_bank::drop_value_cold_if_heap(old);
+                return true;
+            }
+            if !self.0.state.extensible() {
                 return false;
             }
+            let grows_length = index >= self.0.state.length();
+            if grows_length && !self.0.state.length_writable() {
+                return false;
+            }
+            if index >= MAX_DENSE_STORAGE_LENGTH {
+                drop(elements);
+                let mut digits = [0_u8; std::mem::size_of::<usize>() * 3];
+                let key = format_array_index(index, &mut digits);
+                {
+                    let mut store = self.0.named_store_mut();
+                    store.insert_text(key, Property::enumerable(value));
+                    self.0.state.set_has_indexed_named(true);
+                }
+                if grows_length {
+                    self.0.state.set_length(index + 1);
+                }
+                #[cfg(debug_assertions)]
+                self.0.debug_assert_state_invariants();
+                return true;
+            }
+            let displaced = if index >= elements.len() {
+                let old_len = elements.len();
+                elements.resize(index + 1, Value::undefined());
+                if old_len < index {
+                    self.0
+                        .cold()
+                        .holes
+                        .borrow_mut()
+                        .extend_range(old_len, index);
+                    self.0.state.set_has_holes(true);
+                }
+                None
+            } else {
+                if self.0.state.has_holes()
+                    && let Some(cold) = self.0.cold_if_present()
+                {
+                    let mut holes = cold.holes.borrow_mut();
+                    if holes.remove(index) && holes.is_empty() {
+                        self.0.state.set_has_holes(false);
+                    }
+                }
+                Some(std::mem::replace(&mut elements[index], Value::undefined()))
+            };
             elements[index] = value;
-            return true;
-        }
-        if !self.0.state.extensible() {
-            return false;
-        }
-        let grows_length = index >= self.0.state.length();
-        if grows_length && !self.0.state.length_writable() {
-            return false;
-        }
-        if index >= MAX_DENSE_STORAGE_LENGTH {
-            drop(elements);
-            let mut digits = [0_u8; std::mem::size_of::<usize>() * 3];
-            let key = format_array_index(index, &mut digits);
-            self.0
-                .named_store_mut()
-                .insert_text(key, Property::enumerable(value));
             if grows_length {
                 self.0.state.set_length(index + 1);
             }
-            return true;
-        }
-        if index >= elements.len() {
-            let old_len = elements.len();
-            elements.resize(index + 1, Value::undefined());
-            if old_len < index {
-                self.0
-                    .cold()
-                    .holes
-                    .borrow_mut()
-                    .extend_range(old_len, index);
-            }
-        } else if let Some(cold) = self.0.cold_if_present() {
-            cold.holes.borrow_mut().remove(index);
-        }
-        elements[index] = value;
-        if grows_length {
-            self.0.state.set_length(index + 1);
-        }
+            displaced
+        };
+        drop(displaced);
+        #[cfg(debug_assertions)]
+        self.0.debug_assert_state_invariants();
         true
     }
 
     pub(crate) fn delete_index(&self, index: usize) -> bool {
-        if let Some(named) = self.0.materialized_named() {
+        let mut removed_named = None;
+        if self.0.state.has_indexed_named()
+            && let Some(named) = self.0.materialized_named()
+        {
             let mut digits = [0_u8; std::mem::size_of::<usize>() * 3];
             let key = format_array_index(index, &mut digits);
             let mut properties = named.borrow_mut();
@@ -1369,32 +1428,114 @@ impl ArrayRef {
             {
                 return false;
             }
-            properties.remove_text(key);
+            removed_named = properties.remove_text(key);
+            if removed_named.is_some() {
+                self.0
+                    .state
+                    .set_has_indexed_named(properties.has_any_array_index());
+            }
         }
+        drop(removed_named);
         // A present dense element on a sealed/frozen array is non-configurable
         // (its descriptor is synthesized from these flags), so its deletion is
         // rejected even without a `properties` map entry.
         if self.0.state.sealed() && self.has_index(index) {
             return false;
         }
-        if index < self.0.elements.borrow().len() {
-            self.0.cold().holes.borrow_mut().insert(index);
-        }
+        let displaced = {
+            let mut elements = self.0.elements.borrow_mut();
+            let len = elements.len();
+            if index < len {
+                if index + 1 == len {
+                    let old = elements.pop();
+                    if self.0.state.has_holes()
+                        && let Some(cold) = self.0.cold_if_present()
+                    {
+                        let mut holes = cold.holes.borrow_mut();
+                        holes.remove(index);
+                        while let Some(last) = elements.len().checked_sub(1) {
+                            if holes.remove(last) {
+                                elements.pop();
+                            } else {
+                                break;
+                            }
+                        }
+                        if holes.is_empty() {
+                            self.0.state.set_has_holes(false);
+                        }
+                    }
+                    old
+                } else {
+                    let old = std::mem::replace(&mut elements[index], Value::undefined());
+                    self.0.cold().holes.borrow_mut().insert(index);
+                    self.0.state.set_has_holes(true);
+                    Some(old)
+                }
+            } else {
+                None
+            }
+        };
+        drop(displaced);
+        #[cfg(debug_assertions)]
+        self.0.debug_assert_state_invariants();
         true
     }
 
     pub(crate) fn delete_indices_from(&self, length: usize) -> Option<usize> {
-        if !self.0.state.sealed() && self.0.materialized_named().is_none() {
-            let mut elements = self.0.elements.borrow_mut();
-            if length < elements.len() {
-                elements.truncate(length);
-            }
-            if let Some(cold) = self.0.cold_if_present() {
-                cold.holes.borrow_mut().retain_below(length);
-            }
+        if !self.0.state.sealed() && !self.0.state.has_indexed_named() {
+            let displaced = {
+                let mut elements = self.0.elements.borrow_mut();
+                let displaced = if length < elements.len() {
+                    elements.split_off(length)
+                } else {
+                    Vec::new()
+                };
+                if self.0.state.has_holes()
+                    && let Some(cold) = self.0.cold_if_present()
+                {
+                    let mut holes = cold.holes.borrow_mut();
+                    holes.retain_below(length);
+                    while let Some(last) = elements.len().checked_sub(1) {
+                        if holes.remove(last) {
+                            elements.pop();
+                        } else {
+                            break;
+                        }
+                    }
+                    if holes.is_empty() {
+                        self.0.state.set_has_holes(false);
+                    }
+                }
+                displaced
+            };
+            drop(displaced);
+            #[cfg(debug_assertions)]
+            self.0.debug_assert_state_invariants();
             return None;
         }
+
+        // ES2025 10.4.2.4 step 17 deletes indices in strictly descending order
+        // and stops at the first non-configurable property. Visit cold named
+        // indices `>= dense_len` first (highest down to `dense_len`), then walk
+        // `(length..dense_len).rev()` which visits both dense and cold entries
+        // below `dense_len` in exact descending order.
         let dense_len = self.0.elements.borrow().len();
+        if self.0.state.has_indexed_named() {
+            let min_above = length.max(dense_len);
+            let mut high_sparse_indices: Vec<_> = self
+                .0
+                .named_js_keys()
+                .into_iter()
+                .filter_map(|key| key.as_ascii().and_then(array_index_property_key))
+                .filter(|index| *index >= min_above && *index <= MAX_ARRAY_INDEX)
+                .collect();
+            high_sparse_indices.sort_unstable_by(|left, right| right.cmp(left));
+            for index in high_sparse_indices {
+                if !self.delete_index(index) {
+                    return Some(index + 1);
+                }
+            }
+        }
         if length < dense_len {
             for index in (length..dense_len).rev() {
                 if !self.delete_index(index) {
@@ -1402,197 +1543,7 @@ impl ArrayRef {
                 }
             }
         }
-
-        let mut sparse_indices: Vec<_> = self.0.cold_if_present().map_or_else(Vec::new, |_cold| {
-            self.0
-                .named_js_keys()
-                .into_iter()
-                .filter_map(|key| key.as_ascii().and_then(array_index_property_key))
-                .filter(|index| *index >= length && *index <= MAX_ARRAY_INDEX)
-                .collect()
-        });
-        sparse_indices.sort_unstable_by(|left, right| right.cmp(left));
-        for index in sparse_indices {
-            if !self.delete_index(index) {
-                return Some(index + 1);
-            }
-        }
         None
-    }
-
-    pub(crate) fn set_property(&self, key: String, value: Value) -> bool {
-        self.set_js_property(&crate::JsString::from(key), value)
-    }
-
-    #[must_use]
-    pub(crate) fn set_js_property(&self, key: &crate::JsString, value: Value) -> bool {
-        if self.0.materialized_named().is_none() && !self.0.state.extensible() {
-            return false;
-        }
-        let mut properties = self.0.named_store_mut();
-        match properties.write_existing_js_data(key, &value, |_| true) {
-            super::OwnDataPropertyWrite::Written => return true,
-            super::OwnDataPropertyWrite::ReadOnly => return false,
-            super::OwnDataPropertyWrite::NeedsSlowPath => {}
-        }
-        if properties.get_js_string(key).is_none() && self.0.state.extensible() {
-            properties.insert_js_string(key, Property::enumerable(value));
-            return true;
-        }
-        false
-    }
-
-    pub(crate) fn define_property(&self, key: String, property: Property) {
-        self.define_js_property(&crate::JsString::from(key), property);
-    }
-
-    pub(crate) fn define_js_property(&self, key: &crate::JsString, property: Property) {
-        if let Some(index) = key.as_ascii().and_then(array_index_property_key) {
-            let is_existing = self.has_index(index) || self.0.has_property_at_index(index);
-            if !is_existing && !self.0.state.extensible() {
-                return;
-            }
-            let grows_length = index >= self.0.state.length();
-            if grows_length && !self.0.state.length_writable() {
-                return;
-            }
-            if grows_length {
-                self.0.state.set_length(index + 1);
-            }
-            if index < MAX_DENSE_STORAGE_LENGTH {
-                let mut elements = self.0.elements.borrow_mut();
-                if index >= elements.len() {
-                    let old_len = elements.len();
-                    elements.resize(index + 1, Value::undefined());
-                    self.0
-                        .cold()
-                        .holes
-                        .borrow_mut()
-                        .extend_range(old_len, index + 1);
-                } else {
-                    self.0.cold().holes.borrow_mut().insert(index);
-                }
-            }
-        }
-        self.0.named_store_mut().insert_js_string(key, property);
-    }
-
-    pub(crate) fn define_symbol_property(&self, symbol: ObjectRef, property: Property) {
-        let mut store = self.0.named_store_mut();
-        let key = store.domain().intern_symbol(&symbol);
-        store.define(&key, property).expect("own domain");
-    }
-
-    #[cfg(test)]
-    pub(crate) fn delete_property(&self, key: &str) -> bool {
-        if key == "length" {
-            return false;
-        }
-        let Some(named) = self.0.materialized_named() else {
-            return true;
-        };
-        let mut properties = named.borrow_mut();
-        if properties
-            .get_text(key)
-            .is_some_and(|property| !property.configurable)
-        {
-            return false;
-        }
-        properties.remove_text(key);
-        true
-    }
-
-    pub(crate) fn delete_js_property(&self, key: &crate::JsString) -> bool {
-        if key.eq_str("length") {
-            return false;
-        }
-        let Some(named) = self.0.materialized_named() else {
-            return true;
-        };
-        let mut properties = named.borrow_mut();
-        if properties
-            .get_js_string(key)
-            .is_some_and(|property| !property.configurable)
-        {
-            return false;
-        }
-        properties.remove_js_string(key);
-        true
-    }
-
-    pub(crate) fn property_keys(&self) -> Vec<crate::JsString> {
-        self.0.cold_if_present().map_or_else(Vec::new, |_cold| {
-            self.0
-                .named_store()
-                .map(|store| store.key_enumerability())
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|(key, enumerable)| key.symbol().is_none() && *enumerable)
-                .map(|(key, _)| key.js_string().clone())
-                .collect()
-        })
-    }
-
-    pub(crate) fn property_names(&self) -> Vec<crate::JsString> {
-        self.0
-            .cold_if_present()
-            .map_or_else(Vec::new, |_cold| self.0.named_js_keys())
-    }
-
-    pub(crate) fn set_len(&self, length: usize) {
-        let mut elements = self.0.elements.borrow_mut();
-        if self.0.state.frozen() || !self.0.state.length_writable() {
-            return;
-        }
-        let old_len = self.0.state.length();
-        if length == old_len {
-            return;
-        }
-        // ArraySetLength changes the existing non-configurable `length` data
-        // property. Growing it creates holes, not indexed properties, so a
-        // non-extensible array may still accept a larger writable length.
-        self.0.state.set_length(length);
-        if length < elements.len() {
-            elements.truncate(length);
-        } else if length > old_len && length <= MAX_DENSE_STORAGE_LENGTH {
-            let old_elements_len = elements.len();
-            elements.resize(length, Value::undefined());
-            self.0
-                .cold()
-                .holes
-                .borrow_mut()
-                .extend_range(old_elements_len, length);
-        }
-        if let Some(cold) = self.0.cold_if_present() {
-            cold.holes.borrow_mut().retain_below(length);
-        }
-        if length < old_len {
-            let mut sparse_indices: Vec<_> =
-                self.0.cold_if_present().map_or_else(Vec::new, |_cold| {
-                    self.0
-                        .named_js_keys()
-                        .into_iter()
-                        .filter_map(|key| key.as_ascii().and_then(array_index_property_key))
-                        .filter(|index| *index >= length && *index <= MAX_ARRAY_INDEX)
-                        .collect()
-                });
-            sparse_indices.sort_unstable_by(|left, right| right.cmp(left));
-            let Some(named) = self.0.materialized_named() else {
-                return;
-            };
-            let mut properties = named.borrow_mut();
-            for index in sparse_indices {
-                let key = index.to_string();
-                if properties
-                    .get_text(&key)
-                    .is_some_and(|property| !property.configurable)
-                {
-                    self.0.state.set_length(index + 1);
-                    return;
-                }
-                properties.remove_text(&key);
-            }
-        }
     }
 
     pub(crate) fn is_extensible(&self) -> bool {
@@ -1660,57 +1611,6 @@ impl ArrayRef {
         let key = store.domain().find_symbol(symbol)?;
         store.get(&key).expect("own domain")
     }
-
-    pub(crate) fn delete_own_symbol_property(&self, symbol: &ObjectRef) -> bool {
-        let Some(named) = self.0.materialized_named() else {
-            return true;
-        };
-        let mut store = named.borrow_mut();
-        let Some(key) = store.domain().find_symbol(symbol) else {
-            return true;
-        };
-        if store
-            .get(&key)
-            .expect("own domain")
-            .is_some_and(|p| !p.configurable)
-        {
-            return false;
-        }
-        store.remove(&key).expect("own domain");
-        true
-    }
-
-    pub(crate) fn own_property_symbols(&self) -> Vec<ObjectRef> {
-        self.0.cold_if_present().map_or_else(Vec::new, |_cold| {
-            self.0
-                .named_store()
-                .map(|store| store.keys())
-                .unwrap_or_default()
-                .into_iter()
-                .filter_map(|key| key.symbol().cloned())
-                .collect()
-        })
-    }
-
-    pub(crate) fn set_prototype_slot(&self, prototype: Option<Prototype>) -> Result<(), ()> {
-        if matches!(
-            self.0.prototype_override().as_ref(),
-            Some(current) if same_prototype_slot(current.as_ref(), prototype.as_ref())
-        ) {
-            return Ok(());
-        }
-        if !self.0.state.extensible() {
-            return Err(());
-        }
-        if prototype
-            .as_ref()
-            .is_some_and(|prototype| prototype.would_cycle_array(self))
-        {
-            return Err(());
-        }
-        self.0.named_store_mut().set_prototype(prototype);
-        Ok(())
-    }
 }
 
 /// Formats the canonical decimal spelling of an array index into a stack buffer
@@ -1774,14 +1674,6 @@ impl fmt::Debug for ArrayRef {
     }
 }
 
-fn same_prototype_slot(left: Option<&Prototype>, right: Option<&Prototype>) -> bool {
-    match (left, right) {
-        (None, None) => true,
-        (Some(left), Some(right)) => left.ptr_eq(right),
-        _ => false,
-    }
-}
-
 #[cfg(target_pointer_width = "64")]
 const _: () = {
     assert!(std::mem::size_of::<ArrayData>() == 56);
@@ -1790,205 +1682,3 @@ const _: () = {
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-mod packed_length_tests {
-    #[test]
-    fn sparse_maximum_length_coexists_with_integrity_flags() {
-        assert_eq!(
-            crate::eval(
-                "let a=new Array(4294967295);Object.defineProperty(a,'length',{writable:false});a[4294967294]=7;Object.freeze(a);a[4294967294]=8;a.length=1;a.length===4294967295 && a[4294967294]===7 && Object.isFrozen(a);"
-            ),
-            Ok(crate::Value::boolean(true))
-        );
-    }
-}
-
-#[cfg(test)]
-mod lazy_named_tests {
-    use super::*;
-    #[test]
-    fn holes_keep_the_seed_and_named_mutation_alone_forks_the_authority() {
-        let domain = crate::property::atom::AtomDomain::new();
-        let array = ArrayRef::new_in_domain(&domain, Vec::new());
-        array.set_len(5);
-        assert!(array.set(2, Value::number(2.0)));
-        let cold = array.0.cold.get().unwrap();
-        assert!(cold.named.get().is_none());
-        assert!(
-            array
-                .0
-                .seed
-                .take()
-                .map(|seed| {
-                    array.0.seed.set(Some(seed));
-                    true
-                })
-                .unwrap_or(false)
-        );
-        assert!(array.property("absent").is_none());
-        assert!(array.own_property_symbols().is_empty());
-        array.delete_property("absent");
-        assert!(cold.named.get().is_none());
-        assert!(array.try_overwrite_dense_index(2, &Value::number(3.0)));
-        assert!(!array.try_overwrite_dense_index(1, &Value::number(4.0)));
-        array.define_property("named".into(), Property::enumerable(Value::boolean(true)));
-        assert!(cold.named.get().is_some());
-        assert!(array.0.seed.take().is_none());
-        assert_eq!(array.get(2), Some(Value::number(3.0)));
-        assert_eq!(array.property("named").unwrap().value, Value::boolean(true));
-    }
-    #[test]
-    fn owned_dense_overwrites_ignore_other_holes_and_respect_live_descriptors() {
-        let domain = crate::property::atom::AtomDomain::new();
-        let array = ArrayRef::new_in_domain(&domain, vec![Value::number(1.0), Value::number(2.0)]);
-        array.delete_index(0);
-        array.prevent_extensions();
-        assert!(array.try_overwrite_dense_index(1, &Value::number(-0.0)));
-        assert!(array.get(1).unwrap().same_value(&Value::number(-0.0)));
-        assert!(!array.try_overwrite_dense_index(0, &Value::number(3.0)));
-        array.freeze();
-        assert!(!array.try_overwrite_dense_index(1, &Value::number(4.0)));
-        let other = ArrayRef::new_in_domain(&domain, vec![Value::number(1.0)]);
-        other.define_property(
-            "0".into(),
-            Property::data(Value::number(5.0), true, false, true),
-        );
-        assert!(!other.try_overwrite_dense_index(0, &Value::number(6.0)));
-    }
-
-    #[test]
-    fn array_set_preserves_descriptors_and_reports_rejection() {
-        let domain = crate::property::atom::AtomDomain::new();
-        let array = ArrayRef::new_in_domain(
-            &domain,
-            vec![Value::number(1.0), Value::number(2.0), Value::number(3.0)],
-        );
-        array.define_property(
-            "1".into(),
-            Property::data(Value::number(20.0), false, true, false),
-        );
-        assert!(array.set(1, Value::number(21.0)));
-        assert_eq!(array.get(1), None);
-        let desc = array
-            .property("1")
-            .expect("described index stays in named store");
-        assert_eq!(desc.value, Value::number(21.0));
-        assert!(!desc.enumerable);
-        assert!(desc.writable);
-        assert!(!desc.configurable);
-
-        array.define_property(
-            "2".into(),
-            Property::data(Value::number(30.0), true, false, true),
-        );
-        assert!(!array.set(2, Value::number(31.0)));
-        assert_eq!(array.property("2").unwrap().value, Value::number(30.0));
-
-        array.set_length_writable(false);
-        assert!(!array.set(3, Value::number(4.0)));
-        assert!(!array.set(MAX_DENSE_STORAGE_LENGTH + 5, Value::number(5.0)));
-        assert_eq!(array.len(), 3);
-
-        let sparse = ArrayRef::new_in_domain(&domain, Vec::new());
-        let sparse_idx = MAX_DENSE_STORAGE_LENGTH + 7;
-        sparse.define_property(
-            sparse_idx.to_string(),
-            Property::data(Value::number(1.0), false, true, false),
-        );
-        assert!(sparse.set(sparse_idx, Value::number(2.0)));
-        let sparse_desc = sparse.property(&sparse_idx.to_string()).unwrap();
-        assert_eq!(sparse_desc.value, Value::number(2.0));
-        assert!(!sparse_desc.enumerable);
-        assert!(!sparse_desc.configurable);
-
-        sparse.prevent_extensions();
-        assert!(sparse.set(sparse_idx, Value::number(3.0)));
-        sparse.define_property(
-            sparse_idx.to_string(),
-            Property::data(Value::number(4.0), false, true, false),
-        );
-        assert_eq!(
-            sparse.property(&sparse_idx.to_string()).unwrap().value,
-            Value::number(4.0)
-        );
-        assert!(!sparse.set(0, Value::number(9.0)));
-        assert!(!sparse.set(sparse_idx + 1, Value::number(9.0)));
-        assert_eq!(sparse.len(), sparse_idx + 1);
-    }
-
-    #[test]
-    fn dense_and_sparse_constructors_preserve_storage_and_builtin_array_semantics() {
-        let domain = crate::property::atom::AtomDomain::new();
-
-        let dense = ArrayRef::new_in_domain(&domain, vec![Value::number(1.0), Value::number(2.0)]);
-        assert!(dense.0.cold.get().is_none());
-        assert_eq!(dense.len(), 2);
-        assert_eq!(dense.get(0), Some(Value::number(1.0)));
-        assert_eq!(dense.get(1), Some(Value::number(2.0)));
-
-        let empty_len = ArrayRef::new_with_length_in_domain(&domain, 4);
-        assert!(empty_len.0.cold.get().is_none());
-        assert_eq!(empty_len.len(), 4);
-        assert_eq!(empty_len.get(0), None);
-        assert_eq!(empty_len.get(3), None);
-
-        let no_holes_sparse = ArrayRef::new_sparse_in_domain(
-            &domain,
-            vec![Value::number(10.0), Value::number(20.0)],
-            Vec::new(),
-        );
-        assert!(no_holes_sparse.0.cold.get().is_none());
-        assert_eq!(no_holes_sparse.get(1), Some(Value::number(20.0)));
-
-        let all_holes_sparse = ArrayRef::new_sparse_in_domain(
-            &domain,
-            vec![Value::undefined(), Value::undefined(), Value::undefined()],
-            vec![0, 1, 2],
-        );
-        assert!(all_holes_sparse.0.cold.get().is_none());
-        assert_eq!(all_holes_sparse.len(), 3);
-        assert_eq!(all_holes_sparse.get(0), None);
-        assert_eq!(all_holes_sparse.get(2), None);
-
-        let partial_holes = ArrayRef::new_sparse_in_domain(
-            &domain,
-            vec![Value::number(1.0), Value::undefined(), Value::number(3.0)],
-            vec![1],
-        );
-        assert!(partial_holes.0.cold.get().is_some());
-        assert_eq!(partial_holes.get(0), Some(Value::number(1.0)));
-        assert_eq!(partial_holes.get(1), None);
-        assert_eq!(partial_holes.get(2), Some(Value::number(3.0)));
-
-        let out = crate::eval(
-            r#"
-            const lit = [1, 2, 3];
-            const sparseLit = [1, , 3];
-            const allHolesLit = [, , ,];
-            const byCtor = Array(3);
-            const sliced = lit.slice(1);
-            const keys = Object.keys({ a: 1, b: 2 });
-            const split = "x,y,z".split(",");
-            [
-                lit.length,
-                0 in lit,
-                1 in sparseLit,
-                2 in sparseLit,
-                allHolesLit.length,
-                0 in allHolesLit,
-                byCtor.length,
-                0 in byCtor,
-                sliced.join(":"),
-                keys.join(":"),
-                split.join(":"),
-            ].join("|");
-            "#,
-        )
-        .expect("eval");
-        assert_eq!(
-            out,
-            Value::string_from_utf8("3|true|false|true|3|false|3|false|2:3|a:b|x:y:z")
-        );
-    }
-}
