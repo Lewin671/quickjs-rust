@@ -13,8 +13,38 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  verify-version:
+    name: Verify tag matches CLI version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+          submodules: false
+
+      - name: Compare tag with qjs-cli version
+        # `qjs-rust --version` prints the qjs-cli crate version, so a release
+        # tag must name that version (an optional -suffix such as -preview.N
+        # is allowed). Bump crates/*/Cargo.toml before tagging a new version.
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          crate_version="$(sed -n 's/^version = "\(.*\)"$/\1/p' crates/qjs-cli/Cargo.toml | head -n 1)"
+          tag_version="${TAG_NAME#v}"
+          tag_version="${tag_version%%-*}"
+          if [ "$tag_version" != "$crate_version" ]; then
+            echo "::error::tag $TAG_NAME does not match qjs-cli version $crate_version"
+            exit 1
+          fi
+          echo "tag $TAG_NAME matches qjs-cli version $crate_version"
+
   build:
     name: Build ${{ matrix.artifact }}
+    needs: verify-version
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
