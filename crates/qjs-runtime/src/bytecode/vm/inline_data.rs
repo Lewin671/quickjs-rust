@@ -82,6 +82,17 @@ fn init_authoritative_local_under_128(
                 expected.fast_read_locals,
                 expected.fast_assign_locals,
             );
+        } else if (meta.header_flags() & crate::bytecode::frame_bank::PROMOTED_GLOBALS) != 0 {
+            let ro_lex =
+                active_mut.fast_read_locals & meta.bytecode().binding_plan.realm_lexical_mask;
+            if ro_lex != 0 {
+                expected.fast_read_locals |= ro_lex;
+                expected.fast_local_flags = super::frame_access::compute_fast_local_flags(
+                    super::frame_access::all_locals_mask(meta.bytecode().locals.len()),
+                    expected.fast_read_locals,
+                    expected.fast_assign_locals,
+                );
+            }
         }
         debug_assert_eq!(active_mut.fast_store_locals, expected.fast_store_locals);
         debug_assert_eq!(active_mut.fast_read_locals, expected.fast_read_locals);

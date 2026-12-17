@@ -49,6 +49,15 @@ pub(in crate::bytecode) struct PromotedGlobalsCache {
     /// can consult `extra_slot(cidx)` directly without touching `global_caches`).
     extra_sloppy_mask: u128,
     pairs: Box<[(u16, u32)]>,
+    /// Candidate top-level `BindingKind::Lexical` (`let`/`const`/`class`)
+    /// realm-binding slots `< 64`: `(local_slot, mutable)`.
+    lexical_slots: Box<[(u16, bool)]>,
+    /// Subset of `lexical_slots` actually initialized and promoted as mutable
+    /// registers for the current segment (flushed back to `local_upvalues` on exit).
+    active_lexical_mut_mask: u64,
+    /// Subset of `lexical_slots` actually initialized and promoted as read-only
+    /// registers (`const`) for the current segment (cleared on exit).
+    active_lexical_ro_mask: u64,
     extra_slots: Box<[PromotedExtraSlot]>,
     extra_values: Box<[Cell<u64>]>,
     extra_cache_map: Box<[u8]>,
@@ -182,7 +191,9 @@ impl Vm<'_, '_> {
             .and_then(|cold| cold.promoted_globals.as_deref_mut())
             .is_some_and(|cache| {
                 if cache.has_backward_branch
-                    && (!cache.pairs.is_empty() || !cache.extra_slots.is_empty())
+                    && (!cache.pairs.is_empty()
+                        || !cache.lexical_slots.is_empty()
+                        || !cache.extra_slots.is_empty())
                 {
                     cache.miss_streak = 0;
                     true
@@ -300,6 +311,7 @@ impl Vm<'_, '_> {
                 }
             }
             let mut pairs: Vec<(u16, u32)> = Vec::new();
+            let mut lexical_slots: Vec<(u16, bool)> = Vec::new();
             let mut promoted_mask = 0_u64;
             let mut extra_sloppy_mask = 0_u128;
             let mut extra_slots: Vec<PromotedExtraSlot> = Vec::new();
@@ -311,7 +323,8 @@ impl Vm<'_, '_> {
                 let global_caches = bc.reg_code.global_caches();
                 if is_global_script {
                     let candidates =
-                        (self.active.realm_binding_slots & !self.active.authoritative_slots) as u64;
+                        ((self.active.realm_binding_slots | bc.binding_plan.realm_lexical_mask)
+                            & !self.active.authoritative_slots) as u64;
                     let Some(cold_ref) = storage.frame_cold(top_idx) else {
                         return false;
                     };
@@ -324,33 +337,34 @@ impl Vm<'_, '_> {
                             continue;
                         }
                         let local = &bc.locals[slot];
-                        if local.compiler_temporary
-                            || !local.hoisted
-                            || local.parameter
-                            || !local.mutable
-                        {
-                            continue;
-                        }
-                        if bc.locals.iter().position(|l| l.name == local.name) != Some(slot) {
+                        if local.compiler_temporary || local.parameter {
                             continue;
                         }
                         let Some(cell) = upvalues.get(slot).and_then(Option::as_ref) else {
                             continue;
                         };
-                        if cell.metadata().kind != BindingKind::ObjectStorage
-                            || cell.object_route_is_invalidated()
-                        {
-                            continue;
+                        if local.hoisted {
+                            if !local.mutable
+                                || bc.locals.iter().position(|l| l.name == local.name) != Some(slot)
+                                || cell.metadata().kind != BindingKind::ObjectStorage
+                                || cell.object_route_is_invalidated()
+                            {
+                                continue;
+                            }
+                            let Some(prop_slot) =
+                                global_this.probe_writable_own_data_slot(&local.name)
+                            else {
+                                continue;
+                            };
+                            if pairs.iter().any(|&(_, existing)| existing == prop_slot) {
+                                continue;
+                            }
+                            pairs.push((slot as u16, prop_slot));
+                            promoted_mask |= 1_u64 << slot;
+                        } else if cell.metadata().kind == BindingKind::Lexical {
+                            let mutable = local.mutable && cell.metadata().mutable;
+                            lexical_slots.push((slot as u16, mutable));
                         }
-                        let Some(prop_slot) = global_this.probe_writable_own_data_slot(&local.name)
-                        else {
-                            continue;
-                        };
-                        if pairs.iter().any(|&(_, existing)| existing == prop_slot) {
-                            continue;
-                        }
-                        pairs.push((slot as u16, prop_slot));
-                        promoted_mask |= 1_u64 << slot;
                     }
                 }
 
@@ -444,8 +458,8 @@ impl Vm<'_, '_> {
                     }
                 }
             }
-            let empty_and_permanent =
-                !has_loop || (pairs.is_empty() && !has_written_extra_candidates);
+            let empty_and_permanent = !has_loop
+                || (pairs.is_empty() && lexical_slots.is_empty() && !has_written_extra_candidates);
             let same_layout_no_growth =
                 prev_cache_meta.filter(|&(lid, rgen, prev_len, _, _, _, _)| {
                     lid == layout_id && rgen == realm_gen && extra_slots.len() <= prev_len
@@ -472,6 +486,9 @@ impl Vm<'_, '_> {
                 promoted_mask,
                 extra_sloppy_mask,
                 pairs: pairs.into_boxed_slice(),
+                lexical_slots: lexical_slots.into_boxed_slice(),
+                active_lexical_mut_mask: 0,
+                active_lexical_ro_mask: 0,
                 extra_slots: extra_slots.into_boxed_slice(),
                 extra_values: extra_values.into_boxed_slice(),
                 extra_cache_map: extra_cache_map.into_boxed_slice(),
@@ -495,7 +512,7 @@ impl Vm<'_, '_> {
 
         // 3. Load promoted slot values into depth-0 `regs` + `extra_slots` under one borrow
         //    and stash original `ActiveFrameCache` masks inside `PromotedGlobalsCache`.
-        let promoted_mask = {
+        let (mut_mask, ro_mask) = {
             let aux_idx = storage.frames[top_idx].aux_idx();
             if aux_idx == super::super::frame_bank::NO_AUX {
                 return false;
@@ -509,21 +526,46 @@ impl Vm<'_, '_> {
             let Some(cache) = cold.promoted_globals.as_deref_mut() else {
                 return false;
             };
-            if cache.pairs.is_empty() && cache.extra_slots.is_empty() {
+            if cache.pairs.is_empty()
+                && cache.lexical_slots.is_empty()
+                && cache.extra_slots.is_empty()
+            {
                 return false;
             }
             #[cfg(test)]
             TEST_MAX_PROMOTED_EXTRA_SLOTS.with(|c| c.set(c.get().max(cache.extra_slots.len())));
             let frame_regs = &mut storage.registers[frame_base..frame_base + frame_width];
-            if !cache.global_this.load_promoted_slots(
-                layout_id,
-                &cache.pairs,
-                &cache.extra_slots,
-                &cache.extra_values,
-                frame_regs,
-            ) {
+            let has_global_obj_slots = !cache.pairs.is_empty() || !cache.extra_slots.is_empty();
+            if has_global_obj_slots
+                && !cache.global_this.load_promoted_slots(
+                    layout_id,
+                    &cache.pairs,
+                    &cache.extra_slots,
+                    &cache.extra_values,
+                    frame_regs,
+                )
+            {
                 return false;
             }
+            let mut active_lex_mut = 0_u64;
+            let mut active_lex_ro = 0_u64;
+            for &(slot, mutable) in cache.lexical_slots.iter() {
+                let s = usize::from(slot);
+                if let Some(cell) = cold.local_upvalues.get(s).and_then(Option::as_ref)
+                    && cell.copy_value_into(&mut frame_regs[s])
+                {
+                    if mutable {
+                        active_lex_mut |= 1_u64 << s;
+                    } else {
+                        active_lex_ro |= 1_u64 << s;
+                    }
+                }
+            }
+            if !has_global_obj_slots && active_lex_mut == 0 && active_lex_ro == 0 {
+                return false;
+            }
+            cache.active_lexical_mut_mask = active_lex_mut;
+            cache.active_lexical_ro_mask = active_lex_ro;
             cache.orig_authoritative_slots = self.active.authoritative_slots;
             cache.orig_local_init_mask = self.active.local_init_mask;
             cache.orig_fast_store_locals = self.active.fast_store_locals;
@@ -531,20 +573,29 @@ impl Vm<'_, '_> {
             cache.orig_fast_assign_locals = self.active.fast_assign_locals;
             cache.num_locals = num_locals;
             cache.entry_pc = storage.frames[top_idx].pc;
-            cache.global_this.set_global_promoted(true);
-            cache.promoted_mask
+            if has_global_obj_slots {
+                cache.global_this.set_global_promoted(true);
+            }
+            (cache.promoted_mask | active_lex_mut, active_lex_ro)
         };
 
-        // 4. Arm `PROMOTED_GLOBALS` and (when `pairs` non-empty) promoted active masks.
+        // 4. Arm `PROMOTED_GLOBALS` and promoted active masks.
         storage.frames[top_idx].flags |= PROMOTED_GLOBALS;
-        if promoted_mask != 0 {
-            let promoted_bits = u128::from(promoted_mask);
+        if mut_mask != 0 {
+            let promoted_bits = u128::from(mut_mask);
             debug_assert_eq!(self.active.authoritative_slots & promoted_bits, 0);
             self.active.authoritative_slots |= promoted_bits;
             self.active.local_init_mask |= promoted_bits;
             self.active.fast_store_locals |= promoted_bits;
             self.active.fast_read_locals |= promoted_bits;
             self.active.fast_assign_locals |= promoted_bits;
+        }
+        if ro_mask != 0 {
+            let ro_bits = u128::from(ro_mask);
+            self.active.local_init_mask |= ro_bits;
+            self.active.fast_read_locals |= ro_bits;
+        }
+        if (mut_mask | ro_mask) != 0 {
             self.active.fast_local_flags = compute_fast_local_flags(
                 all_locals_mask(num_locals),
                 self.active.fast_read_locals,
@@ -621,8 +672,11 @@ impl Vm<'_, '_> {
                 && let Some(cache) = cold.promoted_globals.as_deref()
             {
                 cache.global_this.set_global_promoted(false);
-                if cache.promoted_mask != 0 {
-                    let promoted_bits = u128::from(cache.promoted_mask);
+                let all_promoted = cache.promoted_mask
+                    | cache.active_lexical_mut_mask
+                    | cache.active_lexical_ro_mask;
+                if all_promoted != 0 {
+                    let promoted_bits = u128::from(all_promoted);
                     let keep_mask = !promoted_bits;
                     self.active.authoritative_slots = (self.active.authoritative_slots & keep_mask)
                         | (cache.orig_authoritative_slots & promoted_bits);
@@ -679,14 +733,37 @@ impl Vm<'_, '_> {
                 && let Some(cache) = cold.promoted_globals.as_deref_mut()
             {
                 let frame_regs = &mut storage.registers[frame_base..frame_base + frame_width];
-                cache.global_this.flush_promoted_slots(
-                    cache.global_layout_id,
-                    &cache.pairs,
-                    &cache.extra_slots,
-                    &cache.extra_values,
-                    frame_regs,
-                    Some(&cold.local_upvalues),
-                );
+                if !cache.pairs.is_empty() || !cache.extra_slots.is_empty() {
+                    cache.global_this.flush_promoted_slots(
+                        cache.global_layout_id,
+                        &cache.pairs,
+                        &cache.extra_slots,
+                        &cache.extra_values,
+                        frame_regs,
+                        Some(&cold.local_upvalues),
+                    );
+                }
+                let mut rem = cache.active_lexical_mut_mask;
+                cache.active_lexical_mut_mask = 0;
+                while rem != 0 {
+                    let slot = rem.trailing_zeros() as usize;
+                    rem &= rem - 1;
+                    let value = std::mem::replace(&mut frame_regs[slot], Value::undefined());
+                    if let Some(cell) = cold.local_upvalues.get(slot).and_then(Option::as_ref) {
+                        let res = cell.try_replace_initialized_lexical(value);
+                        debug_assert!(
+                            res.is_ok(),
+                            "promoted lexical slot must be initialized & mutable"
+                        );
+                    }
+                }
+                let mut ro_rem = cache.active_lexical_ro_mask;
+                cache.active_lexical_ro_mask = 0;
+                while ro_rem != 0 {
+                    let slot = ro_rem.trailing_zeros() as usize;
+                    ro_rem &= ro_rem - 1;
+                    clear_slot(&mut frame_regs[slot]);
+                }
                 let crossed_loop_exit = !nested_exit
                     && cache
                         .backward_jump_pcs
@@ -1340,5 +1417,123 @@ mod tests {
                 "repeated pre-loop misses without loop completion must saturate RO_UPVALUE_DEMOTE_LIMIT"
             );
         }
+    }
+
+    #[test]
+    fn promoted_top_level_lexical_and_isolated_method_or_ro_closure_preserve_spec_semantics() {
+        // 1. Top-level `let` / `const` / `class` hot loops flush back to realm lexical
+        //    bindings, observe closures capturing top-level `let`, and preserve `const`
+        //    immutability and TDZ.
+        assert_eq!(
+            eval(
+                r#"
+                class Counter {
+                    constructor(v) { this.v = v; }
+                    inc(x) { this.v += x; return this.v; }
+                }
+                const step = 2;
+                let c = new Counter(0);
+                let makeAdder = (k) => (x) => x + k;
+                let add5 = makeAdder(5);
+                let total = 0;
+                for (let i = 0; i < 200; i++) {
+                    total += c.inc(step) + add5(i);
+                }
+                let readTotal = () => total;
+                for (let i = 0; i < 10; i++) {
+                    total += 1;
+                    if (readTotal() !== total) throw new Error("stale closure read");
+                }
+                total === (200 * 201 + 200 * 5 + 200 * 199 / 2 + 10);
+                "#
+            ),
+            Value::boolean(true)
+        );
+
+        // 2. Top-level `const` assignment inside a promoted hot loop must still throw TypeError.
+        {
+            let runtime = Runtime::new();
+            let realm = runtime.create_realm();
+            let err = realm.eval(
+                r#"
+                const c = 1;
+                let sum = 0;
+                for (let i = 0; i < 5; i++) {
+                    sum += c;
+                    if (i === 3) { c = 2; }
+                }
+                sum;
+                "#,
+            );
+            assert!(
+                err.is_err(),
+                "assigning to promoted top-level const must throw"
+            );
+        }
+
+        // 3. Uninitialized top-level `let` (TDZ) must not be promoted before initialization.
+        {
+            let runtime = Runtime::new();
+            let realm = runtime.create_realm();
+            let err = realm.eval(
+                r#"
+                let sum = 0;
+                for (let i = 0; i < 5; i++) {
+                    sum += i;
+                    if (i === 2) { sum += lateLet; }
+                }
+                let lateLet = 10;
+                sum;
+                "#,
+            );
+            assert!(
+                err.is_err(),
+                "reading TDZ top-level let in loop must throw ReferenceError"
+            );
+        }
+
+        // 4. Calling an isolated method with `globalThis` as receiver must still
+        //    demote via `GLOBAL_PROMOTED` and observe/mutate promoted top-level `var`.
+        assert_eq!(
+            eval(
+                r#"
+                var v = 0;
+                class Box {
+                    inc(x) { this.v += x; return this.v; }
+                }
+                var b = new Box();
+                b.v = 0;
+                var incFn = b.inc;
+                var acc = 0;
+                for (var i = 0; i < 10; i++) {
+                    v += 1;
+                    if (i === 5) {
+                        globalThis.incGlobal = incFn;
+                        acc += globalThis.incGlobal(100);
+                    }
+                }
+                v === 110 && acc === 106;
+                "#
+            ),
+            Value::boolean(true)
+        );
+
+        // 5. Reassigning a promoted top-level `var` function mid-loop must be observed
+        //    by `CallGlobal` on the very next iteration.
+        assert_eq!(
+            eval(
+                r#"
+                var f = (x) => x + 1;
+                var g = (x) => x + 10;
+                var acc = 0;
+                for (var i = 0; i < 10; i++) {
+                    if (i === 5) { f = g; }
+                    acc += f(i);
+                }
+                acc === (1+2+3+4+5 + 15+16+17+18+19);
+                "#
+            ),
+            Value::boolean(true)
+        );
     }
 }

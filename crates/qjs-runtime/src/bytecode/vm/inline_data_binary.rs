@@ -24,6 +24,7 @@ use crate::bytecode::reg_code::{
     FLAG_BIN_RHS_LOCAL, FLAG_CMP_CONST_STATIC, FLAG_CMP_LHS_LOCAL, FLAG_CMP_OP_MASK,
     FLAG_CMP_POP_FALLTHROUGH, FLAG_CMP_RHS_LOCAL, FLAG_SPEC_BIN_STATIC, RegOp, decode_binary_op,
 };
+use qjs_ast::BinaryOp;
 
 #[inline(always)]
 fn try_binary_slow_inline(
@@ -110,7 +111,16 @@ pub(in crate::bytecode::vm) fn try_binary_slow<'s, 'c>(
     if try_binary_slow_inline(regs, active, meta, raw.a, raw.b, raw.c, raw.flags) {
         return true;
     }
-    try_binary_non_number_slow(regs, active, meta, raw.a, raw.b, raw.c, raw.flags)
+    try_binary_non_number_slow(
+        regs,
+        active,
+        meta,
+        inst.followed_by_compound_string_store(),
+        raw.a,
+        raw.b,
+        raw.c,
+        raw.flags,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -206,6 +216,7 @@ pub(in crate::bytecode::vm) fn try_binary_const_slow<'s, 'c>(
         active,
         meta,
         tables.constants(),
+        inst.followed_by_compound_string_store(),
         raw.a,
         raw.b,
         raw.c as usize,
@@ -441,7 +452,16 @@ fn try_binary_miss_cold<'s, 'c>(
     } else if try_binary_slow_inline(regs, active, meta, raw.a, raw.b, raw.c, flags) {
         true
     } else {
-        try_binary_non_number_slow(regs, active, meta, raw.a, raw.b, raw.c, flags)
+        try_binary_non_number_slow(
+            regs,
+            active,
+            meta,
+            inst.followed_by_compound_string_store(),
+            raw.a,
+            raw.b,
+            raw.c,
+            flags,
+        )
     }
 }
 
@@ -546,6 +566,7 @@ fn try_binary_const_miss_cold<'s, 'c>(
             active,
             meta,
             constants,
+            inst.followed_by_compound_string_store(),
             raw.a,
             raw.b,
             raw.c as usize,
@@ -948,8 +969,11 @@ fn try_fast_string_concat_binary(
     let lhs_local = (flags & FLAG_BIN_LHS_LOCAL) != 0;
     let rhs_local = (flags & FLAG_BIN_RHS_LOCAL) != 0;
     let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
-    let can_detach_fused_local =
-        assign_dst && lhs_local && dst == left_reg && (header_flags & HAS_GLOBAL_ROOT) == 0;
+    let can_detach_fused_local = assign_dst
+        && lhs_local
+        && dst == left_reg
+        && ((header_flags & HAS_GLOBAL_ROOT) == 0
+            || (header_flags & crate::bytecode::frame_bank::PROMOTED_GLOBALS) != 0);
     if let crate::ValueView::String(left_str) = left.view()
         && left_str.len_units() > 0
         && !left_str.is_unique()
@@ -1030,8 +1054,11 @@ fn try_fast_string_concat_const(
     }
     let lhs_local = (flags & FLAG_BIN_LHS_LOCAL) != 0;
     let assign_dst = (flags & FLAG_BIN_ASSIGN_DST) != 0;
-    let can_detach_fused_local =
-        assign_dst && lhs_local && dst == left_reg && (header_flags & HAS_GLOBAL_ROOT) == 0;
+    let can_detach_fused_local = assign_dst
+        && lhs_local
+        && dst == left_reg
+        && ((header_flags & HAS_GLOBAL_ROOT) == 0
+            || (header_flags & crate::bytecode::frame_bank::PROMOTED_GLOBALS) != 0);
     if let crate::ValueView::String(left_str) = left.view()
         && left_str.len_units() > 0
         && !left_str.is_unique()
@@ -1145,6 +1172,7 @@ fn try_binary_non_number_slow(
     regs: &mut [Value],
     active: &ActiveFrameCache,
     meta: FrameMeta<'_>,
+    followed_by_compound_store: bool,
     dst: u16,
     left_reg: u16,
     right_reg: u16,
@@ -1157,6 +1185,14 @@ fn try_binary_non_number_slow(
     let Some(left) = read_slow_operand_value(regs, active, meta, left_reg, lhs_local) else {
         return false;
     };
+    if op == BinaryOp::Add
+        && (assign_dst || followed_by_compound_store)
+        && let crate::ValueView::String(left_str) = left.view()
+        && left_str.len_units() > 0
+        && !left_str.is_unique()
+    {
+        return false;
+    }
     let Some(right) = read_slow_operand_value(regs, active, meta, right_reg, rhs_local) else {
         return false;
     };
@@ -1183,6 +1219,7 @@ fn try_binary_const_non_number_slow(
     active: &ActiveFrameCache,
     meta: FrameMeta<'_>,
     constants: &[Value],
+    followed_by_compound_store: bool,
     dst: u16,
     left_reg: u16,
     const_idx: usize,
@@ -1197,6 +1234,14 @@ fn try_binary_const_non_number_slow(
     let Some(left) = read_slow_operand_value(regs, active, meta, left_reg, lhs_local) else {
         return false;
     };
+    if op == BinaryOp::Add
+        && (assign_dst || followed_by_compound_store)
+        && let crate::ValueView::String(left_str) = left.view()
+        && left_str.len_units() > 0
+        && !left_str.is_unique()
+    {
+        return false;
+    }
     let Some(value) = crate::operations::eval_binary_without_env(&left, op, right) else {
         return false;
     };

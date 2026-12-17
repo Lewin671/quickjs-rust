@@ -53,6 +53,10 @@ pub(super) fn is_reg_code_global_isolated(insts: &[crate::bytecode::reg_code::Re
                 | RegOp::CmpLtJumpFalse
                 | RegOp::CompareConstJumpFalse
                 | RegOp::CmpConstStrictEqJumpFalse
+                | RegOp::LoadThis
+                | RegOp::GetThisPropNamed
+                | RegOp::GetPropNamed
+                | RegOp::SetPropNamed
                 | RegOp::Return
                 | RegOp::RequireObjectCoercible
                 | RegOp::RequireCallable

@@ -1131,6 +1131,39 @@ impl Compiler {
         }
     }
 
+    /// Compiles a statement slice, eliding completion bookkeeping for any
+    /// statement whose normal completion value is unconditionally overwritten
+    /// by a later statement in the same slice and cannot escape via
+    /// `break`/`continue`.
+    pub(super) fn compile_statement_slice(&mut self, body: &[Stmt]) -> Result<(), RuntimeError> {
+        if self.completion.is_none() {
+            for stmt in body {
+                self.compile_stmt(stmt)?;
+            }
+            return Ok(());
+        }
+        let in_loop_or_label = !self.loop_stack.is_empty();
+        let mut dead = vec![false; body.len()];
+        let mut next_overwrites = false;
+        for (idx, stmt) in body.iter().enumerate().rev() {
+            let may_jump = in_loop_or_label && stmt_contains_break_or_continue(stmt);
+            dead[idx] = next_overwrites && !may_jump;
+            if may_jump {
+                next_overwrites = false;
+            } else if stmt_always_overwrites_completion(stmt) {
+                next_overwrites = true;
+            }
+        }
+        for (stmt, is_dead) in body.iter().zip(dead) {
+            if is_dead {
+                self.with_completion(None, |compiler| compiler.compile_stmt(stmt))?;
+            } else {
+                self.compile_stmt(stmt)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Compiles a script, eval or module statement list, leaving its
     /// completion value on the operand stack.
     fn compile_script_statement_list(&mut self, body: &[Stmt]) -> Result<(), RuntimeError> {
@@ -1141,7 +1174,7 @@ impl Compiler {
             if block_has_using(body) {
                 compiler.compile_statements_with_disposal(body)
             } else {
-                body.iter().try_for_each(|stmt| compiler.compile_stmt(stmt))
+                compiler.compile_statement_slice(body)
             }
         })?;
         self.emit(Op::LoadLocal(register));
@@ -1152,6 +1185,11 @@ impl Compiler {
     /// register, or is discarded where nothing observes it.
     fn compile_expression_statement(&mut self, expr: &qjs_ast::Expr) -> Result<(), RuntimeError> {
         if let Some(register) = self.completion {
+            // Release any prior iteration's completion value before evaluating
+            // `expr` so in-place string append (`s += ...`) sees a unique Rc
+            // even when the loop is the final statement of a script/eval.
+            self.emit_load_undefined();
+            self.emit(Op::StoreLocal(register));
             self.compile_expr(expr)?;
             self.emit(Op::StoreLocal(register));
             return Ok(());
@@ -1264,5 +1302,71 @@ impl Compiler {
         let context = self.pop_loop();
         self.land_breaks(&context);
         Ok(())
+    }
+}
+
+fn stmt_always_overwrites_completion(stmt: &Stmt) -> bool {
+    matches!(
+        stmt,
+        Stmt::Expr(_)
+            | Stmt::If { .. }
+            | Stmt::While { .. }
+            | Stmt::DoWhile { .. }
+            | Stmt::For { .. }
+            | Stmt::ForIn { .. }
+            | Stmt::ForOf { .. }
+            | Stmt::Switch { .. }
+            | Stmt::Try { .. }
+            | Stmt::With { .. }
+    )
+}
+
+fn stmt_contains_break_or_continue(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::Break { .. } | Stmt::Continue { .. } => true,
+        Stmt::Block { body, .. } => body.iter().any(stmt_contains_break_or_continue),
+        Stmt::If {
+            consequent,
+            alternate,
+            ..
+        } => {
+            stmt_contains_break_or_continue(consequent)
+                || alternate
+                    .as_deref()
+                    .is_some_and(stmt_contains_break_or_continue)
+        }
+        Stmt::While { body, .. }
+        | Stmt::DoWhile { body, .. }
+        | Stmt::For { body, .. }
+        | Stmt::ForIn { body, .. }
+        | Stmt::ForOf { body, .. }
+        | Stmt::With { body, .. }
+        | Stmt::Labelled { body, .. } => stmt_contains_break_or_continue(body),
+        Stmt::Switch { cases, .. } => cases
+            .iter()
+            .any(|c| c.consequent.iter().any(stmt_contains_break_or_continue)),
+        Stmt::Try {
+            block,
+            handler,
+            finalizer,
+            ..
+        } => {
+            block.iter().any(stmt_contains_break_or_continue)
+                || handler
+                    .as_ref()
+                    .is_some_and(|h| h.body.iter().any(stmt_contains_break_or_continue))
+                || finalizer
+                    .as_ref()
+                    .is_some_and(|f| f.iter().any(stmt_contains_break_or_continue))
+        }
+        Stmt::Expr(_)
+        | Stmt::Return { .. }
+        | Stmt::Throw { .. }
+        | Stmt::Debugger { .. }
+        | Stmt::Empty
+        | Stmt::VarDecl { .. }
+        | Stmt::FunctionDecl { .. }
+        | Stmt::ClassDecl { .. }
+        | Stmt::ModuleDecl(_) => false,
     }
 }

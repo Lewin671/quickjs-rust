@@ -178,9 +178,18 @@ fn classify_frame_call_plan(
         raw |= PLAN_CALL_ADMITTED;
         if in_dispatch_base {
             raw |= PLAN_IN_DISPATCH;
-            if base_kind == PLAN_NO_UPVALUES
-                && (raw & (PLAN_NO_THIS | PLAN_HAS_INLINE_CELLS | PLAN_LAZY_ARGUMENTS))
-                    == PLAN_NO_THIS
+            let upvalues_global_isolated = base_kind == PLAN_NO_UPVALUES
+                || (base_kind == PLAN_READONLY_UPVALUES
+                    && func.realm().is_some_and(|realm| {
+                        !func.upvalues.iter().any(|cell| {
+                            realm
+                                .binding_cells()
+                                .cell(cell.metadata().name.as_str())
+                                .is_some_and(|canonical| canonical.ptr_eq(cell))
+                        })
+                    }));
+            if upvalues_global_isolated
+                && (raw & (PLAN_HAS_INLINE_CELLS | PLAN_LAZY_ARGUMENTS)) == 0
                 && tpl.has_flag(TPL_GLOBAL_ISOLATED)
             {
                 raw |= PLAN_GLOBAL_ISOLATED;
@@ -463,7 +472,7 @@ pub(super) fn compute_static_no_capture_call_plan(
         && !tpl.has_flag(TPL_PROMOTE_EXTRA_GLOBALS);
     if in_dispatch_base {
         raw |= PLAN_IN_DISPATCH;
-        if (raw & (PLAN_NO_THIS | PLAN_HAS_INLINE_CELLS | PLAN_LAZY_ARGUMENTS)) == PLAN_NO_THIS
+        if (raw & (PLAN_HAS_INLINE_CELLS | PLAN_LAZY_ARGUMENTS)) == 0
             && tpl.has_flag(TPL_GLOBAL_ISOLATED)
         {
             raw |= PLAN_GLOBAL_ISOLATED;

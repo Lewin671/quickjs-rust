@@ -65,6 +65,23 @@ impl Vm<'_, '_> {
         self.detach_matching_local_string(slot, expected)
     }
 
+    pub(super) fn prepare_fused_global_string_reuse(
+        &mut self,
+        name: &str,
+        fallback_local_slot: Option<usize>,
+        expected: &crate::JsString,
+    ) -> bool {
+        if self.active.active_reference_count != 0 {
+            return false;
+        }
+        if let Some(slot) = fallback_local_slot
+            && self.detach_matching_local_string(slot, expected)
+        {
+            return true;
+        }
+        self.detach_matching_realm_string(name, expected)
+    }
+
     fn detach_matching_local_string(&mut self, slot: usize, expected: &crate::JsString) -> bool {
         if self.direct_eval_with_stack() && self.current_bytecode().local_is_from_env(slot) {
             return false;
@@ -159,14 +176,16 @@ impl Vm<'_, '_> {
     }
 
     fn detach_matching_realm_string(&mut self, name: &str, expected: &crate::JsString) -> bool {
+        let local_slot = self.current_bytecode().local_slot(name);
         if self.has_module_import(name)
             || self.realm().cell(name).is_some_and(|c| {
                 c.metadata().kind == crate::binding::BindingKind::Lexical && !c.metadata().mutable
             })
-            || self
-                .current_bytecode()
-                .local_slot(name)
-                .is_some_and(|slot| self.is_local_initialized(slot))
+            || local_slot.is_some_and(|slot| {
+                let local = &self.current_bytecode().locals[slot];
+                !(self.current_bytecode().global_scope && local.hoisted && !local.parameter)
+                    && self.is_local_initialized(slot)
+            })
         {
             return false;
         }
@@ -200,6 +219,12 @@ impl Vm<'_, '_> {
         {
             return false;
         }
+        if let Some(slot) = local_slot
+            && let Some(local) = self.get_local_mut(slot)
+            && matches!(local.view(), crate::ValueView::String(current) if crate::JsString::ptr_eq(current, expected))
+        {
+            *local = Value::undefined();
+        }
         if !lexical && let Some(global_this) = global_this {
             match global_this.write_existing_own_data_property_if(
                 name,
@@ -232,7 +257,7 @@ impl Vm<'_, '_> {
                 let suffix = &reg_code.append_strings[inst.imm as usize];
                 let discard = inst.flags & 1 != 0;
                 (
-                    self.append_string_literal_local(inst.b as usize, suffix),
+                    self.append_string_literal_local(inst.b as usize, suffix, discard),
                     discard,
                 )
             }
@@ -241,7 +266,7 @@ impl Vm<'_, '_> {
                 let is_strict = inst.flags & 1 != 0;
                 let discard = inst.flags & 2 != 0;
                 (
-                    self.append_string_literal_global(&site.name, &site.value, is_strict),
+                    self.append_string_literal_global(&site.name, &site.value, is_strict, discard),
                     discard,
                 )
             }
@@ -259,6 +284,7 @@ impl Vm<'_, '_> {
         &mut self,
         slot: usize,
         suffix: &JsString,
+        discard: bool,
     ) -> Result<Value, RuntimeError> {
         let local_meta = self
             .current_bytecode()
@@ -270,9 +296,10 @@ impl Vm<'_, '_> {
                 message: "bytecode local index out of bounds".to_owned(),
             })?;
         if let Some(cell) = self.local_upvalue_cell(slot)
-            && !self
-                .realm_binding_cell(&local_meta.name)
-                .is_some_and(|canonical| canonical.ptr_eq(cell))
+            && (cell.metadata().kind == crate::binding::BindingKind::Lexical
+                || !self
+                    .realm_binding_cell(&local_meta.name)
+                    .is_some_and(|canonical| canonical.ptr_eq(cell)))
             && !self.has_module_import(&local_meta.name)
             && let Some(result) = cell.try_assign_in_place(
                 self.execution_is_strict(),
@@ -282,7 +309,11 @@ impl Vm<'_, '_> {
                         unreachable!("admitted string")
                     };
                     string.append_in_place(suffix);
-                    value.clone()
+                    if discard {
+                        Value::undefined()
+                    } else {
+                        value.clone()
+                    }
                 },
             )?
         {
@@ -291,7 +322,11 @@ impl Vm<'_, '_> {
         if local_meta.mutable && self.slot_is_authoritative(slot) {
             if let Some(string) = (self.get_local_mut(slot)).and_then(Value::as_js_string_mut) {
                 string.append_in_place(suffix);
-                return Ok(Value::string(string.clone()));
+                return Ok(if discard {
+                    Value::undefined()
+                } else {
+                    Value::string(string.clone())
+                });
             }
         }
         let left = self.load_local(slot)?;
@@ -313,53 +348,90 @@ impl Vm<'_, '_> {
         name: &str,
         suffix: &JsString,
         is_strict: bool,
+        discard: bool,
     ) -> Result<Value, RuntimeError> {
-        if !self
-            .realm()
-            .cell(name)
-            .is_some_and(|c| c.metadata().kind == crate::binding::BindingKind::Lexical)
-            && !self
-                .cached_global_this()
+        let cell = self.realm().cell(name);
+        let lexical = cell
+            .as_ref()
+            .is_some_and(|cell| cell.metadata().kind == crate::binding::BindingKind::Lexical);
+        let global_this = if lexical {
+            None
+        } else {
+            let global = self.cached_global_this();
+            if !global
+                .as_ref()
                 .and_then(|global| global.own_property(name))
                 .is_some_and(|property| !property.is_accessor() && property.writable)
-        {
-            return self.append_string_literal_global_via_store(name, suffix, is_strict);
-        }
-        {
-            let cell = self.realm().cell(name);
-            let lexical = cell
-                .as_ref()
-                .is_some_and(|cell| cell.metadata().kind == crate::binding::BindingKind::Lexical);
-            let appended = if let Some(cell) = cell {
-                cell.try_assign_in_place(
-                    is_strict,
-                    |value| value.is_string(),
-                    |value| {
-                        let Some(string) = value.as_js_string_mut() else {
-                            unreachable!("admitted string")
-                        };
-                        string.append_in_place(suffix);
-                        value.clone()
-                    },
-                )?
-            } else {
-                None
-            };
-            if let Some(result) = appended {
-                if !lexical
-                    && let Some(global_this) = self.cached_global_this()
-                    && global_this.has_own_property(name)
-                {
-                    global_this
-                        .append_string_property(name, suffix)
-                        .unwrap_or_else(|| {
-                            global_this.set(name.to_owned(), result.clone());
-                            result.clone()
-                        });
-                }
-
-                return Ok(result);
+            {
+                return self.append_string_literal_global_via_store(name, suffix, is_strict);
             }
+            global
+        };
+        if let Some(cell) = cell {
+            // Detach engine-internal mirrors (globalThis and any vestigial
+            // local slot) before mutating the cell's JsString so unique
+            // buffers extend in place in amortized O(1) instead of copying.
+            let cell_has_string = cell.with_value(|v| v.is_string()) == Some(true);
+            if !lexical
+                && cell_has_string
+                && cell.metadata().mutable
+                && let Some(global_this) = &global_this
+            {
+                cell.with_value(|cv| {
+                    if let crate::ValueView::String(expected) = cv.view() {
+                        match global_this.write_existing_own_data_property_if(
+                            name,
+                            &Value::undefined(),
+                            |gv| {
+                                matches!(gv.view(), crate::ValueView::String(cur) if crate::JsString::ptr_eq(cur, expected))
+                            },
+                        ) {
+                            crate::value::OwnDataPropertyWrite::Written
+                            | crate::value::OwnDataPropertyWrite::ReadOnly => {}
+                            crate::value::OwnDataPropertyWrite::NeedsSlowPath => {
+                                if global_this.own_property(name).is_some_and(|property| {
+                                    matches!(property.value.view(), crate::ValueView::String(cur) if crate::JsString::ptr_eq(cur, expected))
+                                }) {
+                                    global_this.set(name.to_owned(), Value::undefined());
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+            let appended = cell.try_assign_in_place(
+                is_strict,
+                |value| value.is_string(),
+                |value| {
+                    let Some(string) = value.as_js_string_mut() else {
+                        unreachable!("admitted string")
+                    };
+                    string.append_in_place(suffix);
+                    if lexical && discard {
+                        Value::undefined()
+                    } else {
+                        value.clone()
+                    }
+                },
+            )?;
+            if let Some(result) = appended {
+                if !lexical && let Some(global_this) = global_this {
+                    match global_this.write_existing_own_data_property_if(name, &result, |_| true) {
+                        crate::value::OwnDataPropertyWrite::Written
+                        | crate::value::OwnDataPropertyWrite::ReadOnly => {}
+                        crate::value::OwnDataPropertyWrite::NeedsSlowPath => {
+                            if global_this.has_own_property(name) {
+                                global_this.set(name.to_owned(), result.clone());
+                            }
+                        }
+                    }
+                }
+                return Ok(if discard { Value::undefined() } else { result });
+            }
+        } else if let Some(global_this) = global_this
+            && let Some(result) = global_this.append_string_property(name, suffix)
+        {
+            return Ok(if discard { Value::undefined() } else { result });
         }
 
         self.append_string_literal_global_via_store(name, suffix, is_strict)
@@ -798,6 +870,116 @@ mod tests {
         assert_eq!(
             addr_1, addr_2000,
             "fused BinaryLocals `buf += p` must extend unique JsString in place"
+        );
+    }
+
+    #[test]
+    fn top_level_var_let_and_implicit_global_string_appends_reuse_buffer_and_protect_aliases() {
+        // 1. Top-level `var` literal & dynamic appends must reuse unique buffers,
+        //    keep `globalThis` synchronized, and copy on alias.
+        let rt = crate::Runtime::new();
+        let realm = rt.main_realm();
+        realm
+            .eval(
+                "var gvLit = 'init_' + 0; gvLit += 'a';\
+                 var gvDyn = 'init_' + 1; var chunk = 'b'; gvDyn += chunk;\
+                 let glLit = 'init_' + 2; glLit += 'c';\
+                 let glDyn = 'init_' + 3; let chunkL = 'd'; glDyn += chunkL;\
+                 gImp = 'init_' + 4; gImp += 'e';",
+            )
+            .unwrap();
+        let addr_of = |expr: &str| match realm.eval(expr).unwrap().into_owned() {
+            crate::ValueOwned::String(s) => s.allocation_addr(),
+            other => panic!("expected string for {expr}, got {:?}", other.into_value()),
+        };
+        let gv_lit_1 = addr_of("gvLit");
+        let gv_dyn_1 = addr_of("gvDyn");
+        let gl_lit_1 = addr_of("glLit");
+        let gl_dyn_1 = addr_of("glDyn");
+        let g_imp_1 = addr_of("gImp");
+
+        realm
+            .eval(
+                "for (var i = 0; i < 2000; i++) {\
+                     gvLit += 'a';\
+                     gvDyn += chunk;\
+                     glLit += 'c';\
+                     glDyn += chunkL;\
+                     gImp += 'e';\
+                 }",
+            )
+            .unwrap();
+
+        assert_eq!(
+            gv_lit_1,
+            addr_of("gvLit"),
+            "top-level var literal append must reuse buffer"
+        );
+        assert_eq!(
+            gv_dyn_1,
+            addr_of("gvDyn"),
+            "top-level var dynamic append must reuse buffer"
+        );
+        assert_eq!(
+            gl_lit_1,
+            addr_of("glLit"),
+            "top-level let literal append must reuse buffer"
+        );
+        assert_eq!(
+            gl_dyn_1,
+            addr_of("glDyn"),
+            "top-level let dynamic append must reuse buffer"
+        );
+        assert_eq!(
+            g_imp_1,
+            addr_of("gImp"),
+            "implicit global literal append must reuse buffer"
+        );
+        assert_eq!(
+            realm
+                .eval("globalThis.gvLit.length === 2007 && globalThis.gvDyn.length === 2007 && glLit.length === 2007 && glDyn.length === 2007 && globalThis.gImp.length === 2007")
+                .unwrap(),
+            Value::boolean(true)
+        );
+
+        // 2. Aliasing a top-level string before further appends must preserve the snapshot.
+        assert_eq!(
+            realm
+                .eval(
+                    "var av = 'x'; var avSnap = av; av += 'y';\
+                     let al = 'm'; let alSnap = al; al += 'n';\
+                     avSnap === 'x' && av === 'xy' && globalThis.av === 'xy' && alSnap === 'm' && al === 'mn';"
+                )
+                .unwrap(),
+            Value::boolean(true)
+        );
+
+        // 3. Appending to a top-level `const` must still throw TypeError.
+        assert!(
+            realm.eval("const cStr = 'hi'; cStr += '!';").is_err(),
+            "top-level const string append must throw TypeError"
+        );
+
+        // 4. Single-statement top-level loop (where the append IS the script's
+        //    observable completion value) must both return the completion string
+        //    and reuse the unique buffer across iterations.
+        realm
+            .eval("var singleLoop = 'seed_' + 0; singleLoop += 'x';")
+            .unwrap();
+        let single_addr_1 = addr_of("singleLoop");
+        let completion_val = realm
+            .eval("for (var i = 0; i < 2000; i++) { singleLoop += 'x'; }")
+            .unwrap();
+        let single_addr_2 = match completion_val.into_owned() {
+            crate::ValueOwned::String(s) => {
+                assert_eq!(s.len_units(), 2007);
+                s.allocation_addr()
+            }
+            other => panic!("expected completion string, got {:?}", other.into_value()),
+        };
+        assert_eq!(
+            single_addr_1, single_addr_2,
+            "top-level loop whose append is the completion value must still reuse unique buffer"
         );
     }
 }

@@ -516,6 +516,18 @@ fn try_binary_global_promoted(
         {
             let slot = usize::from(raw.a);
             let Some(n) = regs_slice[slot].as_number_pinned(num_off) else {
+                if decode_binary_op(op_code) == qjs_ast::BinaryOp::Add {
+                    return try_binary_global_promoted_string_inplace(
+                        regs_slice,
+                        active,
+                        mask,
+                        reg_code,
+                        constants,
+                        slot,
+                        rhs_kind,
+                        usize::from(raw.c),
+                    );
+                }
                 return false;
             };
             (slot, n, None)
@@ -540,6 +552,18 @@ fn try_binary_global_promoted(
                 return false;
             }
             let Some(n) = regs_slice[slot].as_number_pinned(num_off) else {
+                if decode_binary_op(op_code) == qjs_ast::BinaryOp::Add {
+                    return try_binary_global_promoted_string_inplace(
+                        regs_slice,
+                        active,
+                        mask,
+                        reg_code,
+                        constants,
+                        slot,
+                        rhs_kind,
+                        usize::from(raw.c),
+                    );
+                }
                 return false;
             };
             (slot, n, None)
@@ -685,6 +709,60 @@ fn try_binary_global_promoted(
     };
     store_slot(&mut regs_slice[dst], val);
     true
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn try_binary_global_promoted_string_inplace(
+    regs_slice: &mut [Value],
+    active: &ActiveFrameCache,
+    mask: u64,
+    reg_code: &crate::bytecode::reg_code::RegCode,
+    constants: &[Value],
+    slot: usize,
+    rhs_kind: u8,
+    rhs_idx: usize,
+) -> bool {
+    let right_val = match rhs_kind {
+        1 => {
+            if !active.fast_read_slot_hot(rhs_idx) {
+                return false;
+            }
+            regs_slice[rhs_idx].clone()
+        }
+        2 => {
+            let Some(v) = constants.get(rhs_idx) else {
+                return false;
+            };
+            v.clone()
+        }
+        0 => {
+            let rslot = usize::from(reg_code.global_caches()[rhs_idx].mirror_slot);
+            if !mask_has_slot(mask, rslot) {
+                return false;
+            }
+            regs_slice[rslot].clone()
+        }
+        _ => return false,
+    };
+    let left_ref = &regs_slice[slot];
+    if !(left_ref.is_string() || right_val.is_string())
+        || !crate::bytecode::vm_string_append::is_appendable(left_ref)
+        || !crate::bytecode::vm_string_append::is_appendable(&right_val)
+    {
+        return false;
+    }
+    let left_val = std::mem::replace(&mut regs_slice[slot], Value::undefined());
+    match crate::bytecode::vm_string_append::concat_primitives(left_val, right_val) {
+        Ok(value) => {
+            store_slot(&mut regs_slice[slot], value);
+            true
+        }
+        Err((l, _)) => {
+            regs_slice[slot] = l;
+            false
+        }
+    }
 }
 
 #[cold]

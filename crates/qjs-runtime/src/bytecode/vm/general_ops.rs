@@ -1685,6 +1685,15 @@ impl Vm<'_, '_> {
         };
         let assign_dst = store_mode == 1;
         let result = (|| {
+            if op == BinaryOp::Add
+                && store_mode >= 2
+                && !self.direct_eval_with_stack()
+                && super::super::vm_string_append::is_appendable(&right)
+                && let crate::ValueView::String(left_str) = left.view()
+            {
+                let fallback_slot = (store_mode == 4).then_some(dst as usize);
+                self.prepare_fused_global_string_reuse(&strings[lhs_idx], fallback_slot, left_str);
+            }
             let value = self.eval_binary_values_with_fused_target(
                 left,
                 op,

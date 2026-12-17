@@ -48,9 +48,7 @@ impl Compiler {
             let blocked = annex_b_blocked_names(body, compiler.strict);
             compiler.with_annex_b_blocked_function_names(&blocked, |compiler| {
                 compiler.instantiate_block_declarations(body, &blocked)?;
-                for stmt in body {
-                    compiler.compile_stmt(stmt)?;
-                }
+                compiler.compile_statement_slice(body)?;
                 for slot in compiler.current_lexical_slots_for_names(&blocked) {
                     compiler.emit(Op::ClearLocal(slot));
                 }

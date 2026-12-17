@@ -597,74 +597,82 @@ impl<'c> ExecCtx<'c> {
             if !meta.can_fast_read_global(active_ref, cache) {
                 return None;
             }
-            if (cur.flags & PROMOTED_GLOBALS) != 0
+            let action = if (cur.flags & PROMOTED_GLOBALS) != 0
                 && cache.mirror_slot != NO_REG
                 && usize::from(cache.mirror_slot) < 64
                 && (promoted_slots_mask(active_ref) & (1_u64 << cache.mirror_slot)) != 0
             {
-                return None;
-            }
-            let realm = exec_frame_realm(cur);
-            let action = match cache.load_global_call_target(realm, cur.bytecode)? {
-                crate::bytecode::global_binding_cache::GlobalCallTarget::SelfRecursive(fn_addr) => {
-                    const SELF_REC_MASK: u32 = EXEC_STATIC_ACTIVE
-                        | EXEC_ENTRY_FRAME
-                        | EXEC_HAS_COLD_ENV
-                        | HAS_INLINE_CELLS
-                        | LAZY_ARGUMENTS
-                        | CONSTRUCT
-                        | HAS_OWNER
-                        | PROMOTED_CALL_GUARD;
-                    if (cur.flags & SELF_REC_MASK) == EXEC_STATIC_ACTIVE {
-                        let cur_slot = cur.aux_or_written();
-                        let borrowed_slot = if cur_slot == NO_AUX {
-                            (*cur.regs_ptr.sub(PREFIX))
-                                .as_function()
-                                .is_some_and(|anc| anc.address() == fn_addr)
-                                .then_some(BORROWED_ANCESTOR_FLAG | 1)
-                        } else if (cur_slot & BORROWED_ANCESTOR_FLAG) != 0 {
-                            let d = cur_slot & BORROWED_ANCESTOR_DELTA_MASK;
-                            let next_d = d + 1;
-                            if next_d <= BORROWED_ANCESTOR_DELTA_MASK {
-                                let anc = &*frame_ptr.sub(d as usize);
-                                (*anc.regs_ptr.sub(PREFIX))
+                let callee_val = &*cur.regs_ptr.add(usize::from(cache.mirror_slot));
+                crate::bytecode::vm_call_fast::classify_borrowed_callee(callee_val)
+            } else {
+                let realm = exec_frame_realm(cur);
+                match cache.load_global_call_target(realm, cur.bytecode)? {
+                    crate::bytecode::global_binding_cache::GlobalCallTarget::SelfRecursive(
+                        fn_addr,
+                    ) => {
+                        const SELF_REC_MASK: u32 = EXEC_STATIC_ACTIVE
+                            | EXEC_ENTRY_FRAME
+                            | EXEC_HAS_COLD_ENV
+                            | HAS_INLINE_CELLS
+                            | LAZY_ARGUMENTS
+                            | CONSTRUCT
+                            | HAS_OWNER
+                            | PROMOTED_CALL_GUARD;
+                        if (cur.flags & SELF_REC_MASK) == EXEC_STATIC_ACTIVE {
+                            let cur_slot = cur.aux_or_written();
+                            let borrowed_slot = if cur_slot == NO_AUX {
+                                (*cur.regs_ptr.sub(PREFIX))
                                     .as_function()
-                                    .is_some_and(|af| af.address() == fn_addr)
-                                    .then_some(BORROWED_ANCESTOR_FLAG | next_d)
+                                    .is_some_and(|anc| anc.address() == fn_addr)
+                                    .then_some(BORROWED_ANCESTOR_FLAG | 1)
+                            } else if (cur_slot & BORROWED_ANCESTOR_FLAG) != 0 {
+                                let d = cur_slot & BORROWED_ANCESTOR_DELTA_MASK;
+                                let next_d = d + 1;
+                                if next_d <= BORROWED_ANCESTOR_DELTA_MASK {
+                                    let anc = &*frame_ptr.sub(d as usize);
+                                    (*anc.regs_ptr.sub(PREFIX))
+                                        .as_function()
+                                        .is_some_and(|af| af.address() == fn_addr)
+                                        .then_some(BORROWED_ANCESTOR_FLAG | next_d)
+                                } else {
+                                    None
+                                }
                             } else {
                                 None
+                            };
+                            if let Some(borrowed_slot) = borrowed_slot {
+                                return self.push_self_recursive_contiguous(
+                                    frame_ptr,
+                                    after_pc,
+                                    borrowed_slot,
+                                    arg_start,
+                                    argc,
+                                    dst,
+                                );
                             }
-                        } else {
-                            None
-                        };
-                        if let Some(borrowed_slot) = borrowed_slot {
-                            return self.push_self_recursive_contiguous(
+                        }
+                        cache.load_borrowed_callee(realm)?
+                    }
+                    crate::bytecode::global_binding_cache::GlobalCallTarget::BorrowedPinned(
+                        desc,
+                    ) => {
+                        if str_idx <= BORROWED_PAYLOAD_MASK as usize {
+                            return self.push_borrowed_static_contiguous(
                                 frame_ptr,
                                 after_pc,
-                                borrowed_slot,
+                                &desc,
+                                BORROWED_GLOBAL_CACHE_FLAG | (str_idx as u32),
                                 arg_start,
                                 argc,
                                 dst,
                             );
                         }
+                        cache.load_borrowed_callee(realm)?
                     }
-                    cache.load_borrowed_callee(realm)?
-                }
-                crate::bytecode::global_binding_cache::GlobalCallTarget::BorrowedPinned(desc) => {
-                    if str_idx <= BORROWED_PAYLOAD_MASK as usize {
-                        return self.push_borrowed_static_contiguous(
-                            frame_ptr,
-                            after_pc,
-                            &desc,
-                            BORROWED_GLOBAL_CACHE_FLAG | (str_idx as u32),
-                            arg_start,
-                            argc,
-                            dst,
-                        );
+                    crate::bytecode::global_binding_cache::GlobalCallTarget::Action(action) => {
+                        action
                     }
-                    cache.load_borrowed_callee(realm)?
                 }
-                crate::bytecode::global_binding_cache::GlobalCallTarget::Action(action) => action,
             };
             match action {
                 BorrowedCalleeAction::JsLeaf { func, plan } => {

@@ -415,8 +415,7 @@ impl FrameTemplate {
             && bc.binding_plan.sloppy_global_slots.is_empty()
             && bc.has_direct_local_upvalue_routes();
         let uses_this = bc.needs_call_receiver();
-        let is_global_isolated = !uses_this
-            && !creates_closures
+        let is_global_isolated = !creates_closures
             && !reads_new_target
             && !has_dynamic_scope
             && !has_inline_cells

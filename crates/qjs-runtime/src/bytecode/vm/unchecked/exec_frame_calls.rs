@@ -413,6 +413,7 @@ impl<'c> ExecCtx<'c> {
             let active_ref = &*cur.active_ptr;
             let rslots = active_ref.realm_binding_slots;
             if (cur.flags & CLEAN_GLOBAL_SCRIPT) != 0
+                && !fast_read_slot_128(active_ref, callee_slot)
                 && !active_ref.has_binding_scope()
                 && active_ref.active_reference_count == 0
                 && bit_in_u128(rslots, callee_slot)
@@ -675,13 +676,6 @@ impl<'c> ExecCtx<'c> {
             if !meta.can_fast_read_global(active_ref, cache) {
                 return None;
             }
-            if (cur.flags & PROMOTED_GLOBALS) != 0
-                && cache.mirror_slot != NO_REG
-                && usize::from(cache.mirror_slot) < 64
-                && (promoted_slots_mask(active_ref) & (1_u64 << cache.mirror_slot)) != 0
-            {
-                return None;
-            }
             let all_fast = (active_ref.fast_local_flags & ALL_LOCALS_FAST_READ) != 0;
             let args_fast = if all_fast {
                 true
@@ -693,8 +687,15 @@ impl<'c> ExecCtx<'c> {
                             || (raw.flags & FLAG_CALL_ARG1_TEMP) != 0
                             || fast_read_slot_128(active_ref, arg1)))
             };
-            let realm = exec_frame_realm(cur);
-            let action = if args_fast {
+            let action = if (cur.flags & PROMOTED_GLOBALS) != 0
+                && cache.mirror_slot != NO_REG
+                && usize::from(cache.mirror_slot) < 64
+                && (promoted_slots_mask(active_ref) & (1_u64 << cache.mirror_slot)) != 0
+            {
+                let callee_val = &*cur.regs_ptr.add(usize::from(cache.mirror_slot));
+                crate::bytecode::vm_call_fast::classify_borrowed_callee(callee_val)
+            } else if args_fast {
+                let realm = exec_frame_realm(cur);
                 match cache.load_global_call_target(realm, cur.bytecode)? {
                     crate::bytecode::global_binding_cache::GlobalCallTarget::SelfRecursive(
                         fn_addr,
@@ -808,6 +809,7 @@ impl<'c> ExecCtx<'c> {
                     }
                 }
             } else {
+                let realm = exec_frame_realm(cur);
                 cache.load_borrowed_callee(realm)?
             };
             match action {

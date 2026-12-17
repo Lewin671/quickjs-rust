@@ -652,8 +652,13 @@ mod tests {
                 .any(|inst| inst.op == RegOp::LoadLocal && inst.b as usize == value_slot)
         );
         assert!(bytecode.reg_code.insts.iter().any(|inst| {
-            inst.op == RegOp::StoreGlobalSloppy
-                && bytecode.reg_code.strings[inst.imm as usize].as_str() == "value"
+            matches!(
+                inst.op,
+                RegOp::StoreGlobalSloppy | RegOp::StoreGlobalStrict | RegOp::UpdateGlobal
+            ) && bytecode.reg_code.strings[inst.imm as usize].as_str() == "value"
+                || (inst.op == RegOp::BinaryGlobal
+                    && inst.imm >= 2
+                    && bytecode.reg_code.strings[inst.b as usize].as_str() == "value")
         }));
         assert!(!bytecode.reg_code.insts.iter().any(|inst| {
             inst.op == RegOp::LoadGlobal
