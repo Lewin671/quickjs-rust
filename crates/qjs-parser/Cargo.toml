@@ -1,6 +1,6 @@
 [package]
 name = "qjs-parser"
-version = "0.1.3"
+version = "0.1.4"
 description = "Span-preserving ECMAScript parser for quickjs-rust."
 edition.workspace = true
 license.workspace = true
