@@ -75,7 +75,7 @@ fn build_property_list(
     let length = crate::to_length_with_env(property_value(replacer.clone(), "length", env)?, env)?;
     let mut list = Vec::new();
     for index in 0..length {
-        let item = property_value(replacer.clone(), &index.to_string(), env)?;
+        let item = crate::property::property_index_value(replacer.clone(), index, env)?;
         let key = match item.into_owned() {
             crate::ValueOwned::String(value) => Some(value),
             crate::ValueOwned::Number(value) => {
@@ -251,26 +251,19 @@ fn serialize_json_array_into(
             output.push_ascii_byte(b'\n');
             push_builder_contents(output, &ctx.indent);
         }
-        // A present element of a plain array is read by index, without
-        // formatting the index as a key.
-        let element = match (value).view() {
-            crate::ValueView::Array(elements) => elements.direct_dense_index_value(index),
-            _ => None,
-        };
-        let written = match element {
-            Some(element) => serialize_json_value_into(
-                || JsString::from(index.to_string()),
-                value.clone(),
-                element,
-                ctx,
-                env,
-                output,
-            )?,
-            None => {
-                let index_key = JsString::from(index.to_string());
-                serialize_json_property_into(&index_key, value.clone(), ctx, env, output)?
-            }
-        };
+        let element = crate::property::property_index_value(value.clone(), index, env)?;
+        let written = serialize_json_value_into(
+            || {
+                PropertyKey::from_index(index)
+                    .to_js_string()
+                    .expect("index key is string")
+            },
+            value.clone(),
+            element,
+            ctx,
+            env,
+            output,
+        )?;
         if !written {
             output.push_str("null");
         }
@@ -343,10 +336,10 @@ fn enumerable_own_string_keys(
     let keys = own_property_keys(value.clone(), env)?;
     let mut strings = Vec::new();
     for key in keys {
-        let PropertyKey::String(name) = key else {
+        let Some(name) = key.to_js_string() else {
             continue;
         };
-        if own_property_descriptor(value.clone(), &PropertyKey::String(name.clone()), env)?
+        if own_property_descriptor(value.clone(), &key, env)?
             .is_some_and(|property| property.enumerable)
         {
             strings.push(name);

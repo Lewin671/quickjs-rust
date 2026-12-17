@@ -52,6 +52,9 @@ pub(crate) fn native_object_from_entries(
             let raw_key = crate::property::property_index_value(entry.clone(), 0, env)?;
             let value = crate::property::property_index_value(entry, 1, env)?;
             match to_property_key_value(raw_key, env)? {
+                PropertyKey::Index(idx) => {
+                    result.define_index_property(idx, Property::enumerable(value));
+                }
                 PropertyKey::String(key) => {
                     result.define_js_property(&key, Property::enumerable(value));
                 }

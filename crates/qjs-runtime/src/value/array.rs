@@ -574,6 +574,16 @@ impl ArrayRef {
         self.0.has_property_at_index(index)
     }
 
+    #[inline]
+    pub(crate) fn property_at_index(&self, index: usize) -> Option<Property> {
+        if !self.0.state.has_indexed_named() {
+            return None;
+        }
+        let store = self.0.named_store()?;
+        let mut digits = [0_u8; std::mem::size_of::<usize>() * 3];
+        store.get_text(format_array_index(index, &mut digits))
+    }
+
     pub(crate) fn present_indices(&self) -> Vec<usize> {
         let len = self.0.state.length();
         let dense_len = self.0.elements.borrow().len();

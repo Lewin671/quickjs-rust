@@ -56,37 +56,60 @@ pub(crate) fn ordinary_set(
         return Ok(false);
     }
 
-    if let (crate::ValueView::Object(object), PropertyKey::String(key)) = ((target).view(), key) {
-        // Typed-array [[Set]] for a CanonicalNumericIndexString: when the
-        // receiver is the array itself, run IntegerIndexedElementSet; when the
-        // receiver differs (any type, including a primitive), a *valid* index
-        // falls through to OrdinarySet (which redirects to the receiver) but an
-        // *invalid* canonical index returns true without writing or consulting
-        // the prototype/receiver.
-        if crate::typed_array::is_typed_array_object(object)
-            && let Some(ascii) = key.as_ascii()
-        {
-            if crate::typed_array::canonical_numeric_index(ascii).is_some()
-                && crate::typed_array::typed_array_buffer(object)
+    if let crate::ValueView::Object(object) = target.view()
+        && crate::typed_array::is_typed_array_object(object)
+    {
+        match key {
+            PropertyKey::Index(idx) => {
+                if crate::typed_array::typed_array_buffer(object)
                     .is_some_and(|buffer| crate::array_buffer::is_immutable(&buffer))
-            {
-                return Ok(false);
-            }
-            if let Some(index_valid) = crate::typed_array::canonical_index_is_valid(object, ascii) {
-                let same_receiver =
-                    matches!((receiver).view(), crate::ValueView::Object(r) if object.ptr_eq(r));
-                if same_receiver {
-                    let crate::typed_array::IndexedWrite::Handled(written) =
-                        crate::typed_array::set_indexed_element(object, ascii, value.clone(), env)?
-                    else {
-                        unreachable!("canonical numeric key must be handled");
-                    };
-                    return Ok(written);
+                {
+                    return Ok(false);
                 }
-                if !index_valid {
+                let index = *idx as usize;
+                let same_receiver =
+                    matches!(receiver.view(), crate::ValueView::Object(r) if object.ptr_eq(r));
+                if same_receiver {
+                    return crate::typed_array::set_integer_indexed_element(
+                        object, index, value, env,
+                    );
+                }
+                if !crate::typed_array::is_valid_integer_index(object, index) {
                     return Ok(true);
                 }
             }
+            PropertyKey::String(key) => {
+                if let Some(ascii) = key.as_ascii() {
+                    if crate::typed_array::canonical_numeric_index(ascii).is_some()
+                        && crate::typed_array::typed_array_buffer(object)
+                            .is_some_and(|buffer| crate::array_buffer::is_immutable(&buffer))
+                    {
+                        return Ok(false);
+                    }
+                    if let Some(index_valid) =
+                        crate::typed_array::canonical_index_is_valid(object, ascii)
+                    {
+                        let same_receiver = matches!(receiver.view(), crate::ValueView::Object(r) if object.ptr_eq(r));
+                        if same_receiver {
+                            let crate::typed_array::IndexedWrite::Handled(written) =
+                                crate::typed_array::set_indexed_element(
+                                    object,
+                                    ascii,
+                                    value.clone(),
+                                    env,
+                                )?
+                            else {
+                                unreachable!("canonical numeric key must be handled");
+                            };
+                            return Ok(written);
+                        }
+                        if !index_valid {
+                            return Ok(true);
+                        }
+                    }
+                }
+            }
+            PropertyKey::Symbol(_) => {}
         }
     }
 
@@ -134,11 +157,20 @@ fn set_receiver_data_property(
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<bool, RuntimeError> {
-    let PropertyKey::String(key) = property_key else {
+    if matches!(property_key, PropertyKey::Symbol(_)) {
         return set_receiver_symbol_data_property(receiver, property_key, value, env);
+    }
+    if let PropertyKey::Index(idx) = *property_key {
+        return set_receiver_index_data_property(receiver, idx, value, env);
+    }
+    let PropertyKey::String(key) = property_key else {
+        unreachable!("handled Symbol and Index variants above");
     };
     match receiver.into_owned() {
         crate::ValueOwned::Object(object) => {
+            if crate::symbol::is_symbol_primitive(&object) {
+                return Ok(false);
+            }
             if object.is_module_namespace_exotic() {
                 let _ = own_property_descriptor_key(Value::object(object), property_key, env)?;
                 return Ok(false);
@@ -170,7 +202,15 @@ fn set_receiver_data_property(
                 );
             }
             let descriptor = match object.own_property_js(key) {
-                Some(existing) if !existing.writable => return Ok(false),
+                Some(existing) if crate::object::is_mapped_argument_property(&existing) => {
+                    return define_property_descriptor_on_value_key(
+                        Value::object(object),
+                        property_key.clone(),
+                        PropertyDescriptor::data_value(value),
+                        env,
+                    );
+                }
+                Some(existing) if existing.is_accessor() || !existing.writable => return Ok(false),
                 Some(existing) => Property::data(
                     value,
                     existing.enumerable,
@@ -225,7 +265,7 @@ fn set_receiver_data_property(
         crate::ValueOwned::Map(map) => {
             let object = map.object();
             let descriptor = match object.own_property_js(key) {
-                Some(existing) if !existing.writable => return Ok(false),
+                Some(existing) if existing.is_accessor() || !existing.writable => return Ok(false),
                 Some(existing) => Property::data(
                     value,
                     existing.enumerable,
@@ -241,7 +281,7 @@ fn set_receiver_data_property(
         crate::ValueOwned::Set(set) => {
             let object = set.object();
             let descriptor = match object.own_property_js(key) {
-                Some(existing) if !existing.writable => return Ok(false),
+                Some(existing) if existing.is_accessor() || !existing.writable => return Ok(false),
                 Some(existing) => Property::data(
                     value,
                     existing.enumerable,
@@ -266,6 +306,142 @@ fn set_receiver_data_property(
     }
 }
 
+fn set_receiver_index_data_property(
+    receiver: Value,
+    idx: u32,
+    value: Value,
+    env: &mut crate::context::Context<'_>,
+) -> Result<bool, RuntimeError> {
+    let property_key = PropertyKey::Index(idx);
+    match receiver.into_owned() {
+        crate::ValueOwned::Object(object) => {
+            if crate::symbol::is_symbol_primitive(&object) {
+                return Ok(false);
+            }
+            if object.is_module_namespace_exotic() {
+                let _ = own_property_descriptor_key(Value::object(object), &property_key, env)?;
+                return Ok(false);
+            }
+            if crate::typed_array::is_typed_array_object(&object) {
+                return crate::typed_array::define_integer_indexed_element_value(
+                    &object,
+                    idx as usize,
+                    value,
+                    env,
+                );
+            }
+            if object.is_array_prototype_exotic() {
+                let key = PropertyKey::index_to_js_string(idx);
+                let descriptor = match object.own_index_property(idx) {
+                    Some(existing) if existing.is_accessor() || !existing.writable => {
+                        return Ok(false);
+                    }
+                    Some(_) => PropertyDescriptor::data_value(value),
+                    None => PropertyDescriptor::data(value, true, true, true),
+                };
+                return crate::object::define_array_prototype_property(
+                    &object, &key, descriptor, env,
+                );
+            }
+            let descriptor = match object.own_index_property(idx) {
+                Some(existing) if crate::object::is_mapped_argument_property(&existing) => {
+                    return define_property_descriptor_on_value_key(
+                        Value::object(object),
+                        property_key,
+                        PropertyDescriptor::data_value(value),
+                        env,
+                    );
+                }
+                Some(existing) if existing.is_accessor() || !existing.writable => return Ok(false),
+                Some(existing) => Property::data(
+                    value,
+                    existing.enumerable,
+                    existing.writable,
+                    existing.configurable,
+                ),
+                None if !object.is_extensible() => return Ok(false),
+                None => Property::enumerable(value),
+            };
+            object.define_index_property(idx, descriptor);
+            Ok(true)
+        }
+        crate::ValueOwned::Array(elements) => {
+            let receiver = Value::array(elements);
+            let descriptor =
+                match own_property_descriptor_key(receiver.clone(), &property_key, env)? {
+                    Some(existing) if existing.is_accessor() || !existing.writable => {
+                        return Ok(false);
+                    }
+                    Some(existing) => PropertyDescriptor::data(
+                        value,
+                        existing.writable,
+                        existing.enumerable,
+                        existing.configurable,
+                    ),
+                    None => PropertyDescriptor::data(value, true, true, true),
+                };
+            define_property_descriptor_on_value_key(receiver, property_key, descriptor, env)
+        }
+        crate::ValueOwned::Function(function) => {
+            let key = PropertyKey::index_to_js_string(idx);
+            let descriptor = match crate::function_own_js_property_descriptor(&function, &key) {
+                Some(existing) if !existing.writable => return Ok(false),
+                Some(existing) => Property::data(
+                    value,
+                    existing.enumerable,
+                    existing.writable,
+                    existing.configurable,
+                ),
+                None if !function.is_extensible() => return Ok(false),
+                None => Property::enumerable(value),
+            };
+            function.define_js_property(&key, descriptor);
+            Ok(true)
+        }
+        crate::ValueOwned::Map(map) => {
+            let object = map.object();
+            let descriptor = match object.own_index_property(idx) {
+                Some(existing) if existing.is_accessor() || !existing.writable => return Ok(false),
+                Some(existing) => Property::data(
+                    value,
+                    existing.enumerable,
+                    existing.writable,
+                    existing.configurable,
+                ),
+                None if !object.is_extensible() => return Ok(false),
+                None => Property::enumerable(value),
+            };
+            object.define_index_property(idx, descriptor);
+            Ok(true)
+        }
+        crate::ValueOwned::Set(set) => {
+            let object = set.object();
+            let descriptor = match object.own_index_property(idx) {
+                Some(existing) if existing.is_accessor() || !existing.writable => return Ok(false),
+                Some(existing) => Property::data(
+                    value,
+                    existing.enumerable,
+                    existing.writable,
+                    existing.configurable,
+                ),
+                None if !object.is_extensible() => return Ok(false),
+                None => Property::enumerable(value),
+            };
+            object.define_index_property(idx, descriptor);
+            Ok(true)
+        }
+        crate::ValueOwned::Proxy(proxy) => {
+            set_proxy_receiver_data_property(proxy, property_key, value, env)
+        }
+        crate::ValueOwned::String(_)
+        | crate::ValueOwned::Number(_)
+        | crate::ValueOwned::BigInt(_)
+        | crate::ValueOwned::Boolean(_)
+        | crate::ValueOwned::Null
+        | crate::ValueOwned::Undefined => Ok(false),
+    }
+}
+
 fn set_receiver_symbol_data_property(
     receiver: Value,
     key: &PropertyKey,
@@ -277,6 +453,9 @@ fn set_receiver_symbol_data_property(
     };
     match receiver.into_owned() {
         crate::ValueOwned::Object(object) => {
+            if crate::symbol::is_symbol_primitive(&object) {
+                return Ok(false);
+            }
             set_object_symbol_data_property(object, symbol.clone(), value)
         }
         crate::ValueOwned::Map(map) => {

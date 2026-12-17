@@ -313,6 +313,78 @@ pub(crate) fn set_property_key(
     env: &mut crate::context::Context<'_>,
 ) -> Result<bool, RuntimeError> {
     match key {
+        PropertyKey::Index(idx) => {
+            let index = idx as usize;
+            match object.view() {
+                crate::ValueView::Array(elements)
+                    if elements.dense_index_store_eligible(index)
+                        && (elements.has_index(index)
+                            || !elements.prototype_chain_intercepts_index_write(env)) =>
+                {
+                    return Ok(elements.set(index, value));
+                }
+                crate::ValueView::Object(obj) if crate::typed_array::is_typed_array_object(obj) => {
+                    return crate::typed_array::set_integer_indexed_element(obj, index, value, env);
+                }
+                crate::ValueView::Object(obj) if crate::symbol::is_symbol_primitive(obj) => {
+                    return set_primitive_property(
+                        "Symbol",
+                        object,
+                        PropertyKey::index_to_js_string(idx),
+                        value,
+                        env,
+                    );
+                }
+                crate::ValueView::Number(_) => {
+                    return set_primitive_property(
+                        "Number",
+                        object,
+                        PropertyKey::index_to_js_string(idx),
+                        value,
+                        env,
+                    );
+                }
+                crate::ValueView::Boolean(_) => {
+                    return set_primitive_property(
+                        "Boolean",
+                        object,
+                        PropertyKey::index_to_js_string(idx),
+                        value,
+                        env,
+                    );
+                }
+                crate::ValueView::BigInt(_) => {
+                    return set_primitive_property(
+                        "BigInt",
+                        object,
+                        PropertyKey::index_to_js_string(idx),
+                        value,
+                        env,
+                    );
+                }
+                crate::ValueView::String(text) => {
+                    if index < text.len_units() {
+                        return Ok(false);
+                    }
+                    return set_primitive_property(
+                        "String",
+                        object,
+                        PropertyKey::index_to_js_string(idx),
+                        value,
+                        env,
+                    );
+                }
+                crate::ValueView::Null | crate::ValueView::Undefined => {
+                    return Err(RuntimeError {
+                        thrown: None,
+                        message: "member assignment target is not an object".to_owned(),
+                    });
+                }
+                _ => {}
+            }
+            let key = PropertyKey::Index(idx);
+            crate::reflect::ordinary_set(object.clone(), &key, value, object, env)
+        }
         PropertyKey::String(key) => set_js_property(object, key, value, env),
         PropertyKey::Symbol(symbol) => set_symbol_property(object, symbol, value, env),
     }
@@ -600,8 +672,20 @@ fn property_for_set(
     key: &PropertyKey,
     env: &crate::context::Context<'_>,
 ) -> Option<Property> {
-    let PropertyKey::String(key) = key else {
-        return symbol_property_for_set(object, key, env);
+    let owned_key;
+    let key = match key {
+        PropertyKey::String(key) => key,
+        PropertyKey::Index(idx) => {
+            if let crate::ValueView::Array(elements) = object.view()
+                && !elements.has_property_at_index(*idx as usize)
+                && !elements.prototype_chain_intercepts_index_write(env)
+            {
+                return None;
+            }
+            owned_key = PropertyKey::index_to_js_string(*idx);
+            &owned_key
+        }
+        PropertyKey::Symbol(_) => return symbol_property_for_set(object, key, env),
     };
     match object.view() {
         crate::ValueView::Object(object) if crate::symbol::is_symbol_primitive(object) => {

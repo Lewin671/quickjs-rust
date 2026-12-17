@@ -50,6 +50,21 @@ fn append_group(
     value: Value,
 ) {
     match key {
+        PropertyKey::Index(idx) => {
+            match result
+                .own_index_property(idx)
+                .map(|property| property.value)
+                .map(crate::Value::into_owned)
+            {
+                Some(crate::ValueOwned::Array(group)) => {
+                    let _ = group.set(group.len(), value);
+                }
+                _ => result.define_index_property(
+                    idx,
+                    Property::enumerable(group_array(realm, value, &result.domain())),
+                ),
+            }
+        }
         PropertyKey::String(key) => {
             match result
                 .own_property_js(&key)

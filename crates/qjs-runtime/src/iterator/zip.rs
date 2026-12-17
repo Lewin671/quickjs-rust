@@ -640,7 +640,13 @@ fn zip_record_step_value(
             let index = *next_index;
             *next_index += 1;
             let value = elements.plain_dense_index_value(index).map_or_else(
-                || property_value(Value::array(elements.clone()), &index.to_string(), env),
+                || {
+                    crate::property::property_index_value(
+                        Value::array(elements.clone()),
+                        index,
+                        env,
+                    )
+                },
                 Ok,
             )?;
             Ok(Some(value))
@@ -673,6 +679,9 @@ fn zip_result(
             continue;
         };
         match key {
+            PropertyKey::Index(idx) => {
+                result.define_index_property(idx, Property::enumerable(value));
+            }
             PropertyKey::String(key) => {
                 result.define_js_property(&key, Property::enumerable(value));
             }

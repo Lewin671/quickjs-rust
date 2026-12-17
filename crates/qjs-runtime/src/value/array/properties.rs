@@ -45,6 +45,76 @@ impl ArrayRef {
         self.define_js_property(&crate::JsString::from(key), property);
     }
 
+    pub(crate) fn define_index_property(&self, index: usize, property: Property) {
+        debug_assert!(index < u32::MAX as usize);
+        let is_existing = self.has_index(index) || self.0.has_property_at_index(index);
+        if !is_existing && !self.0.state.extensible() {
+            return;
+        }
+        let grows_length = index >= self.0.state.length();
+        if grows_length && !self.0.state.length_writable() {
+            return;
+        }
+        let dense_default_attrs = !property.is_accessor()
+            && property.enumerable
+            && property.writable != self.0.state.frozen()
+            && property.configurable != self.0.state.sealed();
+        if index < MAX_DENSE_STORAGE_LENGTH && dense_default_attrs {
+            let mut removed_named = None;
+            if self.0.state.has_indexed_named()
+                && let Some(named) = self.0.materialized_named()
+            {
+                let mut digits = [0_u8; std::mem::size_of::<usize>() * 3];
+                let key = super::format_array_index(index, &mut digits);
+                let mut properties = named.borrow_mut();
+                removed_named = properties.remove_text(key);
+                if removed_named.is_some() {
+                    self.0
+                        .state
+                        .set_has_indexed_named(properties.has_any_array_index());
+                }
+            }
+            drop(removed_named);
+            let displaced = {
+                let mut elements = self.0.elements.borrow_mut();
+                let displaced = if index >= elements.len() {
+                    let old_len = elements.len();
+                    elements.resize(index + 1, Value::undefined());
+                    if old_len < index {
+                        self.0
+                            .cold()
+                            .holes
+                            .borrow_mut()
+                            .extend_range(old_len, index);
+                        self.0.state.set_has_holes(true);
+                    }
+                    None
+                } else {
+                    if self.0.state.has_holes()
+                        && let Some(cold) = self.0.cold_if_present()
+                    {
+                        let mut holes = cold.holes.borrow_mut();
+                        if holes.remove(index) && holes.is_empty() {
+                            self.0.state.set_has_holes(false);
+                        }
+                    }
+                    Some(std::mem::replace(&mut elements[index], Value::undefined()))
+                };
+                elements[index] = property.value;
+                displaced
+            };
+            drop(displaced);
+            if grows_length {
+                self.0.state.set_length(index + 1);
+            }
+            #[cfg(debug_assertions)]
+            self.0.debug_assert_state_invariants();
+            return;
+        }
+        let key = crate::PropertyKey::index_to_js_string(index as u32);
+        self.define_indexed_property(index, &key, property);
+    }
+
     pub(crate) fn define_js_property(&self, key: &crate::JsString, property: Property) {
         if key.eq_str("length") {
             debug_assert!(

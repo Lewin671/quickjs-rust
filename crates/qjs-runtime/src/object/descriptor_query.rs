@@ -102,6 +102,9 @@ pub(crate) fn native_object_get_own_property_descriptors(
             env.realm().atoms(),
         ));
         match key {
+            PropertyKey::Index(idx) => {
+                result.define_index_property(idx, Property::enumerable(descriptor));
+            }
             PropertyKey::String(name) => {
                 result.define_js_property(&name, Property::enumerable(descriptor));
             }

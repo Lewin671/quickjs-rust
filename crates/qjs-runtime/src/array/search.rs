@@ -1,4 +1,4 @@
-use crate::{RuntimeError, Value, has_property, property_value};
+use crate::{RuntimeError, Value};
 
 use super::array_like::array_like_length;
 use super::indexing::{array_at_index, array_search_end_index, array_search_start_index};
@@ -56,7 +56,7 @@ pub(crate) fn native_array_prototype_includes(
         return Ok(Value::boolean(found));
     }
     for index in start..source.length {
-        let element = property_value(source.receiver.clone(), &index.to_string(), env)?;
+        let element = crate::property::property_index_value(source.receiver.clone(), index, env)?;
         if same_value_zero(&element, &search_element) {
             return Ok(Value::boolean(true));
         }
@@ -102,11 +102,10 @@ pub(crate) fn native_array_prototype_index_of(
         return Ok(Value::number(pos));
     }
     for index in start..source.length {
-        let key = index.to_string();
-        if !has_property(source.receiver.clone(), env, &key)? {
-            continue;
-        }
-        if property_value(source.receiver.clone(), &key, env)? == search_element {
+        if let Some(element) =
+            crate::property::get_present_index_property(&source.receiver, index, env)?
+            && element == search_element
+        {
             return Ok(Value::number(index as f64));
         }
     }
@@ -166,11 +165,10 @@ pub(crate) fn native_array_prototype_last_index_of(
         return Ok(Value::number(-1.0));
     };
     for index in (0..=start).rev() {
-        let key = index.to_string();
-        if !has_property(source.receiver.clone(), env, &key)? {
-            continue;
-        }
-        if property_value(source.receiver.clone(), &key, env)? == search_element {
+        if let Some(element) =
+            crate::property::get_present_index_property(&source.receiver, index, env)?
+            && element == search_element
+        {
             return Ok(Value::number(index as f64));
         }
     }

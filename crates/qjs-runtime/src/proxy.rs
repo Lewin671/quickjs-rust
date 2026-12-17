@@ -1002,7 +1002,7 @@ fn create_list_from_array_like(
         | crate::ValueView::Proxy(_) => {
             let length = to_length_with_env(property_value(value.clone(), "length", env)?, env)?;
             (0..length)
-                .map(|index| property_value(value.clone(), &index.to_string(), env))
+                .map(|index| crate::property::property_index_value(value.clone(), index, env))
                 .collect()
         }
         crate::ValueView::String(_)
@@ -1044,6 +1044,11 @@ fn observable_own_keys(
 
 fn property_keys_equal(left: &PropertyKey, right: &PropertyKey) -> bool {
     match (left, right) {
+        (PropertyKey::Index(l), PropertyKey::Index(r)) => l == r,
+        (PropertyKey::Index(i), PropertyKey::String(s))
+        | (PropertyKey::String(s), PropertyKey::Index(i)) => {
+            crate::value::array_index_property_key_js(s) == Some(*i as usize)
+        }
         (PropertyKey::String(left), PropertyKey::String(right)) => left == right,
         (PropertyKey::Symbol(left), PropertyKey::Symbol(right)) => left.ptr_eq(right),
         _ => false,
@@ -1193,6 +1198,7 @@ fn proxy_trap(
 
 fn property_key_to_value(key: &PropertyKey) -> Value {
     match key {
+        PropertyKey::Index(idx) => Value::string(PropertyKey::index_to_js_string(*idx)),
         PropertyKey::String(key) => Value::string(key.clone()),
         PropertyKey::Symbol(symbol) => Value::object(symbol.clone()),
     }

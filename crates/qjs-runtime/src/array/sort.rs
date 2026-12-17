@@ -1,13 +1,10 @@
 use std::cmp::Ordering;
 
-use crate::{
-    ArrayRef, Function, RuntimeError, Value, has_property, property_value, to_js_string_with_env,
-    to_number_with_env,
-};
+use crate::{ArrayRef, Function, RuntimeError, Value, to_js_string_with_env, to_number_with_env};
 
 use super::{
     array_like::array_like_length,
-    mutation::{delete_array_like_property, set_array_like_property},
+    mutation::{delete_array_like_index_property, set_array_like_index_property},
 };
 
 const MAX_ARRAY_LENGTH: usize = u32::MAX as usize;
@@ -108,9 +105,8 @@ fn sorted_present_array_like_values(
     }
     let mut values = Vec::new();
     for index in 0..length {
-        let key = index.to_string();
-        if has_property(receiver.clone(), env, &key)? {
-            values.push(property_value(receiver.clone(), &key, env)?);
+        if let Some(value) = crate::property::get_present_index_property(receiver, index, env)? {
+            values.push(value);
         }
     }
     sorted_array_values(values, comparator, env)
@@ -134,10 +130,10 @@ fn write_sorted_array_like_values(
     }
     let item_count = values.len();
     for (index, value) in values.into_iter().enumerate() {
-        set_array_like_property(receiver.clone(), index.to_string(), value, env)?;
+        set_array_like_index_property(receiver.clone(), index, value, env)?;
     }
     for index in item_count..length {
-        delete_array_like_property(receiver.clone(), &index.to_string(), env)?;
+        delete_array_like_index_property(receiver.clone(), index, env)?;
     }
     Ok(())
 }

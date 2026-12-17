@@ -1,5 +1,5 @@
 use crate::{
-    ArrayRef, Property, PropertyKey, RuntimeError, Value, construct_function, ensure_constructor,
+    ArrayRef, PropertyKey, RuntimeError, Value, construct_function, ensure_constructor,
     property_value, property_value_key, symbol,
 };
 
@@ -159,18 +159,13 @@ pub(super) fn validate_array_species_constructor(
     }
 }
 
-pub(super) fn create_data_property_or_throw(
+pub(super) fn create_index_data_property_or_throw(
     target: Value,
-    key: String,
+    index: usize,
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<(), RuntimeError> {
-    if crate::object::define_property_on_value_key(
-        target,
-        PropertyKey::from(key),
-        Property::data(value, true, true, true),
-        env,
-    )? {
+    if crate::property::create_index_data_property(target, index, value, env)? {
         return Ok(());
     }
     Err(RuntimeError {

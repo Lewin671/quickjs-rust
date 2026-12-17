@@ -224,7 +224,10 @@ impl Vm<'_, '_> {
         if !symbol::is_symbol_primitive(symbol_object) {
             return false;
         }
-        if matches!(key, crate::PropertyKey::String(_)) {
+        if matches!(
+            key,
+            crate::PropertyKey::String(_) | crate::PropertyKey::Index(_)
+        ) {
             return false;
         }
         let env = self.context();
@@ -280,6 +283,36 @@ impl Vm<'_, '_> {
     /// intrinsic prototype.
     pub(super) fn try_direct_get(&mut self, object: &Value, key: &PropertyKey) -> Option<Value> {
         match key {
+            PropertyKey::Index(idx) => {
+                let index = *idx as usize;
+                match object.view() {
+                    crate::ValueView::Array(elements) => {
+                        if let Some(value) = elements.direct_dense_index_fast(index) {
+                            return Some(value);
+                        }
+                        if let Some(value) = elements.direct_dense_index_value(index) {
+                            return Some(value);
+                        }
+                        if elements.has_property_at_index(index) {
+                            return None;
+                        }
+                        let env = self.context();
+                        if !elements.prototype_chain_intercepts_index_write(&env) {
+                            return Some(Value::undefined());
+                        }
+                        None
+                    }
+                    crate::ValueView::Object(obj)
+                        if crate::typed_array::is_typed_array_object(obj) =>
+                    {
+                        Some(crate::typed_array::integer_indexed_value(obj, index))
+                    }
+                    crate::ValueView::String(text) => text
+                        .unit_at(index)
+                        .map(|unit| Value::string(JsString::from_code_unit(unit))),
+                    _ => None,
+                }
+            }
             PropertyKey::String(name) => self.try_direct_get_string(object, name),
             PropertyKey::Symbol(symbol) => self.try_direct_get_symbol(object, symbol),
         }
@@ -1329,8 +1362,37 @@ pub(super) fn get_property_key(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     match key {
+        PropertyKey::Index(idx) => {
+            if object.is_nullish() {
+                let object_name = if object.is_null() {
+                    "null"
+                } else {
+                    "undefined"
+                };
+                return Err(RuntimeError {
+                    thrown: None,
+                    message: format!(
+                        "TypeError: Cannot read properties of {object_name} (reading '{idx}')"
+                    ),
+                });
+            }
+            property_value_key(object, key, env)
+        }
         PropertyKey::String(key) => get_property(object, key, env),
-        PropertyKey::Symbol(_) => property_value_key(object, key, env),
+        PropertyKey::Symbol(_) => {
+            if object.is_nullish() {
+                let object_name = if object.is_null() {
+                    "null"
+                } else {
+                    "undefined"
+                };
+                return Err(RuntimeError {
+                    thrown: None,
+                    message: format!("TypeError: Cannot read properties of {object_name}"),
+                });
+            }
+            property_value_key(object, key, env)
+        }
     }
 }
 
@@ -1572,7 +1634,7 @@ fn proxy_enumerable_layer(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     for key in crate::proxy::proxy_own_keys(proxy.clone(), env)? {
-        let PropertyKey::String(name) = key else {
+        let Some(name) = key.to_js_string() else {
             continue; // for-in ignores symbol keys.
         };
         let property_key = PropertyKey::String(name.clone());

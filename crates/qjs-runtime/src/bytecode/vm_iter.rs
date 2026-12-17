@@ -259,6 +259,9 @@ impl Vm<'_, '_> {
         let rest = ObjectRef::with_prototype(HashMap::new(), prototype, self.realm().atoms());
         for (key, value) in entries {
             match key {
+                PropertyKey::Index(idx) => {
+                    rest.define_index_property(idx, Property::enumerable(value));
+                }
                 PropertyKey::String(key) => rest.set_js_string(&key, value),
                 PropertyKey::Symbol(symbol) => {
                     rest.define_symbol_property(symbol, Property::enumerable(value));

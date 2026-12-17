@@ -283,6 +283,11 @@ impl Function {
             store.insert_js_string(key, property);
         });
     }
+    pub(crate) fn own_index_property(&self, index: u32) -> Option<Property> {
+        let mut buf = [0_u8; 16];
+        let key = crate::PropertyKey::format_u32_stack(index, &mut buf);
+        self.with_named(|s| s.and_then(|s| s.get_text(key)))
+    }
     pub(crate) fn own_property(&self, key: &str) -> Option<Property> {
         if key == "length" && self.auxiliary.implicit_length_property.get() {
             return Some(self.default_length_property());

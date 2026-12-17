@@ -13,7 +13,7 @@ use std::collections::HashMap;
 
 use crate::{
     Function, NativeFunction, ObjectRef, Property, RuntimeError, Value, array, array_buffer,
-    call_function, object_prototype, property_value, to_number_with_env,
+    call_function, object_prototype, to_number_with_env,
 };
 
 use super::element::{get_view_element, read_view_elements, set_view_elements};
@@ -132,7 +132,7 @@ fn set_from_array_like(
         return Err(range_error("source is too large"));
     }
     for index in 0..source.length {
-        let value = property_value(source.receiver.clone(), &index.to_string(), env)?;
+        let value = crate::property::property_index_value(source.receiver.clone(), index, env)?;
         let coerced = coerce_element(native, value, env)?;
         set_view_elements(object, offset + index, [coerced]);
     }

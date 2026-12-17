@@ -109,6 +109,9 @@ pub(crate) fn native_object_get_own_property_names(
         crate::proxy::proxy_own_keys(proxy.clone(), env)?
             .into_iter()
             .filter_map(|key| match key {
+                PropertyKey::Index(idx) => {
+                    Some(Value::string(PropertyKey::index_to_js_string(idx)))
+                }
                 PropertyKey::String(name) => Some(Value::string(name)),
                 PropertyKey::Symbol(_) => None,
             })
@@ -144,7 +147,7 @@ pub(crate) fn native_object_get_own_property_symbols(
             .into_iter()
             .filter_map(|key| match key {
                 PropertyKey::Symbol(symbol) => Some(Value::object(symbol)),
-                PropertyKey::String(_) => None,
+                PropertyKey::Index(_) | PropertyKey::String(_) => None,
             })
             .collect()
     } else {
@@ -193,15 +196,14 @@ pub(crate) fn enumerable_property_entries(
     let keys = own_property_keys_for_enumeration(value.clone(), false, env)?;
     let mut entries = Vec::with_capacity(keys.len());
     for key in keys {
-        let PropertyKey::String(name) = key else {
+        let Some(name) = key.to_js_string() else {
             continue;
         };
-        let prop_key = PropertyKey::String(name.clone());
         if let Some(Property {
             enumerable: true, ..
-        }) = observable_own_property_descriptor(value.clone(), &prop_key, env)?
+        }) = observable_own_property_descriptor(value.clone(), &key, env)?
         {
-            let property = property_value_key(value.clone(), &prop_key, env)?;
+            let property = property_value_key(value.clone(), &key, env)?;
             entries.push((name, property));
         }
     }
@@ -259,7 +261,10 @@ pub(crate) fn enumerable_property_entries_excluding(
 
 fn property_keys_equal(left: &PropertyKey, right: &PropertyKey) -> bool {
     match (left, right) {
+        (PropertyKey::Index(left), PropertyKey::Index(right)) => left == right,
         (PropertyKey::String(left), PropertyKey::String(right)) => left == right,
+        (PropertyKey::Index(idx), PropertyKey::String(_)) => right.as_array_index() == Some(*idx),
+        (PropertyKey::String(_), PropertyKey::Index(idx)) => left.as_array_index() == Some(*idx),
         (PropertyKey::Symbol(left), PropertyKey::Symbol(right)) => left.ptr_eq(right),
         _ => false,
     }
@@ -277,16 +282,13 @@ fn enumerable_property_keys(
     let keys = own_property_keys_for_enumeration(value.clone(), false, env)?;
     let mut enumerable = Vec::with_capacity(keys.len());
     for key in keys {
-        let PropertyKey::String(name) = key else {
+        let Some(name) = key.to_js_string() else {
             continue;
         };
         if let Some(Property {
             enumerable: true, ..
-        }) = observable_own_property_descriptor(
-            value.clone(),
-            &PropertyKey::String(name.clone()),
-            env,
-        )? {
+        }) = observable_own_property_descriptor(value.clone(), &key, env)?
+        {
             enumerable.push(name);
         }
     }
@@ -301,7 +303,9 @@ pub(crate) fn own_property_keys_for_enumeration(
     if let crate::ValueView::Proxy(proxy) = value.view() {
         return Ok(crate::proxy::proxy_own_keys(proxy.clone(), env)?
             .into_iter()
-            .filter(|key| include_symbols || matches!(key, PropertyKey::String(_)))
+            .filter(|key| {
+                include_symbols || matches!(key, PropertyKey::String(_) | PropertyKey::Index(_))
+            })
             .collect());
     }
 

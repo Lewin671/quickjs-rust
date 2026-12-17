@@ -1,5 +1,24 @@
 use crate::{ArrayRef, JsString, Property, Value};
 
+pub(crate) fn array_has_own_index_property(elements: &ArrayRef, index: usize) -> bool {
+    elements.has_index(index) || elements.has_property_at_index(index)
+}
+
+pub(crate) fn array_own_index_property_descriptor(
+    elements: &ArrayRef,
+    index: usize,
+) -> Option<Property> {
+    if let Some(value) = elements.get(index) {
+        return Some(Property::data(
+            value,
+            true,
+            !elements.is_frozen(),
+            !elements.is_sealed(),
+        ));
+    }
+    elements.property_at_index(index)
+}
+
 pub(crate) fn array_has_own_js_property(elements: &ArrayRef, key: &JsString) -> bool {
     key.eq_str("length")
         || crate::value::array_index_property_key_js(key)

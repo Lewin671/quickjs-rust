@@ -17,12 +17,7 @@ pub(crate) fn native_reflect_own_keys(
         let keys = crate::proxy::proxy_own_keys(proxy.clone(), env)?;
         return Ok(Value::array(crate::ArrayRef::new(
             env.realm(),
-            keys.into_iter()
-                .map(|key| match key {
-                    PropertyKey::String(name) => Value::string(name),
-                    PropertyKey::Symbol(symbol) => Value::object(symbol),
-                })
-                .collect(),
+            keys.into_iter().map(PropertyKey::into_value).collect(),
         )));
     }
 

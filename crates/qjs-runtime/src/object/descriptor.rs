@@ -109,18 +109,30 @@ pub(crate) fn own_property_descriptor_key(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Option<Property>, RuntimeError> {
     match value.into_owned() {
-        crate::ValueOwned::Object(object)
-            if matches!(key, PropertyKey::String(_))
-                && crate::typed_array::is_typed_array_object(&object) =>
-        {
-            let PropertyKey::String(key) = key else {
-                unreachable!("typed-array descriptor guard accepts only string keys");
-            };
-            Ok(crate::typed_array::typed_array_own_js_property_descriptor(
-                &object, key,
-            ))
+        crate::ValueOwned::Object(object) if crate::typed_array::is_typed_array_object(&object) => {
+            Ok(match key {
+                PropertyKey::Index(idx) => {
+                    crate::typed_array::typed_array_own_index_property_descriptor(
+                        &object,
+                        *idx as usize,
+                    )
+                }
+                PropertyKey::String(key) => {
+                    crate::typed_array::typed_array_own_js_property_descriptor(&object, key)
+                }
+                PropertyKey::Symbol(symbol) => object.own_symbol_property(symbol),
+            })
         }
         crate::ValueOwned::Object(object) => Ok(match key {
+            PropertyKey::Index(idx) => {
+                if object.is_module_namespace_exotic() {
+                    let key = PropertyKey::index_to_js_string(*idx);
+                    if let Some(property) = module_namespace_export_descriptor(&object, &key)? {
+                        return Ok(Some(property));
+                    }
+                }
+                mapped_argument_external_descriptor(object.own_index_property(*idx), env)?
+            }
             PropertyKey::String(key) => match module_namespace_export_descriptor(&object, key)? {
                 Some(property) => Some(property),
                 None => mapped_argument_external_descriptor(object.own_property_js(key), env)?,
@@ -128,25 +140,42 @@ pub(crate) fn own_property_descriptor_key(
             PropertyKey::Symbol(symbol) => object.own_symbol_property(symbol),
         }),
         crate::ValueOwned::Map(map) => Ok(match key {
+            PropertyKey::Index(idx) => map.object().own_index_property(*idx),
             PropertyKey::String(key) => map.object().own_property_js(key),
             PropertyKey::Symbol(symbol) => map.object().own_symbol_property(symbol),
         }),
         crate::ValueOwned::Set(set) => Ok(match key {
+            PropertyKey::Index(idx) => set.object().own_index_property(*idx),
             PropertyKey::String(key) => set.object().own_property_js(key),
             PropertyKey::Symbol(symbol) => set.object().own_symbol_property(symbol),
         }),
         crate::ValueOwned::Proxy(proxy) => own_property_descriptor_key(proxy.target(), key, env),
         crate::ValueOwned::Function(function) => Ok(match key {
+            PropertyKey::Index(idx) => {
+                let key = PropertyKey::index_to_js_string(*idx);
+                function_own_js_property_descriptor(&function, &key)
+            }
             PropertyKey::String(key) => function_own_js_property_descriptor(&function, key),
             PropertyKey::Symbol(symbol) => {
                 function_own_symbol_property_descriptor(&function, symbol)
             }
         }),
         crate::ValueOwned::Array(elements) => Ok(match key {
+            PropertyKey::Index(idx) => {
+                crate::property::array_own_index_property_descriptor(&elements, *idx as usize)
+            }
             PropertyKey::String(key) => crate::array_own_js_property_descriptor(&elements, key),
             PropertyKey::Symbol(symbol) => elements.own_symbol_property(symbol),
         }),
         crate::ValueOwned::String(value) => Ok(match key {
+            PropertyKey::Index(idx) => value.unit_at(*idx as usize).map(|unit| {
+                Property::data(
+                    Value::string(JsString::from_code_unit(unit)),
+                    true,
+                    false,
+                    false,
+                )
+            }),
             PropertyKey::String(key) => {
                 crate::string::string_own_js_property_descriptor(&value, key)
             }
@@ -168,6 +197,61 @@ pub(crate) fn define_property_descriptor_on_value_key(
 ) -> Result<bool, RuntimeError> {
     match target.view() {
         crate::ValueView::Object(object) => match key {
+            PropertyKey::Index(idx) => {
+                if object.is_array_prototype_exotic() {
+                    let key = PropertyKey::index_to_js_string(idx);
+                    return super::define_array_prototype_property(object, &key, descriptor, env);
+                }
+                if crate::typed_array::is_typed_array_object(object) {
+                    return crate::typed_array::define_integer_indexed_property_descriptor(
+                        object,
+                        idx as usize,
+                        &descriptor,
+                        env,
+                    );
+                }
+                if object.is_module_namespace_exotic()
+                    && let Some(existing) = object.own_index_property(idx)
+                {
+                    return Ok(is_compatible_module_namespace_export_define(
+                        &existing,
+                        &descriptor,
+                    ));
+                }
+                let existing = object.own_index_property(idx);
+                let defines_new_property = existing.is_none();
+                let mapped_argument = mapped_argument_accessors(existing.as_ref());
+                let original_descriptor = descriptor.clone();
+                let descriptor =
+                    mapped_argument_descriptor(descriptor, mapped_argument.as_ref(), env)?;
+                let property = if let (Some(existing), Some(_)) =
+                    (existing.as_ref(), mapped_argument.as_ref())
+                    && !original_descriptor.is_accessor_descriptor()
+                    && original_descriptor.writable == Some(false)
+                {
+                    let Some(property) =
+                        resolve_mapped_argument_non_writable_definition(existing, descriptor)
+                    else {
+                        return Ok(false);
+                    };
+                    property
+                } else {
+                    let Some(property) = resolve_property_definition(existing, descriptor) else {
+                        return Ok(false);
+                    };
+                    property
+                };
+                if defines_new_property && !object.is_extensible() {
+                    return Ok(false);
+                }
+                if let Some(mapped_argument) = mapped_argument
+                    && let Some(value) = original_descriptor.value
+                {
+                    set_mapped_argument_value(&mapped_argument, value, env)?;
+                }
+                object.define_index_property(idx, property);
+                Ok(true)
+            }
             PropertyKey::String(key) => {
                 if object.is_array_prototype_exotic() {
                     return super::define_array_prototype_property(object, &key, descriptor, env);
@@ -240,6 +324,19 @@ pub(crate) fn define_property_descriptor_on_value_key(
             Ok(define_ordinary_object_key(&set.object(), key, descriptor))
         }
         crate::ValueView::Function(function) => match key {
+            PropertyKey::Index(idx) => {
+                let key = PropertyKey::index_to_js_string(idx);
+                let existing = function_own_js_property_descriptor(function, &key);
+                let defines_new_property = existing.is_none();
+                let Some(property) = resolve_property_definition(existing, descriptor) else {
+                    return Ok(false);
+                };
+                if defines_new_property && !function.is_extensible() {
+                    return Ok(false);
+                }
+                function.define_js_property(&key, property);
+                Ok(true)
+            }
             PropertyKey::String(key) => {
                 let existing = function_own_js_property_descriptor(function, &key);
                 let defines_new_property = existing.is_none();
@@ -266,6 +363,23 @@ pub(crate) fn define_property_descriptor_on_value_key(
             }
         },
         crate::ValueView::Array(elements) => match key {
+            PropertyKey::Index(idx) => {
+                let index = idx as usize;
+                let existing =
+                    crate::property::array_own_index_property_descriptor(elements, index);
+                let defines_new_property = existing.is_none();
+                let Some(property) = resolve_property_definition(existing, descriptor) else {
+                    return Ok(false);
+                };
+                if defines_new_property && !elements.is_extensible() {
+                    return Ok(false);
+                }
+                if index >= elements.len() && !elements.is_length_writable() {
+                    return Ok(false);
+                }
+                elements.define_index_property(index, property);
+                Ok(true)
+            }
             PropertyKey::String(key) => {
                 if key.eq_str("length") {
                     return define_array_length_property(elements, descriptor, env);
@@ -330,6 +444,18 @@ fn define_ordinary_object_key(
     descriptor: PropertyDescriptor,
 ) -> bool {
     match key {
+        PropertyKey::Index(idx) => {
+            let existing = object.own_index_property(idx);
+            let defines_new_property = existing.is_none();
+            let Some(property) = resolve_property_definition(existing, descriptor) else {
+                return false;
+            };
+            if defines_new_property && !object.is_extensible() {
+                return false;
+            }
+            object.define_index_property(idx, property);
+            true
+        }
         PropertyKey::String(key) => {
             let existing = object.own_property_js(&key);
             let defines_new_property = existing.is_none();
@@ -447,6 +573,10 @@ pub(super) fn freeze_mapped_argument_properties(
         }
     }
     Ok(())
+}
+
+pub(crate) fn is_mapped_argument_property(property: &Property) -> bool {
+    mapped_argument_accessors(Some(property)).is_some()
 }
 
 fn mapped_argument_accessors(property: Option<&Property>) -> Option<MappedArgumentAccessors> {

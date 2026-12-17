@@ -539,6 +539,7 @@ pub(super) fn class_method_function_name_with_base(
 
 pub(super) fn function_name_from_property_key(key: &PropertyKey) -> Option<JsString> {
     match key {
+        PropertyKey::Index(idx) => Some(PropertyKey::index_to_js_string(*idx)),
         PropertyKey::String(name) => Some(name.clone()),
         PropertyKey::Symbol(symbol) => {
             let name = symbol_function_name_description(symbol)
@@ -588,11 +589,17 @@ fn merge_accessor(target: &Value, key: &PropertyKey, mut descriptor: Property) -
 
 fn own_property_for_key(target: &Value, key: &PropertyKey) -> Option<Property> {
     match (target.view(), key) {
+        (crate::ValueView::Function(function), PropertyKey::Index(idx)) => {
+            function.own_index_property(*idx)
+        }
         (crate::ValueView::Function(function), PropertyKey::String(key)) => {
             function_own_js_property_descriptor(function, key)
         }
         (crate::ValueView::Function(function), PropertyKey::Symbol(symbol)) => {
             function.own_symbol_property(symbol)
+        }
+        (crate::ValueView::Object(object), PropertyKey::Index(idx)) => {
+            object.own_index_property(*idx)
         }
         (crate::ValueView::Object(object), PropertyKey::String(key)) => object.own_property_js(key),
         (crate::ValueView::Object(object), PropertyKey::Symbol(symbol)) => {

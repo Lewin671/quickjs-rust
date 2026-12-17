@@ -9,9 +9,13 @@ impl Vm<'_, '_> {
     #[inline]
     fn coerce_property_key_cached(&mut self, value: Value) -> Result<PropertyKey, RuntimeError> {
         if let Some(number) = value.as_number() {
-            let idx = number as i32;
-            if f64::from(idx) == number
-                && let Some(text) = self.realm().atoms().small_int_string(idx)
+            let idx = number as u32;
+            if idx < u32::MAX && f64::from(idx) == number {
+                return Ok(PropertyKey::Index(idx));
+            }
+            let signed = number as i32;
+            if f64::from(signed) == number
+                && let Some(text) = self.realm().atoms().small_int_string(signed)
             {
                 return Ok(PropertyKey::String(text));
             }
@@ -371,7 +375,7 @@ impl Vm<'_, '_> {
             return Ok(Value::string(crate::JsString::from_code_unit(code_unit)));
         }
 
-        let key = PropertyKey::String(crate::JsString::from(index.to_string()));
+        let key = PropertyKey::from_index(index);
         let value = if let Some(value) = self.try_direct_get(&object, &key) {
             value
         } else {
@@ -555,12 +559,8 @@ impl Vm<'_, '_> {
             return Ok(());
         }
 
-        let written = self.set_property_value(
-            object,
-            PropertyKey::String(crate::JsString::from(index.to_string())),
-            value,
-            is_strict,
-        )?;
+        let written =
+            self.set_property_value(object, PropertyKey::from_index(index), value, is_strict)?;
         if !discard {
             self.write_reg(dst, written);
         }

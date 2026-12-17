@@ -276,6 +276,14 @@ pub(crate) fn native_object_prototype_has_own_property(
                 value_own_property_descriptor(Value::object(object), &key, env)?.is_some(),
             ))
         }
+        (crate::ValueOwned::Object(object), crate::PropertyKey::Index(idx))
+            if crate::typed_array::is_typed_array_object(&object) =>
+        {
+            Ok(Value::boolean(crate::typed_array::is_valid_integer_index(
+                &object,
+                idx as usize,
+            )))
+        }
         (crate::ValueOwned::Object(object), crate::PropertyKey::String(key))
             if crate::typed_array::is_typed_array_object(&object) =>
         {
@@ -283,11 +291,17 @@ pub(crate) fn native_object_prototype_has_own_property(
                 crate::typed_array::typed_array_own_js_property_descriptor(&object, &key).is_some(),
             ))
         }
+        (crate::ValueOwned::Object(object), crate::PropertyKey::Index(idx)) => {
+            Ok(Value::boolean(object.has_own_index_property_at(idx)))
+        }
         (crate::ValueOwned::Object(object), crate::PropertyKey::String(key)) => {
             Ok(Value::boolean(object.has_own_property_js(&key)))
         }
         (crate::ValueOwned::Object(object), crate::PropertyKey::Symbol(symbol)) => {
             Ok(Value::boolean(object.has_own_symbol_property(&symbol)))
+        }
+        (crate::ValueOwned::Map(map), crate::PropertyKey::Index(idx)) => {
+            Ok(Value::boolean(map.object().has_own_index_property_at(idx)))
         }
         (crate::ValueOwned::Map(map), crate::PropertyKey::String(key)) => {
             Ok(Value::boolean(map.object().has_own_property_js(&key)))
@@ -295,6 +309,9 @@ pub(crate) fn native_object_prototype_has_own_property(
         (crate::ValueOwned::Map(map), crate::PropertyKey::Symbol(symbol)) => Ok(Value::boolean(
             map.object().has_own_symbol_property(&symbol),
         )),
+        (crate::ValueOwned::Set(set), crate::PropertyKey::Index(idx)) => {
+            Ok(Value::boolean(set.object().has_own_index_property_at(idx)))
+        }
         (crate::ValueOwned::Set(set), crate::PropertyKey::String(key)) => {
             Ok(Value::boolean(set.object().has_own_property_js(&key)))
         }
@@ -304,6 +321,15 @@ pub(crate) fn native_object_prototype_has_own_property(
         (crate::ValueOwned::Proxy(proxy), key) => Ok(Value::boolean(
             value_own_property_descriptor(Value::proxy(proxy), &key, env)?.is_some(),
         )),
+        (crate::ValueOwned::Function(function), crate::PropertyKey::Index(idx)) => {
+            Ok(Value::boolean(
+                function_own_js_property_descriptor(
+                    &function,
+                    &crate::PropertyKey::index_to_js_string(idx),
+                )
+                .is_some(),
+            ))
+        }
         (crate::ValueOwned::Function(function), crate::PropertyKey::String(key)) => Ok(
             Value::boolean(function_own_js_property_descriptor(&function, &key).is_some()),
         ),
@@ -312,11 +338,17 @@ pub(crate) fn native_object_prototype_has_own_property(
                 crate::function_own_symbol_property_descriptor(&function, &symbol).is_some(),
             ))
         }
+        (crate::ValueOwned::Array(elements), crate::PropertyKey::Index(idx)) => Ok(Value::boolean(
+            crate::property::array_has_own_index_property(&elements, idx as usize),
+        )),
         (crate::ValueOwned::Array(elements), crate::PropertyKey::String(key)) => {
             Ok(Value::boolean(array_has_own_js_property(&elements, &key)))
         }
         (crate::ValueOwned::Array(array), crate::PropertyKey::Symbol(symbol)) => {
             Ok(Value::boolean(array.has_own_symbol_property(&symbol)))
+        }
+        (crate::ValueOwned::String(value), crate::PropertyKey::Index(idx)) => {
+            Ok(Value::boolean((idx as usize) < value.len_units()))
         }
         (crate::ValueOwned::String(value), crate::PropertyKey::String(key)) => Ok(Value::boolean(
             crate::string::string_has_own_js_property(&value, &key),

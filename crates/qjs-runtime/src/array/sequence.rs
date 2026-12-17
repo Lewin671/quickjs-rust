@@ -1,6 +1,6 @@
 use crate::{
-    ArrayRef, PropertyKey, RuntimeError, Value, has_property, is_truthy, property_value,
-    property_value_key, symbol, to_length_with_env, typed_array,
+    ArrayRef, PropertyKey, RuntimeError, Value, is_truthy, property_value, property_value_key,
+    symbol, to_length_with_env, typed_array,
 };
 
 use super::indexing::{array_at_index, array_slice_end, array_slice_start};
@@ -8,7 +8,7 @@ use super::splice::{splice_start_with_env, to_spliced_delete_count};
 use super::{
     array_like::array_like_length,
     species::{
-        array_species_create, create_data_property_or_throw, set_array_like_length,
+        array_species_create, create_index_data_property_or_throw, set_array_like_length,
         validate_array_species_constructor,
     },
 };
@@ -79,10 +79,10 @@ pub(crate) fn native_array_prototype_slice(
         return Ok(result);
     }
     for (target_index, source_index) in (start..end).enumerate() {
-        let source_key = source_index.to_string();
-        if has_property(array_like.receiver.clone(), env, &source_key)? {
-            let value = property_value(array_like.receiver.clone(), &source_key, env)?;
-            create_data_property_or_throw(result.clone(), target_index.to_string(), value, env)?;
+        if let Some(value) =
+            crate::property::get_present_index_property(&array_like.receiver, source_index, env)?
+        {
+            create_index_data_property_or_throw(result.clone(), target_index, value, env)?;
         }
     }
     Ok(result)
@@ -257,7 +257,7 @@ fn concat_array_item(
     if is_concat_spreadable(value.clone(), env)? {
         return concat_spread_array(result, next_index, value, env);
     }
-    create_data_property_or_throw(result, next_index.to_string(), value, env)?;
+    create_index_data_property_or_throw(result, next_index, value, env)?;
     Ok(next_index + 1)
 }
 
@@ -324,14 +324,8 @@ fn concat_spread_array(
         return Ok(new_length);
     }
     for index in 0..length {
-        let key = index.to_string();
-        if has_property(value.clone(), env, &key)? {
-            create_data_property_or_throw(
-                result.clone(),
-                (next_index + index).to_string(),
-                property_value(value.clone(), &key, env)?,
-                env,
-            )?;
+        if let Some(element) = crate::property::get_present_index_property(&value, index, env)? {
+            create_index_data_property_or_throw(result.clone(), next_index + index, element, env)?;
         }
     }
     Ok(new_length)

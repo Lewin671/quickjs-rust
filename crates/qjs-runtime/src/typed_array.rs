@@ -19,10 +19,11 @@ pub(crate) use construct::{native_typed_array, native_typed_array_from, native_t
 pub(crate) use element::{
     IndexedDefine, IndexedDelete, IndexedRead, IndexedWrite, canonical_index_is_valid,
     canonical_numeric_index, define_indexed_element_value, define_indexed_property_descriptor,
-    delete_indexed_element, get_view_element, indexed_element_value, integer_indexed_value,
-    read_view_elements, set_indexed_element, set_integer_indexed_element, set_view_elements,
-    try_read_index_value_fast, try_set_integer_indexed_primitive_element,
-    try_set_integer_indexed_primitive_element_fast,
+    define_integer_indexed_element_value, define_integer_indexed_property_descriptor,
+    delete_indexed_element, delete_integer_indexed_element, get_view_element,
+    indexed_element_value, integer_indexed_value, is_valid_integer_index, read_view_elements,
+    set_indexed_element, set_integer_indexed_element, set_view_elements, try_read_index_value_fast,
+    try_set_integer_indexed_primitive_element, try_set_integer_indexed_primitive_element_fast,
 };
 #[cfg(feature = "agents")]
 pub(crate) use element::{read_element, write_element};
@@ -901,6 +902,19 @@ pub(crate) fn typed_array_own_property_names(object: &ObjectRef) -> Vec<crate::J
 /// Enumerable string-keyed portion used by `Object.keys`/entries/values.
 pub(crate) fn typed_array_own_property_keys(object: &ObjectRef) -> Vec<crate::JsString> {
     typed_array_own_property_strings(object, true)
+}
+
+pub(crate) fn typed_array_own_index_property_descriptor(
+    object: &ObjectRef,
+    index: usize,
+) -> Option<Property> {
+    if !is_valid_integer_index(object, index) {
+        return None;
+    }
+    let value = get_view_element(object, index);
+    let immutable =
+        typed_array_buffer(object).is_some_and(|buffer| array_buffer::is_immutable(&buffer));
+    Some(Property::data(value, true, !immutable, !immutable))
 }
 
 pub(crate) fn typed_array_own_property_descriptor(

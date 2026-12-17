@@ -4,10 +4,7 @@ use std::{cell::RefCell, rc::Rc};
 use crate::{
     ArrayRef, Function, NativeFunction, ObjectRef, Property, PropertyKey, RuntimeError, Value,
     call_function, construct_function, is_truthy,
-    object::{
-        PropertyDescriptor, array_length_from_descriptor_value, define_array_length_value,
-        define_property_descriptor_on_value_key,
-    },
+    object::{array_length_from_descriptor_value, define_array_length_value},
     property_value, property_value_key,
     reflect::ordinary_set,
     symbol,
@@ -464,7 +461,7 @@ fn array_from_async_continue_array_like(
         array_from_async_finish(state, length, env);
         return;
     }
-    let value = match property_value(receiver, &index.to_string(), env) {
+    let value = match crate::property::property_index_value(receiver, index, env) {
         Ok(value) => value,
         Err(error) => {
             array_from_async_reject_error(state, error, env);
@@ -875,17 +872,7 @@ fn create_data_property_or_throw(
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<(), RuntimeError> {
-    if let crate::ValueView::Array(elements) = target.view()
-        && elements.dense_data_property_eligible(index)
-    {
-        if elements.set(index, value) {
-            return Ok(());
-        }
-        return Err(create_data_property_error());
-    }
-    let key = PropertyKey::from(index.to_string());
-    let descriptor = PropertyDescriptor::data(value, true, true, true);
-    if define_property_descriptor_on_value_key(target, key, descriptor, env)? {
+    if crate::property::create_index_data_property(target, index, value, env)? {
         Ok(())
     } else {
         Err(create_data_property_error())
@@ -1050,20 +1037,7 @@ fn create_array_of_data_property(
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<(), RuntimeError> {
-    if let crate::ValueView::Array(elements) = target.view()
-        && elements.dense_data_property_eligible(index)
-    {
-        if elements.set(index, value) {
-            return Ok(());
-        }
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: cannot create array property".to_owned(),
-        });
-    }
-    let key = PropertyKey::from(index.to_string());
-    let descriptor = PropertyDescriptor::data(value, true, true, true);
-    if define_property_descriptor_on_value_key(target.clone(), key, descriptor, env)? {
+    if crate::property::create_index_data_property(target.clone(), index, value, env)? {
         Ok(())
     } else {
         Err(RuntimeError {

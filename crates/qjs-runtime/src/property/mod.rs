@@ -10,8 +10,9 @@ pub(crate) mod mega_cache;
 mod prototype;
 
 pub(crate) use array::{
-    array_has_own_js_property, array_own_js_property_descriptor, array_own_property_descriptor,
-    array_own_property_keys, array_own_property_names,
+    array_has_own_index_property, array_has_own_js_property, array_own_index_property_descriptor,
+    array_own_js_property_descriptor, array_own_property_descriptor, array_own_property_keys,
+    array_own_property_names,
 };
 pub(crate) use delete::delete_property_key;
 pub(crate) use function::{
@@ -20,8 +21,8 @@ pub(crate) use function::{
     function_own_property_symbols, function_own_symbol_property_descriptor,
 };
 pub(crate) use indexed::{
-    create_index_data_property, get_present_index_property, property_index_value,
-    set_index_property,
+    create_index_data_property, delete_index_property, get_present_index_property,
+    property_index_value, set_index_property,
 };
 pub(crate) use key::{PropertyKey, to_property_key_value, try_to_property_key_without_coercion};
 pub(crate) use prototype::{
@@ -53,6 +54,7 @@ pub(crate) fn has_property_key(
         crate::ValueOwned::Proxy(proxy) => crate::proxy::proxy_has(proxy, property_key, env),
         crate::ValueOwned::Array(elements) => {
             let own = match property_key {
+                PropertyKey::Index(idx) => array_has_own_index_property(&elements, *idx as usize),
                 PropertyKey::String(key) => array_has_own_js_property(&elements, key),
                 PropertyKey::Symbol(symbol) => elements.symbol_property(symbol).is_some(),
             };
@@ -82,6 +84,17 @@ fn object_has_property(
     property_key: &PropertyKey,
 ) -> Result<bool, RuntimeError> {
     match property_key {
+        PropertyKey::Index(idx) => {
+            if crate::typed_array::is_typed_array_object(object) {
+                return Ok(crate::typed_array::is_valid_integer_index(
+                    object,
+                    *idx as usize,
+                ));
+            }
+            if object.has_own_index_property_at(*idx) {
+                return Ok(true);
+            }
+        }
         PropertyKey::String(key) => {
             if crate::typed_array::is_typed_array_object(object)
                 && let Some(ascii) = key.as_ascii()
@@ -141,6 +154,10 @@ fn function_has_property(
     property_key: &PropertyKey,
 ) -> Result<bool, RuntimeError> {
     let own = match property_key {
+        PropertyKey::Index(idx) => {
+            let key = PropertyKey::index_to_js_string(*idx);
+            function_own_js_property_descriptor(function, &key).is_some()
+        }
         PropertyKey::String(key) => function_own_js_property_descriptor(function, key).is_some(),
         PropertyKey::Symbol(symbol) => function.has_own_symbol_property(symbol),
     };
@@ -319,21 +336,40 @@ pub(crate) fn property_value_key_with_receiver(
             }
         }
         crate::ValueOwned::Object(object) => {
-            if let PropertyKey::String(key) = property_key {
-                if crate::typed_array::is_typed_array_object(&object)
-                    && let Some(ascii) = key.as_ascii()
-                {
-                    match crate::typed_array::indexed_element_value(&object, ascii) {
-                        crate::typed_array::IndexedRead::Present(value) => return Ok(*value),
-                        crate::typed_array::IndexedRead::Missing => return Ok(Value::undefined()),
-                        crate::typed_array::IndexedRead::NotIndexed => {}
+            match property_key {
+                PropertyKey::Index(idx) => {
+                    if crate::typed_array::is_typed_array_object(&object) {
+                        return Ok(crate::typed_array::integer_indexed_value(
+                            &object,
+                            *idx as usize,
+                        ));
+                    }
+                    if object.is_module_namespace_exotic() {
+                        let key = PropertyKey::index_to_js_string(*idx);
+                        if let Some(property) = object.module_namespace_export_property(&key)? {
+                            return property_descriptor_value(Some(property), receiver, env);
+                        }
                     }
                 }
-                if object.is_module_namespace_exotic()
-                    && let Some(property) = object.module_namespace_export_property(key)?
-                {
-                    return property_descriptor_value(Some(property), receiver, env);
+                PropertyKey::String(key) => {
+                    if crate::typed_array::is_typed_array_object(&object)
+                        && let Some(ascii) = key.as_ascii()
+                    {
+                        match crate::typed_array::indexed_element_value(&object, ascii) {
+                            crate::typed_array::IndexedRead::Present(value) => return Ok(*value),
+                            crate::typed_array::IndexedRead::Missing => {
+                                return Ok(Value::undefined());
+                            }
+                            crate::typed_array::IndexedRead::NotIndexed => {}
+                        }
+                    }
+                    if object.is_module_namespace_exotic()
+                        && let Some(property) = object.module_namespace_export_property(key)?
+                    {
+                        return property_descriptor_value(Some(property), receiver, env);
+                    }
                 }
+                PropertyKey::Symbol(_) => {}
             }
             ordinary_object_property_value(object, property_key, receiver, env)
         }
@@ -348,6 +384,10 @@ pub(crate) fn property_value_key_with_receiver(
         }
         crate::ValueOwned::Function(function) => {
             let own = match property_key {
+                PropertyKey::Index(idx) => {
+                    let key = PropertyKey::index_to_js_string(*idx);
+                    function_own_js_property_descriptor(&function, &key)
+                }
                 PropertyKey::String(key) => function_own_js_property_descriptor(&function, key),
                 PropertyKey::Symbol(symbol) => function.own_symbol_property(symbol),
             };
@@ -369,6 +409,27 @@ pub(crate) fn property_value_key_with_receiver(
             }
         }
         crate::ValueOwned::Array(elements) => match property_key {
+            PropertyKey::Index(idx) => {
+                let index = *idx as usize;
+                if let Some(value) = elements.direct_dense_index_fast(index) {
+                    return Ok(value);
+                }
+                if let Some(value) = elements.get(index) {
+                    return Ok(value);
+                }
+                if let Some(property) = elements.property_at_index(index) {
+                    return property_descriptor_value(Some(property), receiver, env);
+                }
+                match elements.effective_prototype_slot(env) {
+                    Some(prototype) => property_value_key_with_receiver(
+                        prototype.to_value(),
+                        property_key,
+                        receiver,
+                        env,
+                    ),
+                    None => Ok(Value::undefined()),
+                }
+            }
             PropertyKey::String(key) => {
                 if key.eq_str("length") {
                     Ok(Value::number(elements.len() as f64))
@@ -410,6 +471,12 @@ pub(crate) fn property_value_key_with_receiver(
             }
         },
         crate::ValueOwned::String(value) => match property_key {
+            PropertyKey::Index(idx) => {
+                if let Some(unit) = value.unit_at(*idx as usize) {
+                    return Ok(Value::string(crate::JsString::from_code_unit(unit)));
+                }
+                primitive_prototype_property_value("String", property_key, receiver, env)
+            }
             PropertyKey::String(key) => {
                 if key.eq_str("length") {
                     Ok(Value::number(value.len_units() as f64))
@@ -450,6 +517,13 @@ fn primitive_prototype_property_value(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let descriptor = match property_key {
+        PropertyKey::Index(idx) => env.primitive_prototype(name).and_then(|proto| {
+            if !proto.chain_intercepts_index_write() {
+                return None;
+            }
+            let key = PropertyKey::index_to_js_string(*idx);
+            proto.property_js(&key)
+        }),
         PropertyKey::String(key) => inherited_primitive_prototype_js_descriptor(env, name, key),
         PropertyKey::Symbol(symbol) => {
             inherited_primitive_prototype_symbol_descriptor(env, name, symbol)
@@ -465,6 +539,7 @@ fn ordinary_object_property_value(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let own = match property_key {
+        PropertyKey::Index(idx) => object.own_index_property(*idx),
         PropertyKey::String(key) => object.own_property_js(key),
         PropertyKey::Symbol(symbol) => object.own_symbol_property(symbol),
     };

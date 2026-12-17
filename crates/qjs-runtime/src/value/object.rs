@@ -965,7 +965,7 @@ impl ObjectRef {
     pub(crate) fn chain_intercepts_index_write(&self) -> bool {
         let mut current = self.clone();
         for _ in 0..16 {
-            if current.has_own_index_property() {
+            if current.has_own_index_property() || current.is_module_namespace_exotic() {
                 return true;
             }
             match current.prototype_slot() {

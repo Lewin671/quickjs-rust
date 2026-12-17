@@ -677,12 +677,14 @@ pub(crate) fn native_typed_array_prototype_slice(
                 .into_iter()
                 .enumerate()
             {
-                crate::bytecode::set_object_property(
-                    result.clone(),
-                    index.to_string(),
-                    value,
-                    env,
-                )?;
+                if !crate::property::set_index_property(result.clone(), index, value, env)? {
+                    return Err(RuntimeError {
+                        thrown: None,
+                        message: format!(
+                            "TypeError: cannot set read-only or non-extensible property `{index}`"
+                        ),
+                    });
+                }
             }
         }
         Ok(result)

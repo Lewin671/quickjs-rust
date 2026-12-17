@@ -21,6 +21,15 @@ pub(crate) fn delete_property_key(
             Ok(true)
         }
         crate::ValueOwned::Object(object) => match key {
+            PropertyKey::Index(idx) => {
+                if crate::typed_array::is_typed_array_object(&object) {
+                    return Ok(crate::typed_array::delete_integer_indexed_element(
+                        &object,
+                        *idx as usize,
+                    ));
+                }
+                Ok(object.delete_own_index_property(*idx))
+            }
             PropertyKey::String(key) => {
                 if crate::typed_array::is_typed_array_object(&object)
                     && let Some(ascii) = key.as_ascii()
@@ -41,16 +50,22 @@ pub(crate) fn delete_property_key(
         crate::ValueOwned::Map(map) => delete_property_key(Value::object(map.object()), key, env),
         crate::ValueOwned::Set(set) => delete_property_key(Value::object(set.object()), key, env),
         crate::ValueOwned::Array(elements) => Ok(match key {
+            PropertyKey::Index(idx) => elements.delete_index(*idx as usize),
             PropertyKey::String(key) => elements.delete_js_property(key),
             PropertyKey::Symbol(symbol) => elements.delete_own_symbol_property(symbol),
         }),
         crate::ValueOwned::Function(function) => Ok(match key {
+            PropertyKey::Index(idx) => {
+                let name = PropertyKey::index_to_js_string(*idx);
+                crate::function_delete_own_js_property(&function, &name)
+            }
             PropertyKey::String(key) => crate::function_delete_own_js_property(&function, key),
             PropertyKey::Symbol(symbol) => {
                 crate::function_delete_own_symbol_property(&function, symbol)
             }
         }),
         crate::ValueOwned::String(s) => match key {
+            PropertyKey::Index(idx) => Ok((*idx as usize) >= s.len_units()),
             PropertyKey::String(key) => {
                 // String exotic objects have non-configurable `length` and indexed characters.
                 if key.eq_str("length") {

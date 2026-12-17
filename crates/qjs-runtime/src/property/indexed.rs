@@ -1,19 +1,20 @@
 //! Index-keyed property operations (`Get`, `HasProperty`, `Set`,
-//! `CreateDataProperty`, `Delete`) that stay on dense `Array` / `TypedArray`
-//! storage without formatting `usize` indices into heap strings unless a slow
-//! path (holes, prototype interception, non-dense descriptors, Proxy, or
-//! ordinary objects) actually needs a string key.
+//! `CreateDataProperty`, `Delete`) built on [`PropertyKey::from_index`] so
+//! canonical array indices (`< u32::MAX`) avoid heap string allocation across
+//! both fast (`Array` / `TypedArray`) and generic (`Object` / `String` /
+//! prototype-chain) paths.
 
 use crate::{
-    PropertyKey, RuntimeError, Value, has_property,
+    PropertyKey, RuntimeError, Value, has_property_key,
     object::{PropertyDescriptor, define_property_descriptor_on_value_key},
-    property_value,
+    property::delete_property_key,
+    property_value_key,
     reflect::ordinary_set,
     typed_array,
 };
 
 /// Reads own or inherited property `index`, taking the direct dense `Array`
-/// and `TypedArray` fast paths before falling back to string-keyed lookup.
+/// and `TypedArray` fast paths before falling back to `PropertyKey::Index`.
 #[inline]
 pub(crate) fn property_index_value(
     target: Value,
@@ -36,7 +37,8 @@ pub(crate) fn property_index_value(
         }
         _ => {}
     }
-    property_value(target, &index.to_string(), env)
+    let key = PropertyKey::from_index(index);
+    property_value_key(target, &key, env)
 }
 
 /// Performs `HasProperty(target, index)` + `Get(target, index)` in a single
@@ -57,15 +59,16 @@ pub(crate) fn get_present_index_property(
             }
         }
         crate::ValueView::Object(object) if typed_array::is_typed_array_object(object) => {
-            if let Some(value) = typed_array::try_read_index_value_fast(object, index) {
-                return Ok(Some(value));
+            if typed_array::is_valid_integer_index(object, index) {
+                return Ok(Some(typed_array::get_view_element(object, index)));
             }
+            return Ok(None);
         }
         _ => {}
     }
-    let key = index.to_string();
-    if has_property(target.clone(), env, &key)? {
-        Ok(Some(property_value(target.clone(), &key, env)?))
+    let key = PropertyKey::from_index(index);
+    if has_property_key(target.clone(), env, &key)? {
+        Ok(Some(property_value_key(target.clone(), &key, env)?))
     } else {
         Ok(None)
     }
@@ -93,12 +96,12 @@ pub(crate) fn set_index_property(
         }
         _ => {}
     }
-    let key = PropertyKey::from(index.to_string());
+    let key = PropertyKey::from_index(index);
     ordinary_set(target.clone(), &key, value, target, env)
 }
 
 /// Performs `CreateDataProperty(target, index, value)` without formatting the
-/// index when `target` is a dense-eligible `Array`.
+/// index when `target` is a dense-eligible `Array` or via `PropertyKey::Index`.
 #[inline]
 pub(crate) fn create_index_data_property(
     target: Value,
@@ -106,12 +109,31 @@ pub(crate) fn create_index_data_property(
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<bool, RuntimeError> {
-    if let crate::ValueView::Array(array) = target.view()
-        && array.dense_data_property_eligible(index)
-    {
-        return Ok(array.set(index, value));
-    }
-    let key = PropertyKey::from(index.to_string());
+    let value = if let crate::ValueView::Array(array) = target.view() {
+        match array.try_define_plain_dense_index(index, value) {
+            Ok(()) => return Ok(true),
+            Err(value) => {
+                if array.dense_data_property_eligible(index) {
+                    return Ok(array.set(index, value));
+                }
+                value
+            }
+        }
+    } else {
+        value
+    };
+    let key = PropertyKey::from_index(index);
     let descriptor = PropertyDescriptor::data(value, true, true, true);
     define_property_descriptor_on_value_key(target, key, descriptor, env)
+}
+
+/// Performs `target.[[Delete]](index)` without heap string allocation.
+#[inline]
+pub(crate) fn delete_index_property(
+    target: Value,
+    index: usize,
+    env: &mut crate::context::Context<'_>,
+) -> Result<bool, RuntimeError> {
+    let key = PropertyKey::from_index(index);
+    delete_property_key(target, &key, env)
 }

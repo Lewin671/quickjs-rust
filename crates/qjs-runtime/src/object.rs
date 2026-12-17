@@ -17,7 +17,8 @@ pub(crate) use constructor::{
 pub(crate) use descriptor::{
     array_length_from_descriptor_value, define_array_length_value,
     define_property_descriptor_on_value_key, define_property_on_value_key,
-    native_object_define_properties, native_object_define_property, own_property_descriptor_key,
+    is_mapped_argument_property, native_object_define_properties, native_object_define_property,
+    own_property_descriptor_key,
 };
 pub(crate) use descriptor_query::{
     native_object_get_own_property_descriptor, native_object_get_own_property_descriptors,

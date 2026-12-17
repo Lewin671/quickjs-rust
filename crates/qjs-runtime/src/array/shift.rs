@@ -1,8 +1,14 @@
-use crate::{RuntimeError, Value, has_property, property_value};
+use crate::{
+    RuntimeError, Value,
+    property::{get_present_index_property, property_index_value},
+};
 
 use super::{
     array_like::array_like_length,
-    mutation::{delete_array_like_property_with_error, set_array_like_property_with_error},
+    mutation::{
+        delete_array_like_index_property_with_error, set_array_like_index_property_with_error,
+        set_array_like_property_with_error,
+    },
 };
 
 pub(crate) fn native_array_prototype_shift(
@@ -33,37 +39,35 @@ pub(crate) fn native_array_prototype_shift(
         return Ok(Value::undefined());
     }
 
-    let first = property_value(receiver.clone(), "0", env)?;
+    let first = property_index_value(receiver.clone(), 0, env)?;
     for index in 1..length {
-        let from = index.to_string();
-        let to = (index - 1).to_string();
-        if has_property(receiver.clone(), env, &from)? {
-            let value = property_value(receiver.clone(), &from, env)?;
-            shift_set_property(receiver.clone(), &to, value, env)?;
+        let to = index - 1;
+        if let Some(value) = get_present_index_property(&receiver, index, env)? {
+            shift_set_property(receiver.clone(), to, value, env)?;
         } else {
-            shift_delete_property(receiver.clone(), &to, env)?;
+            shift_delete_property(receiver.clone(), to, env)?;
         }
     }
-    shift_delete_property(receiver.clone(), &(length - 1).to_string(), env)?;
+    shift_delete_property(receiver.clone(), length - 1, env)?;
     shift_set_length(receiver, length - 1, env)?;
     Ok(first)
 }
 
 fn shift_set_property(
     receiver: Value,
-    key: &str,
+    index: usize,
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<(), RuntimeError> {
-    set_array_like_property_with_error(receiver, key.to_owned(), value, env, shift_property_error)
+    set_array_like_index_property_with_error(receiver, index, value, env, shift_property_error)
 }
 
 fn shift_delete_property(
     receiver: Value,
-    key: &str,
+    index: usize,
     env: &mut crate::context::Context<'_>,
 ) -> Result<(), RuntimeError> {
-    delete_array_like_property_with_error(receiver, key, env, shift_delete_error)
+    delete_array_like_index_property_with_error(receiver, index, env, shift_delete_error)
 }
 
 fn shift_set_length(

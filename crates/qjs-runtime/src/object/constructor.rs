@@ -249,6 +249,7 @@ fn assign_property(
         return Ok(());
     }
     let key = match key {
+        PropertyKey::Index(idx) => idx.to_string(),
         PropertyKey::String(key) => key.to_utf8_lossy(),
         PropertyKey::Symbol(_) => "[symbol]".to_owned(),
     };

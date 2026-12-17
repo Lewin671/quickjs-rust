@@ -494,6 +494,7 @@ fn define_object_literal_property(
 ) -> Result<(), RuntimeError> {
     if descriptor.is_accessor()
         && let Some(existing) = match &key {
+            PropertyKey::Index(idx) => object.own_index_property(*idx),
             PropertyKey::String(key) => object.own_property_js(key),
             PropertyKey::Symbol(symbol) => object.own_symbol_property(symbol),
         }

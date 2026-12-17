@@ -61,9 +61,14 @@ pub(crate) fn array_like_values_with_env(
             let length = function.params.length();
             Ok((0..length)
                 .map(|index| {
-                    function
-                        .own_property(&index.to_string())
-                        .map(|property| property.value.clone())
+                    u32::try_from(index)
+                        .ok()
+                        .filter(|idx| *idx < u32::MAX)
+                        .map_or_else(
+                            || function.own_property(&index.to_string()),
+                            |idx| function.own_index_property(idx),
+                        )
+                        .map(|property| property.value)
                         .unwrap_or(Value::undefined())
                 })
                 .collect())
@@ -215,7 +220,7 @@ pub(crate) fn array_like_values_from_receiver(
         crate::ValueOwned::Proxy(proxy) => {
             let receiver = Value::proxy(proxy);
             (0..length)
-                .map(|index| property_value(receiver.clone(), &index.to_string(), env))
+                .map(|index| crate::property::property_index_value(receiver.clone(), index, env))
                 .collect()
         }
         crate::ValueOwned::Array(array) => array_like_values_from_array(array, length, env),
@@ -225,9 +230,14 @@ pub(crate) fn array_like_values_from_receiver(
             .collect()),
         crate::ValueOwned::Function(function) => Ok((0..length)
             .map(|index| {
-                function
-                    .own_property(&index.to_string())
-                    .map(|property| property.value.clone())
+                u32::try_from(index)
+                    .ok()
+                    .filter(|idx| *idx < u32::MAX)
+                    .map_or_else(
+                        || function.own_property(&index.to_string()),
+                        |idx| function.own_index_property(idx),
+                    )
+                    .map(|property| property.value)
                     .unwrap_or(Value::undefined())
             })
             .collect()),
@@ -269,15 +279,22 @@ fn object_array_like_values(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Vec<Value>, RuntimeError> {
     let receiver = Value::object(object.clone());
-    let mut values = Vec::with_capacity(length);
+    let mut values = Vec::with_capacity(length.min(1024));
     for index in 0..length {
-        let key = index.to_string();
-        if let Some(property) = object.own_property(&key)
+        if let Ok(idx) = u32::try_from(index)
+            && idx < u32::MAX
+            && !crate::typed_array::is_typed_array_object(&object)
+            && !object.is_module_namespace_exotic()
+            && let Some(property) = object.own_index_property(idx)
             && !property.is_accessor()
         {
             values.push(property.value);
         } else {
-            values.push(property_value(receiver.clone(), &key, env)?);
+            values.push(crate::property::property_index_value(
+                receiver.clone(),
+                index,
+                env,
+            )?);
         }
     }
     Ok(values)

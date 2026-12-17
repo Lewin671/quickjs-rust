@@ -1,13 +1,11 @@
 use super::{
     array_like::array_like_length,
     species::{
-        array_species_create, create_data_property_or_throw, validate_array_species_constructor,
+        array_species_create, create_index_data_property_or_throw,
+        validate_array_species_constructor,
     },
 };
-use crate::{
-    RuntimeError, Value, array_prototype, function::call_function_slice, has_property, is_truthy,
-    property_value,
-};
+use crate::{RuntimeError, Value, array_prototype, function::call_function_slice, is_truthy};
 
 const MAX_ARRAY_LENGTH: usize = u32::MAX as usize;
 const DYNAMIC_MAP_INDEX_LIMIT: usize = 100_000;
@@ -273,16 +271,7 @@ fn iteration_element(
     index: usize,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Option<Value>, RuntimeError> {
-    if let crate::ValueView::Array(array) = receiver.view()
-        && let Some(value) = array.plain_dense_index_value(index)
-    {
-        return Ok(Some(value));
-    }
-    let key = index.to_string();
-    if !has_property(receiver.clone(), env, &key)? {
-        return Ok(None);
-    }
-    property_value(receiver.clone(), &key, env).map(Some)
+    crate::property::get_present_index_property(receiver, index, env)
 }
 
 /// Reads element `index` unconditionally (`Get` without `HasProperty`, used by
@@ -293,12 +282,7 @@ fn find_element(
     index: usize,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    if let crate::ValueView::Array(array) = receiver.view()
-        && let Some(value) = array.plain_dense_index_value(index)
-    {
-        return Ok(value);
-    }
-    property_value(receiver.clone(), &index.to_string(), env)
+    crate::property::property_index_value(receiver.clone(), index, env)
 }
 
 #[inline]
@@ -308,15 +292,7 @@ fn define_result_element(
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<(), RuntimeError> {
-    let value = if let crate::ValueView::Array(array) = result.view() {
-        match array.try_define_plain_dense_index(index, value) {
-            Ok(()) => return Ok(()),
-            Err(value) => value,
-        }
-    } else {
-        value
-    };
-    create_data_property_or_throw(result.clone(), index.to_string(), value, env)
+    create_index_data_property_or_throw(result.clone(), index, value, env)
 }
 
 fn sparse_iteration_indices(

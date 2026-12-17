@@ -1,4 +1,4 @@
-use crate::{PropertyKey, RuntimeError, Value, property_value};
+use crate::{RuntimeError, Value};
 
 use super::{
     array_like::array_like_length,
@@ -123,7 +123,7 @@ pub(crate) fn native_array_prototype_copy_within(
                 return Err(copy_within_set_error());
             }
         } else {
-            delete_array_like_property(receiver.clone(), &(target + index).to_string(), env)?;
+            delete_array_like_index_property(receiver.clone(), target + index, env)?;
         }
     }
     Ok(receiver)
@@ -138,12 +138,21 @@ pub(super) fn set_array_like_property(
     set_array_like_property_with_error(receiver, key, value, env, copy_within_set_error)
 }
 
-pub(super) fn delete_array_like_property(
+pub(super) fn set_array_like_index_property(
     receiver: Value,
-    key: &str,
+    index: usize,
+    value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<(), RuntimeError> {
-    delete_array_like_property_with_error(receiver, key, env, copy_within_delete_error)
+    set_array_like_index_property_with_error(receiver, index, value, env, copy_within_set_error)
+}
+
+pub(super) fn delete_array_like_index_property(
+    receiver: Value,
+    index: usize,
+    env: &mut crate::context::Context<'_>,
+) -> Result<(), RuntimeError> {
+    delete_array_like_index_property_with_error(receiver, index, env, copy_within_delete_error)
 }
 
 pub(super) fn set_array_like_property_with_error(
@@ -160,13 +169,27 @@ pub(super) fn set_array_like_property_with_error(
     }
 }
 
-pub(super) fn delete_array_like_property_with_error(
+pub(super) fn set_array_like_index_property_with_error(
     receiver: Value,
-    key: &str,
+    index: usize,
+    value: Value,
     env: &mut crate::context::Context<'_>,
     error: fn() -> RuntimeError,
 ) -> Result<(), RuntimeError> {
-    if crate::bytecode::delete_object_property(receiver, &PropertyKey::from(key), env)? {
+    if crate::property::set_index_property(receiver, index, value, env)? {
+        Ok(())
+    } else {
+        Err(error())
+    }
+}
+
+pub(super) fn delete_array_like_index_property_with_error(
+    receiver: Value,
+    index: usize,
+    env: &mut crate::context::Context<'_>,
+    error: fn() -> RuntimeError,
+) -> Result<(), RuntimeError> {
+    if crate::property::delete_index_property(receiver, index, env)? {
         Ok(())
     } else {
         Err(error())
@@ -228,7 +251,7 @@ fn push_set_property(
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<(), RuntimeError> {
-    set_array_like_property_with_error(receiver, index.to_string(), value, env, push_property_error)
+    set_array_like_index_property_with_error(receiver, index, value, env, push_property_error)
 }
 
 fn push_set_length(
@@ -285,19 +308,18 @@ pub(crate) fn native_array_prototype_pop(
     }
 
     let new_length = length - 1;
-    let key = new_length.to_string();
-    let element = property_value(receiver.clone(), &key, env)?;
-    pop_delete_property(receiver.clone(), &key, env)?;
+    let element = crate::property::property_index_value(receiver.clone(), new_length, env)?;
+    pop_delete_property(receiver.clone(), new_length, env)?;
     pop_set_length(receiver, new_length, env)?;
     Ok(element)
 }
 
 fn pop_delete_property(
     receiver: Value,
-    key: &str,
+    index: usize,
     env: &mut crate::context::Context<'_>,
 ) -> Result<(), RuntimeError> {
-    delete_array_like_property_with_error(receiver, key, env, pop_delete_error)
+    delete_array_like_index_property_with_error(receiver, index, env, pop_delete_error)
 }
 
 fn pop_set_length(
@@ -366,7 +388,7 @@ pub(crate) fn native_array_prototype_reverse(
                 }
             }
             (Some(lower_value), None) => {
-                delete_array_like_property(receiver.clone(), &lower.to_string(), env)?;
+                delete_array_like_index_property(receiver.clone(), lower, env)?;
                 if !crate::property::set_index_property(receiver.clone(), upper, lower_value, env)?
                 {
                     return Err(copy_within_set_error());
@@ -377,7 +399,7 @@ pub(crate) fn native_array_prototype_reverse(
                 {
                     return Err(copy_within_set_error());
                 }
-                delete_array_like_property(receiver.clone(), &upper.to_string(), env)?;
+                delete_array_like_index_property(receiver.clone(), upper, env)?;
             }
             (None, None) => {}
         }

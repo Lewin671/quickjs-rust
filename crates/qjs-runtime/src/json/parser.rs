@@ -109,8 +109,8 @@ fn internalize_json_property_with_value(
         if is_array_object(&value)? {
             let len = to_length_with_env(property_value(value.clone(), "length", env)?, env)?;
             for i in 0..len {
-                let key = JsString::from(i.to_string());
-                let prop_key = PropertyKey::String(key.clone());
+                let prop_key = PropertyKey::from_index(i);
+                let key = prop_key.to_js_string().expect("index key is string");
                 let current = property_value_key(value.clone(), &prop_key, env)?;
                 let child = array_child_node(node, i, &current);
                 let new_element = internalize_json_property_with_value(
@@ -255,11 +255,10 @@ fn enumerable_own_string_keys(
     };
     let mut enumerable = Vec::new();
     for key in keys {
-        let PropertyKey::String(name) = key else {
+        let Some(name) = key.to_js_string() else {
             continue;
         };
-        let descriptor =
-            own_property_descriptor(value.clone(), &PropertyKey::String(name.clone()), env)?;
+        let descriptor = own_property_descriptor(value.clone(), &key, env)?;
         if descriptor.is_some_and(|property| property.enumerable) {
             enumerable.push(name);
         }

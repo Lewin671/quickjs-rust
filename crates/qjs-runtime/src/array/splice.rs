@@ -1,9 +1,11 @@
-use crate::{RuntimeError, Value, has_property, property_value, to_number_with_env};
+use crate::{RuntimeError, Value, to_number_with_env};
 
 use super::{
     array_like::array_like_length,
-    mutation::{delete_array_like_property, set_array_like_property},
-    species::{array_species_create, create_data_property_or_throw},
+    mutation::{
+        delete_array_like_index_property, set_array_like_index_property, set_array_like_property,
+    },
+    species::{array_species_create, create_index_data_property_or_throw},
 };
 
 const MAX_SAFE_INTEGER_LENGTH: usize = 9_007_199_254_740_991;
@@ -53,7 +55,7 @@ pub(crate) fn native_array_prototype_splice(
         env,
     )?;
     for (offset, item) in items.iter().cloned().enumerate() {
-        set_array_like_property(receiver.clone(), (start + offset).to_string(), item, env)?;
+        set_array_like_index_property(receiver.clone(), start + offset, item, env)?;
     }
     set_array_like_property(
         receiver,
@@ -169,14 +171,10 @@ fn splice_removed_elements(
 ) -> Result<Value, RuntimeError> {
     let removed = array_species_create(receiver.clone(), delete_count, "splice", env)?;
     for offset in 0..delete_count {
-        let key = (start + offset).to_string();
-        if has_property(receiver.clone(), env, &key)? {
-            create_data_property_or_throw(
-                removed.clone(),
-                offset.to_string(),
-                property_value(receiver.clone(), &key, env)?,
-                env,
-            )?;
+        if let Some(value) =
+            crate::property::get_present_index_property(&receiver, start + offset, env)?
+        {
+            create_index_data_property_or_throw(removed.clone(), offset, value, env)?;
         }
     }
     set_array_like_property(
@@ -199,28 +197,32 @@ fn move_splice_tail(
     match item_count.cmp(&delete_count) {
         std::cmp::Ordering::Less => {
             for index in start..(length - delete_count) {
-                let from = (index + delete_count).to_string();
-                let to = (index + item_count).to_string();
-                if has_property(receiver.clone(), env, &from)? {
-                    let value = property_value(receiver.clone(), &from, env)?;
-                    set_array_like_property(receiver.clone(), to, value, env)?;
+                let to = index + item_count;
+                if let Some(value) = crate::property::get_present_index_property(
+                    &receiver,
+                    index + delete_count,
+                    env,
+                )? {
+                    set_array_like_index_property(receiver.clone(), to, value, env)?;
                 } else {
-                    delete_array_like_property(receiver.clone(), &to, env)?;
+                    delete_array_like_index_property(receiver.clone(), to, env)?;
                 }
             }
             for index in (length - delete_count + item_count)..length {
-                delete_array_like_property(receiver.clone(), &index.to_string(), env)?;
+                delete_array_like_index_property(receiver.clone(), index, env)?;
             }
         }
         std::cmp::Ordering::Greater => {
             for index in (start..(length - delete_count)).rev() {
-                let from = (index + delete_count).to_string();
-                let to = (index + item_count).to_string();
-                if has_property(receiver.clone(), env, &from)? {
-                    let value = property_value(receiver.clone(), &from, env)?;
-                    set_array_like_property(receiver.clone(), to, value, env)?;
+                let to = index + item_count;
+                if let Some(value) = crate::property::get_present_index_property(
+                    &receiver,
+                    index + delete_count,
+                    env,
+                )? {
+                    set_array_like_index_property(receiver.clone(), to, value, env)?;
                 } else {
-                    delete_array_like_property(receiver.clone(), &to, env)?;
+                    delete_array_like_index_property(receiver.clone(), to, env)?;
                 }
             }
         }

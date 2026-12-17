@@ -43,7 +43,11 @@ pub(crate) fn define_array_prototype_property(
                 .collect();
             indices.sort_unstable_by(|a, b| b.cmp(a));
             for index in indices {
-                if !object.delete_own_property(&index.to_string()) {
+                let deleted = u32::try_from(index).map_or_else(
+                    |_| object.delete_own_property(&index.to_string()),
+                    |idx| object.delete_own_index_property(idx),
+                );
+                if !deleted {
                     next.value = Value::number((index as f64) + 1.0);
                     next.writable = writable;
                     object.define_property("length".into(), next);

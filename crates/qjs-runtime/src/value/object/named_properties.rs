@@ -287,6 +287,66 @@ impl ObjectRef {
         };
         self.delete_key(&lease)
     }
+    pub(crate) fn own_index_property(&self, index: u32) -> Option<Property> {
+        if !self.has_own_index_property() {
+            return None;
+        }
+        if self.0.flag(super::flags::STRING_INDICES)
+            && let Some(s) = self.string_data()
+            && let Some(unit) = s.unit_at(index as usize)
+        {
+            return Some(Property::data(
+                Value::string(crate::JsString::from_code_unit(unit)),
+                true,
+                false,
+                false,
+            ));
+        }
+        let mut buf = [0_u8; 16];
+        let text = crate::PropertyKey::format_u32_stack(index, &mut buf);
+        self.own_property(text)
+    }
+
+    pub(crate) fn has_own_index_property_at(&self, index: u32) -> bool {
+        if !self.has_own_index_property() {
+            return false;
+        }
+        if self.0.flag(super::flags::STRING_INDICES)
+            && self
+                .string_data()
+                .is_some_and(|s| (index as usize) < s.len_units())
+        {
+            return true;
+        }
+        let mut buf = [0_u8; 16];
+        let text = crate::PropertyKey::format_u32_stack(index, &mut buf);
+        self.has_own_property(text)
+    }
+
+    pub(crate) fn delete_own_index_property(&self, index: u32) -> bool {
+        if self.0.flag(super::flags::STRING_INDICES)
+            && self
+                .string_data()
+                .is_some_and(|s| (index as usize) < s.len_units())
+        {
+            return false;
+        }
+        if self.0.index_property_count.get() == 0 {
+            return true;
+        }
+        let mut buf = [0_u8; 16];
+        let text = crate::PropertyKey::format_u32_stack(index, &mut buf);
+        self.delete_own_property(text)
+    }
+
+    pub(crate) fn define_index_property(&self, index: u32, property: Property) {
+        let mut buf = [0_u8; 16];
+        let text = crate::PropertyKey::format_u32_stack(index, &mut buf);
+        let domain = self.domain();
+        let lease = domain.find(text).unwrap_or_else(|| domain.intern(text));
+        self.define_key(&lease, property);
+    }
+
     pub(crate) fn own_property_symbols(&self) -> Vec<ObjectRef> {
         self.0
             .properties

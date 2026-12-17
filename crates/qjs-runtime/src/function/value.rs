@@ -44,6 +44,9 @@ enum InstanceFieldKey {
 impl InstanceFieldInitializer {
     pub(crate) fn new(key: PropertyKey, initializer: Option<Function>) -> Self {
         let key = match key {
+            PropertyKey::Index(idx) => {
+                InstanceFieldKey::String(PropertyKey::index_to_js_string(idx))
+            }
             PropertyKey::String(key) => InstanceFieldKey::String(key),
             PropertyKey::Symbol(symbol) => InstanceFieldKey::Symbol(symbol),
         };

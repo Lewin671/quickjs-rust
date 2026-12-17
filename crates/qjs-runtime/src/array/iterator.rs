@@ -181,9 +181,9 @@ pub(crate) fn native_array_iterator_next(
         ));
     }
 
-    // Fast dense-array and TypedArray element access: avoids formatting
-    // `index.to_string()` and string-keyed `"length"` / element property
-    // lookups when direct dense storage answers the spec steps identically.
+    // Fast dense-array and TypedArray element access: avoids string-keyed
+    // `"length"` and generic property lookups when direct dense storage
+    // answers the spec steps identically.
     if let crate::ValueView::Array(array) = slots.target.view() {
         let length = array.len();
         if slots.next_index >= length {
@@ -201,12 +201,12 @@ pub(crate) fn native_array_iterator_next(
             ArrayIteratorKind::Key => key,
             ArrayIteratorKind::Value => match array.direct_dense_index_fast(index) {
                 Some(v) => v,
-                None => property_value(slots.target, &index.to_string(), env)?,
+                None => crate::property::property_index_value(slots.target, index, env)?,
             },
             ArrayIteratorKind::KeyValue => {
                 let v = match array.direct_dense_index_fast(index) {
                     Some(v) => v,
-                    None => property_value(slots.target, &index.to_string(), env)?,
+                    None => crate::property::property_index_value(slots.target, index, env)?,
                 };
                 Value::array(ArrayRef::new(env.realm(), vec![key, v]))
             }
@@ -263,9 +263,11 @@ pub(crate) fn native_array_iterator_next(
     let key = Value::number(index as f64);
     let value = match slots.kind {
         ArrayIteratorKind::Key => key,
-        ArrayIteratorKind::Value => property_value(slots.target, &index.to_string(), env)?,
+        ArrayIteratorKind::Value => {
+            crate::property::property_index_value(slots.target, index, env)?
+        }
         ArrayIteratorKind::KeyValue => {
-            let value = property_value(slots.target, &index.to_string(), env)?;
+            let value = crate::property::property_index_value(slots.target, index, env)?;
             Value::array(ArrayRef::new(env.realm(), vec![key, value]))
         }
     };

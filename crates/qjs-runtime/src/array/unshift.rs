@@ -1,8 +1,11 @@
-use crate::{RuntimeError, Value, has_property, property_value};
+use crate::{RuntimeError, Value, property::get_present_index_property};
 
 use super::{
     array_like::array_like_length,
-    mutation::{delete_array_like_property_with_error, set_array_like_property_with_error},
+    mutation::{
+        delete_array_like_index_property_with_error, set_array_like_index_property_with_error,
+        set_array_like_property_with_error,
+    },
 };
 
 const MAX_SAFE_INTEGER_LENGTH: usize = 9_007_199_254_740_991;
@@ -37,18 +40,16 @@ pub(crate) fn native_array_prototype_unshift(
 
     if argument_count > 0 {
         for index in (0..length).rev() {
-            let from = index.to_string();
-            let to = (index + argument_count).to_string();
-            if has_property(receiver.clone(), env, &from)? {
-                let value = property_value(receiver.clone(), &from, env)?;
-                unshift_set_property(receiver.clone(), &to, value, env)?;
+            let to = index + argument_count;
+            if let Some(value) = get_present_index_property(&receiver, index, env)? {
+                unshift_set_property(receiver.clone(), to, value, env)?;
             } else {
-                unshift_delete_property(receiver.clone(), &to, env)?;
+                unshift_delete_property(receiver.clone(), to, env)?;
             }
         }
 
         for (index, value) in argument_values.iter().cloned().enumerate() {
-            unshift_set_property(receiver.clone(), &index.to_string(), value, env)?;
+            unshift_set_property(receiver.clone(), index, value, env)?;
         }
     }
 
@@ -58,19 +59,19 @@ pub(crate) fn native_array_prototype_unshift(
 
 fn unshift_set_property(
     receiver: Value,
-    key: &str,
+    index: usize,
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<(), RuntimeError> {
-    set_array_like_property_with_error(receiver, key.to_owned(), value, env, unshift_property_error)
+    set_array_like_index_property_with_error(receiver, index, value, env, unshift_property_error)
 }
 
 fn unshift_delete_property(
     receiver: Value,
-    key: &str,
+    index: usize,
     env: &mut crate::context::Context<'_>,
 ) -> Result<(), RuntimeError> {
-    delete_array_like_property_with_error(receiver, key, env, unshift_delete_error)
+    delete_array_like_index_property_with_error(receiver, index, env, unshift_delete_error)
 }
 
 fn unshift_set_length(
