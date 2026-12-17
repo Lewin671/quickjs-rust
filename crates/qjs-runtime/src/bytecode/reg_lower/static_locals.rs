@@ -168,6 +168,11 @@ impl StaticLocalProof {
                 excluded |= 1_u128 << slot;
             }
         }
+        for (slot, local) in locals.iter().enumerate().take(128) {
+            if !local.compiler_temporary && local.name.starts_with("\0class_") {
+                excluded |= 1_u128 << slot;
+            }
+        }
         if let Some(slot) = plan.arguments_slot {
             if slot < 128 {
                 excluded |= 1_u128 << slot;

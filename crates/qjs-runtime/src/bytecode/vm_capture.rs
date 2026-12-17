@@ -57,13 +57,42 @@ impl Vm<'_, '_> {
                 || self.runtime.binding_debug.poisoning())
         {
             let ip = self.ip();
-            let scope = self
-                .current_bytecode()
-                .binding_plan
-                .pc_scopes
-                .get(ip.saturating_sub(1))
-                .copied();
-            self.set_binding_scope(scope);
+            let bc = self.current_bytecode();
+            let scope = bc.binding_plan.pc_scopes.get(ip.saturating_sub(1)).copied();
+            let debug_or_dynamic = self.runtime.binding_debug.forcing()
+                || self.runtime.binding_debug.poisoning()
+                || bc.has_dynamic_scope_tree();
+            let in_reenterable_inner = scope.is_some_and(|mut id| {
+                let scopes = &bc.binding_plan.scopes;
+                loop {
+                    if matches!(
+                        scopes[id.0].kind,
+                        crate::binding::ScopeKind::Block
+                            | crate::binding::ScopeKind::Catch
+                            | crate::binding::ScopeKind::Loop
+                            | crate::binding::ScopeKind::ClassName
+                    ) {
+                        return true;
+                    }
+                    let Some(parent) = scopes[id.0].parent else {
+                        return false;
+                    };
+                    id = parent;
+                }
+            });
+            let statically_expected_cell = bc.binding_plan.cell_slots.binary_search(&slot).is_ok()
+                || (!bc.locals[slot].compiler_temporary
+                    && bc.locals[slot].name.starts_with("\0class_"))
+                || bc
+                    .binding_plan
+                    .realm_lexical_slots
+                    .get(slot)
+                    .copied()
+                    .unwrap_or(false)
+                || (bc.global_scope && bc.locals[slot].hoisted);
+            if debug_or_dynamic || in_reenterable_inner || !statically_expected_cell {
+                self.set_binding_scope(scope);
+            }
         }
         self.active.slow_flags |= super::vm::SLOW_AUTHORITY
             | if self.has_binding_scope() {

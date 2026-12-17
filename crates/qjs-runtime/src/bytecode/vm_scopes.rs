@@ -57,7 +57,10 @@ impl Vm<'_, '_> {
         let authority_before = self.active.authoritative_slots;
         let owner = self.clone_current_bytecode();
         let scopes = &owner.binding_plan.scopes;
-        if self.runtime.binding_debug.poisoning() {
+        let poisoning = self.runtime.binding_debug.poisoning();
+        let can_release_inner =
+            !poisoning && !self.runtime.binding_debug.forcing() && !owner.has_dynamic_scope_tree();
+        if poisoning || can_release_inner {
             let mut exited = Some(previous);
             while let Some(id) = exited {
                 let mut target = Some(next);
@@ -81,9 +84,14 @@ impl Vm<'_, '_> {
                         if owner.locals[slot].from_env || owner.locals[slot].compiler_temporary {
                             continue;
                         }
-                        // A released private slot has no observer. Escaped
-                        // cells and leases retain their own storage untouched.
-                        self.set_local(slot, crate::Value::number(f64::NAN));
+                        if !poisoning && self.local_upvalue_cell(slot).is_none() {
+                            continue;
+                        }
+                        if poisoning {
+                            // A released private slot has no observer. Escaped
+                            // cells and leases retain their own storage untouched.
+                            self.set_local(slot, crate::Value::number(f64::NAN));
+                        }
                         self.clear_local_slot(slot);
                         if let Some(cold) = self.cold_opt_mut()
                             && let Some(route) = cold.local_upvalues.get_mut(slot)
@@ -147,8 +155,59 @@ impl Vm<'_, '_> {
             }
         }
         self.recompute_fast_local_masks();
-        self.set_binding_scope(Some(next));
-        self.active.slow_flags |= super::vm::SLOW_SCOPES;
+        let keep_binding_scope = if can_release_inner {
+            let has_unexpected_live_cell = self.cold().is_some_and(|cold| {
+                cold.local_upvalues.iter().enumerate().any(|(slot, route)| {
+                    route.is_some()
+                        && owner.binding_plan.cell_slots.binary_search(&slot).is_err()
+                        && (owner.locals[slot].compiler_temporary
+                            || !owner.locals[slot].name.starts_with("\0class_"))
+                        && !owner
+                            .binding_plan
+                            .realm_lexical_slots
+                            .get(slot)
+                            .copied()
+                            .unwrap_or(false)
+                        && !(owner.global_scope && owner.locals[slot].hoisted)
+                })
+            });
+            let mut active_inner = has_unexpected_live_cell;
+            let mut scan = (!active_inner).then_some(next);
+            while let Some(id) = scan {
+                if matches!(
+                    scopes[id.0].kind,
+                    ScopeKind::Block | ScopeKind::Catch | ScopeKind::Loop | ScopeKind::ClassName
+                ) {
+                    let has_live_route = scopes[id.0].declarations.iter().any(|binding| {
+                        let slot = owner.binding_plan.bindings[binding.0].slot.0;
+                        !owner.locals[slot].from_env
+                            && !owner.locals[slot].compiler_temporary
+                            && self.local_upvalue_cell(slot).is_some()
+                    });
+                    let has_live_instance = self.cold().is_some_and(|cold| {
+                        cold.scope_instances.borrow().as_ref().is_some_and(|inst| {
+                            inst.leases.get(id.0).is_some_and(Option::is_some)
+                                || inst.holders.get(id.0).is_some_and(Option::is_some)
+                        })
+                    });
+                    if has_live_route || has_live_instance {
+                        active_inner = true;
+                        break;
+                    }
+                }
+                scan = scopes[id.0].parent;
+            }
+            active_inner
+        } else {
+            true
+        };
+        if keep_binding_scope {
+            self.set_binding_scope(Some(next));
+            self.active.slow_flags |= super::vm::SLOW_SCOPES;
+        } else {
+            self.set_binding_scope(None);
+            self.active.slow_flags &= !super::vm::SLOW_SCOPES;
+        }
         if self.active.authoritative_slots != authority_before {
             self.active.slow_flags |= super::vm::SLOW_AUTHORITY;
         }
@@ -156,7 +215,9 @@ impl Vm<'_, '_> {
         {
             self.active.authority_changed_in_segment = true;
         }
-        self.force_binding_exposure(next);
+        if keep_binding_scope {
+            self.force_binding_exposure(next);
+        }
         self.verify_binding_authority();
     }
 

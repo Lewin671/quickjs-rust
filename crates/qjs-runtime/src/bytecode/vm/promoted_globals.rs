@@ -1535,5 +1535,31 @@ mod tests {
             ),
             Value::boolean(true)
         );
+
+        // 6. Declaring a class inside a loop must still create distinct per-iteration
+        //    inner class bindings and release inner binding_scope after the loop exits.
+        assert_eq!(
+            eval(
+                r#"
+                let ctors = [];
+                for (let i = 0; i < 3; i++) {
+                    class C {
+                        static id() { return C; }
+                        val() { return i; }
+                    }
+                    ctors.push(C);
+                }
+                let ok = ctors[0] !== ctors[1] && ctors[1] !== ctors[2]
+                    && ctors[0].id() === ctors[0]
+                    && ctors[1].id() === ctors[1]
+                    && new ctors[0]().val() === 0
+                    && new ctors[2]().val() === 2;
+                let s = 0;
+                for (let j = 0; j < 20; j++) { s += j; }
+                ok && s === 190;
+                "#
+            ),
+            Value::boolean(true)
+        );
     }
 }
