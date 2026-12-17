@@ -734,6 +734,43 @@ impl Lowerer<'_> {
             return;
         }
         self.pending_math_binary.retain(|&(b, _)| b < base_d);
+        // Defer materializing `arguments` as arg 1 of a 2-arg method call
+        // (`fn.apply(thisArg, arguments)`), so `LAZY_ARGUMENTS` frames can
+        // forward inline arguments directly without allocating an `Arguments`
+        // object while preserving exact fallback semantics if `apply` is
+        // overridden or `arguments` was already materialized/reassigned.
+        if argc == 2
+            && d == base_d + 4
+            && let Some(arg_slot) = self.plan.arguments_slot
+            && arg_slot <= usize::from(u16::MAX)
+            && matches!(
+                self.vstack[base_d + 3],
+                VirtualOp::Local { slot, .. } if usize::from(slot) == arg_slot
+            )
+        {
+            let discard_flag = if discard { 0x40 } else { 0 };
+            self.prepare_effect_below(base_d, scope);
+            for i in base_d..(base_d + 3) {
+                self.materialize_at(i, scope);
+            }
+            self.vstack.truncate(base_d);
+            let dst = self.temp(base_d);
+            self.emit(
+                RegInst::full(
+                    RegOp::CallResolvedSpread,
+                    discard_flag | crate::bytecode::reg_code::FLAG_CALL_RESOLVED_LAZY_ARGS,
+                    dst,
+                    dst,
+                    arg_slot as u16,
+                    2,
+                ),
+                scope,
+            );
+            if !discard {
+                self.vstack.push(VirtualOp::Reg { reg: dst });
+            }
+            return;
+        }
         self.lower_call_like(RegOp::CallResolved, argc, base_d, d, discard, scope);
     }
 

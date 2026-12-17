@@ -22,6 +22,20 @@ impl Vm<'_, '_> {
                 return upvalue.clone();
             }
         }
+        if (self.top_header().flags & super::frame_bank::LAZY_ARGUMENTS) != 0 {
+            let needs_lazy_args = {
+                let bc = self.current_bytecode();
+                bc.binding_plan.arguments_slot == Some(slot)
+                    || (!self.is_strict()
+                        && bc.locals.get(slot).is_some_and(|local| local.parameter))
+            };
+            if needs_lazy_args {
+                self.ensure_lazy_arguments_materialized();
+                if let Some(upvalue) = self.local_upvalue_cell(slot) {
+                    return upvalue.clone();
+                }
+            }
+        }
         // Materialize `ColdFrame` (clearing `CLEAN_SIMPLE | EXEC_STATIC_ACTIVE`)
         // before `take_local_slot` mutates `local_init_mask`.
         let _ = self.cold_mut();

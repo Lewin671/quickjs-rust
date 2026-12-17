@@ -914,7 +914,6 @@ pub(super) fn compute_written_ranges(
             | RegOp::CallDirectEvalSpread
             | RegOp::CallResolved
             | RegOp::CallResolvedGuardedMathUnary
-            | RegOp::CallResolvedSpread
             | RegOp::New
             | RegOp::NewSpread
             | RegOp::SuperCall
@@ -942,6 +941,12 @@ pub(super) fn compute_written_ranges(
             | RegOp::ImportCall
             | RegOp::ImportMeta => {
                 mark(inst.a);
+            }
+            RegOp::CallResolvedSpread => {
+                mark(inst.a);
+                if (inst.flags & crate::bytecode::reg_code::FLAG_CALL_RESOLVED_LAZY_ARGS) != 0 {
+                    mark(inst.b + 3);
+                }
             }
             RegOp::BinaryGlobal => {
                 if inst.imm < 2 {

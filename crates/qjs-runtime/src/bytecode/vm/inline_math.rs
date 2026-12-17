@@ -193,10 +193,11 @@ pub(in crate::bytecode) fn cold_fused_global_math(
     };
     let eff_dst = if discard { NO_REG } else { inst.a };
     let constants = reg_code.insts.constants();
-    let pristine_math = vm.realm().math_pristine_is_valid()
-        && recv
-            .as_object()
-            .is_some_and(|obj| obj.address() == vm.realm().math_object_addr());
+    let pristine_math = recv.as_object().is_some_and(|obj| {
+        obj.address() == vm.realm().math_object_addr()
+            && (vm.realm().math_pristine_is_valid()
+                || crate::context::RealmState::revalidate_math_pristine(vm.realm(), obj))
+    });
     if pristine_math {
         let arg0_opt = if (inst.flags & FLAG_FUSED_MATH_ARG0_CONST) != 0 {
             Some(constants[usize::from(inst.b)].clone())

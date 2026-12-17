@@ -821,6 +821,39 @@ pub(super) fn verify_reg_code(
                     check_written(inst.a, "CallGlobal dst");
                 }
             }
+            RegOp::CallResolvedSpread
+                if (inst.flags & crate::bytecode::reg_code::FLAG_CALL_RESOLVED_LAZY_ARGS) != 0 =>
+            {
+                assert_eq!(
+                    inst.flags & !(0x40 | crate::bytecode::reg_code::FLAG_CALL_RESOLVED_LAZY_ARGS),
+                    0,
+                    "reserved flags on lazy-args CallResolvedSpread at pc {pc}: {:#x}",
+                    inst.flags
+                );
+                assert_eq!(
+                    inst.imm, 2,
+                    "lazy-args CallResolvedSpread must have argc == 2"
+                );
+                assert!(
+                    usize::from(inst.c) < usize::from(num_locals),
+                    "lazy-args CallResolvedSpread slot out of bounds at pc {pc}"
+                );
+                assert!(
+                    usize::from(inst.b).saturating_add(4) <= usize::from(num_registers),
+                    "lazy-args CallResolvedSpread window out of bounds at pc {pc}: base={} num_registers={num_registers}",
+                    inst.b
+                );
+                check_temp_dst(inst.a, reachable, "lazy-args CallResolvedSpread dst");
+                check_written(inst.a, "lazy-args CallResolvedSpread dst");
+                check_written(inst.b + 3, "lazy-args CallResolvedSpread fallback arg1");
+            }
+            RegOp::CallResolvedSpread => {
+                assert_eq!(
+                    inst.flags, 0,
+                    "reserved flags on CallResolvedSpread at pc {pc}: {:#x}",
+                    inst.flags
+                );
+            }
             RegOp::CallResolvedGuardedMathUnary if (inst.imm & FUSED_GLOBAL_MATH_BIT) != 0 => {
                 let op_code =
                     ((inst.imm >> FUSED_GLOBAL_MATH_OP_SHIFT) & FUSED_GLOBAL_MATH_OP_MASK) as u8;

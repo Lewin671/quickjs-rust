@@ -24,6 +24,13 @@ use super::named_property_cache::NamedPropertyCache;
 /// fuses its receiver from a local slot carried in `inst.c`).
 pub(super) const NO_REG: u16 = u16::MAX;
 
+/// Flag on `RegOp::CallResolvedSpread` (`imm == 2`, `c == arguments_slot`)
+/// indicating that argument 1 (`regs[b + 3]`) was intentionally left
+/// unmaterialized so `fn.apply(thisArg, arguments)` can forward
+/// `LAZY_ARGUMENTS` directly on the out-of-dispatch cold path without
+/// allocating an `Arguments` object or touching hot `CallResolved` dispatch.
+pub(in crate::bytecode) const FLAG_CALL_RESOLVED_LAZY_ARGS: u8 = 0x80;
+
 // Flag bit layout for `RegOp::Binary` and `RegOp::BinaryConst`
 // (low 5 bits encode `BinaryOp`, 0..=24).
 pub(super) const FLAG_BIN_OP_MASK: u8 = 0x1f;

@@ -1150,11 +1150,42 @@ impl Vm<'_, '_> {
         still_entry: bool,
         flags: u32,
     ) -> Result<(), RuntimeError> {
-        if promoted == 0 && still_entry && self.runtime.active_storage.frame_cold(top_idx).is_some()
-        {
-            self.reset_global_promotion_cooldown(top_idx, flags);
+        if promoted == 0 {
+            if still_entry && self.runtime.active_storage.frame_cold(top_idx).is_some() {
+                self.reset_global_promotion_cooldown(top_idx, flags);
+            }
+            self.maybe_recover_ro_upvalue_demotes();
         }
         self.runtime.stack_policy.poll_interrupt_slow()
+    }
+
+    /// Bounded recovery for `FrameTemplate::ro_upvalue_demotes`: once a
+    /// non-promoted hot loop reaches a clean segment interrupt inside its
+    /// read-only upvalue loop span, reset the demote counter so subsequent
+    /// calls can re-enter `PROMOTE_RO_UPVALUES` instead of staying permanently
+    /// latched off after transient early writes.
+    #[cold]
+    #[inline(never)]
+    fn maybe_recover_ro_upvalue_demotes(&self) {
+        let cur_top = self.top_index();
+        let frame = &self.runtime.active_storage.frames[cur_top];
+        let base = frame.base as usize;
+        let Some(func) = self.runtime.active_storage.registers[base - PREFIX].as_function() else {
+            return;
+        };
+        let Some(bc) = func.bytecode.as_deref() else {
+            return;
+        };
+        let Some(tpl) = bc.frame_template() else {
+            return;
+        };
+        if !tpl.ro_upvalue_promotion_enabled()
+            && tpl.has_flag(super::ir::TPL_PROMOTE_RO_UPVALUES)
+            && tpl.ro_loop_min_pc <= frame.pc
+            && frame.pc <= tpl.ro_loop_max_pc
+        {
+            tpl.reset_ro_upvalue_demotes();
+        }
     }
 
     pub(super) fn pop_argument_regs(&mut self, base: u16, argc: usize) -> Vec<Value> {

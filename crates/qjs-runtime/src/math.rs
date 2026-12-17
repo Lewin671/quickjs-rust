@@ -245,6 +245,68 @@ pub(super) fn install_math(
     }
 }
 
+/// All 33 `Math.<op>` methods eligible for `FusedMathOp` inline dispatch.
+const FUSED_MATH_INTRINSICS: [(&str, NativeFunction); 33] = [
+    ("abs", NativeFunction::MathAbs),
+    ("sqrt", NativeFunction::MathSqrt),
+    ("floor", NativeFunction::MathFloor),
+    ("ceil", NativeFunction::MathCeil),
+    ("trunc", NativeFunction::MathTrunc),
+    ("round", NativeFunction::MathRound),
+    ("sin", NativeFunction::MathSin),
+    ("cos", NativeFunction::MathCos),
+    ("tan", NativeFunction::MathTan),
+    ("exp", NativeFunction::MathExp),
+    ("log", NativeFunction::MathLog),
+    ("acos", NativeFunction::MathAcos),
+    ("acosh", NativeFunction::MathAcosh),
+    ("asin", NativeFunction::MathAsin),
+    ("asinh", NativeFunction::MathAsinh),
+    ("atan", NativeFunction::MathAtan),
+    ("atanh", NativeFunction::MathAtanh),
+    ("cbrt", NativeFunction::MathCbrt),
+    ("cosh", NativeFunction::MathCosh),
+    ("expm1", NativeFunction::MathExpm1),
+    ("log1p", NativeFunction::MathLog1p),
+    ("log10", NativeFunction::MathLog10),
+    ("log2", NativeFunction::MathLog2),
+    ("sinh", NativeFunction::MathSinh),
+    ("tanh", NativeFunction::MathTanh),
+    ("sign", NativeFunction::MathSign),
+    ("fround", NativeFunction::MathFround),
+    ("clz32", NativeFunction::MathClz32),
+    ("pow", NativeFunction::MathPow),
+    ("imul", NativeFunction::MathImul),
+    ("atan2", NativeFunction::MathAtan2),
+    ("min", NativeFunction::MathMin),
+    ("max", NativeFunction::MathMax),
+];
+
+/// Verifies that every `FusedMathOp` method on `math_object` is still an own
+/// data property bound to its original intrinsic `NativeFunction` in `realm`.
+/// Harmless additions like `Math.TAU = 2 * Math.PI` keep this predicate `true`.
+#[cold]
+#[inline(never)]
+pub(crate) fn is_pristine_fused_math_object(
+    math_object: &ObjectRef,
+    realm: &crate::function::Realm,
+) -> bool {
+    FUSED_MATH_INTRINSICS.iter().all(|(name, native)| {
+        let crate::value::OwnDataPropertyRead::Data(value) =
+            math_object.own_data_property_read(name)
+        else {
+            return false;
+        };
+        matches!(
+            value.view(),
+            crate::ValueView::Function(function)
+                if function.native == Some(*native)
+                    && function.bound.is_none()
+                    && std::rc::Rc::ptr_eq(function.creation_realm(), realm)
+        )
+    })
+}
+
 fn define_math_constant(object: &ObjectRef, key: &str, value: f64) {
     object.define_property(
         key.to_owned(),

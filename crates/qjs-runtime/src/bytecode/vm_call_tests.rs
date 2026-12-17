@@ -1,0 +1,127 @@
+use super::super::compiler::compile_script;
+
+#[test]
+fn native_argument_borrows_preserve_reusable_register_capacity() {
+    let script = qjs_parser::parse_script(&"Math.max(1, 2);".repeat(40)).unwrap();
+    let code = compile_script(&script).unwrap();
+    let (mut runtime, activation) = crate::context::HostRoot::script().into_parts();
+    let creation = activation.creation_context();
+    for _ in 0..2 {
+        let activation = crate::context::ActivationContext::new(
+            creation.clone(),
+            crate::context::ExecutionMode::Script,
+        );
+        let mut vm = super::super::vm::Vm::new(&code, &mut runtime, activation).unwrap();
+        assert_eq!(vm.run().unwrap(), crate::Value::number(2.0));
+        drop(vm);
+        let storage = runtime.frame_stacks.take(false);
+        assert!(
+            storage.registers.capacity() > 0,
+            "native return discarded the caller's reusable stack storage"
+        );
+        runtime.frame_stacks.put(storage);
+    }
+}
+
+#[test]
+fn mutable_upvalue_direct_leaf_closures_update_shared_cells_and_preserve_errors() {
+    assert_eq!(
+        crate::eval(
+            "function runLet() {\
+                 let acc = 0;\
+                 const add = (x, y) => { acc += x + y; return acc; };\
+                 let last = 0;\
+                 for (let i = 0; i < 1000; i++) { last = add(i, 1); }\
+                 return acc + ':' + last;\
+             }\
+             function runVarAndMethod() {\
+                 var total = 0;\
+                 var obj = { step: 2, bump(v) { total += v + this.step; return total; } };\
+                 for (var i = 0; i < 1000; i++) { obj.bump(i); }\
+                 return total;\
+             }\
+             runLet() + '|' + runVarAndMethod();"
+        ),
+        Ok(crate::Value::string("500500:500500|501500".into()))
+    );
+
+    // TDZ on uninitialized outer `let` capture (both read and write).
+    assert_eq!(
+        crate::eval(
+            "function checkTdz() {\
+                 const readUninit = () => late;\
+                 const writeUninit = () => { late = 9; };\
+                 let rErr = false, wErr = false;\
+                 try { readUninit(); } catch (e) { rErr = e instanceof ReferenceError; }\
+                 try { writeUninit(); } catch (e) { wErr = e instanceof ReferenceError; }\
+                 let late = 4;\
+                 writeUninit();\
+                 return rErr + ':' + wErr + ':' + readUninit();\
+             }\
+             checkTdz();"
+        ),
+        Ok(crate::Value::string("true:true:9".into()))
+    );
+
+    // `const` capture throws TypeError on write while leaving binding intact.
+    assert_eq!(
+        crate::eval(
+            "function checkConst() {\
+                 const fixed = 42;\
+                 const mutate = (v) => { fixed = v; };\
+                 let threw = false;\
+                 try { mutate(99); } catch (e) { threw = e instanceof TypeError; }\
+                 return threw + ':' + fixed;\
+             }\
+             checkConst();"
+        ),
+        Ok(crate::Value::string("true:42".into()))
+    );
+
+    // Stack-overflow unwinds cleanly and leaves subsequent calls functional.
+    assert_eq!(
+        crate::eval(
+            "function checkOverflow() {\
+                 let depth = 0;\
+                 const dive = (a, b) => { depth += 1; return dive(a, b) + 1; };\
+                 let caught = false;\
+                 try { dive({ a: 1 }, { b: 2 }); } catch (e) { caught = e instanceof RangeError; }\
+                 const after = ((x) => { depth += x; return depth; })(5);\
+                 return caught && depth > 100 && after === depth;\
+             }\
+             checkOverflow();"
+        ),
+        Ok(crate::Value::boolean(true))
+    );
+}
+
+#[cfg(feature = "perf-counters")]
+#[test]
+fn mutable_upvalue_closures_take_direct_leaf_frames_and_local_reg_pool() {
+    crate::reset_counters();
+    let val = crate::eval(
+        "function driver() {\
+             let acc = 0;\
+             const add = (x, y) => { acc += x + y; return acc; };\
+             for (let i = 0; i < 1000; i++) { add(i, 1); }\
+             return acc;\
+         }\
+         driver();",
+    )
+    .unwrap();
+    assert_eq!(val, crate::Value::number(500_500.0));
+    let c = crate::counters().unwrap();
+    // `driver` creates a capturing closure (1 generic frame); all 1,000 `add`
+    // invocations enter as mutable-upvalue direct-leaf frames.
+    assert_eq!(
+        c.generic_call_frames, 1,
+        "expected only driver generic: {c:?}"
+    );
+    assert_eq!(c.direct_leaf_frames, 1000);
+    assert_eq!(c.local_slot_pool_requests, 1002);
+    assert!(
+        c.local_slot_allocations <= 3,
+        "FrameStorage should reuse register storage without re-allocating: {}",
+        c.local_slot_allocations
+    );
+}

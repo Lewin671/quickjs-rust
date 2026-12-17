@@ -92,9 +92,10 @@ pub(in crate::bytecode) const STRICT: u32 = 1 << 13;
 /// invariant in release builds: set only on frames with
 /// `(READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES)` and guaranteed to have no
 /// `binding_scope`, no `scope_cursor`, no `HAS_GLOBAL_ROOT`, no
-/// `DIRECT_EVAL_WITH_STACK`, and no `contains_direct_eval`. Cleared atomically
-/// on `demote_clean_simple_to_cold()` and on activating a binding scope or
-/// direct-eval `with` stack.
+/// `DIRECT_EVAL_WITH_STACK`, and no `contains_direct_eval`. Preserved across
+/// non-scope `ColdFrame` attachment (`demote_clean_simple_to_cold()`), and
+/// cleared atomically on activating a binding scope, direct-eval `with` stack,
+/// or mutable activation borrow.
 pub(in crate::bytecode) const FAST_CAPTURED_CELLS: u32 = 1 << 14;
 pub(crate) const LEXICAL_THIS: u32 = 1 << 15;
 pub(in crate::bytecode) const HAS_REALM_LEXICALS: u32 = 1 << 16;
@@ -690,6 +691,14 @@ impl FrameStorage {
                 aux.cold = None;
             }
         }
+    }
+
+    pub(in crate::bytecode) fn take_frame_cold(
+        &mut self,
+        idx: usize,
+    ) -> Option<Box<super::vm::ColdFrame>> {
+        let aux_idx = self.frames[idx].aux_idx();
+        self.aux_mut(aux_idx).and_then(|aux| aux.cold.take())
     }
 
     #[cold]

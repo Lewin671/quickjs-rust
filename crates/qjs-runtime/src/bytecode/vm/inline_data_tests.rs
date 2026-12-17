@@ -189,7 +189,8 @@ fn fast_captured_cells_widens_to_64_slots_and_clears_on_demotion() {
         Ok(Value::string("125,129,9".into()))
     );
 
-    // 2. Structural invariant: demote_clean_simple_to_cold() clears FAST_CAPTURED_CELLS.
+    // 2. Structural invariant: demote_clean_simple_to_cold() clears CLEAN_SIMPLE
+    //    while preserving FAST_CAPTURED_CELLS (which only clears on scope/with/eval).
     let script = qjs_parser::parse_script("let x = 1;").unwrap();
     let bytecode = crate::bytecode::compile_script(&script).unwrap();
     let (mut runtime, activation) = crate::context::HostRoot::script().into_parts();
@@ -200,9 +201,17 @@ fn fast_captured_cells_widens_to_64_slots_and_clears_on_demotion() {
     vm.top_header_mut().flags |= CLEAN_SIMPLE | FAST_CAPTURED_CELLS;
     vm.demote_clean_simple_to_cold();
     assert_eq!(vm.top_header().flags & CLEAN_SIMPLE, 0);
+    assert_ne!(vm.top_header().flags & FAST_CAPTURED_CELLS, 0);
+
+    // Setting a binding scope directly on a CLEAN_SIMPLE | FAST_CAPTURED_CELLS frame
+    // MUST clear FAST_CAPTURED_CELLS as well as CLEAN_SIMPLE.
+    vm.runtime.active_storage.set_frame_cold(top, None);
+    vm.top_header_mut().flags |= CLEAN_SIMPLE | FAST_CAPTURED_CELLS;
+    vm.set_binding_scope(Some(crate::binding::ScopeId(0)));
+    assert_eq!(vm.top_header().flags & CLEAN_SIMPLE, 0);
     assert_eq!(vm.top_header().flags & FAST_CAPTURED_CELLS, 0);
 
-    // Setting a binding scope or direct-eval with-stack also clears FAST_CAPTURED_CELLS.
+    // Setting a binding scope or direct-eval with-stack on a cold frame also clears FAST_CAPTURED_CELLS.
     vm.top_header_mut().flags |= FAST_CAPTURED_CELLS;
     vm.set_binding_scope(Some(crate::binding::ScopeId(0)));
     assert_eq!(vm.top_header().flags & FAST_CAPTURED_CELLS, 0);
@@ -1093,5 +1102,301 @@ fn captured_parameters_preserve_mapped_and_unmapped_arguments_and_shared_cells()
         Ok(Value::string(
             "9;7;1,5;3;11,11;15,15;1;1,3;11,1;1,2|18:18|012|true:42".into()
         ))
+    );
+}
+
+#[test]
+fn realm_sentinels_revalidate_on_harmless_extensions_and_respect_values_stable() {
+    let mut root = crate::context::HostRoot::script();
+    let eval_in = |root: &mut crate::context::HostRoot, src: &str| -> Value {
+        let parsed = qjs_parser::parse_script(src).expect("parses");
+        let code = crate::compile_script(&parsed).expect("compiles");
+        crate::bytecode::eval_bytecode_in_realm(
+            &code,
+            root.activation.realm(),
+            &mut root.runtime,
+            None,
+        )
+        .expect("evaluates")
+    };
+
+    // 1. Harmless extension on Math re-arms math_pristine.
+    assert_eq!(
+        eval_in(
+            &mut root,
+            "Math.TAU = 6.2831853; function f(x) { return Math.abs(x); } f(-5) + f(-3);",
+        ),
+        Value::number(8.0)
+    );
+    assert!(root.activation.realm().math_pristine_is_valid());
+
+    // 2. Real override invalidates math_pristine and runs custom method.
+    assert_eq!(
+        eval_in(
+            &mut root,
+            "const __origAbs = Math.abs; Math.abs = () => 999; f(-5);",
+        ),
+        Value::number(999.0)
+    );
+    assert!(!root.activation.realm().math_pristine_is_valid());
+
+    // 3. Restoring original method re-arms math_pristine (still values_stable).
+    assert_eq!(
+        eval_in(&mut root, "Math.abs = __origAbs; f(-7);"),
+        Value::number(7.0)
+    );
+    assert!(root.activation.realm().math_pristine_is_valid());
+
+    // 4. Exhausting prototype_values_stable() (>= 4 value writes) prevents stale caching:
+    //    a subsequent Math.abs overwrite MUST still be observed.
+    assert_eq!(
+        eval_in(
+            &mut root,
+            "Math.counter = 0; for (let i = 1; i <= 5; i++) Math.counter = i; \
+             const a = f(-4); \
+             Math.abs = () => 777; \
+             const b = f(-4); \
+             `${a}:${b}`;",
+        ),
+        Value::string("4:777".into())
+    );
+    assert!(!root.activation.realm().math_pristine_is_valid());
+
+    // 5. Harmless Array.prototype extension re-arms array_species_pristine;
+    //    real constructor override invalidates; restoring re-arms.
+    assert_eq!(
+        eval_in(
+            &mut root,
+            "Array.prototype.myHelper = function() { return this.length; }; \
+             [1, 2, 3].map(x => x * 2).join(',');",
+        ),
+        Value::string("2,4,6".into())
+    );
+    assert_eq!(
+        root.activation.realm().array_species_pristine_cached(),
+        Some(true)
+    );
+    assert_eq!(
+        eval_in(
+            &mut root,
+            "class SubArr extends Array {} \
+             const __origArrCtor = Array.prototype.constructor; \
+             Array.prototype.constructor = SubArr; \
+             const sub = [1, 2].map(x => x + 1); \
+             sub instanceof SubArr;",
+        ),
+        Value::boolean(true)
+    );
+    assert_eq!(
+        root.activation.realm().array_species_pristine_cached(),
+        Some(false)
+    );
+    assert_eq!(
+        eval_in(
+            &mut root,
+            "Array.prototype.constructor = __origArrCtor; \
+             const plain = [1, 2].map(x => x + 1); \
+             !(plain instanceof SubArr) && plain.join(',') === '2,3';",
+        ),
+        Value::boolean(true)
+    );
+    assert_eq!(
+        root.activation.realm().array_species_pristine_cached(),
+        Some(true)
+    );
+}
+
+#[test]
+fn cold_frame_preserves_lazy_arguments_and_fast_captured_cells_across_try_catch() {
+    assert_eq!(
+        crate::eval(
+            r#"
+            let shared = 10;
+            function withTryAndLazyArgs(a, b) {
+                let sum = 0;
+                try {
+                    sum += arguments.length + arguments[0] + arguments[1] + shared;
+                    shared += 1;
+                    if (a < 0) throw new Error("boom");
+                } catch (e) {
+                    sum += 100;
+                }
+                // Materialize lazily only when `b === 99`.
+                if (b === 99) {
+                    const obj = arguments;
+                    return `${sum}:${obj.length}:${obj[0]}`;
+                }
+                return `${sum}:${arguments.length}`;
+            }
+
+            function unwindLazyArgs(x, y) {
+                try {
+                    if (x === 1) throw new RangeError("unwind");
+                } finally {
+                    void arguments.length;
+                }
+                return x + y;
+            }
+            let caught = false;
+            try { unwindLazyArgs(1, 2, 3, 4); } catch (e) { caught = e instanceof RangeError; }
+
+            `${withTryAndLazyArgs(2, 3, 4)}|${withTryAndLazyArgs(-1, 5)}|${withTryAndLazyArgs(7, 99)}|${caught}|${shared}`;
+            "#
+        ),
+        Ok(Value::string("18:3|117:2|120:2:7|true|13".into()))
+    );
+}
+
+#[test]
+fn fn_apply_arguments_forwards_without_materializing_and_handles_edge_cases() {
+    // 1. Verify lowered bytecode uses FLAG_CALL_RESOLVED_LAZY_ARGS.
+    let script =
+        qjs_parser::parse_script("function wrap(a, b) { return target.apply(this, arguments); }")
+            .unwrap();
+    let bc = crate::bytecode::compile_script(&script).unwrap();
+    let wrap_bc = bc
+        .reg_code
+        .functions
+        .iter()
+        .find(|f| f.name.as_ref().is_some_and(|n| n.eq_str("wrap")))
+        .expect("compiled wrap function");
+    assert!(
+        wrap_bc.bytecode.reg_code.insts.iter().any(|inst| {
+            inst.op == crate::bytecode::reg_code::RegOp::CallResolvedSpread
+                && (inst.flags & crate::bytecode::reg_code::FLAG_CALL_RESOLVED_LAZY_ARGS) != 0
+        }),
+        "expected wrap's target.apply(this, arguments) to emit FLAG_CALL_RESOLVED_LAZY_ARGS"
+    );
+
+    // 2. End-to-end semantics: <= 8 args, > 8 args, sloppy mapped mutation,
+    //    strict no-aliasing, reassigned arguments, arguments as both thisArg and argArray,
+    //    custom .apply override, and non-callable receiver TypeError.
+    assert_eq!(
+        crate::eval(
+            r#"
+            function sumAll() {
+                let s = 0;
+                for (let i = 0; i < arguments.length; i++) s += arguments[i];
+                return `${this && this.tag ? this.tag : "none"}:${arguments.length}:${s}`;
+            }
+            function forward(a, b) {
+                return sumAll.apply(this, arguments);
+            }
+            function sloppyMutate(a, b) {
+                a = 50;
+                return sumAll.apply(this, arguments);
+            }
+            function strictNoAlias(a, b) {
+                "use strict";
+                a = 50;
+                return sumAll.apply(this, arguments);
+            }
+            function reassigned(a, b) {
+                arguments = [7, 8, 9];
+                return sumAll.apply(this, arguments);
+            }
+            function bothArgs(a, b) {
+                return (function(x, y) { return `${this.length}:${x}:${y}`; }).apply(arguments, arguments);
+            }
+            const custom = {
+                apply(thisArg, argObj) {
+                    return `custom:${thisArg}:${argObj.length}:${argObj[0]}`;
+                }
+            };
+            function callCustom(a, b) {
+                return custom.apply("ctx", arguments);
+            }
+            const nonCallable = { apply: Function.prototype.apply };
+            function callNonCallable(a) {
+                try {
+                    nonCallable.apply(null, arguments);
+                    return "no-throw";
+                } catch (e) {
+                    return e instanceof TypeError ? "TypeError" : "other";
+                }
+            }
+            const obj = { tag: "T", forward };
+            function fastNativeMapSet(m) { m.set("k", arguments); return m.get("k").length; }
+            function fastNativePush(a) { a.push(1, arguments); return a[1][1]; }
+            function fastNativeObjectIs() { return Object.is(undefined, arguments); }
+            function fastNativeCall() { return Array.isArray.call(null, arguments); }
+            [
+                obj.forward(1, 2, 3),
+                forward(1, 2, 3, 4, 5, 6, 7, 8, 9, 10),
+                sloppyMutate(1, 2, 3),
+                strictNoAlias(1, 2, 3),
+                reassigned(1, 2),
+                bothArgs(4, 5),
+                callCustom(11, 22),
+                callNonCallable(1),
+                fastNativeMapSet(new Map(), 10, 20),
+                fastNativePush([], 42),
+                fastNativeObjectIs(1),
+                fastNativeCall(1),
+            ].join("|");
+            "#
+        ),
+        Ok(Value::string(
+            "T:3:6|none:10:55|none:3:55|none:3:6|none:3:24|2:4:5|custom:ctx:2:11|TypeError|3|42|false|false".into()
+        ))
+    );
+}
+
+#[test]
+fn ro_upvalue_demotes_recovers_after_clean_hot_loop_interrupt() {
+    let script = qjs_parser::parse_script(
+        r#"
+        const factor = 3;
+        function hotLoop(n) {
+            let acc = 0;
+            for (let i = 0; i < n; i++) {
+                acc += factor;
+            }
+            return acc;
+        }
+        hotLoop;
+        "#,
+    )
+    .unwrap();
+    let code = crate::compile_script(&script).unwrap();
+    let mut root = crate::context::HostRoot::script();
+    let func_val = crate::bytecode::eval_bytecode_in_realm(
+        &code,
+        root.activation.realm(),
+        &mut root.runtime,
+        None,
+    )
+    .unwrap();
+    let func = func_val.as_function().expect("hotLoop function");
+    let tpl = func
+        .bytecode
+        .as_deref()
+        .and_then(|bc| bc.frame_template())
+        .expect("hotLoop has FrameTemplate");
+    assert!(tpl.ro_upvalue_promotion_enabled());
+
+    // Saturate ro_upvalue_demotes as if transient early writes occurred.
+    tpl.note_ro_upvalue_demote(u8::MAX);
+    assert!(!tpl.ro_upvalue_promotion_enabled());
+
+    // Arm a benign interrupt handler so loop back-edges trigger SegmentTag::Interrupt,
+    // exercising handle_segment_interrupt -> maybe_recover_ro_upvalue_demotes().
+    root.runtime
+        .stack_policy
+        .set_interrupt_handler(Some(Box::new(|| false)));
+    let call_parsed = qjs_parser::parse_script("hotLoop(2000);").unwrap();
+    let call_code = crate::compile_script(&call_parsed).unwrap();
+    let res = crate::bytecode::eval_bytecode_in_realm(
+        &call_code,
+        root.activation.realm(),
+        &mut root.runtime,
+        None,
+    )
+    .unwrap();
+    root.runtime.stack_policy.set_interrupt_handler(None);
+    assert_eq!(res, Value::number(6000.0));
+    assert!(
+        tpl.ro_upvalue_promotion_enabled(),
+        "ro_upvalue_demotes should reset after a clean hot-loop segment interrupt"
     );
 }

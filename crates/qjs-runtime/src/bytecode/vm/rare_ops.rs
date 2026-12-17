@@ -332,6 +332,9 @@ impl Vm<'_, '_> {
                 }
             }
             RegOp::CallResolvedSpread => {
+                if (inst.flags & crate::bytecode::reg_code::FLAG_CALL_RESOLVED_LAZY_ARGS) != 0 {
+                    return self.call_resolved_lazy_arguments(inst);
+                }
                 return self.call_resolved_spread(inst.a, inst.b, inst.c);
             }
             RegOp::SuperCall => {

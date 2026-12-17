@@ -39,6 +39,22 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT_REALM_UID: AtomicU64 = AtomicU64::new(1);
 
+enum MathPristineState {
+    Unset,
+    Armed(crate::value::layout::StructuralDependency, bool),
+    Unstable,
+}
+
+enum ArraySpeciesPristineState {
+    Unset,
+    Armed(
+        crate::value::layout::StructuralDependency,
+        crate::value::layout::StructuralDependency,
+        bool,
+    ),
+    Unstable,
+}
+
 pub(crate) struct RealmState {
     uid: u64,
     bindings: DynamicBindings,
@@ -75,17 +91,18 @@ pub(crate) struct RealmState {
     string_object_keys: crate::string::StringObjectKeys,
     global_this: Option<ObjectRef>,
     global_object_addr: Cell<usize>,
-    /// Address and monotonic pristine token for this realm's intrinsic `%Math%`
-    /// object (no `ObjectRef` stored here -> zero GC cycles). Invalidated in
-    /// O(1) on any property write, addition, deletion, reconfiguration, or
-    /// prototype change on `%Math%`.
+    /// Address and zero-borrow pristine token for this realm's intrinsic
+    /// `%Math%` object (no `ObjectRef` stored here -> zero GC cycles). The
+    /// primary `OnceCell` stays borrow-free on the 99.99% unmutated path; after
+    /// any mutation, cold revalidation maintains the fallback state at the end
+    /// of `RealmState`.
     math_object_addr: Cell<usize>,
     math_pristine: OnceCell<crate::value::layout::StructuralDependency>,
-    /// Monotonic pristine tokens for `(%Array.prototype%, %Array%)` proving
-    /// neither object has been mutated since realm bootstrap (so
+    /// Zero-borrow pristine tokens for `(%Array.prototype%, %Array%)` proving
     /// `Array.prototype.constructor === %Array%` and `%Array%[@@species]` is
-    /// the intrinsic getter). Holds only `StructuralDependency` (`Rc<Cell<bool>>`),
-    /// creating zero GC cycles.
+    /// the intrinsic getter. Holds only `StructuralDependency` (`Rc<Cell<bool>>`),
+    /// creating zero GC cycles; post-mutation revalidation lives in the cold
+    /// fallback fields at the end of `RealmState`.
     array_species_pristine: OnceCell<(
         crate::value::layout::StructuralDependency,
         crate::value::layout::StructuralDependency,
@@ -102,6 +119,14 @@ pub(crate) struct RealmState {
     /// dynamic-function scope) shares its parent's domain because the two
     /// exchange objects; an independent root owns a fresh one.
     property_owner: crate::value::layout::PropertyOwner,
+    /// Cold post-mutation revalidation state for `%Math%` and `Array[@@species]`.
+    /// Placed last so existing hot field offsets in `RealmState` stay unchanged,
+    /// and gated by `Cell<bool>` flags so unmutated realms never touch `RefCell`.
+    math_pristine_revalidated_valid: Cell<bool>,
+    math_pristine_revalidated: RefCell<MathPristineState>,
+    array_species_revalidated_armed: Cell<bool>,
+    array_species_unstable: Cell<bool>,
+    array_species_revalidated: RefCell<ArraySpeciesPristineState>,
 }
 
 impl RealmState {
@@ -204,6 +229,11 @@ impl RealmState {
             direct_eval_cache: RefCell::new(DirectEvalCache::default()),
             regexp_programs: RefCell::default(),
             property_owner: crate::value::layout::PropertyOwner::new(atoms.clone()),
+            math_pristine_revalidated_valid: Cell::new(false),
+            math_pristine_revalidated: RefCell::new(MathPristineState::Unset),
+            array_species_revalidated_armed: Cell::new(false),
+            array_species_unstable: Cell::new(false),
+            array_species_revalidated: RefCell::new(ArraySpeciesPristineState::Unset),
         }
     }
 
@@ -591,10 +621,65 @@ impl RealmState {
     #[inline(always)]
     pub(crate) fn math_pristine_is_valid(&self) -> bool {
         self.math_object_addr.get() != 0
-            && self
+            && (self
                 .math_pristine
                 .get()
                 .is_some_and(crate::value::layout::StructuralDependency::is_valid)
+                || (self.math_pristine_revalidated_valid.get()
+                    && self.check_revalidated_math_pristine()))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn check_revalidated_math_pristine(&self) -> bool {
+        let valid = matches!(
+            &*self.math_pristine_revalidated.borrow(),
+            MathPristineState::Armed(dep, true) if dep.is_valid()
+        );
+        if !valid {
+            self.math_pristine_revalidated_valid.set(false);
+        }
+        valid
+    }
+
+    /// Cold revalidation for `%Math%` after a structural or value mutation.
+    /// Short-circuits in O(1) once `%Math%` leaves `prototype_values_stable()`
+    /// (`>= 4` value writes) so hot loops never re-scan all 33 `Math` methods.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn revalidate_math_pristine(
+        realm: &crate::function::Realm,
+        math_object: &ObjectRef,
+    ) -> bool {
+        if realm.math_object_addr.get() != math_object.address() {
+            return false;
+        }
+        match &*realm.math_pristine_revalidated.borrow() {
+            MathPristineState::Unstable => return false,
+            MathPristineState::Armed(dep, pristine) if dep.is_valid() => {
+                realm.math_pristine_revalidated_valid.set(*pristine);
+                return *pristine;
+            }
+            MathPristineState::Unset | MathPristineState::Armed(..) => {}
+        }
+        if !math_object.with_named(crate::value::layout::NamedStore::prototype_values_stable) {
+            *realm.math_pristine_revalidated.borrow_mut() = MathPristineState::Unstable;
+            realm.math_pristine_revalidated_valid.set(false);
+            return false;
+        }
+        let is_pristine = crate::math::is_pristine_fused_math_object(math_object, realm);
+        if let Some(dep) = crate::Prototype::Object(math_object.clone())
+            .enter_prototype_mode()
+            .and_then(|state| state.token())
+        {
+            *realm.math_pristine_revalidated.borrow_mut() =
+                MathPristineState::Armed(dep, is_pristine);
+            realm.math_pristine_revalidated_valid.set(is_pristine);
+        } else {
+            *realm.math_pristine_revalidated.borrow_mut() = MathPristineState::Unstable;
+            realm.math_pristine_revalidated_valid.set(false);
+        }
+        is_pristine
     }
 
     pub(crate) fn initialize_array_species_pristine(
@@ -606,10 +691,77 @@ impl RealmState {
     }
 
     #[inline(always)]
-    pub(crate) fn array_species_pristine_is_valid(&self) -> bool {
-        self.array_species_pristine
+    pub(crate) fn array_species_pristine_cached(&self) -> Option<bool> {
+        if self
+            .array_species_pristine
             .get()
             .is_some_and(|(proto, ctor)| proto.is_valid() && ctor.is_valid())
+        {
+            return Some(true);
+        }
+        if !self.array_species_revalidated_armed.get() {
+            return None;
+        }
+        self.check_revalidated_array_species_pristine()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn check_revalidated_array_species_pristine(&self) -> Option<bool> {
+        match &*self.array_species_revalidated.borrow() {
+            ArraySpeciesPristineState::Armed(proto, ctor, pristine)
+                if proto.is_valid() && ctor.is_valid() =>
+            {
+                Some(*pristine)
+            }
+            _ => {
+                self.array_species_revalidated_armed.set(false);
+                None
+            }
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn array_species_pristine_is_unstable(&self) -> bool {
+        self.array_species_unstable.get()
+    }
+
+    /// Cold re-arm for `(%Array.prototype%, %Array%)` species sentinel after a
+    /// live semantic check. Latches `Unstable` once either object leaves
+    /// `prototype_values_stable()` so repeated checks skip `enter_prototype_mode()`.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn rearm_array_species_pristine(&self, prototype: &ObjectRef, is_pristine: bool) {
+        let Some(ctor) = self.intrinsic_constructor(super::IntrinsicConstructor::Array) else {
+            *self.array_species_revalidated.borrow_mut() = ArraySpeciesPristineState::Unstable;
+            self.array_species_revalidated_armed.set(false);
+            self.array_species_unstable.set(true);
+            return;
+        };
+        let proto_stable =
+            prototype.with_named(crate::value::layout::NamedStore::prototype_values_stable);
+        let ctor_stable = ctor.with_named(|store| {
+            store.is_some_and(crate::value::layout::NamedStore::prototype_values_stable)
+        });
+        if proto_stable
+            && ctor_stable
+            && let (Some(proto_dep), Some(ctor_dep)) = (
+                crate::Prototype::Object(prototype.clone())
+                    .enter_prototype_mode()
+                    .and_then(|state| state.token()),
+                crate::Prototype::Function(ctor)
+                    .enter_prototype_mode()
+                    .and_then(|state| state.token()),
+            )
+        {
+            *self.array_species_revalidated.borrow_mut() =
+                ArraySpeciesPristineState::Armed(proto_dep, ctor_dep, is_pristine);
+            self.array_species_revalidated_armed.set(true);
+        } else {
+            *self.array_species_revalidated.borrow_mut() = ArraySpeciesPristineState::Unstable;
+            self.array_species_revalidated_armed.set(false);
+            self.array_species_unstable.set(true);
+        }
     }
 
     pub(crate) fn cached_direct_eval_bytecode(

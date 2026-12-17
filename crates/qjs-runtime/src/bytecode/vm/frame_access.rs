@@ -1017,9 +1017,8 @@ impl<'a> Vm<'a, '_> {
         if scope.is_some() {
             if (self.top_header().flags & CLEAN_SIMPLE) != 0 {
                 self.demote_clean_simple_to_cold();
-            } else {
-                self.top_header_mut().flags &= !FAST_CAPTURED_CELLS;
             }
+            self.top_header_mut().flags &= !FAST_CAPTURED_CELLS;
         }
         self.active.set_binding_scope(scope);
     }
@@ -1149,19 +1148,19 @@ impl<'a> Vm<'a, '_> {
         }
         let top = self.top_index();
         self.migrate_special_template_state_to_cold(top, &mut cold);
-        self.runtime.active_storage.frames[top].flags &= !(CLEAN_SIMPLE
-            | FAST_CAPTURED_CELLS
-            | PROMOTE_RO_UPVALUES
-            | EXEC_STATIC_ACTIVE
-            | HAS_INLINE_CELLS
-            | LAZY_ARGUMENTS);
+        // Preserve `FAST_CAPTURED_CELLS` (its invariant depends only on absence
+        // of dynamic scopes / `with` / direct eval, never on `CLEAN_SIMPLE`) and
+        // `LAZY_ARGUMENTS` (which stays deferred until `arguments` or a sloppy
+        // mapped parameter is actually materialized).
+        self.runtime.active_storage.frames[top].flags &=
+            !(CLEAN_SIMPLE | PROMOTE_RO_UPVALUES | EXEC_STATIC_ACTIVE | HAS_INLINE_CELLS);
         self.runtime.active_storage.frames[top].active_ptr = std::ptr::null_mut();
         self.runtime.active_storage.set_frame_cold(top, Some(cold));
     }
 
-    /// Migrates any `HAS_INLINE_CELLS` cells and/or `LAZY_ARGUMENTS` raw-arg
-    /// tail on frame `top` into `cold`, clearing `prefix[3]` / raw-arg tail and
-    /// stripping `HAS_INLINE_CELLS | LAZY_ARGUMENTS` from `frames[top].flags`.
+    /// Migrates any `HAS_INLINE_CELLS` cells on frame `top` into `cold`,
+    /// clearing `prefix[3]` and stripping `HAS_INLINE_CELLS` from
+    /// `frames[top].flags`. `LAZY_ARGUMENTS` stays deferred until demanded.
     #[cold]
     #[inline(never)]
     pub(in crate::bytecode) fn migrate_special_template_state_to_cold(
@@ -1194,11 +1193,6 @@ impl<'a> Vm<'a, '_> {
                 self.runtime.active_storage.cell_top = cell_base;
             }
             self.runtime.active_storage.frames[top].flags &= !HAS_INLINE_CELLS;
-        }
-
-        if (flags & LAZY_ARGUMENTS) != 0 {
-            self.materialize_lazy_arguments_into_cold(top, cold);
-            self.runtime.active_storage.frames[top].flags &= !LAZY_ARGUMENTS;
         }
     }
 
@@ -1272,8 +1266,12 @@ impl<'a> Vm<'a, '_> {
             self.active.authoritative_slots &= !bit;
             self.active.local_init_mask &= !bit;
         }
-        self.active
-            .recompute_fast_local_masks(bc.mutable_mask(), bc.locals.len(), false);
+        let direct_eval_with = self.direct_eval_with_stack();
+        self.active.recompute_fast_local_masks(
+            bc.mutable_mask(),
+            bc.locals.len(),
+            direct_eval_with,
+        );
         cold.local_init_mask = self.active.local_init_mask;
         cold.authoritative_slots = self.active.authoritative_slots;
         cold.initialized_mutable_slots = self.active.initialized_mutable_slots;
@@ -1287,8 +1285,25 @@ impl<'a> Vm<'a, '_> {
     #[inline(always)]
     pub(in crate::bytecode) fn ensure_lazy_arguments_materialized(&mut self) {
         if (self.top_header().flags & LAZY_ARGUMENTS) != 0 {
+            self.materialize_lazy_arguments_now();
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn materialize_lazy_arguments_now(&mut self) {
+        let top = self.top_index();
+        if self.runtime.active_storage.frame_cold(top).is_none() {
             self.demote_clean_simple_to_cold();
         }
+        let mut cold = self
+            .runtime
+            .active_storage
+            .take_frame_cold(top)
+            .expect("cold frame just ensured");
+        self.materialize_lazy_arguments_into_cold(top, &mut cold);
+        self.runtime.active_storage.frames[top].flags &= !LAZY_ARGUMENTS;
+        self.runtime.active_storage.set_frame_cold(top, Some(cold));
     }
 
     /// Saves hot `self.active` state back into the active top frame's header or

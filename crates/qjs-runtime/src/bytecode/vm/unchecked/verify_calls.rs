@@ -392,6 +392,46 @@ pub(super) fn verify_call_or_method_inst(
                 });
             }
         },
+        RegOp::CallResolvedSpread
+            if (inst.flags & crate::bytecode::reg_code::FLAG_CALL_RESOLVED_LAZY_ARGS) != 0 =>
+        {
+            if (inst.flags & !(0x40 | crate::bytecode::reg_code::FLAG_CALL_RESOLVED_LAZY_ARGS)) != 0
+            {
+                return Err(VerifyError::InvalidCallFlags {
+                    pc,
+                    op: inst.op,
+                    flags: inst.flags,
+                });
+            }
+            if inst.imm != 2 {
+                return Err(VerifyError::InvalidCallArgc {
+                    pc,
+                    op: inst.op,
+                    argc: inst.imm.min(u32::from(u8::MAX)) as u8,
+                });
+            }
+            if inst.a != NO_REG && inst.a >= num_registers {
+                return Err(VerifyError::RegOutOfBounds {
+                    pc,
+                    reg: inst.a,
+                    num_registers,
+                });
+            }
+            if usize::from(inst.b).saturating_add(4) > usize::from(num_registers) {
+                return Err(VerifyError::RegOutOfBounds {
+                    pc,
+                    reg: inst.b.saturating_add(3),
+                    num_registers,
+                });
+            }
+        }
+        RegOp::CallResolvedSpread if inst.flags != 0 => {
+            return Err(VerifyError::InvalidCallFlags {
+                pc,
+                op: inst.op,
+                flags: inst.flags,
+            });
+        }
         RegOp::CallDirectEval
         | RegOp::CallSpread
         | RegOp::CallDirectEvalSpread

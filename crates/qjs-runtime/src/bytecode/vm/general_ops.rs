@@ -390,7 +390,7 @@ impl Vm<'_, '_> {
     }
 
     #[inline]
-    pub(super) fn load_local_arg_for_call(
+    pub(in crate::bytecode) fn load_local_arg_for_call(
         &mut self,
         slot: usize,
     ) -> Result<Option<Value>, RuntimeError> {

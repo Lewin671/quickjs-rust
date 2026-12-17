@@ -93,32 +93,42 @@ fn species_is_intrinsic_array_with_species(
     if !array.uses_prototype_object(prototype) {
         return false;
     }
-    if realm.array_species_pristine_is_valid() {
-        return true;
+    if let Some(pristine) = realm.array_species_pristine_cached() {
+        return pristine;
     }
-    let crate::value::OwnDataPropertyRead::Data(constructor) =
-        prototype.own_data_property_read("constructor")
-    else {
-        return false;
-    };
-    let Some(constructor) = constructor.into_function() else {
-        return false;
-    };
-    if constructor.native != Some(crate::NativeFunction::Array) || constructor.bound.is_some() {
-        return false;
+    let is_pristine = (|| {
+        let crate::value::OwnDataPropertyRead::Data(constructor) =
+            prototype.own_data_property_read("constructor")
+        else {
+            return false;
+        };
+        let Some(constructor) = constructor.into_function() else {
+            return false;
+        };
+        if constructor.native != Some(crate::NativeFunction::Array)
+            || constructor.bound.is_some()
+            || !std::rc::Rc::ptr_eq(constructor.creation_realm(), realm)
+        {
+            return false;
+        }
+        let Some(species) = lookup_species() else {
+            return false;
+        };
+        constructor
+            .own_symbol_property(&species)
+            .is_some_and(|property| {
+                matches!(
+                    property.getter().as_ref().map(|v| v.view()),
+                    Some(crate::ValueView::Function(getter))
+                        if getter.native == Some(crate::NativeFunction::SpeciesGetter)
+                            && getter.bound.is_none()
+                )
+            })
+    })();
+    if !realm.array_species_pristine_is_unstable() {
+        realm.rearm_array_species_pristine(prototype, is_pristine);
     }
-    let Some(species) = lookup_species() else {
-        return false;
-    };
-    constructor
-        .own_symbol_property(&species)
-        .is_some_and(|property| {
-            matches!(
-                property.getter().as_ref().map(|v| v.view()),
-                Some(crate::ValueView::Function(getter))
-                    if getter.native == Some(crate::NativeFunction::SpeciesGetter)
-            )
-        })
+    is_pristine
 }
 
 fn default_array_species_create(
