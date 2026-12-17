@@ -160,13 +160,48 @@ mod tests {
     fn dynamic_new_branches_use_private_maps_but_repeated_and_static_paths_share() {
         let domain = crate::property::atom::AtomDomain::new();
         let _owner = super::super::super::layout::PropertyOwner::new(domain.clone());
+        let min_len = super::super::super::layout::DYNAMIC_DICTIONARY_MIN_LEN;
+        let prefix_keys: Vec<_> = (0..min_len)
+            .map(|i| domain.intern(&format!("p{i}")))
+            .collect();
+        let make_prefix = || {
+            let object = ObjectRef::new(HashMap::new(), &domain);
+            for key in &prefix_keys {
+                object.write_or_create_data_key(key, &Value::null(), false);
+            }
+            object
+        };
+
+        // 1. High append misses on the empty root still keep small dynamic
+        //    objects on shared shapes (no root dictionary collapse).
+        let mut root_live = Vec::new();
+        for i in 0..12 {
+            let object = ObjectRef::new(HashMap::new(), &domain);
+            object.set(format!("r{i}"), Value::null());
+            root_live.push(object);
+        }
+        let k1 = domain.intern("dyn_a");
+        let k2 = domain.intern("dyn_b");
+        let mut shared_ids = Vec::new();
+        for _ in 0..100 {
+            let object = ObjectRef::new(HashMap::new(), &domain);
+            object.write_or_create_computed_data_key(&k1, &Value::number(1.0));
+            object.write_or_create_computed_data_key(&k2, &Value::number(2.0));
+            assert!(!object.with_named(|store| store.is_dictionary()));
+            shared_ids.push(object.with_named(|store| store.layout_id()));
+        }
+        assert!(shared_ids.windows(2).all(|w| w[0] == w[1]));
+
+        // 2. Past DYNAMIC_DICTIONARY_MIN_LEN, >8 append misses on that wider
+        //    layout routes uncached computed branches to private dictionaries,
+        //    while repeated and static paths continue to share.
         let mut live = Vec::new();
         for i in 0..9 {
-            let object = ObjectRef::new(HashMap::new(), &domain);
+            let object = make_prefix();
             object.set(format!("k{i}"), Value::null());
             live.push(object);
         }
-        let object = ObjectRef::new(HashMap::new(), &domain);
+        let object = make_prefix();
         let key = domain.intern("new");
         assert!(matches!(
             object
@@ -178,13 +213,15 @@ mod tests {
         let other = domain.intern("0");
         object.write_or_create_computed_data_key(&other, &Value::null());
         object.write_or_create_computed_data_key(&key, &Value::number(2.0));
-        assert_eq!(object.own_property_names(), vec!["0", "new"]);
+        assert_eq!(object.own_property_names()[0], "0");
         assert_eq!(object.get("new"), Some(Value::number(2.0)));
-        let repeated = ObjectRef::new(HashMap::new(), &domain);
+
+        let repeated = make_prefix();
         let key = domain.intern("k0");
         repeated.write_or_create_computed_data_key(&key, &Value::null());
         assert!(!repeated.with_named(|store| store.is_dictionary()));
-        let named = ObjectRef::new(HashMap::new(), &domain);
+
+        let named = make_prefix();
         named.write_or_create_data_key(&domain.intern("stable"), &Value::null(), false);
         assert!(!named.with_named(|store| store.is_dictionary()));
     }

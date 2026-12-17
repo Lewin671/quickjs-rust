@@ -38,7 +38,13 @@ impl LayoutVersion {
         self.layout.as_ptr() == Rc::as_ptr(layout)
     }
     pub(crate) fn is_alive(&self) -> bool {
-        self.layout.strong_count() > 0
+        if self.epoch == 0 {
+            self.layout.strong_count() > 0
+        } else {
+            self.layout
+                .upgrade()
+                .is_some_and(|layout| layout.epoch.get() == self.epoch)
+        }
     }
     /// Returns the monotonic `LayoutId` iff this version guards a live,
     /// published, non-dictionary ordinary-object (`flavor == 0`) layout inside

@@ -276,8 +276,10 @@ fn symbols_follow_strings_and_duplicate_identity_keeps_first_order() {
 fn exhausted_epoch_publishes_a_new_identity_before_restarting_version() {
     let owner = owner();
     let key = owner.domain().intern("x");
+    let keep = owner.domain().intern("keep");
     let mut store = owner.empty_store();
     store.define(&key, data(1.0)).unwrap();
+    store.define(&keep, data(2.0)).unwrap();
     store.layout = Rc::new(store.layout.copied(true));
     store.set_epoch(1);
     let old = store.layout().clone();

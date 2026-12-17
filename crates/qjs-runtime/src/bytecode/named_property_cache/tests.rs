@@ -1704,3 +1704,146 @@ fn global_object_flag_refuses_write_ic_and_preserves_realm_sync_semantics() {
     );
     assert_eq!(result, Ok(Value::boolean(true)));
 }
+
+#[test]
+fn single_dictionary_epoch_churn_evicts_stale_entries_without_degrading_ic_to_mega() {
+    let domain = AtomDomain::new();
+    let _owner = crate::value::layout::PropertyOwner::new(domain.clone());
+    let key = domain.intern("x");
+
+    let shaped = ObjectRef::new(HashMap::new(), &domain);
+    shaped.set("x".into(), Value::number(1.0));
+
+    // Drive `dict` into dictionary mode with > DICTIONARY_WIDTH properties.
+    let dict = ObjectRef::new(HashMap::new(), &domain);
+    dict.set("x".into(), Value::number(10.0));
+    for i in 0..(crate::value::layout::DICTIONARY_WIDTH + 2) {
+        dict.set(format!("pad{i}"), Value::number(i as f64));
+    }
+    assert!(dict.with_named(|s| s.is_dictionary()));
+
+    let cache = NamedPropertyCache::default();
+    // Warm with both the shaped object and the dictionary object.
+    assert_eq!(
+        cache
+            .read_target(
+                NamedTarget::Object(&shaped),
+                key.js_string(),
+                Some(&key),
+                Some(&domain),
+            )
+            .and_then(ReadOutcome::value),
+        Some(Value::number(1.0))
+    );
+
+    // Mutate the dictionary's structure 20 times; each edit bumps its epoch,
+    // making its prior IC entry stale (`LayoutVersion::is_alive() == false`).
+    // The IC must replace the stale dictionary slot instead of overflowing into
+    // `Entries::Mega`.
+    for i in 0..20 {
+        let tmp = format!("churn{i}");
+        dict.set(tmp.clone(), Value::number(i as f64));
+        dict.delete_own_property(&tmp);
+        dict.set("x".into(), Value::number((100 + i) as f64));
+
+        assert_eq!(
+            cache
+                .read_target(
+                    NamedTarget::Object(&dict),
+                    key.js_string(),
+                    Some(&key),
+                    Some(&domain),
+                )
+                .and_then(ReadOutcome::value),
+            Some(Value::number((100 + i) as f64))
+        );
+        assert_eq!(
+            cache
+                .read_target(
+                    NamedTarget::Object(&shaped),
+                    key.js_string(),
+                    Some(&key),
+                    Some(&domain),
+                )
+                .and_then(ReadOutcome::value),
+            Some(Value::number(1.0))
+        );
+        assert!(
+            !matches!(cache.0.state.borrow().entries, Entries::Mega),
+            "single-dictionary epoch churn must not overflow IC site into Mega (iter {i})"
+        );
+    }
+}
+
+#[test]
+fn stale_readonly_slot0_dictionary_never_promotes_into_shared_poly_and_misreads() {
+    let domain = AtomDomain::new();
+    let _owner = crate::value::layout::PropertyOwner::new(domain.clone());
+    let key = domain.intern("x");
+
+    // 1. Live dictionary whose slot 0 is a read-only configurable own data property `"x"`.
+    let dict = ObjectRef::new(HashMap::new(), &domain);
+    dict.define_property(
+        "x".into(),
+        Property::data(Value::number(10.0), true, false, true),
+    );
+    for i in 0..(crate::value::layout::DICTIONARY_WIDTH + 2) {
+        dict.set(format!("pad{i}"), Value::number((1000 + i) as f64));
+    }
+    assert!(dict.with_named(|s| s.is_dictionary()));
+
+    // 2. Two shared objects: `ephemeral` will die (leaving a stale way before `dict`).
+    let cache = NamedPropertyCache::default();
+    let shared_a = ObjectRef::new(HashMap::new(), &domain);
+    shared_a.set("x".into(), Value::number(1.0));
+    {
+        let ephemeral = ObjectRef::new(HashMap::new(), &domain);
+        ephemeral.set("only_here".into(), Value::number(0.0));
+        ephemeral.set("x".into(), Value::number(2.0));
+        let _ = cache.read_target(
+            NamedTarget::Object(&ephemeral),
+            key.js_string(),
+            Some(&key),
+            Some(&domain),
+        );
+        let _ = cache.read_target(
+            NamedTarget::Object(&dict),
+            key.js_string(),
+            Some(&key),
+            Some(&domain),
+        );
+    }
+    // Now way 0 (`ephemeral`) is stale (dead Rc) and way 1 (`dict`) is live.
+    // Delete `"x"` on `dict`: `swap_remove` moves the last pad into slot 0 and
+    // bumps `dict`'s epoch while keeping `dict`'s `Rc<Layout>` alive.
+    assert!(dict.delete_own_property("x"));
+
+    // Record `shared_a`: way 0 is replaced and stale way 1 (`dict`) must be
+    // cleared to `Entry::empty()`, never left behind as a live-Rc pointer in SharedPoly.
+    assert_eq!(
+        cache
+            .read_target(
+                NamedTarget::Object(&shared_a),
+                key.js_string(),
+                Some(&key),
+                Some(&domain),
+            )
+            .and_then(ReadOutcome::value),
+        Some(Value::number(1.0))
+    );
+
+    // Reading `"x"` from `dict` via both direct cache lookup and `read_target`
+    // must NOT return the swapped-in `pad*` value from slot 0.
+    assert_eq!(cache.get(&dict), None);
+    assert_eq!(
+        cache
+            .read_target(
+                NamedTarget::Object(&dict),
+                key.js_string(),
+                Some(&key),
+                Some(&domain),
+            )
+            .and_then(ReadOutcome::value),
+        Some(Value::undefined())
+    );
+}

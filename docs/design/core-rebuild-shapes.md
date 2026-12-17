@@ -54,16 +54,15 @@ over 128 entries uses dictionary mode. A dictionary never records transitions;
 S1 swap-removes dictionary slots and preserves explicit order numbers, leaving
 zero order tombstones; its ID-index tombstones are compacted with bounded slack.
 
-Deleting the last appended property restores its parent shape; other deletes
-keep the private-edit policy. Re-add appends a new order position; array-index keys enumerate in numeric
+Deleting the last appended property restores its parent shape; deleting the last remaining property on a private or dictionary store re-roots to the shared empty layout. Re-add appends a new order position; array-index keys enumerate in numeric
 order, then other strings, then symbols in insertion order. Reconfiguration,
 seal/freeze and preventExtensions preserve data/accessor semantics. Seal/freeze
 use one cached bulk transition per source shape and integrity level, copying
 descriptors once and preserving per-object accessor payloads. No-op integrity
 changes copy nothing. Extensibility remains an object flag; preventExtensions
-requires no descriptor edit. Individual attribute changes also cache transitions. Computed additions retain a known live shared transition. After more than eight
-append misses at a layout, an uncached computed addition enters private dictionary
-mode. A saturating byte survives expired child edges without retaining keys. Static construction plans retain shared layouts. Computed writes reuse
+requires no descriptor edit. Individual attribute changes also cache transitions. Computed additions retain a known live shared transition. Once an object reaches 16 properties (`DYNAMIC_DICTIONARY_MIN_LEN`) and its layout has more than eight
+append misses, an uncached computed addition enters private dictionary
+mode; smaller objects and shared roots keep sharing shapes. A saturating byte survives expired child edges without retaining keys. Static construction plans retain shared layouts. Computed writes reuse
 JsString leases and consume one own-slot lookup before chain proof/creation.
 A structural mutation prepares storage first, publishes layout+slots together, then bumps
 validity; slot reuse never occurs under an unchanged dictionary version.

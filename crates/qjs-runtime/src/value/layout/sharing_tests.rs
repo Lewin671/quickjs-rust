@@ -262,23 +262,72 @@ fn repeated_noop_freeze_does_not_copy_or_change_identity() {
 #[test]
 fn expired_transition_paths_keep_pressure_without_pinning_keys() {
     let owner = owner();
-    // Real live metadata exceeds the bounded keep-alive budget. Ephemeral
-    // children can then expire between separate constructions.
+    let prefix_keys: Vec<_> = (0..DYNAMIC_DICTIONARY_MIN_LEN)
+        .map(|i| owner.domain().intern(&format!("p{i}")))
+        .collect();
+    let make_prefix = || {
+        let mut store = owner.empty_store();
+        for key in &prefix_keys {
+            store.define(key, data()).unwrap();
+        }
+        store
+    };
+    // Keep the prefix shape live while exceeding the keep-alive cache budget
+    // so ephemeral child layouts above it expire between constructions.
+    let prefix_anchor = make_prefix();
     let mut anchor = owner.empty_store();
     let long = owner.domain().intern(&"x".repeat(MAX_CACHED_BYTES + 1));
     anchor.define(&long, data()).unwrap();
     let mut expired = Vec::new();
     for i in 0..10 {
         let key = owner.domain().intern(&format!("ephemeral{i}"));
-        let mut store = owner.empty_store();
+        let mut store = make_prefix();
         store.define(&key, data()).unwrap();
         expired.push(Rc::downgrade(store.layout()));
     }
     assert!(expired.iter().all(|layout| layout.strong_count() == 0));
     let key = owner.domain().intern("next");
-    let mut next = owner.empty_store();
+    let mut next = make_prefix();
     next.lookup(&key).unwrap().define_dynamic(data());
     assert!(next.is_dictionary());
-    assert_eq!(next.keys(), [key]);
+    assert_eq!(next.keys().len(), DYNAMIC_DICTIONARY_MIN_LEN + 1);
+    assert!(next.get(&key).unwrap().is_some());
     assert!(anchor.get(&long).unwrap().is_some());
+    drop(prefix_anchor);
+}
+
+#[test]
+fn deleting_all_properties_from_dictionary_reroots_to_shared_empty_layout() {
+    let owner = owner();
+    let mut store = owner.empty_store();
+    let keys: Vec<_> = (0..(DICTIONARY_WIDTH + 4))
+        .map(|i| owner.domain().intern(&format!("k{i}")))
+        .collect();
+    for key in &keys {
+        store.define(key, data()).unwrap();
+    }
+    assert!(store.is_dictionary());
+    let dict_version = store.version();
+    assert!(!dict_version.is_shared());
+
+    for key in &keys {
+        assert!(store.lookup(key).unwrap().remove().is_some());
+    }
+    assert!(store.is_empty());
+    assert!(!store.is_dictionary());
+    assert!(store.version().is_shared());
+    assert!(!dict_version.is_alive());
+
+    // Re-adding properties transitions onto shared shapes again.
+    let fresh_a = owner.domain().intern("a");
+    let fresh_b = owner.domain().intern("b");
+    store.define(&fresh_a, data()).unwrap();
+    store.define(&fresh_b, data()).unwrap();
+    assert!(!store.is_dictionary());
+    assert!(store.version().is_shared());
+
+    let mut other = owner.empty_store();
+    other.define(&fresh_a, data()).unwrap();
+    other.define(&fresh_b, data()).unwrap();
+    assert_eq!(store.layout_id(), other.layout_id());
 }

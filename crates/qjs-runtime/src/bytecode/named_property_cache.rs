@@ -226,12 +226,12 @@ impl Entry {
     /// Returns `Some(None)` for an empty way, `Some(Some(packed_slot))` for an
     /// admitted shared-poly way, or `None` if this entry requires `Entries::Poly`.
     fn shared_poly_slot(&self) -> Option<Option<u32>> {
+        if !self.version.is_shared() {
+            return None;
+        }
         if !self.version.is_alive() {
             return (self.flags == (DATA | OWN) && self.slot == 0 && self.chain.is_none())
                 .then_some(None);
-        }
-        if !self.version.is_shared() {
-            return None;
         }
         if self.flags & (7 | OWN) == DATA | OWN
             && self.chain.is_none()
@@ -423,6 +423,11 @@ impl Entries {
                 };
                 if let Some(slot) = ways.iter_mut().find(|e| e.same_guard(&entry) || e.stale()) {
                     *slot = entry;
+                    for way in ways.iter_mut() {
+                        if way.stale() {
+                            *way = Entry::empty();
+                        }
+                    }
                     *self = Self::poly(ways, site_domain, allow_string_wrapper);
                 } else {
                     crate::diagnostics::count!(ic_poly_overflow_to_mega);

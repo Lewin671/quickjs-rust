@@ -73,6 +73,10 @@ const _: () = {
 
 const MAX_CACHED_BYTES: usize = 8 * 1024 * 1024;
 pub(crate) const DICTIONARY_WIDTH: usize = 128;
+/// Minimum own-property count before high `append_misses` on a layout routes
+/// uncached dynamic property additions into private dictionary mode. Keeps
+/// shared roots and small dynamically constructed objects on shared shapes.
+pub(crate) const DYNAMIC_DICTIONARY_MIN_LEN: usize = 16;
 /// Maximum slot index assignable by [`LayoutData::append`], enforced at slot
 /// assignment so 29-bit IC slot fields (`MONO_SLOT_MASK`) can never alias
 /// high flag bits (`MONO_WRITABLE_BIT`, `MONO_VERIFY_BIT`, `MONO_PROTO_CONST_BIT`).

@@ -188,6 +188,7 @@ impl Lookup<'_> {
                 let dictionary = self.store.layout.dictionary
                     || self.store.len() >= DICTIONARY_WIDTH
                     || (dynamic
+                        && self.store.len() >= DYNAMIC_DICTIONARY_MIN_LEN
                         && self.store.layout.append_misses.get() > 8
                         && !self.store.layout.has_transition(Transition::Append {
                             key: self.key.id(),
@@ -316,10 +317,19 @@ impl Lookup<'_> {
         {
             self.store.cold.clear();
         }
-        Rc::get_mut(&mut self.store.layout)
-            .expect("private edited layout")
-            .private_data()
-            .edit(|data| data.index.compact_if_due());
+        if self.store.is_empty() {
+            let root = self.store.layout.known_root().cloned().unwrap_or_else(|| {
+                let owner = PropertyOwner::new(self.store.domain().clone());
+                owner.empty_layout(self.store.prototype.as_ref(), self.store.layout.flavor)
+            });
+            self.store.layout = root;
+            self.store.values = ValueSlots::Empty;
+        } else {
+            Rc::get_mut(&mut self.store.layout)
+                .expect("private edited layout")
+                .private_data()
+                .edit(|data| data.index.compact_if_due());
+        }
         self.store.verify();
         Some(old)
     }
