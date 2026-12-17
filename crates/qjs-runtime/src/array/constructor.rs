@@ -937,71 +937,26 @@ fn array_from_iterable_result(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let target = match constructor {
-        Some(constructor) => construct_function(constructor.clone(), constructor, Vec::new(), env)?,
-        None => Value::array(ArrayRef::new(env.realm(), Vec::new())),
+        Some(constructor) if !is_native_array_constructor(Some(&constructor), env) => {
+            construct_function(constructor.clone(), constructor, Vec::new(), env)?
+        }
+        _ => Value::array(ArrayRef::new(env.realm(), Vec::new())),
     };
-    let iterator = call_function(iterator_method, items, Vec::new(), env, false)?;
-    let next = property_value(iterator.clone(), "next", env)?;
-    if !matches!(next.view(), crate::ValueView::Function(_)) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "Array.from iterator next method is not callable".to_owned(),
-        });
-    }
 
-    let mut index = 0usize;
-    loop {
-        let step = call_function(next.clone(), iterator.clone(), Vec::new(), env, false)?;
-        if !is_iterator_result_object(&step) {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "Array.from iterator result is not an object".to_owned(),
-            });
-        }
-        if is_truthy(&property_value(step.clone(), "done", env)?) {
-            set_array_from_length(target.clone(), index, env)?;
-            break;
-        }
-        let value = property_value(step, "value", env)?;
-        let value = match array_from_mapped_value(value, index, mapping, this_arg.clone(), env) {
-            Ok(value) => value,
-            Err(error) => {
-                let _ = close_array_from_iterator(iterator, env);
-                return Err(error);
-            }
-        };
-        if let Err(error) = create_data_property_or_throw(target.clone(), index, value, env) {
-            let _ = close_array_from_iterator(iterator, env);
-            return Err(error);
-        }
-        index += 1;
-    }
+    let mut length = 0usize;
+    crate::iterator::for_each_sync_iterable_with_method(
+        items,
+        iterator_method,
+        env,
+        |index, value, env| {
+            let value = array_from_mapped_value(value, index, mapping, this_arg.clone(), env)?;
+            create_data_property_or_throw(target.clone(), index, value, env)?;
+            length = index + 1;
+            Ok(())
+        },
+    )?;
+    set_array_from_length(target.clone(), length, env)?;
     Ok(target)
-}
-
-fn close_array_from_iterator(
-    iterator: Value,
-    env: &mut crate::context::Context<'_>,
-) -> Result<(), RuntimeError> {
-    match (property_value(iterator.clone(), "return", env)?).into_owned() {
-        crate::ValueOwned::Undefined | crate::ValueOwned::Null => Ok(()),
-        return_method @ crate::ValueOwned::Function(_) => {
-            let return_method = return_method.into_value();
-            let result = call_function(return_method, iterator, Vec::new(), env, false)?;
-            if is_iterator_result_object(&result) {
-                Ok(())
-            } else {
-                Err(RuntimeError {
-                    thrown: None,
-                    message: "Array.from iterator return result is not an object".to_owned(),
-                })
-            }
-        }
-        _ => Err(RuntimeError {
-            thrown: None,
-            message: "Array.from iterator return method is not callable".to_owned(),
-        }),
-    }
 }
 
 fn set_array_from_length(

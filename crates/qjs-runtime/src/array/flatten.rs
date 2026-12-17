@@ -1,11 +1,6 @@
-use crate::{
-    RuntimeError, Value, has_property, property_value, to_length_with_env, to_number_with_env,
-};
+use crate::{RuntimeError, Value, property_value, to_length_with_env, to_number_with_env};
 
-use super::{
-    array_like::array_like_length,
-    species::{array_species_create, create_data_property_or_throw},
-};
+use super::{array_like::array_like_length, species::array_species_create};
 
 const MAX_SAFE_LENGTH: usize = (1usize << 53) - 1;
 
@@ -58,11 +53,11 @@ pub(crate) fn native_array_prototype_flat_map(
         .unwrap_or(Value::undefined());
     let mut target_index = 0;
     for index in 0..source.length {
-        let key = index.to_string();
-        if !has_property(source.receiver.clone(), env, &key)? {
+        let Some(value) =
+            crate::property::get_present_index_property(&source.receiver, index, env)?
+        else {
             continue;
-        }
-        let value = property_value(source.receiver.clone(), &key, env)?;
+        };
         let mapped = crate::function::call_function_slice(
             &callback,
             callback_this.clone(),
@@ -102,11 +97,11 @@ fn flatten_source_into_result(
     env: &mut crate::context::Context<'_>,
 ) -> Result<usize, RuntimeError> {
     for source_index in 0..length {
-        let key = source_index.to_string();
-        if !has_property(receiver.clone(), env, &key)? {
+        let Some(value) =
+            crate::property::get_present_index_property(&receiver, source_index, env)?
+        else {
             continue;
-        }
-        let value = property_value(receiver.clone(), &key, env)?;
+        };
         if should_flatten(value.clone(), depth)? {
             let element_length = flattenable_length(value.clone(), env)?;
             target_index = flatten_source_into_result(
@@ -124,7 +119,18 @@ fn flatten_source_into_result(
                     message: "TypeError: invalid array length".to_owned(),
                 });
             }
-            create_data_property_or_throw(target.clone(), target_index.to_string(), value, env)?;
+            if !crate::property::create_index_data_property(
+                target.clone(),
+                target_index,
+                value,
+                env,
+            )? {
+                return Err(RuntimeError {
+                    thrown: None,
+                    message: "TypeError: Array.prototype.flat cannot create result property"
+                        .to_owned(),
+                });
+            }
             target_index += 1;
         }
     }
@@ -156,7 +162,12 @@ fn flatten_value_into_result(
             message: "TypeError: invalid array length".to_owned(),
         });
     }
-    create_data_property_or_throw(target, target_index.to_string(), value, env)?;
+    if !crate::property::create_index_data_property(target, target_index, value, env)? {
+        return Err(RuntimeError {
+            thrown: None,
+            message: "TypeError: Array.prototype.flat cannot create result property".to_owned(),
+        });
+    }
     Ok(target_index + 1)
 }
 

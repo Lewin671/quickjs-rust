@@ -499,7 +499,12 @@ pub(crate) fn native_typed_array_prototype_map(
         let mapped = call_callback(&iteration, value, index, env)?;
         // Set on the result routes through the typed array's element
         // coercion, matching the spec's Set(A, Pk, mappedValue, true).
-        crate::bytecode::set_object_property(result.clone(), index.to_string(), mapped, env)?;
+        if !crate::property::set_index_property(result.clone(), index, mapped, env)? {
+            return Err(RuntimeError {
+                thrown: None,
+                message: "TypeError: cannot assign typed array element".to_owned(),
+            });
+        }
     }
     Ok(result)
 }
@@ -522,7 +527,12 @@ pub(crate) fn native_typed_array_prototype_filter(
     // captured count as its only argument.
     let (result, _result_object) = typed_array_species_create(&iteration.object, kept.len(), env)?;
     for (index, value) in kept.into_iter().enumerate() {
-        crate::bytecode::set_object_property(result.clone(), index.to_string(), value, env)?;
+        if !crate::property::set_index_property(result.clone(), index, value, env)? {
+            return Err(RuntimeError {
+                thrown: None,
+                message: "TypeError: cannot assign typed array element".to_owned(),
+            });
+        }
     }
     Ok(result)
 }

@@ -755,6 +755,15 @@ fn array_from_mapped_array_of_and_define_property_stay_plain_dense() {
             99.0,
         ),
         ("let a = [1, 2, 3, 4]; a.length = 2; a;", 1usize, 2.0),
+        ("new Array(5).fill(7);", 4usize, 7.0),
+        ("[1, 2, 3].reverse();", 0usize, 3.0),
+        ("[1, 2, 3, 4].copyWithin(0, 2);", 1usize, 4.0),
+        ("[[1, 2], [3, 4]].flat();", 3usize, 4.0),
+        ("[1, 2].flatMap(x => [x, x * 10]);", 3usize, 20.0),
+        ("[3, 1, 2].toSorted();", 2usize, 3.0),
+        ("[1, 2, 3].toReversed();", 0usize, 3.0),
+        ("[1, 2, 3].toSpliced(1, 1, 9, 8);", 2usize, 8.0),
+        ("[1, 2, 3].with(1, 42);", 1usize, 42.0),
     ];
 
     for (source, index, expected) in cases {
@@ -790,5 +799,31 @@ fn array_from_mapped_array_of_and_define_property_stay_plain_dense() {
                && a.join(',') === '2,3' && b.join(',') === '3,4' && c.join(',') === '5,6';"
         ),
         Ok(Value::boolean(true))
+    );
+    assert_eq!(
+        eval(
+            "let closed = 0; \
+             let proto = Object.getPrototypeOf([].values()); \
+             let caught = false; \
+             try { \
+                 Array.from([1, 2, 3], (v, i) => { \
+                     if (i === 1) { \
+                         proto.return = function() { closed++; return { done: true }; }; \
+                         throw new Error('boom'); \
+                     } \
+                     return v; \
+                 }); \
+             } catch (e) { caught = e.message === 'boom'; } \
+             finally { delete proto.return; } \
+             caught + ':' + closed;"
+        ),
+        Ok(Value::string("true:1".to_owned().into()))
+    );
+    assert_eq!(
+        eval(
+            "let obj = Object.fromEntries([['a', 1], ['b', 2], ['c', 3]]); \
+             obj.a + ':' + obj.b + ':' + obj.c;"
+        ),
+        Ok(Value::string("1:2:3".to_owned().into()))
     );
 }

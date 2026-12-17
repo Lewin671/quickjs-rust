@@ -1,4 +1,4 @@
-use crate::{PropertyKey, RuntimeError, Value, has_property, property_value};
+use crate::{PropertyKey, RuntimeError, Value, property_value};
 
 use super::{
     array_like::array_like_length,
@@ -35,8 +35,15 @@ pub(crate) fn native_array_prototype_fill(
         .first()
         .cloned()
         .unwrap_or(Value::undefined());
+    if let crate::ValueView::Array(array) = receiver.view()
+        && array.fill_plain_dense(env, start, end, &value)
+    {
+        return Ok(receiver);
+    }
     for index in start..end {
-        set_array_like_property(receiver.clone(), index.to_string(), value.clone(), env)?;
+        if !crate::property::set_index_property(receiver.clone(), index, value.clone(), env)? {
+            return Err(copy_within_set_error());
+        }
     }
     Ok(receiver)
 }
@@ -78,6 +85,30 @@ pub(crate) fn native_array_prototype_copy_within(
         return Ok(receiver);
     }
 
+    if let crate::ValueView::Array(array) = receiver.view()
+        && let Some(true) = array.with_plain_dense_mutation(env, 0, |elements| {
+            if elements.len() != length
+                || start + count > elements.len()
+                || target + count > elements.len()
+            {
+                return false;
+            }
+            let backwards = start < target && target < start + count;
+            if backwards {
+                for offset in (0..count).rev() {
+                    elements[target + offset] = elements[start + offset].clone();
+                }
+            } else {
+                for offset in 0..count {
+                    elements[target + offset] = elements[start + offset].clone();
+                }
+            }
+            true
+        })
+    {
+        return Ok(receiver);
+    }
+
     let backwards = start < target && target < start + count;
     for offset in 0..count {
         let index = if backwards {
@@ -85,13 +116,14 @@ pub(crate) fn native_array_prototype_copy_within(
         } else {
             offset
         };
-        let source_key = (start + index).to_string();
-        let target_key = (target + index).to_string();
-        if has_property(receiver.clone(), env, &source_key)? {
-            let value = property_value(receiver.clone(), &source_key, env)?;
-            set_array_like_property(receiver.clone(), target_key, value, env)?;
+        if let Some(value) =
+            crate::property::get_present_index_property(&receiver, start + index, env)?
+        {
+            if !crate::property::set_index_property(receiver.clone(), target + index, value, env)? {
+                return Err(copy_within_set_error());
+            }
         } else {
-            delete_array_like_property(receiver.clone(), &target_key, env)?;
+            delete_array_like_property(receiver.clone(), &(target + index).to_string(), env)?;
         }
     }
     Ok(receiver)
@@ -307,35 +339,45 @@ pub(crate) fn native_array_prototype_reverse(
         return Ok(receiver);
     }
 
+    if let crate::ValueView::Array(array) = receiver.view()
+        && array
+            .with_plain_dense_mutation(env, 0, |elements| elements.reverse())
+            .is_some()
+    {
+        return Ok(receiver);
+    }
+
     for lower in 0..(length / 2) {
         let upper = length - lower - 1;
-        let lower_key = lower.to_string();
-        let upper_key = upper.to_string();
-        let lower_exists = has_property(receiver.clone(), env, &lower_key)?;
-        let lower_value = if lower_exists {
-            Some(property_value(receiver.clone(), &lower_key, env)?)
-        } else {
-            None
-        };
-        let upper_exists = has_property(receiver.clone(), env, &upper_key)?;
-        let upper_value = if upper_exists {
-            Some(property_value(receiver.clone(), &upper_key, env)?)
-        } else {
-            None
-        };
+        let lower_value = crate::property::get_present_index_property(&receiver, lower, env)?;
+        let upper_value = crate::property::get_present_index_property(&receiver, upper, env)?;
 
         match (lower_value, upper_value) {
             (Some(lower_value), Some(upper_value)) => {
-                set_array_like_property(receiver.clone(), lower_key, upper_value, env)?;
-                set_array_like_property(receiver.clone(), upper_key, lower_value, env)?;
+                if !crate::property::set_index_property(receiver.clone(), lower, upper_value, env)?
+                    || !crate::property::set_index_property(
+                        receiver.clone(),
+                        upper,
+                        lower_value,
+                        env,
+                    )?
+                {
+                    return Err(copy_within_set_error());
+                }
             }
             (Some(lower_value), None) => {
-                delete_array_like_property(receiver.clone(), &lower_key, env)?;
-                set_array_like_property(receiver.clone(), upper_key, lower_value, env)?;
+                delete_array_like_property(receiver.clone(), &lower.to_string(), env)?;
+                if !crate::property::set_index_property(receiver.clone(), upper, lower_value, env)?
+                {
+                    return Err(copy_within_set_error());
+                }
             }
             (None, Some(upper_value)) => {
-                set_array_like_property(receiver.clone(), lower_key, upper_value, env)?;
-                delete_array_like_property(receiver.clone(), &upper_key, env)?;
+                if !crate::property::set_index_property(receiver.clone(), lower, upper_value, env)?
+                {
+                    return Err(copy_within_set_error());
+                }
+                delete_array_like_property(receiver.clone(), &upper.to_string(), env)?;
             }
             (None, None) => {}
         }

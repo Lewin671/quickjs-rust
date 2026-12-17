@@ -17,6 +17,7 @@ mod helpers;
 mod protocol;
 mod zip;
 
+pub(crate) use protocol::for_each_sync_iterable_with_method;
 pub(crate) use zip::ZipState;
 
 use std::collections::HashMap;

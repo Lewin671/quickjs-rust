@@ -751,6 +751,70 @@ impl ArrayRef {
         self.with_plain_dense_mutation_with_prototype(|| realm.array_prototype(), growth, mutate)
     }
 
+    pub(crate) fn prototype_chain_intercepts_index_write(
+        &self,
+        env: &crate::context::Context<'_>,
+    ) -> bool {
+        self.prototype_chain_intercepts_index_write_with(|| crate::array_prototype(env))
+    }
+
+    fn prototype_chain_intercepts_index_write_with(
+        &self,
+        fallback_prototype: impl FnOnce() -> Option<ObjectRef>,
+    ) -> bool {
+        match self.0.prototype_override() {
+            Some(Some(Prototype::Object(prototype))) => prototype.chain_intercepts_index_write(),
+            Some(Some(_)) => true,
+            Some(None) => false,
+            None => fallback_prototype()
+                .is_none_or(|prototype| prototype.chain_intercepts_index_write()),
+        }
+    }
+
+    /// Fills `start..end` in-place when the array is plain dense or has an
+    /// implicit `new Array(n)` tail starting at or before `start`, keeping
+    /// `cold` uninitialized.
+    pub(crate) fn fill_plain_dense(
+        &self,
+        env: &crate::context::Context<'_>,
+        start: usize,
+        end: usize,
+        value: &Value,
+    ) -> bool {
+        if start >= end {
+            return true;
+        }
+        if self.0.state.frozen()
+            || self.0.state.sealed()
+            || !self.0.state.extensible()
+            || !self.0.state.length_writable()
+            || !self.0.holes_are_empty()
+            || !self.0.properties_are_empty()
+            || end > self.0.state.length()
+            || end > MAX_DENSE_STORAGE_LENGTH
+        {
+            return false;
+        }
+        let Ok(mut elements) = self.0.elements.try_borrow_mut() else {
+            return false;
+        };
+        let old_len = elements.len();
+        if start > old_len {
+            return false;
+        }
+        if end > old_len && self.prototype_chain_intercepts_index_write(env) {
+            return false;
+        }
+        let overwrite_end = end.min(old_len);
+        for slot in &mut elements[start..overwrite_end] {
+            *slot = value.clone();
+        }
+        if end > old_len {
+            elements.resize(end, value.clone());
+        }
+        true
+    }
+
     fn with_plain_dense_mutation_with_prototype<R>(
         &self,
         fallback_prototype: impl FnOnce() -> Option<ObjectRef>,
@@ -766,23 +830,8 @@ impl ArrayRef {
         {
             return None;
         }
-        if growth > 0 {
-            match self.0.prototype_override() {
-                Some(Some(Prototype::Object(prototype))) => {
-                    if prototype.chain_intercepts_index_write() {
-                        return None;
-                    }
-                }
-                Some(Some(_)) => return None,
-                Some(None) => {}
-                None => {
-                    if fallback_prototype()
-                        .is_none_or(|prototype| prototype.chain_intercepts_index_write())
-                    {
-                        return None;
-                    }
-                }
-            }
+        if growth > 0 && self.prototype_chain_intercepts_index_write_with(fallback_prototype) {
+            return None;
         }
         let mut elements = self.0.elements.try_borrow_mut().ok()?;
         if self.0.state.length() != elements.len()
@@ -1310,16 +1359,17 @@ impl ArrayRef {
     }
 
     pub(crate) fn delete_index(&self, index: usize) -> bool {
-        let key = index.to_string();
         if let Some(named) = self.0.materialized_named() {
+            let mut digits = [0_u8; std::mem::size_of::<usize>() * 3];
+            let key = format_array_index(index, &mut digits);
             let mut properties = named.borrow_mut();
             if properties
-                .get_text(&key)
+                .get_text(key)
                 .is_some_and(|property| !property.configurable)
             {
                 return false;
             }
-            properties.remove_text(&key);
+            properties.remove_text(key);
         }
         // A present dense element on a sealed/frozen array is non-configurable
         // (its descriptor is synthesized from these flags), so its deletion is

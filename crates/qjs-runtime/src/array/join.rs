@@ -58,7 +58,8 @@ pub(crate) fn native_array_prototype_to_locale_string(
     let array_like = array_like_length(this_value, "Array.prototype.toLocaleString", env)?;
     let mut parts = Vec::with_capacity(array_like.length);
     for index in 0..array_like.length {
-        let element = property_value(array_like.receiver.clone(), &index.to_string(), env)?;
+        let element =
+            crate::property::property_index_value(array_like.receiver.clone(), index, env)?;
         let part = match element.into_owned() {
             crate::ValueOwned::Null | crate::ValueOwned::Undefined => JsString::default(),
             value => {
@@ -101,7 +102,8 @@ fn array_join_array_like_seen(
         let comma = JsString::from(",");
         let mut parts = Vec::with_capacity(array_like.length);
         for index in 0..array_like.length {
-            let element = property_value(array_like.receiver.clone(), &index.to_string(), env)?;
+            let element =
+                crate::property::property_index_value(array_like.receiver.clone(), index, env)?;
             let part = match element.into_owned() {
                 crate::ValueOwned::Null | crate::ValueOwned::Undefined => JsString::default(),
                 crate::ValueOwned::Array(a) => {

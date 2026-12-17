@@ -99,12 +99,24 @@ pub(crate) fn native_array_prototype_to_reversed(
             message: "RangeError: invalid array length".to_owned(),
         });
     }
+    if let crate::ValueView::Array(array) = source.receiver.view()
+        && let Some(mut values) = array.with_dense_readable_elements(|elements| {
+            (elements.len() == source.length).then(|| elements.to_vec())
+        })
+        && let Some(values) = values.as_mut()
+    {
+        values.reverse();
+        return Ok(Value::array(ArrayRef::new(
+            env.realm(),
+            std::mem::take(values),
+        )));
+    }
     let mut values = Vec::with_capacity(source.length);
     for offset in 0..source.length {
         let from = source.length - offset - 1;
-        values.push(property_value(
+        values.push(crate::property::property_index_value(
             source.receiver.clone(),
-            &from.to_string(),
+            from,
             env,
         )?);
     }
@@ -153,19 +165,32 @@ pub(crate) fn native_array_prototype_to_spliced(
         });
     }
 
+    if let crate::ValueView::Array(array) = source.receiver.view()
+        && let Some(Some(result)) = array.with_dense_readable_elements(|elements| {
+            (elements.len() == length).then(|| {
+                let mut result = Vec::with_capacity(new_length);
+                result.extend_from_slice(&elements[..start]);
+                result.extend_from_slice(items);
+                result.extend_from_slice(&elements[start + delete_count..length]);
+                result
+            })
+        })
+    {
+        return Ok(Value::array(ArrayRef::new(env.realm(), result)));
+    }
     let mut result = Vec::with_capacity(new_length);
     for index in 0..start {
-        result.push(property_value(
+        result.push(crate::property::property_index_value(
             source.receiver.clone(),
-            &index.to_string(),
+            index,
             env,
         )?);
     }
     result.extend_from_slice(items);
     for index in start + delete_count..length {
-        result.push(property_value(
+        result.push(crate::property::property_index_value(
             source.receiver.clone(),
-            &index.to_string(),
+            index,
             env,
         )?);
     }
@@ -200,14 +225,22 @@ pub(crate) fn native_array_prototype_with(
         .get(1)
         .cloned()
         .unwrap_or(Value::undefined());
+    if let crate::ValueView::Array(array) = source.receiver.view()
+        && let Some(Some(mut values)) = array.with_dense_readable_elements(|elements| {
+            (elements.len() == source.length).then(|| elements.to_vec())
+        })
+    {
+        values[index] = replacement;
+        return Ok(Value::array(ArrayRef::new(env.realm(), values)));
+    }
     let mut values = Vec::with_capacity(source.length);
     for offset in 0..source.length {
         if offset == index {
             values.push(replacement.clone());
         } else {
-            values.push(property_value(
+            values.push(crate::property::property_index_value(
                 source.receiver.clone(),
-                &offset.to_string(),
+                offset,
                 env,
             )?);
         }

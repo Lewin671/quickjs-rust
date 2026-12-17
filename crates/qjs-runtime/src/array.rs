@@ -40,7 +40,8 @@ pub(crate) use iteration::{
     native_array_prototype_some,
 };
 pub(crate) use iterator::{
-    array_iterator_next_is_native, array_key_iterator, array_key_value_iterator,
+    array_iterator_next_is_native, array_iterator_return_is_absent,
+    array_iterator_values_from_receiver, array_key_iterator, array_key_value_iterator,
     array_value_iterator, native_array_iterator_next, native_array_prototype_entries,
     native_array_prototype_keys, native_array_prototype_values,
 };

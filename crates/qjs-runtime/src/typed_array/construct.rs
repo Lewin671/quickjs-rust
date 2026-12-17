@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
 use crate::{
-    Function, NativeFunction, ObjectRef, RuntimeError, Value, array, array_buffer, property_value,
-    symbol, to_number_with_env,
+    Function, NativeFunction, ObjectRef, RuntimeError, Value, array, array_buffer, symbol,
+    to_number_with_env,
 };
 
 use super::element::write_element;
@@ -140,7 +140,8 @@ fn initialize_from_typed_array(
     }
     let mut values = Vec::with_capacity(length);
     for index in 0..length {
-        let element = property_value(Value::object(source.clone()), &index.to_string(), env)?;
+        let element =
+            crate::property::property_index_value(Value::object(source.clone()), index, env)?;
         values.push(coerce_element(native, element, env)?);
     }
     let buffer = array_buffer_for(length * bytes_per_element(native), env);
@@ -434,7 +435,7 @@ pub(crate) fn native_typed_array_from(
         let source = crate::array::array_like_length(source, "TypedArray.from", env)?;
         let result = typed_array_create(this_value, source.length, true, env)?;
         for index in 0..source.length {
-            let value = property_value(source.receiver.clone(), &index.to_string(), env)?;
+            let value = crate::property::property_index_value(source.receiver.clone(), index, env)?;
             let value =
                 mapped_typed_array_from_value(value, index, mapping, &map_fn, &this_arg, env)?;
             set_result_element(&result, index, value, env)?;
@@ -505,7 +506,12 @@ fn set_result_element(
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<(), RuntimeError> {
-    crate::bytecode::set_object_property(result.clone(), index.to_string(), value, env)?;
+    if !crate::property::set_index_property(result.clone(), index, value, env)? {
+        return Err(RuntimeError {
+            thrown: None,
+            message: "TypeError: cannot assign typed array element".to_owned(),
+        });
+    }
     Ok(())
 }
 

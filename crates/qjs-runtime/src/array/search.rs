@@ -20,7 +20,7 @@ pub(crate) fn native_array_prototype_at(
     else {
         return Ok(Value::undefined());
     };
-    property_value(source.receiver, &index.to_string(), env)
+    crate::property::property_index_value(source.receiver, index, env)
 }
 
 pub(crate) fn native_array_prototype_includes(

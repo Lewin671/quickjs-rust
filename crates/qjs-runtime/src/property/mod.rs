@@ -3,6 +3,7 @@ use crate::{Property, RuntimeError, Value, call_function};
 mod array;
 pub(crate) mod atom;
 mod function;
+pub(crate) mod indexed;
 mod key;
 pub(crate) mod mega_cache;
 mod prototype;
@@ -15,6 +16,10 @@ pub(crate) use function::{
     function_delete_own_js_property, function_delete_own_symbol_property,
     function_own_js_property_descriptor, function_own_property_keys, function_own_property_names,
     function_own_property_symbols, function_own_symbol_property_descriptor,
+};
+pub(crate) use indexed::{
+    create_index_data_property, get_present_index_property, property_index_value,
+    set_index_property,
 };
 pub(crate) use key::{PropertyKey, to_property_key_value, try_to_property_key_without_coercion};
 pub(crate) use prototype::{

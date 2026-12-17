@@ -51,11 +51,19 @@ fn to_sorted_array_like_values(
             message: "RangeError: invalid array length".to_owned(),
         });
     }
+    if let crate::ValueView::Array(array) = source.receiver.view()
+        && let Some(values) = array.with_dense_readable_elements(|elements| {
+            (elements.len() == source.length).then(|| elements.to_vec())
+        })
+        && let Some(values) = values
+    {
+        return Ok(values);
+    }
     let mut values = Vec::with_capacity(source.length);
     for index in 0..source.length {
-        values.push(property_value(
+        values.push(crate::property::property_index_value(
             source.receiver.clone(),
-            &index.to_string(),
+            index,
             env,
         )?);
     }

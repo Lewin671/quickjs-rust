@@ -29,6 +29,37 @@ pub(crate) fn array_iterator_next_is_native(env: &crate::context::Context<'_>) -
     )
 }
 
+pub(crate) fn array_iterator_return_is_absent(env: &crate::context::Context<'_>) -> bool {
+    let Some(mut current) = crate::iterator::builtin_iterator_prototype(
+        env,
+        crate::iterator::BuiltinIteratorKind::Array,
+    ) else {
+        return false;
+    };
+    let mut hops = 0usize;
+    loop {
+        if current.own_property("return").is_some() {
+            return false;
+        }
+        hops += 1;
+        if hops > 32 {
+            return false;
+        }
+        match current.prototype_slot() {
+            None => return true,
+            Some(crate::Prototype::Object(next)) => current = next,
+            Some(_) => return false,
+        }
+    }
+}
+
+pub(crate) fn array_iterator_values_from_receiver(
+    receiver: Value,
+    env: &mut crate::context::Context<'_>,
+) -> Value {
+    array_iterator_from_receiver(receiver, env, ArrayIteratorKind::Value)
+}
+
 pub(crate) fn native_array_prototype_entries(
     this_value: Value,
     env: &mut crate::context::Context<'_>,
