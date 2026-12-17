@@ -1,6 +1,6 @@
 [package]
 name = "qjs-unicode"
-version = "0.1.0"
+version = "0.1.1"
 description = "Unicode property tables for quickjs-rust parsing and runtime semantics."
 edition.workspace = true
 license.workspace = true

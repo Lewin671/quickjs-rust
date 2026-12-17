@@ -1,6 +1,6 @@
 [package]
 name = "qjs-lexer"
-version = "0.1.0"
+version = "0.1.1"
 description = "Span-preserving ECMAScript lexer for quickjs-rust."
 edition.workspace = true
 license.workspace = true
