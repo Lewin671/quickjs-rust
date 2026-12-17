@@ -228,7 +228,7 @@ fn array_from_values(
             if mapping.is_none()
                 && function.native_kind() == Some(NativeFunction::ArrayPrototypeValues)
                 && super::iterator::array_iterator_next_is_native(env)
-                && is_native_array_constructor(constructor.as_ref()) =>
+                && is_native_array_constructor(constructor.as_ref(), env) =>
         {
             if let crate::ValueView::Array(array) = (items).view()
                 && let Some(values) = array.dense_argument_values(env)
@@ -247,10 +247,15 @@ fn array_from_values(
     }
 }
 
-fn is_native_array_constructor(constructor: Option<&Value>) -> bool {
+fn is_native_array_constructor(
+    constructor: Option<&Value>,
+    env: &crate::context::Context<'_>,
+) -> bool {
     matches!(
         constructor.as_ref().map(|v| v.view()),
-        Some(crate::ValueView::Function(function)) if function.native_kind() == Some(NativeFunction::Array)
+        Some(crate::ValueView::Function(function))
+            if function.native_kind() == Some(NativeFunction::Array)
+                && Rc::ptr_eq(function.creation_realm(), env.realm())
     )
 }
 
@@ -260,9 +265,10 @@ fn array_from_array_like_result(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let length = elements.values.len();
-    let Some(constructor) = constructor else {
+    if constructor.is_none() || is_native_array_constructor(constructor.as_ref(), env) {
         return Ok(Value::array(ArrayRef::new(env.realm(), elements.values)));
-    };
+    }
+    let constructor = constructor.expect("checked Some above");
 
     let arguments = elements
         .construct_length
@@ -270,7 +276,7 @@ fn array_from_array_like_result(
         .unwrap_or_default();
     let target = construct_function(constructor.clone(), constructor, arguments, env)?;
     for (index, value) in elements.values.into_iter().enumerate() {
-        create_data_property_or_throw(target.clone(), index.to_string(), value, env)?;
+        create_data_property_or_throw(target.clone(), index, value, env)?;
     }
     set_array_from_length(target.clone(), length, env)?;
     Ok(target)
@@ -734,7 +740,7 @@ fn array_from_async_store(
         array_from_async_reject_message(state, "TypeError: Array.fromAsync state is invalid", env);
         return false;
     };
-    match create_data_property_or_throw(target, index.to_string(), value, env) {
+    match create_data_property_or_throw(target, index, value, env) {
         Ok(()) => true,
         Err(error) => {
             if is_iterator {
@@ -865,11 +871,19 @@ fn array_from_constructor(value: Value) -> Option<Value> {
 
 fn create_data_property_or_throw(
     target: Value,
-    key: String,
+    index: usize,
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<(), RuntimeError> {
-    let key = PropertyKey::from(key);
+    if let crate::ValueView::Array(elements) = target.view()
+        && elements.dense_data_property_eligible(index)
+    {
+        if elements.set(index, value) {
+            return Ok(());
+        }
+        return Err(create_data_property_error());
+    }
+    let key = PropertyKey::from(index.to_string());
     let descriptor = PropertyDescriptor::data(value, true, true, true);
     if define_property_descriptor_on_value_key(target, key, descriptor, env)? {
         Ok(())
@@ -956,9 +970,7 @@ fn array_from_iterable_result(
                 return Err(error);
             }
         };
-        if let Err(error) =
-            create_data_property_or_throw(target.clone(), index.to_string(), value, env)
-        {
+        if let Err(error) = create_data_property_or_throw(target.clone(), index, value, env) {
             let _ = close_array_from_iterator(iterator, env);
             return Err(error);
         }
@@ -1056,18 +1068,22 @@ pub(crate) fn native_array_of(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let length = argument_values.len();
-    let result = if crate::ensure_constructor(&this_value).is_ok() {
-        construct_function(
-            this_value.clone(),
-            this_value,
-            vec![Value::number(length as f64)],
-            env,
-        )?
-    } else {
-        Value::array(ArrayRef::new(env.realm(), Vec::new()))
-    };
+    if is_native_array_constructor(Some(&this_value), env)
+        || crate::ensure_constructor(&this_value).is_err()
+    {
+        return Ok(Value::array(ArrayRef::new(
+            env.realm(),
+            argument_values.to_vec(),
+        )));
+    }
+    let result = construct_function(
+        this_value.clone(),
+        this_value,
+        vec![Value::number(length as f64)],
+        env,
+    )?;
     for (index, value) in argument_values.iter().enumerate() {
-        create_array_of_data_property(&result, index.to_string(), value.clone(), env)?;
+        create_array_of_data_property(&result, index, value.clone(), env)?;
     }
     set_array_of_length(&result, Value::number(length as f64), env)?;
     Ok(result)
@@ -1075,11 +1091,22 @@ pub(crate) fn native_array_of(
 
 fn create_array_of_data_property(
     target: &Value,
-    key: String,
+    index: usize,
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<(), RuntimeError> {
-    let key = PropertyKey::from(key);
+    if let crate::ValueView::Array(elements) = target.view()
+        && elements.dense_data_property_eligible(index)
+    {
+        if elements.set(index, value) {
+            return Ok(());
+        }
+        return Err(RuntimeError {
+            thrown: None,
+            message: "TypeError: cannot create array property".to_owned(),
+        });
+    }
+    let key = PropertyKey::from(index.to_string());
     let descriptor = PropertyDescriptor::data(value, true, true, true);
     if define_property_descriptor_on_value_key(target.clone(), key, descriptor, env)? {
         Ok(())

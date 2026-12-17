@@ -288,6 +288,15 @@ pub(crate) fn define_property_descriptor_on_value_key(
             {
                 return Ok(false);
             }
+            if !property.is_accessor()
+                && property.enumerable
+                && property.writable
+                && property.configurable
+                && let Some(index) = array_index_key(&key)
+                && elements.dense_data_property_eligible(index)
+            {
+                return Ok(elements.set(index, property.value));
+            }
             elements.define_js_property(&key, property);
             Ok(true)
         }

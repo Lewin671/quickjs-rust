@@ -737,3 +737,58 @@ fn array_from_array_fast_path_preserves_iterator_observability() {
         Ok(Value::string("4,3,2,1".to_owned().into()))
     );
 }
+
+#[test]
+fn array_from_mapped_array_of_and_define_property_stay_plain_dense() {
+    let cases = [
+        ("Array.from([1, 2, 3], x => x * 2);", 2usize, 6.0),
+        ("Array.from({ length: 4 }, (_, i) => i + 10);", 3usize, 13.0),
+        ("Array.of(10, 20, 30);", 2usize, 30.0),
+        (
+            "let a = []; Object.defineProperty(a, '0', { value: 42, writable: true, enumerable: true, configurable: true }); a;",
+            0usize,
+            42.0,
+        ),
+        (
+            "let a = []; Reflect.defineProperty(a, '0', { value: 99, writable: true, enumerable: true, configurable: true }); a;",
+            0usize,
+            99.0,
+        ),
+        ("let a = [1, 2, 3, 4]; a.length = 2; a;", 1usize, 2.0),
+    ];
+
+    for (source, index, expected) in cases {
+        let value = eval(source).expect("case should evaluate");
+        let crate::ValueView::Array(array) = value.view() else {
+            panic!("expected Array for `{source}`");
+        };
+        assert_eq!(
+            array.direct_dense_index_fast(index),
+            Some(Value::number(expected)),
+            "expected plain dense fast storage without cold metadata for `{source}`"
+        );
+    }
+
+    assert_eq!(
+        eval(
+            "let a = []; \
+             Object.defineProperty(a, '0', { value: 7, writable: false, enumerable: true, configurable: true }); \
+             a[0] = 9; \
+             a[0];"
+        ),
+        Ok(Value::number(7.0))
+    );
+    assert_eq!(
+        crate::eval_test262(
+            "var realmGlobal = __quickjsRustCreateRealm().global; \
+             var a = Array.from.call(realmGlobal.Array, [1, 2], x => x + 1); \
+             var b = Array.from.call(realmGlobal.Array, { length: 2, 0: 3, 1: 4 }); \
+             var c = Array.of.call(realmGlobal.Array, 5, 6); \
+             Object.getPrototypeOf(a) === realmGlobal.Array.prototype \
+               && Object.getPrototypeOf(b) === realmGlobal.Array.prototype \
+               && Object.getPrototypeOf(c) === realmGlobal.Array.prototype \
+               && a.join(',') === '2,3' && b.join(',') === '3,4' && c.join(',') === '5,6';"
+        ),
+        Ok(Value::boolean(true))
+    );
+}

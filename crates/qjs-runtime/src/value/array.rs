@@ -1334,6 +1334,16 @@ impl ArrayRef {
     }
 
     pub(crate) fn delete_indices_from(&self, length: usize) -> Option<usize> {
+        if !self.0.state.sealed() && self.0.materialized_named().is_none() {
+            let mut elements = self.0.elements.borrow_mut();
+            if length < elements.len() {
+                elements.truncate(length);
+            }
+            if let Some(cold) = self.0.cold_if_present() {
+                cold.holes.borrow_mut().retain_below(length);
+            }
+            return None;
+        }
         let dense_len = self.0.elements.borrow().len();
         if length < dense_len {
             for index in (length..dense_len).rev() {
@@ -1485,19 +1495,26 @@ impl ArrayRef {
             return;
         }
         let old_len = self.0.state.length();
+        if length == old_len {
+            return;
+        }
         // ArraySetLength changes the existing non-configurable `length` data
         // property. Growing it creates holes, not indexed properties, so a
         // non-extensible array may still accept a larger writable length.
         self.0.state.set_length(length);
         if length < elements.len() {
             elements.truncate(length);
-        } else if length <= MAX_DENSE_STORAGE_LENGTH {
+        } else if length > old_len && length <= MAX_DENSE_STORAGE_LENGTH {
+            let old_elements_len = elements.len();
             elements.resize(length, Value::undefined());
+            self.0
+                .cold()
+                .holes
+                .borrow_mut()
+                .extend_range(old_elements_len, length);
         }
-        let mut holes = self.0.cold().holes.borrow_mut();
-        holes.retain_below(length);
-        if length > old_len && length <= MAX_DENSE_STORAGE_LENGTH {
-            holes.extend_range(old_len, length);
+        if let Some(cold) = self.0.cold_if_present() {
+            cold.holes.borrow_mut().retain_below(length);
         }
         if length < old_len {
             let mut sparse_indices: Vec<_> =
