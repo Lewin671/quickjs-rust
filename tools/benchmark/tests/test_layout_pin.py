@@ -1,12 +1,5 @@
 """Tests for the layout targets, selection, pinning and audit.
 
-The fixtures give a small engine with the same shape as the real one: the
-frozen build's closure spellings for the two executor instantiations, its
-pinned callees before S3c, and an order file in an older build's spelling.
-The fixture predates the shared user-call and frame-drop helpers. Every test here is a property the tool has to hold for
-the layout to mean anything -- raw staleness, ambiguity, and which names the
-head is allowed to write.
-
 Two contracts these tests hold the implementation to:
 
 * staleness is judged on the *raw* spelling, because that is what the linker
@@ -27,19 +20,12 @@ from unittest.mock import patch
 from tools.benchmark import layout_pin
 from tools.benchmark.tests import layout_fixtures as fx
 
-EXECUTOR = layout_pin.WIDE_EXECUTOR
-INTERPRETER = layout_pin.INTERPRETER_EXECUTOR
-CALL_LEAF = layout_pin.CALLEES[3]
+EXECUTOR = layout_pin.FAST_EXECUTOR
+SLOW_EXECUTOR = layout_pin.SLOW_EXECUTOR
+CALL_LOCAL = layout_pin.CALLEES[1]
+CALL_GLOBAL = layout_pin.CALLEES[2]
+ABSENT_CALLEE = layout_pin.CALLEES[-1]  # `<Vm>::dispatch_slow`
 TAIL_DROP = layout_pin.TAIL_CALLEES[1]
-# Two pinned callees the current engine does not have: one is a historical
-# target a rewrite may drop, the other is simply gone.
-BOXED_EQUALITY = f"{layout_pin.CALLEES[11]}"
-GET_NAMED = layout_pin.CALLEES[12]
-POST_FIXTURE_CALLEES = (
-    "qjs_runtime::bytecode::typed_loop::execute::user_calls::registers",
-    "qjs_runtime::bytecode::typed_loop::execute::user_calls::call",
-    "<qjs_runtime::bytecode::vm::FrameState as core::ops::drop::Drop>::drop",
-)
 
 
 def slot_position(head, symbols, name):
@@ -60,8 +46,6 @@ def finding_for(symbols, role, target=None, listed=()):
 
 
 class FillerTests(unittest.TestCase):
-    # Three independent 0x40 candidates, so excluding any one of them still
-    # leaves a subset that sums to 0x80, and 0x20 is below every size.
     sizes = {"__RNvNtCsg55jX0GwzBC_3std2io2f0": 0x40,
              "__RNvNtCsg55jX0GwzBC_3std2io2f1": 0x40,
              "__RNvNtCsg55jX0GwzBC_3std2io2f2": 0x40}
@@ -72,9 +56,6 @@ class FillerTests(unittest.TestCase):
         picked = layout_pin.filler(self.sizes, self.counts, 0x80, set())
         self.assertEqual(sum(self.sizes[name] for name in picked), 0x80)
         self.assertEqual(len(picked), 2)
-        # 0x20 is below every candidate's size, so nothing can sum to it; a
-        # generic standard-library function is not a fixed-size candidate; and
-        # neither is a name the binary spells more than once.
         with self.assertRaises(layout_pin.LayoutError):
             layout_pin.filler(self.sizes, self.counts, 0x20, set())
         with self.assertRaises(layout_pin.LayoutError):
@@ -90,8 +71,6 @@ class FillerTests(unittest.TestCase):
             layout_pin.filler(unaligned, {list(unaligned)[0]: 1}, 0x80, set())
 
     def test_an_excluded_name_is_absent_from_a_selection_that_still_succeeds(self):
-        # Excluding one candidate changes which names are chosen, and never
-        # removes a selection that some other subset can still make.
         picked = layout_pin.filler(self.sizes, self.counts, 0x80, set())
         excluded = picked[0]
         alternative = layout_pin.filler(self.sizes, self.counts, 0x80, {excluded})
@@ -127,15 +106,13 @@ class TextSymbolTests(unittest.TestCase):
     def test_reads_the_section_and_ignores_non_text_rows(self):
         symbols = fx.read_symbols()
         self.assertEqual(symbols.start, fx.START)
-        self.assertEqual(symbols.size_of(fx.WIDE_CLOSURE), 0x2100)
-        self.assertEqual(symbols.size_of(fx.CALL_LEAF), 0x300)
+        self.assertEqual(symbols.size_of(fx.FAST_ENTRY), 0x2B20)
+        self.assertEqual(symbols.size_of(fx.TRY_FAST_CALL_LOCAL), 0x300)
         self.assertIsNone(symbols.size_of("_some_bss"))
         self.assertIsNone(symbols.size_of("__NSGetArgc"))
 
     def test_the_mach_header_is_outside_the_section_and_not_a_candidate(self):
         symbols = fx.read_symbols()
-        # The header symbol sits before `__text`, so it is not one of the
-        # section's functions and may not be laid out by its distance to one.
         self.assertNotIn(fx.HEADER_NAME, symbols.names)
         self.assertIsNone(symbols.size_of(fx.HEADER_NAME))
         self.assertNotIn(fx.HEADER_NAME, symbols.counts)
@@ -149,33 +126,32 @@ class TextSymbolTests(unittest.TestCase):
                          fx.START + fx.section_size(fx.ENGINE) - last_size)
 
     def test_spellings_that_share_an_address_are_all_unpinnable(self):
-        # `nm` alone cannot say which of two names at one address is the real
-        # atom, so none of them may be sized, pinned or used as filler.
-        entries = ((fx.CALL_LEAF_OLD, 0), (fx.CALL_LEAF, 0x300), (fx.MAIN, 0x200))
+        entries = ((fx.TRY_FAST_CALL_LOCAL_OLD, 0), (fx.TRY_FAST_CALL_LOCAL, 0x300),
+                   (fx.MAIN_NAME, 0x200))
         symbols = fx.read_symbols(entries)
-        for name in (fx.CALL_LEAF_OLD, fx.CALL_LEAF):
+        for name in (fx.TRY_FAST_CALL_LOCAL_OLD, fx.TRY_FAST_CALL_LOCAL):
             with self.subTest(name=name):
                 self.assertIsNone(symbols.size_of(name))
                 self.assertNotIn(name, symbols.sizes)
-        finding = finding_for(symbols, "callee", CALL_LEAF)
+        finding = finding_for(symbols, "callee", CALL_LOCAL)
         self.assertFalse(finding.in_binary)
         self.assertEqual({entry.text for entry in finding.unpinnable},
-                         {fx.CALL_LEAF_OLD, fx.CALL_LEAF})
+                         {fx.TRY_FAST_CALL_LOCAL_OLD, fx.TRY_FAST_CALL_LOCAL})
 
 
 class DefinitionTests(unittest.TestCase):
     def test_two_spellings_at_two_addresses_are_two_bodies(self):
-        entries = fx.ENGINE + ((fx.WIDE_PLAIN_OLD, 0x800),)
+        entries = fx.ENGINE + ((fx.FAST_ENTRY_OLD, 0x800),)
         symbols = fx.read_symbols(entries)
         matched = layout_pin.SymbolIndex(symbols.names).match(EXECUTOR)
         self.assertEqual({entry.text for entry in matched},
-                         {fx.WIDE_CLOSURE, fx.WIDE_PLAIN_OLD})
+                         {fx.FAST_ENTRY, fx.FAST_ENTRY_OLD})
         selected, unselected = layout_pin.definitions(matched, symbols)
         self.assertEqual(len(selected), 2)
         self.assertEqual(unselected, ())
 
     def test_coalesced_spellings_are_one_unpinnable_address(self):
-        entries = ((fx.CLONE, 0), (fx.CLONE + ".3946", 0x80), (fx.MAIN, 0x200))
+        entries = ((fx.CLONE, 0), (fx.CLONE + ".3946", 0x80), (fx.MAIN_NAME, 0x200))
         symbols = fx.read_symbols(entries)
         matched = layout_pin.SymbolIndex(symbols.names).match(layout_pin.TAIL_CALLEES[0])
         self.assertEqual(len(matched), 2)
@@ -186,57 +162,51 @@ class DefinitionTests(unittest.TestCase):
 
 
 class FindingTests(unittest.TestCase):
-    def test_executors_are_found_through_the_closure_wrapper(self):
+    def test_executors_are_found_at_distinct_page_offsets(self):
         symbols = fx.read_symbols()
-        wide = finding_for(symbols, "wide executor")
-        self.assertEqual(wide.chosen.text, fx.WIDE_CLOSURE)
-        self.assertFalse(wide.ambiguous)
-        self.assertEqual(wide.address, symbols.address_of(fx.WIDE_CLOSURE))
-        self.assertEqual(wide.size, 0x2100)
-        self.assertNotEqual(wide.offset, fx.read_symbols().address_of(fx.CALL_LEAF) % 0x1000)
-        interpreter = finding_for(symbols, "interpreter executor")
-        self.assertEqual(interpreter.chosen.text, fx.INTERPRETER_CLOSURE)
-        self.assertEqual(interpreter.alternatives, (layout_pin.INTERPRETER_EXECUTOR_FALLBACK,))
-        # The fixture puts the two instantiations on different page offsets.
-        self.assertNotEqual(wide.offset, interpreter.offset)
+        fast = finding_for(symbols, "fast executor")
+        self.assertEqual(fast.chosen.text, fx.FAST_ENTRY)
+        self.assertFalse(fast.ambiguous)
+        self.assertEqual(fast.address, symbols.address_of(fx.FAST_ENTRY))
+        self.assertEqual(fast.size, 0x2B20)
+        slow = finding_for(symbols, "slow executor")
+        self.assertEqual(slow.chosen.text, fx.SLOW_ENTRY)
+        self.assertEqual(slow.alternatives, (layout_pin.SLOW_EXECUTOR_FALLBACK,))
+        self.assertNotEqual(fast.offset, slow.offset)
 
     def test_a_primary_executor_alone_is_not_a_failure(self):
         entries = tuple((name, size) for name, size in fx.ENGINE
-                        if name != fx.INTERPRETER_FALLBACK)
+                        if name != fx.SLOW_FALLBACK)
         symbols = fx.read_symbols(entries)
-        layout_pin.pin_head([], symbols, offset=0x80, vm_offset=0x40)  # must not raise
-        self.assertEqual(finding_for(symbols, "interpreter executor").alternatives, ())
+        layout_pin.pin_head([], symbols, offset=0x80, vm_offset=0x40)
+        self.assertEqual(finding_for(symbols, "slow executor").alternatives, ())
 
-    def test_the_two_executor_roles_never_conflate_vm_with_the_wide_loop(self):
+    def test_the_two_executor_roles_never_conflate_fast_and_slow_dispatch(self):
         symbols = fx.read_symbols()
-        wide = finding_for(symbols, "wide executor")
-        interpreter = finding_for(symbols, "interpreter executor")
-        self.assertNotEqual(wide.target, interpreter.target)
-        vm_loop = "qjs_runtime::bytecode::typed_loop::execute::run::" \
-                  "<qjs_runtime::bytecode::vm::Vm>"
-        self.assertEqual(interpreter.target, vm_loop)
-        # `Vm::run_current_activation` is a different function with a similar
-        # name, and it is in this binary.
-        self.assertIn(fx.VM_RUN_CURRENT_ACTIVATION, symbols.names)
-        self.assertNotEqual(wide.target, vm_loop)
+        fast = finding_for(symbols, "fast executor")
+        slow = finding_for(symbols, "slow executor")
+        self.assertNotEqual(fast.target, slow.target)
+        self.assertEqual(fast.target, layout_pin.FAST_EXECUTOR)
+        self.assertEqual(slow.target, layout_pin.SLOW_EXECUTOR)
+        self.assertIn(fx.VM_DISPATCH_FAST, symbols.names)
 
     def test_two_live_bodies_of_one_target_are_ambiguous(self):
-        symbols = fx.read_symbols(fx.ENGINE + ((fx.WIDE_PLAIN_OLD, 0x800),))
-        wide = finding_for(symbols, "wide executor")
-        self.assertTrue(wide.ambiguous)
-        self.assertIsNone(wide.chosen)
-        self.assertEqual(len(wide.addresses), 2)
+        symbols = fx.read_symbols(fx.ENGINE + ((fx.FAST_ENTRY_OLD, 0x800),))
+        fast = finding_for(symbols, "fast executor")
+        self.assertTrue(fast.ambiguous)
+        self.assertIsNone(fast.chosen)
+        self.assertEqual(len(fast.addresses), 2)
         with self.assertRaises(layout_pin.LayoutError) as caught:
             layout_pin.pin_head([], symbols, offset=0x80, vm_offset=0x40)
-        self.assertIn("wide executor", str(caught.exception))
+        self.assertIn("fast executor", str(caught.exception))
 
     def test_an_explicit_selection_resolves_ambiguity(self):
-        symbols = fx.read_symbols(fx.ENGINE + ((fx.WIDE_PLAIN_OLD, 0x800),))
-        with patch.dict(layout_pin.SELECTED_SPELLINGS, {EXECUTOR: fx.WIDE_PLAIN_OLD}):
-            wide = finding_for(symbols, "wide executor")
-            self.assertFalse(wide.ambiguous)
-            self.assertEqual(wide.chosen.text, fx.WIDE_PLAIN_OLD)
-            layout_pin.pin_head([], symbols, offset=0x80, vm_offset=0x40)  # must not raise
+        symbols = fx.read_symbols(fx.ENGINE + ((fx.FAST_ENTRY_OLD, 0x800),))
+        with patch.dict(layout_pin.SELECTED_SPELLINGS, {EXECUTOR: fx.FAST_ENTRY_OLD}):
+            fast = finding_for(symbols, "fast executor")
+            self.assertFalse(fast.ambiguous)
+            self.assertEqual(fast.chosen.text, fx.FAST_ENTRY_OLD)
+            layout_pin.pin_head([], symbols, offset=0x80, vm_offset=0x40)
         with patch.dict(layout_pin.SELECTED_SPELLINGS, {EXECUTOR: "not_a_spelling"}):
             with self.assertRaises(layout_pin.LayoutError) as caught:
                 layout_pin.findings_for(symbols, ())
@@ -255,55 +225,49 @@ class FindingTests(unittest.TestCase):
 
     def test_a_callee_the_binary_lacks_is_reported_not_inferred(self):
         symbols = fx.read_symbols()
-        missing = [finding for finding in layout_pin.findings_for(symbols, fx.ENGINE_ORDER)
-                   if finding.role == "callee" and not finding.in_binary]
-        self.assertEqual([finding.target for finding in missing],
-                         [layout_pin.WIDE_EXECUTOR_FALLBACK, BOXED_EQUALITY, *POST_FIXTURE_CALLEES])
-        self.assertTrue(all(not finding.in_binary for finding in missing))
-        # The order file names an old spelling of the first one; nothing names
-        # the second at all. Either way the head may not write them.
-        self.assertTrue(missing[0].listed)
-        unlisted = [finding for finding in layout_pin.findings_for(symbols, ())
-                    if finding.target == BOXED_EQUALITY]
-        self.assertFalse(unlisted[0].listed)
-        self.assertTrue(finding_for(symbols, "callee", GET_NAMED).in_binary)
+        absent = finding_for(symbols, "callee", ABSENT_CALLEE, listed=fx.ENGINE_ORDER)
+        self.assertFalse(absent.in_binary)
+        self.assertTrue(absent.listed)
+        unlisted = finding_for(symbols, "callee", ABSENT_CALLEE)
+        self.assertFalse(unlisted.listed)
+        self.assertTrue(finding_for(symbols, "callee", CALL_LOCAL).in_binary)
 
 
 class RequireTests(unittest.TestCase):
     def test_a_binary_without_the_executor_fails_even_when_the_order_file_names_it(self):
-        entries = tuple((name, size) for name, size in fx.ENGINE if name != fx.WIDE_CLOSURE)
+        entries = tuple((name, size) for name, size in fx.ENGINE if name != fx.FAST_ENTRY)
         symbols = fx.read_symbols(entries)
         with self.assertRaises(layout_pin.LayoutError) as caught:
             layout_pin.pin_head(fx.ENGINE_ORDER, symbols, offset=0x80, vm_offset=0x40)
-        self.assertIn("wide executor", str(caught.exception))
+        self.assertIn("fast executor", str(caught.exception))
 
     def test_an_executor_that_shares_an_address_cannot_be_pinned(self):
-        entries = ((fx.WIDE_PLAIN_OLD, 0), (fx.WIDE_CLOSURE, 0x2100),
-                   (fx.INTERPRETER_CLOSURE, 0x1000), (fx.MAIN, 0x200))
+        entries = ((fx.FAST_ENTRY_OLD, 0), (fx.FAST_ENTRY, 0x2B20),
+                   (fx.SLOW_ENTRY, 0x29D0), (fx.MAIN_NAME, 0x200))
         symbols = fx.read_symbols(entries)
-        self.assertIsNone(symbols.size_of(fx.WIDE_CLOSURE))
+        self.assertIsNone(symbols.size_of(fx.FAST_ENTRY))
         with self.assertRaises(layout_pin.LayoutError) as caught:
             layout_pin.pin_head([], symbols, offset=0x80, vm_offset=0x40)
-        self.assertIn("wide executor", str(caught.exception))
+        self.assertIn("fast executor", str(caught.exception))
 
-    def test_the_interpreter_executor_is_only_required_when_asked_for(self):
+    def test_the_slow_executor_is_only_required_when_asked_for(self):
         entries = tuple((name, size) for name, size in fx.ENGINE
-                        if name not in (fx.INTERPRETER_CLOSURE, fx.INTERPRETER_FALLBACK))
+                        if name not in (fx.SLOW_ENTRY, fx.SLOW_FALLBACK))
         symbols = fx.read_symbols(entries)
-        layout_pin.pin_head([], symbols, offset=0x80, vm_offset=None)  # must not raise
+        layout_pin.pin_head([], symbols, offset=0x80, vm_offset=None)
         with self.assertRaises(layout_pin.LayoutError) as caught:
             layout_pin.pin_head([], symbols, offset=0x80, vm_offset=0x40)
-        self.assertIn("interpreter executor", str(caught.exception))
+        self.assertIn("slow executor", str(caught.exception))
 
 
 class PinTests(unittest.TestCase):
     def test_head_places_the_executors_at_their_offsets(self):
         symbols = fx.read_symbols()
         head = layout_pin.pin_head([], symbols, offset=0x80, vm_offset=0x40)
-        self.assertEqual(slot_position(head, symbols, fx.INTERPRETER_CLOSURE) % 0x1000, 0x40)
-        self.assertEqual(slot_position(head, symbols, fx.WIDE_CLOSURE) % 0x1000, 0x80)
-        self.assertLess(head.index(fx.INTERPRETER_CLOSURE), head.index(fx.WIDE_CLOSURE))
-        for name in head[:head.index(fx.INTERPRETER_CLOSURE)]:
+        self.assertEqual(slot_position(head, symbols, fx.SLOW_ENTRY) % 0x1000, 0x40)
+        self.assertEqual(slot_position(head, symbols, fx.FAST_ENTRY) % 0x1000, 0x80)
+        self.assertLess(head.index(fx.SLOW_ENTRY), head.index(fx.FAST_ENTRY))
+        for name in head[:head.index(fx.SLOW_ENTRY)]:
             self.assertEqual(layout_pin.definition_crate(name), "std")
 
     def test_the_head_writes_only_names_the_binary_has(self):
@@ -311,59 +275,46 @@ class PinTests(unittest.TestCase):
         head = layout_pin.pin_head(fx.ENGINE_ORDER, symbols, offset=0x80, vm_offset=0x40)
         for name in head:
             self.assertIn(name, symbols.sizes, name)
-        # The callee the binary lacks, the stale old spellings, and the
-        # ambiguous duplicate are left out rather than written anyway.
-        self.assertNotIn(layout_pin.WIDE_EXECUTOR_FALLBACK, head)
-        self.assertNotIn(fx.BOXED_EQUALITY_OLD, head)
-        self.assertNotIn(fx.WIDE_PLAIN_OLD, head)
+        self.assertNotIn(fx.ABSENT_CALLEE_OLD, head)
+        self.assertNotIn(fx.FAST_ENTRY_OLD, head)
         self.assertNotIn(fx.DROP_IN_PLACE_DUPLICATE, head)
 
     def test_a_callee_slot_keeps_the_next_callee_in_place_when_it_shrinks(self):
         symbols = fx.read_symbols()
-        next_callee = fx.TRY_EVAL_NUMERIC_LEAF  # the callee slot after call_leaf
+        next_callee = fx.TRY_FAST_CALL_GLOBAL
         budgets: dict[str, int] = {}
         head = layout_pin.pin_head([], symbols, offset=0x80, vm_offset=0x40, budgets=budgets)
         where = slot_position(head, symbols, next_callee)
-        self.assertEqual(budgets[fx.CALL_LEAF],
-                         layout_pin.slot_budget(symbols.size_of(fx.CALL_LEAF),
-                                                budgets.get(fx.CALL_LEAF)))
-        smaller = dict(symbols.sizes, **{fx.CALL_LEAF: 0x180})
+        self.assertEqual(budgets[fx.TRY_FAST_CALL_LOCAL],
+                         layout_pin.slot_budget(symbols.size_of(fx.TRY_FAST_CALL_LOCAL),
+                                                budgets.get(fx.TRY_FAST_CALL_LOCAL)))
+        smaller = dict(symbols.sizes, **{fx.TRY_FAST_CALL_LOCAL: 0x180})
         shrunk = layout_pin.TextSymbols(symbols.start, symbols.names, symbols.addresses,
                                         smaller, symbols.counts)
-        # The recorded slot lives in the order file, so a re-pin is given it
-        # back; that is what keeps a function that fits inside its slot from
-        # moving anything after it.
         shrunk_head = layout_pin.pin_head([], shrunk, offset=0x80, vm_offset=0x40,
                                           budgets=budgets)
-        self.assertEqual(budgets[fx.CALL_LEAF], 0x400)
+        self.assertEqual(budgets[fx.TRY_FAST_CALL_LOCAL], 0x400)
         self.assertEqual(slot_position(shrunk_head, shrunk, next_callee), where)
 
     def test_a_recorded_slot_larger_than_a_page_is_padded_in_full(self):
-        # A slot big enough that its padding exceeds the page size: a rewrite
-        # that padded modulo the page would lose a page of filler and move
-        # every callee after it. Both runs pad their callees; only call_leaf's
-        # recorded slot differs.
         symbols = fx.read_symbols()
-        next_callee = fx.TRY_EVAL_NUMERIC_LEAF
+        next_callee = fx.TRY_FAST_CALL_GLOBAL
         base = layout_pin.pin_head([], symbols, offset=0x80, vm_offset=0x40,
-                                   budgets={fx.CALL_LEAF: 0x400})
+                                   budgets={fx.TRY_FAST_CALL_LOCAL: 0x400})
         head = layout_pin.pin_head([], symbols, offset=0x80, vm_offset=0x40,
-                                   budgets={fx.CALL_LEAF: 0x3000})
+                                   budgets={fx.TRY_FAST_CALL_LOCAL: 0x3000})
         self.assertEqual(slot_position(head, symbols, next_callee)
                          - slot_position(base, symbols, next_callee), 0x3000 - 0x400)
 
     def test_pin_puts_the_head_before_the_rest_of_the_list(self):
         symbols = fx.read_symbols()
-        body = [fx.MAIN_NAME, fx.CALL_LEAF, fx.CLONE]
+        body = [fx.MAIN_NAME, fx.TRY_FAST_CALL_LOCAL, fx.CLONE]
         pinned = layout_pin.pin(body, symbols, offset=0x80, vm_offset=0x40)
-        head_length = len(pinned) - len([line for line in body if line not in pinned[:0]] or [])
-        self.assertLess(pinned.index(fx.WIDE_CLOSURE), pinned.index(fx.CALL_LEAF))
-        self.assertLess(pinned.index(fx.WIDE_CLOSURE), pinned.index(fx.CLONE))
-        # Every body line not used by the head still follows it, and appears once.
+        self.assertLess(pinned.index(fx.FAST_ENTRY), pinned.index(fx.TRY_FAST_CALL_LOCAL))
+        self.assertLess(pinned.index(fx.FAST_ENTRY), pinned.index(fx.CLONE))
         for line in body:
             self.assertEqual(pinned.count(line), 1)
         self.assertLess(pinned.index(fx.CLONE), pinned.index(fx.MAIN_NAME))
-        self.assertEqual(head_length, len(pinned) - len(body))
 
 
 class OrderFileTests(unittest.TestCase):
@@ -371,37 +322,33 @@ class OrderFileTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work:
             order = fx.write_order(
                 Path(work) / "order", [fx.MAIN_NAME, fx.CLONE],
-                header=["# pinned: typed-loop executor at 0x80 mod 4 KiB "
+                header=["# pinned: fast executor at 0x80 mod 4 KiB "
                         "(python3 -m tools.benchmark.layout_pin), head 1",
-                        fx.WIDE_PLAIN_OLD])
+                        fx.FAST_ENTRY_OLD])
             order_file = layout_pin.read_order(order)
             self.assertEqual(order_file.head_length, 1)
-            self.assertEqual(order_file.head, (fx.WIDE_PLAIN_OLD,))
+            self.assertEqual(order_file.head, (fx.FAST_ENTRY_OLD,))
             self.assertEqual(order_file.body, (fx.MAIN_NAME, fx.CLONE))
             with fx.tool_patch():
                 report = layout_pin.audit(Path("qjs"), order)
-        # The head is where a stale name hides: reading only the body a rewrite
-        # would keep would not have shown it.
         stale_names = [entry.name for entry in report.stale]
-        self.assertIn(fx.WIDE_PLAIN_OLD, stale_names)
+        self.assertIn(fx.FAST_ENTRY_OLD, stale_names)
         self.assertEqual([entry.replacement for entry in report.stale
-                          if entry.name == fx.WIDE_PLAIN_OLD], [fx.WIDE_CLOSURE])
+                          if entry.name == fx.FAST_ENTRY_OLD], [fx.FAST_ENTRY])
         self.assertFalse(report.ok())
 
     def test_staleness_is_judged_on_the_raw_spelling_not_the_canonical_one(self):
         with tempfile.TemporaryDirectory() as work:
-            order = fx.write_order(Path(work) / "order", [fx.WIDE_PLAIN_OLD])
+            order = fx.write_order(Path(work) / "order", [fx.FAST_ENTRY_OLD])
             with fx.tool_patch():
                 report = layout_pin.audit(Path("qjs"), order)
         stale = report.stale[0]
-        self.assertEqual(stale.name, fx.WIDE_PLAIN_OLD)
-        self.assertEqual(stale.replacement, fx.WIDE_CLOSURE)
+        self.assertEqual(stale.name, fx.FAST_ENTRY_OLD)
+        self.assertEqual(stale.replacement, fx.FAST_ENTRY)
         self.assertTrue(stale.engine)
-        # The function exists in the binary under another spelling; the match
-        # is a replacement to write, never a reason to call the entry live.
-        self.assertEqual(report.slot("wide executor").chosen.text, fx.WIDE_CLOSURE)
+        self.assertEqual(report.slot("fast executor").chosen.text, fx.FAST_ENTRY)
         self.assertFalse(report.ok())
-        self.assertTrue(any(fx.WIDE_PLAIN_OLD in problem for problem in report.strict_problems()))
+        self.assertTrue(any(fx.FAST_ENTRY_OLD in problem for problem in report.strict_problems()))
 
     def test_a_natural_order_of_every_name_is_current(self):
         entries = [name for name, _ in fx.ENGINE]
@@ -413,25 +360,23 @@ class OrderFileTests(unittest.TestCase):
         self.assertEqual(report.executor_problems(), ())
         self.assertEqual(report.strict_problems(), ())
         self.assertTrue(report.ok())
-        # The informational findings are still there: two optional callees are
-        # gone and the tail duplicate cannot be pinned.
         problems = report.problems()
-        self.assertTrue(any(BOXED_EQUALITY in problem for problem in problems))
+        self.assertTrue(any(ABSENT_CALLEE in problem for problem in problems))
         self.assertTrue(any("tail callee" in problem for problem in problems))
-        self.assertTrue(all("wide executor" not in problem for problem in problems))
+        self.assertTrue(all("fast executor" not in problem for problem in problems))
 
     def test_a_stale_budget_and_a_duplicate_entry_are_reported(self):
         with tempfile.TemporaryDirectory() as work:
             order = fx.write_order(
                 Path(work) / "order", [fx.MAIN_NAME, fx.MAIN_NAME],
-                header=[f"# budget 0x100 {fx.WIDE_PLAIN_OLD}",
-                        f"# budget 0x100 {fx.CALL_LEAF}"])
+                header=[f"# budget 0x100 {fx.FAST_ENTRY_OLD}",
+                        f"# budget 0x100 {fx.TRY_FAST_CALL_LOCAL}"])
             with fx.tool_patch():
                 report = layout_pin.audit(Path("qjs"), order)
         by_name = {entry.name: entry for entry in report.stale}
-        self.assertIn(fx.WIDE_PLAIN_OLD, by_name)       # a slot naming a stale symbol
-        self.assertIn(fx.CALL_LEAF, by_name)            # a slot too small for the function
-        self.assertEqual(by_name[fx.CALL_LEAF].source, "budget")
+        self.assertIn(fx.FAST_ENTRY_OLD, by_name)
+        self.assertIn(fx.TRY_FAST_CALL_LOCAL, by_name)
+        self.assertEqual(by_name[fx.TRY_FAST_CALL_LOCAL].source, "budget")
         self.assertEqual(report.duplicates, (fx.MAIN_NAME,))
         self.assertFalse(report.ok())
         self.assertTrue(any("more than once" in problem
@@ -445,21 +390,18 @@ class OrderFileTests(unittest.TestCase):
                 once = order.read_text()
                 layout_pin.pin_order_file(order, Path("qjs"), 0x80, 0x40)
             self.assertEqual(once, order.read_text())
-            # The rewrite names the current spellings, never the old ones, and
-            # reports the historical target it had to drop.
             order_file = layout_pin.read_order(order)
-            self.assertIn(fx.WIDE_CLOSURE, order_file.head)
-            self.assertIn(fx.INTERPRETER_CLOSURE, order_file.head)
-            self.assertNotIn(fx.WIDE_PLAIN_OLD, order_file.head)
-            self.assertNotIn(fx.WIDE_PLAIN_OLD, order_file.body)
-            self.assertNotIn(fx.BOXED_EQUALITY_OLD, order_file.symbols)
-            self.assertTrue(any(fx.BOXED_EQUALITY_OLD in problem
+            self.assertIn(fx.FAST_ENTRY, order_file.head)
+            self.assertIn(fx.SLOW_ENTRY, order_file.head)
+            self.assertNotIn(fx.FAST_ENTRY_OLD, order_file.head)
+            self.assertNotIn(fx.FAST_ENTRY_OLD, order_file.body)
+            self.assertNotIn(fx.ABSENT_CALLEE_OLD, order_file.symbols)
+            self.assertTrue(any(fx.ABSENT_CALLEE_OLD in problem
                                 for problem in first.problems()))
-            # A body name the binary does have is preserved as written.
-            self.assertIn(fx.CALL_LEAF, order_file.symbols)
+            self.assertIn(fx.TRY_FAST_CALL_LOCAL, order_file.symbols)
 
     def test_pin_order_file_refuses_a_binary_without_the_executor(self):
-        entries = tuple((name, size) for name, size in fx.ENGINE if name != fx.WIDE_CLOSURE)
+        entries = tuple((name, size) for name, size in fx.ENGINE if name != fx.FAST_ENTRY)
         with tempfile.TemporaryDirectory() as work:
             order = fx.write_order(Path(work) / "order", list(fx.ENGINE_ORDER))
             original = order.read_text()
@@ -468,10 +410,7 @@ class OrderFileTests(unittest.TestCase):
                     layout_pin.pin_order_file(order, Path("qjs"), 0x80, 0x40)
             self.assertEqual(order.read_text(), original)
 
-    def test_pin_order_file_refuses_a_stale_name_it_cannot_place(self):
-        # An engine name that is neither in the binary nor a known target: a
-        # rewrite cannot tell where it belongs, so it must not write a file
-        # that looks pinned while naming a function that is gone.
+    def test_pin_order_file_refuses_stale_unknown_unless_prune_missing(self):
         body = list(fx.ENGINE_ORDER) + [fx.REMOVED_BY_LTO_OLD]
         with tempfile.TemporaryDirectory() as work:
             order = fx.write_order(Path(work) / "order", body)
@@ -480,14 +419,17 @@ class OrderFileTests(unittest.TestCase):
                 with self.assertRaises(layout_pin.LayoutError):
                     layout_pin.pin_order_file(order, Path("qjs"), 0x80, 0x40)
             self.assertEqual(order.read_text(), original)
+            with fx.tool_patch():
+                layout_pin.pin_order_file(order, Path("qjs"), 0x80, 0x40, prune_missing=True)
+            self.assertNotIn(fx.REMOVED_BY_LTO_OLD, order.read_text())
 
     def test_executor_offsets_read_where_the_binary_put_them(self):
         symbols = fx.read_symbols()
         with fx.tool_patch():
-            wide, interpreter = layout_pin.executor_offsets(Path("qjs"))
-        self.assertEqual(wide, symbols.address_of(fx.WIDE_CLOSURE) % 0x1000)
-        self.assertEqual(interpreter, symbols.address_of(fx.INTERPRETER_CLOSURE) % 0x1000)
-        self.assertNotEqual(wide, interpreter)
+            fast, slow = layout_pin.executor_offsets(Path("qjs"))
+        self.assertEqual(fast, symbols.address_of(fx.FAST_ENTRY) % 0x1000)
+        self.assertEqual(slow, symbols.address_of(fx.SLOW_ENTRY) % 0x1000)
+        self.assertNotEqual(fast, slow)
 
     def test_preserve_offsets_reads_the_binary_and_rejects_explicit_offsets(self):
         symbols = fx.read_symbols()
@@ -497,8 +439,8 @@ class OrderFileTests(unittest.TestCase):
                 self.assertEqual(layout_pin.main(["--binary", "qjs", "--order", str(order),
                                                   "--preserve-offsets"]), 0)
             head = layout_pin.read_order(order).head
-            self.assertEqual(slot_position(head, symbols, fx.WIDE_CLOSURE) % 0x1000,
-                             symbols.address_of(fx.WIDE_CLOSURE) % 0x1000)
+            self.assertEqual(slot_position(head, symbols, fx.FAST_ENTRY) % 0x1000,
+                             symbols.address_of(fx.FAST_ENTRY) % 0x1000)
             with fx.tool_patch():
                 self.assertEqual(layout_pin.main(["--binary", "qjs", "--order", str(order),
                                                   "--preserve-offsets", "--offset", "0x0"]), 1)
@@ -512,23 +454,23 @@ class ReportTests(unittest.TestCase):
                 report = layout_pin.audit(Path("qjs"), order)
         self.assertEqual(report.summary(), report.summary())
         self.assertEqual(report.problems(), report.problems())
-        self.assertIn(f"callees 14/{len(layout_pin.CALLEES)} in the binary", report.summary())
-        self.assertEqual(report.ordered()[0].role, "wide executor")
+        self.assertIn(f"callees 16/{len(layout_pin.CALLEES)} in the binary", report.summary())
+        self.assertEqual(report.ordered()[0].role, "fast executor")
         self.assertEqual(len(report.ordered()),
                          len(layout_pin.CALLEES) + len(layout_pin.TAIL_CALLEES) + 2)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
-class PreserveOptionalInterpreterTests(unittest.TestCase):
-    def test_preserve_mode_does_not_enable_an_absent_interpreter(self):
+class PreserveOptionalSlowExecutorTests(unittest.TestCase):
+    def test_preserve_mode_does_not_enable_an_absent_slow_executor(self):
         entries = tuple((name, size) for name, size in fx.ENGINE
-                        if name not in (fx.INTERPRETER_CLOSURE, fx.INTERPRETER_FALLBACK))
+                        if name not in (fx.SLOW_ENTRY, fx.SLOW_FALLBACK))
         with tempfile.TemporaryDirectory() as work:
             order = fx.write_order(Path(work) / "order", [name for name, _ in entries])
             with fx.tool_patch(entries):
                 self.assertEqual(layout_pin.main(["--binary", "qjs", "--order", str(order),
-                                                   "--preserve-offsets"]), 0)
-            self.assertNotIn("interpreter's at", order.read_text())
+                                                  "--preserve-offsets"]), 0)
+            self.assertNotIn("slow executor at", order.read_text())
+
+
+if __name__ == "__main__":
+    unittest.main()

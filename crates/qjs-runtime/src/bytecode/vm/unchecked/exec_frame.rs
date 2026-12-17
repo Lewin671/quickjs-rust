@@ -1065,6 +1065,11 @@ impl<'c> ExecCtx<'c> {
     /// # Safety
     /// `frame_ptr` is a live `ExecFrame` and `raw` is a verified `CallLocal` or
     /// `CallGlobal` instruction whose operand slots are in bounds.
+    // SAFETY: `.qjs_hot.*` is an executable text section merged into `.text.qjs_hot`.
+    #[cfg_attr(
+        all(target_os = "linux", not(debug_assertions), not(test)),
+        unsafe(link_section = ".qjs_hot.170_native_local")
+    )]
     #[inline(never)]
     pub(super) unsafe fn try_fast_native_local_in_frame<'s>(
         &self,
@@ -1456,6 +1461,11 @@ impl<'c> ExecCtx<'c> {
     /// refresh is outlined into `refresh_cross_segment_caller_cold`, while
     /// dynamic/`CONSTRUCT`/`HAS_OWNER`/`ColdFrame` returns route via
     /// `try_fast_return_slow_cold`.
+    // SAFETY: `.qjs_hot.*` is an executable text section merged into `.text.qjs_hot`.
+    #[cfg_attr(
+        all(target_os = "linux", not(debug_assertions), not(test)),
+        unsafe(link_section = ".qjs_hot.140_return")
+    )]
     #[inline(never)]
     pub(in crate::bytecode::vm) fn try_fast_return<'s>(
         &self,

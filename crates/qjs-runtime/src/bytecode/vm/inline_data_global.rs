@@ -107,6 +107,12 @@ pub(in crate::bytecode::vm) fn try_fast_global_op<'s, 'c>(
     try_fast_global_op_unpromoted(regs, frame, inst)
 }
 
+// SAFETY: `.qjs_hot.*` is an executable text section merged into `.text.qjs_hot`.
+#[cfg_attr(
+    all(target_os = "linux", not(debug_assertions), not(test)),
+    allow(unsafe_code),
+    unsafe(link_section = ".qjs_hot.420_load_global_unpromoted")
+)]
 #[inline(never)]
 fn try_fast_load_global_unpromoted<'s, 'c>(
     mut regs: RegWindow<'s, '_>,
@@ -125,6 +131,12 @@ fn try_fast_load_global_unpromoted<'s, 'c>(
     cache.try_load_into(meta.realm(), &mut regs[raw.a as usize])
 }
 
+// SAFETY: `.qjs_hot.*` is an executable text section merged into `.text.qjs_hot`.
+#[cfg_attr(
+    all(target_os = "linux", not(debug_assertions), not(test)),
+    allow(unsafe_code),
+    unsafe(link_section = ".qjs_hot.410_global_op_unpromoted")
+)]
 #[inline(never)]
 fn try_fast_global_op_unpromoted<'s, 'c>(
     mut regs: RegWindow<'s, '_>,
@@ -305,6 +317,12 @@ fn fast_binary_global_number(op_code: u8, left: f64, right: f64) -> Option<f64> 
     }
 }
 
+// SAFETY: `.qjs_hot.*` is an executable text section merged into `.text.qjs_hot`.
+#[cfg_attr(
+    all(target_os = "linux", not(debug_assertions), not(test)),
+    allow(unsafe_code),
+    unsafe(link_section = ".qjs_hot.400_global_op_promoted")
+)]
 #[inline(never)]
 fn try_fast_global_op_promoted<'s, 'c>(
     mut regs: RegWindow<'s, '_>,

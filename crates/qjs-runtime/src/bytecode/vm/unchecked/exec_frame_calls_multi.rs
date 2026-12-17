@@ -333,6 +333,11 @@ impl<'c> ExecCtx<'c> {
     /// # Safety
     /// Caller verified `frame_ptr` is a live `ExecFrame` within `[frame_base, frames_cap)`
     /// and `raw` is a verified `RegOp::CallLocal` with `(raw.flags & 0x03) == CALL_CONTIGUOUS_ARGS_TAG`.
+    // SAFETY: `.qjs_hot.*` is an executable text section merged into `.text.qjs_hot`.
+    #[cfg_attr(
+        all(target_os = "linux", not(debug_assertions), not(test)),
+        unsafe(link_section = ".qjs_hot.150_call_local_contig")
+    )]
     #[inline(never)]
     pub(super) unsafe fn try_fast_call_local_contiguous<'s>(
         &self,
@@ -564,6 +569,11 @@ impl<'c> ExecCtx<'c> {
     /// # Safety
     /// Caller verified `frame_ptr` is a live `ExecFrame` within `[frame_base, frames_cap)`
     /// and `raw` is a verified `RegOp::CallGlobal` with `(raw.flags & 0x03) == CALL_CONTIGUOUS_ARGS_TAG`.
+    // SAFETY: `.qjs_hot.*` is an executable text section merged into `.text.qjs_hot`.
+    #[cfg_attr(
+        all(target_os = "linux", not(debug_assertions), not(test)),
+        unsafe(link_section = ".qjs_hot.160_call_global_contig")
+    )]
     #[inline(never)]
     pub(super) unsafe fn try_fast_call_global_contiguous<'s>(
         &self,

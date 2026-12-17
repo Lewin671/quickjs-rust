@@ -42,6 +42,11 @@ use crate::{Function, Value};
 impl<'c> ExecCtx<'c> {
     /// Out-of-line in-dispatch `CallLocal` trampoline pushing directly onto
     /// `storage.frames` (Invariant B7).
+    // SAFETY: `.qjs_hot.*` is an executable text section merged into `.text.qjs_hot`.
+    #[cfg_attr(
+        all(target_os = "linux", not(debug_assertions), not(test)),
+        unsafe(link_section = ".qjs_hot.100_call_local")
+    )]
     #[inline(never)]
     pub(in crate::bytecode::vm) fn try_fast_call_local<'s>(
         &self,
@@ -631,6 +636,11 @@ impl<'c> ExecCtx<'c> {
     }
 
     /// Out-of-line in-dispatch `CallGlobal` trampoline.
+    // SAFETY: `.qjs_hot.*` is an executable text section merged into `.text.qjs_hot`.
+    #[cfg_attr(
+        all(target_os = "linux", not(debug_assertions), not(test)),
+        unsafe(link_section = ".qjs_hot.110_call_global")
+    )]
     #[inline(never)]
     pub(in crate::bytecode::vm) fn try_fast_call_global<'s>(
         &self,
@@ -1267,12 +1277,17 @@ impl<'c> ExecCtx<'c> {
         if (plan & PLAN_IN_DISPATCH) == 0 {
             return None;
         }
-        // SAFETY: `raw` provenance and opcode match caller's preconditions.
-        unsafe { self.try_fast_call_or_resolved::<RESOLVED>(frame, after_pc, raw) }
+        if RESOLVED {
+            // SAFETY: `raw` provenance and `CallResolved` opcode match preconditions.
+            unsafe { self.try_fast_call_resolved_ool(frame, after_pc, raw) }
+        } else {
+            // SAFETY: `raw` provenance and `Call` opcode match preconditions.
+            unsafe { self.try_fast_call_plain(frame, after_pc, raw) }
+        }
     }
 
     /// Branded in-dispatch `Call` trampoline delegating to the specialized
-    /// `try_fast_call_or_resolved::<false>` body.
+    /// `try_fast_call_plain` body.
     #[inline(always)]
     pub(in crate::bytecode::vm) fn try_fast_call<'s>(
         &self,
@@ -1281,11 +1296,11 @@ impl<'c> ExecCtx<'c> {
         inst: OpInst<'s, 'c, { RegOp::Call as u8 }>,
     ) -> Option<ExecFrameRef<'s, 'c>> {
         // SAFETY: `inst` is a verified `RegOp::Call` instruction for segment `'s`.
-        unsafe { self.try_fast_call_or_resolved::<false>(frame, after_pc, inst.raw()) }
+        unsafe { self.try_fast_call_plain(frame, after_pc, inst.raw()) }
     }
 
     /// Branded in-dispatch `CallResolved` trampoline delegating to the specialized
-    /// `try_fast_call_or_resolved::<true>` body.
+    /// `try_fast_call_resolved_ool` body.
     #[inline(always)]
     pub(in crate::bytecode::vm) fn try_fast_call_resolved<'s>(
         &self,
@@ -1294,18 +1309,59 @@ impl<'c> ExecCtx<'c> {
         inst: OpInst<'s, 'c, { RegOp::CallResolved as u8 }>,
     ) -> Option<ExecFrameRef<'s, 'c>> {
         // SAFETY: `inst` is a verified `RegOp::CallResolved` instruction for segment `'s`.
-        unsafe { self.try_fast_call_or_resolved::<true>(frame, after_pc, inst.raw()) }
+        unsafe { self.try_fast_call_resolved_ool(frame, after_pc, inst.raw()) }
     }
 
-    /// Specialized out-of-line in-dispatch `Call` (`RESOLVED == false`) /
-    /// `CallResolved` (`RESOLVED == true`) trampoline pushing directly onto
-    /// `storage.frames` (Invariant B7).
+    /// Out-of-line in-dispatch `Call` (`RESOLVED == false`) trampoline.
+    ///
+    /// # Safety
+    /// `raw` must come from a verified `OpInst` for `frame`'s active bytecode
+    /// matching `Call`.
+    // SAFETY: `.qjs_hot.*` is an executable text section merged into `.text.qjs_hot`.
+    #[cfg_attr(
+        all(target_os = "linux", not(debug_assertions), not(test)),
+        unsafe(link_section = ".qjs_hot.120_call_plain")
+    )]
+    #[inline(never)]
+    unsafe fn try_fast_call_plain<'s>(
+        &self,
+        frame: ExecFrameRef<'s, 'c>,
+        after_pc: AfterPc<'s>,
+        raw: &RegInst,
+    ) -> Option<ExecFrameRef<'s, 'c>> {
+        // SAFETY: Preconditions match `try_fast_call_or_resolved_body::<false>`.
+        unsafe { self.try_fast_call_or_resolved_body::<false>(frame, after_pc, raw) }
+    }
+
+    /// Out-of-line in-dispatch `CallResolved` (`RESOLVED == true`) trampoline.
+    ///
+    /// # Safety
+    /// `raw` must come from a verified `OpInst` for `frame`'s active bytecode
+    /// matching `CallResolved`.
+    // SAFETY: `.qjs_hot.*` is an executable text section merged into `.text.qjs_hot`.
+    #[cfg_attr(
+        all(target_os = "linux", not(debug_assertions), not(test)),
+        unsafe(link_section = ".qjs_hot.130_call_resolved")
+    )]
+    #[inline(never)]
+    unsafe fn try_fast_call_resolved_ool<'s>(
+        &self,
+        frame: ExecFrameRef<'s, 'c>,
+        after_pc: AfterPc<'s>,
+        raw: &RegInst,
+    ) -> Option<ExecFrameRef<'s, 'c>> {
+        // SAFETY: Preconditions match `try_fast_call_or_resolved_body::<true>`.
+        unsafe { self.try_fast_call_or_resolved_body::<true>(frame, after_pc, raw) }
+    }
+
+    /// Shared in-dispatch `Call` / `CallResolved` trampoline body, always inlined
+    /// into `try_fast_call_plain` and `try_fast_call_resolved_ool` (Invariant B7).
     ///
     /// # Safety
     /// `raw` must come from a verified `OpInst` for `frame`'s active bytecode
     /// matching `Call` (`!RESOLVED`) or `CallResolved` (`RESOLVED`).
-    #[inline(never)]
-    unsafe fn try_fast_call_or_resolved<'s, const RESOLVED: bool>(
+    #[inline(always)]
+    unsafe fn try_fast_call_or_resolved_body<'s, const RESOLVED: bool>(
         &self,
         frame: ExecFrameRef<'s, 'c>,
         after_pc: AfterPc<'s>,

@@ -40,6 +40,9 @@ jobs:
         # purely additive; default behavior is unchanged unless --agent is passed.
         run: cargo build -q --release -p qjs-cli --features agents
 
+      - name: Audit ELF hot-code section layout
+        run: PYTHONPATH="$PWD" python3 -m tools.benchmark.elf_layout_audit --binary target/release/qjs
+
       - name: Upload qjs-cli artifact
         uses: actions/upload-artifact@v6
         with:

@@ -63,6 +63,12 @@ impl Vm<'_, '_> {
         popped
     }
 
+    // SAFETY: `.qjs_hot.*` is an executable text section merged into `.text.qjs_hot`.
+    #[cfg_attr(
+        all(target_os = "linux", not(debug_assertions), not(test)),
+        allow(unsafe_code),
+        unsafe(link_section = ".qjs_hot.180_return_caller")
+    )]
     #[inline(never)]
     pub(super) fn try_fast_return_to_caller(&mut self, reg: u16, src_is_local: bool) -> bool {
         let storage = &mut self.runtime.active_storage;

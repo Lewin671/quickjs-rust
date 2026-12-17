@@ -46,7 +46,11 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
         entry_active: unchecked::ActiveRef<'s, 'c>,
         pc: Pc<'s>,
     ) -> (usize, unchecked::SegmentTag, RegInst, usize) {
-        let exit = run_frame_dispatch::<SLOW>(ctx, &mut frame, regs, entry_active, pc);
+        let exit = if SLOW {
+            run_frame_dispatch_slow(ctx, &mut frame, regs, entry_active, pc)
+        } else {
+            run_frame_dispatch_fast(ctx, &mut frame, regs, entry_active, pc)
+        };
         let code = frame.code_ref();
         let end_idx = ctx.frame_index(frame);
         match exit {
@@ -85,15 +89,60 @@ fn apply_frame_switch<'s, 'r, 'c>(
     }
 }
 
-/// Out-of-line fast-segment bytecode dispatch loop.
+/// Out-of-line fast-mode (`SLOW = false`) bytecode dispatch loop entry.
+///
+/// Pinned at `.text.qjs_hot + 0x0` on Linux ELF builds so unrelated crate edits,
+/// `#[cold]` section growth, and crate-metadata hash shifts cannot perturb its
+/// 32B/64B fetch-window alignment.
+// SAFETY: `.qjs_hot.*` is an executable text section merged into `.text.qjs_hot`
+// (`ALIGN(4096)`, `INSERT BEFORE .text` in `crates/qjs-cli/hot-sections-elf.ld`)
+// with identical ABI, linkage, and visibility as `.text.*`.
+#[cfg_attr(
+    all(target_os = "linux", not(debug_assertions), not(test)),
+    allow(unsafe_code),
+    unsafe(link_section = ".qjs_hot.000_dispatch_fast")
+)]
+#[inline(never)]
+fn run_frame_dispatch_fast<'s, 'r, 'c>(
+    ctx: &unchecked::ExecCtx<'c>,
+    frame_out: &mut unchecked::ExecFrameRef<'s, 'c>,
+    regs: unchecked::RegWindow<'s, 'r>,
+    active_ref: unchecked::ActiveRef<'s, 'c>,
+    pc: Pc<'s>,
+) -> unchecked::SegmentExit<'s> {
+    run_frame_dispatch_body::<false>(ctx, frame_out, regs, active_ref, pc)
+}
+
+/// Out-of-line slow-mode (`SLOW = true`) bytecode dispatch loop entry.
+// SAFETY: `.qjs_hot.*` is an executable text section merged into `.text.qjs_hot`
+// (`INSERT BEFORE .text` in `crates/qjs-cli/hot-sections-elf.ld`) with identical
+// ABI, linkage, and visibility as `.text.*`.
+#[cfg_attr(
+    all(target_os = "linux", not(debug_assertions), not(test)),
+    allow(unsafe_code),
+    unsafe(link_section = ".qjs_hot.900_dispatch_slow")
+)]
+#[inline(never)]
+fn run_frame_dispatch_slow<'s, 'r, 'c>(
+    ctx: &unchecked::ExecCtx<'c>,
+    frame_out: &mut unchecked::ExecFrameRef<'s, 'c>,
+    regs: unchecked::RegWindow<'s, 'r>,
+    active_ref: unchecked::ActiveRef<'s, 'c>,
+    pc: Pc<'s>,
+) -> unchecked::SegmentExit<'s> {
+    run_frame_dispatch_body::<true>(ctx, frame_out, regs, active_ref, pc)
+}
+
+/// Shared fast/slow bytecode dispatch loop body, always inlined into
+/// `run_frame_dispatch_fast` and `run_frame_dispatch_slow`.
 ///
 /// Runs the entire in-dispatch JS-to-JS call/return chain directly on unified
 /// `ExecFrame`s in `storage.frames`, eliminating shadow-frame materialization
 /// while keeping loop-carried `pc`, `regs_ptr`, `active_ref`, and `frame` in
 /// callee-saved registers with no per-opcode `active_ref` load or stack reload
 /// in non-call arms.
-#[inline(never)]
-fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
+#[inline(always)]
+fn run_frame_dispatch_body<'s, 'r, 'c, const SLOW: bool>(
     ctx: &unchecked::ExecCtx<'c>,
     frame_out: &mut unchecked::ExecFrameRef<'s, 'c>,
     mut regs: unchecked::RegWindow<'s, 'r>,
@@ -1106,6 +1155,12 @@ fn run_frame_dispatch<'s, 'r, 'c, const SLOW: bool>(
 /// Out-of-line 3-GPR helper for `RegOp::CallResolvedGuardedMathUnary`, covering
 /// both 1-arg (`raw.imm == 1`) and 2-arg (`raw.imm == 2`) guarded `Math` calls
 /// so `frame.tables()` and `regs.as_slice_mut` stay out of `run_frame_dispatch`.
+// SAFETY: `.qjs_hot.*` is an executable text section merged into `.text.qjs_hot`.
+#[cfg_attr(
+    all(target_os = "linux", not(debug_assertions), not(test)),
+    allow(unsafe_code),
+    unsafe(link_section = ".qjs_hot.310_guarded_math")
+)]
 #[inline(never)]
 fn try_guarded_math_in_regs<'s, 'c>(
     mut regs: unchecked::RegWindow<'s, '_>,

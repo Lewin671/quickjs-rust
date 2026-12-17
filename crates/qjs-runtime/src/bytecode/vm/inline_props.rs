@@ -63,12 +63,13 @@ fn try_fast_get_named_same_reg_slow(
     false
 }
 
-/// Outlined helper for `dst == obj_reg` (e.g. `x = x.next` or in-place temp
-/// reuse) so the common `dst != obj_reg` fast path resolves `(&Value, &mut Value)`
-/// directly and passes `&mut Value` to non-monomorphic IC lookups without
-/// intermediate `Value` moves. Checks monomorphic own-shared object hits first
-/// (skipping `site.is_length` on own-shared object hits) and outlines `.length`
-/// / non-object / slow IC states.
+/// Outlined `dst == obj_reg` handler checking monomorphic own-shared object hits first.
+// SAFETY: `.qjs_hot.*` is an executable text section merged into `.text.qjs_hot`.
+#[cfg_attr(
+    all(target_os = "linux", not(debug_assertions), not(test)),
+    allow(unsafe_code),
+    unsafe(link_section = ".qjs_hot.240_get_named_same_reg")
+)]
 #[inline(never)]
 fn try_fast_get_named_same_reg(slot: &mut Value, meta: FrameMeta<'_>, site: &NamedGetSite) -> bool {
     if let crate::ValueView::Object(receiver) = slot.view()
@@ -468,6 +469,12 @@ pub(super) fn fast_get_named_hot_into(
 /// Method lookup helper (`this.m(...)`): prototype methods almost always hit a
 /// prototype constant or first-holder entry rather than own-shared slots, so
 /// keeping this out-of-line avoids tripling inline IC code in `Vm::dispatch`.
+// SAFETY: `.qjs_hot.*` is an executable text section merged into `.text.qjs_hot`.
+#[cfg_attr(
+    all(target_os = "linux", not(debug_assertions), not(test)),
+    allow(unsafe_code),
+    unsafe(link_section = ".qjs_hot.260_get_this_method_named")
+)]
 #[inline(never)]
 pub(super) fn try_fast_get_this_method_named<'s, 'c>(
     mut regs: RegWindow<'s, '_>,
@@ -556,6 +563,12 @@ fn try_fast_get_method_named_captured(
 /// Method lookup helper (`obj.m(...)`): keeps prototype-method IC lookup
 /// out-of-line in a single helper with one expansion of
 /// `fast_get_named_method_into`.
+// SAFETY: `.qjs_hot.*` is an executable text section merged into `.text.qjs_hot`.
+#[cfg_attr(
+    all(target_os = "linux", not(debug_assertions), not(test)),
+    allow(unsafe_code),
+    unsafe(link_section = ".qjs_hot.250_get_method_named")
+)]
 #[inline(never)]
 pub(super) fn try_fast_get_method_named<'s, 'c>(
     mut regs: RegWindow<'s, '_>,
@@ -997,6 +1010,12 @@ fn try_fast_set_named_general<'s, 'c, const SLOW: bool>(
     false
 }
 
+// SAFETY: `.qjs_hot.*` is an executable text section merged into `.text.qjs_hot`.
+#[cfg_attr(
+    all(target_os = "linux", not(debug_assertions), not(test)),
+    allow(unsafe_code),
+    unsafe(link_section = ".qjs_hot.210_set_index")
+)]
 #[inline(never)]
 pub(super) fn try_fast_set_index<'s, 'c>(
     mut regs: RegWindow<'s, '_>,

@@ -950,9 +950,9 @@ impl Vm<'_, '_> {
             || self.direct_eval_with_stack()
             || self.runtime.binding_debug.forcing()
         {
-            self.dispatch::<true>()
+            self.dispatch_slow()
         } else {
-            self.dispatch::<false>()
+            self.dispatch_fast()
         }
     }
 
@@ -969,8 +969,30 @@ impl Vm<'_, '_> {
         }
     }
 
+    // SAFETY: `.qjs_hot.*` is an executable text section merged into `.text.qjs_hot`.
+    #[cfg_attr(
+        all(target_os = "linux", not(debug_assertions), not(test)),
+        allow(unsafe_code),
+        unsafe(link_section = ".qjs_hot.010_vm_dispatch_fast")
+    )]
     #[inline(never)]
-    fn dispatch<const SLOW: bool>(&mut self) -> Result<FrameExit, RuntimeError> {
+    fn dispatch_fast(&mut self) -> Result<FrameExit, RuntimeError> {
+        self.dispatch_body::<false>()
+    }
+
+    // SAFETY: `.qjs_hot.*` is an executable text section merged into `.text.qjs_hot`.
+    #[cfg_attr(
+        all(target_os = "linux", not(debug_assertions), not(test)),
+        allow(unsafe_code),
+        unsafe(link_section = ".qjs_hot.910_vm_dispatch_slow")
+    )]
+    #[inline(never)]
+    fn dispatch_slow(&mut self) -> Result<FrameExit, RuntimeError> {
+        self.dispatch_body::<true>()
+    }
+
+    #[inline(always)]
+    fn dispatch_body<const SLOW: bool>(&mut self) -> Result<FrameExit, RuntimeError> {
         'reload: loop {
             self.active.slow_flags = 0;
             #[cfg(debug_assertions)]

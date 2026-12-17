@@ -36,6 +36,10 @@ ALIGN = 16
 
 from .layout_targets import (
     RUNTIME_CRATE,
+    FAST_EXECUTOR,
+    FAST_EXECUTOR_FALLBACK,
+    SLOW_EXECUTOR,
+    SLOW_EXECUTOR_FALLBACK,
     WIDE_EXECUTOR,
     WIDE_EXECUTOR_FALLBACK,
     INTERPRETER_EXECUTOR,
@@ -419,8 +423,8 @@ class LayoutReport:
     def summary(self) -> str:
         """One deterministic line: where the executors are and what is stale."""
         parts = []
-        for label, role in (("executor", "wide executor"),
-                            ("interpreter", "interpreter executor")):
+        for label, role in (("executor", "fast executor"),
+                            ("slow", "slow executor")):
             finding = self.slot(role)
             where = "missing" if finding.address is None else f"{finding.offset:#x}"
             parts.append(f"{label} {where}")
@@ -465,7 +469,7 @@ def audit(binary: Path, order: Path | None = None) -> LayoutReport:
 def _require(findings: Sequence[Finding], check_interpreter: bool) -> None:
     """Raise unless each executor the caller needs has exactly one live body."""
     for role in EXECUTOR_ROLES:
-        if role == "interpreter executor" and not check_interpreter:
+        if role == "slow executor" and not check_interpreter:
             continue
         finding = _slot(findings, role)
         if not finding.in_binary:
@@ -496,9 +500,9 @@ def _head(lines: Sequence[str], symbols: TextSymbols, findings: Sequence[Finding
     or has two bodies of, is left out and reported instead of being written as
     a name the linker would ignore.
     """
-    executor = _slot(findings, "wide executor").chosen
+    executor = _slot(findings, "fast executor").chosen
     if executor is None:
-        raise LayoutError("the binary has no wide executor symbol to pin")
+        raise LayoutError("the binary has no fast executor symbol to pin")
 
     def selected(role: str, target: str) -> SymbolEntry | None:
         for finding in findings:
@@ -528,7 +532,7 @@ def _head(lines: Sequence[str], symbols: TextSymbols, findings: Sequence[Finding
         head.extend(filler(symbols.sizes, symbols.counts, length, set(head) | reserved))
         position += length
 
-    interpreter = None if vm_offset is None else _slot(findings, "interpreter executor").chosen
+    interpreter = None if vm_offset is None else _slot(findings, "slow executor").chosen
     if vm_offset is not None and interpreter is not None:
         # The interpreter's twin goes first, so nothing whose size moves with
         # ordinary edits -- the callees below, some defined once per codegen
@@ -578,7 +582,8 @@ def pin(lines: Sequence[str], symbols: TextSymbols, offset: int = DEFAULT_OFFSET
 
 
 def pin_order_file(order: Path, binary: Path, offset: int = DEFAULT_OFFSET,
-                   vm_offset: int | None = DEFAULT_VM_OFFSET) -> LayoutReport:
+                   vm_offset: int | None = DEFAULT_VM_OFFSET,
+                   prune_missing: bool = False) -> LayoutReport:
     """Rewrite `order` with the executors pinned; return what matched.
 
     Raises `LayoutError` instead of writing a file whose required targets it
@@ -599,14 +604,18 @@ def pin_order_file(order: Path, binary: Path, offset: int = DEFAULT_OFFSET,
             return name
         decoded = parse_symbol(name)
         if decoded is None:
+            if prune_missing:
+                return None
             raise LayoutError(f"cannot resolve stale order entry {name}")
         live, _ = definitions(index.match(decoded.canonical), symbols)
         if len(live) == 1:
             return live[0].text
         if len(live) > 1:
+            if prune_missing:
+                return None
             raise LayoutError(f"ambiguous stale order entry {name}: "
                               + ", ".join(entry.text for entry in live))
-        if decoded.canonical in optional:
+        if decoded.canonical in optional or prune_missing:
             return None
         raise LayoutError(f"cannot resolve stale order entry {name}")
 
@@ -620,14 +629,16 @@ def pin_order_file(order: Path, binary: Path, offset: int = DEFAULT_OFFSET,
         if name in budgets and budgets[name] != budget:
             raise LayoutError(f"conflicting recorded budgets for {name}")
         if symbols.size_of(name) is None:
+            if prune_missing:
+                continue
             raise LayoutError(f"recorded budget names an alias without an extent: {name}")
         budgets[name] = budget
     head = _head(body, symbols, report.findings, offset, vm_offset, budgets)
     pinned = head + [line for line in body if line not in head]
     header = list(order_file.header)
     header += [f"# budget {size:#x} {name}" for name, size in budgets.items() if name in head]
-    vm = f", interpreter's at {vm_offset:#x}" if vm_offset is not None else ""
-    header.append(f"# pinned: typed-loop executor at {offset:#x}{vm} mod 4 KiB "
+    vm = f", slow executor at {vm_offset:#x}" if vm_offset is not None else ""
+    header.append(f"# pinned: fast executor at {offset:#x}{vm} mod 4 KiB "
                   f"(python3 -m tools.benchmark.layout_pin), head {len(head)}")
     order.write_text("\n".join(header + pinned) + "\n", encoding="utf-8")
     return report
@@ -642,11 +653,11 @@ def executor_offsets(binary: Path) -> tuple[int, int | None]:
     symbols = text_symbols(binary)
     findings = findings_for(symbols, ())
     _require(findings, False)
-    wide = _slot(findings, "wide executor")
+    wide = _slot(findings, "fast executor")
     if not wide.in_binary or wide.offset is None:
-        raise LayoutError(f"the binary has no wide executor to read an offset from "
+        raise LayoutError(f"the binary has no fast executor to read an offset from "
                           f"({wide.target})")
-    interpreter = _slot(findings, "interpreter executor")
+    interpreter = _slot(findings, "slow executor")
     if interpreter.ambiguous:
         _require(findings, True)
     return wide.offset, (interpreter.offset if interpreter.in_binary else None)
@@ -659,14 +670,17 @@ def main(argv: Sequence[str] | None = None) -> int:
                         help="a release qjs built with the current toolchain")
     parser.add_argument("--order", type=Path, default=DEFAULT_ORDER)
     parser.add_argument("--offset", type=lambda text: int(text, 0), default=None,
-                        help="executor start modulo 4 KiB (default %#x, or the executor's "
+                        help="fast executor start modulo 4 KiB (default %#x, or the executor's "
                              "current address with --preserve-offsets)" % DEFAULT_OFFSET)
     parser.add_argument("--vm-offset", type=lambda text: int(text, 0), default=None,
-                        help="interpreter executor start modulo 4 KiB (default %#x, or its "
+                        help="slow executor start modulo 4 KiB (default %#x, or its "
                              "current address with --preserve-offsets)" % DEFAULT_VM_OFFSET)
     parser.add_argument("--preserve-offsets", action="store_true",
                         help="pin at the executors' own current offsets instead of the "
                              "default constants")
+    parser.add_argument("--prune-missing", action="store_true",
+                        help="drop body entries and budgets whose symbols no longer exist "
+                             "in the binary instead of failing closed")
     args = parser.parse_args(argv)
     offset, vm_offset = args.offset, args.vm_offset
     try:
@@ -679,7 +693,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         else:
             offset = DEFAULT_OFFSET if offset is None else offset
             vm_offset = DEFAULT_VM_OFFSET if vm_offset is None else vm_offset
-        report = pin_order_file(args.order, binary, offset, vm_offset)
+        report = pin_order_file(args.order, binary, offset, vm_offset,
+                                prune_missing=args.prune_missing)
     except (LayoutError, subprocess.CalledProcessError, OSError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1

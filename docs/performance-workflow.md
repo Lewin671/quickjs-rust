@@ -241,20 +241,16 @@ refused until `current_stage == stages`.
 
 ## Re-pinning the code layout
 
-macOS uses the native order file (`hot-functions.order` on arm64,
-`hot-functions-x86_64.order` on x86_64). Build with the canonical recipe,
-not plain cargo release; audit actual raw symbols and linked addresses:
+Linux ELF release builds auto-pin `.qjs_hot.*` via `crates/qjs-cli/hot-sections-elf.ld`
+(`ALIGN(4096)`, `INSERT BEFORE .text;`), audited in CI by `tools.benchmark.elf_layout_audit`.
+macOS pins `hot-functions.order` (arm64) and `hot-functions-x86_64.order` (x86_64);
+re-pin both after any `Cargo.toml` version bump or VM executor edit using the canonical recipe:
 
 ```sh
-binary="$(python3 -m tools.benchmark.build_cache build-rust \
-  --source . --target-dir target/layout-build)"
+binary="$(python3 -m tools.benchmark.build_cache build-rust --source . --target-dir target/layout-build)"
 python3 -m tools.benchmark.layout_pin --binary "$binary" --preserve-offsets
 python3 -m tools.benchmark.build_cache build-rust --source . --target-dir target/layout-build
 python3 -m tools.benchmark.layout_audit --binary "$binary" --strict
 ```
 
-Repeat pin/relink until stable; add changed hot callees to `layout_targets.py`.
-`layout-scan.sh --offsets 0x0,0x200,0x400` restores the native order on exit;
-its canary wins cannot adopt production layout. Keep baseline placements
-while comparing implementations; production placement requires the whole
-portfolio. Do not build/measure concurrently in that checkout.
+Repeat pin/relink until stable (`--prune-missing` only when dropping removed symbols); add changed hot callees to `layout_targets.py`. `layout-scan.sh --offsets 0x0,0x200,0x400` restores the native order on exit; its canary wins cannot adopt production layout. Keep baseline placements while comparing; do not build/measure concurrently in that checkout.

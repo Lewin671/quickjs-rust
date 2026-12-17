@@ -43,25 +43,25 @@ class RenderTests(unittest.TestCase):
                 report = layout_pin.audit(Path("qjs"), order)
         text = layout_audit.render(report)
         self.assertIn("binary qjs", text)
-        self.assertIn("wide executor", text)
-        self.assertIn("interpreter executor", text)
-        for role in ("wide executor", "interpreter executor"):
+        self.assertIn("fast executor", text)
+        self.assertIn("slow executor", text)
+        for role in ("fast executor", "slow executor"):
             self.assertTrue(any(role in line and " mod 4 KiB" in line
                                 for line in text.splitlines()), role)
-        self.assertIn(f"{layout_pin.WIDE_EXECUTOR} ->", text)
+        self.assertIn(f"{layout_pin.FAST_EXECUTOR} ->", text)
 
     def test_lists_stale_entries_with_the_replacement_to_write(self):
         with tempfile.TemporaryDirectory() as work:
-            order = fx.write_order(Path(work) / "order", [fx.WIDE_PLAIN_OLD])
+            order = fx.write_order(Path(work) / "order", [fx.FAST_ENTRY_OLD])
             with fx.tool_patch():
                 report = layout_pin.audit(Path("qjs"), order)
         text = layout_audit.render(report)
-        self.assertIn(f"stale symbol: {fx.WIDE_PLAIN_OLD}", text)
-        self.assertIn(f"the binary spells it {fx.WIDE_CLOSURE}", text)
+        self.assertIn(f"stale symbol: {fx.FAST_ENTRY_OLD}", text)
+        self.assertIn(f"the binary spells it {fx.FAST_ENTRY}", text)
         self.assertIn("stale", text.splitlines()[1])
 
     def test_limit_bounds_the_listing_but_the_json_keeps_everything(self):
-        names = [fx.WIDE_PLAIN_OLD, fx.INTERPRETER_PLAIN_OLD, fx.CALL_LEAF_OLD]
+        names = [fx.FAST_ENTRY_OLD, fx.SLOW_ENTRY_OLD, fx.TRY_FAST_CALL_LOCAL_OLD]
         with tempfile.TemporaryDirectory() as work:
             order = fx.write_order(Path(work) / "order", names)
             with fx.tool_patch():
@@ -79,26 +79,24 @@ class RenderTests(unittest.TestCase):
         self.assertEqual(data["binary"], "qjs")
         self.assertEqual(data["text_start"], fx.START)
         roles = [finding["role"] for finding in data["findings"]]
-        self.assertEqual(roles[0], "wide executor")
-        wide = data["findings"][0]
-        self.assertTrue(wide["in_binary"])
-        self.assertEqual([entry for entry in wide["binary"]], [fx.WIDE_CLOSURE])
-        self.assertEqual(wide["addresses"], [address_of(fx.WIDE_CLOSURE)])
+        self.assertEqual(roles[0], "fast executor")
+        fast = data["findings"][0]
+        self.assertTrue(fast["in_binary"])
+        self.assertEqual([entry for entry in fast["binary"]], [fx.FAST_ENTRY])
+        self.assertEqual(fast["addresses"], [address_of(fx.FAST_ENTRY)])
         self.assertEqual(data["stale"], [])
         self.assertEqual(data["executor_problems"], [])
-        # An empty order file still leaves the absent optional callees
-        # and the duplicated tail reported, without failing the executors.
         self.assertTrue(data["problems"])
 
     def test_json_is_serialisable_and_stable(self):
         with tempfile.TemporaryDirectory() as work:
-            order = fx.write_order(Path(work) / "order", [fx.WIDE_PLAIN_OLD])
+            order = fx.write_order(Path(work) / "order", [fx.FAST_ENTRY_OLD])
             with fx.tool_patch():
                 report = layout_pin.audit(Path("qjs"), order)
         first = json.dumps(layout_audit.as_json(report), sort_keys=True)
         second = json.dumps(layout_audit.as_json(report), sort_keys=True)
         self.assertEqual(first, second)
-        self.assertIn(fx.WIDE_PLAIN_OLD, first)
+        self.assertIn(fx.FAST_ENTRY_OLD, first)
 
 
 class ExitStatusTests(unittest.TestCase):
@@ -110,19 +108,18 @@ class ExitStatusTests(unittest.TestCase):
                 self.assertEqual(run_main(["--binary", "qjs", "--order", str(order)])[0], 0)
                 status, text = run_main(["--binary", "qjs", "--order", str(order), "--strict"])
             self.assertEqual(status, 0)
-            # Optional findings are still reported, they just do not fail it.
             self.assertIn("tail callee", text)
 
     def test_a_stale_order_file_fails_only_under_strict(self):
         with tempfile.TemporaryDirectory() as work:
-            order = fx.write_order(Path(work) / "order", [fx.WIDE_PLAIN_OLD])
+            order = fx.write_order(Path(work) / "order", [fx.FAST_ENTRY_OLD])
             with fx.tool_patch():
                 self.assertEqual(run_main(["--binary", "qjs", "--order", str(order)])[0], 0)
                 status, _ = run_main(["--binary", "qjs", "--order", str(order), "--strict"])
             self.assertEqual(status, 1)
 
     def test_a_binary_without_the_executor_always_fails(self):
-        entries = tuple((name, size) for name, size in fx.ENGINE if name != fx.WIDE_CLOSURE)
+        entries = tuple((name, size) for name, size in fx.ENGINE if name != fx.FAST_ENTRY)
         with tempfile.TemporaryDirectory() as work:
             order = fx.write_order(Path(work) / "order", list(fx.ENGINE_ORDER))
             with fx.tool_patch(entries):
@@ -137,12 +134,12 @@ class ExitStatusTests(unittest.TestCase):
 
     def test_json_mode_prints_data_and_still_fails_closed(self):
         with tempfile.TemporaryDirectory() as work:
-            order = fx.write_order(Path(work) / "order", [fx.WIDE_PLAIN_OLD])
+            order = fx.write_order(Path(work) / "order", [fx.FAST_ENTRY_OLD])
             with fx.tool_patch():
                 status, text = run_main(["--binary", "qjs", "--order", str(order),
                                          "--strict", "--json"])
             self.assertEqual(status, 1)
-            self.assertEqual(json.loads(text)["stale"][0]["name"], fx.WIDE_PLAIN_OLD)
+            self.assertEqual(json.loads(text)["stale"][0]["name"], fx.FAST_ENTRY_OLD)
 
 
 if __name__ == "__main__":

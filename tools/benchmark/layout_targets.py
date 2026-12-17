@@ -6,51 +6,65 @@ from typing import Mapping
 RUNTIME_CRATE = "qjs_runtime"
 
 _BYTECODE = f"{RUNTIME_CRATE}::bytecode"
-_EXECUTE = f"{_BYTECODE}::typed_loop::execute"
-_WIDE_FRAME = f"{_BYTECODE}::compact_fn::wide::loop_frame::WideLoopFrame"
-_VM = f"{_BYTECODE}::vm::Vm"
+_VM_MOD = f"{_BYTECODE}::vm"
+_DISPATCH = f"{_VM_MOD}::dispatch"
+_EXEC_CTX = f"{_VM_MOD}::unchecked::exec_frame::ExecCtx"
+_INLINE_PROPS = f"{_VM_MOD}::inline_props"
+_INLINE_MATH = f"{_VM_MOD}::inline_math"
+_INLINE_GLOBAL = f"{_VM_MOD}::inline_data::global"
+_VM = f"{_VM_MOD}::Vm"
 
-# The wide tier's dispatch loop, as a canonical name. The compiler either
-# keeps it out of line as `run<WideLoopFrame>` or inlines it into
-# `try_run_typed_loop<WideLoopFrame>`; the first with a live definition wins.
-# Either name pins the same loop, and a `{closure}` wrapper around it does not
-# change the name.
-WIDE_EXECUTOR = f"{_EXECUTE}::run::<{_WIDE_FRAME}>"
-WIDE_EXECUTOR_FALLBACK = f"{_EXECUTE}::try_run_typed_loop::<{_WIDE_FRAME}>"
-# The same dispatch loop instantiated for the interpreter's own top-level
-# loops, pinned ahead of its wide twin.
-INTERPRETER_EXECUTOR = f"{_EXECUTE}::run::<{_VM}>"
-INTERPRETER_EXECUTOR_FALLBACK = f"{_EXECUTE}::try_run_typed_loop::<{_VM}>"
+# The unified register VM's fast-mode (`SLOW = false`) dispatch loop, as a
+# canonical name. The concrete non-generic entry `run_frame_dispatch_fast` is
+# preferred; `run_frame_dispatch::<b0_>` remains as a fallback so historical
+# binaries audit cleanly.
+FAST_EXECUTOR = f"{_DISPATCH}::run_frame_dispatch_fast"
+FAST_EXECUTOR_FALLBACK = f"{_DISPATCH}::run_frame_dispatch::<b0_>"
+# The slow-mode (`SLOW = true`) dispatch loop, pinned separately from the fast
+# executor so slow-mode code does not share hot fetch/cache lines with fast mode.
+SLOW_EXECUTOR = f"{_DISPATCH}::run_frame_dispatch_slow"
+SLOW_EXECUTOR_FALLBACK = f"{_DISPATCH}::run_frame_dispatch::<b1_>"
 
-# The executor's hot callees, in their pinned order. Each owns a fixed-size
-# slot so that a callee growing does not move the ones after it. The first
-# entry is the executor's fallback spelling: whichever of the two the compiler
-# used for the loop, the other one -- when the binary has it -- is a callee.
+# Compatibility aliases for callers importing the historical constant names.
+WIDE_EXECUTOR = FAST_EXECUTOR
+WIDE_EXECUTOR_FALLBACK = FAST_EXECUTOR_FALLBACK
+INTERPRETER_EXECUTOR = SLOW_EXECUTOR
+INTERPRETER_EXECUTOR_FALLBACK = SLOW_EXECUTOR_FALLBACK
+
+# The executor's hot out-of-line callees, in their pinned order. Each owns a
+# fixed-size slot so that a callee growing does not move the ones after it.
+# Only single-body symbols belong here (e.g. `try_fast_set_prop::<b0_>` emits
+# a closure body at a second address and is intentionally omitted).
 CALLEES = (
-    WIDE_EXECUTOR_FALLBACK,
-    f"{_EXECUTE}::get_named_object",
+    f"<{_VM}>::dispatch_fast",
+    f"<{_EXEC_CTX}>::try_fast_call_local",
+    f"<{_EXEC_CTX}>::try_fast_call_global",
+    f"<{_EXEC_CTX}>::try_fast_call_plain",
+    f"<{_EXEC_CTX}>::try_fast_call_resolved_ool",
+    f"<{_EXEC_CTX}>::try_fast_return",
+    f"<{_EXEC_CTX}>::try_fast_call_local_contiguous",
+    f"<{_EXEC_CTX}>::try_fast_call_global_contiguous",
+    f"<{_EXEC_CTX}>::try_fast_native_local_in_frame",
+    f"<{_VM}>::try_fast_return_to_caller",
+    f"{_INLINE_PROPS}::try_fast_get_index::<b0_>",
+    f"{_INLINE_PROPS}::try_fast_set_index",
+    f"{_INLINE_PROPS}::try_fast_set_named::<b0_>",
+    f"{_INLINE_PROPS}::try_fast_get_prop::<b0_>",
+    f"{_INLINE_PROPS}::try_fast_get_named_same_reg",
+    f"{_INLINE_PROPS}::try_fast_get_method_named",
+    f"{_INLINE_PROPS}::try_fast_get_this_method_named",
+    f"{_INLINE_MATH}::try_fused_global_math_in_regs",
+    f"{_DISPATCH}::try_guarded_math_in_regs",
+    f"{_INLINE_GLOBAL}::try_fast_global_op_promoted",
+    f"{_INLINE_GLOBAL}::try_fast_global_op_unpromoted",
+    f"{_INLINE_GLOBAL}::try_fast_load_global_unpromoted",
     f"<{RUNTIME_CRATE}::value::array::ArrayRef>::direct_dense_index_value",
-    f"{_EXECUTE}::call_leaf",
-    f"{_BYTECODE}::vm_numeric_leaf::try_eval_numeric_leaf",
-    f"<{RUNTIME_CRATE}::value::array::ArrayData>::has_property_at_index",
-    f"{_BYTECODE}::vm_numeric_leaf::direct_number_binary",
-    f"{_EXECUTE}::ordinary_data_property",
     f"<{RUNTIME_CRATE}::value::object::ObjectRef>::own_data_property_read",
     f"<{RUNTIME_CRATE}::value::object::ObjectRef>::write_existing_own_data_property",
-    f"{_EXECUTE}::boxed_truthiness",
-    f"{_EXECUTE}::boxed_equality",
-    f"{_EXECUTE}::get_named",
-    # Numeric call-tree and helper-graph drivers have independent slots.
-    f"{_BYTECODE}::compact_fn::numeric_plan::run",
-    f"<{_BYTECODE}::typed_loop::helper_graph::numeric::NumProgram>::run",
-    f"<{_BYTECODE}::named_property_cache::NamedPropertyCache>::probe",
-    # Shared user-call entries and frame-owner teardown introduced by S3c.
-    f"{_EXECUTE}::user_calls::registers",
-    f"{_EXECUTE}::user_calls::call",
-    f"<{_BYTECODE}::vm::FrameState as core::ops::drop::Drop>::drop",
+    f"<{_VM}>::dispatch_slow",
 )
-# A callee's own alignment is independent of the executor's current window.
-CALLEE_OFFSETS = {f"{_EXECUTE}::call_leaf": 0x580}
+# Per-callee page offsets, if a specific callee ever requires an explicit offset.
+CALLEE_OFFSETS: Mapping[str, int] = {}
 
 # When the linker emits more than one body of a pinned function -- a duplicate
 # it suffixed, or a second `{closure}` -- no symbol table says which body a
@@ -60,6 +74,9 @@ CALLEE_OFFSETS = {f"{_EXECUTE}::call_leaf": 0x580}
 # can make. Empty by default, so the ambiguity is always reported instead of
 # resolved by a guess.
 SELECTED_SPELLINGS: Mapping[str, str] = {}
+
+# Slow-mode callees placed in the `.qjs_hot.9xx_*` tail after `SLOW_EXECUTOR`.
+SLOW_SECTION_CALLEES = (f"<{_VM}>::dispatch_slow",)
 
 # After the budgeted callees: defined once per codegen unit, in a number of
 # copies that changes with unrelated code, so nothing pinned may follow them.
@@ -71,12 +88,11 @@ TAIL_CALLEES = (
 # One role per row of the head. Each executor role accepts an alternative
 # spelling of the same loop (preferred one first); every callee and tail
 # callee is a slot of its own.
-EXECUTOR_ROLES = ("wide executor", "interpreter executor")
+EXECUTOR_ROLES = ("fast executor", "slow executor")
 ROLE_TARGETS = (
-    ("wide executor", (WIDE_EXECUTOR, WIDE_EXECUTOR_FALLBACK)),
-    ("interpreter executor", (INTERPRETER_EXECUTOR, INTERPRETER_EXECUTOR_FALLBACK)),
+    ("fast executor", (FAST_EXECUTOR, FAST_EXECUTOR_FALLBACK)),
+    ("slow executor", (SLOW_EXECUTOR, SLOW_EXECUTOR_FALLBACK)),
     *((("callee"), (name,)) for name in CALLEES),
     *((("tail callee"), (name,)) for name in TAIL_CALLEES),
 )
 ROLE_ORDER = EXECUTOR_ROLES + ("callee", "tail callee")
-

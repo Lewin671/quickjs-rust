@@ -88,6 +88,12 @@ fn eval_fused_math_binary(op: FusedMathOp, a: f64, b: f64) -> f64 {
 /// Fast path for fused global `Math.<op>` calls (`imm & FUSED_GLOBAL_MATH_BIT != 0`).
 /// Executes with zero `HeapRc` clones or drops when `globalThis.Math` still
 /// holds this realm's pristine intrinsic `%Math%` and arguments are Numbers.
+// SAFETY: `.qjs_hot.*` is an executable text section merged into `.text.qjs_hot`.
+#[cfg_attr(
+    all(target_os = "linux", not(debug_assertions), not(test)),
+    allow(unsafe_code),
+    unsafe(link_section = ".qjs_hot.300_fused_global_math")
+)]
 #[inline(never)]
 pub(super) fn try_fused_global_math_in_regs<'s, 'c>(
     regs: &mut [Value],
