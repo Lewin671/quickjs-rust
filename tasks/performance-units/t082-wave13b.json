@@ -1,0 +1,62 @@
+{
+  "schema_version": 3,
+  "unit_kind": "leaf",
+  "artifact_type": "quickjs-performance-unit",
+  "unit_id": "t082-wave13b",
+  "base_sha": "95fb0fbbf0b4e7bf72c4fe4ffb66e22aee4b1ea3",
+  "queue": {
+    "candidate_sha": "95fb0fbbf0b4e7bf72c4fe4ffb66e22aee4b1ea3",
+    "sha256": "40f1af21f37480900169d6392789c582f4f702a69ad258818646db7261f703ae"
+  },
+  "priority": {
+    "mode": "queue",
+    "opportunity_ids": [
+      "development/meriyah/parse"
+    ],
+    "rank_ceiling": 4,
+    "override_reason": null
+  },
+  "mechanism": {
+    "summary": "T082 Wave 13b on top of Q13 95fb0fbb (following Wave 13a K=6 panel rejection after 2/2 attempts) targeting development #2 `development/meriyah/parse` (re-estimated candidate/base 0.90x-0.95x, -5% to -10% net wall from ~11-13% gross attributable Q13 ticks: 3.5% `cold_rare_op` `FunctionPrologueEnd` context materialization + 1.3% `try_fast_return_slow_cold` + 1.1% `reload_dynamic_caller_active_cold` + 5.7% `cold_named_prop_op` megamorphic append misses + share of 4.0% allocator churn), guarded by Policy v8 across all 86 non-target controls + 9 held-out packages (high-sensitivity controls: `broad/property_write`, `broad/property_read`, `sentinel/heterogeneous_property_read`, `sentinel/string_key_map_churn`, `sentinel/prototype_method_call`, `broad/plain_function_call`, `sentinel/recursive_call_tree`): (1) Zero-materialization in-dispatch lazy `RegOp::FunctionPrologueEnd` variable boundary (`bytecode/{reg_code,vm_bindings}.rs`, `bytecode/vm/{dispatch,frame_access,inline_data}.rs`, `bytecode/vm/unchecked/{mod,spec}.rs`): moves `RegOp::FunctionPrologueEnd` directly above `RegOp::Return` (`126`, keeping `RegOp::Return = 127 < 128` so `run_frame_dispatch_fast` preserves its 3-byte `testb %dil, %dil` sign test), routes it through the existing `try_inline_general_op` multi-pattern arm in `dispatch.rs`, handles no-work `FunctionPrologueEnd` in Phase-1 without materializing `Box<ActivationContext>` when `owner` is absent, and applies `select_variable_boundary` lazily in `materialize_top_owner_cold` whenever `pc > prologue_pc`; (2) 4096-entry `MegaTable` with weak-only `MissingAppend` transitions (`value/layout/append_recipe.rs`, `property/mega_cache.rs`, `bytecode/named_property_cache/stores.rs`): expands lazily allocated `MegaTable` from 1024 to 4096 direct-mapped slots and records `(before_layout_id, epoch=0, key_id) -> MissingAppend { slot, Weak<Layout>, is_index, validity }` transitions so megamorphic `SetPropNamed` property appends stay in Phase-1 without altering `OwnData` overwrite hot paths. Memory & RSS budget: `MegaTable` is NOT per write site and NOT per `Realm`; there is at most ONE `MegaTable` per `Runtime` (`AtomDomainInner.mega_cache: OnceCell<Box<MegaTable>>`, shared across all `Realm`s and all megamorphic property sites in that `Runtime`, and 0 tables / 0 B when no property site enters `Entries::Mega`). At 4096 slots, `hot: [MegaHotEntry; 4096]` is 4096 * 24 B = 98,304 B (96 KiB, +72 KiB vs 1024-slot baseline), and lazily allocated `chains: OnceCell<RefCell<Box<[MegaChainEntry; 4096]>>>` (`size_of::<MegaChainEntry>() <= 56 B`, compile-time asserted) is <= 229,376 B (224 KiB, allocated only on first `Missing`/`MissingAppend`/`InheritedConstant` entry); worst-case per `Runtime` is 1 table = <= 320 KiB (+240 KiB vs 1024-slot baseline), while mechanism (1) eliminates 198,916 `Box<ActivationContext>` heap allocations in `meriyah/parse`. Expected RSS ratio is 1.000x on non-megamorphic scripts and <= 1.008x (< +0.8%) on megamorphic workloads; no benchmark case is expected to exceed 1.05x RSS (well within Policy RSS caps of <= 1.10x single-case and <= 1.05x geomean, so `memory_wall_targets` remains empty).",
+    "generality": "Both mechanisms trigger strictly on general ECMA-262 runtime semantics, value types, and static binding/shape invariants: (1) activates on any non-generator JS function with parameter expressions/defaults (`RegOp::FunctionPrologueEnd` separating parameter scope from body `var` scope) whose `ActivationContext` is never dynamically observed; (2) activates on any `SetPropNamed` site reaching `Entries::Mega` (>8 receiver shapes) that appends ordinary writable/enumerable/configurable string data properties onto published non-dictionary `ObjectRef` shapes. Zero benchmark names, source-text patterns, AST/bytecode shape templates, enabling-stage exceptions, or new dependencies.",
+    "semantic_risks": [
+      "Lazy `RegOp::FunctionPrologueEnd` must bail out to Phase-2 when `stop_at_prologue` (generator initial suspend), `arguments_body_copy`, captured-parameter write-capability linking, or an already-materialized `ActivationContext` (`HAS_OWNER` / `ROOT_FULL_ENV` / `owner.is_some()`) is present, and `materialize_top_owner_cold` must select the post-prologue `variable_target` iff `frame.pc > prologue_pc` so parameter-default `eval(\"var ...\")` (`pc <= prologue_pc`) stays isolated from body `var` scope.",
+      "`MegaTable` `MissingAppend` must hold no strong `Rc<Layout>`, `ObjectRef`, or `KeyLease` references (`Weak<Layout>` only), never nest `ObjectRef::with_named_mut` and `MegaTable::chains` `RefCell` borrows or drop heap values under any borrow, check `is_ordinary_named()`, `!is_global_object_flagged()`, `is_extensible()`, `key_recycle_gen`, and `StructuralDependency::is_valid` (invalidating on any prototype setter/readonly property mutation), call `object.note_cached_append(is_index)` outside borrows, and keep `CacheData::before_write_version` returning `None` on `Entries::Mega`.",
+      "Memory footprint & RSS bound: at most 1 lazily allocated `MegaTable` per `Runtime` (`AtomDomain`), worst-case <= 320 KiB (`hot` 96 KiB + lazy `chains` <= 224 KiB, +240 KiB over 1024-slot baseline), 0 B when unused; no case is expected to exceed 1.05x RSS (enforced policy caps: <= 1.10x single-case, <= 1.05x geomean)."
+    ]
+  },
+  "profile_evidence": [
+    {
+      "source": "dev-meriyah-parse/receipt.json",
+      "sha256": "2094e814460bda53274bc7dd488a9ca21353bcd0d01e87f4a29ae0df778e9379",
+      "base_sha": "95fb0fbbf0b4e7bf72c4fe4ffb66e22aee4b1ea3",
+      "opportunity_ids": [
+        "development/meriyah/parse"
+      ],
+      "inclusive_fraction": 0.646,
+      "shared_cost": "Q13 #2 development opportunity (`1.1340x` QuickJS-NG at `95fb0fbb`, binary `4d9a315c...`) with `512 / 793` (`64.6%`) inclusive macOS `sample` ticks in `Vm::dispatch_fast`, including `198,916` `FunctionPrologueEnd` segment exits & `ActivationContext` materializations (`3.5%` `cold_rare_op` + `1.3%` `try_fast_return_slow_cold` + `1.1%` `reload_dynamic_caller_active_cold`), `5.7%` `cold_named_prop_op` megamorphic AST-node property appends, and `4.0%` allocator churn."
+    }
+  ],
+  "fast_gate": {
+    "target_ids": [
+      "development/meriyah/parse"
+    ],
+    "target_max_candidate_over_base": 0.95,
+    "max_attempts": 2
+  },
+  "promotion_gate": {
+    "require_complete_broad": true,
+    "require_complete_external": true,
+    "require_test262_zero_gap": true
+  },
+  "layout_gate": {
+    "policy_path": "benchmarks/policies/imac-x86_64-rust1.95-fat1-layout-v8.json",
+    "policy_sha256": "639016daf92c61fb3b4c4c16030148127627fa819bf4441465313cf5701bebb5",
+    "mechanism_class": "cpu-work",
+    "memory_wall_targets": [],
+    "panel_required": true,
+    "panel_pairs": 5,
+    "held_out_pairs": 30,
+    "formal_blocks": 30
+  }
+}
