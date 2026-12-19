@@ -185,7 +185,7 @@ pub(crate) fn native_object_has_own(
         env,
     )?;
     Ok(Value::boolean(
-        own_property_descriptor_key(target, &key, env)?.is_some(),
+        observable_own_property_descriptor(target, &key, env)?.is_some(),
     ))
 }
 

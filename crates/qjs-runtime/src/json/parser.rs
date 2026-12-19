@@ -185,11 +185,7 @@ fn is_object_like(value: &Value) -> bool {
 }
 
 fn is_array_object(value: &Value) -> Result<bool, RuntimeError> {
-    match value.view() {
-        crate::ValueView::Array(_) => Ok(true),
-        crate::ValueView::Proxy(proxy) => crate::proxy::proxy_target_is_array_result(proxy),
-        _ => Ok(false),
-    }
+    crate::array::is_array(value)
 }
 
 fn array_child_node(node: &JsonNode, index: usize, current: &Value) -> JsonNode {

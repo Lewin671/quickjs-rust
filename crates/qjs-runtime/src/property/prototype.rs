@@ -238,13 +238,3 @@ pub(crate) fn inherited_primitive_prototype_js_descriptor(
                 .and_then(|ascii| inherited_object_prototype_descriptor(env, ascii))
         })
 }
-
-pub(crate) fn inherited_primitive_prototype_symbol_descriptor(
-    env: &crate::context::Context<'_>,
-    constructor_name: &str,
-    symbol: &ObjectRef,
-) -> Option<Property> {
-    constructor_named_prototype(env, constructor_name)
-        .and_then(|prototype| prototype.symbol_property(symbol))
-        .or_else(|| object_prototype(env).and_then(|prototype| prototype.symbol_property(symbol)))
-}

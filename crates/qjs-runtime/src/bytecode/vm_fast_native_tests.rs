@@ -446,7 +446,7 @@ fn fast_object_prototype_to_string_handles_tags_exotics_and_proxy_chains() {
             "#
         ),
         Ok(Value::string(
-            "[object Undefined]|[object Null]|[object Boolean]|[object Number]|[object String]|[object Symbol]|[object BigInt]|[object Object]|[object Object]|[object Array]|[object Array]|[object Function]|[object Date]|[object RegExp]|[object Error]|[object Arguments]|[object Arguments]|[object Map]|[object Set]|[object Boolean]|[object Number]|[object String]|[object BigInt]|[object Symbol]|[object CustomOwn]|[object CustomProto]|[object Object]|[object Arguments]|[object OwnGet]|[object ProtoGet]|11|[object ProxyRecv]|[object ProxyProto]|11|true|true|[object Uint8Array]|[object Object]"
+            "[object Undefined]|[object Null]|[object Boolean]|[object Number]|[object String]|[object Symbol]|[object BigInt]|[object Object]|[object Object]|[object Array]|[object Array]|[object Function]|[object Date]|[object RegExp]|[object Error]|[object Arguments]|[object Object]|[object Map]|[object Set]|[object Boolean]|[object Number]|[object String]|[object BigInt]|[object Symbol]|[object CustomOwn]|[object CustomProto]|[object Object]|[object Object]|[object OwnGet]|[object ProtoGet]|11|[object ProxyRecv]|[object ProxyProto]|11|true|true|[object Uint8Array]|[object Object]"
                 .into()
         ))
     );
@@ -572,11 +572,134 @@ fn cross_realm_array_is_array_matches_direct_call_and_reflect() {
             }
             function dotCall() { return other.Array.isArray.call(undefined, other.Array.prototype); }
             function reflectCall() { return Reflect.apply(other.Array.isArray, undefined, [other.Array.prototype]); }
-            [directMethod(), directLocal(), dotCall(), reflectCall()].join("|");
+            function sameRealmDirect() { return Array.isArray(other.Array.prototype); }
+            function sameRealmReflect() { return Reflect.apply(Array.isArray, undefined, [other.Array.prototype]); }
+            function proxyOtherProto() { return Array.isArray(new Proxy(other.Array.prototype, {})); }
+            function proxySameProto() { return Array.isArray(new Proxy(Array.prototype, {})); }
+            function plainObjectFalse() { return Array.isArray({}); }
+            [
+                directMethod(),
+                directLocal(),
+                dotCall(),
+                reflectCall(),
+                sameRealmDirect(),
+                sameRealmReflect(),
+                proxyOtherProto(),
+                proxySameProto(),
+                plainObjectFalse(),
+            ].join("|");
             "#,
         )
         .expect("cross-realm Array.isArray evaluation should succeed");
-    assert_eq!(result, Value::string("true|true|true|true".into()));
+    assert_eq!(
+        result,
+        Value::string("true|true|true|true|true|true|true|true|false".into())
+    );
+}
+
+#[test]
+fn object_to_string_has_own_and_primitive_proxy_proto_conformance() {
+    assert_eq!(
+        eval(
+            r#"
+            function run() {
+                // 1. Object.create(argumentsObj) must be "[object Object]", not "[object Arguments]"
+                const argsObj = (function() { return arguments; })(1, 2);
+                const childOfArgs = Object.create(argsObj);
+                const fastChild = Object.prototype.toString.call(childOfArgs);
+                const slowChild = Reflect.apply(Object.prototype.toString, childOfArgs, []);
+                const argsDirect = Object.prototype.toString.call(argsObj);
+                const frozenChildOk = (() => {
+                    const c = Object.create(argsObj);
+                    Object.freeze(c);
+                    return Object.isFrozen(c);
+                })();
+
+                // 2. Proxy prototype under a primitive receiver must trigger get trap
+                const origNumProto = Object.getPrototypeOf(Number.prototype);
+                const origStrProto = Object.getPrototypeOf(String.prototype);
+                let seenReceivers = [];
+                let numDirectTag, numSlowTag, numPropVal, strDirectTag, strPropVal;
+                try {
+                    const numProxy = new Proxy(origNumProto, {
+                        get(target, prop, receiver) {
+                            if (prop === Symbol.toStringTag) {
+                                seenReceivers.push("numTag:" + typeof receiver + ":" + (receiver instanceof Number));
+                                return "ProxiedNum";
+                            }
+                            if (prop === "customKey") {
+                                seenReceivers.push("numKey:" + typeof receiver);
+                                return 77;
+                            }
+                            return Reflect.get(target, prop, receiver);
+                        }
+                    });
+                    Object.setPrototypeOf(Number.prototype, numProxy);
+                    numDirectTag = Object.prototype.toString.call(1);
+                    numSlowTag = Reflect.apply(Object.prototype.toString, 1, []);
+                    numPropVal = (1).customKey;
+
+                    const strProxy = new Proxy(origStrProto, {
+                        get(target, prop, receiver) {
+                            if (prop === Symbol.toStringTag) {
+                                seenReceivers.push("strTag:" + typeof receiver + ":" + (receiver instanceof String));
+                                return "ProxiedStr";
+                            }
+                            if (prop === "customStrKey") {
+                                seenReceivers.push("strKey:" + typeof receiver);
+                                return 88;
+                            }
+                            return Reflect.get(target, prop, receiver);
+                        }
+                    });
+                    Object.setPrototypeOf(String.prototype, strProxy);
+                    strDirectTag = Object.prototype.toString.call("hi");
+                    strPropVal = "hi".customStrKey;
+                } finally {
+                    Object.setPrototypeOf(Number.prototype, origNumProto);
+                    Object.setPrototypeOf(String.prototype, origStrProto);
+                }
+
+                // 3. Object.hasOwn(revokedProxy, k) must throw TypeError (and honor Proxy trap)
+                const rev = Proxy.revocable({ a: 1 }, {});
+                rev.revoke();
+                let hasOwnFastErr = false;
+                try { Object.hasOwn(rev.proxy, "a"); } catch (e) { hasOwnFastErr = e instanceof TypeError; }
+                let hasOwnSlowErr = false;
+                try { Reflect.apply(Object.hasOwn, undefined, [rev.proxy, "a"]); } catch (e) { hasOwnSlowErr = e instanceof TypeError; }
+                let trapCalled = false;
+                const liveProxy = new Proxy({}, {
+                    getOwnPropertyDescriptor(t, k) {
+                        trapCalled = k === "z";
+                        return { configurable: true, enumerable: true, value: 1 };
+                    }
+                });
+                const hasOwnTrap = Object.hasOwn(liveProxy, "z");
+
+                return [
+                    fastChild,
+                    slowChild,
+                    argsDirect,
+                    frozenChildOk,
+                    numDirectTag,
+                    numSlowTag,
+                    numPropVal,
+                    strDirectTag,
+                    strPropVal,
+                    seenReceivers.join(","),
+                    hasOwnFastErr,
+                    hasOwnSlowErr,
+                    trapCalled && hasOwnTrap,
+                ].join("|");
+            }
+            run();
+            "#
+        ),
+        Ok(Value::string(
+            "[object Object]|[object Object]|[object Arguments]|true|[object ProxiedNum]|[object ProxiedNum]|77|[object ProxiedStr]|88|numTag:object:true,numTag:object:true,numKey:number,strTag:object:true,strKey:string|true|true|true"
+                .into()
+        ))
+    );
 }
 
 #[test]

@@ -5226,3 +5226,4 @@ test/built-ins/RegExp/prototype/test/y-fail-lastindex.js
 test/built-ins/RegExp/prototype/test/y-fail-return.js
 test/built-ins/RegExp/prototype/test/y-init-lastindex.js
 test/built-ins/RegExp/prototype/test/y-set-lastindex.js
+cases/object-tostring-hasown-isarray-conformance.js

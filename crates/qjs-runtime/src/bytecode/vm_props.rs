@@ -13,8 +13,7 @@ use crate::value::{OwnDataPropertyRead, OwnDataPropertyWrite};
 use crate::{
     JsString, NativeFunction, ObjectRef, Property, PropertyKey, RuntimeError, Value,
     array_prototype, function_own_js_property_descriptor, function_own_property_names,
-    inherited_primitive_prototype_js_descriptor, property_value_key,
-    property_value_key_with_receiver, string, symbol,
+    property_value_key, property_value_key_with_receiver, string, symbol,
 };
 
 use super::vm::Vm;
@@ -326,10 +325,17 @@ impl Vm<'_, '_> {
         match object.view() {
             crate::ValueView::Object(object) => {
                 if symbol::is_symbol_primitive(object) {
-                    let env = self.context();
-                    return data_property_value(inherited_primitive_prototype_js_descriptor(
-                        &env, "Symbol", key,
-                    ));
+                    if let Some(prototype) = self
+                        .realm()
+                        .primitive_prototype(crate::context::PrimitiveIntrinsic::Symbol)
+                    {
+                        return match ordinary_chain_data_value(&prototype, key) {
+                            Ok(DirectPropertyRead::Data(value)) => Some(value),
+                            Ok(DirectPropertyRead::Missing) => Some(Value::undefined()),
+                            Err(ProxyInChain) | Ok(DirectPropertyRead::NeedsSlowPath) => None,
+                        };
+                    }
+                    return None;
                 }
                 if crate::typed_array::is_typed_array_object(object) {
                     if let Some(ascii) = key.as_ascii() {
@@ -469,28 +475,46 @@ impl Vm<'_, '_> {
                         Err(ProxyInChain) | Ok(DirectPropertyRead::NeedsSlowPath) => None,
                     };
                 }
-                let env = self.context();
-                data_property_value(inherited_primitive_prototype_js_descriptor(
-                    &env, "String", key,
-                ))
+                None
             }
             crate::ValueView::Number(_) => {
-                let env = self.context();
-                data_property_value(inherited_primitive_prototype_js_descriptor(
-                    &env, "Number", key,
-                ))
+                if let Some(prototype) = self
+                    .realm()
+                    .primitive_prototype(crate::context::PrimitiveIntrinsic::Number)
+                {
+                    return match ordinary_chain_data_value(&prototype, key) {
+                        Ok(DirectPropertyRead::Data(value)) => Some(value),
+                        Ok(DirectPropertyRead::Missing) => Some(Value::undefined()),
+                        Err(ProxyInChain) | Ok(DirectPropertyRead::NeedsSlowPath) => None,
+                    };
+                }
+                None
             }
             crate::ValueView::Boolean(_) => {
-                let env = self.context();
-                data_property_value(inherited_primitive_prototype_js_descriptor(
-                    &env, "Boolean", key,
-                ))
+                if let Some(prototype) = self
+                    .realm()
+                    .primitive_prototype(crate::context::PrimitiveIntrinsic::Boolean)
+                {
+                    return match ordinary_chain_data_value(&prototype, key) {
+                        Ok(DirectPropertyRead::Data(value)) => Some(value),
+                        Ok(DirectPropertyRead::Missing) => Some(Value::undefined()),
+                        Err(ProxyInChain) | Ok(DirectPropertyRead::NeedsSlowPath) => None,
+                    };
+                }
+                None
             }
             crate::ValueView::BigInt(_) => {
-                let env = self.context();
-                data_property_value(inherited_primitive_prototype_js_descriptor(
-                    &env, "BigInt", key,
-                ))
+                if let Some(prototype) = self
+                    .realm()
+                    .primitive_prototype(crate::context::PrimitiveIntrinsic::BigInt)
+                {
+                    return match ordinary_chain_data_value(&prototype, key) {
+                        Ok(DirectPropertyRead::Data(value)) => Some(value),
+                        Ok(DirectPropertyRead::Missing) => Some(Value::undefined()),
+                        Err(ProxyInChain) | Ok(DirectPropertyRead::NeedsSlowPath) => None,
+                    };
+                }
+                None
             }
             // Proxy needs trap dispatch; Null/Undefined raise catchable errors.
             crate::ValueView::Proxy(_) | crate::ValueView::Null | crate::ValueView::Undefined => {

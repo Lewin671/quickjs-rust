@@ -148,11 +148,6 @@ impl TypedArraySlots {
     }
 
     #[inline(always)]
-    pub(crate) fn native(&self) -> NativeFunction {
-        self.native
-    }
-
-    #[inline(always)]
     pub(crate) fn buffer_ref(&self) -> &ObjectRef {
         &self.buffer
     }

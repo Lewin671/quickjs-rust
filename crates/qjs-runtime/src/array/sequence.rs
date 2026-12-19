@@ -274,13 +274,7 @@ fn is_concat_spreadable(
             return Ok(is_truthy(&spreadable));
         }
     }
-    if matches!(value.view(), crate::ValueView::Array(_)) {
-        return Ok(true);
-    }
-    match value.into_owned() {
-        crate::ValueOwned::Proxy(proxy) => crate::proxy::proxy_target_is_array_result(&proxy),
-        _ => Ok(false),
-    }
+    super::is_array(&value)
 }
 
 fn is_object_like(value: &Value) -> bool {

@@ -195,67 +195,52 @@ impl ObjectRef {
     }
 
     /// Classifies an ordinary/built-in object's own `Object.prototype.toString`
-    /// default tag in one `cold.get()` check.
-    ///
-    /// Returns `(default_tag, check_proto_arguments)`: when
-    /// `check_proto_arguments` is `true`, no own brand or own `to_string_tag`
-    /// settled the tag, so a caller walking the prototype chain must upgrade
-    /// `default_tag` to `"[object Arguments]"` if the first prototype with a
-    /// `to_string_tag` carries `"Arguments"`.
-    pub(crate) fn fast_builtin_to_string_tag(&self) -> (&'static str, bool) {
-        let cold_tag_from_extra = |extra: Option<&ObjectColdData>| -> (&'static str, bool) {
+    /// default tag (ES2025 20.1.3.6) in one `cold.get()` check.
+    pub(crate) fn fast_builtin_to_string_tag(&self) -> &'static str {
+        let cold_tag_from_extra = |extra: Option<&ObjectColdData>| -> &'static str {
             if let Some(cold) = extra {
                 if let Some(slot) = cold.builtin_slot.borrow().as_ref() {
                     match slot {
-                        BuiltinSlot::Boolean(_) => return ("[object Boolean]", false),
-                        BuiltinSlot::BigInt(_) => return ("[object Object]", false),
-                        BuiltinSlot::Number(_) => return ("[object Number]", false),
-                        BuiltinSlot::RegExp(_) => return ("[object RegExp]", false),
+                        BuiltinSlot::Boolean(_) => return "[object Boolean]",
+                        BuiltinSlot::BigInt(_) => return "[object Object]",
+                        BuiltinSlot::Number(_) => return "[object Number]",
+                        BuiltinSlot::RegExp(_) => return "[object RegExp]",
                         _ => {}
                     }
                 }
                 if self.is_error_object() {
-                    return ("[object Error]", false);
+                    return "[object Error]";
                 }
-                if let Some(tag) = cold.to_string_tag.borrow().as_deref() {
-                    return (
-                        if tag == "Arguments" {
-                            "[object Arguments]"
-                        } else if self.is_array_prototype_exotic() {
-                            "[object Array]"
-                        } else {
-                            "[object Object]"
-                        },
-                        false,
-                    );
+                if cold.to_string_tag.borrow().as_deref() == Some("Arguments") {
+                    return "[object Arguments]";
                 }
             }
             if self.is_error_object() {
-                ("[object Error]", false)
+                "[object Error]"
             } else if self.is_array_prototype_exotic() {
-                ("[object Array]", false)
+                "[object Array]"
             } else {
-                ("[object Object]", true)
+                "[object Object]"
             }
         };
         match self.0.cold.get() {
             None => {
                 if self.is_error_object() {
-                    ("[object Error]", false)
+                    "[object Error]"
                 } else if self.is_array_prototype_exotic() {
-                    ("[object Array]", false)
+                    "[object Array]"
                 } else {
-                    ("[object Object]", true)
+                    "[object Object]"
                 }
             }
-            Some(ColdPayload::Date(_)) => ("[object Date]", false),
-            Some(ColdPayload::String(_)) => ("[object String]", false),
+            Some(ColdPayload::Date(_)) => "[object Date]",
+            Some(ColdPayload::String(_)) => "[object String]",
             Some(ColdPayload::Slot(data)) => {
                 match &*data.slot.borrow() {
-                    BuiltinSlot::Boolean(_) => return ("[object Boolean]", false),
-                    BuiltinSlot::BigInt(_) => return ("[object Object]", false),
-                    BuiltinSlot::Number(_) => return ("[object Number]", false),
-                    BuiltinSlot::RegExp(_) => return ("[object RegExp]", false),
+                    BuiltinSlot::Boolean(_) => return "[object Boolean]",
+                    BuiltinSlot::BigInt(_) => return "[object Object]",
+                    BuiltinSlot::Number(_) => return "[object Number]",
+                    BuiltinSlot::RegExp(_) => return "[object RegExp]",
                     _ => {}
                 }
                 cold_tag_from_extra(data.extra.get().map(Box::as_ref))
@@ -264,23 +249,23 @@ impl ObjectRef {
                 if let Some(extra) = data.extra() {
                     if let Some(slot) = extra.builtin_slot.borrow().as_ref() {
                         match slot {
-                            BuiltinSlot::Boolean(_) => return ("[object Boolean]", false),
-                            BuiltinSlot::BigInt(_) => return ("[object Object]", false),
-                            BuiltinSlot::Number(_) => return ("[object Number]", false),
-                            BuiltinSlot::RegExp(_) => return ("[object RegExp]", false),
+                            BuiltinSlot::Boolean(_) => return "[object Boolean]",
+                            BuiltinSlot::BigInt(_) => return "[object Object]",
+                            BuiltinSlot::Number(_) => return "[object Number]",
+                            BuiltinSlot::RegExp(_) => return "[object RegExp]",
                             _ => {}
                         }
                     }
                     if extra.to_string_tag.borrow().as_deref() == Some("Arguments") {
-                        return ("[object Arguments]", false);
+                        return "[object Arguments]";
                     }
                 }
                 if self.is_error_object() {
-                    ("[object Error]", false)
+                    "[object Error]"
                 } else if self.is_array_prototype_exotic() {
-                    ("[object Array]", false)
+                    "[object Array]"
                 } else {
-                    ("[object Object]", false)
+                    "[object Object]"
                 }
             }
             Some(ColdPayload::General(cold)) => cold_tag_from_extra(Some(cold)),

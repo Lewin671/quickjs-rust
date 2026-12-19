@@ -1158,6 +1158,9 @@ pub(crate) fn proxy_target_is_array_result(proxy: &ProxyRef) -> Result<bool, Run
         }
         match (current.target_result()?).into_owned() {
             crate::ValueOwned::Array(_) => return Ok(true),
+            crate::ValueOwned::Object(object) if object.is_array_prototype_exotic() => {
+                return Ok(true);
+            }
             crate::ValueOwned::Proxy(inner) => {
                 current = inner;
                 depth += 1;

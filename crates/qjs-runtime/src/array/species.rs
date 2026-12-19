@@ -202,13 +202,7 @@ pub(super) fn set_array_like_length(
 }
 
 fn is_array_species_receiver(value: &Value) -> Result<bool, RuntimeError> {
-    if matches!(value.view(), crate::ValueView::Array(_)) {
-        return Ok(true);
-    }
-    match value.view() {
-        crate::ValueView::Proxy(proxy) => crate::proxy::proxy_target_is_array_result(proxy),
-        _ => Ok(false),
-    }
+    super::is_array(value)
 }
 
 fn is_object_like(value: &Value) -> bool {

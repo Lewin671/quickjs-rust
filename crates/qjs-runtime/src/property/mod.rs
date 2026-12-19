@@ -29,9 +29,8 @@ pub(crate) use prototype::{
     array_as_prototype_slot, array_prototype, constructor_named_prototype,
     function_constructor_as_prototype_slot, function_intrinsic_prototype_slot, function_prototype,
     function_prototype_chain_js_descriptor, get_function_realm, get_prototype_from_constructor,
-    inherited_primitive_prototype_js_descriptor, inherited_primitive_prototype_symbol_descriptor,
-    native_construct_prototype_slot, object_prototype, prototype_value_to_slot, string_prototype,
-    value_prototype_slot,
+    inherited_primitive_prototype_js_descriptor, native_construct_prototype_slot, object_prototype,
+    prototype_value_to_slot, string_prototype, value_prototype_slot,
 };
 
 pub(crate) fn has_property(
@@ -480,22 +479,18 @@ pub(crate) fn property_value_key_with_receiver(
             PropertyKey::String(key) => {
                 if key.eq_str("length") {
                     Ok(Value::number(value.len_units() as f64))
+                } else if let Some(val) = key
+                    .as_ascii()
+                    .and_then(|ascii| crate::string::string_property(&value, ascii))
+                {
+                    Ok(val)
                 } else {
-                    let descriptor = key
-                        .as_ascii()
-                        .and_then(|ascii| crate::string::string_property(&value, ascii))
-                        .map(|value| Property::data(value, true, false, false))
-                        .or_else(|| {
-                            inherited_primitive_prototype_js_descriptor(env, "String", key)
-                        });
-                    property_descriptor_value(descriptor, receiver, env)
+                    primitive_prototype_property_value("String", property_key, receiver, env)
                 }
             }
-            PropertyKey::Symbol(symbol) => property_descriptor_value(
-                inherited_primitive_prototype_symbol_descriptor(env, "String", symbol),
-                receiver,
-                env,
-            ),
+            PropertyKey::Symbol(_) => {
+                primitive_prototype_property_value("String", property_key, receiver, env)
+            }
         },
         crate::ValueOwned::Boolean(_) => {
             primitive_prototype_property_value("Boolean", property_key, receiver, env)
@@ -516,20 +511,12 @@ fn primitive_prototype_property_value(
     receiver: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let descriptor = match property_key {
-        PropertyKey::Index(idx) => env.primitive_prototype(name).and_then(|proto| {
-            if !proto.chain_intercepts_index_write() {
-                return None;
-            }
-            let key = PropertyKey::index_to_js_string(*idx);
-            proto.property_js(&key)
-        }),
-        PropertyKey::String(key) => inherited_primitive_prototype_js_descriptor(env, name, key),
-        PropertyKey::Symbol(symbol) => {
-            inherited_primitive_prototype_symbol_descriptor(env, name, symbol)
+    match env.primitive_prototype(name) {
+        Some(prototype) => {
+            property_value_key_with_receiver(Value::object(prototype), property_key, receiver, env)
         }
-    };
-    property_descriptor_value(descriptor, receiver, env)
+        None => Ok(Value::undefined()),
+    }
 }
 
 fn ordinary_object_property_value(

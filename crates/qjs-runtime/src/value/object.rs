@@ -278,27 +278,6 @@ impl Prototype {
         }
     }
 
-    fn to_string_tag(&self) -> Option<String> {
-        match self {
-            Self::Object(object) => object.to_string_tag(),
-            Self::Array(_) => None,
-            // Functions never carry a Symbol.toStringTag in their own chain by
-            // default; stop the search here.
-            Self::Function(_) => None,
-            Self::Proxy(_) => None,
-
-            Self::Map(_carrier) => {
-                let object = &_carrier.object();
-                object.to_string_tag()
-            }
-
-            Self::Set(_carrier) => {
-                let object = &_carrier.object();
-                object.to_string_tag()
-            }
-        }
-    }
-
     /// Ordinary cycle checks stop at proxies, without invoking their traps.
     /// Carrier objects use their ordinary payload identity, matching [[Prototype]].
     fn would_cycle(&self, target: &ObjectRef) -> bool {
@@ -1060,23 +1039,11 @@ impl ObjectRef {
         self.set_prototype_slot(prototype.map(Prototype::Object))
     }
 
-    pub(crate) fn to_string_tag(&self) -> Option<String> {
-        if let Some(ColdPayload::TypedArray(data)) = self.0.cold.get() {
-            if let Some(extra) = data.extra()
-                && let Some(tag) = extra.to_string_tag.borrow().clone()
-            {
-                return Some(tag);
-            }
-            return Some(crate::typed_array::typed_array_name(data.slots.native()).to_owned());
-        }
+    #[cfg(test)]
+    pub(crate) fn own_to_string_tag(&self) -> Option<String> {
         self.0
             .cold_if_present()
             .and_then(|cold| cold.to_string_tag.borrow().clone())
-            .or_else(|| {
-                self.prototype_slot()
-                    .as_ref()
-                    .and_then(Prototype::to_string_tag)
-            })
     }
 
     pub(crate) fn set_to_string_tag(&self, tag: &str) {

@@ -175,11 +175,7 @@ fn should_flatten(value: Value, depth: usize) -> Result<bool, RuntimeError> {
     if depth == 0 {
         return Ok(false);
     }
-    match value.into_owned() {
-        crate::ValueOwned::Array(_) => Ok(true),
-        crate::ValueOwned::Proxy(proxy) => crate::proxy::proxy_target_is_array_result(&proxy),
-        _ => Ok(false),
-    }
+    super::is_array(&value)
 }
 
 fn flattenable_length(

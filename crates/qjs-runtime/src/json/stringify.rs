@@ -68,7 +68,7 @@ fn build_property_list(
     replacer: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Option<Vec<JsString>>, RuntimeError> {
-    if is_callable(&replacer) || !is_array_like(&replacer, env)? {
+    if is_callable(&replacer) || !crate::array::is_array(&replacer)? {
         return Ok(None);
     }
 
@@ -205,7 +205,7 @@ fn serialize_json_value_into(
         }),
         value @ (crate::ValueOwned::Array(_) | crate::ValueOwned::Proxy(_)) => {
             let value = value.into_value();
-            if is_array_like(&value, env)? {
+            if crate::array::is_array(&value)? {
                 serialize_json_array_into(value, ctx, env, output)?;
             } else {
                 serialize_json_object_into(value, ctx, env, output)?;
@@ -218,6 +218,9 @@ fn serialize_json_value_into(
             }
             if let Some(raw_json) = raw_json_value(&object) {
                 output.push_js_string(&raw_json);
+                Ok(true)
+            } else if object.is_array_prototype_exotic() {
+                serialize_json_array_into(Value::object(object), ctx, env, output)?;
                 Ok(true)
             } else {
                 serialize_json_object_into(Value::object(object), ctx, env, output)?;
@@ -465,30 +468,6 @@ fn is_callable(value: &Value) -> bool {
         crate::ValueView::Function(_) => true,
         crate::ValueView::Proxy(proxy) => crate::proxy::proxy_is_callable(proxy),
         _ => false,
-    }
-}
-
-fn is_array_like(
-    value: &Value,
-    env: &mut crate::context::Context<'_>,
-) -> Result<bool, RuntimeError> {
-    match value.view() {
-        crate::ValueView::Array(_) => Ok(true),
-        crate::ValueView::Proxy(proxy) => crate::proxy::proxy_target_is_array_result(proxy),
-        crate::ValueView::Object(object) if crate::symbol::is_symbol_primitive(object) => Ok(false),
-        crate::ValueView::Object(_)
-        | crate::ValueView::Function(_)
-        | crate::ValueView::Map(_)
-        | crate::ValueView::Set(_) => Ok(false),
-        crate::ValueView::String(_)
-        | crate::ValueView::Number(_)
-        | crate::ValueView::BigInt(_)
-        | crate::ValueView::Boolean(_)
-        | crate::ValueView::Null
-        | crate::ValueView::Undefined => {
-            let _ = env;
-            Ok(false)
-        }
     }
 }
 

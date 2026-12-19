@@ -239,7 +239,7 @@ pub(crate) fn native_object_freeze(
             freeze_typed_array_object(object.clone(), &target, env)?;
         }
         crate::ValueView::Object(object) => {
-            if object.to_string_tag().as_deref() == Some("Arguments") {
+            if object.own_to_string_tag_is_arguments() == Some(true) {
                 object.prevent_extensions();
                 super::descriptor::freeze_mapped_argument_properties(object, env)?;
             }

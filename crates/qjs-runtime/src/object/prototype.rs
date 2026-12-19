@@ -614,9 +614,16 @@ pub(crate) fn native_object_prototype_to_string(
     this_value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let default_tag = builtin_to_string_tag(this_value.clone())?;
+    match this_value.view() {
+        crate::ValueView::Undefined => return Ok(Value::string("[object Undefined]".into())),
+        crate::ValueView::Null => return Ok(Value::string("[object Null]".into())),
+        _ => {}
+    }
+    let object_this =
+        super::constructor::boxed_primitive(this_value.clone(), env).unwrap_or(this_value);
+    let default_tag = builtin_to_string_tag(object_this.clone())?;
     let custom_tag = match symbol::to_string_tag_symbol(env) {
-        Some(symbol) => match (property_value_key(this_value, &PropertyKey::Symbol(symbol), env)?)
+        Some(symbol) => match (property_value_key(object_this, &PropertyKey::Symbol(symbol), env)?)
             .into_owned()
         {
             crate::ValueOwned::String(tag) => Some(tag),
@@ -669,7 +676,7 @@ fn builtin_to_string_tag(value: Value) -> Result<String, RuntimeError> {
                 "RegExp".to_owned()
             } else if error::is_error_object(&object) {
                 "Error".to_owned()
-            } else if object.to_string_tag().as_deref() == Some("Arguments") {
+            } else if object.own_to_string_tag_is_arguments() == Some(true) {
                 "Arguments".to_owned()
             } else if object.is_array_prototype_exotic() {
                 "Array".to_owned()

@@ -789,7 +789,7 @@ fn namespace_object_shape() {
     };
     // Own names are sorted; default is included.
     assert_eq!(object.own_property_names(), vec!["a", "b", "default"]);
-    assert_eq!(object.to_string_tag().as_deref(), Some("Module"));
+    assert_eq!(object.own_to_string_tag().as_deref(), Some("Module"));
     assert!(!object.is_extensible());
 }
 

@@ -27,10 +27,10 @@
 //!    [`eval_fast_native_in_place`] therefore requires the callee function's
 //!    creation realm to be `Some(callee_realm)` with
 //!    `Rc::ptr_eq(callee_realm, frame_realm)` (enforced via [`AdmittedNative`],
-//!    constructed only by [`admit_fast_native_callee`]). Any cross-realm or
-//!    realm-less callee bails (`None`) to the ordinary call path, so a new
-//!    whitelisted native needs no further realm reasoning because of this
-//!    admission check.
+//!    a module-private proof token sealed to `vm_fast_native` and constructed
+//!    only by [`admit_fast_native_callee`]). Any cross-realm or realm-less
+//!    callee bails (`None`) to the ordinary call path, so a new whitelisted
+//!    native needs no further realm reasoning because of this admission check.
 
 use crate::function::Realm;
 use crate::{JsString, NativeFunction, Value};
@@ -714,9 +714,9 @@ fn eval_fast_native_in_place<'a>(
             NativeFunction::ArrayIsArray => match args.first().as_ref().map(|v| v.view()) {
                 Some(crate::ValueView::Proxy(_)) => None,
                 Some(crate::ValueView::Array(_)) => Some(Value::boolean(true)),
-                Some(crate::ValueView::Object(object)) => realm
-                    .array_prototype()
-                    .map(|proto| Value::boolean(object.ptr_eq(&proto))),
+                Some(crate::ValueView::Object(object)) => {
+                    Some(Value::boolean(object.is_array_prototype_exotic()))
+                }
                 _ => Some(Value::boolean(false)),
             },
             NativeFunction::ArrayPrototypeAt => {
@@ -996,7 +996,7 @@ fn fast_object_prototype_to_string(this_val: &Value, realm: &Realm) -> Option<Va
     }
 
     let tag_sym = crate::symbol::realm_to_string_tag_symbol(realm)?;
-    let (mut default_tag, mut check_proto_arguments, mut proto) = match this_val.view() {
+    let (default_tag, mut proto) = match this_val.view() {
         crate::ValueView::Object(obj) => {
             if obj.is_module_namespace_exotic() || obj.blocks_inline_object_props() {
                 return None;
@@ -1011,31 +1011,16 @@ fn fast_object_prototype_to_string(this_val: &Value, realm: &Realm) -> Option<Va
                 ) {
                     return None;
                 }
-                (
-                    "[object Object]",
-                    false,
-                    Some(crate::Prototype::Object(sym_proto)),
-                )
+                ("[object Object]", Some(crate::Prototype::Object(sym_proto)))
             } else {
-                let (tag, check_args) = obj.fast_builtin_to_string_tag();
+                let tag = obj.fast_builtin_to_string_tag();
                 if let Some(prop) = obj.own_symbol_property(&tag_sym) {
                     if prop.is_accessor() {
                         return None;
                     }
-                    let effective_default = if check_args
-                        && prop.value.as_js_string().is_none()
-                        && obj.to_string_tag().as_deref() == Some("Arguments")
-                    {
-                        "[object Arguments]"
-                    } else {
-                        tag
-                    };
-                    return Some(format_to_string_tag(
-                        prop.value.as_js_string(),
-                        effective_default,
-                    ));
+                    return Some(format_to_string_tag(prop.value.as_js_string(), tag));
                 }
-                (tag, check_args, obj.prototype_slot())
+                (tag, obj.prototype_slot())
             }
         }
         crate::ValueView::Array(arr) => {
@@ -1052,7 +1037,7 @@ fn fast_object_prototype_to_string(this_val: &Value, realm: &Realm) -> Option<Va
                 Some(slot) => slot,
                 None => realm.array_prototype().map(crate::Prototype::Object),
             };
-            ("[object Array]", false, p)
+            ("[object Array]", p)
         }
         crate::ValueView::Function(func) => {
             if let Some(prop) = func.own_symbol_property(&tag_sym) {
@@ -1068,7 +1053,7 @@ fn fast_object_prototype_to_string(this_val: &Value, realm: &Realm) -> Option<Va
                 Some(slot) => slot,
                 None => realm.function_prototype(),
             };
-            ("[object Function]", false, p)
+            ("[object Function]", p)
         }
         crate::ValueView::Map(map) => {
             let obj = map.object();
@@ -1084,7 +1069,7 @@ fn fast_object_prototype_to_string(this_val: &Value, realm: &Realm) -> Option<Va
                     "[object Object]",
                 ));
             }
-            ("[object Object]", false, obj.prototype_slot())
+            ("[object Object]", obj.prototype_slot())
         }
         crate::ValueView::Set(set) => {
             let obj = set.object();
@@ -1100,7 +1085,7 @@ fn fast_object_prototype_to_string(this_val: &Value, realm: &Realm) -> Option<Va
                     "[object Object]",
                 ));
             }
-            ("[object Object]", false, obj.prototype_slot())
+            ("[object Object]", obj.prototype_slot())
         }
         crate::ValueView::String(_) => {
             let prim_proto =
@@ -1114,7 +1099,6 @@ fn fast_object_prototype_to_string(this_val: &Value, realm: &Realm) -> Option<Va
             }
             (
                 "[object String]",
-                false,
                 Some(crate::Prototype::Object(prim_proto)),
             )
         }
@@ -1130,7 +1114,6 @@ fn fast_object_prototype_to_string(this_val: &Value, realm: &Realm) -> Option<Va
             }
             (
                 "[object Number]",
-                false,
                 Some(crate::Prototype::Object(prim_proto)),
             )
         }
@@ -1146,7 +1129,6 @@ fn fast_object_prototype_to_string(this_val: &Value, realm: &Realm) -> Option<Va
             }
             (
                 "[object Boolean]",
-                false,
                 Some(crate::Prototype::Object(prim_proto)),
             )
         }
@@ -1162,7 +1144,6 @@ fn fast_object_prototype_to_string(this_val: &Value, realm: &Realm) -> Option<Va
             }
             (
                 "[object Object]",
-                false,
                 Some(crate::Prototype::Object(prim_proto)),
             )
         }
@@ -1171,13 +1152,9 @@ fn fast_object_prototype_to_string(this_val: &Value, realm: &Realm) -> Option<Va
         }
     };
 
-    let mut custom_tag: Option<Option<JsString>> = None;
     for _ in 0..64 {
         let Some(current) = proto else {
-            return Some(format_to_string_tag(
-                custom_tag.as_ref().and_then(Option::as_ref),
-                default_tag,
-            ));
+            return Some(format_to_string_tag(None, default_tag));
         };
         match current {
             crate::Prototype::Proxy(_) => return None,
@@ -1188,24 +1165,11 @@ fn fast_object_prototype_to_string(this_val: &Value, realm: &Realm) -> Option<Va
                 {
                     return None;
                 }
-                if check_proto_arguments && let Some(is_args) = obj.own_to_string_tag_is_arguments()
-                {
-                    if is_args {
-                        default_tag = "[object Arguments]";
-                    }
-                    check_proto_arguments = false;
-                }
-                if custom_tag.is_none()
-                    && let Some(prop) = obj.own_symbol_property(&tag_sym)
-                {
+                if let Some(prop) = obj.own_symbol_property(&tag_sym) {
                     if prop.is_accessor() {
                         return None;
                     }
-                    let tag_val = prop.value.as_js_string().cloned();
-                    if tag_val.is_some() || !check_proto_arguments {
-                        return Some(format_to_string_tag(tag_val.as_ref(), default_tag));
-                    }
-                    custom_tag = Some(None);
+                    return Some(format_to_string_tag(prop.value.as_js_string(), default_tag));
                 }
                 proto = obj.prototype_slot();
             }
@@ -1216,11 +1180,8 @@ fn fast_object_prototype_to_string(this_val: &Value, realm: &Realm) -> Option<Va
                 proto = Some(crate::Prototype::Object(set.object()));
             }
             crate::Prototype::Array(arr) => {
-                check_proto_arguments = false;
                 let arr_ref = arr.array_ref();
-                if custom_tag.is_none()
-                    && let Some(prop) = arr_ref.own_symbol_property(&tag_sym)
-                {
+                if let Some(prop) = arr_ref.own_symbol_property(&tag_sym) {
                     if prop.is_accessor() {
                         return None;
                     }
@@ -1232,10 +1193,7 @@ fn fast_object_prototype_to_string(this_val: &Value, realm: &Realm) -> Option<Va
                 };
             }
             crate::Prototype::Function(func) => {
-                check_proto_arguments = false;
-                if custom_tag.is_none()
-                    && let Some(prop) = func.own_symbol_property(&tag_sym)
-                {
+                if let Some(prop) = func.own_symbol_property(&tag_sym) {
                     if prop.is_accessor() {
                         return None;
                     }
