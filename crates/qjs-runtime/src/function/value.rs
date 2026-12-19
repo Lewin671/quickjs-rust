@@ -266,18 +266,61 @@ impl FunctionData {
             crate::gc::sweep_orphaned_domain(&domain);
         }
     }
+    #[inline]
+    fn has_deferrable_children(&mut self) -> bool {
+        if self.bound.is_some()
+            || self.native_captures.is_some()
+            || self.auxiliary.cold.get_mut().is_some()
+        {
+            return true;
+        }
+        if matches!(
+            self.named.get_mut(),
+            crate::value::layout::NamedStorage::Full(_)
+        ) {
+            return true;
+        }
+        if let crate::value::layout::NamedStorage::Empty {
+            prototype: Some(proto),
+            ..
+        } = self.named.get_mut()
+            && Rc::strong_count(proto) == 1
+        {
+            return true;
+        }
+        if !self.upvalues.is_empty()
+            && self
+                .upvalues
+                .iter()
+                .any(crate::binding::BindingCell::needs_iterative_teardown)
+        {
+            return true;
+        }
+        self.creation
+            .as_ref()
+            .is_some_and(|creation| creation.private.is_some() && Rc::strong_count(creation) == 1)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn drop_slow(&mut self) {
+        let mut pending = Vec::new();
+        self.defer_all_children(&mut pending);
+        if !pending.is_empty() {
+            crate::value::teardown::release(pending);
+        }
+    }
 }
 
 impl Drop for FunctionData {
+    #[inline]
     fn drop(&mut self) {
         if self.auxiliary.orphan_sweep.get() {
             self.drop_orphaned();
             return;
         }
-        let mut pending = Vec::new();
-        self.defer_all_children(&mut pending);
-        if !pending.is_empty() {
-            crate::value::teardown::release(pending);
+        if self.has_deferrable_children() {
+            self.drop_slow();
         }
     }
 }
@@ -974,18 +1017,6 @@ impl Function {
     /// default once. Pure descriptor walking requires no execution context.
     pub(crate) fn effective_internal_prototype(&self) -> Option<Prototype> {
         self.named.borrow().prototype()
-    }
-
-    /// Walks this function's own properties, then its [[Prototype]] chain, for a
-    /// string-keyed property. Used when a function sits inside another value's
-    /// prototype chain.
-    #[cfg(test)]
-    #[allow(dead_code)]
-    pub(crate) fn chain_property(&self, key: &str) -> Option<Property> {
-        self.own_property(key).or_else(|| {
-            self.effective_internal_prototype()
-                .and_then(|prototype| prototype.property(key))
-        })
     }
 
     pub(crate) fn chain_property_js(&self, key: &crate::JsString) -> Option<Property> {

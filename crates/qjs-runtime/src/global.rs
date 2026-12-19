@@ -2,10 +2,7 @@
 //! `escape` families, `isFinite`/`isNaN`, `print`, and the native Test262
 //! harness helpers.
 
-use qjs_parser::{
-    EvalParseContext, parse_direct_eval_wtf16_script_with_stack_window,
-    parse_eval_script_with_stack_window,
-};
+use qjs_parser::{EvalParseContext, ParseMode, ParseOptions, parse_with_options};
 use std::fmt::Write as _;
 use std::{collections::HashSet, rc::Rc};
 
@@ -867,18 +864,23 @@ pub(super) fn native_global_eval(
                 direct_eval && env.direct_eval_site().is_some_and(|site| site.strict);
             let wtf16_source = source.to_lexer_wtf16();
             let stack_window = env.runtime.stack_policy().active_stack_window();
-            let script = match &direct_parse_context {
-                Some(context) => parse_direct_eval_wtf16_script_with_stack_window(
-                    &wtf16_source,
-                    context.clone(),
-                    stack_window,
-                ),
-                None => parse_eval_script_with_stack_window(&wtf16_source, stack_window),
-            }
-            .map_err(|error| RuntimeError {
-                thrown: None,
-                message: format!("SyntaxError: {}", error.message),
-            })?;
+            let mode = match &direct_parse_context {
+                Some(context) => ParseMode::DirectEvalWtf16(context.clone()),
+                None => ParseMode::EvalScript,
+            };
+            let script = parse_with_options(&wtf16_source, ParseOptions { mode, stack_window })
+                .map_err(|error| {
+                    if error.is_stack_overflow() {
+                        env.runtime
+                            .stack_policy()
+                            .stack_overflow_error(env.creation_context_ref())
+                    } else {
+                        RuntimeError {
+                            thrown: None,
+                            message: format!("SyntaxError: {}", error.message),
+                        }
+                    }
+                })?;
             let bytecode = Rc::new(
                 crate::bytecode::compile_direct_eval_script_with_stack_window(
                     &script,
@@ -988,13 +990,25 @@ pub(super) fn native_eval_script(
     };
     let wtf16_source = source.to_lexer_wtf16();
     let stack_window = env.runtime.stack_policy().active_stack_window();
-    let script =
-        parse_eval_script_with_stack_window(&wtf16_source, stack_window).map_err(|error| {
+    let script = parse_with_options(
+        &wtf16_source,
+        ParseOptions {
+            mode: ParseMode::EvalScript,
+            stack_window,
+        },
+    )
+    .map_err(|error| {
+        if error.is_stack_overflow() {
+            env.runtime
+                .stack_policy()
+                .stack_overflow_error(env.creation_context_ref())
+        } else {
             RuntimeError {
                 thrown: None,
                 message: format!("SyntaxError: {}", error.message),
             }
-        })?;
+        }
+    })?;
     let mut bytecode = crate::bytecode::compile_direct_eval_script_with_stack_window(
         &script,
         false,

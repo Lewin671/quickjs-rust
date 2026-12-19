@@ -120,6 +120,20 @@ impl BindingCell {
     }
 
     #[inline]
+    pub(crate) fn needs_iterative_teardown(&self) -> bool {
+        if Rc::strong_count(&self.0) != 1 {
+            return false;
+        }
+        match &*self.0.state.borrow() {
+            BindingState::Initialized(value) => value.is_object(),
+            BindingState::LazyArguments(lazy) => Rc::strong_count(lazy) == 1,
+            BindingState::Uninitialized
+            | BindingState::InvalidatedObjectRoute
+            | BindingState::CachedNumber => false,
+        }
+    }
+
+    #[inline]
     pub(crate) fn release_into(self, pending: &mut Vec<Value>) {
         if let Some(storage) = Rc::into_inner(self.0) {
             match storage.state.into_inner() {

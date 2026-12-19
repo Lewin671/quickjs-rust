@@ -747,8 +747,10 @@ mod tests {
     fn direct_eval_var_capture_uses_the_name_to_cell_deopt_path() {
         let script = qjs_parser::parse_script("var value = 1; function read() { return value; }")
             .expect("source should parse");
-        let bytecode = super::super::compiler::compile_direct_eval_script(&script, false)
-            .expect("direct eval source should compile");
+        let bytecode = super::super::compiler::compile_direct_eval_script_with_stack_window(
+            &script, false, None,
+        )
+        .expect("direct eval source should compile");
         let captures = bytecode
             .reg_code
             .functions

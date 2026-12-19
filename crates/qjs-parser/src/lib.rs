@@ -28,26 +28,82 @@ impl ParseError {
     }
 }
 
+/// Caller-provided native stack budget window inherited from a host runtime.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct StackWindow {
+    /// Approximate stack address captured at outermost host entry.
+    pub anchor: usize,
+    /// Maximum native stack bytes allowed relative to `anchor`.
+    pub max_bytes: usize,
+}
+
+/// Grammar goal and lexer mode for [`parse_with_options`].
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub enum ParseMode {
+    /// Standard UTF-8 Script goal.
+    #[default]
+    Script,
+    /// WTF-16 indirect eval Script goal.
+    EvalScript,
+    /// WTF-16 dynamic `Function` constructor body (no leading hashbang).
+    DynamicFunctionWtf16,
+    /// WTF-16 direct eval Script goal with caller syntactic context.
+    DirectEvalWtf16(EvalParseContext),
+    /// ECMAScript Module goal.
+    Module,
+}
+
+/// Options accepted by [`parse_with_options`].
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ParseOptions {
+    /// Grammar goal and lexer mode.
+    pub mode: ParseMode,
+    /// Optional caller-provided native stack window.
+    pub stack_window: Option<StackWindow>,
+}
+
+/// Parses source text according to [`ParseOptions`].
+///
+/// # Errors
+///
+/// Returns a structured error for lexing or parsing failures, or stack
+/// headroom exhaustion (`ParseError::is_stack_overflow`).
+pub fn parse_with_options(source: &str, options: ParseOptions) -> Result<Script, ParseError> {
+    match options.mode {
+        ParseMode::Script => {
+            parse_script_internal(source, LexOptions::default(), options.stack_window)
+        }
+        ParseMode::EvalScript => parse_script_internal(
+            source,
+            LexOptions {
+                wtf16_source: true,
+                ..LexOptions::default()
+            },
+            options.stack_window,
+        ),
+        ParseMode::DynamicFunctionWtf16 => parse_script_internal(
+            source,
+            LexOptions {
+                hashbang: false,
+                wtf16_source: true,
+                ..LexOptions::default()
+            },
+            options.stack_window,
+        ),
+        ParseMode::DirectEvalWtf16(context) => {
+            parse_direct_eval_script_internal(source, context, true, options.stack_window)
+        }
+        ParseMode::Module => parse_module_internal(source, options.stack_window),
+    }
+}
+
 /// Parses source text into a script AST.
 ///
 /// # Errors
 ///
 /// Returns a structured error for lexing or parsing failures.
 pub fn parse_script(source: &str) -> Result<Script, ParseError> {
-    parse_script_with_options(source, LexOptions::default(), None)
-}
-
-/// Parses source text into a script AST using the caller's `(anchor, budget_bytes)`
-/// native stack window.
-///
-/// # Errors
-///
-/// Returns a structured error for lexing or parsing failures.
-pub fn parse_script_with_stack_window(
-    source: &str,
-    stack_window: Option<(usize, usize)>,
-) -> Result<Script, ParseError> {
-    parse_script_with_options(source, LexOptions::default(), stack_window)
+    parse_script_internal(source, LexOptions::default(), None)
 }
 
 /// Parses Script source held in a JavaScript String using the runtime's
@@ -57,26 +113,12 @@ pub fn parse_script_with_stack_window(
 ///
 /// Returns a structured error for lexing or parsing failures.
 pub fn parse_eval_script(source: &str) -> Result<Script, ParseError> {
-    parse_eval_script_with_stack_window(source, None)
-}
-
-/// Parses eval Script source held in a WTF-16 JavaScript String under an
-/// optional caller `(anchor, budget_bytes)` native stack window.
-///
-/// # Errors
-///
-/// Returns a structured error for lexing or parsing failures.
-pub fn parse_eval_script_with_stack_window(
-    source: &str,
-    stack_window: Option<(usize, usize)>,
-) -> Result<Script, ParseError> {
-    parse_script_with_options(
+    parse_with_options(
         source,
-        LexOptions {
-            wtf16_source: true,
-            ..LexOptions::default()
+        ParseOptions {
+            mode: ParseMode::EvalScript,
+            stack_window: None,
         },
-        stack_window,
     )
 }
 
@@ -90,7 +132,7 @@ pub fn parse_eval_script_with_stack_window(
 ///
 /// Returns a structured error for lexing or parsing failures.
 pub fn parse_dynamic_function_script(source: &str) -> Result<Script, ParseError> {
-    parse_script_with_options(
+    parse_script_internal(
         source,
         LexOptions {
             hashbang: false,
@@ -107,34 +149,19 @@ pub fn parse_dynamic_function_script(source: &str) -> Result<Script, ParseError>
 ///
 /// Returns a structured error for lexing or parsing failures.
 pub fn parse_dynamic_function_wtf16_script(source: &str) -> Result<Script, ParseError> {
-    parse_dynamic_function_wtf16_script_with_stack_window(source, None)
-}
-
-/// Parses dynamically-created function source under an optional caller
-/// `(anchor, budget_bytes)` native stack window.
-///
-/// # Errors
-///
-/// Returns a structured error for lexing or parsing failures.
-pub fn parse_dynamic_function_wtf16_script_with_stack_window(
-    source: &str,
-    stack_window: Option<(usize, usize)>,
-) -> Result<Script, ParseError> {
-    parse_script_with_options(
+    parse_with_options(
         source,
-        LexOptions {
-            hashbang: false,
-            wtf16_source: true,
-            ..LexOptions::default()
+        ParseOptions {
+            mode: ParseMode::DynamicFunctionWtf16,
+            stack_window: None,
         },
-        stack_window,
     )
 }
 
-fn parse_script_with_options(
+fn parse_script_internal(
     source: &str,
     options: LexOptions,
-    stack_window: Option<(usize, usize)>,
+    stack_window: Option<StackWindow>,
 ) -> Result<Script, ParseError> {
     let source_is_wtf16 = options.wtf16_source;
     let tokens = lex_with_options(source, options).map_err(|error| ParseError {
@@ -175,7 +202,7 @@ pub fn parse_direct_eval_script(
     source: &str,
     context: EvalParseContext,
 ) -> Result<Script, ParseError> {
-    parse_direct_eval_script_with_options(source, context, false, None)
+    parse_direct_eval_script_internal(source, context, false, None)
 }
 
 /// Parses direct-eval source held in a JavaScript String using the runtime's
@@ -188,28 +215,14 @@ pub fn parse_direct_eval_wtf16_script(
     source: &str,
     context: EvalParseContext,
 ) -> Result<Script, ParseError> {
-    parse_direct_eval_script_with_options(source, context, true, None)
+    parse_direct_eval_script_internal(source, context, true, None)
 }
 
-/// Parses direct-eval WTF-16 source under an optional caller
-/// `(anchor, budget_bytes)` native stack window.
-///
-/// # Errors
-///
-/// Returns a structured error for lexing or parsing failures.
-pub fn parse_direct_eval_wtf16_script_with_stack_window(
-    source: &str,
-    context: EvalParseContext,
-    stack_window: Option<(usize, usize)>,
-) -> Result<Script, ParseError> {
-    parse_direct_eval_script_with_options(source, context, true, stack_window)
-}
-
-fn parse_direct_eval_script_with_options(
+fn parse_direct_eval_script_internal(
     source: &str,
     context: EvalParseContext,
     wtf16_source: bool,
-    stack_window: Option<(usize, usize)>,
+    stack_window: Option<StackWindow>,
 ) -> Result<Script, ParseError> {
     let tokens = lex_with_options(
         source,
@@ -258,18 +271,12 @@ fn parse_direct_eval_script_with_options(
 ///
 /// Returns a structured error for lexing or parsing failures.
 pub fn parse_module(source: &str) -> Result<Script, ParseError> {
-    parse_module_with_stack_window(source, None)
+    parse_module_internal(source, None)
 }
 
-/// Parses source text as a module under an optional caller
-/// `(anchor, budget_bytes)` native stack window.
-///
-/// # Errors
-///
-/// Returns a structured error for lexing or parsing failures.
-pub fn parse_module_with_stack_window(
+fn parse_module_internal(
     source: &str,
-    stack_window: Option<(usize, usize)>,
+    stack_window: Option<StackWindow>,
 ) -> Result<Script, ParseError> {
     let tokens = lex_with_options(
         source,
@@ -317,13 +324,12 @@ struct Parser {
     /// (`NO_CLOSER` for any other token or an unbalanced opener).
     closers: Vec<u32>,
     cursor: usize,
-    /// Approximate stack address captured at `Parser::new` or inherited from caller.
-    stack_anchor: usize,
-    /// Native stack budget in bytes relative to `stack_anchor`.
-    max_stack_bytes: usize,
-    /// True when `(stack_anchor, max_stack_bytes)` came from an active runtime
-    /// `StackPolicy`, so headroom is checked from depth 0.
-    external_stack_window: bool,
+    /// Approximate stack address captured at `Parser::new` for parser-local
+    /// nesting protection.
+    local_stack_anchor: usize,
+    /// Optional caller-provided native stack window inherited from an active
+    /// runtime `StackPolicy`, checked from depth 0.
+    external_stack_window: Option<StackWindow>,
     /// Current recursive descent depth across statements, expressions, and patterns.
     depth: u32,
     /// Sticky flag once `MAX_PARSE_DEPTH` is hit so cover-grammar speculative

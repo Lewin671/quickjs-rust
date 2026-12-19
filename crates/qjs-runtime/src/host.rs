@@ -56,7 +56,7 @@
 
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
-use qjs_parser::parse_script_with_stack_window;
+use qjs_parser::{ParseMode, ParseOptions, parse_with_options};
 
 use crate::{
     ArrayRef, EvalError, GLOBAL_THIS_BINDING, ModuleResolver, ObjectRef, Property, RuntimeError,
@@ -297,8 +297,25 @@ impl Realm {
     pub fn eval_classified(&self, source: &str) -> Result<Value, EvalError> {
         let _host_entry = self.realm.group().stack_policy().enter_host();
         let stack_window = self.realm.group().stack_policy().active_stack_window();
-        let script = parse_script_with_stack_window(source, stack_window)
-            .map_err(|error| EvalError::parse(error.message))?;
+        let script = parse_with_options(
+            source,
+            ParseOptions {
+                mode: ParseMode::Script,
+                stack_window,
+            },
+        )
+        .map_err(|error| {
+            if error.is_stack_overflow() {
+                EvalError::from_runtime(
+                    self.realm
+                        .group()
+                        .stack_policy()
+                        .stack_overflow_error_in_realm(&self.realm),
+                )
+            } else {
+                EvalError::parse(error.message)
+            }
+        })?;
         let mut bytecode =
             crate::bytecode::compile_script_classified_with_stack_window(&script, stack_window)
                 .map_err(compile_error_stage)?;
@@ -327,8 +344,25 @@ impl Realm {
     ) -> Result<Value, EvalError> {
         let _host_entry = self.realm.group().stack_policy().enter_host();
         let stack_window = self.realm.group().stack_policy().active_stack_window();
-        let script = parse_script_with_stack_window(source, stack_window)
-            .map_err(|error| EvalError::parse(error.message))?;
+        let script = parse_with_options(
+            source,
+            ParseOptions {
+                mode: ParseMode::Script,
+                stack_window,
+            },
+        )
+        .map_err(|error| {
+            if error.is_stack_overflow() {
+                EvalError::from_runtime(
+                    self.realm
+                        .group()
+                        .stack_policy()
+                        .stack_overflow_error_in_realm(&self.realm),
+                )
+            } else {
+                EvalError::parse(error.message)
+            }
+        })?;
         let mut bytecode =
             crate::bytecode::compile_script_classified_with_stack_window(&script, stack_window)
                 .map_err(compile_error_stage)?;

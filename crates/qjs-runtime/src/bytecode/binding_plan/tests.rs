@@ -911,7 +911,8 @@ fn top_level_loop_and_switch_lexicals_stay_out_of_global_lexicals_and_elide_fres
     ] {
         let script = qjs_parser::parse_script(source).expect("parse");
         let mut eval_script =
-            crate::bytecode::compile_direct_eval_script(&script, false).expect("compile");
+            crate::bytecode::compile_direct_eval_script_with_stack_window(&script, false, None)
+                .expect("compile");
         eval_script.mark_script_lexical_routes();
         assert!(
             !eval_script.binding_plan.has_realm_lexicals,

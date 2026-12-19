@@ -53,15 +53,225 @@ fn is_leaf_stmt(stmt: &Stmt) -> bool {
 }
 
 #[inline]
+fn target_is_compound(target: &AssignmentTarget) -> bool {
+    !matches!(target, AssignmentTarget::Identifier { .. })
+}
+
+#[inline]
+fn pattern_is_compound(pattern: &BindingPattern) -> bool {
+    !matches!(pattern, BindingPattern::Identifier { .. })
+}
+
+#[inline]
+fn member_property_has_compound_expr(property: &MemberProperty) -> bool {
+    matches!(property, MemberProperty::Computed(expr) if !is_leaf_expr(expr))
+}
+
+#[inline]
+fn call_args_have_compound_expr(arguments: &[CallArgument]) -> bool {
+    arguments.iter().any(|arg| match arg {
+        CallArgument::Expr(expr) | CallArgument::Spread(expr) => !is_leaf_expr(expr),
+    })
+}
+
+fn params_have_compound_child(params: &FunctionParams) -> bool {
+    params.rest.is_some()
+        || params.positional.iter().any(|element| {
+            pattern_is_compound(&element.binding)
+                || element
+                    .default
+                    .as_ref()
+                    .is_some_and(|default| !is_leaf_expr(default))
+        })
+}
+
+fn class_body_has_compound_child(body: &ClassBody) -> bool {
+    body.heritage.as_ref().is_some_and(|h| !is_leaf_expr(h)) || !body.elements.is_empty()
+}
+
+fn var_declarators_have_compound_child(declarations: &[VarDeclarator]) -> bool {
+    declarations.iter().any(|decl| {
+        pattern_is_compound(&decl.binding)
+            || decl.init.as_ref().is_some_and(|init| !is_leaf_expr(init))
+    })
+}
+
+/// Returns `true` when `expr` contains at least one non-leaf child that could
+/// extend drop recursion. Leaves and depth-1 compound nodes (e.g. `a + 1`,
+/// `o.x`, `f(1, 2)`) return `false` and drop directly without heap allocation.
+#[inline]
+fn expr_has_compound_child(expr: &Expr) -> bool {
+    match expr {
+        Expr::Literal(_)
+        | Expr::Identifier { .. }
+        | Expr::This { .. }
+        | Expr::Super { .. }
+        | Expr::NewTarget { .. }
+        | Expr::ImportMeta { .. } => false,
+        Expr::Unary { argument, .. } | Expr::Await { argument, .. } => !is_leaf_expr(argument),
+        Expr::Binary { left, right, .. } => !is_leaf_expr(left) || !is_leaf_expr(right),
+        Expr::Conditional {
+            test,
+            consequent,
+            alternate,
+            ..
+        } => !is_leaf_expr(test) || !is_leaf_expr(consequent) || !is_leaf_expr(alternate),
+        Expr::Assignment { target, value, .. } => {
+            target_is_compound(target) || !is_leaf_expr(value)
+        }
+        Expr::Update { target, .. } => target_is_compound(target),
+        Expr::Member {
+            object, property, ..
+        }
+        | Expr::OptionalMember {
+            object, property, ..
+        } => !is_leaf_expr(object) || member_property_has_compound_expr(property),
+        Expr::Call {
+            callee, arguments, ..
+        }
+        | Expr::New {
+            callee, arguments, ..
+        }
+        | Expr::OptionalCall {
+            callee, arguments, ..
+        } => !is_leaf_expr(callee) || call_args_have_compound_expr(arguments),
+        Expr::PrivateIn { object, .. } => !is_leaf_expr(object),
+        Expr::Yield { argument, .. } => argument.as_deref().is_some_and(|arg| !is_leaf_expr(arg)),
+        Expr::ImportCall {
+            specifier, options, ..
+        } => !is_leaf_expr(specifier) || options.as_deref().is_some_and(|opt| !is_leaf_expr(opt)),
+        Expr::Array { elements, .. } => elements.iter().any(|el| match el {
+            ArrayElement::Elision => false,
+            ArrayElement::Expr(e) | ArrayElement::Spread(e) => !is_leaf_expr(e),
+        }),
+        Expr::Object { properties, .. } => properties.iter().any(|prop| {
+            matches!(&prop.key, ObjectPropertyKey::Computed(key) if !is_leaf_expr(key))
+                || !is_leaf_expr(&prop.value)
+        }),
+        Expr::Sequence { expressions, .. } | Expr::Template { expressions, .. } => {
+            expressions.iter().any(|e| !is_leaf_expr(e))
+        }
+        Expr::TaggedTemplate {
+            tag, expressions, ..
+        } => !is_leaf_expr(tag) || expressions.iter().any(|e| !is_leaf_expr(e)),
+        Expr::Function { params, body, .. } => {
+            params_have_compound_child(params) || body.iter().any(|s| !is_leaf_stmt(s))
+        }
+        Expr::Class { body, .. } => class_body_has_compound_child(body),
+    }
+}
+
+/// Returns `true` when `stmt` contains at least one non-leaf child that could
+/// extend drop recursion. Leaves and shallow statements drop without allocating.
+#[inline]
+fn stmt_has_compound_child(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::Empty | Stmt::Debugger { .. } | Stmt::Break { .. } | Stmt::Continue { .. } => false,
+        Stmt::Expr(expr) => !is_leaf_expr(expr),
+        Stmt::Return { argument, .. } | Stmt::Throw { argument, .. } => {
+            argument.as_ref().is_some_and(|arg| !is_leaf_expr(arg))
+        }
+        Stmt::VarDecl { declarations, .. } => var_declarators_have_compound_child(declarations),
+        Stmt::Block { body, .. } => body.iter().any(|s| !is_leaf_stmt(s)),
+        Stmt::Labelled { body, .. } => !is_leaf_stmt(body),
+        Stmt::If {
+            test,
+            consequent,
+            alternate,
+            ..
+        } => {
+            !is_leaf_expr(test)
+                || !is_leaf_stmt(consequent)
+                || alternate.as_deref().is_some_and(|alt| !is_leaf_stmt(alt))
+        }
+        Stmt::While { test, body, .. } | Stmt::DoWhile { body, test, .. } => {
+            !is_leaf_expr(test) || !is_leaf_stmt(body)
+        }
+        Stmt::With { object, body, .. } => !is_leaf_expr(object) || !is_leaf_stmt(body),
+        Stmt::For {
+            init,
+            test,
+            update,
+            body,
+            ..
+        } => {
+            init.as_ref().is_some_and(|init| match init {
+                ForInit::VarDecl { declarations, .. } => {
+                    var_declarators_have_compound_child(declarations)
+                }
+                ForInit::Expr(expr) => !is_leaf_expr(expr),
+            }) || test.as_ref().is_some_and(|t| !is_leaf_expr(t))
+                || update.as_ref().is_some_and(|u| !is_leaf_expr(u))
+                || !is_leaf_stmt(body)
+        }
+        Stmt::ForIn {
+            left, right, body, ..
+        }
+        | Stmt::ForOf {
+            left, right, body, ..
+        } => {
+            let left_compound = match left {
+                ForInLeft::VarDecl { binding, init, .. } => {
+                    pattern_is_compound(binding) || init.as_ref().is_some_and(|i| !is_leaf_expr(i))
+                }
+                ForInLeft::Target(target) => target_is_compound(target),
+            };
+            left_compound || !is_leaf_expr(right) || !is_leaf_stmt(body)
+        }
+        Stmt::Switch {
+            discriminant,
+            cases,
+            ..
+        } => {
+            !is_leaf_expr(discriminant)
+                || cases.iter().any(|case| {
+                    case.test.as_ref().is_some_and(|t| !is_leaf_expr(t))
+                        || case.consequent.iter().any(|s| !is_leaf_stmt(s))
+                })
+        }
+        Stmt::Try {
+            block,
+            handler,
+            finalizer,
+            ..
+        } => {
+            block.iter().any(|s| !is_leaf_stmt(s))
+                || handler.as_ref().is_some_and(|h| {
+                    h.param.as_ref().is_some_and(pattern_is_compound)
+                        || h.body.iter().any(|s| !is_leaf_stmt(s))
+                })
+                || finalizer
+                    .as_ref()
+                    .is_some_and(|fin| fin.iter().any(|s| !is_leaf_stmt(s)))
+        }
+        Stmt::FunctionDecl { params, body, .. } => {
+            params_have_compound_child(params) || body.iter().any(|s| !is_leaf_stmt(s))
+        }
+        Stmt::ClassDecl { body, .. } => class_body_has_compound_child(body),
+        Stmt::ModuleDecl(decl) => match decl {
+            ModuleDecl::Export(ExportDecl::Default { declaration, .. }) => match declaration {
+                DefaultExport::Declaration(stmt) => !is_leaf_stmt(stmt),
+                DefaultExport::Expression(expr) => !is_leaf_expr(expr),
+            },
+            ModuleDecl::Export(ExportDecl::Declaration { declaration, .. }) => {
+                !is_leaf_stmt(declaration)
+            }
+            ModuleDecl::Import(_)
+            | ModuleDecl::Export(ExportDecl::Named { .. } | ExportDecl::All { .. }) => false,
+        },
+    }
+}
+
+#[inline]
 fn push_expr(work: &mut Vec<Work>, expr: &mut Expr) {
-    if !is_leaf_expr(expr) {
+    if expr_has_compound_child(expr) {
         work.push(Work::Expr(std::mem::replace(expr, empty_expr())));
     }
 }
 
 #[inline]
 fn push_stmt(work: &mut Vec<Work>, stmt: &mut Stmt) {
-    if !is_leaf_stmt(stmt) {
+    if stmt_has_compound_child(stmt) {
         work.push(Work::Stmt(Box::new(std::mem::replace(stmt, Stmt::Empty))));
     }
 }
@@ -492,7 +702,7 @@ fn drain_worklist(mut work: Vec<Work>) {
 
 impl Drop for Expr {
     fn drop(&mut self) {
-        if is_leaf_expr(self) {
+        if !expr_has_compound_child(self) {
             return;
         }
         let mut work = Vec::new();
@@ -505,7 +715,7 @@ impl Drop for Expr {
 
 impl Drop for Stmt {
     fn drop(&mut self) {
-        if is_leaf_stmt(self) {
+        if !stmt_has_compound_child(self) {
             return;
         }
         let mut work = Vec::new();
@@ -513,5 +723,88 @@ impl Drop for Stmt {
         if !work.is_empty() {
             drain_worklist(work);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::expression::{BinaryOp, Literal};
+
+    #[test]
+    fn shallow_expr_and_stmt_skip_worklist_drop() {
+        let span = Span::new(0, 1);
+        let shallow_bin = Expr::Binary {
+            left: Box::new(Expr::Literal(Literal::Number {
+                raw: "1".to_owned(),
+                span,
+            })),
+            op: BinaryOp::Add,
+            right: Box::new(Expr::Identifier {
+                name: "x".to_owned(),
+                span,
+            }),
+            span,
+        };
+        assert!(!expr_has_compound_child(&shallow_bin));
+
+        let nested_bin = Expr::Binary {
+            left: Box::new(shallow_bin),
+            op: BinaryOp::Add,
+            right: Box::new(Expr::Literal(Literal::Number {
+                raw: "2".to_owned(),
+                span,
+            })),
+            span,
+        };
+        assert!(expr_has_compound_child(&nested_bin));
+
+        let shallow_stmt = Stmt::Return {
+            argument: Some(Expr::Identifier {
+                name: "x".to_owned(),
+                span,
+            }),
+            span,
+        };
+        assert!(!stmt_has_compound_child(&shallow_stmt));
+    }
+
+    #[test]
+    fn deep_expr_and_stmt_chains_drop_safely_on_small_stack() {
+        let handle = std::thread::Builder::new()
+            .name("qjs-ast-drop-2m".to_owned())
+            .stack_size(2 * 1024 * 1024)
+            .spawn(|| {
+                let span = Span::new(0, 1);
+                let mut expr = Expr::Literal(Literal::Number {
+                    raw: "0".to_owned(),
+                    span,
+                });
+                for _ in 0..50_000 {
+                    expr = Expr::Binary {
+                        left: Box::new(expr),
+                        op: BinaryOp::Add,
+                        right: Box::new(Expr::Literal(Literal::Number {
+                            raw: "1".to_owned(),
+                            span,
+                        })),
+                        span,
+                    };
+                }
+                drop(expr);
+
+                let mut stmt = Stmt::Empty;
+                for _ in 0..50_000 {
+                    stmt = Stmt::Block {
+                        body: vec![stmt],
+                        span,
+                    };
+                }
+                drop(stmt);
+            })
+            .expect("spawn 2 MiB thread");
+        handle
+            .join()
+            .expect("deep AST drop must not overflow stack");
     }
 }

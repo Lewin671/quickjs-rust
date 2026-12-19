@@ -17,7 +17,7 @@ pub(super) struct Emitter {
     pub(super) classes: Vec<CompiledClass>,
     pub(super) ascii_literals: Vec<u8>,
     pub(super) flags: RegExpFlags,
-    pub(super) stack_window: Option<(usize, usize)>,
+    pub(super) stack_window: Option<qjs_parser::StackWindow>,
     pub(super) depth: usize,
 }
 
@@ -98,9 +98,12 @@ impl Emitter {
     }
 
     pub(super) fn emit(&mut self, node: &Node, backward: bool) -> Result<(), RuntimeError> {
-        if let Some((anchor, budget)) = self.stack_window
+        if let Some(window) = self.stack_window
             && (self.depth & 7) == 0
-            && anchor.abs_diff(crate::stack_policy::current_stack_addr()) >= budget
+            && window
+                .anchor
+                .abs_diff(crate::stack_policy::current_stack_addr())
+                >= window.max_bytes
         {
             return Err(RuntimeError {
                 thrown: None,

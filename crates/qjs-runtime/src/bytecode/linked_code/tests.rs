@@ -170,8 +170,9 @@ fn function_and_module_bodies_carry_their_own_pools() {
             .collect::<Vec<_>>(),
         ["inner"]
     );
-    let module = crate::bytecode::compile_module(
+    let module = crate::bytecode::compile_module_with_stack_window(
         &parse_module("const o = { m: 1 }; const v = o.m;").expect("parses"),
+        None,
     )
     .expect("compiles");
     assert_eq!(

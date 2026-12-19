@@ -15,12 +15,17 @@ source text -> qjs-lexer (tokens with spans) -> qjs-parser (qjs-ast)
 ## Crates
 
 - `qjs-ast`: syntax and span types (`expression`, `statement`, `class`,
-  `span`). Depends on no other workspace crate.
+  `span`). Depends on no other workspace crate. Public `Expr` and `Stmt` types
+  implement iterative `Drop` (`drop.rs`) so deeply nested AST chains release
+  without overflowing the native stack; consequently their fields cannot be
+  moved out by value.
 - `qjs-unicode`: Unicode tables and lexer WTF-16 boundary helpers (`wtf16`).
 - `qjs-lexer`: UTF-8 source to tokens (`scanner`, `token`, `error`). Every
   token carries a byte span.
 - `qjs-parser`: tokens to AST (`expression`, `statement`, `cursor`) with bounded
-  nesting depth (`MAX_PARSE_DEPTH`). Deterministic and side-effect-free.
+  nesting depth (`MAX_PARSE_DEPTH`) and an optional caller-provided
+  `ParseOptions::stack_window` (`StackWindow`) so parsing shares the runtime's
+  `StackPolicy` native stack ceiling. Deterministic and side-effect-free.
 - `qjs-runtime`: compiles the AST to verified register bytecode (`RegCode`) and
   executes it on a single VM. `value` holds values, canonical Latin-1/UTF-16
   strings, objects and internal slots; `gc` implements safe trial-deletion cycle
@@ -59,10 +64,12 @@ heap state; cold frames (`try`/`with`/`using`/captured cells/generators) attach
 pooled `Box<ColdFrame>` records recycled alongside `FrameStorage` via
 `StackPool` and `GeneralPool` (`bytecode/frame_pool.rs`). Generators detach
 their owning `FrameStorage` into a boxed `SuspendedActivation` and re-attach to
-the single concrete `Vm` on resume. Native/Proxy/getter/JSON/RegExp re-entry
-and loop backedges check `stack_policy.rs` (`StackPolicy` anchor + optional
-host interrupt callback), raising catchable intrinsic `RangeError` before
-touching the OS guard page.
+the single concrete `Vm` on resume. Host script and module evaluation establish
+a `StackPolicy` host stack anchor (`enter_host`); native/Proxy/getter/JSON/RegExp
+re-entry, loop backedges, `qjs-parser`, bytecode compilation, RegExp
+compilation, and module linking all share that same `StackPolicy` stack window
+and optional host interrupt callback, raising catchable intrinsic `RangeError`
+before touching the OS guard page.
 
 **Native entries.** `native/entry.rs` binds each operation at installation.
 `CallInfo` borrows callee/receiver and records construct mode;

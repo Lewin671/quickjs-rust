@@ -118,7 +118,17 @@ impl Compiler {
             compiler.stack_window = self.stack_window;
             compiler.compile_anchor = self.compile_anchor;
             compiler.compile_depth = self.compile_depth.saturating_add(1);
-            compiler.compile_function(params, body)?
+            match compiler.compile_function_classified(params, body) {
+                Ok(bytecode) => bytecode,
+                Err(err) => {
+                    match err.kind {
+                        super::CompileErrorKind::Parse => self.regexp_literal_error = true,
+                        super::CompileErrorKind::StackOverflow => self.stack_overflow_error = true,
+                        super::CompileErrorKind::Early => {}
+                    }
+                    return Err(err.error);
+                }
+            }
         };
         // An arrow inherits arguments only if its compiled operations can reach
         // that binding. Ordinary children establish their own arguments owner.

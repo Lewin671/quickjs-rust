@@ -352,9 +352,21 @@ fn pure_function_descriptor_walks_construct_no_execution_context() {
         panic!("ordinary function");
     };
     crate::reset_counters();
-    assert!(function.chain_property("call").is_some());
-    assert!(function.chain_property("prototype").is_some());
-    assert!(function.chain_property("notPresent").is_none());
+    assert!(
+        function
+            .chain_property_js(&crate::JsString::from("call"))
+            .is_some()
+    );
+    assert!(
+        function
+            .chain_property_js(&crate::JsString::from("prototype"))
+            .is_some()
+    );
+    assert!(
+        function
+            .chain_property_js(&crate::JsString::from("notPresent"))
+            .is_none()
+    );
     let counts = crate::counters().unwrap();
     assert_eq!(counts.call_env_constructions, 0);
     assert_eq!(counts.call_env_clones, 0);

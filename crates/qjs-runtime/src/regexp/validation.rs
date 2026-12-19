@@ -6,14 +6,6 @@ pub(crate) fn validate_regexp_init(
     source: &JsString,
     flags: &JsString,
 ) -> Result<(), RuntimeError> {
-    validate_regexp_init_with_stack_window(source, flags, None)
-}
-
-pub(crate) fn validate_regexp_init_with_stack_window(
-    source: &JsString,
-    flags: &JsString,
-    stack_window: Option<(usize, usize)>,
-) -> Result<(), RuntimeError> {
     validate_regexp_flags(flags)?;
     if flags.is_empty() && is_fast_non_unicode_bmp_literal_source(source) {
         return Ok(());
@@ -23,7 +15,6 @@ pub(crate) fn validate_regexp_init_with_stack_window(
         source,
         flags.contains_ascii(b'u') || unicode_sets,
         unicode_sets,
-        stack_window,
     )
 }
 
@@ -146,7 +137,6 @@ fn validate_regexp_pattern(
     source: &JsString,
     unicode: bool,
     unicode_sets: bool,
-    stack_window: Option<(usize, usize)>,
 ) -> Result<(), RuntimeError> {
     let pattern = pattern_units(source, unicode);
     validate_nesting_depth(&pattern)?;
@@ -164,7 +154,6 @@ fn validate_regexp_pattern(
         unicode_sets,
         capture_count,
         0,
-        stack_window,
     )
 }
 
@@ -211,7 +200,6 @@ fn validate_pattern_range(
     unicode_sets: bool,
     capture_count: usize,
     depth: usize,
-    _stack_window: Option<(usize, usize)>,
 ) -> Result<(), RuntimeError> {
     let mut work = vec![(start, end, depth)];
     while let Some((range_start, range_end, range_depth)) = work.pop() {

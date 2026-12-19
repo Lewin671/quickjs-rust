@@ -25,19 +25,11 @@ pub(super) const MAX_REG_STACK: u16 = 2048;
 pub(super) const MAX_CAPTURES: usize = 65_535;
 
 /// Compiles a validated RegExp pattern and compile-time flags into an immutable
-/// `CompiledRegexp`.
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn compile(
-    source: &JsString,
-    flags: RegExpFlags,
-) -> Result<CompiledRegexp, RuntimeError> {
-    compile_with_stack_window(source, flags, None)
-}
-
+/// `CompiledRegexp` under an optional host stack window.
 pub(crate) fn compile_with_stack_window(
     source: &JsString,
     flags: RegExpFlags,
-    stack_window: Option<(usize, usize)>,
+    stack_window: Option<qjs_parser::StackWindow>,
 ) -> Result<CompiledRegexp, RuntimeError> {
     let pattern = pattern_units(source, flags.unicode_mode());
     let group_scan = scan_groups(&pattern, flags.unicode_sets())?;

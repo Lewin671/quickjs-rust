@@ -19,13 +19,18 @@ use super::compiler_lexical::{for_init_lexical_names, stmt_declares_capturable_l
 use super::ir::Op;
 use super::util::{parse_number_literal, stmt_writes_completion_first};
 
-enum OptionalChainStep<'a> {
+enum PostfixChainStep<'a> {
     Member(&'a qjs_ast::MemberProperty),
     Call(&'a [qjs_ast::CallArgument]),
+    TaggedTemplate {
+        cooked: &'a [Option<String>],
+        raw: &'a [String],
+        expressions: &'a [Expr],
+    },
 }
 
-struct OptionalChainEntry<'a> {
-    kind: OptionalChainStep<'a>,
+struct PostfixChainEntry<'a> {
+    kind: PostfixChainStep<'a>,
     optional: bool,
 }
 
@@ -479,7 +484,13 @@ impl Compiler {
                 raw,
                 expressions,
                 ..
-            } => self.compile_tagged_template(tag, cooked, raw, expressions),
+            } => {
+                if Self::postfix_chain_needs_flattening(tag) {
+                    self.compile_postfix_chain(expr)
+                } else {
+                    self.compile_tagged_template(tag, cooked, raw, expressions)
+                }
+            }
             Expr::Conditional {
                 test,
                 consequent,
@@ -502,7 +513,13 @@ impl Compiler {
             Expr::Object { properties, .. } => self.compile_object(properties),
             Expr::Call {
                 callee, arguments, ..
-            } => self.compile_call(callee, arguments),
+            } => {
+                if Self::postfix_chain_needs_flattening(callee) {
+                    self.compile_postfix_chain(expr)
+                } else {
+                    self.compile_call(callee, arguments)
+                }
+            }
             Expr::New {
                 callee,
                 arguments,
@@ -574,40 +591,22 @@ impl Compiler {
             Expr::Member {
                 object, property, ..
             } => {
-                if Self::member_chain_has_optional(expr) {
-                    return self.compile_optional_chain(expr);
+                if Self::is_postfix_chain_node(object) {
+                    return self.compile_postfix_chain(expr);
                 }
                 if matches!(object.as_ref(), Expr::Super { .. }) {
                     return self.compile_super_member(property);
                 }
-                // Flatten left-associative ordinary member chains (`a.b.c...`)
-                // iteratively so long chains cannot exhaust native stack.
-                let mut properties = vec![property];
-                let mut base = object.as_ref();
-                while let Expr::Member {
-                    object: inner_obj,
-                    property: inner_prop,
-                    ..
-                } = base
-                {
-                    if matches!(inner_obj.as_ref(), Expr::Super { .. }) {
-                        break;
-                    }
-                    properties.push(inner_prop);
-                    base = inner_obj.as_ref();
-                }
-                self.compile_expr(base)?;
-                for prop in properties.into_iter().rev() {
-                    if let qjs_ast::MemberProperty::Private(name) = prop {
-                        self.emit(Op::GetPrivate(name.clone()));
-                    } else {
-                        self.compile_member_get(prop)?;
-                    }
+                self.compile_expr(object)?;
+                if let qjs_ast::MemberProperty::Private(name) = property {
+                    self.emit(Op::GetPrivate(name.clone()));
+                } else {
+                    self.compile_member_get(property)?;
                 }
                 Ok(())
             }
             Expr::OptionalMember { .. } | Expr::OptionalCall { .. } => {
-                self.compile_optional_chain(expr)
+                self.compile_postfix_chain(expr)
             }
             Expr::PrivateIn { name, object, .. } => {
                 self.compile_expr(object)?;
@@ -830,10 +829,34 @@ impl Compiler {
         Ok(())
     }
 
-    fn compile_optional_chain(&mut self, expr: &Expr) -> Result<(), RuntimeError> {
+    #[inline]
+    fn is_postfix_chain_node(expr: &Expr) -> bool {
+        matches!(
+            expr,
+            Expr::Member { .. }
+                | Expr::OptionalMember { .. }
+                | Expr::Call { .. }
+                | Expr::OptionalCall { .. }
+                | Expr::TaggedTemplate { .. }
+        )
+    }
+
+    #[inline]
+    fn postfix_chain_needs_flattening(callee_or_tag: &Expr) -> bool {
+        match callee_or_tag {
+            Expr::OptionalMember { .. }
+            | Expr::OptionalCall { .. }
+            | Expr::Call { .. }
+            | Expr::TaggedTemplate { .. } => true,
+            Expr::Member { object, .. } => Self::is_postfix_chain_node(object),
+            _ => false,
+        }
+    }
+
+    fn compile_postfix_chain(&mut self, expr: &Expr) -> Result<(), RuntimeError> {
         let mut chain = Vec::new();
-        let base = Self::collect_optional_chain(expr, &mut chain);
-        self.compile_optional_chain_steps(base, &chain)
+        let base = Self::collect_postfix_chain(expr, &mut chain);
+        self.compile_postfix_chain_steps(base, &chain)
     }
 
     /// Compiles `callee(arguments)` where `callee` is (or contains) an optional
@@ -847,43 +870,140 @@ impl Compiler {
         arguments: &'a [qjs_ast::CallArgument],
     ) -> Result<(), RuntimeError> {
         let mut chain = Vec::new();
-        let base = Self::collect_optional_chain(callee, &mut chain);
-        chain.push(OptionalChainEntry {
-            kind: OptionalChainStep::Call(arguments),
+        let base = Self::collect_postfix_chain(callee, &mut chain);
+        chain.push(PostfixChainEntry {
+            kind: PostfixChainStep::Call(arguments),
             optional: false,
         });
-        self.compile_optional_chain_steps(base, &chain)
+        self.compile_postfix_chain_steps(base, &chain)
     }
 
-    fn compile_optional_chain_steps<'a>(
+    fn validate_inline_call_arguments(
+        arguments: &[qjs_ast::CallArgument],
+    ) -> Result<bool, RuntimeError> {
+        let has_spread = arguments
+            .iter()
+            .any(|a| matches!(a, qjs_ast::CallArgument::Spread(_)));
+        if !has_spread && arguments.len() > super::compiler_values::MAX_INLINE_CALL_ARGUMENTS {
+            return Err(RuntimeError {
+                thrown: None,
+                message: "SyntaxError: too many call arguments".to_owned(),
+            });
+        }
+        Ok(has_spread)
+    }
+
+    fn compile_tagged_template_call(
+        &mut self,
+        resolved: bool,
+        cooked: &[Option<String>],
+        raw: &[String],
+        expressions: &[Expr],
+    ) -> Result<(), RuntimeError> {
+        let site = self.next_template_site;
+        self.next_template_site += 1;
+        let cooked_js: Vec<Option<JsString>> = cooked
+            .iter()
+            .map(|part| part.as_deref().map(JsString::from_lexer_wtf16))
+            .collect();
+        let raw_js: Vec<JsString> = raw
+            .iter()
+            .map(|part| JsString::from_lexer_wtf16(part))
+            .collect();
+        self.emit(Op::RequireCallable);
+        self.emit(Op::NewTemplateObject {
+            site,
+            cooked: cooked_js,
+            raw: raw_js,
+        });
+        for expression in expressions {
+            self.compile_expr(expression)?;
+        }
+        self.emit(if resolved {
+            Op::CallResolved(expressions.len() + 1)
+        } else {
+            Op::Call(expressions.len() + 1)
+        });
+        Ok(())
+    }
+
+    fn compile_postfix_chain_steps<'a>(
         &mut self,
         base: &Expr,
-        chain: &[OptionalChainEntry<'a>],
+        chain: &[PostfixChainEntry<'a>],
     ) -> Result<(), RuntimeError> {
         let mut end_jumps = Vec::new();
         let mut index = 0;
 
-        // `super.method?.()` / `super.method(...)` needs super-method dispatch
-        // (the call's `this` is the current `this`, not the resolved value), so
-        // when the chain base is a super property immediately followed by a
-        // call, resolve it with SuperMethod (leaving `[this, callee]`) and
-        // dispatch via CallResolved instead of treating `super.method` as a
-        // standalone value.
         if let Expr::Member {
             object, property, ..
         } = base
             && matches!(object.as_ref(), Expr::Super { .. })
             && let Some(first) = chain.first()
-            && let OptionalChainStep::Call(arguments) = &first.kind
         {
-            self.compile_super_method(property)?;
-            self.compile_optional_resolved_call(first.optional, arguments, &mut end_jumps)?;
+            match &first.kind {
+                PostfixChainStep::Call(arguments) => {
+                    self.compile_super_method(property)?;
+                    self.compile_optional_resolved_call(first.optional, arguments, &mut end_jumps)?;
+                    index = 1;
+                }
+                PostfixChainStep::TaggedTemplate {
+                    cooked,
+                    raw,
+                    expressions,
+                } => {
+                    self.compile_super_method(property)?;
+                    self.compile_tagged_template_call(true, cooked, raw, expressions)?;
+                    index = 1;
+                }
+                PostfixChainStep::Member(_) => {
+                    self.compile_expr(base)?;
+                }
+            }
+        } else if let Expr::Identifier { name, .. } = base
+            && name == "eval"
+            && let Some(first) = chain.first()
+            && !first.optional
+            && let PostfixChainStep::Call(arguments) = &first.kind
+        {
+            let has_spread = Self::validate_inline_call_arguments(arguments)?;
+            self.compile_expr(base)?;
+            if has_spread {
+                self.compile_argument_array(arguments)?;
+                self.emit(Op::CallDirectEvalSpread {
+                    is_strict: self.strict,
+                });
+            } else {
+                for argument in *arguments {
+                    let qjs_ast::CallArgument::Expr(argument) = argument else {
+                        unreachable!("spread arguments are handled above");
+                    };
+                    self.compile_expr(argument)?;
+                }
+                self.emit(Op::CallDirectEval {
+                    argc: arguments.len(),
+                    is_strict: self.strict,
+                });
+            }
             index = 1;
         } else if let Some(first) = chain.first()
-            && let OptionalChainStep::Call(arguments) = &first.kind
+            && let PostfixChainStep::Call(arguments) = &first.kind
             && self.compile_with_callee_reference(base)
         {
             self.compile_optional_resolved_call(first.optional, arguments, &mut end_jumps)?;
+            index = 1;
+        } else if let Some(first) = chain.first()
+            && let PostfixChainStep::TaggedTemplate {
+                cooked,
+                raw,
+                expressions,
+            } = &first.kind
+        {
+            let resolved = self.compile_with_callee_reference(base);
+            if !resolved {
+                self.compile_expr(base)?;
+            }
+            self.compile_tagged_template_call(resolved, cooked, raw, expressions)?;
             index = 1;
         } else {
             self.compile_expr(base)?;
@@ -891,23 +1011,46 @@ impl Compiler {
 
         while index < chain.len() {
             let step = &chain[index];
-            // A member immediately followed by a call is a method call: the
-            // member's object must be preserved as `this`, so resolve the method
-            // while keeping the receiver and dispatch via CallResolved rather
-            // than dropping the object with a plain GetProp + Call.
-            if let OptionalChainStep::Member(property) = &step.kind
+            if let PostfixChainStep::Member(property) = &step.kind
                 && let Some(next) = chain.get(index + 1)
-                && let OptionalChainStep::Call(arguments) = &next.kind
             {
-                self.compile_optional_method_call(
-                    step.optional,
-                    property,
-                    next.optional,
-                    arguments,
-                    &mut end_jumps,
-                )?;
-                index += 2;
-                continue;
+                match &next.kind {
+                    PostfixChainStep::Call(arguments) => {
+                        self.compile_optional_method_call(
+                            step.optional,
+                            property,
+                            next.optional,
+                            arguments,
+                            &mut end_jumps,
+                        )?;
+                        index += 2;
+                        continue;
+                    }
+                    PostfixChainStep::TaggedTemplate {
+                        cooked,
+                        raw,
+                        expressions,
+                    } => {
+                        if step.optional {
+                            let access_jump = self.emit(Op::JumpIfNotNullish(usize::MAX));
+                            self.emit(Op::Pop);
+                            self.emit_load_undefined();
+                            end_jumps.push(self.emit(Op::Jump(usize::MAX)));
+                            let access_target = self.code.len();
+                            self.patch_jump(access_jump, access_target);
+                        }
+                        self.emit(Op::Dup);
+                        if let qjs_ast::MemberProperty::Private(name) = property {
+                            self.emit(Op::GetPrivate(name.clone()));
+                        } else {
+                            self.compile_member_get(property)?;
+                        }
+                        self.compile_tagged_template_call(true, cooked, raw, expressions)?;
+                        index += 2;
+                        continue;
+                    }
+                    PostfixChainStep::Member(_) => {}
+                }
             }
             if step.optional {
                 let access_jump = self.emit(Op::JumpIfNotNullish(usize::MAX));
@@ -918,11 +1061,18 @@ impl Compiler {
                 self.patch_jump(access_jump, access_target);
             }
             match &step.kind {
-                OptionalChainStep::Member(property) => {
+                PostfixChainStep::Member(property) => {
                     self.compile_member_access_from_stack(property)?;
                 }
-                OptionalChainStep::Call(arguments) => {
+                PostfixChainStep::Call(arguments) => {
                     self.compile_optional_call_from_stack(arguments)?;
+                }
+                PostfixChainStep::TaggedTemplate {
+                    cooked,
+                    raw,
+                    expressions,
+                } => {
+                    self.compile_tagged_template_call(false, cooked, raw, expressions)?;
                 }
             }
             index += 1;
@@ -984,9 +1134,7 @@ impl Compiler {
             let call_target = self.code.len();
             self.patch_jump(call_jump, call_target);
         }
-        let has_spread = arguments
-            .iter()
-            .any(|a| matches!(a, qjs_ast::CallArgument::Spread(_)));
+        let has_spread = Self::validate_inline_call_arguments(arguments)?;
         if has_spread {
             self.compile_argument_array(arguments)?;
             self.emit(Op::CallResolvedSpread);
@@ -1006,9 +1154,7 @@ impl Compiler {
         &mut self,
         arguments: &[qjs_ast::CallArgument],
     ) -> Result<(), RuntimeError> {
-        let has_spread = arguments
-            .iter()
-            .any(|a| matches!(a, qjs_ast::CallArgument::Spread(_)));
+        let has_spread = Self::validate_inline_call_arguments(arguments)?;
         if has_spread {
             self.compile_argument_array(arguments)?;
             self.emit(Op::CallSpread);
@@ -1030,30 +1176,27 @@ impl Compiler {
                 Expr::OptionalMember { .. } | Expr::OptionalCall { .. } => return true,
                 Expr::Member { object, .. } => expr = object,
                 Expr::Call { callee, .. } => expr = callee,
+                Expr::TaggedTemplate { tag, .. } => expr = tag,
                 _ => return false,
             }
         }
     }
 
-    fn collect_optional_chain<'a>(
+    fn collect_postfix_chain<'a>(
         mut expr: &'a Expr,
-        chain: &mut Vec<OptionalChainEntry<'a>>,
+        chain: &mut Vec<PostfixChainEntry<'a>>,
     ) -> &'a Expr {
         let start = chain.len();
         let base = loop {
             match expr {
-                // `super.x` / `super[x]` is a leaf base of the chain: it must be
-                // compiled through the dedicated super-property path (which resolves
-                // against the home object's prototype), not as a plain object on the
-                // stack followed by GetProp.
                 Expr::Member { object, .. } if matches!(object.as_ref(), Expr::Super { .. }) => {
                     break expr;
                 }
                 Expr::Member {
                     object, property, ..
                 } => {
-                    chain.push(OptionalChainEntry {
-                        kind: OptionalChainStep::Member(property),
+                    chain.push(PostfixChainEntry {
+                        kind: PostfixChainStep::Member(property),
                         optional: false,
                     });
                     expr = object;
@@ -1061,8 +1204,8 @@ impl Compiler {
                 Expr::OptionalMember {
                     object, property, ..
                 } => {
-                    chain.push(OptionalChainEntry {
-                        kind: OptionalChainStep::Member(property),
+                    chain.push(PostfixChainEntry {
+                        kind: PostfixChainStep::Member(property),
                         optional: true,
                     });
                     expr = object;
@@ -1070,30 +1213,40 @@ impl Compiler {
                 Expr::OptionalCall {
                     callee, arguments, ..
                 } => {
-                    chain.push(OptionalChainEntry {
-                        kind: OptionalChainStep::Call(arguments),
+                    chain.push(PostfixChainEntry {
+                        kind: PostfixChainStep::Call(arguments),
                         optional: true,
                     });
                     expr = callee;
                 }
-                // `super(...)` is a SuperCall and must be compiled as a leaf base
-                // (not split into a bare Super plus a call step), so `super()?.a`
-                // works.
                 Expr::Call { callee, .. } if matches!(callee.as_ref(), Expr::Super { .. }) => {
                     break expr;
                 }
-                // A plain call within an optional chain (`a?.b.c(x).d`) is part of
-                // the same chain: it must be collected as a step so a short-circuit
-                // at any earlier link skips it (and its arguments) rather than
-                // splitting the chain and evaluating the tail on `undefined`.
                 Expr::Call {
                     callee, arguments, ..
                 } => {
-                    chain.push(OptionalChainEntry {
-                        kind: OptionalChainStep::Call(arguments),
+                    chain.push(PostfixChainEntry {
+                        kind: PostfixChainStep::Call(arguments),
                         optional: false,
                     });
                     expr = callee;
+                }
+                Expr::TaggedTemplate {
+                    tag,
+                    cooked,
+                    raw,
+                    expressions,
+                    ..
+                } => {
+                    chain.push(PostfixChainEntry {
+                        kind: PostfixChainStep::TaggedTemplate {
+                            cooked,
+                            raw,
+                            expressions,
+                        },
+                        optional: false,
+                    });
+                    expr = tag;
                 }
                 _ => break expr,
             }
@@ -1185,8 +1338,8 @@ impl Compiler {
                     self.emit(Op::Binary(op));
                     return Ok(());
                 }
-                // Flatten left-associative eager binary chains iteratively so
-                // `"1" + " + 1".repeat(50000)` compiles without deep native recursion.
+                // Flatten left-associative eager binary chains iteratively while
+                // preserving constant-prefix folding (e.g. `2 * 3 * x`, `"a" + "b" + x`).
                 let mut spine: Vec<(BinaryOp, &Expr)> = vec![(op, right)];
                 let mut base = left;
                 while let Expr::Binary {
@@ -1202,8 +1355,24 @@ impl Compiler {
                     spine.push((*inner_op, inner_right.as_ref()));
                     base = inner_left.as_ref();
                 }
-                self.compile_expr(base)?;
-                for (step_op, step_right) in spine.into_iter().rev() {
+                let mut steps = spine.into_iter().rev().peekable();
+                if let Some(mut acc) = try_eval_const_expr(base)? {
+                    while let Some(&(step_op, step_right)) = steps.peek() {
+                        if let Some(rval) = try_eval_const_expr(step_right)?
+                            && let Some(next) = eval_const_binary_values(&acc, step_op, &rval)
+                        {
+                            acc = next;
+                            steps.next();
+                        } else {
+                            break;
+                        }
+                    }
+                    let slot = self.const_slot(acc);
+                    self.emit(Op::LoadConst(slot));
+                } else {
+                    self.compile_expr(base)?;
+                }
+                for (step_op, step_right) in steps {
                     self.compile_expr(step_right)?;
                     self.emit(Op::Binary(step_op));
                 }
@@ -1411,6 +1580,10 @@ fn try_eval_const_expr_budget(
         Expr::Literal(Literal::Number { raw, .. }) => {
             Ok(Some(Value::number(parse_number_literal(raw)?)))
         }
+        Expr::Literal(Literal::String { value, .. }) => Ok(Some(Value::string(
+            super::util::typeof_name_atom(value)
+                .unwrap_or_else(|| JsString::from_lexer_wtf16(value)),
+        ))),
         Expr::Literal(Literal::Boolean { value, .. }) => Ok(Some(Value::boolean(*value))),
         Expr::Literal(Literal::Null { .. }) => Ok(Some(Value::null())),
         Expr::Unary { op, argument, .. } => match op {
@@ -1489,8 +1662,26 @@ fn try_eval_const_binary_budget(
     let Some(rval) = try_eval_const_expr_budget(right, budget)? else {
         return Ok(None);
     };
+    Ok(eval_const_binary_values(&lval, op, &rval))
+}
+
+const MAX_CONST_FOLD_STRING_LEN: usize = 1 << 20;
+
+fn eval_const_binary_values(lval: &Value, op: BinaryOp, rval: &Value) -> Option<Value> {
+    if op == BinaryOp::Add
+        && let (Some(ls), Some(rs)) = (lval.as_js_string(), rval.as_js_string())
+    {
+        let total = ls.len_units().saturating_add(rs.len_units());
+        if total <= MAX_CONST_FOLD_STRING_LEN {
+            let mut out = crate::value::JsStringBuilder::with_capacity(total);
+            out.push_js_string(ls);
+            out.push_js_string(rs);
+            return Some(Value::string(out.finish()));
+        }
+        return None;
+    }
     let (Some(l), Some(r)) = (lval.as_number(), rval.as_number()) else {
-        return Ok(None);
+        return None;
     };
     let out = match op {
         BinaryOp::Add => Value::number(l + r),
@@ -1523,7 +1714,7 @@ fn try_eval_const_binary_budget(
         BinaryOp::Ge => Value::boolean(l >= r),
         BinaryOp::Eq | BinaryOp::StrictEq => Value::boolean(l == r),
         BinaryOp::Ne | BinaryOp::StrictNe => Value::boolean(l != r),
-        _ => unreachable!(),
+        _ => return None,
     };
-    Ok(Some(out))
+    Some(out)
 }

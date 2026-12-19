@@ -398,7 +398,12 @@ pub(crate) fn property_value_key_with_receiver(
                         {
                             Ok(val)
                         } else {
-                            primitive_prototype_property_value("String", property_key, receiver, env)
+                            primitive_prototype_property_value(
+                                "String",
+                                property_key,
+                                receiver,
+                                env,
+                            )
                         }
                     }
                     PropertyKey::Symbol(_) => {

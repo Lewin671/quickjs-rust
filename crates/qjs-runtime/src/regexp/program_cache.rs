@@ -52,7 +52,7 @@ impl ProgramCache {
         &mut self,
         source: &JsString,
         flags: RegExpFlags,
-        stack_window: Option<(usize, usize)>,
+        stack_window: Option<qjs_parser::StackWindow>,
     ) -> Result<Rc<CompiledRegexp>, RuntimeError> {
         for i in 0..MRU_ENTRIES {
             if let Some((cached_source, cached_flags, cached_program)) = &self.recent[i]

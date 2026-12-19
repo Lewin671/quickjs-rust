@@ -1905,3 +1905,74 @@ fn wave10_left_const_commutation_const_folding_and_fast_rem() {
         ))
     );
 }
+
+#[test]
+fn flattened_binary_chain_preserves_constant_prefix_folding() {
+    use crate::bytecode::reg_code::encode_binary_op;
+    let src = r#"
+        function strPrefix(x) { return "a" + "b" + x; }
+        function numPrefix(x) { return 2 * 3 * x; }
+        function nestedPrefix(x) { return 1 + 2 + 3 + x; }
+    "#;
+    let program = qjs_parser::parse_script(src).expect("parse");
+    let bc = crate::bytecode::compile_script(&program).expect("compile");
+
+    let str_bc = &bc.reg_code.functions[0].bytecode;
+    let str_fn = &str_bc.reg_code;
+    assert!(
+        str_bc.constants().contains(&Value::string("ab".into())),
+        "expected folded \"ab\" constant in strPrefix, got {:?}",
+        str_bc.constants()
+    );
+    assert!(
+        !str_bc.constants().contains(&Value::string("a".into()))
+            && !str_bc.constants().contains(&Value::string("b".into())),
+        "expected \"a\" and \"b\" to be folded away, got {:?}",
+        str_bc.constants()
+    );
+    let str_add_ops = str_fn
+        .insts
+        .iter()
+        .filter(|i| {
+            matches!(
+                i.op,
+                RegOp::Add | RegOp::AddConst | RegOp::Binary | RegOp::BinaryConst
+            ) && (matches!(i.op, RegOp::Add | RegOp::AddConst)
+                || (i.flags & FLAG_BIN_OP_MASK) == encode_binary_op(qjs_ast::BinaryOp::Add))
+        })
+        .count();
+    assert_eq!(
+        str_add_ops, 1,
+        "expected a single runtime Add op in strPrefix, got {str_add_ops}: {:?}",
+        str_fn.insts
+    );
+
+    let num_bc = &bc.reg_code.functions[1].bytecode;
+    let num_fn = &num_bc.reg_code;
+    assert!(
+        num_bc.constants().contains(&Value::number(6.0)),
+        "expected folded 6.0 constant in numPrefix, got {:?}",
+        num_bc.constants()
+    );
+    let num_mul_ops = num_fn
+        .insts
+        .iter()
+        .filter(|i| {
+            matches!(i.op, RegOp::Mul | RegOp::Binary | RegOp::BinaryConst)
+                && (i.op == RegOp::Mul
+                    || (i.flags & FLAG_BIN_OP_MASK) == encode_binary_op(qjs_ast::BinaryOp::Mul))
+        })
+        .count();
+    assert_eq!(
+        num_mul_ops, 1,
+        "expected a single runtime Mul op in numPrefix, got {num_mul_ops}: {:?}",
+        num_fn.insts
+    );
+
+    let nested_bc = &bc.reg_code.functions[2].bytecode;
+    assert!(
+        nested_bc.constants().contains(&Value::number(6.0)),
+        "expected folded 6.0 constant in nestedPrefix, got {:?}",
+        nested_bc.constants()
+    );
+}

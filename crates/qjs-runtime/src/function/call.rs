@@ -56,7 +56,7 @@ pub(crate) fn call_with_arguments(
     let mut call_forward_steps: usize = 0;
     let max_forward_steps = env.runtime.stack_policy().max_js_frames();
 
-    let function = loop {
+    loop {
         if bound_hops != 0 && (bound_hops & 0xff) == 0 {
             env.poll_interrupt()?;
         }
@@ -85,7 +85,7 @@ pub(crate) fn call_with_arguments(
             });
         };
         let Some(bound) = &function.bound else {
-            break function.clone();
+            break;
         };
         if !active_is_construct
             && matches!(
@@ -132,12 +132,14 @@ pub(crate) fn call_with_arguments(
         owned_callee = Some(next_callee);
         owned_args = Some(bound_arguments);
         bound_hops = bound_hops.wrapping_add(1);
-    };
+    }
     let callee = owned_callee.as_ref().unwrap_or(callee);
     let argument_values = owned_args.as_deref().unwrap_or(argument_values);
     let is_construct = active_is_construct;
     let new_target = active_new_target;
-    let function = &function;
+    let function = callee
+        .as_function()
+        .expect("call unwrap loop exits on non-bound function");
     if function.is_class_constructor && !is_construct {
         return Err(class_constructor_call_error(function));
     }

@@ -310,7 +310,7 @@ pub(crate) fn eval_test262(source: &str) -> Result<Value, RuntimeError> {
 ///
 /// Returns parser, bytecode compiler, or runtime failures with their stage.
 pub fn eval_classified(source: &str) -> Result<Value, EvalError> {
-    let script = parse_script(source).map_err(|error| EvalError::parse(error.message))?;
+    let script = parse_script(source).map_err(parse_error_to_eval_error)?;
     let bytecode = compile_script_classified(&script).map_err(compile_error_stage)?;
     eval_bytecode(&bytecode).map_err(EvalError::from_runtime)
 }
@@ -328,7 +328,7 @@ pub fn eval_classified_with_resolver(
     referrer: &str,
     resolver: Box<dyn ModuleResolver>,
 ) -> Result<Value, EvalError> {
-    let script = parse_script(source).map_err(|error| EvalError::parse(error.message))?;
+    let script = parse_script(source).map_err(parse_error_to_eval_error)?;
     let bytecode = compile_script_classified(&script).map_err(compile_error_stage)?;
     bytecode::eval_bytecode_with_module_resolver(&bytecode, referrer, resolver)
         .map_err(EvalError::from_runtime)
@@ -349,7 +349,7 @@ pub fn eval_classified_with_resolver_in_agent(
     resolver: Box<dyn ModuleResolver>,
     can_block: bool,
 ) -> Result<Value, EvalError> {
-    let script = parse_script(source).map_err(|error| EvalError::parse(error.message))?;
+    let script = parse_script(source).map_err(parse_error_to_eval_error)?;
     let bytecode = compile_script_classified(&script).map_err(compile_error_stage)?;
     bytecode::eval_bytecode_with_module_resolver_in_agent(&bytecode, referrer, resolver, can_block)
         .map_err(EvalError::from_runtime)
@@ -363,28 +363,41 @@ pub(crate) fn eval_worker_source(
     source: &str,
     context: crate::agent::AgentContextRef,
 ) -> Result<Value, EvalError> {
-    let script =
-        qjs_parser::parse_eval_script(source).map_err(|error| EvalError::parse(error.message))?;
+    let script = qjs_parser::parse_eval_script(source).map_err(parse_error_to_eval_error)?;
     let bytecode = compile_script_classified(&script).map_err(compile_error_stage)?;
     bytecode::eval_bytecode_in_agent_context(&bytecode, context).map_err(EvalError::from_runtime)
 }
 
-/// Maps a bytecode-compilation failure to its harness stage. Invalid regexp
-/// literals (`/pattern/flags`) are parse-phase errors; every other compiler
-/// rejection is an early error.
-pub(crate) fn compile_error_stage(error: CompileError) -> EvalError {
-    if error.error.message.starts_with("RangeError:") {
-        return EvalError::from_runtime(error.error);
+pub(crate) fn parse_error_to_eval_error(error: qjs_parser::ParseError) -> EvalError {
+    if error.is_stack_overflow() {
+        return EvalError {
+            kind: EvalErrorKind::Runtime,
+            error_name: Some("RangeError".to_owned()),
+            thrown: None,
+            message: format!("RangeError: {}", stack_policy::STACK_OVERFLOW_MESSAGE),
+        };
     }
-    EvalError {
-        kind: if error.parse_stage {
-            EvalErrorKind::Parse
-        } else {
-            EvalErrorKind::Early
+    EvalError::parse(error.message)
+}
+
+/// Maps a bytecode-compilation failure to its harness stage. Invalid regexp
+/// literals (`/pattern/flags`) are parse-phase errors; stack exhaustion is a
+/// runtime `RangeError`; every other compiler rejection is an early error.
+pub(crate) fn compile_error_stage(error: CompileError) -> EvalError {
+    match error.kind {
+        bytecode::CompileErrorKind::StackOverflow => EvalError::from_runtime(error.error),
+        bytecode::CompileErrorKind::Parse => EvalError {
+            kind: EvalErrorKind::Parse,
+            error_name: Some("SyntaxError".to_owned()),
+            thrown: None,
+            message: error.error.message,
         },
-        error_name: Some("SyntaxError".to_owned()),
-        thrown: None,
-        message: error.error.message,
+        bytecode::CompileErrorKind::Early => EvalError {
+            kind: EvalErrorKind::Early,
+            error_name: Some("SyntaxError".to_owned()),
+            thrown: None,
+            message: error.error.message,
+        },
     }
 }
 
@@ -394,7 +407,7 @@ pub(crate) fn compile_error_stage(error: CompileError) -> EvalError {
 ///
 /// Returns parser, bytecode compiler, or runtime failures with their stage.
 pub fn eval_keep_jobs(source: &str) -> Result<EvalOutcome, EvalError> {
-    let script = parse_script(source).map_err(|error| EvalError::parse(error.message))?;
+    let script = parse_script(source).map_err(parse_error_to_eval_error)?;
     let bytecode = compile_script_classified(&script).map_err(compile_error_stage)?;
     eval_bytecode_keep_jobs(&bytecode).map_err(EvalError::from_runtime)
 }

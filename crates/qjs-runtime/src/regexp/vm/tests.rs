@@ -17,7 +17,8 @@ fn prepared_match_js(
     exact_start: bool,
 ) -> Option<RegexpMatch> {
     let flags = RegExpFlags::new(ignore_case, multiline, dot_all, unicode, false);
-    let program = compiler::compile(source, flags).expect("valid test regexp");
+    let program =
+        compiler::compile_with_stack_window(source, flags, None).expect("valid test regexp");
     let mut scratch = RegexpScratch::default();
     exec_match(
         &program,
@@ -1026,7 +1027,8 @@ fn lookbehind_backreferences_use_reverse_matching_order() {
 /// so a test of skipped positions cannot pass vacuously.
 fn filters_starts(source: &str, ignore_case: bool, multiline: bool) -> bool {
     let flags = RegExpFlags::new(ignore_case, multiline, false, false, false);
-    let program = compiler::compile(&JsString::from(source), flags).expect("valid test regexp");
+    let program = compiler::compile_with_stack_window(&JsString::from(source), flags, None)
+        .expect("valid test regexp");
     !matches!(program.search_hint, SearchHint::None)
 }
 
@@ -1069,9 +1071,10 @@ fn start_filter_admits_only_input_start_for_a_leading_caret() {
 
     // Under multiline `^` matches after a line terminator, so `^ab` is not
     // `AnchoredStart` (though FIRST-set still filters start chars to `'a'`).
-    let ml_prog = compiler::compile(
+    let ml_prog = compiler::compile_with_stack_window(
         &JsString::from(r"^ab"),
         RegExpFlags::new(false, true, false, false, false),
+        None,
     )
     .expect("valid regexp");
     assert!(!matches!(ml_prog.search_hint, SearchHint::AnchoredStart));
@@ -1413,12 +1416,18 @@ fn unicode_property_escape_case_folding_order_matches_u_and_v_modes() {
             let flags = RegExpFlags::new(true, false, false, !unicode_sets, unicode_sets);
             for negated in [false, true] {
                 let esc = if negated { "P" } else { "p" };
-                let standalone =
-                    compiler::compile(&JsString::from(format!("^\\{esc}{{{prop}}}$")), flags)
-                        .expect("standalone property");
-                let in_class =
-                    compiler::compile(&JsString::from(format!("^[\\{esc}{{{prop}}}]$")), flags)
-                        .expect("in-class property");
+                let standalone = compiler::compile_with_stack_window(
+                    &JsString::from(format!("^\\{esc}{{{prop}}}$")),
+                    flags,
+                    None,
+                )
+                .expect("standalone property");
+                let in_class = compiler::compile_with_stack_window(
+                    &JsString::from(format!("^[\\{esc}{{{prop}}}]$")),
+                    flags,
+                    None,
+                )
+                .expect("in-class property");
                 assert_eq!(
                     standalone.code, in_class.code,
                     "bytecode mismatch for \\{esc}{{{prop}}} v={unicode_sets}"
@@ -1439,9 +1448,10 @@ fn unicode_property_escape_case_folding_order_matches_u_and_v_modes() {
                 // Under `iv`, `[^\p{X}]` and `\P{X}` are also identical (fold then complement).
                 if unicode_sets {
                     let opp_esc = if negated { "p" } else { "P" };
-                    let neg_class = compiler::compile(
+                    let neg_class = compiler::compile_with_stack_window(
                         &JsString::from(format!("^[^\\{opp_esc}{{{prop}}}]$")),
                         flags,
+                        None,
                     )
                     .expect("negated in-class property");
                     assert_eq!(
@@ -1519,8 +1529,12 @@ fn more_than_32767_capture_groups_preserve_exact_backtracking_and_65535_limit() 
 fn counted_quantifiers_compile_linearly_and_large_patterns_never_throw_at_exec() {
     // Item 4: nested counted quantifiers emit body once (linear bytecode size).
     let nested_src = format!("{}a{}", "(".repeat(20), "){2,3}".repeat(20));
-    let compiled = compiler::compile(&JsString::from(nested_src.as_str()), RegExpFlags::default())
-        .expect("nested counted quantifier compiles cleanly");
+    let compiled = compiler::compile_with_stack_window(
+        &JsString::from(nested_src.as_str()),
+        RegExpFlags::default(),
+        None,
+    )
+    .expect("nested counted quantifier compiles cleanly");
     assert!(
         compiled.code.len() < 2048,
         "expected linear bytecode size, got {} bytes",

@@ -1,11 +1,14 @@
 //! Releasing long ownership chains without recursion.
 //!
-//! Dropping the last reference to an object drops its property values, and
-//! a value that was itself the last reference to an object drops that
-//! object's values in turn: a linked list of `{ next }` nodes released from
-//! its head recursed once per node and overflowed the native stack at about
-//! 100,000 nodes. An object or array now moves each child it alone owns onto
-//! a work list instead, and the list is drained by a loop.
+//! Dropping the last strong reference to a JS heap value drops its children,
+//! and a child that was itself the last reference drops its own children in
+//! turn: a linked chain of objects, arrays, closures/upvalues, bound
+//! functions, scopes, private environments, builtin internal slots (Promise
+//! reactions, iterators, typed arrays, etc.), maps/sets, proxies, or detached
+//! generator frame storage released from its head would recurse once per node
+//! and overflow the native stack. Each container's `Drop` instead moves
+//! uniquely owned children onto an explicit work list that is drained
+//! iteratively by [`release`].
 
 use super::Value;
 

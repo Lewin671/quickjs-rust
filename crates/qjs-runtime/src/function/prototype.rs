@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use qjs_ast::Stmt;
-use qjs_parser::parse_dynamic_function_wtf16_script_with_stack_window;
+use qjs_parser::{ParseMode, ParseOptions, parse_with_options};
 
 use crate::function::CompiledUserFunction;
 use crate::value::JsStringBuilder;
@@ -155,14 +155,28 @@ fn build_dynamic_function(
     let source = source_builder.finish();
     let wtf16_source = source.to_lexer_wtf16();
     let stack_window = env.runtime.stack_policy().active_stack_window();
-    let script = parse_dynamic_function_wtf16_script_with_stack_window(&wtf16_source, stack_window)
-        .map_err(|error| RuntimeError {
-            thrown: None,
-            message: format!(
-                "SyntaxError: invalid {constructor_name} constructor source: {}",
-                error.message
-            ),
-        })?;
+    let script = parse_with_options(
+        &wtf16_source,
+        ParseOptions {
+            mode: ParseMode::DynamicFunctionWtf16,
+            stack_window,
+        },
+    )
+    .map_err(|error| {
+        if error.is_stack_overflow() {
+            env.runtime
+                .stack_policy()
+                .stack_overflow_error(env.creation_context_ref())
+        } else {
+            RuntimeError {
+                thrown: None,
+                message: format!(
+                    "SyntaxError: invalid {constructor_name} constructor source: {}",
+                    error.message
+                ),
+            }
+        }
+    })?;
 
     let body_source = script.source.clone();
     let source_is_wtf16 = script.source_is_wtf16;

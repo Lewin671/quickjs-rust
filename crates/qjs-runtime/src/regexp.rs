@@ -1289,11 +1289,7 @@ fn validate_regexp_init_cached(
     {
         return Ok(());
     }
-    validation::validate_regexp_init_with_stack_window(
-        source,
-        flags,
-        env.runtime.stack_policy().active_stack_window(),
-    )?;
+    validation::validate_regexp_init(source, flags)?;
     env.realm()
         .regexp_programs()
         .borrow_mut()

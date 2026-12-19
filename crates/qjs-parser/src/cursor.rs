@@ -18,9 +18,8 @@ impl Parser {
             tokens,
             closers,
             cursor: 0,
-            stack_anchor: current_stack_addr(),
-            max_stack_bytes: crate::MAX_PARSER_STACK_BYTES,
-            external_stack_window: false,
+            local_stack_anchor: current_stack_addr(),
+            external_stack_window: None,
             depth: 0,
             depth_exceeded: false,
             goal: crate::Goal::Script,
@@ -44,12 +43,8 @@ impl Parser {
         }
     }
 
-    pub(crate) fn with_stack_window(mut self, window: Option<(usize, usize)>) -> Self {
-        if let Some((anchor, budget)) = window {
-            self.stack_anchor = anchor;
-            self.max_stack_bytes = budget;
-            self.external_stack_window = true;
-        }
+    pub(crate) fn with_stack_window(mut self, window: Option<crate::StackWindow>) -> Self {
+        self.external_stack_window = window;
         self
     }
 
@@ -133,33 +128,31 @@ impl Parser {
         &mut self,
         f: impl FnOnce(&mut Self) -> Result<T, ParseError>,
     ) -> Result<T, ParseError> {
-        let check_stack = if self.external_stack_window {
-            (self.depth & 7) == 0
-        } else {
-            self.depth >= 64 && (self.depth & 7) == 0
-        };
-        if check_stack && self.stack_anchor.abs_diff(current_stack_addr()) >= self.max_stack_bytes {
-            self.depth_exceeded = true;
-            let span = self
-                .peek()
-                .map_or_else(|| qjs_ast::Span::new(0, 0), |token| token.span);
-            let message = if self.external_stack_window {
-                crate::STACK_OVERFLOW_PARSE_MESSAGE
-            } else {
-                "maximum parser nesting depth exceeded"
-            };
-            return Err(ParseError {
-                message: message.to_owned(),
-                span,
-            });
-        }
-        if self.depth >= crate::MAX_PARSE_DEPTH {
+        if self.depth >= crate::MAX_PARSE_DEPTH
+            || (self.depth >= 64
+                && (self.depth & 7) == 0
+                && self.local_stack_anchor.abs_diff(current_stack_addr())
+                    >= crate::MAX_PARSER_STACK_BYTES)
+        {
             self.depth_exceeded = true;
             let span = self
                 .peek()
                 .map_or_else(|| qjs_ast::Span::new(0, 0), |token| token.span);
             return Err(ParseError {
                 message: "maximum parser nesting depth exceeded".to_owned(),
+                span,
+            });
+        }
+        if let Some(window) = self.external_stack_window
+            && (self.depth & 7) == 0
+            && window.anchor.abs_diff(current_stack_addr()) >= window.max_bytes
+        {
+            self.depth_exceeded = true;
+            let span = self
+                .peek()
+                .map_or_else(|| qjs_ast::Span::new(0, 0), |token| token.span);
+            return Err(ParseError {
+                message: crate::STACK_OVERFLOW_PARSE_MESSAGE.to_owned(),
                 span,
             });
         }

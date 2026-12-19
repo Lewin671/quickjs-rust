@@ -80,6 +80,9 @@ pub(super) struct Compiler {
     /// Set when an invalid `/.../` regexp literal aborted compilation (a
     /// parse-phase error, not a generic early error).
     pub(super) regexp_literal_error: bool,
+    /// Set when compilation aborted due to native stack headroom exhaustion,
+    /// so callers classify it as a runtime `RangeError` without string matching.
+    pub(super) stack_overflow_error: bool,
     /// Whether the current function body is a sync or async generator.
     /// Generators retain `RegOp::FunctionPrologueEnd` so `start_suspended_at_body`
     /// can pause cleanly at the parameter/body boundary.
@@ -130,8 +133,8 @@ pub(super) struct Compiler {
     /// enclosing scope can attach a runtime `ScopeCursor` (`with`, direct
     /// `eval` source, or an enclosing non-global function with direct `eval`).
     pub(super) enclosing_dynamic_scope: bool,
-    /// Optional `(anchor, budget_bytes)` from an active runtime `StackPolicy`.
-    pub(super) stack_window: Option<(usize, usize)>,
+    /// Optional [`qjs_parser::StackWindow`] from an active runtime `StackPolicy`.
+    pub(super) stack_window: Option<qjs_parser::StackWindow>,
     /// Approximate stack address captured at compiler creation when no active
     /// runtime `StackPolicy` window is supplied.
     pub(super) compile_anchor: usize,
@@ -196,6 +199,7 @@ impl Default for Compiler {
             with_depth: 0,
             with_base_depth: 0,
             regexp_literal_error: false,
+            stack_overflow_error: false,
             is_generator: false,
             async_generator_body: false,
             completion: None,
@@ -217,7 +221,7 @@ pub(super) fn compile_script(script: &Script) -> Result<Bytecode, super::Compile
 
 pub(super) fn compile_script_with_stack_window(
     script: &Script,
-    stack_window: Option<(usize, usize)>,
+    stack_window: Option<qjs_parser::StackWindow>,
 ) -> Result<Bytecode, super::CompileError> {
     let mut compiler = Compiler {
         enclosing_dynamic_scope: false,
@@ -225,22 +229,16 @@ pub(super) fn compile_script_with_stack_window(
         ..Compiler::default()
     };
     let result = compiler.compile_into(script);
-    let parse_stage = compiler.regexp_literal_error;
-    result.map_err(|error| super::CompileError { error, parse_stage })
-}
-
-#[cfg(test)]
-pub(super) fn compile_direct_eval_script(
-    script: &Script,
-    strict: bool,
-) -> Result<Bytecode, RuntimeError> {
-    compile_direct_eval_script_with_stack_window(script, strict, None)
+    result.map_err(|error| super::CompileError {
+        error,
+        kind: compiler.classify_error(),
+    })
 }
 
 pub(super) fn compile_direct_eval_script_with_stack_window(
     script: &Script,
     strict: bool,
-    stack_window: Option<(usize, usize)>,
+    stack_window: Option<qjs_parser::StackWindow>,
 ) -> Result<Bytecode, RuntimeError> {
     let mut compiler = Compiler {
         global_scope: false,
@@ -262,8 +260,8 @@ pub(super) fn compile_direct_eval_script_with_stack_window(
 /// evaluation has a full module-environment model.
 pub(super) fn compile_module_with_stack_window(
     script: &Script,
-    stack_window: Option<(usize, usize)>,
-) -> Result<Bytecode, RuntimeError> {
+    stack_window: Option<qjs_parser::StackWindow>,
+) -> Result<Bytecode, super::CompileError> {
     let mut compiler = Compiler {
         strict: true,
         global_scope: false,
@@ -272,7 +270,11 @@ pub(super) fn compile_module_with_stack_window(
         stack_window,
         ..Compiler::default()
     };
-    compiler.compile_into_with_hoists(script, false)
+    let result = compiler.compile_into_with_hoists(script, false);
+    result.map_err(|error| super::CompileError {
+        error,
+        kind: compiler.classify_error(),
+    })
 }
 
 pub(super) fn compile_module_function_hoists(script: &Script) -> Result<Bytecode, RuntimeError> {
@@ -312,15 +314,28 @@ pub(super) fn compile_function_body_with_strict(
 impl Compiler {
     const DEFAULT_MAX_COMPILE_STACK_BYTES: usize = 768 * 1024;
 
+    pub(super) fn classify_error(&self) -> super::CompileErrorKind {
+        if self.stack_overflow_error {
+            super::CompileErrorKind::StackOverflow
+        } else if self.regexp_literal_error {
+            super::CompileErrorKind::Parse
+        } else {
+            super::CompileErrorKind::Early
+        }
+    }
+
     #[inline]
     pub(super) fn with_compile_depth<T>(
         &mut self,
         f: impl FnOnce(&mut Self) -> Result<T, RuntimeError>,
     ) -> Result<T, RuntimeError> {
         let exceeded = match self.stack_window {
-            Some((anchor, budget)) => {
+            Some(window) => {
                 (self.compile_depth & 7) == 0
-                    && anchor.abs_diff(crate::stack_policy::current_stack_addr()) >= budget
+                    && window
+                        .anchor
+                        .abs_diff(crate::stack_policy::current_stack_addr())
+                        >= window.max_bytes
             }
             None => {
                 self.compile_depth >= 64
@@ -332,6 +347,7 @@ impl Compiler {
             }
         };
         if exceeded {
+            self.stack_overflow_error = true;
             return Err(RuntimeError {
                 thrown: None,
                 message: format!(
@@ -425,10 +441,37 @@ impl Compiler {
     }
 
     pub(super) fn compile_function(
-        mut self,
+        self,
         params: &FunctionParams,
         body: &[Stmt],
     ) -> Result<Bytecode, RuntimeError> {
+        self.compile_function_classified(params, body)
+            .map_err(|error| error.error)
+    }
+
+    pub(super) fn compile_function_classified(
+        mut self,
+        params: &FunctionParams,
+        body: &[Stmt],
+    ) -> Result<Bytecode, super::CompileError> {
+        match self.compile_function_inner(params, body) {
+            Ok(direct_parameter_slots) => Ok(Bytecode::from_compiler(
+                self,
+                Some((direct_parameter_slots, params)),
+                Vec::new(),
+            )),
+            Err(error) => Err(super::CompileError {
+                error,
+                kind: self.classify_error(),
+            }),
+        }
+    }
+
+    fn compile_function_inner(
+        &mut self,
+        params: &FunctionParams,
+        body: &[Stmt],
+    ) -> Result<Vec<usize>, RuntimeError> {
         self.global_scope = false;
         self.scope_plan.scopes[0].kind = crate::binding::ScopeKind::Parameters;
         self.completion = None;
@@ -530,11 +573,7 @@ impl Compiler {
         self.wire_arguments_slot();
         self.emit_load_undefined();
         self.code.push(Op::Return);
-        Ok(Bytecode::from_compiler(
-            self,
-            Some((direct_parameter_slots, params)),
-            Vec::new(),
-        ))
+        Ok(direct_parameter_slots)
     }
 
     /// `nested` is true once recursion descends below the top level of the body

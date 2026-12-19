@@ -137,18 +137,10 @@ pub fn compile_script(script: &Script) -> Result<Bytecode, RuntimeError> {
     compiler::compile_script(script).map_err(|error| error.error)
 }
 
-#[cfg(test)]
-pub(crate) fn compile_direct_eval_script(
-    script: &Script,
-    strict: bool,
-) -> Result<Bytecode, RuntimeError> {
-    compiler::compile_direct_eval_script_with_stack_window(script, strict, None)
-}
-
 pub(crate) fn compile_direct_eval_script_with_stack_window(
     script: &Script,
     strict: bool,
-    stack_window: Option<(usize, usize)>,
+    stack_window: Option<qjs_parser::StackWindow>,
 ) -> Result<Bytecode, RuntimeError> {
     compiler::compile_direct_eval_script_with_stack_window(script, strict, stack_window)
 }
@@ -166,15 +158,25 @@ pub(crate) fn direct_eval_bytecode_is_cacheable(bytecode: &Bytecode) -> bool {
         && bytecode.reg_code.templates.is_empty()
 }
 
+/// Classification of a bytecode compilation failure.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CompileErrorKind {
+    /// Statically invalid `/pattern/flags` regexp literal (parse phase).
+    Parse,
+    /// Early error or syntax outside the bytecode compiler subset.
+    Early,
+    /// Native stack window exhausted during compilation (`RangeError`).
+    StackOverflow,
+}
+
 /// A bytecode-compilation failure tagged with the stage a conformance harness
 /// should attribute it to.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CompileError {
     /// The underlying compiler error.
     pub error: RuntimeError,
-    /// `true` when the failure is an invalid `/pattern/flags` regexp literal,
-    /// which JavaScript rejects at parse phase rather than at evaluation.
-    pub parse_stage: bool,
+    /// Typed classification of this compilation failure.
+    pub kind: CompileErrorKind,
 }
 
 /// Compiles an AST script, preserving whether the failure is a parse-phase
@@ -190,7 +192,7 @@ pub fn compile_script_classified(script: &Script) -> Result<Bytecode, CompileErr
 
 pub(crate) fn compile_script_classified_with_stack_window(
     script: &Script,
-    stack_window: Option<(usize, usize)>,
+    stack_window: Option<qjs_parser::StackWindow>,
 ) -> Result<Bytecode, CompileError> {
     compiler::compile_script_with_stack_window(script, stack_window)
 }
@@ -204,7 +206,7 @@ pub(crate) fn compile_function_body_with_source_and_stack_window(
     is_async: bool,
     source: &std::rc::Rc<str>,
     source_is_wtf16: bool,
-    stack_window: Option<(usize, usize)>,
+    stack_window: Option<qjs_parser::StackWindow>,
 ) -> Result<Bytecode, RuntimeError> {
     let mut compiler = compiler::Compiler::function_compiler(strict, is_generator && is_async);
     compiler.is_generator = is_generator;
@@ -466,15 +468,10 @@ pub(crate) fn new_module_host_root() -> crate::context::HostRoot {
 /// # Errors
 ///
 /// Returns a compiler error for syntax outside the bytecode subset.
-#[cfg(test)]
-pub(crate) fn compile_module(script: &Script) -> Result<Bytecode, RuntimeError> {
-    compiler::compile_module_with_stack_window(script, None)
-}
-
 pub(crate) fn compile_module_with_stack_window(
     script: &Script,
-    stack_window: Option<(usize, usize)>,
-) -> Result<Bytecode, RuntimeError> {
+    stack_window: Option<qjs_parser::StackWindow>,
+) -> Result<Bytecode, CompileError> {
     compiler::compile_module_with_stack_window(script, stack_window)
 }
 
@@ -493,11 +490,29 @@ pub(crate) fn eval_prelude_script(
     source: &str,
     realm: &ModuleRealm,
 ) -> Result<(), crate::RuntimeError> {
-    let script = parse_script(source).map_err(|error| crate::RuntimeError {
-        thrown: None,
-        message: error.message,
+    let stack_window = realm.group().stack_policy().active_stack_window();
+    let script = qjs_parser::parse_with_options(
+        source,
+        qjs_parser::ParseOptions {
+            mode: qjs_parser::ParseMode::Script,
+            stack_window,
+        },
+    )
+    .map_err(|error| {
+        if error.is_stack_overflow() {
+            realm
+                .group()
+                .stack_policy()
+                .stack_overflow_error_in_realm(realm)
+        } else {
+            crate::RuntimeError {
+                thrown: None,
+                message: error.message,
+            }
+        }
     })?;
-    let bytecode = compile_script(&script)?;
+    let bytecode =
+        compile_script_classified_with_stack_window(&script, stack_window).map_err(|e| e.error)?;
     vm_module::eval_prelude_script(&bytecode, realm)
 }
 

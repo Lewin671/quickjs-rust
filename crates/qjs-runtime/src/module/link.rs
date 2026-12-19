@@ -236,10 +236,25 @@ impl ModuleGraph {
 
     fn parse_module_record(&self, source: &str) -> Result<ModuleRecord, LinkError> {
         let stack_window = self.realm.group().stack_policy().active_stack_window();
-        build_record_with_stack_window(source, stack_window).map_err(|error| LinkError {
-            kind: LinkErrorKind::Parse,
-            message: error.message,
-            thrown: None,
+        build_record_with_stack_window(source, stack_window).map_err(|error| {
+            if error.is_stack_overflow() {
+                let runtime_err = self
+                    .realm
+                    .group()
+                    .stack_policy()
+                    .stack_overflow_error_in_realm(&self.realm);
+                LinkError {
+                    kind: LinkErrorKind::Runtime,
+                    message: runtime_err.message,
+                    thrown: runtime_err.thrown,
+                }
+            } else {
+                LinkError {
+                    kind: LinkErrorKind::Parse,
+                    message: error.message,
+                    thrown: None,
+                }
+            }
         })
     }
 
@@ -329,13 +344,13 @@ impl ModuleGraph {
         let compiled = std::rc::Rc::new(
             bytecode::compile_module_with_stack_window(&record.body, stack_window).map_err(
                 |error| LinkError {
-                    kind: if error.message.starts_with("RangeError:") {
-                        LinkErrorKind::Runtime
-                    } else {
-                        LinkErrorKind::Syntax
+                    kind: match error.kind {
+                        bytecode::CompileErrorKind::StackOverflow => LinkErrorKind::Runtime,
+                        bytecode::CompileErrorKind::Parse => LinkErrorKind::Parse,
+                        bytecode::CompileErrorKind::Early => LinkErrorKind::Syntax,
                     },
-                    message: error.message,
-                    thrown: error.thrown,
+                    message: error.error.message,
+                    thrown: error.error.thrown,
                 },
             )?,
         );

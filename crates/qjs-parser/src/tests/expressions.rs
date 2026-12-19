@@ -701,3 +701,36 @@ fn pathological_nesting_returns_parse_error_without_stack_overflow() {
         assert!(crate::parse_module(source).is_err());
     }
 }
+
+#[test]
+fn parse_with_options_respects_external_stack_window() {
+    let marker = 0u8;
+    let anchor = std::ptr::from_ref(&marker) as usize;
+    let options = crate::ParseOptions {
+        mode: crate::ParseMode::Script,
+        stack_window: Some(crate::StackWindow {
+            anchor,
+            max_bytes: 1,
+        }),
+    };
+    let error = crate::parse_with_options("((((1))))", options)
+        .expect_err("tight external stack window must reject parsing");
+    assert!(
+        error.is_stack_overflow(),
+        "expected is_stack_overflow(), got: {}",
+        error.message
+    );
+
+    let module_error = crate::parse_with_options(
+        "export const x = ((((1))));",
+        crate::ParseOptions {
+            mode: crate::ParseMode::Module,
+            stack_window: Some(crate::StackWindow {
+                anchor,
+                max_bytes: 1,
+            }),
+        },
+    )
+    .expect_err("tight external stack window must reject module parsing");
+    assert!(module_error.is_stack_overflow());
+}

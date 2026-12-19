@@ -29,7 +29,7 @@ use super::vm_props::array_index_from_number;
 
 const ARRAY_LITERAL_CHUNK: usize = 512;
 const OBJECT_DATA_LITERAL_LIMIT: usize = 512;
-const MAX_INLINE_CALL_ARGUMENTS: usize = 32_767;
+pub(super) const MAX_INLINE_CALL_ARGUMENTS: usize = 32_767;
 
 fn try_const_array_element(element: &ArrayElement) -> Result<Option<Value>, RuntimeError> {
     let ArrayElement::Expr(expr) = element else {

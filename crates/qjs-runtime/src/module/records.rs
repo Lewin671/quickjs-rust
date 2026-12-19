@@ -140,9 +140,15 @@ pub(super) struct ModuleRecord {
 /// Parses `source` under the Module goal under an optional caller stack window.
 pub(super) fn build_record_with_stack_window(
     source: &str,
-    stack_window: Option<(usize, usize)>,
+    stack_window: Option<qjs_parser::StackWindow>,
 ) -> Result<ModuleRecord, qjs_parser::ParseError> {
-    let script = qjs_parser::parse_module_with_stack_window(source, stack_window)?;
+    let script = qjs_parser::parse_with_options(
+        source,
+        qjs_parser::ParseOptions {
+            mode: qjs_parser::ParseMode::Module,
+            stack_window,
+        },
+    )?;
     let mut record = ModuleRecord {
         requested_modules: Vec::new(),
         import_entries: Vec::new(),

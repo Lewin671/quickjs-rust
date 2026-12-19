@@ -854,7 +854,8 @@ fn using_module_statement_list_disposes_top_level_resources() {
          result;",
     )
     .expect("module source should parse");
-    let bytecode = bytecode::compile_module(&script).expect("module should compile");
+    let bytecode =
+        bytecode::compile_module_with_stack_window(&script, None).expect("module should compile");
 
     assert_eq!(
         bytecode::eval_bytecode(&bytecode),
