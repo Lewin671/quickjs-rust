@@ -379,7 +379,7 @@ All per-execution `objdump` deltas below come from the native iMac `out/layouts/
   2. Proxy prototype under a primitive receiver getting no `get` trap in `Object.prototype.toString` — filed in [T080](../T080-object-tostring-hasown-conformance.md).
   3. `Object.hasOwn(revokedProxy, k)` returning `false` instead of throwing `TypeError` — filed in [T080](../T080-object-tostring-hasown-conformance.md).
   4. Same-realm `Array.isArray(otherRealm.Array.prototype)` returning `false` via `vm_fast_native.rs:692-698` — filed in [T080](../T080-object-tostring-hasown-conformance.md).
-  5. `RegExp.prototype.test` ignoring a user-defined `exec` in both paths — already filed in [T079](../T079-regexp-test-exec-override.md).
+  5. `RegExp.prototype.test` ignoring a user-defined `exec` in both paths — already filed in [T079](../archive/T079-regexp-test-exec-override.md).
 - **Stage measurement queued (Lead Decision 6)**: `6314c1a6` is accepted and `20261210T053635Z-t077-s18-final-xlayout` (`35c690bd -> 6314c1a6`, 86 cases × 6 layouts) is queued under lead control (`crates/` frozen at `6314c1a6`). Note that `try_fast_native_slice_call_in_regs` grew `+16 B` (a `mod 32` parity flip), so tight-loop wall figures will be read by parity class.
 
 ### Items 1–3: Fail-Closed Same-Realm Admission & Regression Tests (`crates/qjs-runtime/src/bytecode/vm_fast_native.rs`, `6314c1a6`)

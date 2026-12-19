@@ -9,7 +9,7 @@
 
 ## Goal
 
-Close four pre-existing ES2025 conformance divergences catalogued during T077 Stage 18 independent review and lead verification (intentionally not fixed inside Stage 18; the fifth item from that review, `RegExp.prototype.test` ignoring a user-defined `exec`, is already tracked in [T079](T079-regexp-test-exec-override.md)).
+Close four pre-existing ES2025 conformance divergences catalogued during T077 Stage 18 independent review and lead verification (intentionally not fixed inside Stage 18; the fifth item from that review, `RegExp.prototype.test` ignoring a user-defined `exec`, is already tracked in [T079](archive/T079-regexp-test-exec-override.md)).
 
 ## Findings
 

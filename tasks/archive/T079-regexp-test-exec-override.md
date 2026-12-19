@@ -1,11 +1,11 @@
 # T079: `RegExp.prototype.test` `exec` Override Conformance
 
-- Status: active
-- Implementation: none
-- Verified at: `091372f5` (2026-12-09, code audit during T077 Stage 17 review; pre-existing on `main` `b4aaa565`)
-- Evidence: `crates/qjs-runtime/src/regexp.rs:508`, `crates/qjs-runtime/src/regexp.rs:576`, `crates/qjs-runtime/src/bytecode/vm_fast_native.rs:494`, `crates/qjs-runtime/src/regexp/vm/tests.rs:1250`
-- Unresolved: `RegExp.prototype.test` bypasses `Get(R, "exec")` / `RegExpExec` in both slow and fast paths.
-- Next action: Route `native_regexp_prototype_test` through `RegExpExec` (ES2025 22.2.7.1), guard `fast_regexp_prototype_test_in_realm` on unmodified `RegExp.prototype.exec` (or exit to slow path when `exec` is overridden/accessor), and add unit + Test262 coverage.
+- Status: closed-landed
+- Implementation: present (`02c1e5dc` mechanical test split; `57c55534` unified `RegExpExec` in `regexp/exec.rs` across `test`/`Symbol.match`/`Symbol.replace`/`Symbol.search`/`Symbol.split`/`Symbol.matchAll` and fast-path guard).
+- Verified at: `57c55534` (base `d946c14d`, 2026-12-19): `cargo test -p qjs-runtime` (2,624/2,624), `./scripts/find-qjsng-gaps.sh --exact --all --filter test/built-ins/RegExp/prototype/` (0 gaps), `./scripts/compare-qjs.sh` (all fixtures pass), `./scripts/test262-subset.sh` (5,222/5,222 incl. 45 upstream `RegExp/prototype/test/*.js`), and `./scripts/check.sh`.
+- Evidence: `crates/qjs-runtime/src/regexp.rs`, `crates/qjs-runtime/src/regexp/exec.rs`, `crates/qjs-runtime/src/regexp/{symbol_match,symbol_replace,symbol_search,symbol_split,match_all}.rs`, `crates/qjs-runtime/src/tests/regexp.rs`, `crates/qjs-runtime/src/bytecode/vm_fast_native_tests.rs`, `tests/fixtures/compare-qjs/regexp-test-exec-override.js`, `tests/test262/cases/regexp-test-exec-override.js`, `tests/test262/allowlist.txt`.
+- Unresolved: none
+- Next action: none
 
 ## Goal
 
@@ -26,9 +26,9 @@ Discovered during T077 Stage 17 independent review (pre-existing, engine-wide, u
 
 ## Acceptance
 
-- [ ] `RegExp.prototype.test` honors callable own and inherited `exec` overrides (and non-callable / throwing `exec` getters) per ES2025 22.2.6.16 and 22.2.7.1.
-- [ ] `fast_regexp_prototype_test_in_realm` bails out (`None`) whenever `exec` is not the unmodified built-in `%RegExp.prototype.exec%` (preserving `vm_fast_native.rs`'s no-user-JS-reentry invariant).
-- [ ] Focused unit tests and Test262 `built-ins/RegExp/prototype/test/` cases pass.
+- [x] `RegExp.prototype.test` honors callable own and inherited `exec` overrides (and non-callable / throwing `exec` getters) per ES2025 22.2.6.16 and 22.2.7.1.
+- [x] `fast_regexp_prototype_test_in_realm` bails out (`None`) whenever `exec` is not the unmodified built-in `%RegExp.prototype.exec%` (preserving `vm_fast_native.rs`'s no-user-JS-reentry invariant).
+- [x] Focused unit tests and Test262 `built-ins/RegExp/prototype/test/` cases pass.
 
 ## Verification
 
