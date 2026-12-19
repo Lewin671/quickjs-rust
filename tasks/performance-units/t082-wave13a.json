@@ -1,0 +1,73 @@
+{
+  "schema_version": 3,
+  "unit_kind": "leaf",
+  "artifact_type": "quickjs-performance-unit",
+  "unit_id": "t082-wave13a",
+  "base_sha": "95fb0fbbf0b4e7bf72c4fe4ffb66e22aee4b1ea3",
+  "queue": {
+    "candidate_sha": "95fb0fbbf0b4e7bf72c4fe4ffb66e22aee4b1ea3",
+    "sha256": "40f1af21f37480900169d6392789c582f4f702a69ad258818646db7261f703ae"
+  },
+  "priority": {
+    "mode": "queue",
+    "opportunity_ids": [
+      "development/immutable/persistent"
+    ],
+    "rank_ceiling": 4,
+    "override_reason": null
+  },
+  "mechanism": {
+    "summary": "T082 Wave 13a on top of Q13 95fb0fbb targeting development #1 `development/immutable/persistent` (expected candidate/base 0.86x-0.93x, -7% to -14%; `development/meriyah/parse` tracked in `profile_evidence` and observed as a non-target across the K=6 panel, expected neutral ~0.99x-1.00x), guarded by Policy v8 across all 86 non-target controls + 9 held-out packages (high-sensitivity controls: `broad/closure_allocation_call`, `sentinel/capturing_closure_call`, `sentinel/recursive_call_tree`, `broad/plain_function_call`, `broad/function_call_two_args`, `development/lodash/transform`, `development/meriyah/parse`): Orthogonal `LAZY_ARGUMENTS` + `HAS_INLINE_CELLS` / `TPL_ONLY_UPVALUE_CAPTURES` frame templates & Phase-1 `LAZY_ARGUMENTS` `.length`/`[i]` + captured numeric `UpdateLocal` (`bytecode/binding_plan.rs`, `bytecode/ir/frame_template.rs`, `bytecode/vm/unchecked/{exec_frame,mod}.rs`, `bytecode/vm/{frame_meta,inline_props,inline_data,dispatch}.rs`). Separates genuine nested-closure captures (`closure_captured_slots`) from synthetic `arguments_slot` / mapped-parameter entries so ordinary variadic functions that also allocate capturing closures admit `PLAN_LAZY_ARGUMENTS` alongside `PLAN_HAS_INLINE_CELLS` or `TPL_ONLY_UPVALUE_CAPTURES` whenever `arguments` itself is uncaptured and (in sloppy mode) no mapped parameter is captured, while serving `arguments.length`, in-bounds `arguments[i]` (`GetPropIndex` and `GetProp`), and captured numeric `i++`/`++i` (`UpdateLocal`) inside out-of-line Phase-1 Tier-B helpers.",
+    "generality": "Triggers strictly on general ECMA-262 binding-escape properties, strict/sloppy formal-parameter mapping rules, and runtime value tags: activates on any ordinary JS function (non-generator, non-async, no `eval`/`with`/`super`, no split parameter prologue) combining `arguments` reads (`GetPropNamed .length`, `GetPropIndex`, `GetProp`) with nested closure creation (`Op::NewFunction`/`Op::NewClass`), and on any `RegOp::UpdateLocal` targeting a `Number`-valued `BindingCell`. Zero benchmark names, source-text patterns, AST/bytecode shape templates, enabling-stage exceptions, or new dependencies.",
+    "semantic_risks": [
+      "Orthogonal `LAZY_ARGUMENTS` + `HAS_INLINE_CELLS` must reject frames where a nested arrow closure captures `arguments` itself (`closure_captured_slots.contains(&arg_slot)`) or where a sloppy-mode mapped formal parameter is captured (`mapped_slots` intersecting `closure_captured_slots`), preserving live sloppy `arguments[i] <-> param` aliasing.",
+      "Every call push path (`exec_frame_calls`, `exec_frame_calls_multi`, `exec_frame_extended`, `vm_call_fast`, `stage_t4_arguments`) must clone raw lazy arguments into `[num_registers..width]` before `init_inline_cells` moves any strict captured parameter into `FrameStorage::cells`, and every pop/unwind/demote path must release both inline cells and `[num_registers..width]` slots.",
+      "Phase-1 `exec_frame_lazy_args` (`[num_registers..width]`) must remain strictly disjoint from `RegWindow` (`[0..num_registers]`) under Miri Stacked Borrows, and out-of-bounds `arguments[index]` (`index >= argc`) or full `arguments` value reads must fall back to Phase-2 `Arguments` materialization so `Object.prototype` lookups and exotic descriptors remain exact.",
+      "Phase-1 captured numeric `UpdateLocal` must verify `active_reference_count == 0`, no `PROMOTED_GLOBALS`, no `direct_eval_with_stack`, no active `binding_scope` or `scope_cursor`, and valid `initialized_mutable_slots` or lexical write permission before updating a `Number`-valued `BindingCell` in place."
+    ]
+  },
+  "profile_evidence": [
+    {
+      "source": "dev-immutable-persistent/receipt.json",
+      "sha256": "60a3f61c332cb2cc5cbdbc0627f84b4dc597572324fa907d6e16fd2eb5230e1a",
+      "base_sha": "95fb0fbbf0b4e7bf72c4fe4ffb66e22aee4b1ea3",
+      "opportunity_ids": [
+        "development/immutable/persistent"
+      ],
+      "inclusive_fraction": 0.75,
+      "shared_cost": "Q13 #1 development opportunity (`1.1942x` QuickJS-NG at `95fb0fbb`, binary `4d9a315c...`) with `750 / 1000` (`75.0%`) inclusive macOS `sample` ticks in `Vm::dispatch_fast` (`270` self ticks in `run_frame_dispatch_fast`, `43` self ticks in `Vm::dispatch_fast` segment-exit reload, `31` in `try_captured_cell_load`, `23` in allocator pool), paired with Q13 baseline counters showing `25,001` `generic_call_frames`, `25,000` eager `arguments_materializations`, `25,003` `cold_frame_pool_requests`, and `1,043,560` `fast_segment_miss_exits` because `FrameTemplate::compute` mutually excludes `LAZY_ARGUMENTS` and `creates_capturing` and Phase-1 lacks `LAZY_ARGUMENTS` `.length`/`[i]` and captured numeric `UpdateLocal` helpers; shared across variadic closure helpers in `development/lodash/transform` (#3 dev, `1.0474x` NG)."
+    },
+    {
+      "source": "dev-meriyah-parse/receipt.json",
+      "sha256": "2094e814460bda53274bc7dd488a9ca21353bcd0d01e87f4a29ae0df778e9379",
+      "base_sha": "95fb0fbbf0b4e7bf72c4fe4ffb66e22aee4b1ea3",
+      "opportunity_ids": [
+        "development/meriyah/parse"
+      ],
+      "inclusive_fraction": 0.646,
+      "shared_cost": "Q13 #2 development opportunity (`1.1340x` QuickJS-NG at `95fb0fbb`, `512 / 793` = `64.6%` inclusive ticks in `Vm::dispatch_fast`); recorded here for non-target panel observation during Wave 13a while its dedicated prologue/megamorphic-append mechanisms are split into `t082-wave13b`."
+    }
+  ],
+  "fast_gate": {
+    "target_ids": [
+      "development/immutable/persistent"
+    ],
+    "target_max_candidate_over_base": 0.95,
+    "max_attempts": 2
+  },
+  "promotion_gate": {
+    "require_complete_broad": true,
+    "require_complete_external": true,
+    "require_test262_zero_gap": true
+  },
+  "layout_gate": {
+    "policy_path": "benchmarks/policies/imac-x86_64-rust1.95-fat1-layout-v8.json",
+    "policy_sha256": "639016daf92c61fb3b4c4c16030148127627fa819bf4441465313cf5701bebb5",
+    "mechanism_class": "cpu-work",
+    "memory_wall_targets": [],
+    "panel_required": true,
+    "panel_pairs": 5,
+    "held_out_pairs": 30,
+    "formal_blocks": 30
+  }
+}
