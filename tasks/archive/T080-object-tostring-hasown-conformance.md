@@ -1,11 +1,11 @@
 # T080: Pre-Existing `Object.prototype.toString`, `Object.hasOwn`, and `Array.isArray` Conformance Divergences
 
-- Status: active
-- Implementation: none
-- Verified at: `6314c1a6` (2026-12-10, independent review + lead verification during T077 Stage 18; all four pre-exist on `main` `35c690bd`)
-- Evidence: `crates/qjs-runtime/src/object/prototype.rs:581-649`, `crates/qjs-runtime/src/value/object/cold.rs:169-204`, `crates/qjs-runtime/src/object/enumeration.rs:159-187`, `crates/qjs-runtime/src/bytecode/vm_fast_native.rs:692-698`, `crates/qjs-runtime/src/bytecode/vm_fast_native.rs:1058-1235`
-- Unresolved: Four pre-existing spec divergences in `Object.prototype.toString`, `Object.hasOwn`, and cross-realm `Array.isArray`.
-- Next action: Fix each divergence (slow path first, keeping `vm_fast_native.rs` in lockstep or bailing out; replace the realm-pointer check in `NativeFunction::ArrayIsArray` with an object-level array-exotic predicate), update `vm_fast_native.rs` test/header wording noted below, add focused unit tests and Test262 coverage, and verify with `./scripts/check.sh`.
+- Status: closed-landed
+- Implementation: present
+- Verified at: `211a6c00` (base `65536028`, 2026-12-19): `cargo test -p qjs-runtime --lib` (2,625/2,625 pass), `./scripts/test262-subset.sh` (5,223/5,223 pass), `./scripts/find-qjsng-gaps.sh --exact --all` on `Object/prototype/toString`, `Object/hasOwn`, `Object/prototype/hasOwnProperty`, `Array/isArray`, `Array/prototype/concat`, `Array/prototype/flat`, `JSON/stringify`, `JSON/parse` (0 gaps across all 8 suites), `./scripts/compare-qjs.sh`, `./scripts/check.sh`, and iMac 30-block formal comparison `20261219T100417Z-t079-t080-formal` vs `d946c14d` (`All87` wall geomean `1.0007x`; `broad` 25 `1.0015x`, `string_slice` `0.9938x`; `sentinel` 6 `0.9974x`, `prototype_method_call` `1.0035x`; `external` 45 `0.9998x`; `development` 11 `1.0043x`).
+- Evidence: `crates/qjs-runtime/src/object/{prototype,integrity,enumeration}.rs`, `crates/qjs-runtime/src/value/object.rs`, `crates/qjs-runtime/src/value/object/cold.rs`, `crates/qjs-runtime/src/value/object/tests.rs`, `crates/qjs-runtime/src/property/{mod,prototype}.rs`, `crates/qjs-runtime/src/array/{mod,is_array,species,sequence,flatten}.rs`, `crates/qjs-runtime/src/json/{stringify,parser}.rs`, `crates/qjs-runtime/src/bytecode/{vm_fast_native,vm_fast_native_tests,vm_props}.rs`, `crates/qjs-runtime/src/proxy.rs`, `crates/qjs-runtime/src/typed_array.rs`, `crates/qjs-runtime/src/module/tests.rs`, `tests/fixtures/compare-qjs/object-tostring-hasown-isarray-conformance.js`, `tests/test262/cases/object-tostring-hasown-isarray-conformance.js`.
+- Unresolved: none
+- Next action: none
 
 ## Goal
 
@@ -53,14 +53,20 @@ Close four pre-existing ES2025 conformance divergences catalogued during T077 St
 
 - Allowed paths: `crates/qjs-runtime/src/object/`, `crates/qjs-runtime/src/value/object/`, `crates/qjs-runtime/src/property/`, `crates/qjs-runtime/src/array/`, `crates/qjs-runtime/src/bytecode/vm_fast_native.rs`, `tests/test262/`
 - Forbidden paths: `third_party/`
+- Scope expansion rationale (approved with iMac formal comparison `20261219T100417Z-t079-t080-formal`):
+  - `crates/qjs-runtime/src/bytecode/vm_props.rs`: `Vm::try_direct_get_string` previously returned `Some(undefined)` for missing own/inherited data descriptors on `Number`, `Boolean`, `Symbol`, and `BigInt` receivers, bypassing `Proxy` prototypes and accessors on primitive prototype chains; switched to `ordinary_chain_data_value` (matching `String`) so `Proxy` `get` traps fire on primitive property reads and `Object.prototype.toString.call(prim)`. Verified hot-path-neutral on iMac (`broad/string_slice` `0.9938x`, `sentinel/prototype_method_call` `1.0035x`, `All87` `1.0007x`).
+  - `crates/qjs-runtime/src/proxy.rs`: `proxy_target_is_array_result` updated to recognize exotic `Array.prototype` targets from any realm per ES2025 7.2.2 `IsArray`.
+  - `crates/qjs-runtime/src/value/object.rs`, `crates/qjs-runtime/src/typed_array.rs`, `crates/qjs-runtime/src/module/tests.rs`: removed legacy prototype-walking `Prototype::to_string_tag`, `ObjectRef::to_string_tag`, and `TypedArraySlots::native`, updating test callers to own-tag-only `ObjectRef::own_to_string_tag`.
+  - `crates/qjs-runtime/src/json/{stringify,parser}.rs`: routed `JSON.stringify` (including `ValueOwned::Object` `Array.prototype` serialization and replacer validation) and `JSON.parse` reviver through unified `crate::array::is_array`.
+  - `tests/fixtures/compare-qjs/object-tostring-hasown-isarray-conformance.js`: added QuickJS-NG differential fixture.
 
 ## Acceptance
 
-- [ ] `Object.prototype.toString.call(Object.create((function(){ return arguments; })()))` returns `"[object Object]"` on both direct and `.call`/slow paths.
-- [ ] `Object.prototype.toString.call(prim)` invokes a `Proxy` prototype's `get` trap for `Symbol.toStringTag` per ES2025 20.1.3.6.
-- [ ] `Object.hasOwn(Proxy.revocable({}, {}).proxy, "a")` (after `revoke()`) throws `TypeError` per ES2025 20.1.2.13 / 10.5.5.
-- [ ] `Array.isArray(otherRealm.Array.prototype)` returns `true` on both direct fast path and slow/Reflect paths without regressing the `Array.isArray({})` fast path (uses an object-level array-exotic predicate, never `Some(false)` where undecidable).
-- [ ] Focused unit tests and Test262 cases pass under `./scripts/check.sh` and `./scripts/compare-qjs.sh`.
+- [x] `Object.prototype.toString.call(Object.create((function(){ return arguments; })()))` returns `"[object Object]"` on both direct and `.call`/slow paths.
+- [x] `Object.prototype.toString.call(prim)` invokes a `Proxy` prototype's `get` trap for `Symbol.toStringTag` per ES2025 20.1.3.6.
+- [x] `Object.hasOwn(Proxy.revocable({}, {}).proxy, "a")` (after `revoke()`) throws `TypeError` per ES2025 20.1.2.13 / 10.5.5.
+- [x] `Array.isArray(otherRealm.Array.prototype)` returns `true` on both direct fast path and slow/Reflect paths without regressing the `Array.isArray({})` fast path (uses an object-level array-exotic predicate, never `Some(false)` where undecidable).
+- [x] Focused unit tests and Test262 cases pass under `./scripts/check.sh` and `./scripts/compare-qjs.sh`.
 
 ## Verification
 
