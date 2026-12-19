@@ -2,7 +2,7 @@
 
 Part 1, "Preserve evidence without stopping unrelated cases", is adopted
 prospectively in [T017](../../T017-performance-benchmark-system.md). Part 2 is not
-adopted; neither part reinterprets T072. The owning task is [T073](../../T073-local-read-bimodal.md).
+adopted; neither part reinterprets T072. The owning task is [T073](../../archive/T073-local-read-bimodal.md).
 The standing contract remains [load-only recovery](../../../docs/layout-policy-artifacts.md#load-only-pair-recovery).
 
 ## Preserve evidence without stopping unrelated cases

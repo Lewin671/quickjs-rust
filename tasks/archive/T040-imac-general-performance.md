@@ -1,24 +1,19 @@
 # T040: General runtime optimization on the x86_64 measurement host
 
-- Status: active.
+- Status: closed-superseded (archived 2026-12-19; 2026-10-16 campaign closed at `153c1fe5`; current x86_64 general optimization runs under [T082](../T082-structural-ng-gap.md)).
 - Implementation: no new runtime optimization retained in the 2026-10-16
   campaign. T049/T053 cache candidates and T054 build-region prototype are
   rejected; original runtime and executable 926ee634 restored. T052 tooling
   maintenance is integrated into main 153c1fe5, with green remote pipelines.
 - Verified at: main 153c1fe5, fast/full gates (469 tool tests, 5170 Test262),
   post-integration full gate 20261016T143237Z; CI 38917460092, Test262 Coverage
-  38918285393 and Performance Preview 38917460111 all pass.
-- Evidence: [T053](archive/T053-ordinary-own-slot-hot-read-fat-lto.md) records
+  38918285393 and Performance Preview 38917460111 all pass. Audited at `d946c14d`, 2026-12-19.
+- Evidence: [T053](T053-ordinary-own-slot-hot-read-fat-lto.md) records
   the fresh 76x30 baseline, exact profiles, rejected cache candidate and
-  restoration; [T054](archive/T054-execution-layout-regions.md) records the
+  restoration; [T054](T054-execution-layout-regions.md) records the
   independent frozen build experiment and complete failed neutrality screen.
-- Unresolved: no retained runtime gain; current binary's property-read and
-  Value/call costs remain opportunities, while page-residue equality alone
-  did not establish neutral layout maintenance.
-- Next action: stop after this round at the user's request; no further unit
-  or measurement is queued. On an explicit future resume, use a fresh
-  current-binary comparison and exact profiles, then freeze the next plan
-  before implementation. Closed budgets stay exhausted; T045 is not promoted.
+- Unresolved: none (superseded by [T082](../T082-structural-ng-gap.md)).
+- Next action: none.
 
 ## Goal and ownership
 

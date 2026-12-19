@@ -1,17 +1,15 @@
 # T045: Boxed representation demand through identity-flow joins
 
-- Status: active.
-- Implementation: candidate present only on `agent/typed-boxed-demand/owner`
-  at `dae07218`; main and the lead runtime remain unchanged. No retention yet.
+- Status: closed-superseded (archived 2026-12-19; candidate never promoted and the typed-loop tiers were removed in T078 `22e8f8a6`).
+- Implementation: none on `main` (pre-T078 candidate remained on `agent/typed-boxed-demand/owner` at `dae07218`; not promoted).
 - Verified at: candidate `dae07218`, 2026-10-13; full local gate, 5170 Test262
   subset, UTC NG247, CI38407657103 and complete configured zero-gap coverage.
+  Audited at `d946c14d`, 2026-12-19.
 - Evidence: workspace-local jobs `20261013T130216Z-dynamic-method-main-exact-profiles`
   and `20261013T130253Z-dynamic-method-main-route`; hashes and conclusions below.
   Raw artifacts are local, not retained in this repository.
-- Unresolved: performance. Attempt-one dispatch is waiting for an idle host;
-  no measurements or attempt outcome exist yet.
-- Next action: collect the frozen screen `20261013T135302Z-t045-screen-attempt1`.
-  Only a passing screen permits a formal run and retention decision.
+- Unresolved: none (superseded by T078 single `RegCode` VM and [T082](../T082-structural-ng-gap.md)).
+- Next action: none.
 
 ## Evidence and boundary
 

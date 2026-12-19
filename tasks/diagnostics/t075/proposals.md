@@ -69,7 +69,7 @@ boxed key/result flow in `ComputedRead`. [T030](../../archive/T030-packed-typed-
 changed the private scalar to eight bytes and regressed its first target to
 1.01702; representation width is not this proposal. [T044](../../archive/T044-selected-stream-virtual-bank-typed-loops.md)
 failed two screens with nonlocal codegen/control regressions. Existing
-[T045](../../T045-typed-loop-boxed-demand-provenance.md) owns identity-flow
+[T045](../../archive/T045-typed-loop-boxed-demand-provenance.md) owns identity-flow
 boxed-demand joins: reconcile its retained candidate/attempt status first,
 and fold overlapping work into that owner rather than start a duplicate unit.
 T075 does not establish that T045's old seed failure is the current cause.
@@ -103,7 +103,7 @@ screen; [T053](../../archive/T053-ordinary-own-slot-hot-read-fat-lto.md) gained
 8.3% on its target but failed six controls. [T072](../../archive/T072-live-property-proof.md)
 shared live receiver/slot proofs: final triage 0.949774 was promising, but both
 screen collections failed, so it has no complete performance standing and
-stays closed. [T073](../../T073-local-read-bimodal.md) links its CPU tails to
+stays closed. [T073](../../archive/T073-local-read-bimodal.md) links its CPU tails to
 address geometry, not extra property operations or a proven allocator cause.
 A successor must be materially different from rerunning T072 or changing a
 winning placement; fresh queue, frozen budget and ASLR-on layout controls apply.

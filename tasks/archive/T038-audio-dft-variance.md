@@ -1,16 +1,14 @@
 # T038: Audio DFT cycle variance
 
-- Status: active. Top performance infrastructure item; diagnostic only.
+- Status: closed-deprioritized (archived 2026-12-19; diagnostic complete, no engine variance fix implemented, no longer prioritized ahead of [T082](../T082-structural-ng-gap.md)).
 - Implementation: none; no engine variance fix is implemented here.
   [T037](T037-integration-batch-1.md) owns the retained batch-1 standing.
 - Verified at: `8e208b8a`, 2026-10-12, isolated-case process measurements of
   the exact e54e33eb queue executable and the integration runtime executable.
 - Evidence: distributions and exclusions below. Raw diagnostic artifacts in
   `target/audio-dft-diagnostic/` are local, not retained.
-- Unresolved: hardware cause and residual execution variance, including the
-  related Gaussian wall-time tail below. No engine fix is implemented.
-- Next action: after retained results are pushed, freeze/validate the approved
-  numeric-scratch-placement plan, then sweep a full page before choosing a fix.
+- Unresolved: hardware cause and residual execution variance for audio-dft placement, including the related Gaussian wall-time tail below. No engine fix is implemented; deprioritized rather than resolved.
+- Next action: none (deprioritized; reopen only if isolated audio-dft or Gaussian placement variance becomes a blocking campaign issue).
 
 
 ## Scope and identities

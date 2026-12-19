@@ -1,22 +1,17 @@
 # T036: Mixed scalar/boxed execution across ordinary calls
 
-- Status: active. Four-stage migration NOT approved; corpus pricing and
-  instruction attribution approved, followed only conditionally by standalone ABI replay.
+- Status: closed-superseded (archived 2026-12-19; four-stage migration not approved, superseded by T078/T077/T082).
 - Implementation: none. Documents and a not-yet-frozen schema-2 draft only;
-  no production runtime edits or performance candidate. Temporary feature-gated
-  diagnostic instrumentation/builds are authorized and will not be committed.
+  no production runtime edits or performance candidate.
 - Verified at: production `e54e33eb`, diagnostic follow-up 2026-10-12:
   five SHA-matched corpus outputs/counters, nonempty instruction pricing,
   disassembly/timer profiling and conditional standalone storage replay.
-  Earlier design commits `86ae3603`/`d3662651` passed branch CI.
-- Evidence: [measurements](archive/T036-mixed-call-execution-measurements.md)
+  Audited at `d946c14d`, 2026-12-19.
+- Evidence: [measurements](T036-mixed-call-execution-measurements.md)
   retain component costs, formulas, commands and limits. Brief 01 hashes
-  and full standing are in [T018](T018-broad-performance.md#standing-at-e54e33eb).
-- Unresolved: exclusive per-function instruction attribution and a closed
-  cycle partition; no production savings or parity combination verified.
-- Next action: lead selects a narrow leaf pricing/implementation unit from
-  the ranked list in the measurement record. The replay is not approval
-  to integrate or freeze the four-stage migration.
+  and full standing are in [T018](../T018-broad-performance.md#standing-at-e54e33eb).
+- Unresolved: none (superseded by [T082](../T082-structural-ng-gap.md)).
+- Next action: none.
 
 ## Goal
 

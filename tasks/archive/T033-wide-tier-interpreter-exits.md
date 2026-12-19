@@ -1,21 +1,16 @@
 # T033: Wide-tier interpreter exits
 
-- Status: active.
-- Implementation: present. The exits, the hand-over and the hand-back are in
-  `crates/qjs-runtime/src/bytecode/compact_fn/wide/` and
-  `crates/qjs-runtime/src/bytecode/vm/wide_resume.rs` (symbols checked at
-  `d1313d52`, see Design). A rejected promotion did not remove the code.
+- Status: closed-rejected (archived 2026-12-19; wide-tier interpreter exits and compact/wide tiers were superseded by T078/T077/T082).
+- Implementation: superseded (replaced by single `RegCode` VM in T078 `22e8f8a6`; historical wide-tier exit code existed at `d1313d52`).
 - Verified at: `10cef53c`, 2026-09-22, Test262 CI aggregate zero gap (recorded
-  under Acceptance). This file records no check for any later revision.
+  under Acceptance). Audited at `d946c14d`, 2026-12-19.
 - Evidence: the frozen unit was formally **rejected** on batch `309a604e`
   against `93f98a4a` (see "Evidence status"). The only formal run since the
   2026-10-09 removal of the loop-template plans is the whole-tree comparison
   at `d1313d52` recorded in `tasks/T018-broad-performance.md`; it is not a
   decision on this unit.
-- Unresolved: see "Unresolved".
-- Next action: none decided. The candidates recorded 2026-09-22 to
-  2026-09-26 are under "Next"; re-validate any of them against a comparison
-  of the current tree before acting on it.
+- Unresolved: none (superseded by [T082](../T082-structural-ng-gap.md)).
+- Next action: none.
 
 Experiment log, oldest first: `tasks/archive/T033-screen-log.md`. Read its
 "Rejected" entries before starting an experiment in this area.

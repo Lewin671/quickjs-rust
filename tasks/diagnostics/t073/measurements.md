@@ -1,6 +1,6 @@
 # T073 measurement record
 
-Owner: [T073](../../T073-local-read-bimodal.md). All runs are diagnostic;
+Owner: [T073](../../archive/T073-local-read-bimodal.md). All runs are diagnostic;
 raw assets remain in the named serialized iMac queue jobs, outside Git.
 All samples are retained; no acceptance data is replaced or pooled.
 
@@ -301,5 +301,5 @@ through the shared queue, between local 00:16 and 01:24 CST, outside the
 02:45–05:00 exclusion. Other owners' queued jobs run normally between these
 jobs. No counter tail is relabeled load-invalid, and no partial run becomes
 acceptance standing. No probe, PIE flag, pad or offset is a production fix.
-The [owning task](../../T073-local-read-bimodal.md) gives the classification
+The [owning task](../../archive/T073-local-read-bimodal.md) gives the classification
 and the [T017 proposal](protocol.md) gives the reviewable protocol response.

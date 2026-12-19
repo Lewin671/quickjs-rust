@@ -3,20 +3,8 @@
 - Status: active. M6 can start: a dedicated x86_64 measurement host has been
   characterized (see "x86_64 host record"); it is not qualified as fixed
   hardware, and T022's 2026-09-22 note that no such machine exists is stale.
-- Implementation: partial. M0-M5 and the hosted preview infrastructure are
-  present (`benchmarks/`, `tools/benchmark/`, `scripts/benchmark*.sh`,
-  `scripts/performance-*.sh`). Formal comparisons and screens run on a
-  platform other than the frozen arm64 profile
-  (`tools/benchmark/host_manifest.py`, `tools/benchmark/cycle_trust.py`).
-  M6/M7 are not started. T073 case-health containment/reporting and raw-preserving short-hostname comparisons are present.
-- Verified at: parent `3cc12c6f` plus this host-node change, 2026-10-31: 761 benchmark tests, fast/context gates pass; full gate lacks Test262 input (host-node record).
-  Case-health at `63b6fb82` plus its review fixes, 2026-10-23: full gate, 753 tool tests and byte-identical artifacts pass (review record).
-  Earlier platform evidence: 2026-10-12 on the x86_64 host: at `07897ce4` a three-block
-  `perf-compare.sh` bundle (state success, 76 cases, wall time) and a queue
-  built from it; at `195b4341` a `perf-loop.sh` screen. The hosted preview's staged,
-  sharded workflow was verified at `d9fb83f3`, 2026-10-09. At `d1313d52`,
-  `benchmarks/performance-policy.json` still has `fixed_hardware.configured`
-  false, an empty `evidence_entries` list and every gate disabled.
+- Implementation: partial. M0-M5, hosted preview, `cgu=1` (`T081`), Policy v8 (`T083`, 87 selection + 9 held-out), `.text.qjs_hot` layout pinning (`d946c14d`), and `T073` case-health containment are present (`benchmarks/`, `tools/benchmark/`, `scripts/`). Fixed-hardware CI milestones M6/M7 remain open.
+- Verified at: parent `3cc12c6f` plus host-node change, 2026-10-31: 761 benchmark tests, fast/context gates pass; full gate lacks Test262 input (host-node record). Case-health at `63b6fb82` plus review fixes, 2026-10-23: full gate, 753 tool tests and byte-identical artifacts pass (review record). Hosted preview verified at `d9fb83f3`, 2026-10-09. `cgu=1` Policy v7 qualification (`36641347`, [T081](archive/T081-cgu1-layout-policy-v7.md)) and Policy v8 qualification (`861bdbfe`, [T083](archive/T083-es2015-portfolio-coverage.md)) are archived with their receipts; `benchmarks/performance-policy.json` still has `fixed_hardware.configured` false for CI gates.
 - Evidence: [host-node change](diagnostics/t017-host-node-identity.md), [case-health review](diagnostics/t017-case-health-review.md), records below, `benchmarks/performance-policy.json` and `docs/benchmarking.md`; raw bundles are not retained.
 - Unresolved: host-node full gate needs initialized Test262 input (record); no fixed-hardware fingerprint, no A/A shadow reports, no noise
   envelope, no false-positive budget. Concurrent lanes and four workers are

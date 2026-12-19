@@ -1,11 +1,11 @@
 # T073: Local-read process bimodality
 
-- Status: active; diagnostic slice complete; collection containment adopted in T017. No T072 attempt reopened.
+- Status: closed-landed (archived 2026-12-19; diagnostic complete and case-health containment adopted in T017; layout variance governed by Policy v7/v8 `cgu=1`).
 - Implementation: diagnostic collectors and records present; T017 adopts proposal part 1 only; no engine or timing-statistic change.
-- Verified at: exact T072 base `6e899d24` / candidate `6c122407`, 2026-10-23 UTC (24 CST), serialized iMac x86_64; local full gate on unchanged runtime `f75bec10`.
-- Evidence: [job ledger and measurements](diagnostics/t073/measurements.md), [T017 proposal](diagnostics/t073/protocol.md), [original T072 failure](diagnostics/t072/attempt2.md).
-- Unresolved: precise hardware stall and separate code/stack-ASLR contributions; no production runtime remedy or acceptance standing.
-- Next action: part 1 adopted in T017; part 2 not adopted. Lead may freeze a separate engine repair from the diagnosis.
+- Verified at: exact T072 base `6e899d24` / candidate `6c122407`, 2026-10-23 UTC (24 CST), serialized iMac x86_64; local full gate on unchanged runtime `f75bec10`. Audited at `d946c14d`, 2026-12-19.
+- Evidence: [job ledger and measurements](../diagnostics/t073/measurements.md), [T017 proposal](../diagnostics/t073/protocol.md), [original T072 failure](../diagnostics/t072/attempt2.md).
+- Unresolved: none (diagnosis complete; part 1 adopted in T017).
+- Next action: none.
 
 ## Scope
 

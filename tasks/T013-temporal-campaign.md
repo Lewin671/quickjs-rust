@@ -4,7 +4,7 @@
   target (`AGENTS.md`, Prime Directive), so it needs an owner decision that
   opts in before any slice starts.
 - Implementation: none. There is no `crates/qjs-runtime/src/temporal/` and no
-  `Temporal` identifier under `crates/` (checked at `d1313d52`).
+  `Temporal` identifier under `crates/` (checked at `d946c14d`, 2026-12-19).
 - Verified at: nothing to verify.
 - Evidence: `third_party/quickjs-ng/test262.conf` sets `Temporal=skip` at the
   pinned revision `f7830186`, and its `quickjs.c` contains no Temporal code.

@@ -1,18 +1,14 @@
 # T037: Integration batch 1
 
-- Status: active. Both batch-1 promotion decisions retained after the
-  lead's 2026-10-12 unstable-base amendment; original measurements unchanged.
+- Status: closed-landed (archived 2026-12-19; both batch-1 promotion decisions retained and integrated into `main` at `af4d0d3c`/`dbf98c55`; remaining audio-dft placement investigation is deprioritized in [T038](T038-audio-dft-variance.md)).
 - Implementation: present in main; both units retained.
   No runtime code was reverted and no frozen plan/threshold was edited.
 - Verified at: candidate af4d0d3c; rule merge dbf98c55, 2026-10-12,
   30-block base A/A, both promotion re-decides and the full integration gate.
-- Evidence: [T018 standing](T018-broad-performance.md#standing-at-af4d0d3c),
-  re-decision below and [leaf screens](archive/T018-batch-1-leaf-screens.md).
-- Unresolved: audio-dft placement/variance still needs an engine unit;
-  retained control uses instructions, not a claim of precise audio cycles.
-- Next action: audio-dft investigation remains with T038. New x86_64 unit
-  selection follows [T040](T040-imac-general-performance.md); the original
-  af4d0d3c queue and decisions are not relabelled as current-main evidence.
+- Evidence: [T018 standing](../T018-broad-performance.md#standing-at-af4d0d3c),
+  re-decision below and [leaf screens](T018-batch-1-leaf-screens.md).
+- Unresolved: audio-dft placement/variance still has no engine unit implemented (retained control uses instructions, not a claim of precise audio cycles); deprioritized alongside [T038](T038-audio-dft-variance.md).
+- Next action: none (deprioritized; new x86_64 performance work runs under [T082](../T082-structural-ng-gap.md); the original `af4d0d3c` queue and decisions are not relabelled as current-main evidence).
 
 
 ## Scope and integration

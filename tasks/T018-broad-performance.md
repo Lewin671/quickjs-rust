@@ -1,18 +1,11 @@
 # T018: Broad Performance Campaign
 
 - Status: active. This is the performance campaign contract.
-- Implementation: partial; B1-B2 complete, B3-B6 open. Both batch-1 leaves
-  are integrated into main and retained under the lead amendment.
-- Verified at: `af4d0d3c`, 2026-10-12, locked 30-block comparison against
-  exact queue candidate `e54e33eb` and NG `f7830186`; all lanes complete;
-  exact-candidate CI burndown passes all 42672 configured cases with zero gaps.
-- Evidence: standing and hashes below; unit decisions in [T037](T037-integration-batch-1.md).
-  Raw target/ artifacts are local, not retained.
-- Unresolved: audio-dft engine placement/variance; its unstable-base control
-  uses the instruction floor. Both original target gates pass.
-- Next action: [T040](T040-imac-general-performance.md) refreshes the current-main
-  x86_64 queue and profiles before selecting a new general optimization. The
-  af4d0d3c standing and its plans remain bound to that historical revision.
+- Implementation: partial; B1-B2 complete, B3-B6 open. Execution-core rebuild ([T077](T077-core-rebuild.md)), Policy v8 ([T083](archive/T083-es2015-portfolio-coverage.md)), and Waves 1–12 ([T082](T082-structural-ng-gap.md)) are on `main`.
+- Verified at: current Policy v8 campaign standing and Wave 12 receipts are maintained in [T082](T082-structural-ng-gap.md) (not duplicated here); historical `af4d0d3c` batch-1 standing (2026-10-12, locked 30-block comparison against `e54e33eb` and NG `f7830186`, exact-candidate CI burndown `42,672/42,672`) is retained below.
+- Evidence: [T082](T082-structural-ng-gap.md) holds current Policy v8 standing; historical batch-1 standing below and unit decisions in [T037](archive/T037-integration-batch-1.md).
+- Unresolved: remaining `>= 1.00x` NG cases are tracked in [T082](T082-structural-ng-gap.md); CI fixed-hardware milestones remain in [T017](T017-performance-benchmark-system.md); historical audio-dft placement variance remains unresolved and deprioritized in [T038](archive/T038-audio-dft-variance.md).
+- Next action: paused after Wave 12 promotion per user instruction (2026-12-17 CST); resumed by user instruction 2026-12-19 CST (robustness + Wave 13 campaign) under [T082](T082-structural-ng-gap.md). The historical `af4d0d3c` standing below remains bound to that revision.
 
 
 
@@ -57,7 +50,7 @@ cycles/base .996205, CI [.906182,1.040874], half-width 9.9344%; wall/base
 .978284, CI [.892233,1.042806], half-width 9.6445%. All 30 blocks remain.
 Current promotion decisions are **retained** under the lead's 2026-10-12
 rule: 75 cases keep their timing gates, audio-dft passes its separate
-unstable_on_base instruction gate. [T037](T037-integration-batch-1.md#re-decision-of-the-af4d0d3c-bundle)
+unstable_on_base instruction gate. [T037](archive/T037-integration-batch-1.md#re-decision-of-the-af4d0d3c-bundle)
 owns the A/A numbers, hashes and exact outputs. Standing/queue numbers were
 not recomputed or re-labelled; the measured af4d0d3c queue remains the input
 explicitly authorized for the next numeric-scratch-placement unit.

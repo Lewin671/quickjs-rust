@@ -1,22 +1,12 @@
 # T057: String code-unit migration
 
-- Status: active; stage 1 promoted/integrated; stage-2 performance unit abandoned.
-- Implementation: stage 1 present on main; the minimal UTF-16 search/split
-  correctness extraction (`b419d71e`) is integrated after its regression screen
-  passed; stage-2 view/cache implementation `6000a9c1` is not imported (tag
-  `t057-stage2-abandoned` keeps its plan commit reachable). Linear-search
-  follow-up is present on this owner branch; lead screening is pending.
-- Verified at: base `ae45226e`, 2026-10-20; four requested differences reproduced;
-  implementation `b419d71e`, 2026-10-20; fast/full gates, 255 NG fixtures,
-  scoped upstream slices and instruction diagnostics below. Linear-search
-  repair (the commit adding its record), 2026-10-20: checks and instruction evidence in
-  [the follow-up](archive/T057-search-linear.md).
-- Evidence: [stage-1 retained evidence](archive/T057-stage1-evidence.md);
-  committed unit fixtures/tests; stage-2 closure, correctness and screen below.
-- Unresolved: linear-search follow-up awaits lead regression screening and
-  integration; stages 3 onward need new plans.
-- Next action: review/screen the [linear-search repair](archive/T057-search-linear.md);
-  later stages need fresh evidence and frozen plans.
+- Status: closed-landed (archived 2026-12-19; stage 1 and UTF-16 fix `b419d71e` integrated; stage 2 abandoned; `Latin1 | Wide` `JsString` representation completed under T078 `22e8f8a6`).
+- Implementation: stage 1 and UTF-16 correctness extraction (`b419d71e`) present on `main`; `Latin1 | Wide` `JsString` landed in T078 (`22e8f8a6`); stage-2 view/cache `6000a9c1` abandoned.
+- Verified at: base `ae45226e` / `b419d71e`, 2026-10-20; T078 `22e8f8a6`. Audited at `d946c14d`, 2026-12-19.
+- Evidence: [stage-1 retained evidence](T057-stage1-evidence.md);
+  [linear-search follow-up](T057-search-linear.md); [T078 archive](T078-clean-core-architecture.md).
+- Unresolved: none (further string work is selected via [T082](../T082-structural-ng-gap.md)).
+- Next action: none.
 
 ## Goal and scope
 

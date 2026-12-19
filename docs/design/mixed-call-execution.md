@@ -1,7 +1,7 @@
 # Mixed scalar/boxed execution across ordinary calls (proposal)
 
 **Design only; no runtime implementation or frozen plan.** Queue/base is
-`e54e33eb`; [T036](../../tasks/T036-mixed-call-execution-design.md) owns
+`e54e33eb`; [T036](../../tasks/archive/T036-mixed-call-execution-design.md) owns
 measurements and readiness. The [schema-2 draft](mixed-call-execution-plan-draft.json)
 is an unapproved prior alternative outside the frozen-plan directory. Do not
 freeze or implement it. Current authority is the lead's ordered pricing,
@@ -33,7 +33,7 @@ constraints on any alternative eventually selected.
 | [T024](../../tasks/archive/T024-general-register-core.md) | Preamble shrank 25,020 to 1,680 instructions; corpus only 0.9906. Scalar-only general core was ~9% slower and displaced good typed loops; caller shape hid admission. | Mixed inputs on the first execution slice; do not claim already-fast scalar bodies. Dynamic coverage and representation transitions, not dispatch count, are gates. |
 | [T027](../../tasks/archive/T027-frame-verified-direct-local-opcodes.md) | 99.9999% authority-hit coverage bought only 0.9841, missing 0.97. | No direct-local opcode or authority-proof relocation. Change transport and number lifetimes across calls. |
 | [T030](../../tasks/archive/T030-packed-typed-loop-scalars.md) | 16-to-8-byte private scalars regressed 1.0170 despite unchanged path. | Keep the existing safe scalar format; no NaN payload, pointer packing, or public Value rewrite. |
-| [T033](../../tasks/T033-wide-tier-interpreter-exits.md) | Exact exits/hand-back are present despite formal rejection. Old stack runs are not current decisions. | Reuse semantic exit boundaries, replace bank/call transport under independent cumulative gates. Do not recount existing admission wins. |
+| [T033](../../tasks/archive/T033-wide-tier-interpreter-exits.md) | Exact exits/hand-back are present despite formal rejection. Old stack runs are not current decisions. | Reuse semantic exit boundaries, replace bank/call transport under independent cumulative gates. Do not recount existing admission wins. |
 
 Every Rejected entry in [T033's screen log](../../tasks/archive/T033-screen-log.md)
 was read. They rule out: Math/field-thunk arm growth (tree 1.064), an out-of-line

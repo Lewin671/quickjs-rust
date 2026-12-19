@@ -318,7 +318,7 @@ The attempt remains incomplete; no formal, held-out, peak RSS or host-resource
 run is launched without the required qualifying screen. One unused screen
 attempt is reserved for the lead's review of a new justified proposal; this
 record does not reset the budget or make a promotion/rejection decision.
-The known process/layout-variance campaign [T038](../../T038-audio-dft-variance.md)
+The known process/layout-variance campaign [T038](../../archive/T038-audio-dft-variance.md)
 is a research route, not a diagnosis of this sample.
 
 - `20261023T150847Z-t072-screen-export`: exit 1; correctly refuses to export

@@ -3,7 +3,7 @@
 The target is one immutable logical UTF-16 sequence shared by String APIs,
 RegExp and string keys. Preserve `JsString` reference sharing and copy on
 write while removing repeated whole-subject copies and prefix decoding.
-[T057](../../tasks/T057-string-code-units.md) owns implementation status,
+[T057](../../tasks/archive/T057-string-code-units.md) owns implementation status,
 revision-bound evidence and decisions. This design does not establish a
 performance result or freeze a performance plan.
 
@@ -90,7 +90,7 @@ String search positions, literal split and string-needle replacement use
 UTF-16 units, including matching a lone surrogate inside a stored pair.
 ASCII retains the byte paths. String-pattern search/match delegate to RegExp;
 `at` returns one unit and String iteration returns code points.
-[T057](../../tasks/T057-string-code-units.md) owns base reproductions and checks.
+[T057](../../tasks/archive/T057-string-code-units.md) owns base reproductions and checks.
 This local correctness repair does not implement the stage-2 view/cache plan.
 
 RegExp's interior-pair coordinate behavior remains stage 3 work: at the

@@ -50,7 +50,7 @@ tool and artifact meanings are in [benchmarking.md](benchmarking.md).
   and disabled ASLR need not fix the actual entry stack. A diagnostic
   logger can itself change layout; confirm the uninstrumented spread and
   keep diagnostic timings out of promotion evidence; revision-bound evidence
-  is in [the owning task](../tasks/T038-audio-dft-variance.md).
+  is in [the owning task](../tasks/archive/T038-audio-dft-variance.md).
 - **Diagnostic builds never time.** `perf-counters` adds work; use it only to count and trace.
 - **Benchmark builds always enable `--features agents`.** `tools/benchmark/build_cache.py`
   passes `--features agents` for baseline comparability; do not change it, and treat
@@ -105,7 +105,7 @@ tool and artifact meanings are in [benchmarking.md](benchmarking.md).
   functions placed earlier change size with most edits. Give the executor and each hot callee a fixed slot and re-pin
   after every change to them. The fast address window depends on the executor revision, so a formerly good offset can
   become the degraded one: re-scan the controls instead of treating a default offset as universal; revision-bound
-  evidence is in [the owning task](../tasks/T037-integration-batch-1.md#placement-check).
+  evidence is in [the owning task](../tasks/archive/T037-integration-batch-1.md#placement-check).
 - **Keep an executor in its caller's codegen unit.** A generic dispatch
   loop is instantiated where it is called; moving that caller to another
   module recompiles the loop differently.
