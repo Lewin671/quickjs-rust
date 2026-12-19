@@ -22,10 +22,8 @@ use crate::bytecode::reg_code::{
 #[path = "inline_props_lazy.rs"]
 mod lazy;
 
-use lazy::{
-    read_computed_number_prop_fallback, try_fast_get_index_captured_local,
-    try_fast_get_prop_captured,
-};
+pub(super) use lazy::try_fast_get_cold_miss;
+use lazy::{read_computed_number_prop_fallback, try_fast_get_prop_captured};
 
 #[inline(always)]
 fn regs_src_dst_mut(regs: &mut [Value], src: usize, dst: usize) -> (&Value, &mut Value) {
@@ -1680,16 +1678,15 @@ fn try_fast_set_typed_array_prop(
 }
 
 #[inline(never)]
-pub(super) fn try_fast_get_index<'s, 'c, const SLOW: bool>(
-    mut regs: RegWindow<'s, '_>,
-    frame: super::unchecked::FrameRef<'s, 'c>,
-    inst: OpInst<'s, 'c, { RegOp::GetPropIndex as u8 }>,
+pub(super) fn try_fast_get_index<'s, const SLOW: bool>(
+    regs: &mut RegWindow<'s, '_>,
+    active: &ActiveFrameCache,
+    inst: OpInst<'s, '_, { RegOp::GetPropIndex as u8 }>,
 ) -> bool {
     let index = inst.imm_usize();
     if index >= crate::value::MAX_DENSE_STORAGE_LENGTH {
         return false;
     }
-    let active = frame.active_ref().get();
     let dst = inst.reg_a();
     let flags = inst.flags();
     let assign_dst = (flags & FLAG_DST_ASSIGN_LOCAL) != 0;
@@ -1713,16 +1710,7 @@ pub(super) fn try_fast_get_index<'s, 'c, const SLOW: bool>(
             } else {
                 cold_if_fast::<SLOW>();
                 if !active.fast_read_slot_hot(slot.idx()) {
-                    let tables = frame.tables();
-                    return try_fast_get_index_captured_local(
-                        regs.as_slice_mut(&tables),
-                        active,
-                        frame.meta(),
-                        dst.idx(),
-                        slot.idx(),
-                        index,
-                        assign_dst,
-                    );
+                    return false;
                 }
             }
             (slot, None)

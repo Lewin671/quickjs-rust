@@ -1338,6 +1338,26 @@ impl<'s, 'c> CodeRef<'s, 'c> {
         unsafe { *after.0.sub(1) }
     }
 
+    /// Converts a verified post-instruction `AfterPc<'s>` (`[self.base + 1, self.base + len]`)
+    /// back into `Some(Pc<'s>)` when `after` lies strictly before `self.base.add(code_len)`,
+    /// allowing `DispatchSegment::run` to resume Phase-1 after an out-of-loop cold miss
+    /// handler without extending `frame`'s live-range inside `run_frame_dispatch`.
+    #[inline(always)]
+    pub(super) fn resume_after(self, after: AfterPc<'s>, code_len: usize) -> Option<Pc<'s>> {
+        #[cfg(debug_assertions)]
+        debug_assert_eq!(code_len, self.len);
+        let idx = self.after_pc_index(after);
+        if idx < code_len {
+            // Invariant: `after` was derived from `self.base` inside
+            // `[self.base + 1, self.base + len]` (`Brand<'s>`), and
+            // `idx < code_len` (`== self.len`) proves `after.0` points strictly
+            // within `[self.base, self.base + len)` at an initialized `RegInst`.
+            Some(Pc(after.0, after.1))
+        } else {
+            None
+        }
+    }
+
     /// Fetches the instruction at verified `pc` and advances
     /// `after_pc = pc.add(1)` once up front without reading `self.base`.
     #[cfg(test)]

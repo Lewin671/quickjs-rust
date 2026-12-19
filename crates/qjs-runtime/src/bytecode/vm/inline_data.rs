@@ -761,13 +761,13 @@ pub(super) fn try_update_local_number<'s, const SLOW: bool>(
 
 #[cold]
 #[inline(never)]
-pub(super) fn try_update_captured_local_number<'s, 'c>(
+pub(super) fn try_update_captured_local_number_raw<'s, 'c>(
     mut regs: RegWindow<'s, '_>,
     frame: FrameRef<'s, 'c>,
-    inst: OpInst<'s, 'c, { RegOp::UpdateLocal as u8 }>,
+    raw: &RegInst,
 ) -> bool {
     let active = frame.active_ref().get();
-    let slot = inst.reg_a().idx();
+    let slot = raw.a as usize;
     if active.active_reference_count != 0 || slot >= 128 {
         return false;
     }
@@ -783,7 +783,7 @@ pub(super) fn try_update_captured_local_number<'s, 'c>(
     let Some(cell) = meta.local_upvalue_cell(slot) else {
         return false;
     };
-    let flags = inst.flags();
+    let flags = raw.flags;
     let delta = if (flags & FLAG_UPDATE_OP_MASK) == 0 {
         1.0
     } else {
@@ -805,7 +805,7 @@ pub(super) fn try_update_captured_local_number<'s, 'c>(
     if !updated {
         return false;
     }
-    if let Some(dst) = inst.update_local_dst() {
+    if (flags & crate::bytecode::reg_code::FLAG_UPDATE_PRODUCE_VALUE) != 0 {
         let out = if (flags & FLAG_UPDATE_POSTFIX) != 0 {
             old
         } else {
@@ -813,11 +813,82 @@ pub(super) fn try_update_captured_local_number<'s, 'c>(
         };
         let tables = frame.tables();
         crate::bytecode::frame_bank::store_number_slot(
-            &mut regs.as_slice_mut(&tables)[dst.idx()],
+            &mut regs.as_slice_mut(&tables)[raw.b as usize],
             out,
         );
     }
     true
+}
+
+/// Returns `true` iff assigning a value to local `dst` (`assign_dst = true`) is
+/// guaranteed infallible in Phase-1 (either an authoritative fast-assign local
+/// slot or an initialized mutable own/upvalue `BindingCell` with no dynamic
+/// scope, `eval`/`with`, global root, or unmaterialized `arguments` slot).
+#[inline]
+pub(super) fn can_infallible_assign_dst(
+    active: &ActiveFrameCache,
+    meta: FrameMeta<'_>,
+    dst: usize,
+) -> bool {
+    if active.fast_assign_slot_hot(dst) {
+        return true;
+    }
+    if dst >= 128 || meta.has_global_binding_root() {
+        return false;
+    }
+    let hf = meta.header_flags();
+    let bc = meta.bytecode();
+    if ((hf & crate::bytecode::frame_bank::LAZY_ARGUMENTS) != 0
+        && bc.binding_plan.arguments_slot == Some(dst))
+        || meta.direct_eval_with_stack()
+        || active.has_binding_scope()
+        || !meta.scope_cursor_is_none()
+        || bc.contains_direct_eval()
+        || bc.contains_with()
+    {
+        return false;
+    }
+    let Some(cell) = meta.local_upvalue_cell(dst) else {
+        return false;
+    };
+    let bit = 1_u128 << dst;
+    if (active.initialized_mutable_slots & bit) != 0 {
+        return true;
+    }
+    if !can_write_lexical_cell_raw(bc, hf, dst) || !cell.is_initialized() {
+        return false;
+    }
+    let m = cell.metadata();
+    m.kind == crate::binding::BindingKind::Lexical
+        && m.strict_write == crate::binding::WritePolicy::Mutable
+        && !m.deletable
+        && m.mutable
+}
+
+/// Writes `value` into `dst` after [`can_infallible_assign_dst`] succeeded.
+#[inline]
+pub(super) fn write_infallible_assign_dst(
+    regs: &mut [Value],
+    active: &ActiveFrameCache,
+    meta: FrameMeta<'_>,
+    dst: usize,
+    value: Value,
+) {
+    if active.fast_assign_slot_hot(dst) {
+        crate::diagnostics::count!(authoritative_assign_local_hits);
+        store_slot(&mut regs[dst], value);
+        return;
+    }
+    let cell = meta
+        .local_upvalue_cell(dst)
+        .expect("can_infallible_assign_dst verified local_upvalue_cell");
+    let bit = 1_u128 << dst;
+    if (active.initialized_mutable_slots & bit) != 0 {
+        cell.replace_initialized_mutable(value);
+    } else {
+        let ok = cell.try_replace_initialized_lexical(value).is_ok();
+        debug_assert!(ok, "can_infallible_assign_dst verified lexical mutability");
+    }
 }
 
 #[cfg_attr(debug_assertions, inline(never))]

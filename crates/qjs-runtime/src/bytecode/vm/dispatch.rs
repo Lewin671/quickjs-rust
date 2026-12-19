@@ -42,30 +42,55 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
         self,
         ctx: &unchecked::ExecCtx<'c>,
         mut frame: unchecked::ExecFrameRef<'s, 'c>,
-        regs: unchecked::RegWindow<'s, 'r>,
-        entry_active: unchecked::ActiveRef<'s, 'c>,
-        pc: Pc<'s>,
+        mut regs: unchecked::RegWindow<'s, 'r>,
+        mut active_ref: unchecked::ActiveRef<'s, 'c>,
+        mut pc: Pc<'s>,
     ) -> (usize, unchecked::SegmentTag, RegInst, usize) {
-        let exit = if SLOW {
-            run_frame_dispatch_slow(ctx, &mut frame, regs, entry_active, pc)
-        } else {
-            run_frame_dispatch_fast(ctx, &mut frame, regs, entry_active, pc)
-        };
-        let code = frame.code_ref();
-        let end_idx = ctx.frame_index(frame);
-        match exit {
-            unchecked::SegmentExit::Interrupt(target) => (
-                code.pc_index(target),
-                unchecked::SegmentTag::Interrupt,
-                RegInst::new(RegOp::Unreachable),
-                end_idx,
-            ),
-            unchecked::SegmentExit::Miss(after) => (
-                code.after_pc_index(after),
-                unchecked::SegmentTag::Miss,
-                code.inst_copy_prev(after),
-                end_idx,
-            ),
+        loop {
+            let exit = if SLOW {
+                run_frame_dispatch_slow(ctx, &mut frame, regs.reborrow(), active_ref, pc)
+            } else {
+                run_frame_dispatch_fast(ctx, &mut frame, regs.reborrow(), active_ref, pc)
+            };
+            let code = frame.code_ref();
+            match exit {
+                unchecked::SegmentExit::Interrupt(target) => {
+                    let end_idx = ctx.frame_index(frame);
+                    return (
+                        code.pc_index(target),
+                        unchecked::SegmentTag::Interrupt,
+                        RegInst::new(RegOp::Unreachable),
+                        end_idx,
+                    );
+                }
+                unchecked::SegmentExit::Miss(after) => {
+                    let inst = code.inst_copy_prev(after);
+                    if matches!(
+                        inst.op,
+                        RegOp::GetPropIndex
+                            | RegOp::UpdateLocal
+                            | RegOp::GetPropNamed
+                            | RegOp::GetThisPropNamed
+                            | RegOp::GetProp
+                    ) && let Some(next_pc) =
+                        code.resume_after(after, frame.bytecode().reg_code.insts.len())
+                    {
+                        frame.apply_regs(&mut regs);
+                        if try_handle_cold_segment_miss(frame, regs.reborrow(), &inst) {
+                            active_ref = frame.active_ref();
+                            pc = next_pc;
+                            continue;
+                        }
+                    }
+                    let end_idx = ctx.frame_index(frame);
+                    return (
+                        code.after_pc_index(after),
+                        unchecked::SegmentTag::Miss,
+                        inst,
+                        end_idx,
+                    );
+                }
+            }
         }
     }
 }
@@ -393,11 +418,8 @@ fn run_frame_dispatch_body<'s, 'r, 'c, const SLOW: bool>(
                                 let inst = fetched.narrow::<{ RegOp::GetPropIndex as u8 }>();
                                 crate::diagnostics::count!(dispatched_computed_property_ops);
                                 crate::diagnostics::count!(computed_property_reads);
-                                if inline_props::try_fast_get_index::<SLOW>(
-                                    regs.reborrow(),
-                                    frame,
-                                    inst,
-                                ) {
+                                if inline_props::try_fast_get_index::<SLOW>(&mut regs, active, inst)
+                                {
                                     break 'seq inst.step();
                                 }
                                 break 'dispatch;
@@ -673,10 +695,6 @@ fn run_frame_dispatch_body<'s, 'r, 'c, const SLOW: bool>(
                                 crate::diagnostics::count!(dispatched_numeric_ops);
                                 if inline_data::try_update_local_number::<SLOW>(
                                     &mut regs, active, inst, num_off,
-                                ) || inline_data::try_update_captured_local_number(
-                                    regs.reborrow(),
-                                    frame,
-                                    inst,
                                 ) {
                                     break 'seq inst.step();
                                 }
@@ -1157,6 +1175,22 @@ fn run_frame_dispatch_body<'s, 'r, 'c, const SLOW: bool>(
     }
     *frame_out = frame;
     unchecked::SegmentExit::Miss(pc.after_pc())
+}
+
+#[cold]
+#[inline(never)]
+fn try_handle_cold_segment_miss<'s, 'c>(
+    frame: unchecked::FrameRef<'s, 'c>,
+    regs: unchecked::RegWindow<'s, '_>,
+    raw: &RegInst,
+) -> bool {
+    match raw.op {
+        RegOp::UpdateLocal => inline_data::try_update_captured_local_number_raw(regs, frame, raw),
+        RegOp::GetPropIndex | RegOp::GetPropNamed | RegOp::GetThisPropNamed | RegOp::GetProp => {
+            inline_props::try_fast_get_cold_miss(regs, frame, raw)
+        }
+        _ => false,
+    }
 }
 
 /// Out-of-line 3-GPR helper for `RegOp::CallResolvedGuardedMathUnary`, covering

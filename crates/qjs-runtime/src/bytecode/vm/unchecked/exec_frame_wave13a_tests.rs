@@ -50,18 +50,29 @@ fn wave13a_lazy_arguments_orthogonal_inline_cells_and_phase1_helpers_under_miri(
             let f = () => c;
             return f() + ":" + (arguments[5] === undefined);
         }
+        function capturedAssignDst() {
+            "use strict";
+            let len = 0, first = 0, elem = 0, i = 1, base = 0;
+            let readAll = () => len + ":" + first + ":" + elem + ":" + i + ":" + base;
+            len = arguments.length;
+            first = arguments[0];
+            elem = arguments[i];
+            base = this.x;
+            return readAll();
+        }
         strictMix(2, 3, 4)
             + "|" + sloppyUncapturedParam(1, 5)
             + "|" + sloppyCapturedParam(1)
             + "|" + arrowCapturesArguments(8, 9)
             + "|" + demoteLazyAndInlineCells(false, 7)
             + "|" + demoteLazyAndInlineCells(true, 7)
-            + "|" + oobFallback(7);
+            + "|" + oobFallback(7)
+            + "|" + ({ x: 5, f: capturedAssignDst }).f(11, 22);
     "#;
     let (res, _, _) = eval_under_miri(src, 128);
     assert_eq!(
         res.expect("wave13a orthogonal lazy_arguments + inline_cells under Miri"),
-        Value::string_from_utf8("14:2:3:4:4|18:11|9:9|10|10:2|17:2|1:true")
+        Value::string_from_utf8("14:2:3:4:4|18:11|9:9|10|10:2|17:2|1:true|2:11:22:1:5")
     );
 }
 
