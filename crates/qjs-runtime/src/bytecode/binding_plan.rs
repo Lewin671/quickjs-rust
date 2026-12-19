@@ -80,6 +80,9 @@ pub(super) struct BindingPlan {
     /// `arguments` / mapped parameters, realm lexicals, direct-eval roots, and
     /// module live bindings). Populated after `link_children` + `finalize_ops`.
     pub(super) escaping_slots: Vec<usize>,
+    /// Own slots captured directly by nested functions or class elements
+    /// (excluding synthetic `arguments_slot` / sloppy mapped-parameter entries).
+    pub(super) closure_captured_slots: Vec<usize>,
     /// Bitmask of non-escaping, non-hoisted, non-parameter block/loop lexical
     /// slots `< 128` whose TDZ state is provably unobservable along every
     /// reachable CFG path and never cleared by exception-handler cleanup.
@@ -179,6 +182,7 @@ impl BindingPlan {
             initial_slots,
             cell_slots,
             escaping_slots: Vec::new(),
+            closure_captured_slots: Vec::new(),
             preinit_non_tdz_mask: 0,
             dynamic_cell_slots,
             sloppy_global_slots: bytecode
@@ -312,27 +316,44 @@ impl BindingPlan {
         use super::binding_captures::CaptureRoute;
 
         let mut escaping = self.cell_slots.clone();
-        let record_child =
-            |escaping: &mut Vec<usize>, child: &Bytecode, lexical_captures: &[(String, usize)]| {
-                for &(_, slot) in lexical_captures {
-                    escaping.push(slot);
+        let mut closure_captured = Vec::new();
+        let record_child = |escaping: &mut Vec<usize>,
+                            closure_captured: &mut Vec<usize>,
+                            child: &Bytecode,
+                            lexical_captures: &[(String, usize)]| {
+            for &(_, slot) in lexical_captures {
+                escaping.push(slot);
+                closure_captured.push(slot);
+            }
+            for route in &child.binding_plan.received {
+                if let CaptureRoute::ParentLocal(slot) = *route {
+                    escaping.push(slot.0);
+                    closure_captured.push(slot.0);
                 }
-                for route in &child.binding_plan.received {
-                    if let CaptureRoute::ParentLocal(slot) = *route {
-                        escaping.push(slot.0);
-                    }
-                }
-            };
-        let record_private = |escaping: &mut Vec<usize>, def: &ClassPrivateElementDef| match def {
+            }
+        };
+        let record_private = |escaping: &mut Vec<usize>,
+                              closure_captured: &mut Vec<usize>,
+                              def: &ClassPrivateElementDef| match def {
             ClassPrivateElementDef::Field { initializer, .. } => {
                 if let Some(init) = initializer {
-                    record_child(escaping, &init.bytecode, &init.lexical_captures);
+                    record_child(
+                        escaping,
+                        closure_captured,
+                        &init.bytecode,
+                        &init.lexical_captures,
+                    );
                 }
             }
             ClassPrivateElementDef::Method { def, .. }
             | ClassPrivateElementDef::Getter { def, .. }
             | ClassPrivateElementDef::Setter { def, .. } => {
-                record_child(escaping, &def.bytecode, &def.lexical_captures);
+                record_child(
+                    escaping,
+                    closure_captured,
+                    &def.bytecode,
+                    &def.lexical_captures,
+                );
             }
         };
 
@@ -342,43 +363,66 @@ impl BindingPlan {
                     bytecode,
                     lexical_captures,
                     ..
-                } => record_child(&mut escaping, bytecode, lexical_captures),
+                } => record_child(
+                    &mut escaping,
+                    &mut closure_captured,
+                    bytecode,
+                    lexical_captures,
+                ),
                 Op::NewClass { definition } => {
                     if let Some(slot) = definition.name_slot {
                         escaping.push(slot);
+                        closure_captured.push(slot);
                     }
                     record_child(
                         &mut escaping,
+                        &mut closure_captured,
                         &definition.constructor.bytecode,
                         &definition.constructor.lexical_captures,
                     );
                     for element in &definition.elements {
                         match element {
                             ClassElementDef::Method(def) => {
-                                record_child(&mut escaping, &def.bytecode, &def.lexical_captures);
+                                record_child(
+                                    &mut escaping,
+                                    &mut closure_captured,
+                                    &def.bytecode,
+                                    &def.lexical_captures,
+                                );
                             }
                             ClassElementDef::Field(def) => {
                                 if let Some(init) = &def.initializer {
                                     record_child(
                                         &mut escaping,
+                                        &mut closure_captured,
                                         &init.bytecode,
                                         &init.lexical_captures,
                                     );
                                 }
                             }
                             ClassElementDef::StaticBlock(def) => {
-                                record_child(&mut escaping, &def.bytecode, &def.lexical_captures);
+                                record_child(
+                                    &mut escaping,
+                                    &mut closure_captured,
+                                    &def.bytecode,
+                                    &def.lexical_captures,
+                                );
                             }
-                            ClassElementDef::Private(def) => record_private(&mut escaping, def),
+                            ClassElementDef::Private(def) => {
+                                record_private(&mut escaping, &mut closure_captured, def);
+                            }
                         }
                     }
                     for def in &definition.private_elements {
-                        record_private(&mut escaping, def);
+                        record_private(&mut escaping, &mut closure_captured, def);
                     }
                 }
                 _ => {}
             }
         }
+        closure_captured.sort_unstable();
+        closure_captured.dedup();
+        self.closure_captured_slots = closure_captured;
 
         if let Some(slot) = self.arguments_slot {
             escaping.push(slot);

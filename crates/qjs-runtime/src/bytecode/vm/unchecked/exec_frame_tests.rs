@@ -1959,3 +1959,6 @@ fn wave11_typed_array_phase1_and_t4_fast_path() {
         Ok(Value::string_from_utf8("30|54|12|99|77|1|true|1,2,3,4,5"))
     );
 }
+
+#[path = "exec_frame_wave13a_tests.rs"]
+mod wave13a_tests;

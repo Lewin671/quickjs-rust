@@ -19,6 +19,14 @@ use crate::bytecode::reg_code::{
     NamedGetSite,
 };
 
+#[path = "inline_props_lazy.rs"]
+mod lazy;
+
+use lazy::{
+    read_computed_number_prop_fallback, try_fast_get_index_captured_local,
+    try_fast_get_prop_captured,
+};
+
 #[inline(always)]
 fn regs_src_dst_mut(regs: &mut [Value], src: usize, dst: usize) -> (&Value, &mut Value) {
     debug_assert_ne!(src, dst);
@@ -156,6 +164,18 @@ fn try_fast_get_named_captured_local(
         )
         .then_some(out)
     }) else {
+        if site.is_length
+            && (meta.header_flags() & crate::bytecode::frame_bank::LAZY_ARGUMENTS) != 0
+            && meta.bytecode().binding_plan.arguments_slot == Some(slot)
+        {
+            let num_regs = usize::from(meta.bytecode().reg_code.num_registers);
+            let argc = regs.len().saturating_sub(num_regs);
+            store_number_slot(&mut regs[dst], argc as f64);
+            if assign_dst {
+                crate::diagnostics::count!(authoritative_assign_local_hits);
+            }
+            return true;
+        }
         return false;
     };
     store_slot(&mut regs[dst], out);
@@ -1660,15 +1680,16 @@ fn try_fast_set_typed_array_prop(
 }
 
 #[inline(never)]
-pub(super) fn try_fast_get_index<'s, const SLOW: bool>(
-    regs: &mut RegWindow<'s, '_>,
-    active: &ActiveFrameCache,
-    inst: OpInst<'s, '_, { RegOp::GetPropIndex as u8 }>,
+pub(super) fn try_fast_get_index<'s, 'c, const SLOW: bool>(
+    mut regs: RegWindow<'s, '_>,
+    frame: super::unchecked::FrameRef<'s, 'c>,
+    inst: OpInst<'s, 'c, { RegOp::GetPropIndex as u8 }>,
 ) -> bool {
     let index = inst.imm_usize();
     if index >= crate::value::MAX_DENSE_STORAGE_LENGTH {
         return false;
     }
+    let active = frame.active_ref().get();
     let dst = inst.reg_a();
     let flags = inst.flags();
     let assign_dst = (flags & FLAG_DST_ASSIGN_LOCAL) != 0;
@@ -1692,7 +1713,16 @@ pub(super) fn try_fast_get_index<'s, const SLOW: bool>(
             } else {
                 cold_if_fast::<SLOW>();
                 if !active.fast_read_slot_hot(slot.idx()) {
-                    return false;
+                    let tables = frame.tables();
+                    return try_fast_get_index_captured_local(
+                        regs.as_slice_mut(&tables),
+                        active,
+                        frame.meta(),
+                        dst.idx(),
+                        slot.idx(),
+                        index,
+                        assign_dst,
+                    );
                 }
             }
             (slot, None)
@@ -1729,122 +1759,6 @@ pub(super) fn try_fast_get_index<'s, const SLOW: bool>(
     }
     store_slot(regs.get_mut(dst), value);
     true
-}
-
-#[cold]
-#[inline(never)]
-fn read_computed_number_prop_fallback(
-    realm: &Realm,
-    domain: &crate::property::atom::AtomDomain,
-    obj_ref: &Value,
-    index: usize,
-) -> Option<Value> {
-    match obj_ref.view() {
-        crate::ValueView::Array(elements) => (elements.index_is_absent(index)
-            && realm_array_has_no_index_hazard(realm, elements))
-        .then_some(Value::undefined()),
-        crate::ValueView::Object(object) => {
-            if index <= crate::property::atom::SMALL_INT_KEY_MAX as usize
-                && let Some(key_js) = domain.small_int_string(index as i32)
-            {
-                object.read_computed_string_prop_fast(&key_js)
-            } else {
-                None
-            }
-        }
-        _ => None,
-    }
-}
-
-#[inline(always)]
-fn read_computed_prop_refs(
-    realm: &Realm,
-    domain: &crate::property::atom::AtomDomain,
-    obj_ref: &Value,
-    key_ref: &Value,
-) -> Option<Value> {
-    match key_ref.view() {
-        crate::ValueView::Number(number) => {
-            let index = array_index_from_number(number)?;
-            if index >= crate::value::MAX_DENSE_STORAGE_LENGTH {
-                return None;
-            }
-            match obj_ref.view() {
-                crate::ValueView::Array(elements) => elements
-                    .direct_dense_index_value(index)
-                    .or_else(|| read_computed_number_prop_fallback(realm, domain, obj_ref, index)),
-                crate::ValueView::Object(object) => {
-                    crate::typed_array::try_read_index_value_fast(object, index).or_else(|| {
-                        read_computed_number_prop_fallback(realm, domain, obj_ref, index)
-                    })
-                }
-                crate::ValueView::String(text) => text
-                    .unit_at(index)
-                    .map(|u| Value::string(crate::JsString::from_code_unit(u))),
-                _ => None,
-            }
-        }
-        crate::ValueView::String(name) => match obj_ref.view() {
-            crate::ValueView::Object(receiver) => receiver.read_computed_string_prop_fast(name),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-#[cold]
-#[inline(never)]
-fn try_fast_get_prop_captured(
-    regs: &mut [Value],
-    active: &ActiveFrameCache,
-    meta: FrameMeta<'_>,
-    dst: u16,
-    obj_reg: u16,
-    key_reg: u16,
-    flags: u8,
-) -> bool {
-    let obj_is_local = (flags & 0x01) != 0;
-    let key_is_local = (flags & 0x02) != 0;
-    let assign_dst = (flags & 0x80) != 0;
-    let key_captured =
-        key_is_local && (key_reg >= 128 || (active.fast_read_locals & (1_u128 << key_reg)) == 0);
-    let obj_captured =
-        obj_is_local && (obj_reg >= 128 || (active.fast_read_locals & (1_u128 << obj_reg)) == 0);
-    let value = if obj_captured && !key_captured {
-        with_captured_local_ref(active, meta, obj_reg as usize, |obj_ref| {
-            read_computed_prop_refs(
-                meta.realm(),
-                meta.domain(),
-                obj_ref,
-                &regs[key_reg as usize],
-            )
-        })
-    } else if !obj_captured && key_captured {
-        with_captured_local_ref(active, meta, key_reg as usize, |key_ref| {
-            read_computed_prop_refs(
-                meta.realm(),
-                meta.domain(),
-                &regs[obj_reg as usize],
-                key_ref,
-            )
-        })
-    } else {
-        None
-    };
-    if let Some(value) = value {
-        if !key_is_local && dst != key_reg {
-            clear_slot(&mut regs[key_reg as usize]);
-        }
-        if !obj_is_local && dst != obj_reg {
-            clear_slot(&mut regs[obj_reg as usize]);
-        }
-        if assign_dst {
-            crate::diagnostics::count!(authoritative_assign_local_hits);
-        }
-        store_slot(&mut regs[dst as usize], value);
-        return true;
-    }
-    false
 }
 
 #[inline(never)]

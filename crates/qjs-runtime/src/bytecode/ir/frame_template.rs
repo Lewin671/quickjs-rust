@@ -201,15 +201,26 @@ impl FrameTemplate {
             .any(|inst| inst.op == RegOp::ClearLocal);
 
         // Determine lazy-arguments eligibility (orthogonal to inline cells).
+        // When `creates_capturing` is true, require that `arguments` itself is
+        // not captured by a nested closure, and in sloppy mode (mapped
+        // arguments) that no mapped formal parameter is captured into an inline cell.
         let lazy_arguments_slot = if bc.cached_needs_arguments_object
             && !has_dynamic_scope
             && !has_super
-            && !creates_capturing
             && bc.has_direct_seedable_parameters()
             && bc.binding_plan.arguments_body_copy.is_none()
             && bc.binding_plan.prologue_end.is_none()
             && let Some(arg_slot) = bc.binding_plan.arguments_slot
             && arg_slot < u128::BITS as usize
+            && !bc.binding_plan.closure_captured_slots.contains(&arg_slot)
+            && (bc.is_strict()
+                || bc
+                    .binding_plan
+                    .parameters
+                    .mapped_slots
+                    .iter()
+                    .flatten()
+                    .all(|ps| !bc.binding_plan.closure_captured_slots.contains(ps)))
         {
             Some(arg_slot as u16)
         } else {
@@ -234,32 +245,47 @@ impl FrameTemplate {
             && !has_dynamic_scope
             && !has_super
             && !has_fresh_iter_scope
-            && !bc.cached_needs_arguments_object
+            && (!bc.cached_needs_arguments_object || lazy_arguments_slot.is_some())
             && bc.binding_plan.prologue_end.is_none()
             && bc.has_direct_seedable_parameters()
         {
+            let lazy_arg_usize = lazy_arguments_slot.map(usize::from);
+            let is_uncaptured_lazy_mapped = |s: usize| {
+                lazy_arg_usize.is_some()
+                    && !bc.binding_plan.closure_captured_slots.contains(&s)
+                    && bc.binding_plan.parameters.mapped_slots.contains(&Some(s))
+            };
             let own_escaping: Vec<usize> = bc
                 .binding_plan
                 .escaping_slots
                 .iter()
                 .copied()
                 .filter(|&s| {
-                    bc.locals.get(s).is_some_and(|l| {
-                        !l.compiler_temporary
-                            && !l.is_received_upvalue()
-                            && !l.sloppy_global_fallback
-                    })
+                    lazy_arg_usize != Some(s)
+                        && !is_uncaptured_lazy_mapped(s)
+                        && bc.locals.get(s).is_some_and(|l| {
+                            !l.compiler_temporary
+                                && !l.is_received_upvalue()
+                                && !l.sloppy_global_fallback
+                        })
                 })
                 .collect();
-            if own_escaping.is_empty() && bc.binding_plan.cell_slots.is_empty() {
+            let own_cell_slots: Vec<usize> = bc
+                .binding_plan
+                .cell_slots
+                .iter()
+                .copied()
+                .filter(|&s| lazy_arg_usize != Some(s))
+                .collect();
+            if own_escaping.is_empty() && own_cell_slots.is_empty() {
                 only_upvalue_captures = true;
             } else if !has_sloppy_global_fallback
                 && !own_escaping.is_empty()
                 && own_escaping.len() <= MAX_INLINE_CELL_SLOTS
-                && own_escaping.len() == bc.binding_plan.cell_slots.len()
+                && own_escaping.len() == own_cell_slots.len()
                 && own_escaping
                     .iter()
-                    .zip(&bc.binding_plan.cell_slots)
+                    .zip(&own_cell_slots)
                     .all(|(a, b)| a == b)
             {
                 let all_scope0_ok = own_escaping.iter().all(|&s| {

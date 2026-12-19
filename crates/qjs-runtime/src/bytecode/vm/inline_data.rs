@@ -759,6 +759,67 @@ pub(super) fn try_update_local_number<'s, const SLOW: bool>(
     false
 }
 
+#[cold]
+#[inline(never)]
+pub(super) fn try_update_captured_local_number<'s, 'c>(
+    mut regs: RegWindow<'s, '_>,
+    frame: FrameRef<'s, 'c>,
+    inst: OpInst<'s, 'c, { RegOp::UpdateLocal as u8 }>,
+) -> bool {
+    let active = frame.active_ref().get();
+    let slot = inst.reg_a().idx();
+    if active.active_reference_count != 0 || slot >= 128 {
+        return false;
+    }
+    let meta = frame.meta();
+    let hf = meta.header_flags();
+    if (hf & crate::bytecode::frame_bank::PROMOTED_GLOBALS) != 0
+        || meta.direct_eval_with_stack()
+        || active.has_binding_scope()
+        || !meta.scope_cursor_is_none()
+    {
+        return false;
+    }
+    let Some(cell) = meta.local_upvalue_cell(slot) else {
+        return false;
+    };
+    let flags = inst.flags();
+    let delta = if (flags & FLAG_UPDATE_OP_MASK) == 0 {
+        1.0
+    } else {
+        -1.0
+    };
+    let bit = 1_u128 << slot;
+    let use_init_mut = (active.initialized_mutable_slots & bit) != 0;
+    if !use_init_mut && !can_write_lexical_cell_raw(meta.bytecode(), hf, slot) {
+        return false;
+    }
+    let Some(old) = cell.with_value(|v| v.as_number()).flatten() else {
+        return false;
+    };
+    let updated = if use_init_mut {
+        cell.try_update_initialized_mutable_number(delta)
+    } else {
+        cell.try_update_lexical_number(delta)
+    };
+    if !updated {
+        return false;
+    }
+    if let Some(dst) = inst.update_local_dst() {
+        let out = if (flags & FLAG_UPDATE_POSTFIX) != 0 {
+            old
+        } else {
+            old + delta
+        };
+        let tables = frame.tables();
+        crate::bytecode::frame_bank::store_number_slot(
+            &mut regs.as_slice_mut(&tables)[dst.idx()],
+            out,
+        );
+    }
+    true
+}
+
 #[cfg_attr(debug_assertions, inline(never))]
 #[cfg_attr(not(debug_assertions), inline(always))]
 pub(super) fn try_number_unary<'s, const SLOW: bool>(

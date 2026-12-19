@@ -393,8 +393,11 @@ fn run_frame_dispatch_body<'s, 'r, 'c, const SLOW: bool>(
                                 let inst = fetched.narrow::<{ RegOp::GetPropIndex as u8 }>();
                                 crate::diagnostics::count!(dispatched_computed_property_ops);
                                 crate::diagnostics::count!(computed_property_reads);
-                                if inline_props::try_fast_get_index::<SLOW>(&mut regs, active, inst)
-                                {
+                                if inline_props::try_fast_get_index::<SLOW>(
+                                    regs.reborrow(),
+                                    frame,
+                                    inst,
+                                ) {
                                     break 'seq inst.step();
                                 }
                                 break 'dispatch;
@@ -670,6 +673,10 @@ fn run_frame_dispatch_body<'s, 'r, 'c, const SLOW: bool>(
                                 crate::diagnostics::count!(dispatched_numeric_ops);
                                 if inline_data::try_update_local_number::<SLOW>(
                                     &mut regs, active, inst, num_off,
+                                ) || inline_data::try_update_captured_local_number(
+                                    regs.reborrow(),
+                                    frame,
+                                    inst,
                                 ) {
                                     break 'seq inst.step();
                                 }
