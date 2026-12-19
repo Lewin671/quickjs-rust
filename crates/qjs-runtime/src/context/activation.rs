@@ -174,6 +174,28 @@ impl ActivationContext {
             }
         }
     }
+
+    pub(crate) fn release_into(self, pending: &mut Vec<crate::Value>) {
+        self.call.release_into(pending);
+        if let Some(scopes) = self.scopes {
+            if let Some(cursor) = scopes.cursor {
+                cursor.release_into(pending);
+            }
+            if let Some(entry) = scopes.entry {
+                ScopeLease::release_into(entry, pending);
+            }
+            if let Some(saved) = scopes.saved_references {
+                for (_, reference) in saved {
+                    reference.release_into(pending);
+                }
+            }
+        }
+        if let Some(creation) = Rc::into_inner(self.creation)
+            && let Some(private) = creation.private
+        {
+            private.release_into(pending);
+        }
+    }
 }
 
 #[cfg(test)]

@@ -115,6 +115,9 @@ impl Compiler {
             compiler.source_is_wtf16 = self.source_is_wtf16;
             compiler.source_may_contain_eval = self.source_may_contain_eval;
             compiler.enclosing_dynamic_scope = child_enclosing_dynamic;
+            compiler.stack_window = self.stack_window;
+            compiler.compile_anchor = self.compile_anchor;
+            compiler.compile_depth = self.compile_depth.saturating_add(1);
             compiler.compile_function(params, body)?
         };
         // An arrow inherits arguments only if its compiled operations can reach

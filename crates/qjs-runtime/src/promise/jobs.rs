@@ -33,46 +33,51 @@ pub(crate) enum PromiseJob {
 }
 
 impl PromiseJob {
-    pub(crate) fn defer_children(&mut self, pending: &mut Vec<Value>) {
-        use crate::value::teardown::defer_if_last;
+    pub(crate) fn defer_children(self, pending: &mut Vec<Value>) {
+        use crate::value::teardown::{defer_if_last, defer_object_if_last};
         match self {
-            Self::Reaction { reaction, argument } => {
+            Self::Reaction {
+                mut reaction,
+                mut argument,
+            } => {
                 defer_if_last(&mut reaction.handler, pending);
-                match &mut reaction.target {
+                match reaction.target {
                     PromiseReactionTarget::NativePromise(promise) => {
-                        let mut v = Value::object(promise.clone());
-                        defer_if_last(&mut v, pending);
+                        defer_object_if_last(promise, pending);
                     }
-                    PromiseReactionTarget::Functions { resolve, reject } => {
-                        defer_if_last(resolve, pending);
-                        defer_if_last(reject, pending);
+                    PromiseReactionTarget::Functions {
+                        mut resolve,
+                        mut reject,
+                    } => {
+                        defer_if_last(&mut resolve, pending);
+                        defer_if_last(&mut reject, pending);
                     }
                 }
-                defer_if_last(argument, pending);
+                defer_if_last(&mut argument, pending);
             }
             Self::Thenable {
                 capability,
-                thenable,
-                then,
+                mut thenable,
+                mut then,
             } => {
-                let mut v = Value::object(capability.clone());
-                defer_if_last(&mut v, pending);
-                defer_if_last(thenable, pending);
-                defer_if_last(then, pending);
+                defer_object_if_last(capability, pending);
+                defer_if_last(&mut thenable, pending);
+                defer_if_last(&mut then, pending);
             }
             Self::DynamicImport {
-                resolve, reject, ..
+                mut resolve,
+                mut reject,
+                ..
             } => {
-                defer_if_last(resolve, pending);
-                defer_if_last(reject, pending);
+                defer_if_last(&mut resolve, pending);
+                defer_if_last(&mut reject, pending);
             }
             Self::AsyncDisposeSettle {
                 result_promise,
-                rejection,
+                mut rejection,
             } => {
-                let mut v = Value::object(result_promise.clone());
-                defer_if_last(&mut v, pending);
-                if let Some(rejection) = rejection {
+                defer_object_if_last(result_promise, pending);
+                if let Some(rejection) = &mut rejection {
                     defer_if_last(rejection, pending);
                 }
             }

@@ -16,7 +16,7 @@ use crate::{
 use super::namespace::{empty_namespace, populate_namespace};
 use super::records::{
     DEFAULT_BINDING, ImportName, LocalExportEntry, ModuleKind, ModuleRecord, ModuleRequest,
-    NAMESPACE_BINDING, build_record,
+    NAMESPACE_BINDING, build_record_with_stack_window,
 };
 use super::resolver::ModuleResolver;
 
@@ -219,6 +219,30 @@ impl ModuleGraph {
         result
     }
 
+    fn check_graph_stack(&self) -> Result<(), RuntimeError> {
+        self.realm
+            .group()
+            .stack_policy()
+            .check_call_entry_in_realm(&self.realm)
+    }
+
+    fn check_link_stack(&self) -> Result<(), LinkError> {
+        self.check_graph_stack().map_err(|error| LinkError {
+            kind: LinkErrorKind::Runtime,
+            message: error.message,
+            thrown: error.thrown,
+        })
+    }
+
+    fn parse_module_record(&self, source: &str) -> Result<ModuleRecord, LinkError> {
+        let stack_window = self.realm.group().stack_policy().active_stack_window();
+        build_record_with_stack_window(source, stack_window).map_err(|error| LinkError {
+            kind: LinkErrorKind::Parse,
+            message: error.message,
+            thrown: None,
+        })
+    }
+
     /// Loads, links, and evaluates the module reached by resolving `specifier`
     /// from `referrer`, returning its namespace object. Reuses any module
     /// already present in the graph so the same key yields the same namespace.
@@ -242,11 +266,7 @@ impl ModuleGraph {
         if !self.modules.contains_key(&key) {
             match kind {
                 ModuleKind::SourceText => {
-                    let record = build_record(&resolved.source).map_err(|message| LinkError {
-                        kind: LinkErrorKind::Parse,
-                        message,
-                        thrown: None,
-                    })?;
+                    let record = self.parse_module_record(&resolved.source)?;
                     self.insert_and_load_dependencies(key.clone(), record, resolver)?;
                 }
                 ModuleKind::Bytes => self.insert_bytes_module(key.clone(), resolved.bytes),
@@ -289,11 +309,7 @@ impl ModuleGraph {
         source: &str,
         resolver: &mut dyn ModuleResolver,
     ) -> Result<String, LinkError> {
-        let record = build_record(source).map_err(|message| LinkError {
-            kind: LinkErrorKind::Parse,
-            message,
-            thrown: None,
-        })?;
+        let record = self.parse_module_record(source)?;
         let key = specifier.to_owned();
         self.insert_and_load_dependencies(key.clone(), record, resolver)?;
         Ok(key)
@@ -305,17 +321,24 @@ impl ModuleGraph {
         record: ModuleRecord,
         resolver: &mut dyn ModuleResolver,
     ) -> Result<(), LinkError> {
+        self.check_link_stack()?;
         if self.modules.contains_key(&key) {
             return Ok(());
         }
-        let compiled =
-            std::rc::Rc::new(bytecode::compile_module(&record.body).map_err(|error| {
-                LinkError {
-                    kind: LinkErrorKind::Syntax,
+        let stack_window = self.realm.group().stack_policy().active_stack_window();
+        let compiled = std::rc::Rc::new(
+            bytecode::compile_module_with_stack_window(&record.body, stack_window).map_err(
+                |error| LinkError {
+                    kind: if error.message.starts_with("RangeError:") {
+                        LinkErrorKind::Runtime
+                    } else {
+                        LinkErrorKind::Syntax
+                    },
                     message: error.message,
                     thrown: error.thrown,
-                }
-            })?);
+                },
+            )?,
+        );
         let live_lexical = DynamicBindings::new();
         let imports: Vec<_> = record
             .import_entries
@@ -360,12 +383,7 @@ impl ModuleGraph {
             }
             match request.kind {
                 ModuleKind::SourceText => {
-                    let dep_record =
-                        build_record(&resolved.source).map_err(|message| LinkError {
-                            kind: LinkErrorKind::Parse,
-                            message,
-                            thrown: None,
-                        })?;
+                    let dep_record = self.parse_module_record(&resolved.source)?;
                     self.insert_and_load_dependencies(resolved_key, dep_record, resolver)?;
                 }
                 ModuleKind::Bytes => self.insert_bytes_module(resolved_key, resolved.bytes),
@@ -450,6 +468,7 @@ impl ModuleGraph {
     /// Links the graph rooted at `key`: validates that every import resolves to
     /// an exporting binding (or namespace) and that no star export is ambiguous.
     pub(super) fn link(&mut self, key: &str) -> Result<(), LinkError> {
+        self.check_link_stack()?;
         match self.status(key) {
             Status::Linking | Status::Linked | Status::Evaluating | Status::Evaluated => {
                 return Ok(());
@@ -507,6 +526,7 @@ impl ModuleGraph {
         name: &JsString,
         visited: &mut Vec<(String, JsString)>,
     ) -> Result<Option<ResolvedExport>, LinkError> {
+        self.check_link_stack()?;
         let probe = (key.to_owned(), name.clone());
         if visited.contains(&probe) {
             // A cycle in star resolution: this path contributes no binding.
@@ -589,6 +609,7 @@ impl ModuleGraph {
         drain: bool,
         mark_static: bool,
     ) -> Result<(), RuntimeError> {
+        self.check_graph_stack()?;
         if mark_static {
             self.modules
                 .get_mut(key)
@@ -866,29 +887,32 @@ impl ModuleGraph {
     /// contributed by `export * from` targets, excluding `default` from star
     /// aggregation.
     fn export_names(&self, key: &str, visited: &mut Vec<String>) -> Vec<JsString> {
-        if visited.contains(&key.to_owned()) {
-            return Vec::new();
-        }
-        visited.push(key.to_owned());
-        let module = &self.modules[key];
         let mut names = Vec::new();
         let push = |name: &JsString, names: &mut Vec<JsString>| {
             if !names.iter().any(|existing| existing == name) {
                 names.push(name.clone());
             }
         };
-        for local in &module.record.local_exports {
-            push(&local.export_name, &mut names);
-        }
-        for indirect in &module.record.indirect_exports {
-            push(&indirect.export_name, &mut names);
-        }
-        for star in &module.record.star_exports {
-            let target = self.resolved_source_text(key, star);
-            for name in self.export_names(&target, visited) {
-                if !name.eq_str("default") {
-                    push(&name, &mut names);
+        let mut stack = vec![(key.to_owned(), true)];
+        while let Some((current_key, is_root)) = stack.pop() {
+            if visited.contains(&current_key) {
+                continue;
+            }
+            visited.push(current_key.clone());
+            let module = &self.modules[&current_key];
+            for local in &module.record.local_exports {
+                if is_root || !local.export_name.eq_str("default") {
+                    push(&local.export_name, &mut names);
                 }
+            }
+            for indirect in &module.record.indirect_exports {
+                if is_root || !indirect.export_name.eq_str("default") {
+                    push(&indirect.export_name, &mut names);
+                }
+            }
+            for star in module.record.star_exports.iter().rev() {
+                let target = self.resolved_source_text(&current_key, star);
+                stack.push((target, false));
             }
         }
         names

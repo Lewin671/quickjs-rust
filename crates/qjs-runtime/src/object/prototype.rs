@@ -95,30 +95,38 @@ pub(crate) fn ordinary_set_prototype_of(
     env: &crate::context::Context<'_>,
 ) -> Result<bool, RuntimeError> {
     let prototype = prototype_slot_from_value(prototype, "Object.setPrototypeOf", env)?;
-    Ok(match target.view() {
-        crate::ValueView::Object(object) if symbol::is_symbol_primitive(object) => true,
-        crate::ValueView::Object(object) => object.set_prototype_slot(prototype).is_ok(),
-        crate::ValueView::Map(map) => map.object().set_prototype_slot(prototype).is_ok(),
-        crate::ValueView::Set(set) => set.object().set_prototype_slot(prototype).is_ok(),
-        crate::ValueView::Proxy(proxy) => {
-            return ordinary_set_prototype_of(&proxy.target(), prototype_to_value(prototype), env);
+    let mut current = target.clone();
+    loop {
+        match current.into_owned() {
+            crate::ValueOwned::Object(object) if symbol::is_symbol_primitive(&object) => {
+                return Ok(true);
+            }
+            crate::ValueOwned::Object(object) => {
+                return Ok(object.set_prototype_slot(prototype).is_ok());
+            }
+            crate::ValueOwned::Map(map) => {
+                return Ok(map.object_ref().set_prototype_slot(prototype).is_ok());
+            }
+            crate::ValueOwned::Set(set) => {
+                return Ok(set.object_ref().set_prototype_slot(prototype).is_ok());
+            }
+            crate::ValueOwned::Proxy(proxy) => {
+                current = proxy.target();
+            }
+            crate::ValueOwned::Array(elements) => {
+                return Ok(elements.set_prototype_slot(prototype).is_ok());
+            }
+            crate::ValueOwned::Function(function) => {
+                return Ok(function.set_internal_prototype_slot(prototype).is_ok());
+            }
+            crate::ValueOwned::String(_)
+            | crate::ValueOwned::Number(_)
+            | crate::ValueOwned::BigInt(_)
+            | crate::ValueOwned::Boolean(_)
+            | crate::ValueOwned::Null
+            | crate::ValueOwned::Undefined => return Ok(true),
         }
-        crate::ValueView::Array(elements) => elements.set_prototype_slot(prototype).is_ok(),
-        crate::ValueView::Function(function) => {
-            function.set_internal_prototype_slot(prototype).is_ok()
-        }
-        crate::ValueView::String(_)
-        | crate::ValueView::Number(_)
-        | crate::ValueView::BigInt(_)
-        | crate::ValueView::Boolean(_) => true,
-        crate::ValueView::Null | crate::ValueView::Undefined => true,
-    })
-}
-
-fn prototype_to_value(prototype: Option<crate::Prototype>) -> Value {
-    prototype
-        .map(|prototype| prototype.to_value())
-        .unwrap_or(Value::null())
+    }
 }
 
 pub(crate) fn native_object_set_prototype_of(
@@ -575,7 +583,11 @@ pub(crate) fn native_object_prototype_is_prototype_of(
             message: "isPrototypeOf called on non-object".to_owned(),
         });
     }
+    let mut hops: u32 = 0;
     loop {
+        if hops != 0 && (hops & 0xff) == 0 {
+            env.poll_interrupt()?;
+        }
         target = immediate_prototype_value(target, env)?;
         if matches!(target.view(), crate::ValueView::Null) {
             return Ok(Value::boolean(false));
@@ -583,6 +595,7 @@ pub(crate) fn native_object_prototype_is_prototype_of(
         if target.same_value(&this_value) {
             return Ok(Value::boolean(true));
         }
+        hops = hops.wrapping_add(1);
     }
 }
 

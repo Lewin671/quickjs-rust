@@ -27,51 +27,59 @@ pub(crate) fn value_is_extensible(
 /// Ordinary `[[IsExtensible]]` that never invokes traps; used as the Proxy
 /// `isExtensible` trap forward and for invariant checks against the target.
 pub(crate) fn ordinary_value_is_extensible(value: &Value) -> bool {
-    match value.view() {
-        crate::ValueView::Object(object) => object.is_extensible(),
-        crate::ValueView::Map(map) => map.object().is_extensible(),
-        crate::ValueView::Set(set) => set.object().is_extensible(),
-        crate::ValueView::Array(elements) => elements.is_extensible(),
-        crate::ValueView::Function(function) => function.is_extensible(),
-        crate::ValueView::Proxy(proxy) => ordinary_value_is_extensible(&proxy.target()),
-        crate::ValueView::String(_)
-        | crate::ValueView::Number(_)
-        | crate::ValueView::BigInt(_)
-        | crate::ValueView::Boolean(_)
-        | crate::ValueView::Null
-        | crate::ValueView::Undefined => false,
+    let mut current = value.clone();
+    loop {
+        match current.into_owned() {
+            crate::ValueOwned::Object(object) => return object.is_extensible(),
+            crate::ValueOwned::Map(map) => return map.object_ref().is_extensible(),
+            crate::ValueOwned::Set(set) => return set.object_ref().is_extensible(),
+            crate::ValueOwned::Array(elements) => return elements.is_extensible(),
+            crate::ValueOwned::Function(function) => return function.is_extensible(),
+            crate::ValueOwned::Proxy(proxy) => current = proxy.target(),
+            crate::ValueOwned::String(_)
+            | crate::ValueOwned::Number(_)
+            | crate::ValueOwned::BigInt(_)
+            | crate::ValueOwned::Boolean(_)
+            | crate::ValueOwned::Null
+            | crate::ValueOwned::Undefined => return false,
+        }
     }
 }
 
 /// `[[PreventExtensions]]` over a non-Proxy value. Integer-indexed exotics can
 /// reject the operation when their indexed property set can still change.
 pub(crate) fn ordinary_prevent_extensions(value: &Value) -> bool {
-    match value.view() {
-        crate::ValueView::Object(object) if crate::typed_array::is_typed_array_object(object) => {
-            prevent_extensions_typed_array_object(object)
+    let mut current = value.clone();
+    loop {
+        match current.into_owned() {
+            crate::ValueOwned::Object(object)
+                if crate::typed_array::is_typed_array_object(&object) =>
+            {
+                return prevent_extensions_typed_array_object(&object);
+            }
+            crate::ValueOwned::Object(object) => {
+                object.prevent_extensions();
+                return true;
+            }
+            crate::ValueOwned::Map(map) => {
+                map.object_ref().prevent_extensions();
+                return true;
+            }
+            crate::ValueOwned::Set(set) => {
+                set.object_ref().prevent_extensions();
+                return true;
+            }
+            crate::ValueOwned::Array(elements) => {
+                elements.prevent_extensions();
+                return true;
+            }
+            crate::ValueOwned::Function(function) => {
+                function.prevent_extensions();
+                return true;
+            }
+            crate::ValueOwned::Proxy(proxy) => current = proxy.target(),
+            _ => return true,
         }
-        crate::ValueView::Object(object) => {
-            object.prevent_extensions();
-            true
-        }
-        crate::ValueView::Map(map) => {
-            map.object().prevent_extensions();
-            true
-        }
-        crate::ValueView::Set(set) => {
-            set.object().prevent_extensions();
-            true
-        }
-        crate::ValueView::Array(elements) => {
-            elements.prevent_extensions();
-            true
-        }
-        crate::ValueView::Function(function) => {
-            function.prevent_extensions();
-            true
-        }
-        crate::ValueView::Proxy(proxy) => ordinary_prevent_extensions(&proxy.target()),
-        _ => true,
     }
 }
 

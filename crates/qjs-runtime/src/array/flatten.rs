@@ -96,6 +96,7 @@ fn flatten_source_into_result(
     depth: usize,
     env: &mut crate::context::Context<'_>,
 ) -> Result<usize, RuntimeError> {
+    env.check_call_entry()?;
     for source_index in 0..length {
         let Some(value) =
             crate::property::get_present_index_property(&receiver, source_index, env)?

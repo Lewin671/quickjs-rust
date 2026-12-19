@@ -6,22 +6,25 @@ pub(crate) fn get_function_realm(
     value: &Value,
     env: &crate::context::Context<'_>,
 ) -> Result<crate::context::Realm, RuntimeError> {
-    match value.view() {
-        crate::ValueView::Function(function) => {
-            if let Some(bound) = &function.bound {
-                return get_function_realm(&bound.target, env);
+    let mut current = value.clone();
+    loop {
+        match current.into_owned() {
+            crate::ValueOwned::Function(function) => {
+                if let Some(bound) = &function.bound {
+                    current = bound.target.clone();
+                    continue;
+                }
+                return Ok(function
+                    .creation
+                    .as_ref()
+                    .map(|creation| creation.realm.clone())
+                    .unwrap_or_else(|| env.realm().clone()));
             }
-            Ok(function
-                .creation
-                .as_ref()
-                .map(|creation| creation.realm.clone())
-                .unwrap_or_else(|| env.realm().clone()))
+            crate::ValueOwned::Proxy(proxy) => {
+                current = proxy.target_result()?;
+            }
+            _ => return Ok(env.realm().clone()),
         }
-        crate::ValueView::Proxy(proxy) => {
-            let target = proxy.target_result()?;
-            get_function_realm(&target, env)
-        }
-        _ => Ok(env.realm().clone()),
     }
 }
 
@@ -147,21 +150,29 @@ pub(crate) fn value_prototype_slot(
     value: Value,
     env: &crate::context::Context<'_>,
 ) -> Option<crate::Prototype> {
-    match value.into_owned() {
-        crate::ValueOwned::Object(object) => object.prototype_slot(),
-        crate::ValueOwned::Map(map) => map.object().prototype_slot(),
-        crate::ValueOwned::Set(set) => set.object().prototype_slot(),
-        crate::ValueOwned::Array(elements) => elements.effective_prototype_slot(env),
-        crate::ValueOwned::Function(function) => match function.internal_prototype_slot() {
-            Some(slot) => slot,
-            None => function_intrinsic_prototype_slot(env),
-        },
-        crate::ValueOwned::Proxy(proxy) => value_prototype_slot(proxy.target(), env),
-        crate::ValueOwned::String(_)
-        | crate::ValueOwned::Number(_)
-        | crate::ValueOwned::BigInt(_)
-        | crate::ValueOwned::Boolean(_) => None,
-        crate::ValueOwned::Null | crate::ValueOwned::Undefined => None,
+    let mut current = value;
+    loop {
+        match current.into_owned() {
+            crate::ValueOwned::Object(object) => return object.prototype_slot(),
+            crate::ValueOwned::Map(map) => return map.object_ref().prototype_slot(),
+            crate::ValueOwned::Set(set) => return set.object_ref().prototype_slot(),
+            crate::ValueOwned::Array(elements) => return elements.effective_prototype_slot(env),
+            crate::ValueOwned::Function(function) => {
+                return match function.internal_prototype_slot() {
+                    Some(slot) => slot,
+                    None => function_intrinsic_prototype_slot(env),
+                };
+            }
+            crate::ValueOwned::Proxy(proxy) => {
+                current = proxy.target();
+            }
+            crate::ValueOwned::String(_)
+            | crate::ValueOwned::Number(_)
+            | crate::ValueOwned::BigInt(_)
+            | crate::ValueOwned::Boolean(_)
+            | crate::ValueOwned::Null
+            | crate::ValueOwned::Undefined => return None,
+        }
     }
 }
 

@@ -42,69 +42,102 @@ pub(crate) fn call_function(
 /// arguments and Proxy trap arrays) need ownership; ordinary calls borrow.
 pub(crate) fn call_with_arguments(
     callee: &Value,
-    this_value: Value,
+    mut this_value: Value,
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
     is_construct: bool,
     new_target: Option<&Value>,
 ) -> Result<Value, RuntimeError> {
-    if let Some(proxy) = callee.as_proxy() {
-        if is_construct {
-            return crate::proxy::proxy_construct(
+    let mut owned_callee: Option<Value> = None;
+    let mut owned_args: Option<Vec<Value>> = None;
+    let mut active_is_construct = is_construct;
+    let mut active_new_target = new_target;
+    let mut bound_hops: u32 = 0;
+    let mut call_forward_steps: usize = 0;
+    let max_forward_steps = env.runtime.stack_policy().max_js_frames();
+
+    let function = loop {
+        if bound_hops != 0 && (bound_hops & 0xff) == 0 {
+            env.poll_interrupt()?;
+        }
+        let current_callee = owned_callee.as_ref().unwrap_or(callee);
+        let current_args = owned_args.as_deref().unwrap_or(argument_values);
+        if let Some(proxy) = current_callee.as_proxy() {
+            if active_is_construct {
+                return crate::proxy::proxy_construct(
+                    proxy.clone(),
+                    current_callee.clone(),
+                    current_args.to_vec(),
+                    env,
+                );
+            }
+            return crate::proxy::proxy_apply(
                 proxy.clone(),
-                callee.clone(),
-                argument_values.to_vec(),
+                this_value,
+                current_args.to_vec(),
                 env,
             );
         }
-        return crate::proxy::proxy_apply(proxy.clone(), this_value, argument_values.to_vec(), env);
-    }
-    let Some(function) = callee.as_function() else {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "value is not callable".to_owned(),
-        });
-    };
-    if let Some(bound) = &function.bound {
-        if !is_construct
+        let Some(function) = current_callee.as_function() else {
+            return Err(RuntimeError {
+                thrown: None,
+                message: "value is not callable".to_owned(),
+            });
+        };
+        let Some(bound) = &function.bound else {
+            break function.clone();
+        };
+        if !active_is_construct
             && matches!(
                 (bound.target).view(),
                 crate::ValueView::Function(target)
                     if target.native == Some(NativeFunction::FunctionPrototypeCall)
             )
         {
-            let mut combined_arguments = bound.arguments.clone();
-            combined_arguments.extend_from_slice(argument_values);
+            call_forward_steps += 1;
+            if call_forward_steps > max_forward_steps {
+                return Err(env
+                    .runtime
+                    .stack_policy()
+                    .stack_overflow_error(env.creation_context_ref()));
+            }
+            let mut combined_arguments =
+                Vec::with_capacity(bound.arguments.len() + current_args.len());
+            combined_arguments.extend_from_slice(&bound.arguments);
+            combined_arguments.extend_from_slice(current_args);
             let call_this = combined_arguments
                 .first()
                 .cloned()
                 .unwrap_or(Value::undefined());
-            let call_arguments = &combined_arguments[usize::from(!combined_arguments.is_empty())..];
-            return call_with_arguments(
-                &bound.this_value,
-                call_this,
-                call_arguments,
-                env,
-                false,
-                None,
-            );
+            let next_args = combined_arguments
+                .get(usize::from(!combined_arguments.is_empty())..)
+                .unwrap_or_default()
+                .to_vec();
+            let next_callee = bound.this_value.clone();
+            owned_callee = Some(next_callee);
+            this_value = call_this;
+            owned_args = Some(next_args);
+            active_is_construct = false;
+            active_new_target = None;
+            bound_hops = bound_hops.wrapping_add(1);
+            continue;
         }
-        let mut bound_arguments = bound.arguments.clone();
-        bound_arguments.extend_from_slice(argument_values);
-        let bound_this = if is_construct {
-            this_value
-        } else {
-            bound.this_value.clone()
-        };
-        return call_with_arguments(
-            &bound.target,
-            bound_this,
-            &bound_arguments,
-            env,
-            is_construct,
-            new_target,
-        );
-    }
+        let mut bound_arguments = Vec::with_capacity(bound.arguments.len() + current_args.len());
+        bound_arguments.extend_from_slice(&bound.arguments);
+        bound_arguments.extend_from_slice(current_args);
+        let next_callee = bound.target.clone();
+        if !active_is_construct {
+            this_value = bound.this_value.clone();
+        }
+        owned_callee = Some(next_callee);
+        owned_args = Some(bound_arguments);
+        bound_hops = bound_hops.wrapping_add(1);
+    };
+    let callee = owned_callee.as_ref().unwrap_or(callee);
+    let argument_values = owned_args.as_deref().unwrap_or(argument_values);
+    let is_construct = active_is_construct;
+    let new_target = active_new_target;
+    let function = &function;
     if function.is_class_constructor && !is_construct {
         return Err(class_constructor_call_error(function));
     }
@@ -972,48 +1005,51 @@ pub(crate) fn construct_function(
 }
 
 pub(crate) fn construct_function_slice(
-    target: Value,
-    new_target: Value,
+    mut target: Value,
+    mut new_target: Value,
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    // A constructor Proxy dispatches through its `construct` trap. The trap (or
-    // a forwarded target construction) produces the instance directly, so the
-    // ordinary receiver-allocation path below is skipped.
-    if let Some(proxy) = (target).as_proxy() {
-        ensure_constructor(&new_target)?;
-        return crate::proxy::proxy_construct(
-            proxy.clone(),
-            new_target,
-            argument_values.to_vec(),
-            env,
-        );
-    }
-    // A bound function's [[Construct]] prepends the bound arguments and forwards
-    // to its target. Per step 4, when the bound function is itself the
-    // `new.target` (`new B()` where `B = A.bind()`), `new.target` becomes the
-    // target so the constructed instance and `new.target` observe the target,
-    // not the bound wrapper. Reflect.construct with an explicit new.target keeps
-    // it. Unwrapping here (before the receiver is allocated from
-    // `new.target.prototype`) also handles chained binds.
-    if let Some(function) = (target).as_function()
-        && let Some(bound) = &function.bound
-    {
-        let real_target = bound.target.clone();
-        let mut combined_arguments = bound.arguments.clone();
-        combined_arguments.extend_from_slice(argument_values);
-        let forwarded_new_target = if target.same_value(&new_target) {
-            real_target.clone()
-        } else {
-            new_target
+    let mut owned_args: Option<Vec<Value>> = None;
+    let mut bound_hops: u32 = 0;
+    loop {
+        if bound_hops != 0 && (bound_hops & 0xff) == 0 {
+            env.poll_interrupt()?;
+        }
+        // A constructor Proxy dispatches through its `construct` trap. The trap (or
+        // a forwarded target construction) produces the instance directly, so the
+        // ordinary receiver-allocation path below is skipped.
+        if let Some(proxy) = target.as_proxy() {
+            ensure_constructor(&new_target)?;
+            let args = owned_args.as_deref().unwrap_or(argument_values);
+            return crate::proxy::proxy_construct(proxy.clone(), new_target, args.to_vec(), env);
+        }
+        // A bound function's [[Construct]] prepends the bound arguments and forwards
+        // to its target. Per step 4, when the bound function is itself the
+        // `new.target` (`new B()` where `B = A.bind()`), `new.target` becomes the
+        // target so the constructed instance and `new.target` observe the target,
+        // not the bound wrapper. Reflect.construct with an explicit new.target keeps
+        // it. Unwrapping here (before the receiver is allocated from
+        // `new.target.prototype`) also handles chained binds.
+        let Some(function) = target.as_function() else {
+            break;
         };
-        return construct_function_slice(
-            real_target,
-            forwarded_new_target,
-            &combined_arguments,
-            env,
-        );
+        let Some(bound) = &function.bound else {
+            break;
+        };
+        let real_target = bound.target.clone();
+        let current_args = owned_args.as_deref().unwrap_or(argument_values);
+        let mut combined_arguments = Vec::with_capacity(bound.arguments.len() + current_args.len());
+        combined_arguments.extend_from_slice(&bound.arguments);
+        combined_arguments.extend_from_slice(current_args);
+        if target.same_value(&new_target) {
+            new_target = real_target.clone();
+        }
+        target = real_target;
+        owned_args = Some(combined_arguments);
+        bound_hops = bound_hops.wrapping_add(1);
     }
+    let argument_values = owned_args.as_deref().unwrap_or(argument_values);
     if let Some(function) = (target).as_function()
         && function.native.is_some()
         && target.same_value(&new_target)

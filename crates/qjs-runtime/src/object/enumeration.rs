@@ -343,58 +343,77 @@ pub(crate) fn observable_own_property_descriptor(
 }
 
 pub(crate) fn own_property_keys(value: Value) -> Vec<JsString> {
-    match value.into_owned() {
-        crate::ValueOwned::Object(object) if crate::typed_array::is_typed_array_object(&object) => {
-            crate::typed_array::typed_array_own_property_keys(&object)
+    let mut current = value;
+    loop {
+        match current.into_owned() {
+            crate::ValueOwned::Object(object)
+                if crate::typed_array::is_typed_array_object(&object) =>
+            {
+                return crate::typed_array::typed_array_own_property_keys(&object);
+            }
+            crate::ValueOwned::Object(object) => return object.own_property_keys(),
+            crate::ValueOwned::Map(map) => return map.object_ref().own_property_keys(),
+            crate::ValueOwned::Set(set) => return set.object_ref().own_property_keys(),
+            crate::ValueOwned::Proxy(proxy) => current = proxy.target(),
+            crate::ValueOwned::Array(elements) => return array_own_property_keys(&elements),
+            crate::ValueOwned::Function(function) => return function_own_property_keys(&function),
+            crate::ValueOwned::String(value) => {
+                return crate::string::string_own_property_keys(&value);
+            }
+            crate::ValueOwned::Number(_)
+            | crate::ValueOwned::BigInt(_)
+            | crate::ValueOwned::Boolean(_)
+            | crate::ValueOwned::Null
+            | crate::ValueOwned::Undefined => return Vec::new(),
         }
-        crate::ValueOwned::Object(object) => object.own_property_keys(),
-        crate::ValueOwned::Map(map) => map.object().own_property_keys(),
-        crate::ValueOwned::Set(set) => set.object().own_property_keys(),
-        crate::ValueOwned::Proxy(proxy) => own_property_keys(proxy.target()),
-        crate::ValueOwned::Array(elements) => array_own_property_keys(&elements),
-        crate::ValueOwned::Function(function) => function_own_property_keys(&function),
-        crate::ValueOwned::String(value) => crate::string::string_own_property_keys(&value),
-        crate::ValueOwned::Number(_)
-        | crate::ValueOwned::BigInt(_)
-        | crate::ValueOwned::Boolean(_)
-        | crate::ValueOwned::Null
-        | crate::ValueOwned::Undefined => Vec::new(),
     }
 }
 
 pub(crate) fn own_property_names(value: Value) -> Vec<JsString> {
-    match value.into_owned() {
-        crate::ValueOwned::Object(object) if crate::typed_array::is_typed_array_object(&object) => {
-            crate::typed_array::typed_array_own_property_names(&object)
+    let mut current = value;
+    loop {
+        match current.into_owned() {
+            crate::ValueOwned::Object(object)
+                if crate::typed_array::is_typed_array_object(&object) =>
+            {
+                return crate::typed_array::typed_array_own_property_names(&object);
+            }
+            crate::ValueOwned::Object(object) => return object.own_property_names(),
+            crate::ValueOwned::Map(map) => return map.object_ref().own_property_names(),
+            crate::ValueOwned::Set(set) => return set.object_ref().own_property_names(),
+            crate::ValueOwned::Proxy(proxy) => current = proxy.target(),
+            crate::ValueOwned::Array(elements) => return array_own_property_names(&elements),
+            crate::ValueOwned::Function(function) => return function_own_property_names(&function),
+            crate::ValueOwned::String(value) => {
+                return crate::string::string_own_property_names(&value);
+            }
+            crate::ValueOwned::Number(_)
+            | crate::ValueOwned::BigInt(_)
+            | crate::ValueOwned::Boolean(_)
+            | crate::ValueOwned::Null
+            | crate::ValueOwned::Undefined => return Vec::new(),
         }
-        crate::ValueOwned::Object(object) => object.own_property_names(),
-        crate::ValueOwned::Map(map) => map.object().own_property_names(),
-        crate::ValueOwned::Set(set) => set.object().own_property_names(),
-        crate::ValueOwned::Proxy(proxy) => own_property_names(proxy.target()),
-        crate::ValueOwned::Array(elements) => array_own_property_names(&elements),
-        crate::ValueOwned::Function(function) => function_own_property_names(&function),
-        crate::ValueOwned::String(value) => crate::string::string_own_property_names(&value),
-        crate::ValueOwned::Number(_)
-        | crate::ValueOwned::BigInt(_)
-        | crate::ValueOwned::Boolean(_)
-        | crate::ValueOwned::Null
-        | crate::ValueOwned::Undefined => Vec::new(),
     }
 }
 
 pub(crate) fn own_property_symbols(value: Value) -> Vec<crate::ObjectRef> {
-    match value.into_owned() {
-        crate::ValueOwned::Object(object) => object.own_property_symbols(),
-        crate::ValueOwned::Map(map) => map.object().own_property_symbols(),
-        crate::ValueOwned::Set(set) => set.object().own_property_symbols(),
-        crate::ValueOwned::Proxy(proxy) => own_property_symbols(proxy.target()),
-        crate::ValueOwned::Function(function) => function_own_property_symbols(&function),
-        crate::ValueOwned::Array(elements) => elements.own_property_symbols(),
-        crate::ValueOwned::String(_)
-        | crate::ValueOwned::Number(_)
-        | crate::ValueOwned::BigInt(_)
-        | crate::ValueOwned::Boolean(_)
-        | crate::ValueOwned::Null
-        | crate::ValueOwned::Undefined => Vec::new(),
+    let mut current = value;
+    loop {
+        match current.into_owned() {
+            crate::ValueOwned::Object(object) => return object.own_property_symbols(),
+            crate::ValueOwned::Map(map) => return map.object_ref().own_property_symbols(),
+            crate::ValueOwned::Set(set) => return set.object_ref().own_property_symbols(),
+            crate::ValueOwned::Proxy(proxy) => current = proxy.target(),
+            crate::ValueOwned::Function(function) => {
+                return function_own_property_symbols(&function);
+            }
+            crate::ValueOwned::Array(elements) => return elements.own_property_symbols(),
+            crate::ValueOwned::String(_)
+            | crate::ValueOwned::Number(_)
+            | crate::ValueOwned::BigInt(_)
+            | crate::ValueOwned::Boolean(_)
+            | crate::ValueOwned::Null
+            | crate::ValueOwned::Undefined => return Vec::new(),
+        }
     }
 }

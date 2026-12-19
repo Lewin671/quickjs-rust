@@ -1,6 +1,7 @@
 //! Shared AST and source span types.
 
 mod class;
+mod drop;
 mod expression;
 mod span;
 mod statement;

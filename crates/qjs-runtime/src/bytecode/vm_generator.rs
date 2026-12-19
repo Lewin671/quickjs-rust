@@ -39,6 +39,18 @@ impl GeneratorState {
             Self::Executing | Self::Completed => {}
         }
     }
+
+    pub(crate) fn defer_children(self, pending: &mut Vec<Value>) {
+        match self {
+            Self::SuspendedStart(mut activation) | Self::SuspendedYield(mut activation) => {
+                activation.0.storage.defer_children(pending);
+                if let Some(root_env) = activation.0.root_env.take() {
+                    (*root_env).release_into(pending);
+                }
+            }
+            Self::Executing | Self::Completed => {}
+        }
+    }
 }
 
 impl SuspendedActivation {

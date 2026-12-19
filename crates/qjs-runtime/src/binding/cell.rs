@@ -119,6 +119,25 @@ impl BindingCell {
         }))
     }
 
+    #[inline]
+    pub(crate) fn release_into(self, pending: &mut Vec<Value>) {
+        if let Some(storage) = Rc::into_inner(self.0) {
+            match storage.state.into_inner() {
+                BindingState::Initialized(mut value) => {
+                    crate::value::teardown::defer_if_last(&mut value, pending);
+                }
+                BindingState::LazyArguments(lazy) => {
+                    if let Some(lazy) = Rc::into_inner(lazy) {
+                        lazy.release_into(pending);
+                    }
+                }
+                BindingState::Uninitialized
+                | BindingState::InvalidatedObjectRoute
+                | BindingState::CachedNumber => {}
+            }
+        }
+    }
+
     /// Validate a compiler-selected route once while linking the closure.
     /// Observing an initialized state is necessary, but never supplies the proof.
     pub(crate) fn validates_initialized_mutable(&self, name: &str) -> bool {

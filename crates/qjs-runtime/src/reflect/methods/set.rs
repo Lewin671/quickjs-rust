@@ -43,88 +43,95 @@ pub(crate) fn ordinary_set(
     receiver: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<bool, RuntimeError> {
-    if let crate::ValueView::Proxy(proxy) = (target).view() {
-        return crate::proxy::proxy_set(proxy.clone(), key, value, receiver, env);
-    }
+    let mut current = target;
+    let mut hops: u32 = 0;
+    loop {
+        if hops != 0 && (hops & 0xff) == 0 {
+            env.poll_interrupt()?;
+        }
+        if let crate::ValueView::Proxy(proxy) = current.view() {
+            return crate::proxy::proxy_set(proxy.clone(), key, value, receiver, env);
+        }
 
-    // Module namespace exotic [[Set]] returns false for every property key and
-    // receiver. Do not expose its virtual writable export descriptors to
-    // OrdinarySetWithOwnDescriptor: those descriptors exist for reflection,
-    // but they never make assignment through the namespace succeed.
-    if matches!((target).view(), crate::ValueView::Object(object) if object.is_module_namespace_exotic())
-    {
-        return Ok(false);
-    }
+        // Module namespace exotic [[Set]] returns false for every property key and
+        // receiver. Do not expose its virtual writable export descriptors to
+        // OrdinarySetWithOwnDescriptor: those descriptors exist for reflection,
+        // but they never make assignment through the namespace succeed.
+        if matches!(current.view(), crate::ValueView::Object(object) if object.is_module_namespace_exotic())
+        {
+            return Ok(false);
+        }
 
-    if let crate::ValueView::Object(object) = target.view()
-        && crate::typed_array::is_typed_array_object(object)
-    {
-        match key {
-            PropertyKey::Index(idx) => {
-                if crate::typed_array::typed_array_buffer(object)
-                    .is_some_and(|buffer| crate::array_buffer::is_immutable(&buffer))
-                {
-                    return Ok(false);
-                }
-                let index = *idx as usize;
-                let same_receiver =
-                    matches!(receiver.view(), crate::ValueView::Object(r) if object.ptr_eq(r));
-                if same_receiver {
-                    return crate::typed_array::set_integer_indexed_element(
-                        object, index, value, env,
-                    );
-                }
-                if !crate::typed_array::is_valid_integer_index(object, index) {
-                    return Ok(true);
-                }
-            }
-            PropertyKey::String(key) => {
-                if let Some(ascii) = key.as_ascii() {
-                    if crate::typed_array::canonical_numeric_index(ascii).is_some()
-                        && crate::typed_array::typed_array_buffer(object)
-                            .is_some_and(|buffer| crate::array_buffer::is_immutable(&buffer))
+        if let crate::ValueView::Object(object) = current.view()
+            && crate::typed_array::is_typed_array_object(object)
+        {
+            match key {
+                PropertyKey::Index(idx) => {
+                    if crate::typed_array::typed_array_buffer(object)
+                        .is_some_and(|buffer| crate::array_buffer::is_immutable(&buffer))
                     {
                         return Ok(false);
                     }
-                    if let Some(index_valid) =
-                        crate::typed_array::canonical_index_is_valid(object, ascii)
-                    {
-                        let same_receiver = matches!(receiver.view(), crate::ValueView::Object(r) if object.ptr_eq(r));
-                        if same_receiver {
-                            let crate::typed_array::IndexedWrite::Handled(written) =
-                                crate::typed_array::set_indexed_element(
-                                    object,
-                                    ascii,
-                                    value.clone(),
-                                    env,
-                                )?
-                            else {
-                                unreachable!("canonical numeric key must be handled");
-                            };
-                            return Ok(written);
+                    let index = *idx as usize;
+                    let same_receiver =
+                        matches!(receiver.view(), crate::ValueView::Object(r) if object.ptr_eq(r));
+                    if same_receiver {
+                        return crate::typed_array::set_integer_indexed_element(
+                            object, index, value, env,
+                        );
+                    }
+                    if !crate::typed_array::is_valid_integer_index(object, index) {
+                        return Ok(true);
+                    }
+                }
+                PropertyKey::String(key) => {
+                    if let Some(ascii) = key.as_ascii() {
+                        if crate::typed_array::canonical_numeric_index(ascii).is_some()
+                            && crate::typed_array::typed_array_buffer(object)
+                                .is_some_and(|buffer| crate::array_buffer::is_immutable(&buffer))
+                        {
+                            return Ok(false);
                         }
-                        if !index_valid {
-                            return Ok(true);
+                        if let Some(index_valid) =
+                            crate::typed_array::canonical_index_is_valid(object, ascii)
+                        {
+                            let same_receiver = matches!(receiver.view(), crate::ValueView::Object(r) if object.ptr_eq(r));
+                            if same_receiver {
+                                let crate::typed_array::IndexedWrite::Handled(written) =
+                                    crate::typed_array::set_indexed_element(
+                                        object,
+                                        ascii,
+                                        value.clone(),
+                                        env,
+                                    )?
+                                else {
+                                    unreachable!("canonical numeric key must be handled");
+                                };
+                                return Ok(written);
+                            }
+                            if !index_valid {
+                                return Ok(true);
+                            }
                         }
                     }
                 }
+                PropertyKey::Symbol(_) => {}
             }
-            PropertyKey::Symbol(_) => {}
         }
-    }
 
-    if let Some(property) = own_property_descriptor_key(target.clone(), key, env)? {
-        return ordinary_set_with_descriptor(property, key, value, receiver, env);
-    }
+        if let Some(property) = own_property_descriptor_key(current.clone(), key, env)? {
+            return ordinary_set_with_descriptor(property, key, value, receiver, env);
+        }
 
-    // OrdinarySet with no own descriptor: forward to the parent's [[Set]] via
-    // the [[Prototype]] slot so a Proxy in the chain dispatches its `set` trap
-    // with the original receiver, and a function prototype is walked too.
-    if let Some(prototype) = crate::value_prototype_slot(target, env) {
-        return ordinary_set(prototype.to_value(), key, value, receiver, env);
+        // OrdinarySet with no own descriptor: forward to the parent's [[Set]] via
+        // the [[Prototype]] slot so a Proxy in the chain dispatches its `set` trap
+        // with the original receiver, and a function prototype is walked too.
+        let Some(prototype) = crate::value_prototype_slot(current, env) else {
+            return set_receiver_data_property(receiver, key, value, env);
+        };
+        current = prototype.into_value();
+        hops = hops.wrapping_add(1);
     }
-
-    set_receiver_data_property(receiver, key, value, env)
 }
 
 fn ordinary_set_with_descriptor(

@@ -52,17 +52,18 @@ fn parses_async_generator_declaration() {
 
 #[test]
 fn parses_async_function_expression() {
+    let expr = sole_expr("(async function f() { await 1; });");
     let Expr::Function {
         is_async,
         constructable,
         name,
         ..
-    } = sole_expr("(async function f() { await 1; });")
+    } = &expr
     else {
         panic!("expected async function expression");
     };
-    assert!(is_async);
-    assert!(!constructable, "async functions are not constructable");
+    assert!(*is_async);
+    assert!(!*constructable, "async functions are not constructable");
     assert_eq!(name.as_deref(), Some("f"));
 }
 
@@ -81,17 +82,18 @@ fn escaped_async_arrow_prefix_is_error() {
 
 #[test]
 fn parses_async_arrow_single_identifier() {
+    let expr = sole_expr("(async x => await x);");
     let Expr::Function {
         is_async,
         lexical_this,
         body,
         ..
-    } = sole_expr("(async x => await x);")
+    } = &expr
     else {
         panic!("expected async arrow function");
     };
-    assert!(is_async);
-    assert!(lexical_this);
+    assert!(*is_async);
+    assert!(*lexical_this);
     assert!(matches!(
         body.as_slice(),
         [Stmt::Return {
@@ -103,13 +105,14 @@ fn parses_async_arrow_single_identifier() {
 
 #[test]
 fn parses_async_arrow_parenthesized() {
+    let expr = sole_expr("(async (a, b) => { await a; });");
     let Expr::Function {
         is_async, params, ..
-    } = sole_expr("(async (a, b) => { await a; });")
+    } = &expr
     else {
         panic!("expected async arrow function");
     };
-    assert!(is_async);
+    assert!(*is_async);
     assert_eq!(params.positional.len(), 2);
 }
 
@@ -124,7 +127,8 @@ fn parses_async_no_parameters_arrow() {
 #[test]
 fn async_call_is_not_an_arrow() {
     // `async(x)` with no `=>` is a call to a function named `async`.
-    let Expr::Call { callee, .. } = sole_expr("async(x);") else {
+    let expr = sole_expr("async(x);");
+    let Expr::Call { callee, .. } = &expr else {
         panic!("expected call expression");
     };
     assert!(matches!(
@@ -148,7 +152,8 @@ fn async_as_identifier_assignment() {
 #[test]
 fn async_as_property_name() {
     // `{ async: 1 }` is a data property named async, not an async method.
-    let Expr::Object { properties, .. } = sole_expr("({ async: 1 });") else {
+    let expr = sole_expr("({ async: 1 });");
+    let Expr::Object { properties, .. } = &expr else {
         panic!("expected object literal");
     };
     assert_eq!(properties.len(), 1);
@@ -166,7 +171,8 @@ fn async_as_property_name() {
 fn async_shorthand_method_named_async() {
     // `{ async() {} }` is a method named async (no following name token), not
     // an async method.
-    let Expr::Object { properties, .. } = sole_expr("({ async() {} });") else {
+    let expr = sole_expr("({ async() {} });");
+    let Expr::Object { properties, .. } = &expr else {
         panic!("expected object literal");
     };
     let Expr::Function { is_async, name, .. } = &properties[0].value else {
@@ -178,7 +184,8 @@ fn async_shorthand_method_named_async() {
 
 #[test]
 fn parses_object_async_method() {
-    let Expr::Object { properties, .. } = sole_expr("({ async m() { await 1; } });") else {
+    let expr = sole_expr("({ async m() { await 1; } });");
+    let Expr::Object { properties, .. } = &expr else {
         panic!("expected object literal");
     };
     let Expr::Function { is_async, name, .. } = &properties[0].value else {
@@ -190,7 +197,8 @@ fn parses_object_async_method() {
 
 #[test]
 fn parses_object_async_generator_method() {
-    let Expr::Object { properties, .. } = sole_expr("({ async *m() { yield await 1; } });") else {
+    let expr = sole_expr("({ async *m() { yield await 1; } });");
+    let Expr::Object { properties, .. } = &expr else {
         panic!("expected object literal");
     };
     let Expr::Function {

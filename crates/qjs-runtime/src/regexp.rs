@@ -33,7 +33,6 @@ pub(crate) use symbol_match::native_regexp_prototype_match;
 pub(crate) use symbol_replace::native_regexp_prototype_replace;
 pub(crate) use symbol_search::native_regexp_prototype_search;
 pub(crate) use symbol_split::native_regexp_prototype_split;
-use validation::validate_regexp_init;
 pub(crate) use validation::validate_regexp_init as validate_regexp_literal;
 
 pub(crate) fn install_regexp(
@@ -443,9 +442,10 @@ pub(crate) fn native_regexp_prototype_exec(
     let last_index = regexp_last_index(&this_value, env)?;
     let start = if stateful { last_index } else { 0 };
 
+    let stack_window = env.runtime.stack_policy().active_stack_window();
     let (program, mut scratch) = {
         let mut cache = env.realm().regexp_programs().borrow_mut();
-        let program = cache.program(&source, compile_flags)?;
+        let program = cache.program(&source, compile_flags, stack_window)?;
         let scratch = cache.take_scratch();
         (program, scratch)
     };
@@ -526,9 +526,10 @@ fn regexp_builtin_exec_test(
     let last_index = regexp_last_index(this_value, env)?;
     let start = if stateful { last_index } else { 0 };
 
+    let stack_window = env.runtime.stack_policy().active_stack_window();
     let (program, mut scratch) = {
         let mut cache = env.realm().regexp_programs().borrow_mut();
-        let program = cache.program(&source, compile_flags)?;
+        let program = cache.program(&source, compile_flags, stack_window)?;
         let scratch = cache.take_scratch();
         (program, scratch)
     };
@@ -626,9 +627,10 @@ pub(crate) fn fast_regexp_prototype_test_in_realm(
         return None;
     };
 
+    let stack_window = realm.group().stack_policy().active_stack_window();
     let (program, mut scratch) = {
         let mut cache = realm.regexp_programs().try_borrow_mut().ok()?;
-        let program = cache.program(&source, compile_flags).ok()?;
+        let program = cache.program(&source, compile_flags, stack_window).ok()?;
         let scratch = cache.take_scratch();
         (program, scratch)
     };
@@ -1287,7 +1289,11 @@ fn validate_regexp_init_cached(
     {
         return Ok(());
     }
-    validate_regexp_init(source, flags)?;
+    validation::validate_regexp_init_with_stack_window(
+        source,
+        flags,
+        env.runtime.stack_policy().active_stack_window(),
+    )?;
     env.realm()
         .regexp_programs()
         .borrow_mut()

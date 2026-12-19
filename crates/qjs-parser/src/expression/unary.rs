@@ -264,18 +264,21 @@ impl Parser {
             });
         }
         let mut expr = if self.match_kind(&TokenKind::LeftParen) {
-            let call = self.finish_call(callee)?;
+            let mut call = self.finish_call(callee)?;
             let Expr::Call {
                 callee,
                 arguments,
                 span,
-            } = call
+            } = &mut call
             else {
                 unreachable!("finish_call must produce a call expression");
             };
+            let dummy = Box::new(Expr::This {
+                span: Span::new(0, 0),
+            });
             Expr::New {
-                callee,
-                arguments,
+                callee: std::mem::replace(callee, dummy),
+                arguments: std::mem::take(arguments),
                 span: Span::new(start, span.end),
             }
         } else {

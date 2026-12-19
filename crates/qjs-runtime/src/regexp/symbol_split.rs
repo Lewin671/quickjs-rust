@@ -135,9 +135,10 @@ fn fast_native_split(
         flags.contains_ascii(b'u'),
         flags.contains_ascii(b'v'),
     );
+    let stack_window = env.runtime.stack_policy().active_stack_window();
     let (program, mut scratch) = {
         let mut cache = env.realm().regexp_programs().borrow_mut();
-        let program = cache.program(source, compile_flags)?;
+        let program = cache.program(source, compile_flags, stack_window)?;
         let scratch = cache.take_scratch();
         (program, scratch)
     };

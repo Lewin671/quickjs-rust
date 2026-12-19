@@ -223,6 +223,29 @@ impl StackPolicy {
         anchor.abs_diff(current_stack_addr()) >= self.active_budget_bytes()
     }
 
+    /// Returns `(anchor, budget_bytes)` while inside a host entry so parser,
+    /// compiler, and regexp front-ends can share the active native stack limit
+    /// without global state.
+    #[inline]
+    pub(crate) fn active_stack_window(&self) -> Option<(usize, usize)> {
+        let anchor = self.anchor.get();
+        if anchor == 0 {
+            return None;
+        }
+        Some((anchor, self.active_budget_bytes()))
+    }
+
+    #[inline]
+    #[allow(dead_code)]
+    pub(crate) fn remaining_native_stack_bytes(&self) -> usize {
+        let anchor = self.anchor.get();
+        let budget = self.active_budget_bytes();
+        if anchor == 0 {
+            return budget;
+        }
+        budget.saturating_sub(anchor.abs_diff(current_stack_addr()))
+    }
+
     /// Checks interrupt and native stack headroom before entering a native,
     /// Proxy trap, accessor, or JSON callback frame.
     #[inline]

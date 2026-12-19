@@ -75,6 +75,7 @@ impl ProxyData {
             crate::value::teardown::defer_if_last(&mut state.target, &mut pending);
             crate::value::teardown::defer_if_last(&mut state.handler, &mut pending);
         }
+        self.private_state.get_mut().defer_children(&mut pending);
         if !pending.is_empty() {
             crate::value::teardown::release(pending);
         }
@@ -95,6 +96,7 @@ impl Drop for ProxyData {
             crate::value::teardown::defer_if_last(&mut state.target, &mut pending);
             crate::value::teardown::defer_if_last(&mut state.handler, &mut pending);
         }
+        self.private_state.get_mut().defer_children(&mut pending);
         if !pending.is_empty() {
             crate::value::teardown::release(pending);
         }
@@ -213,6 +215,7 @@ impl ProxyRef {
                 crate::value::teardown::defer_if_last(&mut state.target, pending);
                 crate::value::teardown::defer_if_last(&mut state.handler, pending);
             }
+            data.private_state.get_mut().defer_children(pending);
         }
     }
 

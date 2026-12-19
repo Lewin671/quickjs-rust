@@ -138,4 +138,82 @@ impl NativeCaptures {
             }
         }
     }
+
+    pub(crate) fn release_into(self, pending: &mut Vec<Value>) {
+        use crate::value::teardown::{defer_array_if_last, defer_if_last, defer_object_if_last};
+        match self {
+            Self::None => {}
+            Self::ArrayFromAsync(state) => {
+                if let Some(state) = std::rc::Rc::into_inner(state) {
+                    state.into_inner().release_into(pending);
+                }
+            }
+            Self::RegExpPrototype(obj)
+            | Self::PromiseCapability(obj)
+            | Self::AsyncGenerator(obj) => {
+                defer_object_if_last(obj, pending);
+            }
+            Self::PromisePrototypes(c) => {
+                defer_object_if_last(c.promise, pending);
+                if let Some(obj) = c.object {
+                    defer_object_if_last(obj, pending);
+                }
+                if let Some(mut err) = c.aggregate_error {
+                    defer_if_last(&mut err, pending);
+                }
+            }
+            Self::PromiseElement(mut c) => {
+                defer_array_if_last(c.values, pending);
+                defer_object_if_last(c.remaining, pending);
+                defer_object_if_last(c.already_called, pending);
+                defer_if_last(&mut c.settle, pending);
+                if let Some(mut err) = c.aggregate_error {
+                    defer_if_last(&mut err, pending);
+                }
+            }
+            Self::PromiseResolving {
+                mut promise,
+                already_resolved,
+            } => {
+                defer_if_last(&mut promise, pending);
+                defer_object_if_last(already_resolved, pending);
+            }
+            Self::PromiseFinally {
+                mut handler,
+                mut constructor,
+            } => {
+                defer_if_last(&mut handler, pending);
+                defer_if_last(&mut constructor, pending);
+            }
+            Self::PromiseFinallyValue(mut value) => {
+                defer_if_last(&mut value, pending);
+            }
+            Self::AsyncFunction {
+                context,
+                result_promise,
+            } => {
+                defer_object_if_last(context, pending);
+                defer_object_if_last(result_promise, pending);
+            }
+            Self::AsyncFromSync {
+                mut iterator,
+                mut next,
+            } => {
+                defer_if_last(&mut iterator, pending);
+                if let Some(next) = &mut next {
+                    defer_if_last(next, pending);
+                }
+            }
+            Self::AsyncFromSyncValue {
+                capability,
+                mut close_iterator,
+                ..
+            } => {
+                defer_object_if_last(capability, pending);
+                if let Some(iter) = &mut close_iterator {
+                    defer_if_last(iter, pending);
+                }
+            }
+        }
+    }
 }

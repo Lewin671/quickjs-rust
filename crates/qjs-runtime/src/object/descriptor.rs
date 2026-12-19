@@ -108,84 +108,122 @@ pub(crate) fn own_property_descriptor_key(
     key: &PropertyKey,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Option<Property>, RuntimeError> {
-    match value.into_owned() {
-        crate::ValueOwned::Object(object) if crate::typed_array::is_typed_array_object(&object) => {
-            Ok(match key {
-                PropertyKey::Index(idx) => {
-                    crate::typed_array::typed_array_own_index_property_descriptor(
-                        &object,
-                        *idx as usize,
-                    )
-                }
-                PropertyKey::String(key) => {
-                    crate::typed_array::typed_array_own_js_property_descriptor(&object, key)
-                }
-                PropertyKey::Symbol(symbol) => object.own_symbol_property(symbol),
-            })
+    let mut current = value;
+    let mut hops: u32 = 0;
+    loop {
+        if hops != 0 && (hops & 0xff) == 0 {
+            env.poll_interrupt()?;
         }
-        crate::ValueOwned::Object(object) => Ok(match key {
-            PropertyKey::Index(idx) => {
-                if object.is_module_namespace_exotic() {
-                    let key = PropertyKey::index_to_js_string(*idx);
-                    if let Some(property) = module_namespace_export_descriptor(&object, &key)? {
-                        return Ok(Some(property));
+        match current.into_owned() {
+            crate::ValueOwned::Object(object)
+                if crate::typed_array::is_typed_array_object(&object) =>
+            {
+                return Ok(match key {
+                    PropertyKey::Index(idx) => {
+                        crate::typed_array::typed_array_own_index_property_descriptor(
+                            &object,
+                            *idx as usize,
+                        )
                     }
-                }
-                mapped_argument_external_descriptor(object.own_index_property(*idx), env)?
+                    PropertyKey::String(key) => {
+                        crate::typed_array::typed_array_own_js_property_descriptor(&object, key)
+                    }
+                    PropertyKey::Symbol(symbol) => object.own_symbol_property(symbol),
+                });
             }
-            PropertyKey::String(key) => match module_namespace_export_descriptor(&object, key)? {
-                Some(property) => Some(property),
-                None => mapped_argument_external_descriptor(object.own_property_js(key), env)?,
-            },
-            PropertyKey::Symbol(symbol) => object.own_symbol_property(symbol),
-        }),
-        crate::ValueOwned::Map(map) => Ok(match key {
-            PropertyKey::Index(idx) => map.object().own_index_property(*idx),
-            PropertyKey::String(key) => map.object().own_property_js(key),
-            PropertyKey::Symbol(symbol) => map.object().own_symbol_property(symbol),
-        }),
-        crate::ValueOwned::Set(set) => Ok(match key {
-            PropertyKey::Index(idx) => set.object().own_index_property(*idx),
-            PropertyKey::String(key) => set.object().own_property_js(key),
-            PropertyKey::Symbol(symbol) => set.object().own_symbol_property(symbol),
-        }),
-        crate::ValueOwned::Proxy(proxy) => own_property_descriptor_key(proxy.target(), key, env),
-        crate::ValueOwned::Function(function) => Ok(match key {
-            PropertyKey::Index(idx) => {
-                let key = PropertyKey::index_to_js_string(*idx);
-                function_own_js_property_descriptor(&function, &key)
+            crate::ValueOwned::Object(object) => {
+                return Ok(match key {
+                    PropertyKey::Index(idx) => {
+                        if object.is_module_namespace_exotic() {
+                            let key = PropertyKey::index_to_js_string(*idx);
+                            if let Some(property) =
+                                module_namespace_export_descriptor(&object, &key)?
+                            {
+                                return Ok(Some(property));
+                            }
+                        }
+                        mapped_argument_external_descriptor(object.own_index_property(*idx), env)?
+                    }
+                    PropertyKey::String(key) => {
+                        match module_namespace_export_descriptor(&object, key)? {
+                            Some(property) => Some(property),
+                            None => mapped_argument_external_descriptor(
+                                object.own_property_js(key),
+                                env,
+                            )?,
+                        }
+                    }
+                    PropertyKey::Symbol(symbol) => object.own_symbol_property(symbol),
+                });
             }
-            PropertyKey::String(key) => function_own_js_property_descriptor(&function, key),
-            PropertyKey::Symbol(symbol) => {
-                function_own_symbol_property_descriptor(&function, symbol)
+            crate::ValueOwned::Map(map) => {
+                let object = map.object_ref();
+                return Ok(match key {
+                    PropertyKey::Index(idx) => object.own_index_property(*idx),
+                    PropertyKey::String(key) => object.own_property_js(key),
+                    PropertyKey::Symbol(symbol) => object.own_symbol_property(symbol),
+                });
             }
-        }),
-        crate::ValueOwned::Array(elements) => Ok(match key {
-            PropertyKey::Index(idx) => {
-                crate::property::array_own_index_property_descriptor(&elements, *idx as usize)
+            crate::ValueOwned::Set(set) => {
+                let object = set.object_ref();
+                return Ok(match key {
+                    PropertyKey::Index(idx) => object.own_index_property(*idx),
+                    PropertyKey::String(key) => object.own_property_js(key),
+                    PropertyKey::Symbol(symbol) => object.own_symbol_property(symbol),
+                });
             }
-            PropertyKey::String(key) => crate::array_own_js_property_descriptor(&elements, key),
-            PropertyKey::Symbol(symbol) => elements.own_symbol_property(symbol),
-        }),
-        crate::ValueOwned::String(value) => Ok(match key {
-            PropertyKey::Index(idx) => value.unit_at(*idx as usize).map(|unit| {
-                Property::data(
-                    Value::string(JsString::from_code_unit(unit)),
-                    true,
-                    false,
-                    false,
-                )
-            }),
-            PropertyKey::String(key) => {
-                crate::string::string_own_js_property_descriptor(&value, key)
+            crate::ValueOwned::Proxy(proxy) => {
+                current = proxy.target();
+                hops = hops.wrapping_add(1);
             }
-            PropertyKey::Symbol(_) => None,
-        }),
-        crate::ValueOwned::Number(_)
-        | crate::ValueOwned::BigInt(_)
-        | crate::ValueOwned::Boolean(_)
-        | crate::ValueOwned::Null
-        | crate::ValueOwned::Undefined => Ok(None),
+            crate::ValueOwned::Function(function) => {
+                return Ok(match key {
+                    PropertyKey::Index(idx) => {
+                        let key = PropertyKey::index_to_js_string(*idx);
+                        function_own_js_property_descriptor(&function, &key)
+                    }
+                    PropertyKey::String(key) => function_own_js_property_descriptor(&function, key),
+                    PropertyKey::Symbol(symbol) => {
+                        function_own_symbol_property_descriptor(&function, symbol)
+                    }
+                });
+            }
+            crate::ValueOwned::Array(elements) => {
+                return Ok(match key {
+                    PropertyKey::Index(idx) => {
+                        crate::property::array_own_index_property_descriptor(
+                            &elements,
+                            *idx as usize,
+                        )
+                    }
+                    PropertyKey::String(key) => {
+                        crate::array_own_js_property_descriptor(&elements, key)
+                    }
+                    PropertyKey::Symbol(symbol) => elements.own_symbol_property(symbol),
+                });
+            }
+            crate::ValueOwned::String(value) => {
+                return Ok(match key {
+                    PropertyKey::Index(idx) => value.unit_at(*idx as usize).map(|unit| {
+                        Property::data(
+                            Value::string(JsString::from_code_unit(unit)),
+                            true,
+                            false,
+                            false,
+                        )
+                    }),
+                    PropertyKey::String(key) => {
+                        crate::string::string_own_js_property_descriptor(&value, key)
+                    }
+                    PropertyKey::Symbol(_) => None,
+                });
+            }
+            crate::ValueOwned::Number(_)
+            | crate::ValueOwned::BigInt(_)
+            | crate::ValueOwned::Boolean(_)
+            | crate::ValueOwned::Null
+            | crate::ValueOwned::Undefined => return Ok(None),
+        }
     }
 }
 

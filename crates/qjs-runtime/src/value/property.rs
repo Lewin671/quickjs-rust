@@ -55,6 +55,15 @@ impl WeakAccessorState {
 }
 
 impl Property {
+    pub(crate) fn defer_children(&mut self, pending: &mut Vec<Value>) {
+        super::teardown::defer_if_last(&mut self.value, pending);
+        if let Some(acc) = self.accessors.take()
+            && let Some(mut acc) = Rc::into_inner(acc)
+        {
+            acc.defer_children(pending);
+        }
+    }
+
     pub(crate) fn weak_accessors(&self) -> Option<WeakAccessorState> {
         self.accessors
             .as_ref()

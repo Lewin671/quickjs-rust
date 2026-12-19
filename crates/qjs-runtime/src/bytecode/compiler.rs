@@ -130,6 +130,13 @@ pub(super) struct Compiler {
     /// enclosing scope can attach a runtime `ScopeCursor` (`with`, direct
     /// `eval` source, or an enclosing non-global function with direct `eval`).
     pub(super) enclosing_dynamic_scope: bool,
+    /// Optional `(anchor, budget_bytes)` from an active runtime `StackPolicy`.
+    pub(super) stack_window: Option<(usize, usize)>,
+    /// Approximate stack address captured at compiler creation when no active
+    /// runtime `StackPolicy` window is supplied.
+    pub(super) compile_anchor: usize,
+    /// Current AST recursion depth inside `compile_expr` / `compile_stmt`.
+    pub(super) compile_depth: u32,
 }
 
 /// A break/continue target: an iteration, a `switch`, or a labelled
@@ -197,13 +204,24 @@ impl Default for Compiler {
             source_is_wtf16: true,
             source_may_contain_eval: true,
             enclosing_dynamic_scope: true,
+            stack_window: None,
+            compile_anchor: crate::stack_policy::current_stack_addr(),
+            compile_depth: 0,
         }
     }
 }
 
 pub(super) fn compile_script(script: &Script) -> Result<Bytecode, super::CompileError> {
+    compile_script_with_stack_window(script, None)
+}
+
+pub(super) fn compile_script_with_stack_window(
+    script: &Script,
+    stack_window: Option<(usize, usize)>,
+) -> Result<Bytecode, super::CompileError> {
     let mut compiler = Compiler {
         enclosing_dynamic_scope: false,
+        stack_window,
         ..Compiler::default()
     };
     let result = compiler.compile_into(script);
@@ -211,15 +229,25 @@ pub(super) fn compile_script(script: &Script) -> Result<Bytecode, super::Compile
     result.map_err(|error| super::CompileError { error, parse_stage })
 }
 
+#[cfg(test)]
 pub(super) fn compile_direct_eval_script(
     script: &Script,
     strict: bool,
+) -> Result<Bytecode, RuntimeError> {
+    compile_direct_eval_script_with_stack_window(script, strict, None)
+}
+
+pub(super) fn compile_direct_eval_script_with_stack_window(
+    script: &Script,
+    strict: bool,
+    stack_window: Option<(usize, usize)>,
 ) -> Result<Bytecode, RuntimeError> {
     let mut compiler = Compiler {
         global_scope: false,
         strict,
         direct_eval_source: true,
         arguments_owner: false,
+        stack_window,
         ..Compiler::default()
     };
     let mut bytecode = compiler.compile_eval_into(script)?;
@@ -232,12 +260,16 @@ pub(super) fn compile_direct_eval_script(
 /// bindings rather than properties on the module graph's `globalThis`. Top
 /// level `await` still uses the older global-scope lowering until async module
 /// evaluation has a full module-environment model.
-pub(super) fn compile_module(script: &Script) -> Result<Bytecode, RuntimeError> {
+pub(super) fn compile_module_with_stack_window(
+    script: &Script,
+    stack_window: Option<(usize, usize)>,
+) -> Result<Bytecode, RuntimeError> {
     let mut compiler = Compiler {
         strict: true,
         global_scope: false,
         arguments_owner: false,
         enclosing_dynamic_scope: false,
+        stack_window,
         ..Compiler::default()
     };
     compiler.compile_into_with_hoists(script, false)
@@ -278,6 +310,42 @@ pub(super) fn compile_function_body_with_strict(
 }
 
 impl Compiler {
+    const DEFAULT_MAX_COMPILE_STACK_BYTES: usize = 768 * 1024;
+
+    #[inline]
+    pub(super) fn with_compile_depth<T>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Result<T, RuntimeError>,
+    ) -> Result<T, RuntimeError> {
+        let exceeded = match self.stack_window {
+            Some((anchor, budget)) => {
+                (self.compile_depth & 7) == 0
+                    && anchor.abs_diff(crate::stack_policy::current_stack_addr()) >= budget
+            }
+            None => {
+                self.compile_depth >= 64
+                    && (self.compile_depth & 7) == 0
+                    && self
+                        .compile_anchor
+                        .abs_diff(crate::stack_policy::current_stack_addr())
+                        >= Self::DEFAULT_MAX_COMPILE_STACK_BYTES
+            }
+        };
+        if exceeded {
+            return Err(RuntimeError {
+                thrown: None,
+                message: format!(
+                    "RangeError: {}",
+                    crate::stack_policy::STACK_OVERFLOW_MESSAGE
+                ),
+            });
+        }
+        self.compile_depth = self.compile_depth.saturating_add(1);
+        let result = f(self);
+        self.compile_depth = self.compile_depth.saturating_sub(1);
+        result
+    }
+
     pub(super) fn set_source(&mut self, source: std::rc::Rc<str>, source_is_wtf16: bool) {
         self.source_may_contain_eval =
             source.is_empty() || source.contains("eval") || source.contains("\\u");
@@ -1028,6 +1096,10 @@ impl Compiler {
     /// stack; its completion value, when it has one, goes to the completion
     /// register (`Compiler::completion`).
     pub(super) fn compile_stmt(&mut self, stmt: &Stmt) -> Result<(), RuntimeError> {
+        self.with_compile_depth(|this| this.compile_stmt_inner(stmt))
+    }
+
+    fn compile_stmt_inner(&mut self, stmt: &Stmt) -> Result<(), RuntimeError> {
         match stmt {
             Stmt::Expr(expr) => self.compile_expression_statement(expr),
             Stmt::Block { body, .. } => {

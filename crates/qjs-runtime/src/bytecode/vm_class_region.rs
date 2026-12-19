@@ -52,6 +52,27 @@ impl ClassKeyContinuation {
             }
         }
     }
+
+    pub(super) fn defer_children(self, pending: &mut Vec<Value>) {
+        use crate::value::teardown::{defer_function_if_last, defer_object_if_last};
+        if let Some(cell) = self.name_cell {
+            cell.release_into(pending);
+        }
+        if let Some(state) = self.state {
+            defer_function_if_last(state.constructor, pending);
+            defer_object_if_last(state.prototype, pending);
+            if let Some(creation) = Rc::into_inner(state.creation)
+                && let Some(private) = creation.private
+            {
+                private.release_into(pending);
+            }
+        }
+        for item in self.pending {
+            if let PendingStaticItem::Field(_, PropertyKey::Symbol(symbol)) = item {
+                defer_object_if_last(symbol, pending);
+            }
+        }
+    }
 }
 
 impl Vm<'_, '_> {

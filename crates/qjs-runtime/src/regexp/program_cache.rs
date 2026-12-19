@@ -52,6 +52,7 @@ impl ProgramCache {
         &mut self,
         source: &JsString,
         flags: RegExpFlags,
+        stack_window: Option<(usize, usize)>,
     ) -> Result<Rc<CompiledRegexp>, RuntimeError> {
         for i in 0..MRU_ENTRIES {
             if let Some((cached_source, cached_flags, cached_program)) = &self.recent[i]
@@ -72,7 +73,11 @@ impl ProgramCache {
             if table.len() >= MAX_ENTRIES {
                 table.clear();
             }
-            let compiled = Rc::new(compiler::compile(source, flags)?);
+            let compiled = Rc::new(compiler::compile_with_stack_window(
+                source,
+                flags,
+                stack_window,
+            )?);
             table.insert(source.clone(), Rc::clone(&compiled));
             compiled
         };

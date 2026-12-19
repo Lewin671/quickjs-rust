@@ -72,6 +72,11 @@ impl ArrayFromAsyncState {
             }
         }
     }
+
+    pub(crate) fn release_into(mut self, pending: &mut Vec<Value>) {
+        self.clear_cycle_edges(pending);
+        crate::value::teardown::defer_object_if_last(self.capability, pending);
+    }
 }
 
 type ArrayFromAsyncStateRef = Rc<RefCell<ArrayFromAsyncState>>;

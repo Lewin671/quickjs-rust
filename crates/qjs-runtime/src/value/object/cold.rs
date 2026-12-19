@@ -32,41 +32,32 @@ impl ColdPayload {
             extra: OnceCell::new(),
         }))
     }
-    pub(super) fn defer_children(&mut self, pending: &mut Vec<Value>) {
+    pub(super) fn release_into(self, pending: &mut Vec<Value>) {
         match self {
-            Self::General(cold) => {
-                if let Some(slot) = cold.builtin_slot.get_mut() {
-                    slot.defer_children(pending);
+            Self::General(mut cold) => {
+                cold.defer_children(pending);
+            }
+            Self::Date(mut data) => {
+                if let Some(cold) = data.extra.get_mut() {
+                    cold.defer_children(pending);
                 }
             }
-            Self::Date(data) => {
-                if let Some(cold) = data.extra.get_mut()
-                    && let Some(slot) = cold.builtin_slot.get_mut()
-                {
-                    slot.defer_children(pending);
+            Self::String(mut data) => {
+                if let Some(cold) = data.extra.get_mut() {
+                    cold.defer_children(pending);
                 }
             }
-            Self::String(data) => {
-                if let Some(cold) = data.extra.get_mut()
-                    && let Some(slot) = cold.builtin_slot.get_mut()
-                {
-                    slot.defer_children(pending);
-                }
-            }
-            Self::Slot(data) => {
+            Self::Slot(mut data) => {
                 data.slot.get_mut().defer_children(pending);
-                if let Some(cold) = data.extra.get_mut()
-                    && let Some(slot) = cold.builtin_slot.get_mut()
-                {
-                    slot.defer_children(pending);
+                if let Some(cold) = data.extra.get_mut() {
+                    cold.defer_children(pending);
                 }
             }
-            Self::TypedArray(data) => {
-                if let Some(cold) = data.extra.get_mut()
-                    && let Some(slot) = cold.builtin_slot.get_mut()
-                {
-                    slot.defer_children(pending);
+            Self::TypedArray(mut data) => {
+                if let Some(cold) = data.extra.get_mut() {
+                    cold.defer_children(pending);
                 }
+                crate::value::teardown::defer_object_if_last(data.slots.into_buffer(), pending);
             }
         }
     }

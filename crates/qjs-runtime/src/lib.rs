@@ -373,6 +373,9 @@ pub(crate) fn eval_worker_source(
 /// literals (`/pattern/flags`) are parse-phase errors; every other compiler
 /// rejection is an early error.
 pub(crate) fn compile_error_stage(error: CompileError) -> EvalError {
+    if error.error.message.starts_with("RangeError:") {
+        return EvalError::from_runtime(error.error);
+    }
     EvalError {
         kind: if error.parse_stage {
             EvalErrorKind::Parse

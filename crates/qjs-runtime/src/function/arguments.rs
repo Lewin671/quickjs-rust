@@ -85,6 +85,28 @@ impl LazyArguments {
             crate::value::teardown::defer_if_last(&mut recipe.callee, pending);
         }
     }
+
+    pub(crate) fn release_into(self, pending: &mut Vec<Value>) {
+        if let Some(mut recipe) = self.recipe.into_inner() {
+            for value in &mut recipe.values {
+                crate::value::teardown::defer_if_last(value, pending);
+            }
+            for cell in recipe.mapped.into_vec().into_iter().flatten() {
+                cell.release_into(pending);
+            }
+            if let Some(proto) = recipe.prototype.take() {
+                crate::value::teardown::defer_prototype_if_last(proto, pending);
+            }
+            if let Some((sym, mut prop)) = recipe.iterator.take() {
+                crate::value::teardown::defer_object_if_last(sym, pending);
+                prop.defer_children(pending);
+            }
+            crate::value::teardown::defer_if_last(&mut recipe.callee, pending);
+        }
+        if let Some(mut value) = self.value.into_inner() {
+            crate::value::teardown::defer_if_last(&mut value, pending);
+        }
+    }
 }
 
 impl std::fmt::Debug for ArgumentsRecipe {

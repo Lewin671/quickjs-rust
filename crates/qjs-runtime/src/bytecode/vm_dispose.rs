@@ -62,6 +62,16 @@ impl DisposableScope {
             visitor.visit_value(error);
         }
     }
+
+    pub(super) fn defer_children(&mut self, pending: &mut Vec<Value>) {
+        for mut resource in self.resources.drain(..) {
+            crate::value::teardown::defer_if_last(&mut resource.value, pending);
+            crate::value::teardown::defer_if_last(&mut resource.method, pending);
+        }
+        if let Some(mut error) = self.deferred_error.take() {
+            crate::value::teardown::defer_if_last(&mut error, pending);
+        }
+    }
 }
 
 impl Vm<'_, '_> {

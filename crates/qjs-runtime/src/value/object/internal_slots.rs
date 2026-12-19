@@ -370,83 +370,75 @@ pub(super) enum BuiltinSlot {
 
 impl BuiltinSlot {
     pub(super) fn defer_children(&mut self, pending: &mut Vec<Value>) {
-        match self {
+        match std::mem::replace(self, Self::Boolean(false)) {
             Self::Boolean(_)
             | Self::Number(_)
             | Self::BigInt(_)
             | Self::RegExp(_)
             | Self::StringIterator(_)
             | Self::WeakRef(_) => {}
-            Self::WeakSet(slots) => {
+            Self::WeakSet(mut slots) => {
                 slots.clear();
             }
-            Self::WeakMap(slots) => {
+            Self::WeakMap(mut slots) => {
                 slots.defer_children(pending);
             }
             Self::MapIterator(slots) => {
-                if slots.map.is_last_reference() {
-                    pending.push(Value::map(slots.map.clone()));
-                }
+                teardown::defer_map_if_last(slots.map, pending);
             }
             Self::SetIterator(slots) => {
-                if slots.set.is_last_reference() {
-                    pending.push(Value::set(slots.set.clone()));
-                }
+                teardown::defer_set_if_last(slots.set, pending);
             }
             Self::Symbol(slots) => {
-                if let Some(wrapped) = slots.wrapped.take() {
-                    let mut value = Value::object(wrapped);
-                    teardown::defer_if_last(&mut value, pending);
+                if let Some(wrapped) = slots.wrapped {
+                    teardown::defer_object_if_last(wrapped, pending);
                 }
             }
             Self::DataView(slots) => {
-                if slots.buffer.is_last_reference() {
-                    pending.push(Value::object(slots.buffer.clone()));
-                }
+                teardown::defer_object_if_last(slots.buffer, pending);
             }
             Self::FinalizationRegistry(slots) => {
-                if slots.cleanup_callback.is_last_reference() {
-                    pending.push(Value::function(slots.cleanup_callback.clone()));
-                }
-                for cell in &mut slots.cells {
+                teardown::defer_function_if_last(slots.cleanup_callback, pending);
+                for mut cell in slots.cells {
                     teardown::defer_if_last(&mut cell.holdings, pending);
                 }
             }
             Self::DisposableStack(slots) => {
-                for resource in &mut slots.resources {
+                for mut resource in slots.resources {
                     teardown::defer_if_last(&mut resource.value, pending);
                     teardown::defer_if_last(&mut resource.method, pending);
                 }
             }
-            Self::Promise(slots) => {
+            Self::Promise(mut slots) => {
                 teardown::defer_if_last(&mut slots.result, pending);
-                for reaction in &mut slots.reactions {
+                for mut reaction in slots.reactions {
                     teardown::defer_if_last(&mut reaction.handler, pending);
-                    match &mut reaction.target {
+                    match reaction.target {
                         PromiseReactionTarget::NativePromise(promise) => {
-                            if promise.is_last_reference() {
-                                pending.push(Value::object(promise.clone()));
-                            }
+                            teardown::defer_object_if_last(promise, pending);
                         }
-                        PromiseReactionTarget::Functions { resolve, reject } => {
-                            teardown::defer_if_last(resolve, pending);
-                            teardown::defer_if_last(reject, pending);
+                        PromiseReactionTarget::Functions {
+                            mut resolve,
+                            mut reject,
+                        } => {
+                            teardown::defer_if_last(&mut resolve, pending);
+                            teardown::defer_if_last(&mut reject, pending);
                         }
                     }
                 }
             }
-            Self::ArrayIterator(slots) => {
+            Self::ArrayIterator(mut slots) => {
                 teardown::defer_if_last(&mut slots.target, pending);
             }
-            Self::RegExpStringIterator(slots) => {
+            Self::RegExpStringIterator(mut slots) => {
                 teardown::defer_if_last(&mut slots.regexp, pending);
             }
-            Self::WrapForValidIterator(slots) => {
+            Self::WrapForValidIterator(mut slots) => {
                 teardown::defer_if_last(&mut slots.iterator, pending);
                 teardown::defer_if_last(&mut slots.next, pending);
             }
             Self::IteratorHelper(helper) => {
-                if let Some(helper) = Rc::get_mut(helper) {
+                if let Some(mut helper) = Rc::into_inner(helper) {
                     IteratorHelperSlots::defer_state_children(helper.state.get_mut(), pending);
                 }
             }

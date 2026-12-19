@@ -165,7 +165,7 @@ impl RuntimeGroup {
             return;
         }
         let mut pending = Vec::new();
-        for mut job in jobs {
+        for job in jobs {
             job.defer_children(&mut pending);
         }
         if !pending.is_empty() {
@@ -277,6 +277,11 @@ pub(crate) struct RuntimeServices {
     pub(crate) saved_active_storages: Vec<crate::bytecode::frame_bank::FrameStorage>,
 }
 impl RuntimeServices {
+    #[inline(always)]
+    pub(crate) fn stack_policy(&self) -> &crate::stack_policy::StackPolicy {
+        &self.stack_policy
+    }
+
     pub(crate) fn for_realm(realm: &Realm) -> Self {
         debug_assert!(realm.group().atoms().ptr_eq(realm.atoms()));
         let binding_debug = crate::binding::BindingDebug::capture();

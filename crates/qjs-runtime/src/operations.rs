@@ -1088,15 +1088,25 @@ pub(crate) fn ordinary_has_instance(
     right: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<bool, RuntimeError> {
-    let crate::ValueOwned::Function(constructor) = right.into_owned() else {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "right-hand side of instanceof is not callable".to_owned(),
-        });
+    let mut current_right = right;
+    let mut unwrap_hops: u32 = 0;
+    let constructor = loop {
+        if unwrap_hops != 0 && (unwrap_hops & 0xff) == 0 {
+            env.poll_interrupt()?;
+        }
+        let crate::ValueOwned::Function(constructor) = current_right.into_owned() else {
+            return Err(RuntimeError {
+                thrown: None,
+                message: "right-hand side of instanceof is not callable".to_owned(),
+            });
+        };
+        if let Some(bound) = &constructor.bound {
+            current_right = bound.target.clone();
+            unwrap_hops = unwrap_hops.wrapping_add(1);
+            continue;
+        }
+        break constructor;
     };
-    if let Some(bound) = &constructor.bound {
-        return ordinary_has_instance(left, bound.target.clone(), env);
-    }
     // OrdinaryHasInstance step 3: a non-object operand is never an instance
     // (checked before reading the constructor's `prototype`).
     if !instanceof_prototype_is_object(&left) {
@@ -1113,7 +1123,11 @@ pub(crate) fn ordinary_has_instance(
     // trap participates (and its invariant checks can throw), instead of a
     // structural walk over the raw prototype slots.
     let mut current = left;
+    let mut hops: u32 = 0;
     loop {
+        if hops != 0 && (hops & 0xff) == 0 {
+            env.poll_interrupt()?;
+        }
         match (value_get_prototype_of(current, env)?).into_owned() {
             crate::ValueOwned::Null => return Ok(false),
             proto => {
@@ -1122,6 +1136,7 @@ pub(crate) fn ordinary_has_instance(
                     return Ok(true);
                 }
                 current = proto;
+                hops = hops.wrapping_add(1);
             }
         }
     }

@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use qjs_ast::Stmt;
-use qjs_parser::parse_dynamic_function_wtf16_script;
+use qjs_parser::parse_dynamic_function_wtf16_script_with_stack_window;
 
 use crate::function::CompiledUserFunction;
 use crate::value::JsStringBuilder;
@@ -154,8 +154,9 @@ fn build_dynamic_function(
     source_builder.push_str("\n}");
     let source = source_builder.finish();
     let wtf16_source = source.to_lexer_wtf16();
-    let script =
-        parse_dynamic_function_wtf16_script(&wtf16_source).map_err(|error| RuntimeError {
+    let stack_window = env.runtime.stack_policy().active_stack_window();
+    let script = parse_dynamic_function_wtf16_script_with_stack_window(&wtf16_source, stack_window)
+        .map_err(|error| RuntimeError {
             thrown: None,
             message: format!(
                 "SyntaxError: invalid {constructor_name} constructor source: {}",
@@ -165,6 +166,7 @@ fn build_dynamic_function(
 
     let body_source = script.source.clone();
     let source_is_wtf16 = script.source_is_wtf16;
+    let mut first_stmt = script.body.into_iter().next();
     let Some(Stmt::FunctionDecl {
         name,
         params,
@@ -172,7 +174,7 @@ fn build_dynamic_function(
         is_generator: parsed_generator,
         is_async: parsed_async,
         ..
-    }) = script.body.into_iter().next()
+    }) = first_stmt.as_mut()
     else {
         return Err(RuntimeError {
             thrown: None,
@@ -181,6 +183,11 @@ fn build_dynamic_function(
             ),
         });
     };
+    let name = std::mem::take(name);
+    let params = std::mem::replace(params, qjs_ast::FunctionParams::new(Vec::new(), None));
+    let body = std::mem::take(body);
+    let parsed_generator = *parsed_generator;
+    let parsed_async = *parsed_async;
     if parsed_generator != is_generator || parsed_async != is_async {
         return Err(RuntimeError {
             thrown: None,
@@ -190,7 +197,7 @@ fn build_dynamic_function(
 
     let is_strict = crate::function::is_strict_function_body(&body);
     let local_names = crate::function::collect_function_local_names(None, &params, &body, true);
-    let bytecode = crate::bytecode::compile_function_body_with_source(
+    let bytecode = crate::bytecode::compile_function_body_with_source_and_stack_window(
         &params,
         &body,
         is_strict,
@@ -198,6 +205,7 @@ fn build_dynamic_function(
         is_async,
         &body_source,
         source_is_wtf16,
+        stack_window,
     )?;
     let creation = dynamic_function_creation(constructor, env);
     let created = Function::new_user_compiled(CompiledUserFunction {

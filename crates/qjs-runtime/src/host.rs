@@ -56,12 +56,12 @@
 
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
-use qjs_parser::parse_script;
+use qjs_parser::parse_script_with_stack_window;
 
 use crate::{
     ArrayRef, EvalError, GLOBAL_THIS_BINDING, ModuleResolver, ObjectRef, Property, RuntimeError,
     RuntimeOptions, Value,
-    bytecode::{compile_script_classified, eval_bytecode_in_realm},
+    bytecode::eval_bytecode_in_realm,
     compile_error_stage,
     context::{
         ActivationContext, Context, CreationContext, ExecutionMode, RuntimeGroup, RuntimeServices,
@@ -296,8 +296,12 @@ impl Realm {
     /// Returns [`EvalError`] on parse, early, or runtime failure.
     pub fn eval_classified(&self, source: &str) -> Result<Value, EvalError> {
         let _host_entry = self.realm.group().stack_policy().enter_host();
-        let script = parse_script(source).map_err(|error| EvalError::parse(error.message))?;
-        let mut bytecode = compile_script_classified(&script).map_err(compile_error_stage)?;
+        let stack_window = self.realm.group().stack_policy().active_stack_window();
+        let script = parse_script_with_stack_window(source, stack_window)
+            .map_err(|error| EvalError::parse(error.message))?;
+        let mut bytecode =
+            crate::bytecode::compile_script_classified_with_stack_window(&script, stack_window)
+                .map_err(compile_error_stage)?;
         bytecode.mark_script_lexical_routes();
         let mut services = self.services.borrow_mut();
         let outcome = eval_bytecode_in_realm(&bytecode, &self.realm, &mut services, None)
@@ -322,8 +326,12 @@ impl Realm {
         resolver: Box<dyn ModuleResolver>,
     ) -> Result<Value, EvalError> {
         let _host_entry = self.realm.group().stack_policy().enter_host();
-        let script = parse_script(source).map_err(|error| EvalError::parse(error.message))?;
-        let mut bytecode = compile_script_classified(&script).map_err(compile_error_stage)?;
+        let stack_window = self.realm.group().stack_policy().active_stack_window();
+        let script = parse_script_with_stack_window(source, stack_window)
+            .map_err(|error| EvalError::parse(error.message))?;
+        let mut bytecode =
+            crate::bytecode::compile_script_classified_with_stack_window(&script, stack_window)
+                .map_err(compile_error_stage)?;
         bytecode.mark_script_lexical_routes();
         let host = crate::module::new_script_module_host(referrer, resolver, self.realm.clone());
         let mut services = self.services.borrow_mut();

@@ -104,6 +104,15 @@ impl ModuleNamespaceBindings {
     fn value_for_export_str(&self, export_name: &str) -> Option<Result<Value, RuntimeError>> {
         self.value_for_export(&crate::JsString::from(export_name))
     }
+
+    fn defer_children(self, pending: &mut Vec<Value>) {
+        self.lexical.release_into(pending);
+        if let Some(aliases) = Rc::into_inner(self.aliases) {
+            for (_, (lexical, _)) in aliases {
+                lexical.release_into(pending);
+            }
+        }
+    }
 }
 
 /// A [[Prototype]] slot value. Most prototypes are plain objects, but a
@@ -138,6 +147,10 @@ impl ArrayPrototypeRef {
         self.0.clone()
     }
 
+    pub(crate) fn into_array(self) -> ArrayRef {
+        self.0
+    }
+
     pub(crate) fn effective_prototype_slot(&self) -> Option<Prototype> {
         self.0.prototype_slot()
     }
@@ -146,24 +159,10 @@ impl ArrayPrototypeRef {
         self.0.ptr_eq(&other.0)
     }
 
-    pub(crate) fn property(&self, key: &str) -> Option<Property> {
-        crate::array_own_property_descriptor(&self.0, key).or_else(|| {
-            self.effective_prototype_slot()
-                .and_then(|prototype| prototype.property(key))
-        })
-    }
-
     pub(crate) fn property_js(&self, key: &crate::JsString) -> Option<Property> {
         crate::array_own_js_property_descriptor(&self.0, key).or_else(|| {
             self.effective_prototype_slot()
                 .and_then(|prototype| prototype.property_js(key))
-        })
-    }
-
-    pub(crate) fn symbol_property(&self, symbol: &ObjectRef) -> Option<Property> {
-        self.0.own_symbol_property(symbol).or_else(|| {
-            self.effective_prototype_slot()
-                .and_then(|prototype| prototype.symbol_property(symbol))
         })
     }
 }
@@ -221,61 +220,233 @@ impl Prototype {
     /// Walks this prototype (and its own chain) for the data/accessor property
     /// `key`, returning the first match.
     pub(crate) fn property(&self, key: &str) -> Option<Property> {
-        match self {
-            Self::Object(object) => object.property(key),
-            Self::Array(array) => array.property(key),
-            Self::Function(function) => function.chain_property(key),
-            Self::Proxy(proxy) => match proxy.target_result() {
-                Ok(target) => crate::property::own_or_inherited_descriptor(target, key),
-                Err(_) => None,
-            },
-
-            Self::Map(_carrier) => {
-                let object = &_carrier.object();
-                object.property(key)
-            }
-
-            Self::Set(_carrier) => {
-                let object = &_carrier.object();
-                object.property(key)
+        let mut current = Some(self.clone());
+        while let Some(proto) = current {
+            match proto {
+                Self::Object(object) => {
+                    if object.is_typed_array_exotic()
+                        && crate::typed_array::canonical_numeric_index(key).is_some()
+                    {
+                        return crate::typed_array::typed_array_own_property_descriptor(
+                            &object, key,
+                        );
+                    }
+                    if let Some(prop) = object.own_property(key) {
+                        return Some(prop);
+                    }
+                    current = object.prototype_slot();
+                }
+                Self::Array(array) => {
+                    if let Some(prop) = crate::array_own_property_descriptor(array.array_ref(), key)
+                    {
+                        return Some(prop);
+                    }
+                    current = array.effective_prototype_slot();
+                }
+                Self::Function(function) => {
+                    if let Some(prop) = function.own_property(key) {
+                        return Some(prop);
+                    }
+                    current = function.effective_internal_prototype();
+                }
+                Self::Map(carrier) => {
+                    let object = carrier.object_ref();
+                    if let Some(prop) = object.own_property(key) {
+                        return Some(prop);
+                    }
+                    current = object.prototype_slot();
+                }
+                Self::Set(carrier) => {
+                    let object = carrier.object_ref();
+                    if let Some(prop) = object.own_property(key) {
+                        return Some(prop);
+                    }
+                    current = object.prototype_slot();
+                }
+                Self::Proxy(mut proxy) => {
+                    let target = loop {
+                        let Ok(target) = proxy.target_result() else {
+                            return None;
+                        };
+                        match target.into_owned() {
+                            crate::ValueOwned::Proxy(inner) => proxy = inner,
+                            other => break other,
+                        }
+                    };
+                    match target {
+                        crate::ValueOwned::Object(object) => current = Some(Self::Object(object)),
+                        crate::ValueOwned::Array(elements) => {
+                            if let Some(prop) = crate::array_own_property_descriptor(&elements, key)
+                            {
+                                return Some(prop);
+                            }
+                            current = elements.prototype_slot_override().and_then(|slot| slot);
+                        }
+                        crate::ValueOwned::Function(function) => {
+                            current = Some(Self::Function(function));
+                        }
+                        crate::ValueOwned::Map(map) => current = Some(Self::Map(map)),
+                        crate::ValueOwned::Set(set) => current = Some(Self::Set(set)),
+                        crate::ValueOwned::String(value) => {
+                            return crate::string::string_own_property_descriptor(&value, key);
+                        }
+                        _ => return None,
+                    }
+                }
             }
         }
+        None
     }
 
     pub(crate) fn property_js(&self, key: &crate::JsString) -> Option<Property> {
-        match self {
-            Self::Object(object) => object.property_js(key),
-            Self::Array(array) => array.property_js(key),
-            Self::Function(function) => function.chain_property_js(key),
-            Self::Proxy(proxy) => match proxy.target_result() {
-                Ok(target) => crate::property::own_or_inherited_js_descriptor(target, key),
-                Err(_) => None,
-            },
-            Self::Map(carrier) => carrier.object().property_js(key),
-            Self::Set(carrier) => carrier.object().property_js(key),
+        let mut current = Some(self.clone());
+        while let Some(proto) = current {
+            match proto {
+                Self::Object(object) => {
+                    if object.is_typed_array_exotic()
+                        && let Some(ascii) = key.as_ascii()
+                        && crate::typed_array::canonical_numeric_index(ascii).is_some()
+                    {
+                        return crate::typed_array::typed_array_own_property_descriptor(
+                            &object, ascii,
+                        );
+                    }
+                    if let Some(prop) = object.own_property_js(key) {
+                        return Some(prop);
+                    }
+                    current = object.prototype_slot();
+                }
+                Self::Array(array) => {
+                    if let Some(prop) =
+                        crate::array_own_js_property_descriptor(array.array_ref(), key)
+                    {
+                        return Some(prop);
+                    }
+                    current = array.effective_prototype_slot();
+                }
+                Self::Function(function) => {
+                    if let Some(prop) = function.own_property_js(key) {
+                        return Some(prop);
+                    }
+                    current = function.effective_internal_prototype();
+                }
+                Self::Map(carrier) => {
+                    let object = carrier.object_ref();
+                    if let Some(prop) = object.own_property_js(key) {
+                        return Some(prop);
+                    }
+                    current = object.prototype_slot();
+                }
+                Self::Set(carrier) => {
+                    let object = carrier.object_ref();
+                    if let Some(prop) = object.own_property_js(key) {
+                        return Some(prop);
+                    }
+                    current = object.prototype_slot();
+                }
+                Self::Proxy(mut proxy) => {
+                    let target = loop {
+                        let Ok(target) = proxy.target_result() else {
+                            return None;
+                        };
+                        match target.into_owned() {
+                            crate::ValueOwned::Proxy(inner) => proxy = inner,
+                            other => break other,
+                        }
+                    };
+                    match target {
+                        crate::ValueOwned::Object(object) => current = Some(Self::Object(object)),
+                        crate::ValueOwned::Array(elements) => {
+                            if let Some(prop) =
+                                crate::array_own_js_property_descriptor(&elements, key)
+                            {
+                                return Some(prop);
+                            }
+                            current = elements.prototype_slot_override().and_then(|slot| slot);
+                        }
+                        crate::ValueOwned::Function(function) => {
+                            current = Some(Self::Function(function));
+                        }
+                        crate::ValueOwned::Map(map) => current = Some(Self::Map(map)),
+                        crate::ValueOwned::Set(set) => current = Some(Self::Set(set)),
+                        crate::ValueOwned::String(value) => {
+                            return key.as_ascii().and_then(|ascii| {
+                                crate::string::string_own_property_descriptor(&value, ascii)
+                            });
+                        }
+                        _ => return None,
+                    }
+                }
+            }
         }
+        None
     }
 
     pub(crate) fn symbol_property(&self, symbol: &ObjectRef) -> Option<Property> {
-        match self {
-            Self::Object(object) => object.symbol_property(symbol),
-            Self::Array(array) => array.symbol_property(symbol),
-            Self::Function(function) => function.chain_symbol_property(symbol),
-            Self::Proxy(proxy) => match proxy.target_result() {
-                Ok(target) => crate::property::own_or_inherited_symbol_descriptor(target, symbol),
-                Err(_) => None,
-            },
-
-            Self::Map(_carrier) => {
-                let object = &_carrier.object();
-                object.symbol_property(symbol)
-            }
-
-            Self::Set(_carrier) => {
-                let object = &_carrier.object();
-                object.symbol_property(symbol)
+        let mut current = Some(self.clone());
+        while let Some(proto) = current {
+            match proto {
+                Self::Object(object) => {
+                    if let Some(prop) = object.own_symbol_property(symbol) {
+                        return Some(prop);
+                    }
+                    current = object.prototype_slot();
+                }
+                Self::Array(array) => {
+                    if let Some(prop) = array.array_ref().own_symbol_property(symbol) {
+                        return Some(prop);
+                    }
+                    current = array.effective_prototype_slot();
+                }
+                Self::Function(function) => {
+                    if let Some(prop) = function.own_symbol_property(symbol) {
+                        return Some(prop);
+                    }
+                    current = function.effective_internal_prototype();
+                }
+                Self::Map(carrier) => {
+                    let object = carrier.object_ref();
+                    if let Some(prop) = object.own_symbol_property(symbol) {
+                        return Some(prop);
+                    }
+                    current = object.prototype_slot();
+                }
+                Self::Set(carrier) => {
+                    let object = carrier.object_ref();
+                    if let Some(prop) = object.own_symbol_property(symbol) {
+                        return Some(prop);
+                    }
+                    current = object.prototype_slot();
+                }
+                Self::Proxy(mut proxy) => {
+                    let target = loop {
+                        let Ok(target) = proxy.target_result() else {
+                            return None;
+                        };
+                        match target.into_owned() {
+                            crate::ValueOwned::Proxy(inner) => proxy = inner,
+                            other => break other,
+                        }
+                    };
+                    match target {
+                        crate::ValueOwned::Object(object) => current = Some(Self::Object(object)),
+                        crate::ValueOwned::Array(elements) => {
+                            if let Some(prop) = elements.symbol_property(symbol) {
+                                return Some(prop);
+                            }
+                            current = elements.prototype_slot_override().and_then(|slot| slot);
+                        }
+                        crate::ValueOwned::Function(function) => {
+                            current = Some(Self::Function(function));
+                        }
+                        crate::ValueOwned::Map(map) => current = Some(Self::Map(map)),
+                        crate::ValueOwned::Set(set) => current = Some(Self::Set(set)),
+                        _ => return None,
+                    }
+                }
             }
         }
+        None
     }
 
     /// Ordinary cycle checks stop at proxies, without invoking their traps.
@@ -1083,11 +1254,15 @@ impl ObjectColdData {
     }
 
     fn clear_cycle_edges(&self, pending: &mut Vec<Value>) {
-        if let Ok(mut ns) = self.module_namespace_bindings.try_borrow_mut() {
-            *ns = None;
+        if let Ok(mut ns) = self.module_namespace_bindings.try_borrow_mut()
+            && let Some(ns) = ns.take()
+        {
+            ns.defer_children(pending);
         }
-        if let Ok(mut gs) = self.generator_state.try_borrow_mut() {
-            *gs = None;
+        if let Ok(mut gs) = self.generator_state.try_borrow_mut()
+            && let Some(gs) = gs.take()
+        {
+            gs.defer_children(pending);
         }
         if let Ok(mut ag) = self.async_generator_state.try_borrow_mut()
             && let Some(mut state) = ag.take()
@@ -1095,13 +1270,31 @@ impl ObjectColdData {
             state.defer_children(pending);
         }
         if let Ok(mut ps) = self.private_state.try_borrow_mut() {
-            ps.storage = None;
-            ps.environment = None;
+            ps.defer_children(pending);
         }
         if let Ok(mut slot) = self.builtin_slot.try_borrow_mut()
             && let Some(mut s) = slot.take()
         {
             s.clear_cycle_edges(pending);
+        }
+    }
+
+    fn defer_children(&mut self, pending: &mut Vec<Value>) {
+        if let Some(ns) = self.module_namespace_bindings.get_mut().take() {
+            ns.defer_children(pending);
+        }
+        if let Some(gs) = self.generator_state.get_mut().take() {
+            gs.defer_children(pending);
+        }
+        if let Some(mut ag) = self.async_generator_state.get_mut().take() {
+            ag.defer_children(pending);
+        }
+        self.private_state.get_mut().defer_children(pending);
+        if let Some(ta) = self.typed_array_slots.take() {
+            super::teardown::defer_object_if_last(ta.into_buffer(), pending);
+        }
+        if let Some(mut slot) = self.builtin_slot.get_mut().take() {
+            slot.defer_children(pending);
         }
     }
 }

@@ -28,6 +28,57 @@ pub(crate) fn defer_if_last(value: &mut Value, pending: &mut Vec<Value>) {
     }
 }
 
+#[inline]
+pub(crate) fn defer_object_if_last(object: crate::ObjectRef, pending: &mut Vec<Value>) {
+    if object.is_last_reference() {
+        pending.push(Value::object(object));
+    }
+}
+
+#[inline]
+pub(crate) fn defer_array_if_last(array: crate::ArrayRef, pending: &mut Vec<Value>) {
+    if array.is_last_reference() {
+        pending.push(Value::array(array));
+    }
+}
+
+#[inline]
+pub(crate) fn defer_function_if_last(function: crate::Function, pending: &mut Vec<Value>) {
+    if function.is_last_reference() {
+        pending.push(Value::function(function));
+    }
+}
+
+#[inline]
+pub(crate) fn defer_map_if_last(map: crate::MapRef, pending: &mut Vec<Value>) {
+    if map.is_last_reference() {
+        pending.push(Value::map(map));
+    }
+}
+
+#[inline]
+pub(crate) fn defer_set_if_last(set: crate::SetRef, pending: &mut Vec<Value>) {
+    if set.is_last_reference() {
+        pending.push(Value::set(set));
+    }
+}
+
+#[inline]
+pub(crate) fn defer_prototype_if_last(proto: crate::Prototype, pending: &mut Vec<Value>) {
+    match proto {
+        crate::Prototype::Object(object) => defer_object_if_last(object, pending),
+        crate::Prototype::Array(array) => defer_array_if_last(array.into_array(), pending),
+        crate::Prototype::Function(function) => defer_function_if_last(function, pending),
+        crate::Prototype::Proxy(proxy) => {
+            if proxy.is_last_reference() {
+                pending.push(Value::proxy(proxy));
+            }
+        }
+        crate::Prototype::Map(map) => defer_map_if_last(map, pending),
+        crate::Prototype::Set(set) => defer_set_if_last(set, pending),
+    }
+}
+
 /// Drops every deferred value, deferring their own children onto the same
 /// list, so the depth of the chain never reaches the native stack.
 #[cold]

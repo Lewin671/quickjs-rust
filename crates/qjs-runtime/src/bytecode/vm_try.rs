@@ -46,6 +46,15 @@ impl PendingAbrupt {
             Self::Jump(_) => {}
         }
     }
+
+    pub(super) fn defer_children(&mut self, pending: &mut Vec<Value>) {
+        match self {
+            Self::Throw(value) | Self::Return(value) => {
+                crate::value::teardown::defer_if_last(value, pending);
+            }
+            Self::Jump(_) => {}
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -58,6 +67,12 @@ impl FinallyFrame {
     pub(super) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
         if let Some(completion) = &self.completion {
             completion.visit_gc_edges(visitor);
+        }
+    }
+
+    pub(super) fn defer_children(&mut self, pending: &mut Vec<Value>) {
+        if let Some(completion) = &mut self.completion {
+            completion.defer_children(pending);
         }
     }
 }

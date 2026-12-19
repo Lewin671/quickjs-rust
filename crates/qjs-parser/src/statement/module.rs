@@ -255,7 +255,7 @@ impl Parser {
         Ok(DefaultExport::Expression(expr))
     }
 
-    fn anonymous_default_function_export(expr: Expr) -> Result<DefaultExport, ParseError> {
+    fn anonymous_default_function_export(mut expr: Expr) -> Result<DefaultExport, ParseError> {
         let Expr::Function {
             name: None,
             params,
@@ -264,17 +264,17 @@ impl Parser {
             is_async,
             span,
             ..
-        } = expr
+        } = &mut expr
         else {
             return Ok(DefaultExport::Expression(expr));
         };
         Ok(DefaultExport::Declaration(Box::new(Stmt::FunctionDecl {
             name: DEFAULT_EXPORT_BINDING.to_owned(),
-            params,
-            body,
-            is_generator,
-            is_async,
-            span,
+            params: std::mem::replace(params, qjs_ast::FunctionParams::new(Vec::new(), None)),
+            body: std::mem::take(body),
+            is_generator: *is_generator,
+            is_async: *is_async,
+            span: *span,
         })))
     }
 

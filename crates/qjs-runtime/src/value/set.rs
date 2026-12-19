@@ -61,10 +61,10 @@ impl SetData {
     #[inline(never)]
     fn drop_orphaned(&mut self) {
         let mut pending = Vec::new();
+        self.index.get_mut().clear();
         for mut value in self.entries.get_mut().drain(..).flatten() {
             super::teardown::defer_if_last(&mut value, &mut pending);
         }
-        self.index.get_mut().clear();
         let domain = self.object.domain();
         self.object.clear_cycle_edges(&mut pending);
         if !pending.is_empty() {
@@ -81,10 +81,10 @@ impl Drop for SetData {
             return;
         }
         let mut pending = Vec::new();
+        self.index.get_mut().clear();
         for mut value in self.entries.get_mut().drain(..).flatten() {
             super::teardown::defer_if_last(&mut value, &mut pending);
         }
-        self.index.get_mut().clear();
         if !pending.is_empty() {
             super::teardown::release(pending);
         }
@@ -139,10 +139,10 @@ impl SetRef {
     }
     pub(super) fn release_into(self, pending: &mut Vec<Value>) {
         if let Some(mut data) = HeapRc::into_inner(self.0) {
+            data.index.get_mut().clear();
             for mut value in data.entries.get_mut().drain(..).flatten() {
                 super::teardown::defer_if_last(&mut value, pending);
             }
-            data.index.get_mut().clear();
             if !data.orphan_sweep.get() && data.object.is_last_reference() {
                 pending.push(Value::object(data.object.clone()));
             }
@@ -178,13 +178,13 @@ impl SetRef {
     }
     pub(crate) fn clear_cycle_edges(&self, pending: &mut Vec<Value>) {
         self.0.orphan_sweep.set(false);
+        if let Ok(mut index) = self.0.index.try_borrow_mut() {
+            index.clear();
+        }
         if let Ok(mut entries) = self.0.entries.try_borrow_mut() {
             for mut value in entries.drain(..).flatten() {
                 super::teardown::defer_if_last(&mut value, pending);
             }
-        }
-        if let Ok(mut index) = self.0.index.try_borrow_mut() {
-            index.clear();
         }
         self.0.live.set(0);
     }
@@ -253,9 +253,15 @@ impl SetRef {
     }
 
     pub(crate) fn clear(&self) {
-        self.0.entries.borrow_mut().clear();
         self.0.index.borrow_mut().clear();
+        let mut pending = Vec::new();
+        for mut value in self.0.entries.borrow_mut().drain(..).flatten() {
+            super::teardown::defer_if_last(&mut value, &mut pending);
+        }
         self.0.live.set(0);
+        if !pending.is_empty() {
+            super::teardown::release(pending);
+        }
     }
 
     pub(crate) fn values(&self) -> Vec<Value> {

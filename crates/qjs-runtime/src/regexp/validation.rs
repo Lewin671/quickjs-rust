@@ -6,6 +6,14 @@ pub(crate) fn validate_regexp_init(
     source: &JsString,
     flags: &JsString,
 ) -> Result<(), RuntimeError> {
+    validate_regexp_init_with_stack_window(source, flags, None)
+}
+
+pub(crate) fn validate_regexp_init_with_stack_window(
+    source: &JsString,
+    flags: &JsString,
+    stack_window: Option<(usize, usize)>,
+) -> Result<(), RuntimeError> {
     validate_regexp_flags(flags)?;
     if flags.is_empty() && is_fast_non_unicode_bmp_literal_source(source) {
         return Ok(());
@@ -15,6 +23,7 @@ pub(crate) fn validate_regexp_init(
         source,
         flags.contains_ascii(b'u') || unicode_sets,
         unicode_sets,
+        stack_window,
     )
 }
 
@@ -137,6 +146,7 @@ fn validate_regexp_pattern(
     source: &JsString,
     unicode: bool,
     unicode_sets: bool,
+    stack_window: Option<(usize, usize)>,
 ) -> Result<(), RuntimeError> {
     let pattern = pattern_units(source, unicode);
     validate_nesting_depth(&pattern)?;
@@ -154,6 +164,7 @@ fn validate_regexp_pattern(
         unicode_sets,
         capture_count,
         0,
+        stack_window,
     )
 }
 
@@ -191,6 +202,7 @@ fn validate_nesting_depth(pattern: &[u32]) -> Result<(), RuntimeError> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn validate_pattern_range(
     pattern: &[u32],
     start: usize,
@@ -199,12 +211,40 @@ fn validate_pattern_range(
     unicode_sets: bool,
     capture_count: usize,
     depth: usize,
+    _stack_window: Option<(usize, usize)>,
 ) -> Result<(), RuntimeError> {
-    if depth > MAX_REGEXP_DEPTH {
-        return Err(regexp_syntax_error(
-            "regular expression group nesting depth exceeded",
-        ));
+    let mut work = vec![(start, end, depth)];
+    while let Some((range_start, range_end, range_depth)) = work.pop() {
+        if range_depth > MAX_REGEXP_DEPTH {
+            return Err(regexp_syntax_error(
+                "regular expression group nesting depth exceeded",
+            ));
+        }
+        validate_pattern_range_step(
+            pattern,
+            range_start,
+            range_end,
+            unicode,
+            unicode_sets,
+            capture_count,
+            range_depth,
+            &mut work,
+        )?;
     }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_pattern_range_step(
+    pattern: &[u32],
+    start: usize,
+    end: usize,
+    unicode: bool,
+    unicode_sets: bool,
+    capture_count: usize,
+    depth: usize,
+    work: &mut Vec<(usize, usize, usize)>,
+) -> Result<(), RuntimeError> {
     let mut index = start;
     let mut has_atom = false;
     while index < end {
@@ -263,15 +303,7 @@ fn validate_pattern_range(
                     return Err(regexp_syntax_error("invalid regular expression pattern"));
                 };
                 let body_start = group_body_start(pattern, index)?;
-                validate_pattern_range(
-                    pattern,
-                    body_start,
-                    end,
-                    unicode,
-                    unicode_sets,
-                    capture_count,
-                    depth + 1,
-                )?;
+                work.push((body_start, end, depth + 1));
                 if (is_lookbehind_group(pattern, index)
                     || (unicode && is_lookahead_group(pattern, index)))
                     && pattern

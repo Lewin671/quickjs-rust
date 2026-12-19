@@ -68,4 +68,9 @@ impl Context<'_> {
             .stack_policy
             .check_call_entry(self.creation_context_ref())
     }
+
+    #[inline]
+    pub(crate) fn poll_interrupt(&self) -> Result<(), crate::RuntimeError> {
+        self.runtime.stack_policy.poll_interrupt()
+    }
 }

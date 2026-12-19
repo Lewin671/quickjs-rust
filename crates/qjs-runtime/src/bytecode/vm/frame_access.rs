@@ -383,6 +383,39 @@ impl ColdFrame {
         }
     }
 
+    pub(in crate::bytecode) fn defer_children(&mut self, pending: &mut Vec<Value>) {
+        for cell in self.local_upvalues.drain(..).flatten() {
+            cell.release_into(pending);
+        }
+        for cell in self.upvalues.drain(..) {
+            cell.release_into(pending);
+        }
+        if let Some(mut scopes) = self.scope_instances.get_mut().take() {
+            scopes.defer_children(pending);
+        }
+        if let Some(cell) = self.derived_this_cell.take() {
+            cell.release_into(pending);
+        }
+        for region in self.class_regions.drain(..) {
+            region.defer_children(pending);
+        }
+        for reference in self.resolved_bindings.drain(..).flatten() {
+            reference.release_into(pending);
+        }
+        for mut finally in self.finally_stack.drain(..) {
+            finally.defer_children(pending);
+        }
+        if let Some(mut abrupt) = self.pending_abrupt.take() {
+            abrupt.defer_children(pending);
+        }
+        for mut value in self.with_stack.drain(..) {
+            crate::value::teardown::defer_if_last(&mut value, pending);
+        }
+        for mut scope in self.disposable_scopes.drain(..) {
+            scope.defer_children(pending);
+        }
+    }
+
     pub(in crate::bytecode) fn retained_bytes(&self) -> usize {
         size_of::<Self>()
             .saturating_add(self.local_upvalues.capacity() * size_of::<Option<BindingCell>>())

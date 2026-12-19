@@ -1,4 +1,4 @@
-use qjs_ast::{AssignmentTarget, Expr, Literal, Stmt, VarKind};
+use qjs_ast::{AssignmentTarget, Expr, Literal, MemberProperty, Span, Stmt, VarKind};
 use qjs_lexer::TokenKind;
 
 use crate::ParseError;
@@ -231,26 +231,31 @@ pub(crate) fn var_kind(kind: &TokenKind) -> Option<VarKind> {
 }
 
 pub(crate) fn assignment_target(
-    expr: Expr,
+    mut expr: Expr,
     parenthesized: bool,
     strict: bool,
     allow_call_target: bool,
 ) -> Result<AssignmentTarget, ParseError> {
-    match expr {
+    match &mut expr {
         Expr::Identifier { name, span } => Ok(AssignmentTarget::Identifier {
-            name,
-            span,
+            name: std::mem::take(name),
+            span: *span,
             parenthesized,
         }),
         Expr::Member {
             object,
             property,
             span,
-        } => Ok(AssignmentTarget::Member {
-            object,
-            property,
-            span,
-        }),
+        } => {
+            let dummy = Box::new(Expr::This {
+                span: Span::new(0, 0),
+            });
+            Ok(AssignmentTarget::Member {
+                object: std::mem::replace(object, dummy),
+                property: std::mem::replace(property, MemberProperty::Named(String::new())),
+                span: *span,
+            })
+        }
         // AnnexB web compatibility: a CallExpression (`f()`, `async()`) is a
         // valid assignment/update target in sloppy mode — it is evaluated and a
         // runtime ReferenceError is thrown. Strict mode keeps the early error.
@@ -258,10 +263,10 @@ pub(crate) fn assignment_target(
         // for-in/of targets (AssignmentTargetType ~web-compat~), but not logical
         // assignment (`&&=`/`||=`/`??=`), which requires a ~simple~ target and so
         // stays an early SyntaxError even in sloppy mode.
-        call @ Expr::Call { .. } if !strict && allow_call_target => {
-            let span = call.span();
+        Expr::Call { .. } if !strict && allow_call_target => {
+            let span = expr.span();
             Ok(AssignmentTarget::CallExpression {
-                call: Box::new(call),
+                call: Box::new(expr),
                 span,
             })
         }

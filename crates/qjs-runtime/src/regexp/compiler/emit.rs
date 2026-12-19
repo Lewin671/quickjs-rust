@@ -17,6 +17,8 @@ pub(super) struct Emitter {
     pub(super) classes: Vec<CompiledClass>,
     pub(super) ascii_literals: Vec<u8>,
     pub(super) flags: RegExpFlags,
+    pub(super) stack_window: Option<(usize, usize)>,
+    pub(super) depth: usize,
 }
 
 impl Emitter {
@@ -96,6 +98,25 @@ impl Emitter {
     }
 
     pub(super) fn emit(&mut self, node: &Node, backward: bool) -> Result<(), RuntimeError> {
+        if let Some((anchor, budget)) = self.stack_window
+            && (self.depth & 7) == 0
+            && anchor.abs_diff(crate::stack_policy::current_stack_addr()) >= budget
+        {
+            return Err(RuntimeError {
+                thrown: None,
+                message: format!(
+                    "RangeError: {}",
+                    crate::stack_policy::STACK_OVERFLOW_MESSAGE
+                ),
+            });
+        }
+        self.depth += 1;
+        let result = self.emit_inner(node, backward);
+        self.depth -= 1;
+        result
+    }
+
+    fn emit_inner(&mut self, node: &Node, backward: bool) -> Result<(), RuntimeError> {
         match node {
             Node::Empty => Ok(()),
             Node::Seq(items) => self.emit_seq(items, backward),
@@ -149,25 +170,31 @@ impl Emitter {
                 self.emit_u16(*slot);
                 Ok(())
             }
-            Node::Group { capture, body } => {
-                if let Some(slot) = capture {
-                    self.emit_op(if backward {
-                        ReOp::SaveEnd
-                    } else {
-                        ReOp::SaveStart
-                    })?;
-                    self.emit_u16(*slot);
-                    self.emit(body, backward)?;
-                    self.emit_op(if backward {
-                        ReOp::SaveStart
-                    } else {
-                        ReOp::SaveEnd
-                    })?;
-                    self.emit_u16(*slot);
-                    Ok(())
-                } else {
-                    self.emit(body, backward)
+            Node::Group { .. } => {
+                let mut captures = Vec::new();
+                let mut cur = node;
+                while let Node::Group { capture, body } = cur {
+                    if let Some(slot) = capture {
+                        self.emit_op(if backward {
+                            ReOp::SaveEnd
+                        } else {
+                            ReOp::SaveStart
+                        })?;
+                        self.emit_u16(*slot);
+                        captures.push(*slot);
+                    }
+                    cur = body;
                 }
+                self.emit(cur, backward)?;
+                for slot in captures.into_iter().rev() {
+                    self.emit_op(if backward {
+                        ReOp::SaveStart
+                    } else {
+                        ReOp::SaveEnd
+                    })?;
+                    self.emit_u16(slot);
+                }
+                Ok(())
             }
             Node::Lookaround {
                 behind,

@@ -216,6 +216,75 @@ impl ScopeLease {
             visitor.visit_var_holder(vars);
         }
     }
+
+    fn defer_own_children(&mut self, pending: &mut Vec<Value>) {
+        if !self.cells.is_empty() {
+            for binding in std::mem::take(&mut self.cells).into_vec() {
+                binding.cell.release_into(pending);
+            }
+        }
+        if let Some(mut object) = self.object.take() {
+            crate::value::teardown::defer_if_last(&mut object, pending);
+        }
+        if let Some(vars) = self.own_vars.take()
+            && let Some(vars) = Rc::into_inner(vars)
+        {
+            vars.release_into(pending);
+        }
+    }
+
+    pub(crate) fn release_into(rc: Rc<Self>, pending: &mut Vec<Value>) {
+        let mut current = Some(rc);
+        while let Some(rc) = current {
+            let Ok(mut lease) = Rc::try_unwrap(rc) else {
+                break;
+            };
+            lease.defer_own_children(pending);
+            current = lease.parent.take();
+        }
+    }
+}
+
+impl Drop for ScopeLease {
+    fn drop(&mut self) {
+        let has_unique_parent = self
+            .parent
+            .as_ref()
+            .is_some_and(|parent| Rc::strong_count(parent) == 1);
+        let has_children = !self.cells.is_empty()
+            || self.object.is_some()
+            || self
+                .own_vars
+                .as_ref()
+                .is_some_and(|vars| Rc::strong_count(vars) == 1);
+        if !has_unique_parent && !has_children {
+            return;
+        }
+        self.drop_iterative();
+    }
+}
+
+impl ScopeLease {
+    #[cold]
+    #[inline(never)]
+    fn drop_iterative(&mut self) {
+        let mut pending = Vec::new();
+        self.defer_own_children(&mut pending);
+        if let Some(parent) = self.parent.take() {
+            Self::release_into(parent, &mut pending);
+        }
+        if !pending.is_empty() {
+            crate::value::teardown::release(pending);
+        }
+    }
+}
+
+impl VarHolder {
+    pub(crate) fn release_into(self, pending: &mut Vec<Value>) {
+        for (_, cell) in self.entries.into_inner() {
+            cell.release_into(pending);
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -224,6 +293,10 @@ pub(crate) struct ScopeCursor {
     pub(crate) variable: Rc<ScopeLease>,
 }
 impl ScopeCursor {
+    pub(crate) fn release_into(self, pending: &mut Vec<Value>) {
+        ScopeLease::release_into(self.head, pending);
+        ScopeLease::release_into(self.variable, pending);
+    }
     /// Fixed declarative mappings can be omitted when the child's compiled
     /// routes cannot select any of them. Extensible holders and with objects
     /// always require live crossing lookup, including future declarations.
@@ -418,6 +491,21 @@ impl ResolvedReference {
             Self::Holder { holder, .. } => visitor.visit_var_holder(holder),
             Self::Property { base, .. } => visitor.visit_value(base),
             Self::Unresolvable => {}
+        }
+    }
+
+    pub(crate) fn release_into(self, pending: &mut Vec<Value>) {
+        match self {
+            Self::Global(_) | Self::Unresolvable => {}
+            Self::Cell { binding } => binding.cell.release_into(pending),
+            Self::Holder { holder, .. } => {
+                if let Some(holder) = Rc::into_inner(holder) {
+                    holder.release_into(pending);
+                }
+            }
+            Self::Property { mut base, .. } => {
+                crate::value::teardown::defer_if_last(&mut base, pending);
+            }
         }
     }
 }

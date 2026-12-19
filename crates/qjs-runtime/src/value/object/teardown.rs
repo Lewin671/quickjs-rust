@@ -14,8 +14,8 @@ impl ObjectRef {
     pub(in crate::value) fn release_into(self, pending: &mut Vec<Value>) {
         if let Some(mut data) = HeapRc::into_inner(self.0) {
             data.properties.get_mut().defer_children(pending);
-            if let Some(cold) = data.cold.get_mut() {
-                cold.defer_children(pending);
+            if let Some(cold) = data.cold.take() {
+                cold.release_into(pending);
             }
         }
     }
@@ -46,8 +46,8 @@ impl Drop for ObjectData {
         }
         let mut pending = Vec::new();
         self.properties.get_mut().defer_children(&mut pending);
-        if let Some(cold) = self.cold.get_mut() {
-            cold.defer_children(&mut pending);
+        if let Some(cold) = self.cold.take() {
+            cold.release_into(&mut pending);
         }
         if !pending.is_empty() {
             teardown::release(pending);

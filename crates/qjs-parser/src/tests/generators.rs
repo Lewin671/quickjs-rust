@@ -47,35 +47,38 @@ fn non_generator_declaration_flag_is_false() {
 
 #[test]
 fn parses_named_generator_expression() {
+    let expr = sole_expr("(function* gen() { yield 1; });");
     let Expr::Function {
         is_generator,
         constructable,
         name,
         ..
-    } = sole_expr("(function* gen() { yield 1; });")
+    } = &expr
     else {
         panic!("expected generator function expression");
     };
-    assert!(is_generator);
-    assert!(!constructable, "generators are not constructable");
+    assert!(*is_generator);
+    assert!(!*constructable, "generators are not constructable");
     assert_eq!(name.as_deref(), Some("gen"));
 }
 
 #[test]
 fn parses_anonymous_generator_expression() {
+    let expr = sole_expr("(function* () { yield; });");
     let Expr::Function {
         is_generator, name, ..
-    } = sole_expr("(function* () { yield; });")
+    } = &expr
     else {
         panic!("expected generator function expression");
     };
-    assert!(is_generator);
-    assert_eq!(name, None);
+    assert!(*is_generator);
+    assert_eq!(name.as_deref(), None);
 }
 
 #[test]
 fn parses_object_generator_method() {
-    let Expr::Object { properties, .. } = sole_expr("({ *gen() { yield 1; } });") else {
+    let expr = sole_expr("({ *gen() { yield 1; } });");
+    let Expr::Object { properties, .. } = &expr else {
         panic!("expected object literal");
     };
     assert_eq!(properties.len(), 1);

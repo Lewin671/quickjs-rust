@@ -336,7 +336,7 @@ fn parses_anonymous_export_default_function() {
     let DefaultExport::Declaration(stmt) = declaration else {
         panic!("expected an anonymous function declaration default");
     };
-    let Stmt::FunctionDecl { name, .. } = *stmt else {
+    let Stmt::FunctionDecl { name, .. } = stmt.as_ref() else {
         panic!("expected a function declaration");
     };
     assert_eq!(name, DEFAULT_EXPORT_BINDING);
@@ -372,7 +372,7 @@ fn parses_anonymous_export_default_async_function() {
         name,
         is_async: true,
         ..
-    } = *stmt
+    } = stmt.as_ref()
     else {
         panic!("expected an async function declaration");
     };
@@ -386,7 +386,7 @@ fn parses_export_default_class() {
     };
     let DefaultExport::Expression(Expr::Class {
         name: Some(name), ..
-    }) = declaration
+    }) = &declaration
     else {
         panic!("expected a named class expression default");
     };
@@ -529,12 +529,12 @@ fn parses_dynamic_import_call_in_script() {
     let expr = sole_script_expr("import('./mod.js');");
     let qjs_ast::Expr::ImportCall {
         specifier, options, ..
-    } = expr
+    } = &expr
     else {
         panic!("expected an ImportCall expression, got {expr:?}");
     };
     assert!(matches!(
-        *specifier,
+        specifier.as_ref(),
         qjs_ast::Expr::Literal(qjs_ast::Literal::String { .. })
     ));
     assert!(options.is_none());
@@ -552,7 +552,7 @@ fn parses_dynamic_import_call_in_module() {
 #[test]
 fn parses_dynamic_import_with_options_and_trailing_comma() {
     let expr = sole_script_expr("import('./mod.js', { with: { type: 'json' } },);");
-    let qjs_ast::Expr::ImportCall { options, .. } = expr else {
+    let qjs_ast::Expr::ImportCall { options, .. } = &expr else {
         panic!("expected an ImportCall expression, got {expr:?}");
     };
     assert!(options.is_some());

@@ -19,6 +19,8 @@ impl Parser {
             closers,
             cursor: 0,
             stack_anchor: current_stack_addr(),
+            max_stack_bytes: crate::MAX_PARSER_STACK_BYTES,
+            external_stack_window: false,
             depth: 0,
             depth_exceeded: false,
             goal: crate::Goal::Script,
@@ -40,6 +42,15 @@ impl Parser {
             next_private_scope_id: 0,
             pending_private_refs: Vec::new(),
         }
+    }
+
+    pub(crate) fn with_stack_window(mut self, window: Option<(usize, usize)>) -> Self {
+        if let Some((anchor, budget)) = window {
+            self.stack_anchor = anchor;
+            self.max_stack_bytes = budget;
+            self.external_stack_window = true;
+        }
+        self
     }
 
     /// Whether `in` is a relational operator at the cursor (`no_in_depth`).
@@ -122,10 +133,27 @@ impl Parser {
         &mut self,
         f: impl FnOnce(&mut Self) -> Result<T, ParseError>,
     ) -> Result<T, ParseError> {
-        let stack_exhausted = self.depth >= 64
-            && (self.depth & 7) == 0
-            && self.stack_anchor.abs_diff(current_stack_addr()) >= crate::MAX_PARSER_STACK_BYTES;
-        if self.depth >= crate::MAX_PARSE_DEPTH || stack_exhausted {
+        let check_stack = if self.external_stack_window {
+            (self.depth & 7) == 0
+        } else {
+            self.depth >= 64 && (self.depth & 7) == 0
+        };
+        if check_stack && self.stack_anchor.abs_diff(current_stack_addr()) >= self.max_stack_bytes {
+            self.depth_exceeded = true;
+            let span = self
+                .peek()
+                .map_or_else(|| qjs_ast::Span::new(0, 0), |token| token.span);
+            let message = if self.external_stack_window {
+                crate::STACK_OVERFLOW_PARSE_MESSAGE
+            } else {
+                "maximum parser nesting depth exceeded"
+            };
+            return Err(ParseError {
+                message: message.to_owned(),
+                span,
+            });
+        }
+        if self.depth >= crate::MAX_PARSE_DEPTH {
             self.depth_exceeded = true;
             let span = self
                 .peek()

@@ -164,12 +164,87 @@ impl Function {
     }
     pub(crate) fn release_into(self, pending: &mut Vec<Value>) {
         if let Some(mut data) = HeapRc::into_inner(self.0) {
-            data.named.get_mut().defer_children(pending);
+            data.defer_all_children(pending);
         }
     }
 }
 
 impl FunctionData {
+    fn defer_all_children(&mut self, pending: &mut Vec<Value>) {
+        use crate::value::teardown::{defer_function_if_last, defer_if_last, defer_object_if_last};
+        self.named.get_mut().defer_children(pending);
+        if !self.upvalues.is_empty() {
+            for cell in self.upvalues.drain(..) {
+                cell.release_into(pending);
+            }
+        }
+        if let Some(mut bound) = self.bound.take() {
+            defer_if_last(&mut bound.target, pending);
+            defer_if_last(&mut bound.this_value, pending);
+            for arg in &mut bound.arguments {
+                defer_if_last(arg, pending);
+            }
+        }
+        if self
+            .native_captures
+            .as_ref()
+            .is_some_and(|captures| Rc::strong_count(captures) == 1)
+            && let Some(captures) = self.native_captures.take().and_then(Rc::into_inner)
+        {
+            captures.release_into(pending);
+        }
+        if let Some(mut state) = self.auxiliary.cold.get_mut().take() {
+            if let Some(mut home) = state.home_object.take() {
+                defer_if_last(&mut home, pending);
+            }
+            if let Some(mut super_ctor) = state.super_constructor.take() {
+                defer_if_last(&mut super_ctor, pending);
+            }
+            if let Some(call) = state.lexical_call.take()
+                && let Some(call) = Rc::into_inner(call)
+            {
+                call.release_into(pending);
+            }
+            if let Some(scope) = state.lexical_scope.take() {
+                scope.release_into(pending);
+            }
+            if Rc::strong_count(&state.instance_elements) == 1 {
+                let elements = std::mem::take(&mut state.instance_elements);
+                if let Some(elements) = Rc::into_inner(elements) {
+                    for element in elements {
+                        match element {
+                            InstanceElementInitializer::PublicField(field) => {
+                                if let InstanceFieldKey::Symbol(symbol) = field.key {
+                                    defer_object_if_last(symbol, pending);
+                                }
+                                if let Some(init) = field.initializer {
+                                    defer_function_if_last(init, pending);
+                                }
+                            }
+                            InstanceElementInitializer::PrivateElement(private) => {
+                                if let Some(init) = private.field_initializer
+                                    && let Some(init) = init.initializer
+                                {
+                                    defer_function_if_last(init, pending);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            state.private_state.defer_children(pending);
+        }
+        if self
+            .creation
+            .as_ref()
+            .is_some_and(|creation| Rc::strong_count(creation) == 1)
+            && let Some(creation) = self.creation.take().and_then(Rc::into_inner)
+            && let Some(private) = creation.private
+        {
+            private.release_into(pending);
+        }
+    }
+
     #[cold]
     #[inline(never)]
     fn drop_orphaned(&mut self) {
@@ -179,20 +254,10 @@ impl FunctionData {
             .as_ref()
             .map(|c| c.realm.atoms().clone())
             .or_else(|| self.named.get_mut().try_domain().cloned());
+        self.defer_all_children(&mut pending);
         self.native_captures = None;
         self.creation = None;
         self.bytecode = None;
-        self.upvalues.clear();
-        self.bound = None;
-        if let Some(mut state) = self.auxiliary.cold.get_mut().take() {
-            if let Some(mut home) = state.home_object.take() {
-                crate::value::teardown::defer_if_last(&mut home, &mut pending);
-            }
-            if let Some(mut super_ctor) = state.super_constructor.take() {
-                crate::value::teardown::defer_if_last(&mut super_ctor, &mut pending);
-            }
-        }
-        self.named.get_mut().defer_children(&mut pending);
         *self.named.get_mut() = crate::value::layout::NamedStorage::Sentinel;
         if !pending.is_empty() {
             crate::value::teardown::release(pending);
@@ -210,7 +275,7 @@ impl Drop for FunctionData {
             return;
         }
         let mut pending = Vec::new();
-        self.named.get_mut().defer_children(&mut pending);
+        self.defer_all_children(&mut pending);
         if !pending.is_empty() {
             crate::value::teardown::release(pending);
         }
@@ -902,26 +967,7 @@ impl Function {
         symbol: &ObjectRef,
         _env: &crate::context::Context<'_>,
     ) -> Option<Property> {
-        self.own_symbol_property(symbol)
-            .or_else(|| match self.effective_internal_prototype() {
-                Some(Prototype::Object(prototype)) => prototype.symbol_property(symbol),
-                Some(Prototype::Array(array)) => array.symbol_property(symbol),
-                Some(Prototype::Function(parent)) => parent.chain_symbol_property(symbol),
-                Some(Prototype::Proxy(proxy)) => proxy.target_result().ok().and_then(|target| {
-                    crate::property::own_or_inherited_symbol_descriptor(target, symbol)
-                }),
-                None => None,
-
-                Some(Prototype::Map(_carrier)) => {
-                    let prototype = _carrier.object();
-                    prototype.symbol_property(symbol)
-                }
-
-                Some(Prototype::Set(_carrier)) => {
-                    let prototype = _carrier.object();
-                    prototype.symbol_property(symbol)
-                }
-            })
+        self.chain_symbol_property(symbol)
     }
 
     /// The selected [[Prototype]] identity; construction installed the intrinsic
@@ -933,66 +979,27 @@ impl Function {
     /// Walks this function's own properties, then its [[Prototype]] chain, for a
     /// string-keyed property. Used when a function sits inside another value's
     /// prototype chain.
+    #[cfg(test)]
+    #[allow(dead_code)]
     pub(crate) fn chain_property(&self, key: &str) -> Option<Property> {
-        self.own_property(key)
-            .or_else(|| match self.effective_internal_prototype() {
-                Some(Prototype::Object(prototype)) => prototype.property(key),
-                Some(Prototype::Array(array)) => array.property(key),
-                Some(Prototype::Function(parent)) => parent.chain_property(key),
-                Some(Prototype::Proxy(proxy)) => proxy
-                    .target_result()
-                    .ok()
-                    .and_then(|target| crate::property::own_or_inherited_descriptor(target, key)),
-                None => None,
-
-                Some(Prototype::Map(_carrier)) => {
-                    let prototype = _carrier.object();
-                    prototype.property(key)
-                }
-
-                Some(Prototype::Set(_carrier)) => {
-                    let prototype = _carrier.object();
-                    prototype.property(key)
-                }
-            })
+        self.own_property(key).or_else(|| {
+            self.effective_internal_prototype()
+                .and_then(|prototype| prototype.property(key))
+        })
     }
 
     pub(crate) fn chain_property_js(&self, key: &crate::JsString) -> Option<Property> {
-        self.own_property_js(key)
-            .or_else(|| match self.effective_internal_prototype() {
-                Some(Prototype::Object(prototype)) => prototype.property_js(key),
-                Some(Prototype::Array(array)) => array.property_js(key),
-                Some(Prototype::Function(parent)) => parent.chain_property_js(key),
-                Some(Prototype::Proxy(proxy)) => proxy.target_result().ok().and_then(|target| {
-                    crate::property::own_or_inherited_js_descriptor(target, key)
-                }),
-                None => None,
-                Some(Prototype::Map(carrier)) => carrier.object().property_js(key),
-                Some(Prototype::Set(carrier)) => carrier.object().property_js(key),
-            })
+        self.own_property_js(key).or_else(|| {
+            self.effective_internal_prototype()
+                .and_then(|prototype| prototype.property_js(key))
+        })
     }
 
     pub(crate) fn chain_symbol_property(&self, symbol: &ObjectRef) -> Option<Property> {
-        self.own_symbol_property(symbol)
-            .or_else(|| match self.effective_internal_prototype() {
-                Some(Prototype::Object(prototype)) => prototype.symbol_property(symbol),
-                Some(Prototype::Array(array)) => array.symbol_property(symbol),
-                Some(Prototype::Function(parent)) => parent.chain_symbol_property(symbol),
-                Some(Prototype::Proxy(proxy)) => proxy.target_result().ok().and_then(|target| {
-                    crate::property::own_or_inherited_symbol_descriptor(target, symbol)
-                }),
-                None => None,
-
-                Some(Prototype::Map(_carrier)) => {
-                    let prototype = _carrier.object();
-                    prototype.symbol_property(symbol)
-                }
-
-                Some(Prototype::Set(_carrier)) => {
-                    let prototype = _carrier.object();
-                    prototype.symbol_property(symbol)
-                }
-            })
+        self.own_symbol_property(symbol).or_else(|| {
+            self.effective_internal_prototype()
+                .and_then(|prototype| prototype.symbol_property(symbol))
+        })
     }
 
     /// Returns the function's private-name storage, creating it on first use.
@@ -1137,13 +1144,15 @@ impl Function {
 }
 
 fn callable_creation(value: &Value) -> Option<Rc<crate::context::CreationContext>> {
-    match value.view() {
-        crate::ValueView::Function(function) => function.creation.clone(),
-        crate::ValueView::Proxy(proxy) => proxy
-            .target_result()
-            .ok()
-            .and_then(|value| callable_creation(&value)),
-        _ => None,
+    let mut current = value.clone();
+    loop {
+        match current.into_owned() {
+            crate::ValueOwned::Function(function) => return function.creation.clone(),
+            crate::ValueOwned::Proxy(proxy) => {
+                current = proxy.target_result().ok()?;
+            }
+            _ => return None,
+        }
     }
 }
 

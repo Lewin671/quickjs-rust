@@ -89,6 +89,7 @@ fn array_join_array_like_seen(
     seen: &mut Vec<crate::ArrayRef>,
     env: &mut crate::context::Context<'_>,
 ) -> Result<JsString, RuntimeError> {
+    env.check_call_entry()?;
     let pushed = if let Some(arr) = array_like.receiver.as_array() {
         if seen.iter().any(|prev| prev.ptr_eq(arr)) {
             return Ok(JsString::default());

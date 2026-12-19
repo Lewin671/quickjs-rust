@@ -108,6 +108,8 @@ pub(crate) fn eval_module_in_realm(
     // Keep one HostRoot alive for the entire module evaluation so nested
     // internal HostRoots do not trigger premature teardown while graph/host
     // locals are still on the stack, and declare it first so it drops last.
+    let stack_policy = std::rc::Rc::clone(realm.group().stack_policy());
+    let _host_entry = stack_policy.enter_host();
     let mut service_root = crate::context::HostRoot::new(realm.clone());
     service_root.runtime.group.collect_for_debt_if_quiescent();
 

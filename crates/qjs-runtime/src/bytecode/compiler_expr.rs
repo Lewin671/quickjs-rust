@@ -420,6 +420,10 @@ impl Compiler {
     }
 
     pub(super) fn compile_expr(&mut self, expr: &Expr) -> Result<(), RuntimeError> {
+        self.with_compile_depth(|this| this.compile_expr_inner(expr))
+    }
+
+    fn compile_expr_inner(&mut self, expr: &Expr) -> Result<(), RuntimeError> {
         match expr {
             Expr::Literal(literal) => self.compile_literal(literal),
             Expr::Identifier { name, .. } => {
@@ -576,13 +580,30 @@ impl Compiler {
                 if matches!(object.as_ref(), Expr::Super { .. }) {
                     return self.compile_super_member(property);
                 }
-                if let qjs_ast::MemberProperty::Private(name) = property {
-                    self.compile_expr(object)?;
-                    self.emit(Op::GetPrivate(name.clone()));
-                    return Ok(());
+                // Flatten left-associative ordinary member chains (`a.b.c...`)
+                // iteratively so long chains cannot exhaust native stack.
+                let mut properties = vec![property];
+                let mut base = object.as_ref();
+                while let Expr::Member {
+                    object: inner_obj,
+                    property: inner_prop,
+                    ..
+                } = base
+                {
+                    if matches!(inner_obj.as_ref(), Expr::Super { .. }) {
+                        break;
+                    }
+                    properties.push(inner_prop);
+                    base = inner_obj.as_ref();
                 }
-                self.compile_expr(object)?;
-                self.compile_member_get(property)?;
+                self.compile_expr(base)?;
+                for prop in properties.into_iter().rev() {
+                    if let qjs_ast::MemberProperty::Private(name) = prop {
+                        self.emit(Op::GetPrivate(name.clone()));
+                    } else {
+                        self.compile_member_get(prop)?;
+                    }
+                }
                 Ok(())
             }
             Expr::OptionalMember { .. } | Expr::OptionalCall { .. } => {
@@ -1003,75 +1024,82 @@ impl Compiler {
         Ok(())
     }
 
-    pub(super) fn member_chain_has_optional(expr: &Expr) -> bool {
-        match expr {
-            Expr::OptionalMember { .. } | Expr::OptionalCall { .. } => true,
-            Expr::Member { object, .. } => Self::member_chain_has_optional(object),
-            Expr::Call { callee, .. } => Self::member_chain_has_optional(callee),
-            _ => false,
+    pub(super) fn member_chain_has_optional(mut expr: &Expr) -> bool {
+        loop {
+            match expr {
+                Expr::OptionalMember { .. } | Expr::OptionalCall { .. } => return true,
+                Expr::Member { object, .. } => expr = object,
+                Expr::Call { callee, .. } => expr = callee,
+                _ => return false,
+            }
         }
     }
 
     fn collect_optional_chain<'a>(
-        expr: &'a Expr,
+        mut expr: &'a Expr,
         chain: &mut Vec<OptionalChainEntry<'a>>,
     ) -> &'a Expr {
-        match expr {
-            // `super.x` / `super[x]` is a leaf base of the chain: it must be
-            // compiled through the dedicated super-property path (which resolves
-            // against the home object's prototype), not as a plain object on the
-            // stack followed by GetProp.
-            Expr::Member { object, .. } if matches!(object.as_ref(), Expr::Super { .. }) => expr,
-            Expr::Member {
-                object, property, ..
-            } => {
-                let base = Self::collect_optional_chain(object, chain);
-                chain.push(OptionalChainEntry {
-                    kind: OptionalChainStep::Member(property),
-                    optional: false,
-                });
-                base
+        let start = chain.len();
+        let base = loop {
+            match expr {
+                // `super.x` / `super[x]` is a leaf base of the chain: it must be
+                // compiled through the dedicated super-property path (which resolves
+                // against the home object's prototype), not as a plain object on the
+                // stack followed by GetProp.
+                Expr::Member { object, .. } if matches!(object.as_ref(), Expr::Super { .. }) => {
+                    break expr;
+                }
+                Expr::Member {
+                    object, property, ..
+                } => {
+                    chain.push(OptionalChainEntry {
+                        kind: OptionalChainStep::Member(property),
+                        optional: false,
+                    });
+                    expr = object;
+                }
+                Expr::OptionalMember {
+                    object, property, ..
+                } => {
+                    chain.push(OptionalChainEntry {
+                        kind: OptionalChainStep::Member(property),
+                        optional: true,
+                    });
+                    expr = object;
+                }
+                Expr::OptionalCall {
+                    callee, arguments, ..
+                } => {
+                    chain.push(OptionalChainEntry {
+                        kind: OptionalChainStep::Call(arguments),
+                        optional: true,
+                    });
+                    expr = callee;
+                }
+                // `super(...)` is a SuperCall and must be compiled as a leaf base
+                // (not split into a bare Super plus a call step), so `super()?.a`
+                // works.
+                Expr::Call { callee, .. } if matches!(callee.as_ref(), Expr::Super { .. }) => {
+                    break expr;
+                }
+                // A plain call within an optional chain (`a?.b.c(x).d`) is part of
+                // the same chain: it must be collected as a step so a short-circuit
+                // at any earlier link skips it (and its arguments) rather than
+                // splitting the chain and evaluating the tail on `undefined`.
+                Expr::Call {
+                    callee, arguments, ..
+                } => {
+                    chain.push(OptionalChainEntry {
+                        kind: OptionalChainStep::Call(arguments),
+                        optional: false,
+                    });
+                    expr = callee;
+                }
+                _ => break expr,
             }
-            Expr::OptionalMember {
-                object, property, ..
-            } => {
-                let base = Self::collect_optional_chain(object, chain);
-                chain.push(OptionalChainEntry {
-                    kind: OptionalChainStep::Member(property),
-                    optional: true,
-                });
-                base
-            }
-            Expr::OptionalCall {
-                callee, arguments, ..
-            } => {
-                let base = Self::collect_optional_chain(callee, chain);
-                chain.push(OptionalChainEntry {
-                    kind: OptionalChainStep::Call(arguments),
-                    optional: true,
-                });
-                base
-            }
-            // `super(...)` is a SuperCall and must be compiled as a leaf base
-            // (not split into a bare Super plus a call step), so `super()?.a`
-            // works.
-            Expr::Call { callee, .. } if matches!(callee.as_ref(), Expr::Super { .. }) => expr,
-            // A plain call within an optional chain (`a?.b.c(x).d`) is part of
-            // the same chain: it must be collected as a step so a short-circuit
-            // at any earlier link skips it (and its arguments) rather than
-            // splitting the chain and evaluating the tail on `undefined`.
-            Expr::Call {
-                callee, arguments, ..
-            } => {
-                let base = Self::collect_optional_chain(callee, chain);
-                chain.push(OptionalChainEntry {
-                    kind: OptionalChainStep::Call(arguments),
-                    optional: false,
-                });
-                base
-            }
-            _ => expr,
-        }
+        };
+        chain[start..].reverse();
+        base
     }
 
     fn compile_member_access_from_stack(
@@ -1127,20 +1155,58 @@ impl Compiler {
         right: &Expr,
     ) -> Result<(), RuntimeError> {
         match op {
-            BinaryOp::LogicalAnd => self.compile_short_circuit(left, right, Op::JumpIfFalse),
-            BinaryOp::LogicalOr => self.compile_short_circuit(left, right, Op::JumpIfTrue),
-            BinaryOp::NullishCoalescing => {
-                self.compile_short_circuit(left, right, Op::JumpIfNotNullish)
+            BinaryOp::LogicalAnd => {
+                self.compile_short_circuit_chain(left, right, BinaryOp::LogicalAnd, Op::JumpIfFalse)
             }
+            BinaryOp::LogicalOr => {
+                self.compile_short_circuit_chain(left, right, BinaryOp::LogicalOr, Op::JumpIfTrue)
+            }
+            BinaryOp::NullishCoalescing => self.compile_short_circuit_chain(
+                left,
+                right,
+                BinaryOp::NullishCoalescing,
+                Op::JumpIfNotNullish,
+            ),
             _ => {
                 if let Some(value) = try_eval_const_binary(left, op, right)? {
                     let slot = self.const_slot(value);
                     self.emit(Op::LoadConst(slot));
                     return Ok(());
                 }
-                self.compile_expr(left)?;
-                self.compile_expr(right)?;
-                self.emit(Op::Binary(op));
+                let is_eager = |candidate: BinaryOp| {
+                    !matches!(
+                        candidate,
+                        BinaryOp::LogicalAnd | BinaryOp::LogicalOr | BinaryOp::NullishCoalescing
+                    )
+                };
+                if !matches!(left, Expr::Binary { op: inner_op, .. } if is_eager(*inner_op)) {
+                    self.compile_expr(left)?;
+                    self.compile_expr(right)?;
+                    self.emit(Op::Binary(op));
+                    return Ok(());
+                }
+                // Flatten left-associative eager binary chains iteratively so
+                // `"1" + " + 1".repeat(50000)` compiles without deep native recursion.
+                let mut spine: Vec<(BinaryOp, &Expr)> = vec![(op, right)];
+                let mut base = left;
+                while let Expr::Binary {
+                    left: inner_left,
+                    op: inner_op,
+                    right: inner_right,
+                    ..
+                } = base
+                {
+                    if !is_eager(*inner_op) {
+                        break;
+                    }
+                    spine.push((*inner_op, inner_right.as_ref()));
+                    base = inner_left.as_ref();
+                }
+                self.compile_expr(base)?;
+                for (step_op, step_right) in spine.into_iter().rev() {
+                    self.compile_expr(step_right)?;
+                    self.emit(Op::Binary(step_op));
+                }
                 Ok(())
             }
         }
@@ -1230,18 +1296,39 @@ impl Compiler {
         Ok(())
     }
 
-    fn compile_short_circuit(
+    fn compile_short_circuit_chain(
         &mut self,
         left: &Expr,
         right: &Expr,
+        op: BinaryOp,
         jump: fn(usize) -> Op,
     ) -> Result<(), RuntimeError> {
-        self.compile_expr(left)?;
-        let end_jump = self.emit(jump(usize::MAX));
-        self.emit(Op::Pop);
-        self.compile_expr(right)?;
+        let mut rights = vec![right];
+        let mut base = left;
+        while let Expr::Binary {
+            left: inner_left,
+            op: inner_op,
+            right: inner_right,
+            ..
+        } = base
+        {
+            if *inner_op != op {
+                break;
+            }
+            rights.push(inner_right.as_ref());
+            base = inner_left.as_ref();
+        }
+        self.compile_expr(base)?;
+        let mut jumps = Vec::with_capacity(rights.len());
+        for rhs in rights.into_iter().rev() {
+            jumps.push(self.emit(jump(usize::MAX)));
+            self.emit(Op::Pop);
+            self.compile_expr(rhs)?;
+        }
         let end = self.code.len();
-        self.patch_jump(end_jump, end);
+        for patch in jumps {
+            self.patch_jump(patch, end);
+        }
         Ok(())
     }
 

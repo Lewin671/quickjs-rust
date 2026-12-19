@@ -366,7 +366,11 @@ pub(in crate::bytecode) fn for_in_property_is_enumerable(
         target => target.into_value(),
     };
     let mut current = target;
+    let mut hops: u32 = 0;
     loop {
+        if hops != 0 && (hops & 0xff) == 0 {
+            env.poll_interrupt()?;
+        }
         match current.into_owned() {
             crate::ValueOwned::Object(object)
                 if !object.is_module_namespace_exotic() && !object.is_typed_array_exotic() =>
@@ -378,6 +382,7 @@ pub(in crate::bytecode) fn for_in_property_is_enumerable(
                     None => return Ok(false),
                     Some(crate::value::Prototype::Object(prototype)) => {
                         current = Value::object(prototype);
+                        hops = hops.wrapping_add(1);
                     }
                     Some(prototype) => {
                         current = prototype.to_value();
@@ -395,6 +400,9 @@ pub(in crate::bytecode) fn for_in_property_is_enumerable(
     }
     let property_key = crate::PropertyKey::String(key.clone());
     loop {
+        if hops != 0 && (hops & 0xff) == 0 {
+            env.poll_interrupt()?;
+        }
         if current.is_nullish() {
             return Ok(false);
         }
@@ -412,6 +420,7 @@ pub(in crate::bytecode) fn for_in_property_is_enumerable(
                     .unwrap_or(Value::null())
             }
         };
+        hops = hops.wrapping_add(1);
     }
 }
 

@@ -152,6 +152,11 @@ impl TypedArraySlots {
         &self.buffer
     }
 
+    #[inline(always)]
+    pub(crate) fn into_buffer(self) -> ObjectRef {
+        self.buffer
+    }
+
     /// Current effective element count of this TypedArray view for a backing
     /// buffer of `buffer_byte_length` bytes (ECMA-262 TypedArrayLength).
     #[inline(always)]

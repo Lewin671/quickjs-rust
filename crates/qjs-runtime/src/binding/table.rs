@@ -56,6 +56,14 @@ impl DynamicBindings {
         Rc::strong_count(&self.0)
     }
 
+    pub(crate) fn release_into(self, pending: &mut Vec<Value>) {
+        if let Some(inner) = Rc::into_inner(self.0) {
+            for (_, cell) in inner.map.into_inner() {
+                cell.release_into(pending);
+            }
+        }
+    }
+
     pub(crate) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
         if let Ok(map) = self.0.map.try_borrow() {
             for cell in map.values() {

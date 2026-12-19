@@ -7,6 +7,7 @@ update the resume block in the commit that lands it. When a task closes, move it
 ## Active
 | Task | Status | What it is |
 | --- | --- | --- |
+| [T085](T085-native-recursion-stack-safety.md) native recursion & drop stack safety | active | Systematic iterative teardown (`Drop`/`Rc` chains), iterative prototype/bound walks, `StackPolicy` guards (join/flat/parser/compiler/RegExp/modules), and 2 MiB stack regression tests; iMac formal check pending. |
 | [T077](T077-core-rebuild.md) core rebuild | active | Execution-core Stages 0–19 on `main`; `S19.1`/`S19.2` accepted and merged (`f3ffb695`), `S19.3` skipped, `S19.5`/`S19.6` deferred into T082, `S19.4` open. Structural work moved to [T082](T082-structural-ng-gap.md). |
 | [T082](T082-structural-ng-gap.md) structural NG gap | active | The structural axes and their order, with three independent gaps kept apart. Stage A1, Lex ([log](archive/T082-log.md)), Iter, T0a, and D1 (pending v8 formal re-check) are on `main`; J1/J2 attributed Iter+T0a's Dev10 instruction tax (recovery unit `t082-tax-fix` in flight before Stage B). |
 | [T084](T084-top-level-for-let-global-lexical-conflict.md) top-level `for (let)` global lexical conflict | closed-landed | Fixed 2026-12-13: `lexical_declared_names` now includes only current-scope lexicals (keeping `for`/`for-in`/`for-of`/`switch` in their own scopes) and `collect_hoisted_locals` blocks `for-in`/`for-of` lexical heads for Annex B; 1,542/1,542 upstream Test262 pass with 0 NG gaps. |
@@ -107,8 +108,7 @@ Each file is under `archive/` with a resume block; outcomes record what happened
 - T055: [qualified policy adoption](archive/T055-layout-noise-control.md), [feedback-2 record](archive/T055-feedback-2-qualification.md), [feedback-1 record](archive/T055-feedback-1-qualification.md), [complete A2 data](archive/T055-phase-a2-data.md) and [B frozen plans/blocked qualification log](archive/T055-phase-b-plan-and-log.md).
 - T055 phase A: [superseded frozen plan](archive/T055-phase-a-plan.md) and [results](archive/T055-phase-a-log.md); static/correctness pass, invalid retired-sampler timing.
 - [T050 complete diagnostic tables](archive/T050-vm-layout-diagnostic-data.md), including the unattributed dynamic-read regression.
-- First batch-1 formal decisions: `T037-first-formal-decision.md`.
-- Audio DFT one-factor diagnostics: `T038-audio-dft-diagnostic-data.md`; [Gaussian engine tails](archive/T038-gaussian-wall-tail-data.md).
+- First batch-1 formal decisions: `T037-first-formal-decision.md`; Audio DFT one-factor diagnostics: `T038-audio-dft-diagnostic-data.md`; [Gaussian engine tails](archive/T038-gaussian-wall-tail-data.md).
 - Executable launch controls: `T017-launch-preflight-diagnostic.md`; resource-lane launch admission: [T017-resource-launch-admission](archive/T017-resource-launch-admission.md); loaded-host test failures: [T017-test-wall-timeouts](archive/T017-test-wall-timeouts.md) and [follow-up](archive/T017-git-lock-and-race-tests.md).
 - Design measurement record: [T036-mixed-call-execution-measurements.md](archive/T036-mixed-call-execution-measurements.md).
 - Case-level formal standing: `T018-af4d0d3c-case-standing.md`; prior formal standing: `T018-e54e33eb-standing.md`; batch 1 leaf handoffs: `T018-batch-1-leaf-screens.md`.

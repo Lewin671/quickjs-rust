@@ -137,11 +137,20 @@ pub fn compile_script(script: &Script) -> Result<Bytecode, RuntimeError> {
     compiler::compile_script(script).map_err(|error| error.error)
 }
 
+#[cfg(test)]
 pub(crate) fn compile_direct_eval_script(
     script: &Script,
     strict: bool,
 ) -> Result<Bytecode, RuntimeError> {
-    compiler::compile_direct_eval_script(script, strict)
+    compiler::compile_direct_eval_script_with_stack_window(script, strict, None)
+}
+
+pub(crate) fn compile_direct_eval_script_with_stack_window(
+    script: &Script,
+    strict: bool,
+    stack_window: Option<(usize, usize)>,
+) -> Result<Bytecode, RuntimeError> {
+    compiler::compile_direct_eval_script_with_stack_window(script, strict, stack_window)
 }
 
 /// Whether a direct-eval compilation can safely serve as a reusable blueprint.
@@ -179,7 +188,15 @@ pub fn compile_script_classified(script: &Script) -> Result<Bytecode, CompileErr
     compiler::compile_script(script)
 }
 
-pub(crate) fn compile_function_body_with_source(
+pub(crate) fn compile_script_classified_with_stack_window(
+    script: &Script,
+    stack_window: Option<(usize, usize)>,
+) -> Result<Bytecode, CompileError> {
+    compiler::compile_script_with_stack_window(script, stack_window)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn compile_function_body_with_source_and_stack_window(
     params: &FunctionParams,
     body: &[qjs_ast::Stmt],
     strict: bool,
@@ -187,9 +204,11 @@ pub(crate) fn compile_function_body_with_source(
     is_async: bool,
     source: &std::rc::Rc<str>,
     source_is_wtf16: bool,
+    stack_window: Option<(usize, usize)>,
 ) -> Result<Bytecode, RuntimeError> {
     let mut compiler = compiler::Compiler::function_compiler(strict, is_generator && is_async);
     compiler.is_generator = is_generator;
+    compiler.stack_window = stack_window;
     compiler.set_source(source.clone(), source_is_wtf16);
     compiler.compile_function(params, body)
 }
@@ -447,8 +466,16 @@ pub(crate) fn new_module_host_root() -> crate::context::HostRoot {
 /// # Errors
 ///
 /// Returns a compiler error for syntax outside the bytecode subset.
+#[cfg(test)]
 pub(crate) fn compile_module(script: &Script) -> Result<Bytecode, RuntimeError> {
-    compiler::compile_module(script)
+    compiler::compile_module_with_stack_window(script, None)
+}
+
+pub(crate) fn compile_module_with_stack_window(
+    script: &Script,
+    stack_window: Option<(usize, usize)>,
+) -> Result<Bytecode, RuntimeError> {
+    compiler::compile_module_with_stack_window(script, stack_window)
 }
 
 pub(crate) fn compile_module_function_hoists(script: &Script) -> Result<Bytecode, RuntimeError> {

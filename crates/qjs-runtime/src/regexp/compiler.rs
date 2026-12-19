@@ -26,9 +26,18 @@ pub(super) const MAX_CAPTURES: usize = 65_535;
 
 /// Compiles a validated RegExp pattern and compile-time flags into an immutable
 /// `CompiledRegexp`.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn compile(
     source: &JsString,
     flags: RegExpFlags,
+) -> Result<CompiledRegexp, RuntimeError> {
+    compile_with_stack_window(source, flags, None)
+}
+
+pub(crate) fn compile_with_stack_window(
+    source: &JsString,
+    flags: RegExpFlags,
+    stack_window: Option<(usize, usize)>,
 ) -> Result<CompiledRegexp, RuntimeError> {
     let pattern = pattern_units(source, flags.unicode_mode());
     let group_scan = scan_groups(&pattern, flags.unicode_sets())?;
@@ -40,7 +49,7 @@ pub(crate) fn compile(
         named_groups: &group_scan.named_groups,
         next_capture: 0,
     };
-    let ast = parser.parse_disjunction(0)?;
+    let ast = parser.parse_pattern()?;
     let search_hint = compute_search_hint(&ast, flags);
 
     let mut emitter = Emitter {
@@ -48,6 +57,8 @@ pub(crate) fn compile(
         classes: Vec::new(),
         ascii_literals: Vec::new(),
         flags,
+        stack_window,
+        depth: 0,
     };
     emitter.emit(&ast, false)?;
     emitter.emit_op(ReOp::Match)?;
@@ -190,49 +201,157 @@ struct Parser<'a> {
 }
 
 impl<'a> Parser<'a> {
-    fn parse_disjunction(&mut self, depth: usize) -> Result<Node, RuntimeError> {
-        if depth > MAX_COMPILE_DEPTH {
-            return Err(compile_error(
-                "regular expression group nesting depth exceeded",
-            ));
-        }
-        let first = self.parse_alternative(depth)?;
-        if self.peek() != Some(u('|')) {
-            return Ok(first);
-        }
-        self.parse_disjunction_tail(first, depth)
-    }
-
-    #[inline(never)]
-    fn parse_disjunction_tail(&mut self, first: Node, depth: usize) -> Result<Node, RuntimeError> {
-        let mut alts = vec![first];
-        while self.peek() == Some(u('|')) {
-            self.pos += 1;
-            alts.push(self.parse_alternative(depth)?);
-        }
-        if let Some(coalesced) = try_coalesce_char_alt(&alts, self.flags) {
-            return Ok(Node::Class(Box::new(coalesced)));
-        }
-        Ok(Node::Alt(alts))
-    }
-
-    fn parse_alternative(&mut self, depth: usize) -> Result<Node, RuntimeError> {
-        let mut items = Vec::new();
-        while let Some(cp) = self.peek() {
-            if cp == u('|') || (cp == u(')') && depth > 0) {
-                break;
-            }
-            let atom = self.parse_term(depth)?;
-            items.push(atom);
-        }
-        Ok(match items.len() {
+    fn fold_items(mut items: Vec<Node>) -> Node {
+        match items.len() {
             0 => Node::Empty,
             1 => items.pop().expect("len == 1"),
             _ => Node::Seq(items),
-        })
+        }
     }
 
-    fn parse_term(&mut self, depth: usize) -> Result<Node, RuntimeError> {
+    fn fold_disjunction(&self, mut alts: Vec<Node>, items: Vec<Node>) -> Node {
+        let last = Self::fold_items(items);
+        if alts.is_empty() {
+            return last;
+        }
+        alts.push(last);
+        if let Some(coalesced) = try_coalesce_char_alt(&alts, self.flags) {
+            return Node::Class(Box::new(coalesced));
+        }
+        Node::Alt(alts)
+    }
+
+    fn apply_quantifier(&mut self, node: Node, quantifiable: bool) -> Node {
+        if quantifiable && let Some((min, max, greedy)) = self.try_parse_quantifier() {
+            if min == 1 && max == Some(1) {
+                return node;
+            }
+            return Node::Repeat {
+                body: Box::new(node),
+                min,
+                max,
+                greedy,
+            };
+        }
+        node
+    }
+
+    fn parse_pattern(&mut self) -> Result<Node, RuntimeError> {
+        struct OpenGroup {
+            kind: Option<ParsedGroupKind>,
+            alts: Vec<Node>,
+            items: Vec<Node>,
+        }
+        let mut stack = vec![OpenGroup {
+            kind: None,
+            alts: Vec::new(),
+            items: Vec::new(),
+        }];
+
+        while let Some(cp) = self.peek() {
+            match cp {
+                0x007C => {
+                    // '|'
+                    self.pos += 1;
+                    let top = stack.last_mut().expect("root group exists");
+                    let alt = Self::fold_items(std::mem::take(&mut top.items));
+                    top.alts.push(alt);
+                }
+                0x0029 if stack.len() > 1 => {
+                    // ')'
+                    self.pos += 1;
+                    let frame = stack.pop().expect("non-root group exists");
+                    let body = self.fold_disjunction(frame.alts, frame.items);
+                    let (node, quantifiable) = match frame.kind.expect("non-root kind") {
+                        ParsedGroupKind::NonCapturing => (
+                            Node::Group {
+                                capture: None,
+                                body: Box::new(body),
+                            },
+                            true,
+                        ),
+                        ParsedGroupKind::Capturing(slot) => (
+                            Node::Group {
+                                capture: Some(slot),
+                                body: Box::new(body),
+                            },
+                            true,
+                        ),
+                        ParsedGroupKind::Lookaround { behind, positive } => {
+                            // Annex B allows quantifying lookahead in non-Unicode mode.
+                            let quantifiable = !behind && !self.flags.unicode_mode();
+                            (
+                                Node::Lookaround {
+                                    behind,
+                                    positive,
+                                    body: Box::new(body),
+                                },
+                                quantifiable,
+                            )
+                        }
+                    };
+                    let node = self.apply_quantifier(node, quantifiable);
+                    stack
+                        .last_mut()
+                        .expect("parent group exists")
+                        .items
+                        .push(node);
+                }
+                0x0028 => {
+                    // '('
+                    if stack.len() > MAX_COMPILE_DEPTH {
+                        return Err(compile_error(
+                            "regular expression group nesting depth exceeded",
+                        ));
+                    }
+                    let kind = self.parse_group_header();
+                    stack.push(OpenGroup {
+                        kind: Some(kind),
+                        alts: Vec::new(),
+                        items: Vec::new(),
+                    });
+                }
+                _ => {
+                    let depth = stack.len() - 1;
+                    let node = self.parse_non_group_term(depth)?;
+                    stack
+                        .last_mut()
+                        .expect("root group exists")
+                        .items
+                        .push(node);
+                }
+            }
+        }
+
+        while stack.len() > 1 {
+            let frame = stack.pop().expect("non-root group exists");
+            let body = self.fold_disjunction(frame.alts, frame.items);
+            let node = match frame.kind.expect("non-root kind") {
+                ParsedGroupKind::NonCapturing => Node::Group {
+                    capture: None,
+                    body: Box::new(body),
+                },
+                ParsedGroupKind::Capturing(slot) => Node::Group {
+                    capture: Some(slot),
+                    body: Box::new(body),
+                },
+                ParsedGroupKind::Lookaround { behind, positive } => Node::Lookaround {
+                    behind,
+                    positive,
+                    body: Box::new(body),
+                },
+            };
+            stack
+                .last_mut()
+                .expect("parent group exists")
+                .items
+                .push(node);
+        }
+        let root = stack.pop().expect("root group exists");
+        Ok(self.fold_disjunction(root.alts, root.items))
+    }
+
+    fn parse_non_group_term(&mut self, depth: usize) -> Result<Node, RuntimeError> {
         let cp = self.pattern[self.pos];
         let (node, quantifiable) = match cp {
             0x005E => {
@@ -255,10 +374,6 @@ impl<'a> Parser<'a> {
                 let cls = self.parse_char_class(depth)?;
                 (Node::Class(Box::new(cls)), true)
             }
-            0x0028 => {
-                // (
-                self.parse_group(depth)?
-            }
             0x005C => {
                 // \
                 self.parse_escape()?
@@ -268,24 +383,12 @@ impl<'a> Parser<'a> {
                 (Node::Char(cp), true)
             }
         };
-
-        if quantifiable && let Some((min, max, greedy)) = self.try_parse_quantifier() {
-            if min == 1 && max == Some(1) {
-                return Ok(node);
-            }
-            return Ok(Node::Repeat {
-                body: Box::new(node),
-                min,
-                max,
-                greedy,
-            });
-        }
-        Ok(node)
+        Ok(self.apply_quantifier(node, quantifiable))
     }
 
-    fn parse_group(&mut self, depth: usize) -> Result<(Node, bool), RuntimeError> {
+    fn parse_group_header(&mut self) -> ParsedGroupKind {
         self.pos += 1; // skip '('
-        let kind = if self.peek() == Some(u('?')) {
+        if self.peek() == Some(u('?')) {
             match self.pattern.get(self.pos + 1).copied() {
                 Some(0x003A) => {
                     self.pos += 2;
@@ -343,39 +446,6 @@ impl<'a> Parser<'a> {
             let slot = self.next_capture as u16;
             self.next_capture += 1;
             ParsedGroupKind::Capturing(slot)
-        };
-
-        let body = self.parse_disjunction(depth + 1)?;
-        if self.peek() == Some(u(')')) {
-            self.pos += 1;
-        }
-        match kind {
-            ParsedGroupKind::NonCapturing => Ok((
-                Node::Group {
-                    capture: None,
-                    body: Box::new(body),
-                },
-                true,
-            )),
-            ParsedGroupKind::Capturing(slot) => Ok((
-                Node::Group {
-                    capture: Some(slot),
-                    body: Box::new(body),
-                },
-                true,
-            )),
-            ParsedGroupKind::Lookaround { behind, positive } => {
-                // Annex B allows quantifying lookahead in non-Unicode mode.
-                let quantifiable = !behind && !self.flags.unicode_mode();
-                Ok((
-                    Node::Lookaround {
-                        behind,
-                        positive,
-                        body: Box::new(body),
-                    },
-                    quantifiable,
-                ))
-            }
         }
     }
 

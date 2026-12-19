@@ -209,29 +209,97 @@ impl PrivateEnvironment {
     /// Resolves a private-name reference by source text to its binding, walking
     /// outward through enclosing class environments.
     pub(crate) fn resolve(&self, name: &str) -> Option<PrivateBinding> {
-        if let Some(binding) = self
-            .bindings
-            .borrow()
-            .iter()
-            .find(|(existing, _)| existing == name)
-            .map(|(_, binding)| binding.clone())
-        {
-            return Some(binding);
+        let mut current = Some(self);
+        while let Some(env) = current {
+            if let Some(binding) = env
+                .bindings
+                .borrow()
+                .iter()
+                .find(|(existing, _)| existing == name)
+                .map(|(_, binding)| binding.clone())
+            {
+                return Some(binding);
+            }
+            current = env.outer.as_deref();
         }
-        self.outer.as_ref().and_then(|outer| outer.resolve(name))
+        None
     }
 
     pub(crate) fn visible_names(&self) -> Vec<String> {
-        let mut names = self
-            .outer
-            .as_ref()
-            .map_or_else(Vec::new, |outer| outer.visible_names());
-        for (name, _) in self.bindings.borrow().iter() {
-            if !names.iter().any(|existing| existing == name) {
-                names.push(name.clone());
+        let mut chain = Vec::new();
+        let mut current = Some(self);
+        while let Some(env) = current {
+            chain.push(env);
+            current = env.outer.as_deref();
+        }
+        let mut names = Vec::new();
+        for env in chain.into_iter().rev() {
+            for (name, _) in env.bindings.borrow().iter() {
+                if !names.iter().any(|existing| existing == name) {
+                    names.push(name.clone());
+                }
             }
         }
         names
+    }
+
+    fn defer_own_bindings(&mut self, pending: &mut Vec<Value>) {
+        if Rc::strong_count(&self.bindings) == 1 {
+            clear_private_bindings_cycle_edges(&self.bindings, pending);
+        }
+        if let Some(proto) = self.type_error_prototype.take() {
+            crate::value::teardown::defer_object_if_last(proto, pending);
+        }
+    }
+
+    pub(crate) fn release_into(mut self, pending: &mut Vec<Value>) {
+        self.defer_own_bindings(pending);
+        let mut current = self.outer.take();
+        while let Some(rc) = current {
+            let Ok(mut env) = Rc::try_unwrap(rc) else {
+                break;
+            };
+            env.defer_own_bindings(pending);
+            current = env.outer.take();
+        }
+    }
+}
+
+impl Drop for PrivateEnvironment {
+    fn drop(&mut self) {
+        let has_unique_outer = self
+            .outer
+            .as_ref()
+            .is_some_and(|outer| Rc::strong_count(outer) == 1);
+        let has_unique_bindings = Rc::strong_count(&self.bindings) == 1
+            && self
+                .bindings
+                .try_borrow()
+                .is_ok_and(|list| !list.is_empty());
+        if !has_unique_outer && !has_unique_bindings {
+            return;
+        }
+        self.drop_iterative();
+    }
+}
+
+impl PrivateEnvironment {
+    #[cold]
+    #[inline(never)]
+    fn drop_iterative(&mut self) {
+        let mut pending = Vec::new();
+        self.defer_own_bindings(&mut pending);
+        let mut current = self.outer.take();
+        while let Some(rc) = current {
+            let Ok(mut env) = Rc::try_unwrap(rc) else {
+                break;
+            };
+            env.defer_own_bindings(&mut pending);
+            current = env.outer.take();
+        }
+        if !pending.is_empty() {
+            crate::value::teardown::release(pending);
+        }
     }
 }
 
@@ -243,6 +311,23 @@ impl PrivateEnvironment {
 pub(crate) struct PrivateState {
     pub(crate) storage: Option<PrivateStorage>,
     pub(crate) environment: Option<PrivateEnvironment>,
+}
+
+impl PrivateState {
+    pub(crate) fn defer_children(&mut self, pending: &mut Vec<Value>) {
+        if let Some(storage) = self.storage.take()
+            && let Some(slots) = Rc::into_inner(storage.slots)
+        {
+            for mut slot in slots.into_inner() {
+                if let Some(mut value) = slot.value.take() {
+                    crate::value::teardown::defer_if_last(&mut value, pending);
+                }
+            }
+        }
+        if let Some(environment) = self.environment.take() {
+            environment.release_into(pending);
+        }
+    }
 }
 
 /// Per-object private storage: the names branded onto the object, each with its

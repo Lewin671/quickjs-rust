@@ -907,7 +907,17 @@ impl Vm<'_, '_> {
         initial_args: &[Value],
     ) -> Result<Option<FrameExit>, RuntimeError> {
         let mut owned_args: Option<Vec<Value>> = None;
+        let mut forwarding_steps: usize = 0;
+        let mut loop_steps: u32 = 0;
+        let max_forwarding_steps = self.runtime.stack_policy().max_js_frames();
         loop {
+            if loop_steps != 0 && (loop_steps & 0xff) == 0 {
+                if let Err(err) = self.runtime.stack_policy().poll_interrupt() {
+                    self.raise_in_current_frame(err)?;
+                    return Ok(None);
+                }
+            }
+            loop_steps = loop_steps.wrapping_add(1);
             let args: &[Value] = owned_args.as_deref().unwrap_or(initial_args);
             let Some(func) = (callee).as_function() else {
                 let result = self.with_context(|ctx| {
@@ -928,6 +938,15 @@ impl Vm<'_, '_> {
                         if target.native == Some(NativeFunction::FunctionPrototypeCall)
                             && Rc::ptr_eq(target.creation_realm(), self.realm())
                 ) {
+                    forwarding_steps += 1;
+                    if forwarding_steps > max_forwarding_steps {
+                        let err = self
+                            .runtime
+                            .stack_policy()
+                            .stack_overflow_error_in_realm(self.realm());
+                        self.raise_in_current_frame(err)?;
+                        return Ok(None);
+                    }
                     let mut combined = Vec::with_capacity(bound.arguments.len() + args.len());
                     combined.extend_from_slice(&bound.arguments);
                     combined.extend_from_slice(args);
@@ -981,6 +1000,15 @@ impl Vm<'_, '_> {
                         Some(NativeFunction::FunctionPrototypeCall)
                             if crate::function::is_callable_value(&this_value) =>
                         {
+                            forwarding_steps += 1;
+                            if forwarding_steps > max_forwarding_steps {
+                                let err = self
+                                    .runtime
+                                    .stack_policy()
+                                    .stack_overflow_error_in_realm(self.realm());
+                                self.raise_in_current_frame(err)?;
+                                return Ok(None);
+                            }
                             crate::diagnostics::count!(native_calls);
                             let next_this = args.first().cloned().unwrap_or(Value::undefined());
                             let next_args = args.get(1..).unwrap_or_default().to_vec();
@@ -992,6 +1020,15 @@ impl Vm<'_, '_> {
                         Some(NativeFunction::FunctionPrototypeApply)
                             if crate::function::is_callable_value(&this_value) =>
                         {
+                            forwarding_steps += 1;
+                            if forwarding_steps > max_forwarding_steps {
+                                let err = self
+                                    .runtime
+                                    .stack_policy()
+                                    .stack_overflow_error_in_realm(self.realm());
+                                self.raise_in_current_frame(err)?;
+                                return Ok(None);
+                            }
                             crate::diagnostics::count!(native_calls);
                             let next_this = args.first().cloned().unwrap_or(Value::undefined());
                             let arg_array = args.get(1).cloned().unwrap_or(Value::undefined());
@@ -1009,6 +1046,15 @@ impl Vm<'_, '_> {
                         Some(NativeFunction::ReflectApply) => {
                             let target = args.first().cloned().unwrap_or(Value::undefined());
                             if crate::function::is_callable_value(&target) {
+                                forwarding_steps += 1;
+                                if forwarding_steps > max_forwarding_steps {
+                                    let err = self
+                                        .runtime
+                                        .stack_policy()
+                                        .stack_overflow_error_in_realm(self.realm());
+                                    self.raise_in_current_frame(err)?;
+                                    return Ok(None);
+                                }
                                 crate::diagnostics::count!(native_calls);
                                 let next_this = args.get(1).cloned().unwrap_or(Value::undefined());
                                 let arg_list = args.get(2).cloned().unwrap_or(Value::undefined());

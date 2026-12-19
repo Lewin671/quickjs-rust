@@ -2,7 +2,10 @@
 //! `escape` families, `isFinite`/`isNaN`, `print`, and the native Test262
 //! harness helpers.
 
-use qjs_parser::{EvalParseContext, parse_direct_eval_wtf16_script, parse_eval_script};
+use qjs_parser::{
+    EvalParseContext, parse_direct_eval_wtf16_script_with_stack_window,
+    parse_eval_script_with_stack_window,
+};
 use std::fmt::Write as _;
 use std::{collections::HashSet, rc::Rc};
 
@@ -10,9 +13,7 @@ use crate::value::{JsStringBuilder, StringUnits};
 use crate::{
     ArrayRef, Function, GLOBAL_THIS_BINDING, JsString, NativeFunction, ObjectRef, Property,
     RuntimeError, Value,
-    bytecode::{
-        compile_direct_eval_script, direct_eval_bytecode_is_cacheable, eval_bytecode_with_env,
-    },
+    bytecode::{direct_eval_bytecode_is_cacheable, eval_bytecode_with_env},
     function_delete_own_js_property, function_own_js_property_descriptor,
     object::define_property_on_value_key,
     to_js_string_with_env, to_length_with_env, to_number_with_env,
@@ -865,15 +866,26 @@ pub(super) fn native_global_eval(
             let caller_strict =
                 direct_eval && env.direct_eval_site().is_some_and(|site| site.strict);
             let wtf16_source = source.to_lexer_wtf16();
+            let stack_window = env.runtime.stack_policy().active_stack_window();
             let script = match &direct_parse_context {
-                Some(context) => parse_direct_eval_wtf16_script(&wtf16_source, context.clone()),
-                None => parse_eval_script(&wtf16_source),
+                Some(context) => parse_direct_eval_wtf16_script_with_stack_window(
+                    &wtf16_source,
+                    context.clone(),
+                    stack_window,
+                ),
+                None => parse_eval_script_with_stack_window(&wtf16_source, stack_window),
             }
             .map_err(|error| RuntimeError {
                 thrown: None,
                 message: format!("SyntaxError: {}", error.message),
             })?;
-            let bytecode = Rc::new(compile_direct_eval_script(&script, caller_strict)?);
+            let bytecode = Rc::new(
+                crate::bytecode::compile_direct_eval_script_with_stack_window(
+                    &script,
+                    caller_strict,
+                    stack_window,
+                )?,
+            );
             let cacheable_direct_eval =
                 direct_parse_context.is_some() && direct_eval_bytecode_is_cacheable(&bytecode);
             if let Some(context) = &direct_parse_context
@@ -975,11 +987,19 @@ pub(super) fn native_eval_script(
         return Ok(value);
     };
     let wtf16_source = source.to_lexer_wtf16();
-    let script = parse_eval_script(&wtf16_source).map_err(|error| RuntimeError {
-        thrown: None,
-        message: format!("SyntaxError: {}", error.message),
-    })?;
-    let mut bytecode = compile_direct_eval_script(&script, false)?;
+    let stack_window = env.runtime.stack_policy().active_stack_window();
+    let script =
+        parse_eval_script_with_stack_window(&wtf16_source, stack_window).map_err(|error| {
+            RuntimeError {
+                thrown: None,
+                message: format!("SyntaxError: {}", error.message),
+            }
+        })?;
+    let mut bytecode = crate::bytecode::compile_direct_eval_script_with_stack_window(
+        &script,
+        false,
+        stack_window,
+    )?;
     bytecode.mark_script_lexical_routes();
     let mut eval_env = enter_indirect_eval(env);
     eval_env.select_script_bindings();

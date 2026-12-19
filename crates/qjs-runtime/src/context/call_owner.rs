@@ -138,6 +138,28 @@ impl CallOwner {
             }
         }
     }
+
+    pub(crate) fn release_into(self, pending: &mut Vec<Value>) {
+        use crate::value::teardown::defer_if_last;
+        match self.this {
+            ThisBinding::Initialized(mut value) => defer_if_last(&mut value, pending),
+            ThisBinding::Derived(cell) => cell.release_into(pending),
+        }
+        if let Some(mut class) = self.class {
+            if let Some(target) = &mut class.new_target {
+                defer_if_last(target, pending);
+            }
+            if let Some(home) = &mut class.home {
+                defer_if_last(home, pending);
+            }
+            if let Some(super_ctor) = &mut class.super_constructor {
+                defer_if_last(super_ctor, pending);
+            }
+            if let Some(active_ctor) = &mut class.active_constructor {
+                defer_if_last(active_ctor, pending);
+            }
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -148,6 +170,17 @@ pub(crate) enum LexicalCallContext {
     Shared(Rc<CallOwner>),
 }
 impl LexicalCallContext {
+    pub(crate) fn release_into(self, pending: &mut Vec<Value>) {
+        match self {
+            Self::None => {}
+            Self::Inline(owner) => owner.release_into(pending),
+            Self::Shared(owner) => {
+                if let Some(owner) = Rc::into_inner(owner) {
+                    owner.release_into(pending);
+                }
+            }
+        }
+    }
     pub(crate) fn owner(&self) -> Option<&CallOwner> {
         match self {
             Self::None => None,

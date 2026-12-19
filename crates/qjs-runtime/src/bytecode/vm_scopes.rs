@@ -31,6 +31,20 @@ impl ScopeInstances {
             visitor.visit_scope_lease(lease);
         }
     }
+
+    pub(super) fn defer_children(&mut self, pending: &mut Vec<crate::Value>) {
+        for lease in self.leases.drain(..).flatten() {
+            ScopeLease::release_into(lease, pending);
+        }
+        for holder in self.holders.drain(..).flatten() {
+            if let Some(holder) = Rc::into_inner(holder) {
+                holder.release_into(pending);
+            }
+        }
+        if let Some(lease) = self.holder_only_root.take() {
+            ScopeLease::release_into(lease, pending);
+        }
+    }
 }
 
 impl Vm<'_, '_> {

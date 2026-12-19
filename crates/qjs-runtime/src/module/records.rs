@@ -137,9 +137,12 @@ pub(super) struct ModuleRecord {
     pub(super) body: Script,
 }
 
-/// Parses `source` under the Module goal and collects its module record.
-pub(super) fn build_record(source: &str) -> Result<ModuleRecord, String> {
-    let script = qjs_parser::parse_module(source).map_err(|error| error.message)?;
+/// Parses `source` under the Module goal under an optional caller stack window.
+pub(super) fn build_record_with_stack_window(
+    source: &str,
+    stack_window: Option<(usize, usize)>,
+) -> Result<ModuleRecord, qjs_parser::ParseError> {
+    let script = qjs_parser::parse_module_with_stack_window(source, stack_window)?;
     let mut record = ModuleRecord {
         requested_modules: Vec::new(),
         import_entries: Vec::new(),
@@ -152,22 +155,33 @@ pub(super) fn build_record(source: &str) -> Result<ModuleRecord, String> {
             source_is_wtf16: script.source_is_wtf16,
         },
     };
-    for stmt in script.body {
-        match stmt {
-            Stmt::ModuleDecl(ModuleDecl::Import(import)) => {
-                let request = ModuleRequest::from_import_attributes(
-                    JsString::from_lexer_wtf16(&import.source),
-                    &import.attributes,
-                );
-                record.request(request.clone());
-                for specifier in import.specifiers {
-                    record.collect_import(request.clone(), specifier);
+    for mut stmt in script.body {
+        if let Stmt::ModuleDecl(decl) = &mut stmt {
+            let decl = std::mem::replace(
+                decl,
+                ModuleDecl::Export(ExportDecl::Named {
+                    specifiers: Vec::new(),
+                    source: None,
+                    span: qjs_ast::Span::new(0, 0),
+                }),
+            );
+            match decl {
+                ModuleDecl::Import(import) => {
+                    let request = ModuleRequest::from_import_attributes(
+                        JsString::from_lexer_wtf16(&import.source),
+                        &import.attributes,
+                    );
+                    record.request(request.clone());
+                    for specifier in import.specifiers {
+                        record.collect_import(request.clone(), specifier);
+                    }
+                }
+                ModuleDecl::Export(export) => {
+                    record.collect_export(export);
                 }
             }
-            Stmt::ModuleDecl(ModuleDecl::Export(export)) => {
-                record.collect_export(export);
-            }
-            other => record.body.body.push(other),
+        } else {
+            record.body.body.push(stmt);
         }
     }
     Ok(record)
@@ -311,48 +325,25 @@ fn default_binding_stmt(init: qjs_ast::Expr, span: qjs_ast::Span) -> Stmt {
 
 /// Applies default-export name inference to anonymous function/class
 /// expressions before lowering through the synthetic local binding.
-fn default_export_expr(expr: qjs_ast::Expr) -> qjs_ast::Expr {
+fn default_export_expr(mut expr: qjs_ast::Expr) -> qjs_ast::Expr {
     use qjs_ast::Expr;
-    match expr {
-        Expr::Function {
-            name: None,
-            params,
-            body,
-            constructable,
-            lexical_this,
-            lexical_arguments,
-            is_generator,
-            is_async,
-            span,
-        } => Expr::Function {
-            name: Some("default".to_owned()),
-            params,
-            body,
-            constructable,
-            lexical_this,
-            lexical_arguments,
-            is_generator,
-            is_async,
-            span,
-        },
-        Expr::Class {
-            name: None,
-            body,
-            span,
-        } => Expr::Class {
-            name: Some("default".to_owned()),
-            body,
-            span,
-        },
-        other => other,
+    match &mut expr {
+        Expr::Function { name, .. } if name.is_none() => {
+            *name = Some("default".to_owned());
+        }
+        Expr::Class { name, .. } if name.is_none() => {
+            *name = Some("default".to_owned());
+        }
+        _ => {}
     }
+    expr
 }
 
 /// Converts a `function`/`class` declaration used as `export default` into the
 /// equivalent expression value.
-fn stmt_to_expr(stmt: Stmt, span: qjs_ast::Span) -> qjs_ast::Expr {
+fn stmt_to_expr(mut stmt: Stmt, span: qjs_ast::Span) -> qjs_ast::Expr {
     use qjs_ast::Expr;
-    match stmt {
+    match &mut stmt {
         Stmt::FunctionDecl {
             name,
             params,
@@ -361,20 +352,27 @@ fn stmt_to_expr(stmt: Stmt, span: qjs_ast::Span) -> qjs_ast::Expr {
             is_generator,
             span,
         } => Expr::Function {
-            name: Some(name),
-            params,
-            body,
-            constructable: !is_async && !is_generator,
+            name: Some(std::mem::take(name)),
+            params: std::mem::replace(params, qjs_ast::FunctionParams::new(Vec::new(), None)),
+            body: std::mem::take(body),
+            constructable: !*is_async && !*is_generator,
             lexical_this: false,
             lexical_arguments: false,
-            is_generator,
-            is_async,
-            span,
+            is_generator: *is_generator,
+            is_async: *is_async,
+            span: *span,
         },
         Stmt::ClassDecl { name, body, span } => Expr::Class {
-            name: Some(name),
-            body,
-            span,
+            name: Some(std::mem::take(name)),
+            body: std::mem::replace(
+                body,
+                qjs_ast::ClassBody {
+                    heritage: None,
+                    elements: Vec::new(),
+                    span: *span,
+                },
+            ),
+            span: *span,
         },
         // A non-declaration default (already handled as an expression) cannot
         // reach here; fall back to `undefined` defensively.

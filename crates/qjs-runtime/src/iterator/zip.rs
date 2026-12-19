@@ -793,24 +793,24 @@ impl ZipState {
     }
 
     pub(crate) fn defer_children(&mut self, pending: &mut Vec<Value>) {
-        for entry in &mut self.records {
-            match &mut entry.record {
-                ZipRecord::Iterator(rec) => {
+        for entry in self.records.drain(..) {
+            match entry.record {
+                ZipRecord::Iterator(mut rec) => {
                     crate::value::teardown::defer_if_last(&mut rec.iterator, pending);
                     crate::value::teardown::defer_if_last(&mut rec.next, pending);
                 }
                 ZipRecord::Array { elements, .. } => {
-                    if elements.is_last_reference() {
-                        pending.push(Value::array(elements.clone()));
-                    }
+                    crate::value::teardown::defer_array_if_last(elements, pending);
                 }
             }
         }
-        self.records.clear();
-        self.keys.clear();
-        for value in &mut self.padding {
-            crate::value::teardown::defer_if_last(value, pending);
+        for key in self.keys.drain(..) {
+            if let PropertyKey::Symbol(symbol) = key {
+                crate::value::teardown::defer_object_if_last(symbol, pending);
+            }
         }
-        self.padding.clear();
+        for mut value in self.padding.drain(..) {
+            crate::value::teardown::defer_if_last(&mut value, pending);
+        }
     }
 }
