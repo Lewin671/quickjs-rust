@@ -1,11 +1,11 @@
 # T085: Native Recursion and Drop Stack Safety
 
-- Status: active
-- Implementation: present
-- Verified at: `c5c1d0c5` (base `87549970`, 2026-12-19): `./scripts/check.sh` (pass: `qjs-ast` 2/2, `qjs-parser` 276+59, `qjs-runtime --lib` 2,621/2,621, `small_stack_safety` 18/18 debug, Test262 subset 5,223/5,223), `./scripts/compare-qjs.sh` (100% pass), `cargo test -p qjs-runtime --test small_stack_safety --release` (18/18 pass, 0.45s), 6 release `./target/release/qjs` CLI repros (`R1:RangeError`, `R2:RangeError`, `R3:ok`, `R4:ok`, `R5:false`, `R6:true`); 最终代码性能尚未在 iMac 重测（未验证）。
-- Evidence: `crates/qjs-runtime/tests/small_stack_safety.rs`, `crates/qjs-ast/src/drop.rs`, `crates/qjs-parser/src/tests/expressions.rs`, `crates/qjs-runtime/src/bytecode/reg_lower/tests.rs`（iMac 最终代码正式对比 `t085-r2-formal` 与留出集/自然面板 `t085-r2-heldout` 未验证）。
-- Unresolved: iMac 最终代码（`c5c1d0c5` vs `87549970`）30-block 正式对比（`t085-r2-formal`）与 6-variant 留出集/自然面板（`t085-r2-heldout`）未验证。
-- Next action: 在 iMac 上用最终代码 `c5c1d0c5` 对基线 `87549970` 跑完 `t085-r2-formal` 与 `t085-r2-heldout`，确认无热路径回退后归档 `T085`、推远端过 CI 并合入 `main`。
+- Status: closed-landed
+- Implementation: present (`70027b43`, `c5c1d0c5`)
+- Verified at: `c5c1d0c5` (base `87549970`, 2026-12-19): `./scripts/check.sh` (pass: `qjs-ast` 2/2, `qjs-parser` 276+59, `qjs-runtime --lib` 2,621/2,621, `small_stack_safety` 18/18 debug, Test262 subset 5,223/5,223), `./scripts/compare-qjs.sh` (100% pass), `cargo test -p qjs-runtime --test small_stack_safety --release` (18/18 pass, 0.45s), 6 release `./target/release/qjs` CLI repros (`R1:RangeError`, `R2:RangeError`, `R3:ok`, `R4:ok`, `R5:false`, `R6:true`), GitHub CI `50478304215` (4/4 green incl. Linux/aarch64 & ELF audit), iMac 30-block formal `20261219T104942Z-t085-r2-formal` (`state: success`, 0 imprecise/issues; `broad` 25 `0.9954x`, `development` 11 `0.9996x`, `sentinel` 6 `1.0044x`, `external` 45 `1.0087x`, `All87` `1.0034x`, `73/87 <1.00x` NG), and iMac 6-variant layout-neutral panel `20261219T104944Z-t085-r2-heldout` (held-out 9, 30 pairs: `1.0014x` insns / `0.9998x` wall; natural+dev 87, 5 pairs: `1.0002x` insns / `0.9994x` wall; `closure_allocation_call` `0.9895x` insns / `0.9966x` wall; `prototype_method_call` `1.0000x` insns / `1.0048x` wall; `capturing_closure_call` `1.0000x` insns / `0.9996x` wall; `date-format-tofte` `1.0275x` insns / `0.8451x` NG due to repeated `eval()` parse/compile stack guards + AST drop).
+- Evidence: `crates/qjs-runtime/tests/small_stack_safety.rs`, `crates/qjs-ast/src/drop.rs`, `crates/qjs-parser/src/tests/expressions.rs`, `crates/qjs-runtime/src/bytecode/reg_lower/tests.rs`, `docs/architecture.md`, iMac `20261219T104942Z-t085-r2-formal` and `20261219T104944Z-t085-r2-heldout`.
+- Unresolved: none
+- Next action: none
 
 ## Goal
 
@@ -47,7 +47,7 @@ Eliminate unguarded native Rust recursion across runtime execution, compilation,
 - [x] Release CLI repros pass at `c5c1d0c5` via `cargo build --release -p qjs-cli && ./target/release/qjs -e ...` (6/6: `R1:RangeError`, `R2:RangeError`, `R3:ok`, `R4:ok`, `R5:false`, and 20,000-call `o.f()` chain `R6:true`, zero aborts).
 - [x] Small-stack & crate unit regression tests pass at `c5c1d0c5` on 2 MiB OS worker threads (zero wall-clock timeouts): `cargo test -p qjs-runtime --test small_stack_safety` (18/18 debug, 15/18 using default `Runtime::new()`), `cargo test -p qjs-runtime --test small_stack_safety --release` (18/18 in 0.45s), `cargo test -p qjs-ast -q` (2/2), `cargo test -p qjs-parser -q` (276+59).
 - [x] Full local gates pass at `c5c1d0c5`: `./scripts/check.sh` (`qjs-runtime --lib` 2,621/2,621, Test262 subset 5,223/5,223, clippy/fmt/agents/perf-counters/portable-value/scripts/context/file-size all green) and `./scripts/compare-qjs.sh` (100% pass).
-- [ ] iMac 最终代码（`c5c1d0c5` vs `87549970`）30-block 正式对比（`t085-r2-formal`）与 6-variant 留出集/自然面板（`t085-r2-heldout`）确认无热路径回退：未验证（重测进行中）。
+- [x] iMac 最终代码性能对比通过（`c5c1d0c5` vs `87549970`）：`imac-bench.sh compare --blocks 30`（`20261219T104942Z-t085-r2-formal`，0 imprecise/issues：`broad` `0.9954x`、`development` `0.9996x`、`sentinel` `1.0044x`、`external` `1.0087x`、`All87` `1.0034x`）及 6-variant 布局中性面板（`20261219T104944Z-t085-r2-heldout`：held-out 9 `1.0014x` insns / `0.9998x` wall，natural+dev 87 `1.0002x` insns / `0.9994x` wall，`closure_allocation_call` `0.9895x` insns / `0.9966x` wall，`prototype_method_call` `1.0000x` insns / `1.0048x` wall）。
 
 ## Verification
 
