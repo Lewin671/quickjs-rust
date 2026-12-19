@@ -2,9 +2,8 @@ use std::collections::HashMap;
 
 use crate::{
     Function, JsString, NativeFunction, ObjectRef, Property, PropertyKey, RuntimeError, Value,
-    call_function, construct_function, property_value, reflect, symbol,
-    to_js_string_value_with_env, to_js_string_with_env, to_length_with_env,
-    value::RegExpStringIteratorSlots,
+    construct_function, property_value, reflect, symbol, to_js_string_value_with_env,
+    to_js_string_with_env, to_length_with_env, value::RegExpStringIteratorSlots,
 };
 
 pub(crate) fn install_regexp_prototype_match_all(
@@ -30,7 +29,7 @@ pub(crate) fn native_regexp_prototype_match_all(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    if !is_object_value(&this_value) {
+    if !this_value.is_object() {
         return Err(RuntimeError {
             thrown: None,
             message: "RegExp.prototype[Symbol.matchAll] requires an object receiver".to_owned(),
@@ -96,8 +95,8 @@ pub(crate) fn native_regexp_string_iterator_next(
         ));
     }
 
-    let result = regexp_exec(slots.regexp.clone(), &slots.string, env)?;
-    if matches!(result.view(), crate::ValueView::Null) {
+    let match_result = super::exec::regexp_exec(slots.regexp.clone(), &slots.string, env)?;
+    if matches!(match_result.view(), crate::ValueView::Null) {
         iterator.mark_regexp_string_iterator_done();
         return Ok(iterator_result(
             Value::undefined(),
@@ -106,7 +105,6 @@ pub(crate) fn native_regexp_string_iterator_next(
         ));
     }
 
-    let match_result = ensure_exec_result_object(result)?;
     if !slots.global {
         iterator.mark_regexp_string_iterator_done();
         return Ok(iterator_result(match_result, false, env.realm().atoms()));
@@ -120,31 +118,6 @@ pub(crate) fn native_regexp_string_iterator_next(
         set_last_index(slots.regexp, Value::number(next_index as f64), env)?;
     }
     Ok(iterator_result(match_result, false, env.realm().atoms()))
-}
-
-fn regexp_exec(
-    regexp: Value,
-    input: &JsString,
-    env: &mut crate::context::Context<'_>,
-) -> Result<Value, RuntimeError> {
-    let exec = property_value(regexp.clone(), "exec", env)?;
-    if !matches!(exec.view(), crate::ValueView::Function(_)) {
-        return super::native_regexp_prototype_exec(regexp, &[Value::string(input.clone())], env);
-    }
-    call_function(exec, regexp, vec![Value::string(input.clone())], env, false)
-}
-
-fn ensure_exec_result_object(value: Value) -> Result<Value, RuntimeError> {
-    if is_object_value(&value)
-        && !matches!((value).view(), crate::ValueView::Object(object) if symbol::is_symbol_primitive(object))
-    {
-        Ok(value)
-    } else {
-        Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: RegExp exec must return an object or null".to_owned(),
-        })
-    }
 }
 
 fn match_result_value(
@@ -185,15 +158,4 @@ fn iterator_result(value: Value, done: bool, domain: &crate::property::atom::Ato
         ("done".to_owned(), Value::boolean(done)),
     ];
     Value::object(ObjectRef::new_ordered(properties, domain))
-}
-
-fn is_object_value(value: &Value) -> bool {
-    matches!(
-        value.view(),
-        crate::ValueView::Object(_)
-            | crate::ValueView::Array(_)
-            | crate::ValueView::Function(_)
-            | crate::ValueView::Map(_)
-            | crate::ValueView::Set(_)
-    )
 }

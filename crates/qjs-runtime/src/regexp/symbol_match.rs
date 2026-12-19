@@ -1,7 +1,7 @@
 use crate::{
     ArrayRef, Function, JsString, NativeFunction, ObjectRef, Property, PropertyKey, RuntimeError,
-    Value, call_function, property_value, reflect, symbol, to_js_string_value_with_env,
-    to_js_string_with_env, to_length_with_env,
+    Value, property_value, reflect, symbol, to_js_string_value_with_env, to_js_string_with_env,
+    to_length_with_env,
 };
 
 pub(crate) fn install_regexp_prototype_match(
@@ -27,7 +27,7 @@ pub(crate) fn native_regexp_prototype_match(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    if !is_object_value(&this_value) {
+    if !this_value.is_object() {
         return Err(RuntimeError {
             thrown: None,
             message: "TypeError: RegExp.prototype[Symbol.match] requires an object receiver"
@@ -45,7 +45,7 @@ pub(crate) fn native_regexp_prototype_match(
     let flags = to_js_string_with_env(property_value(this_value.clone(), "flags", env)?, env)?;
     let global = flags.contains_ascii(b'g');
     if !global {
-        return regexp_exec(this_value, &input, env);
+        return super::exec::regexp_exec(this_value, &input, env);
     }
 
     let unicode = flags.contains_ascii(b'u') || flags.contains_ascii(b'v');
@@ -61,7 +61,7 @@ fn global_match(
 ) -> Result<Value, RuntimeError> {
     let mut matches = Vec::new();
     loop {
-        let result = regexp_exec(regexp.clone(), input, env)?;
+        let result = super::exec::regexp_exec(regexp.clone(), input, env)?;
         if matches!(result.view(), crate::ValueView::Null) {
             return if matches.is_empty() {
                 Ok(Value::null())
@@ -79,29 +79,6 @@ fn global_match(
             let next_index = advance_string_index(input, last_index, unicode);
             set_last_index(regexp.clone(), Value::number(next_index as f64), env)?;
         }
-    }
-}
-
-fn regexp_exec(
-    regexp: Value,
-    input: &JsString,
-    env: &mut crate::context::Context<'_>,
-) -> Result<Value, RuntimeError> {
-    let exec = property_value(regexp.clone(), "exec", env)?;
-    if !matches!(exec.view(), crate::ValueView::Function(_)) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: RegExp exec method is not callable".to_owned(),
-        });
-    }
-    let result = call_function(exec, regexp, vec![Value::string(input.clone())], env, false)?;
-    if matches!(result.view(), crate::ValueView::Null) || is_object_value(&result) {
-        Ok(result)
-    } else {
-        Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: RegExp exec must return an object or null".to_owned(),
-        })
     }
 }
 
@@ -128,17 +105,4 @@ fn set_last_index(
 
 fn advance_string_index(input: &JsString, index: usize, unicode: bool) -> usize {
     crate::string::advance_js_string_index(input, index, unicode)
-}
-
-fn is_object_value(value: &Value) -> bool {
-    matches!(
-        value.view(),
-        crate::ValueView::Object(object) if !symbol::is_symbol_primitive(object)
-    ) || matches!(
-        value.view(),
-        crate::ValueView::Array(_)
-            | crate::ValueView::Function(_)
-            | crate::ValueView::Map(_)
-            | crate::ValueView::Set(_)
-    )
 }

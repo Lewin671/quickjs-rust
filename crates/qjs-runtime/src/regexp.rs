@@ -13,6 +13,7 @@ use crate::{
 mod bytecode;
 mod compiler;
 mod escape;
+mod exec;
 mod formatting;
 mod match_all;
 mod program_cache;
@@ -505,36 +506,24 @@ pub(crate) fn native_regexp_prototype_to_string(this_value: Value) -> Result<Val
     Ok(Value::string(out.finish()))
 }
 
-pub(crate) fn native_regexp_prototype_test(
-    this_value: Value,
-    argument_values: &[Value],
+fn regexp_builtin_exec_test(
+    object: &ObjectRef,
+    this_value: &Value,
+    input: &JsString,
     env: &mut crate::context::Context<'_>,
-) -> Result<Value, RuntimeError> {
-    let crate::ValueOwned::Object(object) = this_value.clone().into_owned() else {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "RegExp.prototype.exec requires an object receiver".to_owned(),
-        });
-    };
+) -> Result<bool, RuntimeError> {
     let RegexpData {
         source,
         global,
         sticky,
         compile_flags,
         ..
-    } = regexp_data(&object).ok_or_else(|| RuntimeError {
+    } = regexp_data(object).ok_or_else(|| RuntimeError {
         thrown: None,
-        message: "RegExp.prototype.exec requires a RegExp receiver".to_owned(),
+        message: "TypeError: RegExp.prototype.exec requires a RegExp receiver".to_owned(),
     })?;
-    let input = crate::to_js_string_value_with_env(
-        argument_values
-            .first()
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
     let stateful = global || sticky;
-    let last_index = regexp_last_index(&this_value, env)?;
+    let last_index = regexp_last_index(this_value, env)?;
     let start = if stateful { last_index } else { 0 };
 
     let (program, mut scratch) = {
@@ -545,7 +534,7 @@ pub(crate) fn native_regexp_prototype_test(
     };
     let match_result = vm::exec_test(
         &program,
-        &input,
+        input,
         start,
         sticky,
         &mut scratch,
@@ -559,19 +548,43 @@ pub(crate) fn native_regexp_prototype_test(
 
     let Some((_, end)) = match_result else {
         if stateful {
-            regexp_set_last_index_object(&object, 0, env)?;
+            regexp_set_last_index_object(object, 0, env)?;
         }
-        return Ok(Value::boolean(false));
+        return Ok(false);
     };
     if stateful {
-        regexp_set_last_index_object(&object, end, env)?;
+        regexp_set_last_index_object(object, end, env)?;
     }
-    Ok(Value::boolean(true))
+    Ok(true)
+}
+
+pub(crate) fn native_regexp_prototype_test(
+    this_value: Value,
+    argument_values: &[Value],
+    env: &mut crate::context::Context<'_>,
+) -> Result<Value, RuntimeError> {
+    if !this_value.is_object() {
+        return Err(RuntimeError {
+            thrown: None,
+            message: "TypeError: RegExp.prototype.test requires an object receiver".to_owned(),
+        });
+    }
+    let input = crate::to_js_string_value_with_env(
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
+        env,
+    )?;
+    Ok(Value::boolean(exec::regexp_exec_test(
+        this_value, &input, env,
+    )?))
 }
 
 /// Callback-free in-place `RegExp.prototype.test` fast path for
 /// `eval_fast_native_in_place`. Falls back (`None`) on non-RegExp receivers,
-/// non-string inputs, accessor/missing/out-of-range/non-writable `lastIndex`,
+/// overridden/non-intrinsic `exec`, non-standard prototypes, non-string
+/// inputs, accessor/missing/out-of-range/non-writable `lastIndex`,
 /// compilation/match errors, or pending interrupts.
 pub(crate) fn fast_regexp_prototype_test_in_realm(
     this_val: &Value,
@@ -586,6 +599,19 @@ pub(crate) fn fast_regexp_prototype_test_in_realm(
         compile_flags,
         ..
     } = regexp_data(object)?;
+    let regexp_proto = realm.constructor_prototype(crate::context::ConstructorIntrinsic::RegExp)?;
+    if !object.prototype_is_object_ptr(&regexp_proto) || object.has_own_property("exec") {
+        return None;
+    }
+    match regexp_proto.own_data_property_read("exec") {
+        crate::value::OwnDataPropertyRead::Data(exec)
+            if matches!(
+                exec.view(),
+                crate::ValueView::Function(function)
+                    if function.native_kind() == Some(NativeFunction::RegExpPrototypeExec)
+            ) => {}
+        _ => return None,
+    }
     let input = args.first().and_then(Value::as_js_string)?;
     let last_index_num = match object.own_data_property_read("lastIndex") {
         crate::value::OwnDataPropertyRead::Data(v) => v.as_number()?,

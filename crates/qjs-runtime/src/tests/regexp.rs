@@ -1564,3 +1564,177 @@ fn last_index_writes_in_place_and_a_read_only_one_still_throws() {
         Ok(Value::string("true:2:4:0".to_owned().into()))
     );
 }
+
+#[test]
+fn regexp_prototype_test_honors_exec_override_and_spec_order() {
+    assert_eq!(
+        eval(
+            r#"
+            const log = [];
+            const r = /abc/;
+            r.exec = function(s) {
+                log.push("own:" + s + ":" + (this === r));
+                return {};
+            };
+            const ownObj = r.test("xyz");
+
+            r.exec = function(s) {
+                log.push("null:" + s);
+                return null;
+            };
+            const ownNull = r.test("abc");
+
+            r.exec = function() { return 42; };
+            let primErr = false;
+            try { r.test("abc"); } catch (e) { primErr = e instanceof TypeError; }
+
+            r.exec = 123;
+            const nonCallableFallback = r.test("abc") + ":" + r.test("zzz");
+
+            const plain = { exec(s) { log.push("plain:" + s); return s === "ok" ? [] : null; } };
+            const plainRes = RegExp.prototype.test.call(plain, "ok") + ":" + RegExp.prototype.test.call(plain, "no");
+
+            let plainBadExec = false;
+            try { RegExp.prototype.test.call({ exec: 1 }, "x"); } catch (e) { plainBadExec = e instanceof TypeError; }
+
+            let symThisErr = false;
+            try { RegExp.prototype.test.call(Symbol("s"), "x"); } catch (e) { symThisErr = e instanceof TypeError; }
+
+            const order = [];
+            const orderObj = {
+                get exec() {
+                    order.push("get-exec");
+                    return function(s) { order.push("call:" + s); return {}; };
+                }
+            };
+            const arg = { toString() { order.push("toString"); return "hi"; } };
+            const orderRes = RegExp.prototype.test.call(orderObj, arg);
+
+            let getterErr = false;
+            const throwExec = /a/;
+            Object.defineProperty(throwExec, "exec", { get() { throw new RangeError("boom"); } });
+            try { throwExec.test("a"); } catch (e) { getterErr = e instanceof RangeError; }
+
+            const proxyExec = new Proxy(function(s) { return s === "p" ? new Proxy({}, {}) : null; }, {});
+            const proxyRecv = new Proxy({ exec: proxyExec }, {});
+            const proxyRes = RegExp.prototype.test.call(proxyRecv, "p") + ":" + RegExp.prototype.test.call(proxyRecv, "q");
+
+            class SubRe extends RegExp {
+                exec(s) {
+                    log.push("sub:" + s);
+                    return s === "yes" ? {} : null;
+                }
+            }
+            const sub = new SubRe("nomatch");
+            const subRes = sub.test("yes") + ":" + sub.test("no");
+
+            const origExec = RegExp.prototype.exec;
+            let protoRes;
+            try {
+                RegExp.prototype.exec = function(s) {
+                    log.push("proto:" + s);
+                    return s === "hit" ? {} : null;
+                };
+                protoRes = /zzz/.test("hit") + ":" + /zzz/.test("miss");
+            } finally {
+                RegExp.prototype.exec = origExec;
+            }
+
+            [
+                ownObj,
+                ownNull,
+                primErr,
+                nonCallableFallback,
+                plainRes,
+                plainBadExec,
+                symThisErr,
+                orderRes,
+                order.join(","),
+                getterErr,
+                proxyRes,
+                subRes,
+                protoRes,
+                log.join(",")
+            ].join("|");
+            "#
+        ),
+        Ok(Value::string(
+            "true|false|true|true:false|true:false|true|true|true|toString,get-exec,call:hi|true|true:false|true:false|true:false|own:xyz:true,null:abc,plain:ok,plain:no,sub:yes,sub:no,proto:hit,proto:miss"
+                .into()
+        ))
+    );
+}
+
+#[test]
+fn regexp_exec_unifies_non_callable_fallback_and_callable_proxy_across_symbol_methods() {
+    assert_eq!(
+        eval(
+            r#"
+            const r = /a/;
+            r.exec = 1;
+            const fallbackMatch = String("a".match(r));
+            const fallbackReplace = "a".replace(r, "b");
+            const fallbackSearch = "a".search(r);
+            const fallbackSplit = "bab".split(r).join(",");
+
+            const rg = /a/g;
+            rg.exec = 1;
+            const fallbackMatchAll = Array.from("aba".matchAll(rg), m => m[0]).join(",");
+
+            // Non-RegExp receiver with non-callable exec throws TypeError.
+            const nonReErrors = [
+                () => RegExp.prototype[Symbol.match].call({ exec: 1, flags: "" }, "a"),
+                () => RegExp.prototype[Symbol.replace].call({ exec: 1, flags: "" }, "a", "b"),
+                () => RegExp.prototype[Symbol.search].call({ exec: 1 }, "a"),
+                () => RegExp.prototype[Symbol.split].call(
+                    { constructor: { [Symbol.species]: function() { return { exec: 1 }; } }, flags: "" },
+                    "a"
+                ),
+            ].map(fn => {
+                try { fn(); return false; } catch (e) { return e instanceof TypeError; }
+            }).join(",");
+
+            // Callable Proxy exec works across all RegExpExec callers, including Proxy match objects.
+            let proxyCalls = 0;
+            const rp = /a/;
+            rp.exec = new Proxy(function() { proxyCalls += 1; return null; }, {});
+            const proxyMatch = "a".match(rp);
+            const proxyReplace = "a".replace(rp, "b");
+            const proxySearch = "a".search(rp);
+
+            const searchProxyResult = {
+                exec: new Proxy(() => new Proxy({ index: 7 }, {}), {})
+            };
+            const proxyResultIndex = RegExp.prototype[Symbol.search].call(searchProxyResult, "abc");
+
+            class SubProxyRe extends RegExp {
+                constructor(p, f) {
+                    super(p, f);
+                    this.exec = new Proxy(function() { proxyCalls += 1; return null; }, {});
+                }
+            }
+            const proxySplit = "bab".split(new SubProxyRe("a")).join(",");
+            const proxyMatchAll = Array.from("aba".matchAll(new SubProxyRe("a", "g"))).length;
+
+            [
+                fallbackMatch,
+                fallbackReplace,
+                fallbackSearch,
+                fallbackSplit,
+                fallbackMatchAll,
+                nonReErrors,
+                proxyMatch,
+                proxyReplace,
+                proxySearch,
+                proxyResultIndex,
+                proxySplit,
+                proxyMatchAll,
+                proxyCalls
+            ].join("|");
+            "#
+        ),
+        Ok(Value::string(
+            "a|b|0|b,b|a,a|true,true,true,true||a|-1|7|bab|0|7".into()
+        ))
+    );
+}

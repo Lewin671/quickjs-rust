@@ -31,7 +31,7 @@ pub(crate) fn native_regexp_prototype_replace(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    if !is_object_value(&this_value) {
+    if !this_value.is_object() {
         return Err(RuntimeError {
             thrown: None,
             message: "TypeError: RegExp.prototype[Symbol.replace] requires an object receiver"
@@ -108,7 +108,7 @@ fn collect_matches(
 ) -> Result<Vec<MatchRecord>, RuntimeError> {
     let mut matches = Vec::new();
     loop {
-        let exec_result = regexp_exec(regexp.clone(), input, env)?;
+        let exec_result = super::exec::regexp_exec(regexp.clone(), input, env)?;
         if matches!(exec_result.view(), crate::ValueView::Null) {
             break;
         }
@@ -260,29 +260,6 @@ fn prepared_native_matches(
         .put_scratch(scratch);
     loop_result?;
     Ok(matches)
-}
-
-fn regexp_exec(
-    regexp: Value,
-    input: &JsString,
-    env: &mut crate::context::Context<'_>,
-) -> Result<Value, RuntimeError> {
-    let exec = property_value(regexp.clone(), "exec", env)?;
-    if !matches!(exec.view(), crate::ValueView::Function(_)) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: RegExp exec method is not callable".to_owned(),
-        });
-    }
-    let result = call_function(exec, regexp, vec![Value::string(input.clone())], env, false)?;
-    if matches!(result.view(), crate::ValueView::Null) || is_object_value(&result) {
-        Ok(result)
-    } else {
-        Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: RegExp exec must return an object or null".to_owned(),
-        })
-    }
 }
 
 fn match_record(
@@ -649,15 +626,4 @@ fn set_last_index(
             message: "TypeError: RegExp.prototype[Symbol.replace] cannot set lastIndex".to_owned(),
         })
     }
-}
-
-fn is_object_value(value: &Value) -> bool {
-    matches!(
-        value.view(),
-        crate::ValueView::Object(_)
-            | crate::ValueView::Array(_)
-            | crate::ValueView::Function(_)
-            | crate::ValueView::Map(_)
-            | crate::ValueView::Set(_)
-    )
 }

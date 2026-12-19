@@ -653,3 +653,144 @@ fn fast_locale_compare_to_upper_case_and_date_utc_match_spec_edge_cases() {
         ))
     );
 }
+
+#[test]
+fn fast_regexp_prototype_test_bails_on_overridden_exec_or_custom_prototype() {
+    assert_eq!(
+        eval(
+            r#"
+            function run() {
+                let hits = 0;
+                const re = /abc/;
+                const baseline = re.test("abc") && !re.test("zzz");
+
+                re.exec = function(s) { hits += 1; return s === "force" ? {} : null; };
+                const ownHit = re.test("force");
+                const ownMiss = re.test("abc");
+
+                const accessorRe = /abc/;
+                Object.defineProperty(accessorRe, "exec", {
+                    get() { hits += 10; return () => ({}); }
+                });
+                const accessorHit = accessorRe.test("zzz");
+
+                const customProto = Object.create(RegExp.prototype);
+                customProto.exec = function(s) { hits += 1000; return s === "proto" ? {} : null; };
+                const setProtoRe = /abc/;
+                Object.setPrototypeOf(setProtoRe, customProto);
+                const setProtoHit = setProtoRe.test("proto") && !setProtoRe.test("abc");
+
+                class SubRegExp extends RegExp {
+                    exec(s) {
+                        hits += 10000;
+                        return s === "sub" ? {} : null;
+                    }
+                }
+                const subRe = new SubRegExp("abc");
+                const subHit = subRe.test("sub") && !subRe.test("abc");
+
+                const origExec = RegExp.prototype.exec;
+                let protoHit;
+                try {
+                    RegExp.prototype.exec = function() { hits += 100; return {}; };
+                    protoHit = /abc/.test("zzz");
+                } finally {
+                    RegExp.prototype.exec = origExec;
+                }
+
+                const restored = /abc/.test("abc") && !/abc/.test("zzz");
+                return [
+                    baseline,
+                    ownHit,
+                    ownMiss,
+                    accessorHit,
+                    setProtoHit,
+                    subHit,
+                    protoHit,
+                    restored,
+                    hits
+                ].join("|");
+            }
+            run();
+            "#
+        ),
+        Ok(Value::string(
+            "true|true|false|true|true|true|true|true|22112".into()
+        ))
+    );
+}
+
+#[test]
+fn fast_regexp_prototype_test_hits_in_place_for_unmodified_regexp() {
+    let runtime = crate::Runtime::new();
+    let realm = runtime.main_realm();
+    let inner_realm = realm.inner_realm();
+
+    let plain = realm.eval("/abc/").expect("plain regexp evaluates");
+    assert_eq!(
+        crate::regexp::fast_regexp_prototype_test_in_realm(
+            &plain,
+            &[Value::string("xxabcyy".into())],
+            inner_realm,
+        ),
+        Some(Value::boolean(true))
+    );
+    assert_eq!(
+        crate::regexp::fast_regexp_prototype_test_in_realm(
+            &plain,
+            &[Value::string("zzz".into())],
+            inner_realm,
+        ),
+        Some(Value::boolean(false))
+    );
+
+    let global = realm.eval("/a/g").expect("global regexp evaluates");
+    assert_eq!(
+        crate::regexp::fast_regexp_prototype_test_in_realm(
+            &global,
+            &[Value::string("aba".into())],
+            inner_realm,
+        ),
+        Some(Value::boolean(true))
+    );
+    assert_eq!(
+        crate::regexp::fast_regexp_prototype_test_in_realm(
+            &global,
+            &[Value::string("aba".into())],
+            inner_realm,
+        ),
+        Some(Value::boolean(true))
+    );
+    assert_eq!(
+        crate::regexp::fast_regexp_prototype_test_in_realm(
+            &global,
+            &[Value::string("aba".into())],
+            inner_realm,
+        ),
+        Some(Value::boolean(false))
+    );
+
+    let overridden = realm
+        .eval("const r = /abc/; r.exec = () => null; r")
+        .expect("overridden regexp evaluates");
+    assert_eq!(
+        crate::regexp::fast_regexp_prototype_test_in_realm(
+            &overridden,
+            &[Value::string("abc".into())],
+            inner_realm,
+        ),
+        None
+    );
+
+    let custom_proto = realm
+        .eval("const r2 = /abc/; Object.setPrototypeOf(r2, Object.create(RegExp.prototype)); r2")
+        .expect("custom proto regexp evaluates");
+    assert_eq!(
+        crate::regexp::fast_regexp_prototype_test_in_realm(
+            &custom_proto,
+            &[Value::string("abc".into())],
+            inner_realm,
+        ),
+        None
+    );
+}

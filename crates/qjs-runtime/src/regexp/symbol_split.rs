@@ -2,9 +2,8 @@ use crate::string::advance_js_string_index;
 use crate::value::JsStringBuilder;
 use crate::{
     ArrayRef, Function, JsString, NativeFunction, ObjectRef, Property, PropertyKey, RuntimeError,
-    Value, call_function, construct_function, property_value, reflect, symbol,
-    to_js_string_with_env, to_length_with_env, to_number_with_env, to_uint32_number,
-    to_uint32_with_env,
+    Value, construct_function, property_value, reflect, symbol, to_js_string_with_env,
+    to_length_with_env, to_number_with_env, to_uint32_number, to_uint32_with_env,
 };
 
 pub(crate) fn install_regexp_prototype_split(
@@ -30,7 +29,7 @@ pub(crate) fn native_regexp_prototype_split(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    if !is_object_value(&this_value) {
+    if !this_value.is_object() {
         return Err(RuntimeError {
             thrown: None,
             message: "RegExp.prototype[Symbol.split] requires an object receiver".to_owned(),
@@ -73,11 +72,9 @@ pub(crate) fn native_regexp_prototype_split(
     let input_len = input.len_units();
     if input_len == 0 {
         set_last_index(splitter.clone(), Value::number(0.0), env)?;
-        let result = regexp_exec(splitter, &input, env)?;
+        let result = super::exec::regexp_exec(splitter, &input, env)?;
         if matches!(result.view(), crate::ValueView::Null) {
             parts.push(Value::string(JsString::default()));
-        } else {
-            ensure_exec_result_object(result)?;
         }
         return Ok(Value::array(ArrayRef::new(env.realm(), parts)));
     }
@@ -86,13 +83,12 @@ pub(crate) fn native_regexp_prototype_split(
     let mut search_index = 0usize;
     while search_index < input_len {
         set_last_index(splitter.clone(), Value::number(search_index as f64), env)?;
-        let result = regexp_exec(splitter.clone(), &input, env)?;
-        if matches!(result.view(), crate::ValueView::Null) {
+        let match_result = super::exec::regexp_exec(splitter.clone(), &input, env)?;
+        if matches!(match_result.view(), crate::ValueView::Null) {
             search_index = advance_js_string_index(&input, search_index, unicode_matching);
             continue;
         }
 
-        let match_result = ensure_exec_result_object(result)?;
         let match_end = regexp_last_index(splitter.clone(), env)?.min(input_len);
         if match_end == segment_start {
             search_index = advance_js_string_index(&input, search_index, unicode_matching);
@@ -262,21 +258,6 @@ fn split_regexp_clone(
     Ok((splitter, unicode_matching))
 }
 
-fn regexp_exec(
-    splitter: Value,
-    input: &JsString,
-    env: &mut crate::context::Context<'_>,
-) -> Result<Value, RuntimeError> {
-    let exec = property_value(splitter.clone(), "exec", env)?;
-    call_function(
-        exec,
-        splitter,
-        vec![Value::string(input.clone())],
-        env,
-        false,
-    )
-}
-
 fn append_captures(
     result: Value,
     parts: &mut Vec<Value>,
@@ -291,17 +272,6 @@ fn append_captures(
         }
     }
     Ok(())
-}
-
-fn ensure_exec_result_object(value: Value) -> Result<Value, RuntimeError> {
-    if is_object_value(&value) {
-        Ok(value)
-    } else {
-        Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: RegExp exec must return an object or null".to_owned(),
-        })
-    }
 }
 
 fn regexp_last_index(
@@ -347,17 +317,4 @@ fn set_last_index(
             message: "TypeError: RegExp.prototype[Symbol.split] cannot set lastIndex".to_owned(),
         })
     }
-}
-
-fn is_object_value(value: &Value) -> bool {
-    matches!(
-        value.view(),
-        crate::ValueView::Object(object) if !symbol::is_symbol_primitive(object)
-    ) || matches!(
-        value.view(),
-        crate::ValueView::Array(_)
-            | crate::ValueView::Function(_)
-            | crate::ValueView::Map(_)
-            | crate::ValueView::Set(_)
-    )
 }
