@@ -1047,6 +1047,20 @@ fn try_inline_general_op_other<'s, 'c>(
         RegOp::IteratorClose => {
             crate::bytecode::vm_iter_fast::try_fast_iterator_close(regs, realm, raw.a)
         }
+        RegOp::FunctionPrologueEnd => {
+            let meta = frame.meta();
+            let bc = meta.bytecode();
+            let hf = meta.header_flags();
+            meta.cold().is_none_or(|c| !c.stop_at_prologue)
+                && bc.binding_plan.arguments_body_copy.is_none()
+                && (meta.has_global_binding_root()
+                    || bc.parameter_slots().is_empty()
+                    || !bc.creates_capturing_closures()
+                    || (meta.cold().is_none() && (hf & HAS_INLINE_CELLS) == 0))
+                && (!meta.is_root() || (hf & crate::bytecode::frame_bank::ROOT_FULL_ENV) == 0)
+                && (hf & crate::bytecode::frame_bank::HAS_OWNER) == 0
+                && meta.owner().is_none()
+        }
         _ => false,
     }
 }

@@ -1085,7 +1085,8 @@ fn run_frame_dispatch_body<'s, 'r, 'c, const SLOW: bool>(
                             | RegOp::GetIterator
                             | RegOp::IteratorClose
                             | RegOp::IteratorStep
-                            | RegOp::RequireCallable => {
+                            | RegOp::RequireCallable
+                            | RegOp::FunctionPrologueEnd => {
                                 crate::diagnostics::count!(dispatched_general_ops);
                                 let inst = fetched.narrow_inline_general();
                                 if inline_data::try_inline_general_op(regs.reborrow(), frame, inst)

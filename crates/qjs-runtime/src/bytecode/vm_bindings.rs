@@ -108,7 +108,15 @@ impl Vm<'_, '_> {
             .get(self.ip())
         {
             let target = self.current_bytecode().binding_plan.scopes[scope.0].variable_target;
-            self.env_mut().select_variable_boundary(target);
+            let top = self.top_index();
+            let flags = self.runtime.active_storage.frames[top].flags;
+            let has_materialized_owner = (top == self.boundary_depth
+                && (flags & super::frame_bank::ROOT_FULL_ENV) != 0)
+                || (flags & super::frame_bank::HAS_OWNER) != 0
+                || self.runtime.active_storage.owner_at(top).is_some();
+            if has_materialized_owner {
+                self.env_mut().select_variable_boundary(target);
+            }
         }
     }
 

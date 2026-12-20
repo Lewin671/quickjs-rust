@@ -1027,6 +1027,18 @@ impl<'a> Vm<'a, '_> {
             prefix[1].clone(),
             (!prefix[2].is_undefined()).then(|| prefix[2].clone()),
         );
+        if let Some(bc) = function.bytecode.as_deref()
+            && let Some(prologue_pc) = bc.binding_plan.prologue_end
+            && (self.runtime.active_storage.frames[top].pc as usize) > prologue_pc
+            && let Some(scope) = bc
+                .binding_plan
+                .pc_scopes
+                .get(prologue_pc + 1)
+                .or_else(|| bc.binding_plan.pc_scopes.get(prologue_pc))
+        {
+            let target = bc.binding_plan.scopes[scope.0].variable_target;
+            context.select_variable_boundary(target);
+        }
         self.runtime
             .active_storage
             .set_owner(top, Box::new(context));

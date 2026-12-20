@@ -1847,3 +1847,112 @@ fn stale_readonly_slot0_dictionary_never_promotes_into_shared_poly_and_misreads(
         Some(Value::undefined())
     );
 }
+
+#[test]
+fn wave13b_mega_table_missing_append_hits_invalidates_and_respects_extensibility_and_weak_expiry() {
+    // 1. JS end-to-end: >16 distinct receiver shapes appending `.loc` and `"0"`
+    //    at megamorphic `SetPropNamed` sites, prototype setter invalidation,
+    //    and `Object.preventExtensions` / `Object.freeze` strict TypeError.
+    let out = crate::eval(
+        r#"
+        "use strict";
+        function stamp(o, v) {
+            o.loc = v;
+            return o.loc;
+        }
+        function makeShape(i) {
+            let o = {};
+            o["k" + i] = i;
+            return o;
+        }
+        // Warm >16 distinct shapes so `stamp` transitions to Entries::Mega.
+        let sum = 0;
+        for (let pass = 0; pass < 3; pass++) {
+            for (let i = 0; i < 20; i++) {
+                sum += stamp(makeShape(i), i + pass);
+            }
+        }
+        // Verify non-extensible and frozen objects reject megamorphic append.
+        let nonExt = makeShape(0);
+        Object.preventExtensions(nonExt);
+        let nonExtErr = "none";
+        try { stamp(nonExt, 1); } catch (e) { nonExtErr = e.name; }
+        let frozen = makeShape(1);
+        Object.freeze(frozen);
+        let frozenErr = "none";
+        try { stamp(frozen, 1); } catch (e) { frozenErr = e.name; }
+
+        // Verify prototype setter invalidates megamorphic MissingAppend.
+        let setterVal = 0;
+        Object.defineProperty(Object.prototype, "loc", {
+            set(v) { setterVal = v * 2; },
+            get() { return setterVal; },
+            configurable: true,
+        });
+        let afterProto = stamp(makeShape(2), 21);
+        delete Object.prototype.loc;
+
+        // Verify array-index-named megamorphic append updates own-index flag.
+        function stampZero(o, v) { o["0"] = v; return o["0"]; }
+        let idxSum = 0;
+        for (let pass = 0; pass < 2; pass++) {
+            for (let i = 0; i < 16; i++) {
+                let o = makeShape(i);
+                idxSum += stampZero(o, i);
+            }
+        }
+        [sum, nonExtErr, frozenErr, afterProto, setterVal, idxSum].join("|");
+        "#,
+    );
+    assert_eq!(
+        out,
+        Ok(Value::string("630|TypeError|TypeError|42|42|240".into()))
+    );
+
+    // 2. Direct MegaTable Weak<Layout> expiry: once all owners of `L_after` drop,
+    //    `MissingAppend` misses cleanly without pinning or panicking.
+    let domain = AtomDomain::new();
+    let _owner = crate::value::layout::PropertyOwner::new(domain.clone());
+    let key_loc = domain.intern("loc");
+    let base_holder = ObjectRef::new(HashMap::new(), &domain);
+    base_holder.set("tag".into(), Value::number(1.0));
+    base_holder.with_named_mut(crate::value::layout::NamedStore::materialize_layout);
+    let before_id = base_holder.with_named(|s| s.layout_id());
+
+    let (after_weak, is_index) = {
+        let ephemeral = ObjectRef::new(HashMap::new(), &domain);
+        ephemeral.set("tag".into(), Value::number(1.0));
+        ephemeral.set("loc".into(), Value::number(99.0));
+        let (bid, weak, idx) = ephemeral
+            .with_named(|s| s.mega_append_plan(&key_loc, 1))
+            .expect("mega append plan");
+        assert_eq!(bid, before_id);
+        assert!(!idx);
+        (weak, idx)
+    };
+    // Record MissingAppend; note `ephemeral` is already dropped so `after_weak` may
+    // be expired (unless kept in transition cache). Clear transition cache pressure
+    // isn't needed to test direct expired Weak::new():
+    domain.mega_record(
+        before_id,
+        0,
+        &key_loc,
+        crate::property::mega_cache::MegaAdmission::MissingAppend {
+            slot: 1,
+            after: std::rc::Weak::new(),
+            is_index,
+            validity: None,
+        },
+    );
+    let _ = after_weak;
+    let probe_obj = ObjectRef::new(HashMap::new(), &domain);
+    probe_obj.set("tag".into(), Value::number(1.0));
+    probe_obj.with_named_mut(crate::value::layout::NamedStore::materialize_layout);
+    assert!(!domain.mega_write_linked_shared(&probe_obj, &key_loc, &Value::number(7.0)));
+    assert_eq!(probe_obj.get("loc"), None);
+    let err_val = domain
+        .mega_write_linked_owned(&probe_obj, &key_loc, Value::number(7.0))
+        .expect_err("expired weak layout must miss cleanly");
+    assert_eq!(err_val, Value::number(7.0));
+    assert_eq!(probe_obj.get("loc"), None);
+}

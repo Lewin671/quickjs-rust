@@ -453,7 +453,7 @@ impl AtomDomain {
     }
 
     /// Inserts a verified pure megamorphic resolution into this domain's
-    /// bounded cache (lazily allocating the 1,024-entry table on first use).
+    /// bounded cache (lazily allocating the `MEGA_TABLE_LEN`-entry table on first use).
     pub(crate) fn mega_record(
         &self,
         layout_id: LayoutId,

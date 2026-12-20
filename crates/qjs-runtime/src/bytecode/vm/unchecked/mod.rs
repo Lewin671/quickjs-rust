@@ -1243,6 +1243,7 @@ impl<'s, 'c> FetchedInst<'s, 'c> {
                     | RegOp::IteratorClose
                     | RegOp::IteratorStep
                     | RegOp::RequireCallable
+                    | RegOp::FunctionPrologueEnd
             ),
             "narrow_inline_general opcode mismatch"
         );

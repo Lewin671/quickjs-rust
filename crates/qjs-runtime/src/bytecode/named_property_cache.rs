@@ -40,6 +40,8 @@ pub(crate) use constants::Constant;
 #[cfg(test)]
 mod constant_tests;
 #[cfg(test)]
+mod mega_append_tests;
+#[cfg(test)]
 mod tests;
 use stores::AddEntry;
 #[derive(Clone, Debug)]
@@ -1728,7 +1730,7 @@ fn resolve(
             first_holder: false,
         });
     }
-    let Some(mut proto) = target.prototype() else {
+    let Some(proto) = target.prototype() else {
         return Some(Resolution {
             probe: Probe::Missing,
             holder: None,
@@ -1736,6 +1738,15 @@ fn resolve(
             first_holder: false,
         });
     };
+    resolve_prototype_chain(proto, name, key)
+}
+/// The prototype-chain half of [`resolve`], under the same purity rules.
+/// `None` means the walk met an exotic holder or exceeded the depth bound.
+fn resolve_prototype_chain(
+    mut proto: crate::Prototype,
+    name: &crate::JsString,
+    key: Option<&KeyLease>,
+) -> Option<Resolution> {
     for depth in 0..64 {
         let value = proto.to_value();
         let (probe, holder, next) = value.with_named_target(|t| {

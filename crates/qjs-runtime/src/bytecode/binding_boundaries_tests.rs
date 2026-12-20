@@ -319,3 +319,49 @@ fn top_level_reference_elision_respects_cross_script_global_mutations() {
         );
     }
 }
+
+#[test]
+fn wave13b_lazy_function_prologue_end_preserves_split_scope_eval_and_generator_semantics() {
+    let out = eval(
+        r#"
+        function defNoEval(a = 1, b = a + 2) {
+            var x = a * 10 + b;
+            return x;
+        }
+        let sum = 0;
+        for (let i = 0; i < 20; i++) {
+            sum += defNoEval(i);
+        }
+        function bodyEvalShadowsParam(a = 1, readParam = () => a) {
+            var inner = eval("var a = 99; a");
+            return inner + ":" + a + ":" + readParam();
+        }
+        function paramEvalStaysInParamScope(a = eval("var y = 7; y"), readZ = () => typeof z) {
+            eval("var z = 8");
+            return a + ":" + typeof y + ":" + eval("typeof y") + ":" + readZ() + ":" + z;
+        }
+        function* genDefault(a = 3, b = a + 4) {
+            yield a;
+            yield b;
+            return a + b;
+        }
+        let g = genDefault();
+        let g1 = g.next().value;
+        let g2 = g.next().value;
+        let g3 = g.next().value;
+        [
+            sum,
+            bodyEvalShadowsParam(),
+            bodyEvalShadowsParam(5),
+            paramEvalStaysInParamScope(),
+            g1 + "," + g2 + "," + g3,
+        ].join("|");
+        "#,
+    );
+    assert_eq!(
+        out,
+        Ok(Value::string(
+            "2130|99:99:1|99:99:5|7:number:number:undefined:8|3,7,10".into()
+        ))
+    );
+}
