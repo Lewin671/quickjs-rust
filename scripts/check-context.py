@@ -33,7 +33,8 @@ from pathlib import Path
 # than one question; split it or move history to tasks/archive/.
 BUDGETS = {
     "AGENTS.md": 270,
-    "README.md": 140,
+    # Raised from 140 for the README performance summary table.
+    "README.md": 160,
     "tasks/README.md": 120,
     "tasks/TEMPLATE.md": 60,
     "tasks/performance-units/README.md": 180,

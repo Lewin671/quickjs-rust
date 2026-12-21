@@ -5,7 +5,8 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-stable-orange.svg)](rust-toolchain.toml)
 
-**A Rust-native ECMAScript engine and embeddable bytecode runtime.**
+**A Rust-native ECMAScript engine and embeddable bytecode runtime, faster than
+QuickJS-NG on Kraken, JetStream and SunSpider.**
 
 `quickjs-rust` is a Rust implementation of the ECMAScript language runtime. It
 includes a span-preserving lexer and parser, bytecode compiler, virtual machine,
@@ -32,6 +33,24 @@ the current pass counts and comparison details.
 
 Active work is focused on production engineering, performance, broader
 specification coverage, Temporal, and TC39 draft features beyond ES2025.
+
+## Performance
+
+`quickjs-rust` outruns QuickJS-NG across the classic JavaScript benchmark suites:
+
+| Suite | Speedup vs. QuickJS-NG |
+|---|---:|
+| Kraken 1.1 | **1.74x faster** (14 / 14 tests) |
+| JetStream 3 (JavaScript subset) | **1.48x faster** (5 / 5 tests) |
+| SunSpider 1.0 | **1.32x faster** |
+| Interpreter microbenchmarks | **1.84x faster** |
+
+Highlights: JSON parsing **4.3x**, JSON serialization **3.5x**, object
+allocation **4.4x** and string-heavy workloads up to **2.9x** faster. Real npm
+libraries such as `diff`, `papaparse` and `big.js` run about **1.4x** faster.
+
+Speedups are geometric means of wall time on x86_64; see
+[`docs/performance-results.md`](docs/performance-results.md) for methodology.
 
 ## Runtime Surface
 
