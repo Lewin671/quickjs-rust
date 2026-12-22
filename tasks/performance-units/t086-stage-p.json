@@ -1,0 +1,64 @@
+{
+  "schema_version": 3,
+  "unit_kind": "leaf",
+  "artifact_type": "quickjs-performance-unit",
+  "unit_id": "t086-stage-p",
+  "base_sha": "658397d884582d5043191c1a9e5990a71dd3132e",
+  "queue": {
+    "candidate_sha": "658397d884582d5043191c1a9e5990a71dd3132e",
+    "sha256": "8f21760b79b4295c7c7b0b7466069476b16f91ff682acf789444ea7b42b1e8eb"
+  },
+  "priority": {
+    "mode": "override",
+    "opportunity_ids": [
+      "development/jsonata/transform"
+    ],
+    "rank_ceiling": 1,
+    "override_reason": "T086 predeclared development/jsonata/transform as Stage P's target on 2026-12-22 before any Policy v9 case was timed on either engine. In the v9 queue at 658397d8 (8f21760b...), development/jsonata/transform ranks #1 in development (1.9478x QuickJS-NG), but the exact-binary macOS sample profile at 658397d8 (receipt ac1d6da5..., 5,008 samples) does not back Stage P's protected-region and synchronous non-simple parameter mechanisms as the dominant cost: 97.82% of samples sit inside drain_promise_jobs_with_mode and 87.76% inside resume_generator_with_runtime (61.16% call_async_function, 7.49% prepare_suspended_start), whereas the non-overlapping union of run_rare_op (2.12%, including 0.16% enter_try/exit_try), synchronous push_prepared_frame (1.70%), and vm_try::return_value (0.22%) is 4.03% (202/5,008). Override mode records this mismatch explicitly before measuring the candidate while keeping the frozen target, 0.95 ceiling, Policy v9, and gates unchanged."
+  },
+  "mechanism": {
+    "summary": "T086 Stage P on top of v0.1.6 base 658397d8 targeting development/jsonata/transform (target ceiling <= 0.95, max 2 attempts, Policy v9 K=6 panel / 30 formal blocks / 30 held-out pairs): lowers try/catch/finally regions into a pointer-indirected positional PC-range handler table so entering and leaving try executes no run-time markers; clears catch lexical bindings on scope entry only; keeps finalizer pending completions in two compiler-temporary registers instead of a cold finally_stack so try/finally callees stay on clean frames inside their caller's dispatch segment while keeping RegOp::Return at opcode 127; elides FunctionPrologueEnd and raw-argument parameter snapshots when no dynamic scope or initializer can observe them; admits functions with destructured and rest parameters onto clean FrameTemplate frames via staged raw-argument tails; lowers ASCII-identifier object-pattern keys to named member reads; and checks num_registers + argc <= u16::MAX across all host and direct-leaf entry points. T022 overall-first acceptance rule (stated before candidate measurement): overall gates are development, external, whole portfolio, and held-out; single broad, sentinel, and external cases (as well as single broad/sentinel lane ceilings and peak RSS, checked at per-case <= 1.10 and development geomean <= 1.05 over >= 15 alternating pairs) are local, reported, and not blocking. Correctness and zero Test262 gaps are never waivable.",
+    "generality": "Admits functions purely by ECMA-262 static control-flow nesting, exception-handler region structure, lexical/parameter TDZ observability, absence of dynamic scopes (eval/with/class-key regions), and argument-count frame-width bounds. Applies uniformly to any JavaScript function using try/catch/finally or default, destructured, or rest parameters; zero benchmark names, source-text patterns, bytecode templates, or new dependencies.",
+    "semantic_risks": [
+      "Positional unwinding must resolve ip - 1 across popped frames and resumed generator yields, relocate spans when sibling-call fusion deletes instructions, and fall back to the run-time try_stack for with/class-key bodies or abrupt jumps whose handler stack cannot be proven statically.",
+      "Two-register finalizer pending completions must preserve abrupt completion precedence across nested try/catch/finally, break/continue/return, iterator close, using disposal, and injected generator return without leaking cold state.",
+      "Entry-only catch-binding clearing must preserve catch-pattern TDZ and avoid clearing live outer bindings or dropping required TDZ checks in try bodies.",
+      "Parameter prologue elision must retain raw-argument snapshots whenever an initializer or computed key can reference a later parameter or direct eval, and retain FunctionPrologueEnd whenever a dynamic scope or generator can observe the separate parameter and body environments.",
+      "Clean-frame destructured and rest admission must keep rest+arguments functions and rest native callbacks on general setup, preserve Miri Stacked Borrows disjointness between staged raw arguments and inline captured cells, leave raw rest arguments untouched when debug boxing runs, and guard num_registers + argc <= u16::MAX on every direct-leaf entry point."
+    ]
+  },
+  "profile_evidence": [
+    {
+      "source": "dev-jsonata-transform/receipt.json",
+      "sha256": "ac1d6da5044584588c677ed3a65da738f6cf70131684a0d6d4bd9ec75c81e9f8",
+      "base_sha": "658397d884582d5043191c1a9e5990a71dd3132e",
+      "opportunity_ids": [
+        "development/jsonata/transform"
+      ],
+      "inclusive_fraction": 0.04033546325878594,
+      "shared_cost": "iMac job 20261222T113903Z-t086-stage-p-queue-profile exact-binary macOS sample of development/jsonata/transform at 658397d8 (binary 77ed4f2a..., 5,008 thread samples; queue #1 development at 1.9478x QuickJS-NG). Non-overlapping Stage-P-reachable union is 202/5,008 (4.03%): run_rare_op 106 (2.12%, of which enter_try=4 and exit_try=4 = 0.16%, while async closure creation/wiring accounts for 70), synchronous push_prepared_frame 85 (1.70%), and vm_try::return_value 11 (0.22%). Dominant cost is async/generator execution: drain_promise_jobs_with_mode 4,899 (97.82%), resume_generator_with_runtime 4,395 (87.76%), call_async_function 3,063 (61.16%), prepare_suspended_start -> try_with_storage_frame_bytecode 375 (7.49%). Because the profile does not back Stage P on this predeclared target, priority.mode is set to override."
+    }
+  ],
+  "fast_gate": {
+    "target_ids": [
+      "development/jsonata/transform"
+    ],
+    "target_max_candidate_over_base": 0.95,
+    "max_attempts": 2
+  },
+  "promotion_gate": {
+    "require_complete_broad": true,
+    "require_complete_external": true,
+    "require_test262_zero_gap": true
+  },
+  "layout_gate": {
+    "policy_path": "benchmarks/policies/imac-x86_64-rust1.95-fat1-layout-v9.json",
+    "policy_sha256": "33c12b8511a3ab33bd3a173d7f29a5420a1a238a567d78d931781408d3e84e55",
+    "mechanism_class": "cpu-work",
+    "memory_wall_targets": [],
+    "panel_required": true,
+    "panel_pairs": 5,
+    "held_out_pairs": 30,
+    "formal_blocks": 30
+  }
+}
