@@ -1294,9 +1294,17 @@ impl<'a> Vm<'a, '_> {
         }
     }
 
+    /// The raw arguments of a function with a rest parameter are not an
+    /// `arguments` object; `load_rest_arguments` takes them.
     #[inline(always)]
     pub(in crate::bytecode) fn ensure_lazy_arguments_materialized(&mut self) {
-        if (self.top_header().flags & LAZY_ARGUMENTS) != 0 {
+        if (self.top_header().flags & LAZY_ARGUMENTS) != 0
+            && self
+                .current_bytecode()
+                .binding_plan
+                .arguments_slot
+                .is_some()
+        {
             self.materialize_lazy_arguments_now();
         }
     }

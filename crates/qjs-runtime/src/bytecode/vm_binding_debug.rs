@@ -416,10 +416,14 @@ mod tests {
                 a += 1;
                 return read();
             }
+            // Forced exposure boxes these parameters before the tail is taken.
+            function restPlain(a, ...xs) {
+                return a + xs.join("");
+            }
             [capSimple(10), paramExprSplit(), capDestruct([4]), capRest(1, 2), argBodyCopy(),
-             restTail(1, { b: 2 }, "x", "y"), restTail(1, { b: 2 })].join("|");
+             restTail(1, { b: 2 }, "x", "y"), restTail(1, { b: 2 }), restPlain(1, "z")].join("|");
         "#;
-        let expected_prologue = Value::string("13|1:2|10|3|10|4xy|4".into());
+        let expected_prologue = Value::string("13|1:2|10|3|10|4xy|4|1z".into());
         for force in [false, true] {
             assert_eq!(
                 eval_with_policy(prologue_src, force),
