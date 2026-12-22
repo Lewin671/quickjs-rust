@@ -410,3 +410,19 @@ fn super_methods_run_on_direct_frames() {
     assert_eq!(counters.generic_call_frames, 0);
     assert_eq!(counters.nested_vm_constructions, 1);
 }
+
+/// `super(...)` runs an admitted base constructor on a direct frame. The
+/// derived constructor itself still needs a prepared one: its `this` starts
+/// uninitialised.
+#[test]
+fn parent_constructors_run_on_direct_frames() {
+    let (total, counters) = counted(
+        "class A { p = 1; constructor(v) { this.v = v + this.p; this.t = new.target; } }
+         class B extends A { constructor(v) { super(v); } }
+         function run() { let total = 0; for (let i = 0; i < 20; i++) { let b = new B(i); total += b.v + (b.t === B); } return total; }
+         run();",
+    );
+    assert_eq!(total, Value::number(230.0));
+    assert_eq!(counters.direct_leaf_frames, 21);
+    assert_eq!(counters.generic_call_frames, 20);
+}
