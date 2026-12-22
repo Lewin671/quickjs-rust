@@ -294,3 +294,21 @@ fn nested_reentry_across_throws_finally_accessors_proxies_eval_with_and_regexp()
         )
     );
 }
+
+/// A callback frame wider than the packed teardown ranges must release every
+/// register it wrote, because the next callback's hoisted `var` slots overlay
+/// them and read `undefined` without a store.
+#[test]
+fn wide_callback_frames_leave_no_values_for_the_next_callback() {
+    let arguments = vec!["o"; 280].join(", ");
+    for invoke in ["[1].map(wide);", "[3, 1, 2].sort(wide);"] {
+        let source = format!(
+            "function pass(value) {{ return value; }} \
+             function wide(o) {{ var held = {{}}; var result = pass({arguments}); return result; }} \
+             function probe() {{ var a, b, c; return a === undefined && b === undefined && c === undefined; }} \
+             function run() {{ {invoke} return [1].map(probe)[0]; }} \
+             run() && run();"
+        );
+        assert_eq!(eval_script(&source), Ok(Value::boolean(true)), "{invoke}");
+    }
+}

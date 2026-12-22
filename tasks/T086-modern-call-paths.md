@@ -1,0 +1,131 @@
+# T086: Modern call paths
+
+- Status: active.
+- Implementation: partial. The callback register teardown fix is on `main`
+  (`e9b7bee2`), and so is the `call-attribution` lane with its iMac baseline;
+  policy v9 and the runtime stages are in progress.
+- Verified at: audit counters and instruction counts at `3de3bd31`, local
+  arm64, directional only.
+- Evidence: tables below; iMac per-form baseline in
+  [T086-call-attribution](diagnostics/T086-call-attribution/README.md);
+  acceptance evidence comes from the iMac per stage.
+- Unresolved: every stage below.
+- Next action: review and land policy v9 (`agent/modern-portfolio/claude`,
+  publication runs on the iMac); then generate a fresh v9 queue and freeze
+  Stages P, C and I.
+
+## Goal
+
+Every ordinary ES2015+ call form costs no more than QuickJS-NG, without slowing
+plain calls. Plain calls already win; the losses are forms that leave the fast
+segment, usually into a `ColdFrame`, on every execution.
+
+## Measured gap at `3de3bd31`
+
+Retired instructions per operation, empty loop subtracted, ours / NG:
+
+| Form | Ours | NG | Why it leaves the segment |
+| --- | ---: | ---: | --- |
+| plain call | 216 | 263 | it does not |
+| `try {}` in a loop | 1,399 | 49 | `EnterTry` and `ExitTry` are rare ops |
+| `try` in callee | 2,788 | 314 | the same, plus a `ColdFrame` per call |
+| `finally` in callee | 3,715 | 311 | the same, plus the finalizer stack |
+| default parameter | 2,311 | 477 | `FunctionPrologueEnd`, dynamic active state |
+| destructured parameter | 5,558 | 485 | no `FrameTemplate` entry, `ColdFrame` |
+| rest parameter | 5,529 | 2,697 | no `FrameTemplate` entry, `ColdFrame` |
+| bound function | 3,746 | 430 | cold call path |
+| `f.call` / `f.apply` to JS | 1,543 / 4,061 | 526 / 1,294 | native forwarding |
+| getter / setter | 1,880 / 4,223 | 447 / 523 | accessor runs as a host callback |
+| `super.m()` | 5,411 | 1,057 | super bodies are refused a plan |
+| derived `new` | 11,311 | 3,663 | the same, twice |
+| `forEach`, per element | 943 | 339 | one segment entry per element |
+
+Dev11 at the same revision: 28.3M in-dispatch calls, 1.42M host callbacks,
+8.34M segment exits. `try`, bound functions and accessors are nearly absent,
+so that portfolio can neither reward this work nor catch a regression in it.
+
+## Target architecture
+
+One rule covers all stages: a call form pays for host work only when it needs
+the host (dynamic scopes, suspension, throwing), never because of the shape of
+the call. The design was reviewed by agy on 2026-12-22; its counterexamples are
+the `compare-qjs` fixtures `protected-region-*`, `parameter-prologue-semantics`,
+`indirect-call-semantics` and `native-iteration-callback-semantics`.
+
+### Stage P: protected regions and parameter prologues on clean frames
+
+- **Static regions.** Lowering turns the exact `EnterTry`/`ExitTry` nesting
+  into a table of non-overlapping spans per handler: the protected span and the
+  catch span are separate entries, each with its handler, `catch_scope_active`
+  and base register. Code after an `ExitTry` is outside, even below the
+  region's `end` (iterator close and rethrow in `for-of` and destructuring).
+  Entering and leaving a span does nothing at run time.
+- Unwinding looks up `ip - 1`, because `pc` is committed after the faulting
+  instruction, including for a popped callee and a resumed `yield`. It builds
+  the `TryFrame` stack, runs the existing algorithm once, and drops it.
+- `with` and class-key bodies keep the run-time stack.
+- Running finalizers are data, not position: `finally_stack` stays. A finalizer
+  entered normally on a frame with no cold state, and no `using`, keeps none.
+- `return` with an enclosing finalizer lowers to its own opcode, so the hot
+  `Return` gains no test. A catch clause clears its bindings on entry.
+- The passes that read `EnterTry` (written ranges, must-init, static locals,
+  global isolation) read the table instead.
+- **Parameter prologues.** `FunctionPrologueEnd` is elided whenever nothing can
+  observe the separate variable environment. The raw-argument snapshot is
+  elided when no initializer can read a later parameter. Destructured and rest
+  parameters are admitted to templates; rest uses the raw argument tail.
+
+### Stage C: indirect calls on clean frames
+
+- C1, safe code only: bound targets, `apply` of a plain dense array, accessors
+  and `super` methods push a `CLEAN_SIMPLE` frame from the slow path instead of
+  a `ColdFrame`, an argument `Vec` or a nested host session.
+- C2, only if C1's numbers still justify it: an out-of-line resolver between
+  two dispatch-loop runs handles the hot subset without leaving the segment.
+  It changes no caller register before it commits. The dispatch loop gains no
+  arm and no live value.
+- An accessor frame returns into a plain register only; a destination that is
+  a local, and a setter used as an expression, keep today's path.
+- Derived construction stays in the slow path; it only loses its cold frame.
+
+### Stage I: one session per native iteration
+
+- Dense elements are read directly, without running JS. Before any access that
+  could run JS, the session unpins; every exit path unpins.
+- Arguments a callback does not declare are not staged.
+- Not pinned: a sloppy callback with a primitive receiver (each call needs a
+  fresh wrapper), inline cells, lazy `arguments`.
+- Re-entry of a pinned frame skips setup that cannot have changed, but always
+  checks the interrupt flag and the realm binding generation.
+
+## Acceptance
+
+- Diagnostic: the `call-attribution` lane on the iMac, reported per form. It
+  never decides a promotion.
+- Promotion: policy v9, frozen plans, and the
+  [overall-first rule](T022-performance-priority-controller.md#overall-first-acceptance-user-rule-2026-10-22).
+  Overall gates: development, external, portfolio and held-out. Local gates:
+  single broad, sentinel or external cases, reported and not blocking.
+- Predeclared 2026-12-22, before any run of the v9 cases on either engine:
+  Stage P targets `development/jsonata/transform`; Stage C targets
+  `development/zod/validate`; Stage I targets `development/lodash/transform`.
+  Implementation may start before the v9 queue exists, but each JSON plan is
+  frozen on the v9 base before its candidate is measured. If the v9 profile
+  does not back a target, the plan says so and uses the override mode.
+- Zero Test262 gaps, differential binding fuzz, Miri for `vm/unchecked`, and an
+  independent review by a model other than the author.
+
+- [x] Callback register teardown fix (`e9b7bee2`, agy review, full gate and 356-case comparison).
+- [x] `call-attribution` lane (33 cases, agy review); iMac baseline at `9e253d21` in
+  [T086-call-attribution](diagnostics/T086-call-attribution/README.md).
+- [ ] Policy v9 with `zod`, `jsonata` and held-out `mobx`.
+- [ ] Stage P.
+- [ ] Stage C.
+- [ ] Stage I.
+
+## Log
+
+- 2026-12-22: the audit found that native-callback frames with more written
+  ranges than the packed encoding holds were not cleared on return, so a later
+  callback read a stale value from a hoisted `var`. Present since Wave 11
+  (`47e75965`), so releases `v0.1.0` to `v0.1.5` have it.

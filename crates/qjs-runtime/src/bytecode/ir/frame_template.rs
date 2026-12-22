@@ -8,7 +8,7 @@ use crate::binding::{BindingKind, ScopeKind, WritePolicy};
 
 use super::{Bytecode, slot_access};
 use crate::bytecode::frame_bank::{
-    CLEAN_SIMPLE, EXEC_IN_SEGMENT, STRICT, encode_written_range_count,
+    CLEAN_SIMPLE, EXEC_IN_SEGMENT, STRICT, WRITTEN_RANGE_COUNT_MANY, encode_written_range_count,
 };
 use crate::bytecode::reg_code::{NO_REG, RegOp};
 use crate::bytecode::vm::ActiveFrameCache;
@@ -54,6 +54,9 @@ pub(in crate::bytecode) struct FrameTemplate {
     pub(in crate::bytecode) num_registers: u16,
     pub(in crate::bytecode) param_count: u16,
     pub(in crate::bytecode) contiguous_param_base: u16,
+    /// Packed `written_ranges_hi` range count (`0..=2`), or
+    /// [`WRITTEN_RANGE_COUNT_MANY`] when teardown must walk
+    /// `reg_code.written_ranges`. Same encoding as `ExecFrame::flags`.
     pub(in crate::bytecode) written_range_count: u8,
     pub(in crate::bytecode) fast_local_flags: u8,
     pub(in crate::bytecode) written_ranges_hi: u64,
@@ -373,7 +376,7 @@ impl FrameTemplate {
                 [r0.start as u8, r0.end as u8, r1.start as u8, r1.end as u8],
                 2_u8,
             ),
-            _ => ([0, 0, 0, 0], u8::MAX),
+            _ => ([0, 0, 0, 0], WRITTEN_RANGE_COUNT_MANY as u8),
         };
         let written_ranges_hi = u64::from(u32::from_ne_bytes(written_ranges_u8)) << 32;
         let base_exec_flags = CLEAN_SIMPLE
