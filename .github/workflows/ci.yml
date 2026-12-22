@@ -14,7 +14,8 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # A new Cargo.lock saves a fresh build cache, which adds several minutes.
+    timeout-minutes: 35
     steps:
       - name: Checkout
         uses: actions/checkout@v6
