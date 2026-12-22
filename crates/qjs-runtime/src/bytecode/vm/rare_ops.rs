@@ -367,14 +367,7 @@ impl Vm<'_, '_> {
             RegOp::AbruptJump => self.abrupt_jump(inst.imm as usize)?,
             RegOp::EnterTry => {
                 let handler = &reg_code.try_handlers[inst.imm as usize];
-                self.enter_try(
-                    inst.a,
-                    handler.catch,
-                    handler.finally,
-                    handler.end,
-                    handler.catch_scope.clone(),
-                    handler.cleanup_slots.to_vec(),
-                );
+                self.enter_try(inst.a, handler.catch, handler.finally, handler.end);
             }
             RegOp::ExitTry => self.exit_try(),
             RegOp::BeginFinally => self.begin_finally(inst.imm as usize),

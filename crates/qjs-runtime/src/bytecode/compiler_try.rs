@@ -4,7 +4,7 @@ use crate::RuntimeError;
 
 use super::compiler::Compiler;
 use super::compiler_lexical::{annex_b_blocked_names, catch_param_annex_b_blocked_names};
-use super::ir::{CatchScope, Op};
+use super::ir::Op;
 use super::util::{stmts_contain_break_or_continue, stmts_write_completion_first};
 
 /// Whether a block directly declares a `using`/`await using` resource (so its
@@ -111,8 +111,6 @@ impl Compiler {
             catch: None,
             finally: None,
             end: usize::MAX,
-            catch_scope: None,
-            cleanup_slots: Vec::new(),
         });
         self.disposable_scope_depth += 1;
         let body_result = body(self);
@@ -158,8 +156,6 @@ impl Compiler {
             catch: None,
             finally: None,
             end: usize::MAX,
-            catch_scope: None,
-            cleanup_slots: Vec::new(),
         });
         self.emit(Op::LoadLocal(awaited));
         self.emit(Op::Await);
@@ -197,25 +193,18 @@ impl Compiler {
             catch: None,
             finally: None,
             end: usize::MAX,
-            catch_scope: None,
-            cleanup_slots: Vec::new(),
         });
-        let cleanup_start = self.scope_plan.scopes.len();
-        let mut cleanup_slots = Vec::new();
         if block_has_using(block) {
             self.compile_disposable_block(block)?;
         } else {
             self.with_lexical_scope(|compiler| compiler.compile_try_body(block))?;
-            cleanup_slots = self.lexical_cleanup_slots_since(cleanup_start);
         }
         self.emit(Op::ExitTry);
 
         let normal_jump = self.emit(Op::Jump(usize::MAX));
-        let (catch_target, catch_scope) = if let Some(handler) = handler {
-            let (target, scope) = self.compile_catch(handler)?;
-            (Some(target), scope)
-        } else {
-            (None, None)
+        let catch_target = match handler {
+            Some(handler) => Some(self.compile_catch(handler)?),
+            None => None,
         };
 
         let finally_target = if let Some(finalizer) = finalizer {
@@ -225,18 +214,9 @@ impl Compiler {
         };
         let after = self.code.len();
 
-        if let Op::EnterTry {
-            catch,
-            finally,
-            catch_scope: scope,
-            cleanup_slots: slots,
-            ..
-        } = &mut self.code[enter]
-        {
+        if let Op::EnterTry { catch, finally, .. } = &mut self.code[enter] {
             *catch = catch_target;
             *finally = finally_target;
-            *scope = catch_scope;
-            *slots = cleanup_slots;
         }
         self.patch_jump(normal_jump, finally_target.unwrap_or(after));
         self.finish_try(enter, finally_target.unwrap_or(after));
@@ -254,69 +234,52 @@ impl Compiler {
         })
     }
 
-    fn lexical_cleanup_slots_since(&self, start: usize) -> Vec<usize> {
-        self.scope_plan
-            .declarations
-            .iter()
-            .filter(|(_, slot, scope)| {
-                scope.0 >= start
-                    && !self.locals[slot.0].is_received_upvalue()
-                    && !self.locals[slot.0].compiler_temporary
-            })
-            .map(|(_, slot, _)| slot.0)
-            .collect()
-    }
-
-    fn compile_catch(
-        &mut self,
-        handler: &CatchClause,
-    ) -> Result<(usize, Option<CatchScope>), RuntimeError> {
+    /// Compiles a catch clause and returns its entry. Like every other lexical
+    /// scope, the clause clears its own bindings on entry, so no exit, normal
+    /// or abrupt, has cleanup to do: a closure keeps the cell of its own entry
+    /// and a pattern default cannot read the previous entry's values.
+    fn compile_catch(&mut self, handler: &CatchClause) -> Result<usize, RuntimeError> {
         let target = self.code.len();
         // The catch block's completion replaces the protected block's, so
         // the shared register starts over from `undefined` once the thrown
         // value is bound.
         let reset = !stmts_write_completion_first(&handler.body);
-        if let Some(param) = &handler.param {
-            let slots = self.with_scope_kind(crate::binding::ScopeKind::Catch, |compiler| {
-                let slots = compiler.compile_catch_param(param)?;
-                if reset {
-                    compiler.reset_completion();
-                }
-                let blocked = catch_param_annex_b_blocked_names(Some(param));
-                compiler.with_annex_b_blocked_function_names(&blocked, |compiler| {
-                    compiler.compile_block_body(&handler.body)
-                })?;
-                compiler.emit(Op::ExitTry);
-                // Leaving the catch normally restores the parameter's TDZ and
-                // detaches a captured cell, exactly as an abrupt exit does
-                // through `CatchScope`. Emitted after the region closes.
-                for &slot in &slots {
-                    compiler.emit(Op::ClearLocal(slot));
-                }
-                Ok(slots)
-            })?;
-            return Ok((target, Some(CatchScope::Clear { slots })));
-        }
-        self.emit(Op::Pop);
-        if reset {
-            self.reset_completion();
-        }
-        self.compile_block_body(&handler.body)?;
+        let Some(param) = &handler.param else {
+            self.emit(Op::Pop);
+            if reset {
+                self.reset_completion();
+            }
+            self.compile_block_body(&handler.body)?;
+            self.emit(Op::ExitTry);
+            return Ok(target);
+        };
+        self.with_scope_kind(crate::binding::ScopeKind::Catch, |compiler| {
+            compiler.compile_catch_param(param)?;
+            if reset {
+                compiler.reset_completion();
+            }
+            let blocked = catch_param_annex_b_blocked_names(Some(param));
+            compiler.with_annex_b_blocked_function_names(&blocked, |compiler| {
+                compiler.compile_block_body(&handler.body)
+            })
+        })?;
         self.emit(Op::ExitTry);
-        Ok((target, None))
+        Ok(target)
     }
 
-    /// Binds the thrown value on the stack to the catch parameter pattern,
-    /// returning the lexical slots to clear when the handler exits.
-    fn compile_catch_param(&mut self, param: &BindingPattern) -> Result<Vec<usize>, RuntimeError> {
+    /// Binds the thrown value on the stack to the catch parameter pattern.
+    fn compile_catch_param(&mut self, param: &BindingPattern) -> Result<(), RuntimeError> {
+        for name in param.names() {
+            let slot = self.declare_lexical_slot(&name, true);
+            self.emit(Op::ClearLocal(slot));
+        }
         if let BindingPattern::Identifier { name, .. } = param {
             let slot = self.declare_lexical_slot(name, true);
             self.locals[slot].catch_binding = true;
             self.emit(Op::StoreLocal(slot));
-            return Ok(vec![slot]);
+            return Ok(());
         }
-        self.compile_binding_initializer(param, VarKind::Let)?;
-        Ok(self.current_lexical_slots_for_names(&param.names()))
+        self.compile_binding_initializer(param, VarKind::Let)
     }
 
     fn compile_finally(&mut self, finalizer: &[Stmt]) -> Result<usize, RuntimeError> {

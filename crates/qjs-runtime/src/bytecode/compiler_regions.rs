@@ -45,8 +45,6 @@ mod tests {
                 catch: None,
                 finally: None,
                 end: 4,
-                catch_scope: None,
-                cleanup_slots: vec![],
             },
             Op::AbruptJump(3),
             Op::AbruptJump(7),
@@ -69,8 +67,6 @@ mod tests {
             catch: None,
             finally: None,
             end,
-            catch_scope: None,
-            cleanup_slots: vec![],
         };
         let mut code = vec![
             enter(9),

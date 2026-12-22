@@ -380,8 +380,6 @@ impl Compiler {
             catch: None,
             finally: None,
             end: usize::MAX,
-            catch_scope: None,
-            cleanup_slots: Vec::new(),
         });
         ArrayDestructuring {
             iterator_slot,

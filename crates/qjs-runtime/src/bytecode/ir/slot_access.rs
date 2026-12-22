@@ -259,7 +259,7 @@ pub(super) fn compute_promote_extra_globals(
     })
 }
 
-use super::{CatchScope, ObjectRestExclusion, Op, decode_index_receiver};
+use super::{ObjectRestExclusion, Op, decode_index_receiver};
 
 /// Classification of a direct frame-local slot reference on a stack-IR [`Op`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -405,22 +405,6 @@ impl Op {
                     visit(slot, Clear);
                 }
             }
-            Self::EnterTry {
-                catch: _,
-                finally: _,
-                end: _,
-                catch_scope,
-                cleanup_slots,
-            } => {
-                for &slot in cleanup_slots {
-                    visit(slot, Clear);
-                }
-                if let Some(CatchScope::Clear { slots }) = catch_scope {
-                    for &slot in slots {
-                        visit(slot, Clear);
-                    }
-                }
-            }
             Self::LoadConst(_)
             | Self::LoadThis
             | Self::LoadNewTarget
@@ -534,6 +518,7 @@ impl Op {
             | Self::JumpIfTrue(_)
             | Self::JumpIfNotNullish(_)
             | Self::AbruptJump(_)
+            | Self::EnterTry { .. }
             | Self::ExitTry
             | Self::BeginFinally(_)
             | Self::EndFinally

@@ -464,8 +464,6 @@ mod tests {
             Some(catch_target),
             None,
             catch_target + 1,
-            None,
-            Vec::new(),
         );
         let (_inner_services, inner_activation) = crate::context::HostRoot::script().into_parts();
         vm.push_prepared_frame(

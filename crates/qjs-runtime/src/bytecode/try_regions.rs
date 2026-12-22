@@ -222,8 +222,6 @@ mod tests {
             catch,
             finally,
             end,
-            catch_scope: None,
-            cleanup_slots: Vec::new(),
         }
     }
 

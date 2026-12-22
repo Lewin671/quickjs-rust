@@ -444,8 +444,6 @@ pub(super) enum Op {
         catch: Option<usize>,
         finally: Option<usize>,
         end: usize,
-        catch_scope: Option<CatchScope>,
-        cleanup_slots: Vec<usize>,
     },
     ExitTry,
     /// Opens a finalizer with its own pending completion, retained on suspension.
@@ -554,11 +552,6 @@ pub(super) struct ObjectPropertyMeta {
     pub(super) kind: ObjectPropertyKind,
     /// Set for the `{ __proto__: expr }` prototype special form (Annex B.3.1).
     pub(super) is_proto_setter: bool,
-}
-
-#[derive(Clone, Debug)]
-pub(super) enum CatchScope {
-    Clear { slots: Vec<usize> },
 }
 
 #[derive(Clone, Debug)]

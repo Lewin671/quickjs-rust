@@ -1314,8 +1314,6 @@ fn branch_diversity_preserves_full_stamping_for_negative_cases() {
         end: 2,
         catch: Some(2),
         finally: None,
-        catch_scope: None,
-        cleanup_slots: Box::new([]),
         start: 0,
         base_reg: 0,
     }];
@@ -1340,8 +1338,6 @@ fn branch_diversity_preserves_full_stamping_for_negative_cases() {
         end: 3,
         catch: None,
         finally: Some(3),
-        catch_scope: None,
-        cleanup_slots: Box::new([]),
         start: 0,
         base_reg: 0,
     }];

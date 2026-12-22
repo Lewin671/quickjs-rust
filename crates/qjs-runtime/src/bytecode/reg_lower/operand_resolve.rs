@@ -584,8 +584,6 @@ pub(super) fn lower_with_operand_resolution(
                 catch,
                 finally,
                 end,
-                catch_scope,
-                cleanup_slots,
             }) = code_slots[pc].take()
             {
                 let base = lowerer.num_locals + reachable.unwrap_or(0);
@@ -593,8 +591,6 @@ pub(super) fn lower_with_operand_resolution(
                     catch,
                     finally,
                     end,
-                    catch_scope,
-                    cleanup_slots: cleanup_slots.into_boxed_slice(),
                     start: pc + 1,
                     base_reg: u16::try_from(base).unwrap_or(0),
                 });

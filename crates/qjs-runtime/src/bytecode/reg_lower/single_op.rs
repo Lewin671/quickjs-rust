@@ -657,16 +657,12 @@ pub(super) fn lower_single_op(
             catch,
             finally,
             end,
-            catch_scope,
-            cleanup_slots,
         } => {
             let idx = u32::try_from(tables.try_handlers.len()).expect("try handler table overflow");
             tables.try_handlers.push(TryHandlerDef {
                 catch: catch.map(|pc| pc_start[pc]),
                 finally: finally.map(|pc| pc_start[pc]),
                 end: pc_start[end],
-                catch_scope,
-                cleanup_slots: cleanup_slots.into_boxed_slice(),
                 start: 0,
                 base_reg: t(d),
             });

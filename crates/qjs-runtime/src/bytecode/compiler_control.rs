@@ -119,8 +119,6 @@ impl Compiler {
             catch: None,
             finally: None,
             end: usize::MAX,
-            catch_scope: None,
-            cleanup_slots: Vec::new(),
         });
 
         let loop_start = self.code.len();
@@ -281,8 +279,6 @@ impl Compiler {
             catch: None,
             finally: None,
             end: usize::MAX,
-            catch_scope: None,
-            cleanup_slots: Vec::new(),
         });
 
         let loop_start = self.code.len();
@@ -627,8 +623,6 @@ impl Compiler {
             catch: None,
             finally: None,
             end: usize::MAX,
-            catch_scope: None,
-            cleanup_slots: Vec::new(),
         });
         self.compile_expr(object)?;
         self.emit(Op::EnterWith);

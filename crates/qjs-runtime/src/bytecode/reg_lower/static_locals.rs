@@ -120,7 +120,7 @@
 //! and therefore does not independently prove the stamping judgement itself).
 
 use crate::bytecode::binding_plan::BindingPlan;
-use crate::bytecode::ir::{CatchScope, Local};
+use crate::bytecode::ir::Local;
 use crate::bytecode::reg_code::{
     BIN_STATIC_IMM, FLAG_BIN_ASSIGN_DST, FLAG_BIN_CONST_STATIC, FLAG_BIN_LHS_LOCAL,
     FLAG_BIN_RHS_LOCAL, FLAG_CMP_CONST_STATIC, FLAG_CMP_LHS_LOCAL, FLAG_CMP_RHS_LOCAL,
@@ -261,22 +261,6 @@ pub(in crate::bytecode) fn compute_reg_must_init(
             _ => {}
         }
     }
-    // A handler's cleanups run on unwind whether or not an `EnterTry`
-    // instruction exists (positional handlers have none).
-    for handler in try_handlers {
-        for &slot in handler.cleanup_slots.iter() {
-            if slot < 128 {
-                cleared_anywhere |= 1_u128 << slot;
-            }
-        }
-        if let Some(CatchScope::Clear { slots }) = &handler.catch_scope {
-            for &slot in slots {
-                if slot < 128 {
-                    cleared_anywhere |= 1_u128 << slot;
-                }
-            }
-        }
-    }
     let never_cleared_entry = entry_init & !cleared_anywhere;
 
     let mut in_masks: Vec<Option<u128>> = vec![None; n];
@@ -377,7 +361,7 @@ pub(in crate::bytecode) fn compute_reg_must_init(
                 );
             }
             RegOp::AbruptJump => {
-                // Exiting try regions may execute `cleanup_slots` / `catch_scope`.
+                // Finalizers may run in between and clear any slot.
                 enqueue(
                     inst.imm as usize,
                     in_mask & !cleared_anywhere,

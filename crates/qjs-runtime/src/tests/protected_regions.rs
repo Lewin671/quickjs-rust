@@ -181,3 +181,37 @@ fn fusing_stable_sibling_calls_keeps_regions_on_their_instructions() {
         "tctcTypeError",
     );
 }
+
+#[test]
+fn abrupt_exits_leave_fresh_bindings_for_the_next_entry() {
+    // No exit clears anything, so each entry must: a closure of an earlier
+    // iteration keeps its own cell and a read before the declaration is a TDZ
+    // error even though the slot still holds the previous iteration's value.
+    expect(
+        "function f(mode) {
+               var fs = [], log = [];
+               for (var i = 0; i < 3; i++) {
+                 try {
+                   if (i === 2) try { log.push(late); } catch (e) { log.push(e.name); }
+                   let late = i, kept = i * 10;
+                   fs.push(() => kept);
+                   if (mode === 0) continue;
+                   if (mode === 1) throw i;
+                 } catch (e) {
+                   fs.push(() => 'e' + e);
+                   if (i === 1) continue;
+                   e = 'w' + e;
+                 }
+               }
+               return fs.map(g => g()).join() + ':' + log.join();
+             }
+             f(0) + '|' + f(1);",
+        "0,10,20:ReferenceError|0,ew0,10,e1,20,ew2:ReferenceError",
+    );
+    expect(
+        "function* g() { for (var i = 0; ; i++) { try { throw i; } catch (e) { yield () => e; continue; } } }
+             var it = g(), a = it.next().value, b = it.next().value; it.return();
+             a() + ',' + b();",
+        "0,1",
+    );
+}

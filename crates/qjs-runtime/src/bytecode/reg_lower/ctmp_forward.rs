@@ -250,12 +250,6 @@ pub(super) fn analyze_ctmp_forwarding(
                     disqualify(s, &mut states);
                 }
             }
-            Op::EnterTry { cleanup_slots, .. } => {
-                for &s in cleanup_slots {
-                    record_write(s, pc, &mut slot_writes);
-                    disqualify(s, &mut states);
-                }
-            }
             Op::YieldDelegate {
                 iterator_slot,
                 next_slot,
@@ -348,6 +342,7 @@ pub(super) fn analyze_ctmp_forwarding(
             | Op::JumpIfTrue(_)
             | Op::JumpIfNotNullish(_)
             | Op::AbruptJump(_)
+            | Op::EnterTry { .. }
             | Op::ExitTry
             | Op::BeginFinally(_)
             | Op::EndFinally

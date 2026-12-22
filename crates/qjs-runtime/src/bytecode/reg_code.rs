@@ -15,7 +15,7 @@ use crate::{JsString, value::ObjectLiteralShape};
 use super::enumerate_keys_cache::EnumerateKeysCache;
 use super::global_binding_cache::GlobalBindingCache;
 use super::ir::{
-    ArrayElementKind, Bytecode, CatchScope, ClassDefinition, ComputedNameKind, ObjectPropertyMeta,
+    ArrayElementKind, Bytecode, ClassDefinition, ComputedNameKind, ObjectPropertyMeta,
     ObjectRestExclusion, PropertyNameId,
 };
 use super::named_property_cache::NamedPropertyCache;
@@ -695,8 +695,6 @@ pub(super) struct TryHandlerDef {
     pub(super) finally: Option<usize>,
     /// First instruction after the region, catch body included.
     pub(super) end: usize,
-    pub(super) catch_scope: Option<CatchScope>,
-    pub(super) cleanup_slots: Box<[usize]>,
     /// First instruction of the region.
     pub(super) start: usize,
     /// Register that receives the thrown value; operand stack depth at entry.
@@ -748,22 +746,20 @@ pub(super) struct RegCode {
 }
 
 impl RegCode {
-    /// Innermost span containing instruction `pc`, if any.
-    pub(super) fn innermost_try_span(&self, pc: usize) -> Option<usize> {
-        let upto = self
+    /// Innermost span containing instruction `pc`, or [`NO_TRY_SPAN`].
+    pub(super) fn innermost_try_span(&self, pc: usize) -> u32 {
+        // Spans nest and are ordered by start, outer before inner, so the last
+        // one that starts at or before `pc` or one of its parents contains it.
+        let started = self
             .try_spans
             .partition_point(|span| span.start as usize <= pc);
-        let mut id = upto.checked_sub(1)?;
-        loop {
-            let span = &self.try_spans[id];
-            if (span.end as usize) > pc {
-                return Some(id);
-            }
-            if span.parent == NO_TRY_SPAN {
-                return None;
-            }
-            id = span.parent as usize;
+        let mut id = started.checked_sub(1).map_or(NO_TRY_SPAN, |id| id as u32);
+        while let Some(span) = self.try_spans.get(id as usize)
+            && span.end as usize <= pc
+        {
+            id = span.parent;
         }
+        id
     }
 
     #[inline(always)]

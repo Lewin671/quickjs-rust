@@ -1767,11 +1767,6 @@ impl<'a> Vm<'a, '_> {
     }
 
     #[inline]
-    pub(in crate::bytecode) fn try_stack_is_empty(&self) -> bool {
-        self.cold().is_none_or(|cold| cold.try_stack.is_empty())
-    }
-
-    #[inline]
     pub(in crate::bytecode) fn take_resume_mode(&mut self) -> Option<ResumeMode> {
         let top = self.top_index();
         self.runtime
