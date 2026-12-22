@@ -400,6 +400,23 @@ impl Op {
                 visit(*iterator_slot, ObserveWrite);
                 visit(*next_slot, ObserveWrite);
             }
+            Self::EndFinally(completion)
+            | Self::DisposeScope(completion)
+            | Self::DisposeAsyncStep(completion)
+            | Self::DisposeAsyncRejected(completion) => {
+                visit(completion.kind(), ObserveWrite);
+                visit(completion.value(), ObserveWrite);
+            }
+            Self::EnterTry {
+                catch: _,
+                finally,
+                end: _,
+            } => {
+                if let Some(finally) = finally {
+                    visit(finally.completion.kind(), ObserveWrite);
+                    visit(finally.completion.value(), ObserveWrite);
+                }
+            }
             Self::FreshIterationScope(slots) => {
                 for &slot in slots {
                     visit(slot, Clear);
@@ -439,9 +456,6 @@ impl Op {
             | Self::EnterDisposableScope
             | Self::RegisterDisposable
             | Self::RegisterAsyncDisposable
-            | Self::DisposeScope
-            | Self::DisposeAsyncStep
-            | Self::DisposeAsyncRejected
             | Self::SetComputedFunctionName(_)
             | Self::DefineObjectProperty(_)
             | Self::CopyObjectSpread
@@ -518,10 +532,7 @@ impl Op {
             | Self::JumpIfTrue(_)
             | Self::JumpIfNotNullish(_)
             | Self::AbruptJump(_)
-            | Self::EnterTry { .. }
             | Self::ExitTry
-            | Self::BeginFinally(_)
-            | Self::EndFinally
             | Self::Return
             | Self::Throw
             | Self::ThrowReferenceError(_)

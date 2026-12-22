@@ -132,11 +132,9 @@ pub(in crate::bytecode) const ALL_REG_OPS: &[RegOp] = &[
     RegOp::FreshIterationScope,
     RegOp::EnterTry,
     RegOp::ExitTry,
-    RegOp::BeginFinally,
     RegOp::EndFinally,
     RegOp::Return,
     RegOp::Throw,
-    RegOp::ReturnFinalizing,
     RegOp::ThrowReferenceError,
     RegOp::FunctionPrologueEnd,
     RegOp::Yield,
@@ -333,7 +331,6 @@ pub(in crate::bytecode::vm) const fn op_spec(op: RegOp) -> OpSpec {
         // --- Dispatch terminators (always exit 'dispatch without falling through) ---
         RegOp::Return => OpSpec::new(F::Reg, F::Other, F::Other, I::Other, true),
         RegOp::Throw
-        | RegOp::ReturnFinalizing
         | RegOp::ThrowReferenceError
         | RegOp::AbruptJump
         | RegOp::Unreachable
@@ -411,7 +408,6 @@ pub(in crate::bytecode::vm) const fn op_spec(op: RegOp) -> OpSpec {
         | RegOp::FreshIterationScope
         | RegOp::EnterTry
         | RegOp::ExitTry
-        | RegOp::BeginFinally
         | RegOp::EndFinally
         | RegOp::FunctionPrologueEnd
         | RegOp::ImportCall

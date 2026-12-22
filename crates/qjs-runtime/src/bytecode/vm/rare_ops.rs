@@ -1,6 +1,7 @@
 //! Cold and infrequent register opcodes kept out of `Vm::dispatch`.
 
 use super::{FrameExit, Vm};
+use crate::bytecode::ir::CompletionSlots;
 use crate::bytecode::reg_code::{RegCode, RegInst, RegOp, decode_computed_name_kind};
 use crate::bytecode::util::typeof_value;
 use crate::bytecode::vm_iter::DelegateStep;
@@ -370,21 +371,14 @@ impl Vm<'_, '_> {
                 self.enter_try(inst.a, handler.catch, handler.finally, handler.end);
             }
             RegOp::ExitTry => self.exit_try(),
-            RegOp::BeginFinally => self.begin_finally(inst.imm as usize),
             RegOp::EndFinally => {
-                if let Some(value) = self.end_finally()? {
+                if let Some(value) = self.end_finally(CompletionSlots(usize::from(inst.a)))? {
                     return Ok(Some(FrameExit::Completed(Completion::Return(value))));
                 }
             }
             RegOp::Throw => {
                 let value = self.take_reg(inst.a);
                 self.throw_value(value)?;
-            }
-            RegOp::ReturnFinalizing => {
-                let value = self.take_reg(inst.a);
-                if let Some(value) = self.return_value(value)? {
-                    return Ok(Some(FrameExit::Completed(Completion::Return(value))));
-                }
             }
             RegOp::ThrowReferenceError => {
                 let message = &reg_code.strings[inst.imm as usize];

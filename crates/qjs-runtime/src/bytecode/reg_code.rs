@@ -15,7 +15,7 @@ use crate::{JsString, value::ObjectLiteralShape};
 use super::enumerate_keys_cache::EnumerateKeysCache;
 use super::global_binding_cache::GlobalBindingCache;
 use super::ir::{
-    ArrayElementKind, Bytecode, ClassDefinition, ComputedNameKind, ObjectPropertyMeta,
+    ArrayElementKind, Bytecode, ClassDefinition, ComputedNameKind, Finalizer, ObjectPropertyMeta,
     ObjectRestExclusion, PropertyNameId,
 };
 use super::named_property_cache::NamedPropertyCache;
@@ -498,13 +498,9 @@ pub(super) enum RegOp {
     FreshIterationScope,
     EnterTry,
     ExitTry,
-    BeginFinally,
     EndFinally,
     Return,
     Throw,
-    /// `return` under an enclosing handler with a finalizer: unwinds the
-    /// positional handler stack so finalizers run. Plain `Return` never does.
-    ReturnFinalizing,
     ThrowReferenceError,
     FunctionPrologueEnd,
     Yield,
@@ -692,7 +688,7 @@ pub(super) struct FunctionTemplate {
 #[derive(Clone, Debug)]
 pub(super) struct TryHandlerDef {
     pub(super) catch: Option<usize>,
-    pub(super) finally: Option<usize>,
+    pub(super) finally: Option<Finalizer>,
     /// First instruction after the region, catch body included.
     pub(super) end: usize,
     /// First instruction of the region.

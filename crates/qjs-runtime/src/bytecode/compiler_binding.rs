@@ -422,19 +422,16 @@ impl Compiler {
         self.emit_close_unless_done(destructuring.iterator_slot, destructuring.done_slot, true);
         self.emit(Op::Throw);
 
-        let finally_target = self.code.len();
-        let begin = self.emit(Op::BeginFinally(usize::MAX));
+        let finalizer = self.begin_finalizer();
         self.emit_close_unless_done(destructuring.iterator_slot, destructuring.done_slot, false);
-        self.emit(Op::EndFinally);
-        let end = self.code.len();
-        self.patch_finally_end(begin, end);
+        self.end_finalizer(finalizer);
 
         let after = self.code.len();
         self.patch_jump(over_catch, after);
-        self.finish_try(destructuring.enter, finally_target);
+        self.finish_try(destructuring.enter, finalizer.target);
         if let Op::EnterTry { catch, finally, .. } = &mut self.code[destructuring.enter] {
             *catch = Some(catch_target);
-            *finally = Some(finally_target);
+            *finally = Some(finalizer);
         }
     }
 

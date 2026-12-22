@@ -30,7 +30,7 @@ use super::compiler_lexical::{
     switch_lexical_declared_names,
 };
 use super::compiler_try::block_has_using;
-use super::ir::{Bytecode, Local, Op};
+use super::ir::{Bytecode, CompletionSlots, Finalizer, Local, Op};
 use super::util::stmt_accepts_pending_label;
 
 pub(super) struct Compiler {
@@ -918,12 +918,23 @@ impl Compiler {
         }
     }
 
-    pub(super) fn patch_finally_end(&mut self, begin: usize, end: usize) {
-        self.highest_jump_target = self.highest_jump_target.max(end);
-        let Op::BeginFinally(target) = &mut self.code[begin] else {
-            unreachable!("expected finalizer entry");
-        };
-        *target = end;
+    /// Starts a finalizer that only abrupt completions enter: `for-of` and
+    /// destructuring run their normal completion elsewhere.
+    pub(super) fn begin_finalizer(&mut self) -> Finalizer {
+        let kind = self.temp_local("completion_kind");
+        let value = self.temp_local("completion_value");
+        debug_assert_eq!(value, kind + 1, "completion slots must be adjacent");
+        let target = self.code.len();
+        self.highest_jump_target = self.highest_jump_target.max(target);
+        Finalizer {
+            target,
+            completion: CompletionSlots(kind),
+        }
+    }
+
+    pub(super) fn end_finalizer(&mut self, finalizer: Finalizer) {
+        self.emit(Op::EndFinally(finalizer.completion));
+        self.highest_jump_target = self.highest_jump_target.max(self.code.len());
     }
 
     pub(super) fn temp_local(&mut self, prefix: &str) -> usize {

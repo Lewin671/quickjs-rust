@@ -25,6 +25,7 @@ use super::try_regions::{NO_SPAN, RegionPlan};
 
 mod branch_diversity;
 mod ctmp_forward;
+mod exits;
 mod math_fuse;
 mod must_init;
 mod operand_ops;
@@ -54,13 +55,12 @@ fn stack_effect(op: &Op) -> OpStackEffect {
         | Op::ExitWith
         | Op::ResolveIdentWith { .. }
         | Op::EnterDisposableScope
-        | Op::DisposeScope
+        | Op::DisposeScope(_)
         | Op::NewClass { .. }
         | Op::FreshIterationScope(_)
         | Op::EnterTry { .. }
         | Op::ExitTry
-        | Op::BeginFinally(_)
-        | Op::EndFinally
+        | Op::EndFinally(_)
         | Op::FunctionPrologueEnd => (0, 0, 0, true),
 
         Op::LoadConst(_)
@@ -85,7 +85,7 @@ fn stack_effect(op: &Op) -> OpStackEffect {
         | Op::IteratorStep { .. }
         | Op::ImportMeta => (0, 0, 1, true),
 
-        Op::SuperReference | Op::SuperMethod { .. } | Op::DisposeAsyncStep => (0, 0, 2, true),
+        Op::SuperReference | Op::SuperMethod { .. } | Op::DisposeAsyncStep(_) => (0, 0, 2, true),
 
         Op::AppendStringLiteralLocal { discard, .. }
         | Op::AppendStringLiteralGlobal { discard, .. } => (0, 0, usize::from(!*discard), true),
@@ -99,7 +99,7 @@ fn stack_effect(op: &Op) -> OpStackEffect {
         | Op::EnterWith
         | Op::StoreIdentWith { .. }
         | Op::StoreResolvedIdentWith { .. }
-        | Op::DisposeAsyncRejected
+        | Op::DisposeAsyncRejected(_)
         | Op::IteratorClose { .. }
         | Op::Pop => (1, 1, 0, true),
 
@@ -282,9 +282,11 @@ fn verify_stack_depths(
                     seed(*catch_pc, depth + 1, &mut depths, &mut worklist);
                 }
                 if let Some(finally_pc) = finally {
-                    seed(*finally_pc, depth, &mut depths, &mut worklist);
+                    seed(finally_pc.target, depth, &mut depths, &mut worklist);
                 }
             }
+            // The lowered dispatch on the completion kind needs one register.
+            Op::EndFinally(_) => max_depth = max_depth.max(depth + 1),
             _ => {}
         }
 
@@ -342,7 +344,7 @@ fn validate_operands(op: &Op, num_locals: usize, num_constants: usize, code_len:
         } => {
             assert!(*iterator_slot < num_locals && *next_slot < num_locals);
         }
-        Op::EnterTry { end, .. } | Op::BeginFinally(end) => {
+        Op::EnterTry { end, .. } => {
             assert!(
                 *end <= code_len,
                 "region end {end} out of bounds ({code_len})"
@@ -371,12 +373,13 @@ pub(super) fn verify_and_lower(
     plan: &mut BindingPlan,
     locals: &[Local],
     global_scope: bool,
-    constants: Vec<crate::Value>,
+    mut constants: Vec<crate::Value>,
     elide_prologue_end: bool,
     static_proof: &StaticLocalProof,
 ) -> RegCode {
     upvalue_call_fuse::fuse_child_hoisted_readonly_calls(&mut code, plan, locals, global_scope);
-    let regions = RegionPlan::compute(&code);
+    let mut regions = RegionPlan::compute(&code);
+    regions.intern_completion_kinds(&mut constants);
     let num_constants = constants.len();
     let num_locals = locals.len();
     let len = code.len();
@@ -405,7 +408,6 @@ pub(super) fn verify_and_lower(
             | Op::JumpIfTrue(t)
             | Op::JumpIfNotNullish(t)
             | Op::AbruptJump(t) => pinned[*t] = true,
-            Op::BeginFinally(end) => pinned[*end] = true,
             Op::EnterTry {
                 catch,
                 finally,
@@ -417,7 +419,7 @@ pub(super) fn verify_and_lower(
                     pinned[*c] = true;
                 }
                 if let Some(f) = finally {
-                    pinned[*f] = true;
+                    pinned[f.target] = true;
                 }
             }
             _ => {}
@@ -426,6 +428,9 @@ pub(super) fn verify_and_lower(
     for span in &regions.spans {
         pinned[span.start] = true;
         pinned[span.end] = true;
+    }
+    for &end_finally in regions.finalizer_ends.keys() {
+        pinned[end_finally + 1] = true;
     }
     for site in &plan.references.sites {
         pinned[site.start] = true;

@@ -184,10 +184,8 @@ fn reg_inst_written_local_slot(inst: RegInst) -> Option<Option<usize>> {
         | RegOp::FreshIterationScope
         | RegOp::EnterTry
         | RegOp::ExitTry
-        | RegOp::BeginFinally
         | RegOp::EndFinally
         | RegOp::Return
-        | RegOp::ReturnFinalizing
         | RegOp::Throw
         | RegOp::ThrowReferenceError
         | RegOp::FunctionPrologueEnd
@@ -442,8 +440,7 @@ fn compute_stable_local_pcs(
                 | Op::AbruptJump(_)
                 | Op::EnterTry { .. }
                 | Op::ExitTry
-                | Op::BeginFinally(_)
-                | Op::EndFinally
+                | Op::EndFinally(_)
                 | Op::Return
                 | Op::Throw
                 | Op::ThrowReferenceError(_)
@@ -451,7 +448,7 @@ fn compute_stable_local_pcs(
                 | Op::ExitWith
                 | Op::FreshIterationScope(_)
                 | Op::EnterDisposableScope
-                | Op::DisposeScope
+                | Op::DisposeScope(_)
                 | Op::Yield
                 | Op::Await
                 | Op::YieldDelegate { .. }
@@ -468,8 +465,7 @@ fn compute_stable_local_pcs(
                 | Op::JumpIfFalse(t)
                 | Op::JumpIfTrue(t)
                 | Op::JumpIfNotNullish(t)
-                | Op::AbruptJump(t)
-                | Op::BeginFinally(t) => {
+                | Op::AbruptJump(t) => {
                     entry_straight_line_end = entry_straight_line_end.min(t);
                 }
                 Op::EnterTry {
@@ -482,7 +478,7 @@ fn compute_stable_local_pcs(
                         entry_straight_line_end = entry_straight_line_end.min(c);
                     }
                     if let Some(f) = finally {
-                        entry_straight_line_end = entry_straight_line_end.min(f);
+                        entry_straight_line_end = entry_straight_line_end.min(f.target);
                     }
                     entry_straight_line_end = entry_straight_line_end.min(end);
                 }
@@ -808,7 +804,6 @@ fn op_breaks_fusion_window(op: RegOp) -> bool {
             op,
             RegOp::EnterTry
                 | RegOp::ExitTry
-                | RegOp::BeginFinally
                 | RegOp::EndFinally
                 | RegOp::BindingBoundary
                 | RegOp::EnterWith
@@ -944,7 +939,7 @@ pub(super) fn rewrite_child_reg_code_for_stable_callees(child: &mut Bytecode, st
     let mut pinned = vec![false; old_len + 1];
     pinned[0] = true;
     for inst in old_insts {
-        if op_has_jump_target_imm(inst.op) || inst.op == RegOp::BeginFinally {
+        if op_has_jump_target_imm(inst.op) {
             let target = inst.imm as usize;
             if target <= old_len {
                 pinned[target] = true;
@@ -958,9 +953,9 @@ pub(super) fn rewrite_child_reg_code_for_stable_callees(child: &mut Bytecode, st
             pinned[c] = true;
         }
         if let Some(f) = handler.finally
-            && f <= old_len
+            && f.target <= old_len
         {
-            pinned[f] = true;
+            pinned[f.target] = true;
         }
         if handler.end <= old_len {
             pinned[handler.end] = true;
@@ -1097,7 +1092,7 @@ pub(super) fn rewrite_child_reg_code_for_stable_callees(child: &mut Bytecode, st
     old_to_new[old_len] = new_insts.len();
 
     for inst in &mut new_insts {
-        if op_has_jump_target_imm(inst.op) || inst.op == RegOp::BeginFinally {
+        if op_has_jump_target_imm(inst.op) {
             inst.imm = u32::try_from(old_to_new[inst.imm as usize]).expect("relocated pc u32");
         }
     }
@@ -1106,7 +1101,7 @@ pub(super) fn rewrite_child_reg_code_for_stable_callees(child: &mut Bytecode, st
             *c = old_to_new[*c];
         }
         if let Some(f) = &mut handler.finally {
-            *f = old_to_new[*f];
+            f.target = old_to_new[f.target];
         }
         handler.end = old_to_new[handler.end];
         handler.start = old_to_new[handler.start];

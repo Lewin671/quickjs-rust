@@ -384,19 +384,16 @@ impl Compiler {
         self.emit(Op::Throw);
 
         // Abrupt return/jump reaches close only after all inner finalizers.
-        let finally_target = self.code.len();
-        let begin = self.emit(Op::BeginFinally(usize::MAX));
+        let finalizer = self.begin_finalizer();
         self.emit_close_unless_done(iterator.iterator_slot, iterator.done_slot, false);
-        self.emit(Op::EndFinally);
-        let finally_end = self.code.len();
-        self.patch_finally_end(begin, finally_end);
+        self.end_finalizer(finalizer);
         self.land_breaks(context);
         let done = self.code.len();
         self.patch_jump(normal_done, done);
-        self.finish_try(enter, finally_target);
+        self.finish_try(enter, finalizer.target);
         if let Op::EnterTry { catch, finally, .. } = &mut self.code[enter] {
             *catch = Some(catch_target);
-            *finally = Some(finally_target);
+            *finally = Some(finalizer);
         }
     }
 

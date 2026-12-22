@@ -1,10 +1,10 @@
 use qjs_ast::{BindingPattern, CatchClause, Stmt, VarKind};
 
-use crate::RuntimeError;
+use crate::{RuntimeError, Value};
 
 use super::compiler::Compiler;
 use super::compiler_lexical::{annex_b_blocked_names, catch_param_annex_b_blocked_names};
-use super::ir::Op;
+use super::ir::{CompletionSlots, Finalizer, Op};
 use super::util::{stmts_contain_break_or_continue, stmts_write_completion_first};
 
 /// Whether a block directly declares a `using`/`await using` resource (so its
@@ -117,38 +117,39 @@ impl Compiler {
         self.disposable_scope_depth -= 1;
         body_result?;
         self.emit(Op::ExitTry);
-        let normal_jump = self.emit(Op::Jump(usize::MAX));
-        let finally_target = self.compile_dispose_finally(await_async);
-        if let Op::EnterTry { finally, .. } = &mut self.code[enter] {
-            *finally = Some(finally_target);
+        let region_end = self.code.len();
+        let finalizer = self.enter_finalizer_normally();
+        if await_async {
+            self.compile_async_disposal_loop(finalizer.completion);
+        } else {
+            self.emit(Op::DisposeScope(finalizer.completion));
         }
-        self.patch_jump(normal_jump, finally_target);
-        self.finish_try(enter, finally_target);
+        self.end_finalizer(finalizer);
+        if let Op::EnterTry { finally, .. } = &mut self.code[enter] {
+            *finally = Some(finalizer);
+        }
+        self.finish_try(enter, region_end);
         Ok(())
     }
 
-    /// Emits the disposal finally body and returns its entry IP.
-    pub(super) fn compile_dispose_finally(&mut self, await_async: bool) -> usize {
-        let target = self.code.len();
-        let begin = self.emit(Op::BeginFinally(usize::MAX));
-        if await_async {
-            self.compile_async_disposal_loop();
-        } else {
-            self.emit(Op::DisposeScope);
-        }
-        self.emit(Op::EndFinally);
-        let end = self.code.len();
-        self.patch_finally_end(begin, end);
-        target
+    /// Starts a finalizer that the preceding code falls into: records the
+    /// normal completion, then lands every abrupt entry.
+    fn enter_finalizer_normally(&mut self) -> Finalizer {
+        let normal = self.const_slot(Value::boolean(false));
+        self.emit(Op::LoadConst(normal));
+        let store = self.emit(Op::StoreLocal(usize::MAX));
+        let finalizer = self.begin_finalizer();
+        self.code[store] = Op::StoreLocal(finalizer.completion.kind());
+        finalizer
     }
 
     /// Disposes an `await using` scope one await at a time: each async
     /// dispose result is awaited before the next resource is disposed, and
     /// the await sits in its own catch region so a rejection is chained into
     /// the finalizer's completion while disposal carries on.
-    fn compile_async_disposal_loop(&mut self) {
+    fn compile_async_disposal_loop(&mut self, completion: CompletionSlots) {
         let awaited = self.temp_local("dispose_awaited");
-        let step = self.emit(Op::DisposeAsyncStep);
+        let step = self.emit(Op::DisposeAsyncStep(completion));
         let done = self.emit(Op::JumpIfFalse(usize::MAX));
         self.emit(Op::Pop);
         self.emit(Op::StoreLocal(awaited));
@@ -163,7 +164,7 @@ impl Compiler {
         self.emit(Op::ExitTry);
         self.emit(Op::Jump(step));
         let catch_target = self.code.len();
-        self.emit(Op::DisposeAsyncRejected);
+        self.emit(Op::DisposeAsyncRejected(completion));
         self.emit(Op::ExitTry);
         self.emit(Op::Jump(step));
         let done_target = self.code.len();
@@ -207,19 +208,20 @@ impl Compiler {
             None => None,
         };
 
-        let finally_target = if let Some(finalizer) = finalizer {
-            Some(self.compile_finally(finalizer)?)
-        } else {
-            None
+        // The catch body falls into this point, and the protected block jumps
+        // to it: the finalizer's normal entry, or the end of the statement.
+        let completed = self.code.len();
+        let finalizer = match finalizer {
+            Some(finalizer) => Some(self.compile_finally(finalizer)?),
+            None => None,
         };
-        let after = self.code.len();
 
         if let Op::EnterTry { catch, finally, .. } = &mut self.code[enter] {
             *catch = catch_target;
-            *finally = finally_target;
+            *finally = finalizer;
         }
-        self.patch_jump(normal_jump, finally_target.unwrap_or(after));
-        self.finish_try(enter, finally_target.unwrap_or(after));
+        self.patch_jump(normal_jump, completed);
+        self.finish_try(enter, completed);
         Ok(())
     }
 
@@ -282,23 +284,20 @@ impl Compiler {
         self.compile_binding_initializer(param, VarKind::Let)
     }
 
-    fn compile_finally(&mut self, finalizer: &[Stmt]) -> Result<usize, RuntimeError> {
+    fn compile_finally(&mut self, body: &[Stmt]) -> Result<Finalizer, RuntimeError> {
         // A finally block that completes normally yields the completion it
         // interrupted, so its statements must not touch the shared register.
         // Its own value matters only to a break/continue leaving it, which
         // carries it from a register of its own to the jump's target.
-        let register = (self.completion.is_some() && stmts_contain_break_or_continue(finalizer))
+        let register = (self.completion.is_some() && stmts_contain_break_or_continue(body))
             .then(|| self.temp_local("finally_result"));
-        let target = self.code.len();
-        let begin = self.emit(Op::BeginFinally(usize::MAX));
+        let finalizer = self.enter_finalizer_normally();
         self.with_completion(register, |compiler| {
             // Every entry (normal, thrown, returned or jumped) starts over.
             compiler.reset_completion();
-            compiler.with_lexical_scope(|compiler| compiler.compile_try_body(finalizer))
+            compiler.with_lexical_scope(|compiler| compiler.compile_try_body(body))
         })?;
-        self.emit(Op::EndFinally);
-        let end = self.code.len();
-        self.patch_finally_end(begin, end);
-        Ok(target)
+        self.end_finalizer(finalizer);
+        Ok(finalizer)
     }
 }

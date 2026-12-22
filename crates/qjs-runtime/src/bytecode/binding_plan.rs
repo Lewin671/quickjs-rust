@@ -648,7 +648,7 @@ impl BindingPlan {
                     }
                     if let Some(finally_pc) = finally {
                         enqueue(
-                            *finally_pc,
+                            finally_pc.target,
                             handler_mask,
                             &mut in_mask,
                             &mut worklist,

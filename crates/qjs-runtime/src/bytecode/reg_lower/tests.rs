@@ -1337,7 +1337,10 @@ fn branch_diversity_preserves_full_stamping_for_negative_cases() {
     let finally_handler = [TryHandlerDef {
         end: 3,
         catch: None,
-        finally: Some(3),
+        finally: Some(crate::bytecode::ir::Finalizer {
+            target: 3,
+            completion: crate::bytecode::ir::CompletionSlots(0),
+        }),
         start: 0,
         base_reg: 0,
     }];

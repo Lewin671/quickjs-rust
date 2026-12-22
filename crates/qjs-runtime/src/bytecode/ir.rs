@@ -192,15 +192,16 @@ pub(super) enum Op {
     RegisterAsyncDisposable,
     /// Closes the current (sync) disposal scope, disposing its resources
     /// LIFO. A dispose failure while a throw is already propagating is
-    /// wrapped in a `SuppressedError`.
-    DisposeScope,
+    /// wrapped in a `SuppressedError`. Names the completion of the finalizer
+    /// it runs in, as the two async operations below do.
+    DisposeScope(CompletionSlots),
     /// Advances the current `await using` scope's disposal to its next await.
     /// Pushes `[value, true]` when the finally must await `value` before
     /// stepping again, or `[false]` once the scope is disposed and closed.
-    DisposeAsyncStep,
+    DisposeAsyncStep(CompletionSlots),
     /// Pops the error an awaited async dispose rejected with and chains it
     /// into the enclosing finalizer's completion like a sync dispose failure.
-    DisposeAsyncRejected,
+    DisposeAsyncRejected(CompletionSlots),
     /// Names an anonymous object-literal function/accessor from its computed
     /// key. Stack (unchanged): `[..., key, function]`. A symbol key yields
     /// `[description]`; accessors are prefixed with `get `/`set `.
@@ -429,8 +430,8 @@ pub(super) enum Op {
     /// other one becomes a plain `Jump` when the code is finalized). It
     /// carries no value and is emitted at statement level, so the operand
     /// stack is at each exited region's entry depth. The VM pops the exited
-    /// regions up to the first with a finally block, stages the jump for it,
-    /// and `EndFinally` resumes the jump.
+    /// regions up to the first with a finally block, records the jump as that
+    /// finalizer's completion, and `EndFinally` resumes it.
     AbruptJump(usize),
     /// Creates fresh upvalue cells for per-iteration bindings in
     /// `for (let/const ...)` loops. Closures created after this point capture
@@ -442,13 +443,13 @@ pub(super) enum Op {
     /// this region must not pop its handler. Regions nest properly.
     EnterTry {
         catch: Option<usize>,
-        finally: Option<usize>,
+        finally: Option<Finalizer>,
         end: usize,
     },
     ExitTry,
-    /// Opens a finalizer with its own pending completion, retained on suspension.
-    BeginFinally(usize),
-    EndFinally,
+    /// Resumes the completion that the finalizer owning these slots
+    /// interrupted; falls through when it was entered normally.
+    EndFinally(CompletionSlots),
     Return,
     Throw,
     /// Throws a `ReferenceError` with the given message at runtime, without
@@ -552,6 +553,30 @@ pub(super) struct ObjectPropertyMeta {
     pub(super) kind: ObjectPropertyKind,
     /// Set for the `{ __proto__: expr }` prototype special form (Annex B.3.1).
     pub(super) is_proto_setter: bool,
+}
+
+/// The two consecutive compiler temporaries holding a finalizer's pending
+/// completion: its kind (see `vm_try::CompletionKind`), then its value. Every entry
+/// writes the kind, so a completion superseded by an exit from the finalizer
+/// is never read again, and nested or suspended finalizers cannot mix.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) struct CompletionSlots(pub(super) usize);
+
+impl CompletionSlots {
+    pub(super) fn kind(self) -> usize {
+        self.0
+    }
+
+    pub(super) fn value(self) -> usize {
+        self.0 + 1
+    }
+}
+
+/// Where a protected region's abrupt completions go when no catch takes them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Finalizer {
+    pub(super) target: usize,
+    pub(super) completion: CompletionSlots,
 }
 
 #[derive(Clone, Debug)]

@@ -303,9 +303,10 @@ pub(in crate::bytecode) fn compute_reg_must_init(
     // instruction of its region with only the never-cleared entry slots known
     // initialized. Seeding every handler is conservative for dead regions.
     for handler in try_handlers {
-        for target in handler.catch.iter().chain(handler.finally.iter()) {
+        let finally = handler.finally.map(|finally| finally.target);
+        for target in handler.catch.into_iter().chain(finally) {
             enqueue(
-                *target,
+                target,
                 never_cleared_entry,
                 &mut in_masks,
                 &mut worklist,
@@ -393,11 +394,7 @@ pub(in crate::bytecode) fn compute_reg_must_init(
                     &mut in_worklist,
                 );
             }
-            RegOp::Return
-            | RegOp::ReturnFinalizing
-            | RegOp::Throw
-            | RegOp::ThrowReferenceError
-            | RegOp::Unreachable => {}
+            RegOp::Return | RegOp::Throw | RegOp::ThrowReferenceError | RegOp::Unreachable => {}
             _ => {
                 enqueue(
                     pc + 1,

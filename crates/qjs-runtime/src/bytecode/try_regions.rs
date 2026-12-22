@@ -1,9 +1,10 @@
-//! Static protected-region plan: which handler frames are live at each op.
+//! Static protected-region plan: which handlers are live at each op, and where
+//! every `return` and jump that leaves a region goes.
 //!
 //! The compiler brackets every protected region with `EnterTry`/`ExitTry`
 //! markers. When the handler state is a function of the program counter alone,
 //! lowering drops the markers: entering and leaving a region executes nothing,
-//! and an unwind rebuilds the frame stack from the span table this plan yields
+//! and an unwind finds the live handlers in the span table this plan yields
 //! (`reg_code::TrySpan`). A body whose handler state is not positional keeps the
 //! run-time `try_stack`: one that opens a `with` scope or a class (their
 //! unwind work depends on run-time depth) and any shape the simulation below
@@ -20,13 +21,25 @@
 //! Soundness rests on checks that make the plan `None` instead of guessing:
 //! every catch target must be reached with exactly the stack its `EnterTry`
 //! saw, every finalizer target must sit outside its region, `ExitTry` never
-//! pops an empty stack, the stack is empty at the end, and every plain jump
-//! (conditional or not) keeps the same innermost span. A jump the compiler
-//! routes through the unwinder (`AbruptJump`) may leave spans.
+//! pops an empty stack, the stack is empty at the end, every plain jump
+//! (conditional or not) keeps the same innermost span, and an `AbruptJump`
+//! leaves exactly the spans its target is outside of.
+//!
+//! **Exits.** An unwind releases nothing but operand registers, and a `return`
+//! or `break` statement has none, so in a positional body an exit through
+//! finalizer-less regions is a plain `Return` or `Jump`. One that crosses a
+//! finalizer stores its kind (and value) in that finalizer's completion slots
+//! and jumps to it; the finalizer's `EndFinally` compares the kind with the
+//! exits known to pass through it and continues each of them the same way.
+//! Only a throw, and a `return` injected into a suspended generator, need the
+//! unwinder.
 
 use std::collections::HashMap;
 
-use super::ir::Op;
+use crate::Value;
+
+use super::ir::{CompletionSlots, Op};
+use super::vm_try::CompletionKind;
 
 /// Sentinel for "no enclosing span".
 pub(super) const NO_SPAN: usize = usize::MAX;
@@ -46,32 +59,91 @@ pub(super) struct OpSpan {
     pub(super) parent: usize,
 }
 
+/// How a `return` or jump leaves its position.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Exit {
+    /// No finalizer is in the way.
+    Direct,
+    /// Through the finalizer at `target`, which continues it.
+    Finalizer {
+        target: usize,
+        completion: CompletionSlots,
+    },
+}
+
+/// The statically known exits that a finalizer continues when it ends.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct FinalizerEnd {
+    pub(super) returns: Option<Exit>,
+    /// `(jump target, how it goes on)`.
+    pub(super) jumps: Vec<(usize, Exit)>,
+}
+
 #[derive(Debug, Default)]
 pub(super) struct RegionPlan {
     /// True when every handler frame is a function of the program counter.
     pub(super) positional: bool,
     pub(super) spans: Vec<OpSpan>,
-    /// Per op: a `Return` that some enclosing handler's finalizer must see.
-    pub(super) finalizing_return: Vec<bool>,
+    /// Keyed by the pc of each `Return` and `AbruptJump`.
+    pub(super) exits: HashMap<usize, Exit>,
+    /// Keyed by the pc of each `EndFinally`.
+    pub(super) finalizer_ends: HashMap<usize, FinalizerEnd>,
+    /// Constant-pool index of each completion kind the exits store.
+    kinds: HashMap<CompletionKind, u32>,
+}
+
+/// One `EnterTry`, by ordinal.
+struct Region {
+    enter: usize,
+    end: usize,
+    catch: Option<usize>,
+    finalizer: Option<Exit>,
+    end_finally: Option<usize>,
 }
 
 impl RegionPlan {
     pub(super) fn compute(code: &[Op]) -> Self {
-        let enters: Vec<usize> = code
+        let mut end_finally: HashMap<CompletionSlots, usize> = HashMap::new();
+        for (pc, op) in code.iter().enumerate() {
+            if let Op::EndFinally(completion) = op {
+                end_finally.insert(*completion, pc);
+            }
+        }
+        let regions: Vec<Region> = code
             .iter()
             .enumerate()
-            .filter_map(|(pc, op)| matches!(op, Op::EnterTry { .. }).then_some(pc))
+            .filter_map(|(enter, op)| {
+                let Op::EnterTry {
+                    catch,
+                    finally,
+                    end,
+                } = op
+                else {
+                    return None;
+                };
+                Some(Region {
+                    enter,
+                    end: *end,
+                    catch: *catch,
+                    finalizer: finally.map(|finally| Exit::Finalizer {
+                        target: finally.target,
+                        completion: finally.completion,
+                    }),
+                    end_finally: finally
+                        .and_then(|finally| end_finally.get(&finally.completion).copied()),
+                })
+            })
             .collect();
-        if enters.is_empty() {
+        if regions.is_empty() {
             return Self {
                 positional: true,
                 ..Self::default()
             };
         }
-        Self::simulate(code, &enters).unwrap_or_default()
+        Self::simulate(code, &regions).unwrap_or_default()
     }
 
-    fn simulate(code: &[Op], enters: &[usize]) -> Option<Self> {
+    fn simulate(code: &[Op], regions: &[Region]) -> Option<Self> {
         let len = code.len();
         if code
             .iter()
@@ -79,20 +151,22 @@ impl RegionPlan {
         {
             return None;
         }
-        let ordinal: HashMap<usize, usize> = enters
-            .iter()
-            .enumerate()
-            .map(|(ordinal, &pc)| (pc, ordinal))
-            .collect();
+        let mut opened_at: HashMap<usize, usize> = HashMap::new();
         let mut catch_at: HashMap<usize, usize> = HashMap::new();
-        for &enter in enters {
-            let Op::EnterTry { catch, .. } = &code[enter] else {
-                unreachable!("enters lists EnterTry ops");
-            };
-            if let Some(target) = *catch
-                && (target <= enter || target >= len || catch_at.insert(target, enter).is_some())
+        for (handler, region) in regions.iter().enumerate() {
+            opened_at.insert(region.enter, handler);
+            if let Some(target) = region.catch
+                && (target <= region.enter
+                    || target >= len
+                    || catch_at.insert(target, handler).is_some())
             {
                 return None;
+            }
+            if let Some(Exit::Finalizer { completion, .. }) = region.finalizer {
+                // The exits below read the slots as fast local operands.
+                if region.end_finally.is_none() || completion.value() >= 128 {
+                    return None;
+                }
             }
         }
 
@@ -100,19 +174,19 @@ impl RegionPlan {
         let mut spans: Vec<OpSpan> = Vec::new();
         // `before[pc]`: innermost span live just before op `pc` runs.
         let mut before = vec![NO_SPAN; len + 1];
-        // Stack depth and innermost span when each `EnterTry` ran.
-        let mut entered: HashMap<usize, (usize, usize)> = HashMap::new();
+        // Innermost span when each region was opened.
+        let mut outer_of = vec![None; regions.len()];
         for pc in 0..len {
-            if let Some(&enter) = catch_at.get(&pc) {
-                let &(depth, outer) = entered.get(&enter)?;
-                if stack.len() != depth || stack.last().copied().unwrap_or(NO_SPAN) != outer {
+            if let Some(&handler) = catch_at.get(&pc) {
+                let outer = outer_of[handler]?;
+                if stack.last().copied().unwrap_or(NO_SPAN) != outer {
                     return None;
                 }
                 stack.push(spans.len());
                 spans.push(OpSpan {
                     start: pc,
                     end: usize::MAX,
-                    handler: ordinal[&enter],
+                    handler,
                     catch_active: true,
                     parent: outer,
                 });
@@ -121,12 +195,13 @@ impl RegionPlan {
             before[pc] = top;
             match &code[pc] {
                 Op::EnterTry { .. } => {
-                    entered.insert(pc, (stack.len(), top));
+                    let handler = opened_at[&pc];
+                    outer_of[handler] = Some(top);
                     stack.push(spans.len());
                     spans.push(OpSpan {
                         start: pc + 1,
                         end: usize::MAX,
-                        handler: ordinal[&pc],
+                        handler,
                         catch_active: false,
                         parent: top,
                     });
@@ -141,7 +216,19 @@ impl RegionPlan {
         if !stack.is_empty() || spans.iter().any(|span| span.end == usize::MAX) {
             return None;
         }
+        for (region, outer) in regions.iter().zip(&outer_of) {
+            if let Some(Exit::Finalizer { target, .. }) = region.finalizer
+                && (target >= len || Some(before[target]) != *outer)
+            {
+                return None;
+            }
+        }
 
+        let mut plan = Self {
+            positional: true,
+            spans,
+            ..Self::default()
+        };
         for (pc, op) in code.iter().enumerate() {
             match op {
                 Op::Jump(target)
@@ -153,75 +240,119 @@ impl RegionPlan {
                     return None;
                 }
                 Op::AbruptJump(target) => {
-                    // The unwinder leaves every region that does not contain
-                    // the target; what remains must be the target's own stack.
-                    let mut id = before[pc];
-                    while id != NO_SPAN {
-                        let enter = enters[spans[id].handler];
-                        let Op::EnterTry { end, .. } = &code[enter] else {
-                            unreachable!("enters lists EnterTry ops");
-                        };
-                        if (enter + 1..*end).contains(target) {
-                            break;
-                        }
-                        id = spans[id].parent;
-                    }
-                    if *target > len || before[*target] != id {
-                        return None;
-                    }
+                    let exit = plan.route(regions, &before, pc, Some(*target))?;
+                    plan.exits.insert(pc, exit);
                 }
-                Op::EnterTry {
-                    finally: Some(target),
-                    ..
-                } => {
-                    let &(_, outer) = entered.get(&pc)?;
-                    if *target >= len || before[*target] != outer {
-                        return None;
-                    }
+                Op::Return => {
+                    let exit = plan.route(regions, &before, pc, None)?;
+                    plan.exits.insert(pc, exit);
+                }
+                Op::EndFinally(_) => {
+                    plan.finalizer_ends.entry(pc).or_default();
                 }
                 _ => {}
             }
         }
+        Some(plan)
+    }
 
-        let mut finalizing_return = vec![false; len];
-        for (pc, op) in code.iter().enumerate() {
-            if !matches!(op, Op::Return) {
-                continue;
+    /// Resolves the exit at `pc` to `target`, or out of the function, and
+    /// registers it with every finalizer it passes. `None` if the handlers it
+    /// leaves are not exactly those the target is outside of.
+    fn route(
+        &mut self,
+        regions: &[Region],
+        before: &[usize],
+        pc: usize,
+        target: Option<usize>,
+    ) -> Option<Exit> {
+        let mut id = before[pc];
+        while id != NO_SPAN {
+            let region = &regions[self.spans[id].handler];
+            if target.is_some_and(|target| (region.enter + 1..region.end).contains(&target)) {
+                break;
             }
-            let mut id = before[pc];
-            while id != NO_SPAN {
-                let span = &spans[id];
-                if matches!(
-                    &code[enters[span.handler]],
-                    Op::EnterTry {
-                        finally: Some(_),
-                        ..
+            if let (Some(exit), Some(end)) = (region.finalizer, region.end_finally) {
+                let known = self.finalizer_ends.entry(end).or_default();
+                let is_new = match target {
+                    None => known.returns.is_none(),
+                    Some(target) => known.jumps.iter().all(|&(known, _)| known != target),
+                };
+                if is_new {
+                    // A finalizer lies outside its own region, so this recursion
+                    // climbs one region per step.
+                    let onward = self.route(regions, before, end, target)?;
+                    let known = self.finalizer_ends.entry(end).or_default();
+                    match target {
+                        None => known.returns = Some(onward),
+                        Some(target) => known.jumps.push((target, onward)),
                     }
-                ) {
-                    finalizing_return[pc] = true;
-                    break;
                 }
-                id = span.parent;
+                return Some(exit);
             }
+            id = self.spans[id].parent;
         }
+        match target {
+            Some(target) if target >= before.len() || before[target] != id => None,
+            _ => Some(Exit::Direct),
+        }
+    }
 
-        Some(Self {
-            positional: true,
-            spans,
-            finalizing_return,
-        })
+    /// Adds the completion kinds that the lowered exits store and compare to
+    /// the constant pool. A pool too large for a compare's operand falls back to
+    /// the run-time stack.
+    pub(super) fn intern_completion_kinds(&mut self, constants: &mut Vec<Value>) {
+        let mut kinds: Vec<CompletionKind> = Vec::new();
+        for end in self.finalizer_ends.values() {
+            kinds.extend(end.returns.map(|_| CompletionKind::Return));
+            kinds.extend(
+                end.jumps
+                    .iter()
+                    .map(|&(target, _)| CompletionKind::Jump(target)),
+            );
+        }
+        kinds.sort_unstable();
+        kinds.dedup();
+        if kinds.is_empty() {
+            return;
+        }
+        if constants.len() + kinds.len() > usize::from(u16::MAX) {
+            *self = Self::default();
+            return;
+        }
+        for kind in kinds {
+            self.kinds.insert(kind, constants.len() as u32);
+            constants.push(kind.to_value());
+        }
+    }
+
+    pub(super) fn kind_constant(&self, kind: CompletionKind) -> u32 {
+        self.kinds[&kind]
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::ir::Finalizer;
     use super::*;
+
+    const SLOTS: CompletionSlots = CompletionSlots(0);
 
     fn enter(catch: Option<usize>, finally: Option<usize>, end: usize) -> Op {
         Op::EnterTry {
             catch,
-            finally,
+            finally: finally.map(|target| Finalizer {
+                target,
+                completion: SLOTS,
+            }),
             end,
+        }
+    }
+
+    fn through(target: usize) -> Exit {
+        Exit::Finalizer {
+            target,
+            completion: SLOTS,
         }
     }
 
@@ -244,7 +375,7 @@ mod tests {
         assert!(!plan.spans[0].catch_active);
         assert_eq!((plan.spans[1].start, plan.spans[1].end), (4, 5));
         assert!(plan.spans[1].catch_active);
-        assert_eq!(plan.finalizing_return, vec![false; 7]);
+        assert_eq!(plan.exits[&6], Exit::Direct);
     }
 
     #[test]
@@ -268,38 +399,73 @@ mod tests {
     }
 
     #[test]
-    fn return_under_a_finalizer_is_finalizing() {
-        // 0 enter(finally 4) 1 Return 2 ExitTry 3 Jump(5) 4 BeginFinally 5.. EndFinally
+    fn exits_go_through_the_finalizers_they_cross_and_no_others() {
         let code = vec![
-            enter(None, Some(4), 4),
-            Op::Return,
-            Op::ExitTry,
-            Op::Jump(4),
-            Op::BeginFinally(6),
-            Op::EndFinally,
-            Op::Return,
+            enter(None, Some(6), 6), // 0
+            Op::Return,              // 1
+            Op::AbruptJump(9),       // 2
+            Op::AbruptJump(8),       // 3
+            Op::ExitTry,             // 4
+            Op::Jump(6),             // 5
+            Op::Pop,                 // 6: the finalizer
+            Op::EndFinally(SLOTS),   // 7
+            Op::Return,              // 8
+            Op::Return,              // 9
         ];
         let plan = RegionPlan::compute(&code);
         assert!(plan.positional);
-        assert!(plan.finalizing_return[1]);
-        assert!(!plan.finalizing_return[6]);
+        for exit in [1, 2, 3] {
+            assert_eq!(plan.exits[&exit], through(6), "{exit}");
+        }
+        assert_eq!(plan.exits[&8], Exit::Direct);
+        assert_eq!(
+            plan.finalizer_ends[&7],
+            FinalizerEnd {
+                returns: Some(Exit::Direct),
+                jumps: vec![(9, Exit::Direct), (8, Exit::Direct)],
+            }
+        );
     }
 
     #[test]
-    fn return_inside_catch_only_handler_is_plain() {
-        // 0 enter(catch 3) 1 Return 2 ExitTry 3 Pop 4 Return 5 ExitTry 6 Return
+    fn exits_through_a_catch_only_handler_are_direct() {
         let code = vec![
-            enter(Some(3), None, 6),
-            Op::Return,
-            Op::ExitTry,
-            Op::Pop,
-            Op::Return,
-            Op::ExitTry,
-            Op::Return,
+            enter(Some(4), None, 7), // 0
+            Op::Return,              // 1
+            Op::AbruptJump(7),       // 2
+            Op::ExitTry,             // 3
+            Op::Pop,                 // 4: the catch
+            Op::Return,              // 5
+            Op::ExitTry,             // 6
+            Op::Return,              // 7
         ];
         let plan = RegionPlan::compute(&code);
         assert!(plan.positional);
-        assert_eq!(plan.finalizing_return, vec![false; 7]);
+        assert!(plan.exits.values().all(|&exit| exit == Exit::Direct));
+    }
+
+    #[test]
+    fn a_jump_that_leaves_a_region_below_its_target_is_rejected() {
+        // The target is still inside the outer region but below its `ExitTry`.
+        let code = vec![
+            enter(None, None, 5),
+            enter(None, None, 3),
+            Op::AbruptJump(4),
+            Op::ExitTry,
+            Op::ExitTry,
+            Op::Return,
+        ];
+        assert!(RegionPlan::compute(&code).positional);
+        let code = vec![
+            enter(None, None, 6),
+            Op::AbruptJump(4),
+            Op::ExitTry,
+            enter(None, None, 5),
+            Op::Pop,
+            Op::ExitTry,
+            Op::Return,
+        ];
+        assert!(!RegionPlan::compute(&code).positional);
     }
 
     #[test]
@@ -340,8 +506,8 @@ mod tests {
             Op::ExitTry,
             Op::ExitTry,
             Op::Jump(9),
-            Op::BeginFinally(11),
-            Op::EndFinally,
+            Op::Pop,
+            Op::EndFinally(SLOTS),
             Op::Return,
         ];
         let plan = RegionPlan::compute(&code);
@@ -401,33 +567,29 @@ mod tests {
     }
 
     #[test]
-    fn a_catchless_return_stays_plain_and_a_finalized_one_does_not() {
+    fn exits_lower_to_ordinary_instructions() {
         use super::super::reg_code::RegOp;
-        let plain = function_code("function f(a) { try { return a; } catch (e) { } }", "f");
-        assert!(
-            plain
-                .reg_code
-                .insts
-                .iter()
-                .all(|i| i.op != RegOp::ReturnFinalizing)
-        );
-        let fin = function_code(
-            "function f(a) { try { return a; } finally { a = 1; } }",
+        let count = |code: &super::super::ir::Bytecode, op: RegOp| {
+            code.reg_code.insts.iter().filter(|i| i.op == op).count()
+        };
+        let plain = function_code(
+            "function f(a) { for (;;) { try { if (a) break; return a; } catch (e) { continue; } } }",
             "f",
         );
-        assert!(
-            fin.reg_code
-                .insts
-                .iter()
-                .any(|i| i.op == RegOp::ReturnFinalizing)
+        assert_eq!(count(&plain, RegOp::AbruptJump), 0);
+        assert_eq!(count(&plain, RegOp::EndFinally), 0);
+        // One `Return` for the finalizer to resume, one for the end of the body.
+        let finalized = function_code(
+            "function f(a) { try { try { return a; } finally { a = 1; } } finally { a = 2; } }",
+            "f",
         );
-        let for_of = function_code("function f(a) { for (var x of a) { return x; } }", "f");
+        assert_eq!(count(&finalized, RegOp::Return), 2);
+        assert_eq!(count(&finalized, RegOp::EndFinally), 2);
+        assert_eq!(count(&finalized, RegOp::AbruptJump), 0);
+        let tpl = finalized.frame_template().expect("template");
         assert!(
-            for_of
-                .reg_code
-                .insts
-                .iter()
-                .any(|i| i.op == RegOp::ReturnFinalizing)
+            tpl.static_active_base(),
+            "completion slots start initialized"
         );
     }
 

@@ -59,6 +59,12 @@ fn every_pc_owner_is_relocated_before_a_tier_can_build_its_maps() {
         assert_eq!(insts[life.start].op, RegOp::BindingBoundary);
         assert_eq!(insts[life.end].op, RegOp::BindingBoundary);
     }
+    for handler in &code.reg_code.try_handlers {
+        let finally = handler.finally.map(|finally| finally.target);
+        for target in handler.catch.into_iter().chain(finally) {
+            assert_eq!(insts[target].op, RegOp::BindingBoundary);
+        }
+    }
     for (pc, inst) in insts.iter().enumerate() {
         match inst.op {
             RegOp::Jump
@@ -78,12 +84,6 @@ fn every_pc_owner_is_relocated_before_a_tier_can_build_its_maps() {
                         && !(target >= life.start && target < life.end)
                 });
                 if plan.pc_scopes[pc] != plan.pc_scopes[target] || leaves {
-                    assert_eq!(insts[target].op, RegOp::BindingBoundary);
-                }
-            }
-            RegOp::EnterTry => {
-                let handler = &code.reg_code.try_handlers[inst.imm as usize];
-                for &target in handler.catch.iter().chain(handler.finally.iter()) {
                     assert_eq!(insts[target].op, RegOp::BindingBoundary);
                 }
             }

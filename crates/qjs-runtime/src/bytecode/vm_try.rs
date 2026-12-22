@@ -4,6 +4,7 @@
 use crate::{RuntimeError, Value, error_value};
 
 use super::{
+    ir::{CompletionSlots, Finalizer},
     reg_code::{NO_TRY_SPAN, RegCode},
     vm::Vm,
 };
@@ -28,7 +29,7 @@ pub(super) struct TryFrame {
     region: CodeRegion,
     /// `None` once a thrown value has taken the catch.
     catch: Option<usize>,
-    finally: Option<usize>,
+    finally: Option<Finalizer>,
     base_reg: u16,
     /// Depths of the `with` and class stacks when the region was entered;
     /// `None` in positional code, which opens neither.
@@ -44,48 +45,33 @@ enum HandlerCursor {
     Stack,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub(super) enum PendingAbrupt {
-    Throw(Value),
-    Return(Value),
+/// The kind stored in a finalizer's completion slots; `false` when the
+/// finalizer was entered normally. Every entry stores it, so a completion that
+/// an exit from the finalizer superseded is overwritten before it could be
+/// read. The slots are ordinary registers: they are traced, suspended and
+/// released with the frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(super) enum CompletionKind {
+    Throw,
+    Return,
     Jump(usize),
 }
 
-impl PendingAbrupt {
-    pub(super) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
-        match self {
-            Self::Throw(value) | Self::Return(value) => visitor.visit_value(value),
-            Self::Jump(_) => {}
-        }
+impl CompletionKind {
+    pub(super) fn to_value(self) -> Value {
+        Value::number(match self {
+            Self::Throw => 1.0,
+            Self::Return => 2.0,
+            Self::Jump(target) => target as f64 + 3.0,
+        })
     }
 
-    pub(super) fn defer_children(&mut self, pending: &mut Vec<Value>) {
-        match self {
-            Self::Throw(value) | Self::Return(value) => {
-                crate::value::teardown::defer_if_last(value, pending);
-            }
-            Self::Jump(_) => {}
-        }
-    }
-}
-
-#[derive(Clone)]
-pub(super) struct FinallyFrame {
-    region: CodeRegion,
-    pub(super) completion: Option<PendingAbrupt>,
-}
-
-impl FinallyFrame {
-    pub(super) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
-        if let Some(completion) = &self.completion {
-            completion.visit_gc_edges(visitor);
-        }
-    }
-
-    pub(super) fn defer_children(&mut self, pending: &mut Vec<Value>) {
-        if let Some(completion) = &mut self.completion {
-            completion.defer_children(pending);
-        }
+    fn from_value(value: &Value) -> Option<Self> {
+        Some(match value.as_number()? {
+            1.0 => Self::Throw,
+            2.0 => Self::Return,
+            target => Self::Jump(target as usize - 3),
+        })
     }
 }
 
@@ -97,7 +83,7 @@ impl Vm<'_, '_> {
         &mut self,
         base_reg: u16,
         catch: Option<usize>,
-        finally: Option<usize>,
+        finally: Option<Finalizer>,
         end: usize,
     ) {
         debug_assert!(end != usize::MAX, "unpatched protected region");
@@ -170,21 +156,51 @@ impl Vm<'_, '_> {
         }
     }
 
-    /// Stages a fresh abrupt completion for the finalizer about to begin,
-    /// which takes it in `BeginFinally`.
-    fn stage_abrupt(&mut self, completion: PendingAbrupt) {
-        let cold = self.cold_mut();
-        debug_assert!(
-            cold.pending_abrupt.is_none(),
-            "an abrupt completion is already staged"
-        );
-        cold.pending_abrupt = Some(completion);
+    /// Enters `finalizer` with an abrupt completion for its `EndFinally`.
+    fn enter_finalizer(
+        &mut self,
+        finalizer: Finalizer,
+        kind: CompletionKind,
+        value: Value,
+    ) -> Result<(), RuntimeError> {
+        self.store_completion(finalizer.completion, kind, value)?;
+        self.set_ip(finalizer.target);
+        Ok(())
+    }
+
+    pub(super) fn store_completion(
+        &mut self,
+        slots: CompletionSlots,
+        kind: CompletionKind,
+        value: Value,
+    ) -> Result<(), RuntimeError> {
+        self.store_local(slots.kind(), kind.to_value())?;
+        self.store_local(slots.value(), value)
+    }
+
+    pub(super) fn completion_kind(
+        &mut self,
+        slots: CompletionSlots,
+    ) -> Result<Option<CompletionKind>, RuntimeError> {
+        Ok(CompletionKind::from_value(&self.load_local(slots.kind())?))
+    }
+
+    /// Takes the pending completion out of `slots`; `None` if the finalizer
+    /// was entered normally.
+    fn take_completion(
+        &mut self,
+        slots: CompletionSlots,
+    ) -> Result<Option<(CompletionKind, Value)>, RuntimeError> {
+        let Some(kind) = self.completion_kind(slots)? else {
+            return Ok(None);
+        };
+        let value = self.load_local(slots.value())?;
+        self.store_local(slots.value(), Value::undefined())?;
+        Ok(Some((kind, value)))
     }
 
     /// Routes `value` to the innermost handler's catch, else through its
-    /// finalizer, else to the next handler out. Fresh abrupt state is staged
-    /// separately from active finalizers; only routing outside a finalizer
-    /// discards its saved completion.
+    /// finalizer, else to the next handler out.
     pub(super) fn throw_value(&mut self, value: Value) -> Result<(), RuntimeError> {
         let mut cursor = self.handler_cursor();
         while let Some(frame) = self.innermost_handler(cursor) {
@@ -196,20 +212,16 @@ impl Vm<'_, '_> {
                     live.catch = None;
                 }
                 self.write_reg(frame.base_reg, value);
-                self.unwind_finalizers(catch);
                 self.set_ip(catch);
                 return Ok(());
             }
             self.leave_handler(&mut cursor, &frame);
             if let Some(finally) = frame.finally {
-                self.stage_abrupt(PendingAbrupt::Throw(value));
-                self.unwind_finalizers(finally);
-                self.set_ip(finally);
+                self.enter_finalizer(finally, CompletionKind::Throw, value)?;
                 return Ok(());
             }
         }
         self.clear_temp_regs();
-        self.discard_finalizers();
         Err(RuntimeError {
             thrown: Some(Box::new(value.clone())),
             message: format!("throw statement executed: {}", error_value(value)),
@@ -221,22 +233,12 @@ impl Vm<'_, '_> {
         while let Some(frame) = self.innermost_handler(cursor) {
             self.leave_handler(&mut cursor, &frame);
             if let Some(finally) = frame.finally {
-                self.stage_abrupt(PendingAbrupt::Return(value));
-                self.unwind_finalizers(finally);
-                self.set_ip(finally);
+                self.enter_finalizer(finally, CompletionKind::Return, value)?;
                 return Ok(None);
             }
         }
-        Ok(Some(self.return_unobserved(value)))
-    }
-
-    /// A `return` no handler's finalizer can observe: positional code emits
-    /// plain `Return` only where the live handlers have no finalizer, so there
-    /// is nothing to unwind and the frame's teardown releases its bindings.
-    pub(super) fn return_unobserved(&mut self, value: Value) -> Value {
         self.clear_temp_regs();
-        self.discard_finalizers();
-        value
+        Ok(Some(value))
     }
 
     /// Resume jumps through every exited region, retaining enclosing regions
@@ -248,59 +250,24 @@ impl Vm<'_, '_> {
         {
             self.leave_handler(&mut cursor, &frame);
             if let Some(finally) = frame.finally {
-                self.stage_abrupt(PendingAbrupt::Jump(target));
-                self.unwind_finalizers(finally);
-                self.set_ip(finally);
+                self.enter_finalizer(finally, CompletionKind::Jump(target), Value::undefined())?;
                 return Ok(());
             }
         }
-        self.unwind_finalizers(target);
         self.set_ip(target);
         Ok(())
     }
 
-    /// Drops the finalizers whose region does not contain `target`: their
-    /// saved completions are superseded by the abrupt completion routed there.
-    fn unwind_finalizers(&mut self, target: usize) {
-        if let Some(cold) = self.cold_opt_mut() {
-            while cold
-                .finally_stack
-                .last()
-                .is_some_and(|frame| !frame.region.contains(target))
-            {
-                cold.finally_stack.pop();
-            }
-        }
-    }
-
-    /// Drops every running finalizer's saved completion: the abrupt
-    /// completion leaves the frame.
-    pub(super) fn discard_finalizers(&mut self) {
-        if let Some(cold) = self.cold_opt_mut() {
-            cold.finally_stack.clear();
-        }
-    }
-
-    pub(super) fn begin_finally(&mut self, end: usize) {
-        debug_assert!(end != usize::MAX, "unpatched finalizer region");
-        let completion = self.cold_mut().pending_abrupt.take();
-        let start = self.ip();
-        self.cold_mut().finally_stack.push(FinallyFrame {
-            region: CodeRegion { start, end },
-            completion,
-        });
-    }
-
-    pub(super) fn end_finally(&mut self) -> Result<Option<Value>, RuntimeError> {
-        let completion = self
-            .cold_mut()
-            .finally_stack
-            .pop()
-            .and_then(|frame| frame.completion);
-        match completion {
-            Some(PendingAbrupt::Throw(value)) => self.throw_value(value)?,
-            Some(PendingAbrupt::Return(value)) => return self.return_value(value),
-            Some(PendingAbrupt::Jump(target)) => self.abrupt_jump(target)?,
+    /// Continues the completion the finalizer interrupted, from the position of
+    /// its `EndFinally`.
+    pub(super) fn end_finally(
+        &mut self,
+        slots: CompletionSlots,
+    ) -> Result<Option<Value>, RuntimeError> {
+        match self.take_completion(slots)? {
+            Some((CompletionKind::Throw, value)) => self.throw_value(value)?,
+            Some((CompletionKind::Return, value)) => return self.return_value(value),
+            Some((CompletionKind::Jump(target), _)) => self.abrupt_jump(target)?,
             None => {}
         }
         Ok(None)

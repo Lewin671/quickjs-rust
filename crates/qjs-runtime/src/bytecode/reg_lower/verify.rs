@@ -392,7 +392,7 @@ pub(super) fn verify_reg_code(
                 assert!(usize::from(inst.c) < num_constants);
                 assert!((inst.imm as usize) <= insts.len());
             }
-            RegOp::Jump | RegOp::AbruptJump | RegOp::BeginFinally => {
+            RegOp::Jump | RegOp::AbruptJump => {
                 assert!((inst.imm as usize) <= insts.len());
             }
             RegOp::JumpIfFalse | RegOp::JumpIfTrue | RegOp::JumpIfNotNullish => {
@@ -950,7 +950,7 @@ pub(super) fn verify_reg_code(
             assert!(c <= insts.len());
         }
         if let Some(f) = handler.finally {
-            assert!(f <= insts.len());
+            assert!(f.target <= insts.len());
         }
         assert!(handler.end <= insts.len());
     }

@@ -319,10 +319,8 @@ pub(super) fn executed_path_signature(inst: RegInst) -> u16 {
         | RegOp::FreshIterationScope
         | RegOp::EnterTry
         | RegOp::ExitTry
-        | RegOp::BeginFinally
         | RegOp::EndFinally
         | RegOp::Return
-        | RegOp::ReturnFinalizing
         | RegOp::Throw
         | RegOp::ThrowReferenceError
         | RegOp::FunctionPrologueEnd
@@ -500,9 +498,7 @@ pub(super) fn withhold_cost(inst: RegInst) -> u8 {
         | RegOp::FreshIterationScope
         | RegOp::EnterTry
         | RegOp::ExitTry
-        | RegOp::BeginFinally
         | RegOp::EndFinally
-        | RegOp::ReturnFinalizing
         | RegOp::Throw
         | RegOp::ThrowReferenceError
         | RegOp::FunctionPrologueEnd
@@ -542,10 +538,10 @@ pub(super) fn preserve_repeating_pair_branch_diversity(
         {
             is_jump_target[catch_pc] = true;
         }
-        if let Some(finally_pc) = handler.finally
-            && finally_pc < n
+        if let Some(finally) = handler.finally
+            && finally.target < n
         {
-            is_jump_target[finally_pc] = true;
+            is_jump_target[finally.target] = true;
         }
     }
 

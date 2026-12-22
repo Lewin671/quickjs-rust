@@ -305,8 +305,6 @@ pub(in crate::bytecode) struct ColdFrame {
     pub(in crate::bytecode) resolved_bindings: Vec<Option<crate::binding::ResolvedReference>>,
     pub(in crate::bytecode) sloppy_global_names: Vec<String>,
     pub(in crate::bytecode) try_stack: Vec<TryFrame>,
-    pub(in crate::bytecode) finally_stack: Vec<super::super::vm_try::FinallyFrame>,
-    pub(in crate::bytecode) pending_abrupt: Option<super::super::vm_try::PendingAbrupt>,
     pub(in crate::bytecode) resume_mode: Option<ResumeMode>,
     pub(in crate::bytecode) resume_dst: u16,
     pub(in crate::bytecode) with_stack: Vec<Value>,
@@ -336,8 +334,6 @@ impl Default for ColdFrame {
             resolved_bindings: Vec::new(),
             sloppy_global_names: Vec::new(),
             try_stack: Vec::new(),
-            finally_stack: Vec::new(),
-            pending_abrupt: None,
             resume_mode: None,
             resume_dst: 0,
             with_stack: Vec::new(),
@@ -369,12 +365,6 @@ impl ColdFrame {
         for reference in self.resolved_bindings.iter().flatten() {
             reference.visit_gc_edges(visitor);
         }
-        for finally in &self.finally_stack {
-            finally.visit_gc_edges(visitor);
-        }
-        if let Some(pending) = &self.pending_abrupt {
-            pending.visit_gc_edges(visitor);
-        }
         for value in &self.with_stack {
             visitor.visit_value(value);
         }
@@ -402,12 +392,6 @@ impl ColdFrame {
         for reference in self.resolved_bindings.drain(..).flatten() {
             reference.release_into(pending);
         }
-        for mut finally in self.finally_stack.drain(..) {
-            finally.defer_children(pending);
-        }
-        if let Some(mut abrupt) = self.pending_abrupt.take() {
-            abrupt.defer_children(pending);
-        }
         for mut value in self.with_stack.drain(..) {
             crate::value::teardown::defer_if_last(&mut value, pending);
         }
@@ -432,9 +416,6 @@ impl ColdFrame {
             )
             .saturating_add(self.sloppy_global_names.capacity() * size_of::<String>())
             .saturating_add(self.try_stack.capacity() * size_of::<TryFrame>())
-            .saturating_add(
-                self.finally_stack.capacity() * size_of::<super::super::vm_try::FinallyFrame>(),
-            )
             .saturating_add(self.with_stack.capacity() * size_of::<Value>())
             .saturating_add(
                 self.disposable_scopes.capacity()
@@ -461,8 +442,6 @@ impl ColdFrame {
         self.active_reference_lifetimes.clear();
         self.sloppy_global_names.clear();
         self.try_stack.clear();
-        self.finally_stack.clear();
-        self.pending_abrupt = None;
         self.resume_mode = None;
         self.resume_dst = 0;
         self.with_stack.clear();
