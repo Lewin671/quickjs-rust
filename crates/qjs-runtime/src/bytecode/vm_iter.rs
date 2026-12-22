@@ -614,7 +614,7 @@ fn get_iterator_method(
     if method.is_nullish() {
         return Ok(Value::undefined());
     }
-    if !matches!(method.view(), crate::ValueView::Function(_)) {
+    if !crate::function::is_callable_value(&method) {
         return Err(RuntimeError {
             thrown: None,
             message: format!("TypeError: iterator '{name}' is not a function"),
@@ -647,7 +647,7 @@ fn iterator_for_value(
         });
     };
     let method = property_value_key(value.clone(), &PropertyKey::Symbol(iterator_symbol), env)?;
-    if !matches!(method.view(), crate::ValueView::Function(_)) {
+    if !crate::function::is_callable_value(&method) {
         return Err(RuntimeError {
             thrown: None,
             message: "TypeError: value is not iterable".to_owned(),

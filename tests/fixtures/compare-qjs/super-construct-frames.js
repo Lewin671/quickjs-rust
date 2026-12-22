@@ -42,6 +42,7 @@
   record("reparent", () => { class P { constructor() { this.k = "P"; } } class Q { constructor() { this.k = "Q"; } } class D extends P {} var a = new D().k; Object.setPrototypeOf(D, Q); return a + new D().k; });
   record("bound", () => { class P { constructor(a, b) { this.s = a + b + new.target.name; } } var BP = P.bind(null, "x"); BP.prototype = P.prototype; class D extends BP { constructor() { super("y"); } } return new D().s; });
   record("boundreflect", () => { class P { constructor(a, b) { this.s = a + b + (new.target === P); } } return Reflect.construct(P.bind(null, 1), [2]).s; });
+  record("proxied", () => { var P = new Proxy(class { constructor(v) { this.v = v; } }, {}); class D extends P {} return new D(4).v; });
   record("nested", () => { class P { constructor(n) { this.n = n > 0 ? new D(n - 1).n + 1 : 0; } } class D extends P {} return new D(40).n; });
   record("overflow", () => { class P { constructor() { new D(); } } class D extends P {} new D(); });
   return log.join("\n");

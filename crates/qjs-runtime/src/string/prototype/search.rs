@@ -301,7 +301,7 @@ pub(crate) fn native_string_prototype_replace_all(
         .get(1)
         .cloned()
         .unwrap_or(Value::undefined());
-    let replacement = if matches!(replacement_value.view(), crate::ValueView::Function(_)) {
+    let replacement = if crate::function::is_callable_value(&replacement_value) {
         Replacement::Function(Box::new(replacement_value))
     } else {
         Replacement::String(to_js_string_with_env(replacement_value, env)?)
@@ -356,7 +356,7 @@ pub(crate) fn native_string_prototype_replace(
         let search = to_js_string_with_env(search_value, env)?;
         units::match_positions(&input, &search, true)
     };
-    let replacement = if matches!(replacement_value.view(), crate::ValueView::Function(_)) {
+    let replacement = if crate::function::is_callable_value(&replacement_value) {
         Replacement::Function(Box::new(replacement_value))
     } else {
         Replacement::String(to_js_string_with_env(replacement_value, env)?)
@@ -441,7 +441,7 @@ fn regexp_replace_all(
     replacement_value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let replacement = if matches!(replacement_value.view(), crate::ValueView::Function(_)) {
+    let replacement = if crate::function::is_callable_value(&replacement_value) {
         Replacement::Function(Box::new(replacement_value))
     } else {
         Replacement::String(to_js_string_with_env(replacement_value, env)?)
@@ -640,7 +640,7 @@ fn invoke_symbol_match_all(
         });
     };
     let matcher = property_value_key(regexp.clone(), &PropertyKey::Symbol(match_all_symbol), env)?;
-    if !matches!(matcher.view(), crate::ValueView::Function(_)) {
+    if !crate::function::is_callable_value(&matcher) {
         return Err(RuntimeError {
             thrown: None,
             message: "TypeError: Symbol.matchAll method is not callable".to_owned(),

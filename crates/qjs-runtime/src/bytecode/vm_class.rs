@@ -4,8 +4,8 @@
 
 use crate::{
     Function, JsString, ObjectRef, Property, PropertyKey, RuntimeError, Value,
-    array_as_prototype_slot, function::CompiledUserFunction, function_own_js_property_descriptor,
-    object, property_value, symbol::symbol_function_name_description, value::JsStringBuilder,
+    function::CompiledUserFunction, function_own_js_property_descriptor, object, property_value,
+    symbol::symbol_function_name_description, value::JsStringBuilder,
 };
 use crate::{
     call_field_initializer, construct_function, property_value_key_with_receiver,
@@ -513,10 +513,10 @@ impl ClassHeritage {
         value: Value,
         env: &mut crate::context::Context<'_>,
     ) -> Result<Self, RuntimeError> {
-        match value.into_owned() {
-            crate::ValueOwned::Null => Ok(Self::Null),
-            crate::ValueOwned::Function(function) if function.constructable => {
-                let constructor = Value::function(function);
+        match value.view() {
+            crate::ValueView::Null => Ok(Self::Null),
+            _ if crate::function::ensure_constructor(&value).is_ok() => {
+                let constructor = value;
                 let prototype = class_heritage_prototype_slot(
                     property_value(constructor.clone(), "prototype", env)?,
                     env,
@@ -540,13 +540,9 @@ fn class_heritage_prototype_slot(
 ) -> Result<Option<crate::Prototype>, RuntimeError> {
     match value.into_owned() {
         crate::ValueOwned::Null => Ok(None),
-        crate::ValueOwned::Object(prototype) if crate::symbol::is_symbol_primitive(&prototype) => {
-            Err(class_heritage_prototype_error())
-        }
-        crate::ValueOwned::Object(prototype) => Ok(Some(crate::Prototype::Object(prototype))),
-        crate::ValueOwned::Function(prototype) => Ok(Some(crate::Prototype::Function(prototype))),
-        crate::ValueOwned::Array(array) => Ok(Some(array_as_prototype_slot(&array, env))),
-        _ => Err(class_heritage_prototype_error()),
+        value => crate::property::prototype_value_to_slot(value.into_value(), env)
+            .map(Some)
+            .ok_or_else(class_heritage_prototype_error),
     }
 }
 

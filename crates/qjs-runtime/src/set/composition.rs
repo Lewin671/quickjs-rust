@@ -125,14 +125,14 @@ impl SetRecord {
     ) -> Result<Self, RuntimeError> {
         let size = set_record_size(property_value(object.clone(), "size", env)?, env)?;
         let has = property_value(object.clone(), "has", env)?;
-        if !matches!(has.view(), crate::ValueView::Function(_)) {
+        if !crate::function::is_callable_value(&has) {
             return Err(RuntimeError {
                 thrown: None,
                 message: "TypeError: Set-like has must be callable".to_owned(),
             });
         }
         let keys = property_value(object.clone(), "keys", env)?;
-        if !matches!(keys.view(), crate::ValueView::Function(_)) {
+        if !crate::function::is_callable_value(&keys) {
             return Err(RuntimeError {
                 thrown: None,
                 message: "TypeError: Set-like keys must be callable".to_owned(),
@@ -158,7 +158,7 @@ fn iterator_all_values_in_set(
             .all(|value| set.has(&value)));
     }
     let next = property_value(value.clone(), "next", env)?;
-    if !matches!(next.view(), crate::ValueView::Function(_)) {
+    if !crate::function::is_callable_value(&next) {
         return Ok(array_like_values_with_env(value, "Set-like keys", env)?
             .into_iter()
             .all(|value| set.has(&value)));
@@ -209,7 +209,7 @@ fn iterator_has_value_in_set(
             .any(|value| set.has(&value)));
     }
     let next = property_value(value.clone(), "next", env)?;
-    if !matches!(next.view(), crate::ValueView::Function(_)) {
+    if !crate::function::is_callable_value(&next) {
         return Ok(array_like_values_with_env(value, "Set-like keys", env)?
             .into_iter()
             .any(|value| set.has(&value)));
@@ -233,10 +233,10 @@ fn close_iterator(
     env: &mut crate::context::Context<'_>,
 ) -> Result<(), RuntimeError> {
     let return_method = property_value(iterator.clone(), "return", env)?;
-    match return_method.into_owned() {
-        crate::ValueOwned::Undefined => Ok(()),
-        crate::ValueOwned::Function(f) => {
-            let _ = call_function(Value::function(f), iterator, Vec::new(), env, false)?;
+    match return_method.view() {
+        crate::ValueView::Undefined => Ok(()),
+        _ if crate::function::is_callable_value(&return_method) => {
+            let _ = call_function(return_method, iterator, Vec::new(), env, false)?;
             Ok(())
         }
         _ => Err(RuntimeError {
@@ -255,7 +255,7 @@ fn iterator_values(
         return array_like_values_with_env(value, context, env);
     }
     let next = property_value(value.clone(), "next", env)?;
-    if !matches!(next.view(), crate::ValueView::Function(_)) {
+    if !crate::function::is_callable_value(&next) {
         return array_like_values_with_env(value, context, env);
     }
 

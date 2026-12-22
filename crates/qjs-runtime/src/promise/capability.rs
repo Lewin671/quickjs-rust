@@ -78,8 +78,7 @@ pub(crate) fn new_promise_capability(
         .own_property(CAPABILITY_REJECT)
         .map(|property| property.value)
         .unwrap_or(Value::undefined());
-    if !matches!(resolve.view(), crate::ValueView::Function(_))
-        || !matches!(reject.view(), crate::ValueView::Function(_))
+    if !crate::function::is_callable_value(&resolve) || !crate::function::is_callable_value(&reject)
     {
         return Err(RuntimeError {
             thrown: None,

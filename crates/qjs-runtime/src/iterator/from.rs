@@ -76,7 +76,7 @@ fn iterator_flattenable(
             ) {
                 return Ok(value);
             }
-            if !matches!(method.view(), crate::ValueView::Function(_)) {
+            if !crate::function::is_callable_value(&method) {
                 return Err(RuntimeError {
                     thrown: None,
                     message: "TypeError: value is not iterable".to_owned(),
@@ -209,7 +209,7 @@ pub(super) fn native_wrap_return(
     ) {
         return Ok(done_result(env));
     }
-    if !matches!(return_method.view(), crate::ValueView::Function(_)) {
+    if !crate::function::is_callable_value(&return_method) {
         return Err(RuntimeError {
             thrown: None,
             message: "TypeError: iterator return is not a function".to_owned(),

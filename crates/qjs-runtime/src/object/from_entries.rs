@@ -28,7 +28,7 @@ pub(crate) fn native_object_from_entries(
     };
     let iterator_method =
         property_value_key(iterable.clone(), &PropertyKey::Symbol(iterator_symbol), env)?;
-    if !matches!(iterator_method.view(), crate::ValueView::Function(_)) {
+    if !crate::function::is_callable_value(&iterator_method) {
         return Err(RuntimeError {
             thrown: None,
             message: "TypeError: Object.fromEntries requires an iterable argument".to_owned(),

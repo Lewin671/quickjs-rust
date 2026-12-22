@@ -430,14 +430,16 @@ fn same_optional_value(left: Option<&Value>, right: Option<&Value>) -> bool {
 }
 
 fn accessor_function(value: Value, name: &str) -> Result<Option<Value>, RuntimeError> {
-    match value.into_owned() {
-        crate::ValueOwned::Undefined => Ok(None),
-        crate::ValueOwned::Function(f) => Ok(Some(Value::function(f))),
-        _ => Err(RuntimeError {
-            thrown: None,
-            message: format!("property descriptor {name} must be callable or undefined"),
-        }),
+    if value == Value::undefined() {
+        return Ok(None);
     }
+    if crate::function::is_callable_value(&value) {
+        return Ok(Some(value));
+    }
+    Err(RuntimeError {
+        thrown: None,
+        message: format!("property descriptor {name} must be callable or undefined"),
+    })
 }
 
 pub(crate) fn property_descriptor_object(

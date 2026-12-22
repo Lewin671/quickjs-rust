@@ -216,7 +216,7 @@ pub(crate) fn native_promise(
         .first()
         .cloned()
         .unwrap_or(Value::undefined());
-    if !matches!(executor.view(), crate::ValueView::Function(_)) {
+    if !crate::function::is_callable_value(&executor) {
         return Err(RuntimeError {
             thrown: None,
             message: "TypeError: Promise resolver must be callable".to_owned(),
@@ -430,8 +430,7 @@ pub(crate) fn native_promise_finally(
         .first()
         .cloned()
         .unwrap_or(Value::undefined());
-    let (on_fulfilled, on_rejected) = if matches!(on_finally.view(), crate::ValueView::Function(_))
-    {
+    let (on_fulfilled, on_rejected) = if crate::function::is_callable_value(&on_finally) {
         (
             finally_reaction_function(
                 env.realm(),
@@ -738,7 +737,7 @@ pub(crate) fn async_iterator_async_dispose(
         return Ok(Value::object(capability));
     }
     // GetMethod throws a TypeError when the property is present but not callable.
-    if !matches!(return_method.view(), crate::ValueView::Function(_)) {
+    if !crate::function::is_callable_value(&return_method) {
         let reason = crate::error::runtime_error_to_value(
             RuntimeError {
                 thrown: None,
@@ -1071,8 +1070,8 @@ fn not_a_promise_error() -> RuntimeError {
 }
 
 fn callable_or_undefined(value: Option<&Value>) -> Value {
-    match value.as_ref().map(|v| v.view()) {
-        Some(crate::ValueView::Function(function)) => Value::function(function.clone()),
+    match value {
+        Some(value) if crate::function::is_callable_value(value) => value.clone(),
         _ => Value::undefined(),
     }
 }
@@ -1131,7 +1130,7 @@ fn promise_thenable_then(
         return Ok(None);
     }
     let then = property_value(value, "then", env)?;
-    if matches!(then.view(), crate::ValueView::Function(_)) {
+    if crate::function::is_callable_value(&then) {
         Ok(Some(then))
     } else {
         Ok(None)

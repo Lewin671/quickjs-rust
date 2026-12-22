@@ -116,7 +116,7 @@ pub(super) fn native_lazy_helper(
                 .first()
                 .cloned()
                 .unwrap_or(Value::undefined());
-            if !matches!(callback.view(), crate::ValueView::Function(_)) {
+            if !crate::function::is_callable_value(&callback) {
                 let err = RuntimeError {
                     thrown: None,
                     message: format!(
@@ -624,7 +624,7 @@ fn get_iterator_flattenable(
         crate::ValueView::Undefined | crate::ValueView::Null
     ) {
         value
-    } else if matches!(method.view(), crate::ValueView::Function(_)) {
+    } else if crate::function::is_callable_value(&method) {
         let iterator = call_function(method, value, Vec::new(), env, false)?;
         if !matches!(
             iterator.view(),

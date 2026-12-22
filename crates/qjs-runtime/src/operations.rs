@@ -1069,12 +1069,12 @@ fn eval_instanceof(
             method.view(),
             crate::ValueView::Undefined | crate::ValueView::Null
         ) {
-            let crate::ValueView::Function(_) = method.view() else {
+            if !crate::function::is_callable_value(&method) {
                 return Err(RuntimeError {
                     thrown: None,
                     message: "TypeError: Symbol.hasInstance method is not callable".to_owned(),
                 });
-            };
+            }
             let result = call_function(method, right, vec![left], env, false)?;
             return Ok(Value::boolean(is_truthy(&result)));
         }
@@ -1094,25 +1094,28 @@ pub(crate) fn ordinary_has_instance(
         if unwrap_hops != 0 && (unwrap_hops & 0xff) == 0 {
             env.poll_interrupt()?;
         }
-        let crate::ValueOwned::Function(constructor) = current_right.into_owned() else {
+        if !crate::function::is_callable_value(&current_right) {
             return Err(RuntimeError {
                 thrown: None,
                 message: "right-hand side of instanceof is not callable".to_owned(),
             });
-        };
-        if let Some(bound) = &constructor.bound {
-            current_right = bound.target.clone();
-            unwrap_hops = unwrap_hops.wrapping_add(1);
-            continue;
         }
-        break constructor;
+        let Some(target) = current_right
+            .as_function()
+            .and_then(|function| function.bound.as_ref())
+            .map(|bound| bound.target.clone())
+        else {
+            break current_right;
+        };
+        current_right = target;
+        unwrap_hops = unwrap_hops.wrapping_add(1);
     };
     // OrdinaryHasInstance step 3: a non-object operand is never an instance
     // (checked before reading the constructor's `prototype`).
     if !instanceof_prototype_is_object(&left) {
         return Ok(false);
     }
-    let prototype = property_value(Value::function(constructor), "prototype", env)?;
+    let prototype = property_value(constructor, "prototype", env)?;
     if !instanceof_prototype_is_object(&prototype) {
         return Err(RuntimeError {
             thrown: None,

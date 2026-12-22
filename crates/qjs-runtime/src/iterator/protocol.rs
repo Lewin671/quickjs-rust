@@ -132,7 +132,7 @@ where
 
     let iterator = call_function_slice(&iterator_method, iterable, &[], env)?;
     let next = property_value(iterator.clone(), "next", env)?;
-    if !matches!(next.view(), crate::ValueView::Function(_)) {
+    if !crate::function::is_callable_value(&next) {
         return Err(RuntimeError {
             thrown: None,
             message: "TypeError: iterator next method is not callable".to_owned(),

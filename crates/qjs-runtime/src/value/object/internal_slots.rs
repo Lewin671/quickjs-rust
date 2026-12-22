@@ -11,7 +11,7 @@ use std::{
 };
 
 use crate::{
-    Function, JsString, MapRef, SetRef,
+    JsString, MapRef, SetRef,
     value::{WeakTarget, teardown},
 };
 
@@ -44,7 +44,7 @@ pub(crate) struct FinalizationRegistryCell {
 }
 
 pub(crate) struct FinalizationRegistrySlots {
-    pub(crate) cleanup_callback: Function,
+    pub(crate) cleanup_callback: Value,
     pub(crate) cells: Vec<FinalizationRegistryCell>,
     pub(crate) cleanup_queued: bool,
 }
@@ -397,8 +397,8 @@ impl BuiltinSlot {
             Self::DataView(slots) => {
                 teardown::defer_object_if_last(slots.buffer, pending);
             }
-            Self::FinalizationRegistry(slots) => {
-                teardown::defer_function_if_last(slots.cleanup_callback, pending);
+            Self::FinalizationRegistry(mut slots) => {
+                teardown::defer_if_last(&mut slots.cleanup_callback, pending);
                 for mut cell in slots.cells {
                     teardown::defer_if_last(&mut cell.holdings, pending);
                 }
@@ -470,7 +470,7 @@ impl BuiltinSlot {
                 }
             }
             Self::FinalizationRegistry(slots) => {
-                visitor.visit_function(&slots.cleanup_callback);
+                visitor.visit_value(&slots.cleanup_callback);
                 for cell in &slots.cells {
                     visitor.visit_value(&cell.holdings);
                 }
@@ -714,7 +714,7 @@ impl ObjectRef {
         })
     }
 
-    pub(crate) fn init_finalization_registry(&self, cleanup_callback: Function) {
+    pub(crate) fn init_finalization_registry(&self, cleanup_callback: Value) {
         self.set_builtin_slot(BuiltinSlot::FinalizationRegistry(
             FinalizationRegistrySlots {
                 cleanup_callback,

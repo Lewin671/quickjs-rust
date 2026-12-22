@@ -251,7 +251,7 @@ fn initialize_from_object(
                 _ => array::iterable_values_with_env(source, "TypedArray", env)?,
             }
         }
-        crate::ValueView::Function(_) => {
+        _ if crate::function::is_callable_value(&iterator_method) => {
             array::iterable_values_with_env(source, "TypedArray", env)?
         }
         _ => {
@@ -399,7 +399,7 @@ pub(crate) fn native_typed_array_from(
 
     let mapping = match (map_fn).view() {
         crate::ValueView::Undefined => false,
-        crate::ValueView::Function(_) => true,
+        _ if crate::function::is_callable_value(&map_fn) => true,
         _ => {
             return Err(RuntimeError {
                 thrown: None,
@@ -416,7 +416,7 @@ pub(crate) fn native_typed_array_from(
         }
         None => Value::undefined(),
     };
-    if matches!(iterator_method.view(), crate::ValueView::Function(_)) {
+    if crate::function::is_callable_value(&iterator_method) {
         let raw_values = crate::array::iterable_values_from_method_with_env(
             source,
             iterator_method,

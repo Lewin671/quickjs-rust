@@ -1010,14 +1010,9 @@ pub(crate) fn get_async_iterator(
             &crate::PropertyKey::Symbol(async_iterator_symbol),
             env,
         )?;
-        if matches!(method.view(), crate::ValueView::Function(_)) {
+        if crate::function::is_callable_value(&method) {
             let iterator = call_function(method, value, Vec::new(), env, false)?;
-            if !matches!(
-                iterator.view(),
-                crate::ValueView::Object(_)
-                    | crate::ValueView::Array(_)
-                    | crate::ValueView::Function(_)
-            ) {
+            if !iterator.is_object() {
                 return Err(RuntimeError {
                     thrown: None,
                     message: "TypeError: async iterator method must return an object".to_owned(),

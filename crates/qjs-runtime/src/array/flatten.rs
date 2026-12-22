@@ -39,7 +39,7 @@ pub(crate) fn native_array_prototype_flat_map(
         .first()
         .cloned()
         .unwrap_or(Value::undefined());
-    if !matches!(callback.view(), crate::ValueView::Function(_)) {
+    if !crate::function::is_callable_value(&callback) {
         return Err(RuntimeError {
             thrown: None,
             message: "Array.prototype.flatMap callback is not callable".to_owned(),

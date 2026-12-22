@@ -147,7 +147,7 @@ fn for_each_iterable_value_from_method_with_env<F>(
 where
     F: FnMut(Value, &mut crate::context::Context<'_>) -> Result<(), RuntimeError>,
 {
-    if !matches!(iterator_method.view(), crate::ValueView::Function(_)) {
+    if !crate::function::is_callable_value(&iterator_method) {
         return Err(RuntimeError {
             thrown: None,
             message: format!("{context} argument is not iterable"),
@@ -161,7 +161,7 @@ where
         });
     }
     let next = property_value(iterator.clone(), "next", env)?;
-    if !matches!(next.view(), crate::ValueView::Function(_)) {
+    if !crate::function::is_callable_value(&next) {
         return Err(RuntimeError {
             thrown: None,
             message: format!("{context} iterator next method is not callable"),

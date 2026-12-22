@@ -173,6 +173,7 @@ impl Vm<'_, '_> {
                     Some(crate::Prototype::Function(parent.clone()))
                 }
                 crate::ValueView::Object(parent) => Some(crate::Prototype::Object(parent.clone())),
+                crate::ValueView::Proxy(parent) => Some(crate::Prototype::Proxy(parent.clone())),
                 _ => None,
             },
             Some(ClassHeritage::Null) => {
