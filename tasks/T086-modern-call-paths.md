@@ -3,16 +3,15 @@
 - Status: active.
 - Implementation: partial. The callback register teardown fix is on `main`
   (`e9b7bee2`), and so is the `call-attribution` lane with its iMac baseline;
-  policy v9 and the runtime stages are in progress.
+  policy v9 is published (`1714cee0`); the runtime stages are in progress.
 - Verified at: audit counters and instruction counts at `3de3bd31`, local
   arm64, directional only.
 - Evidence: tables below; iMac per-form baseline in
   [T086-call-attribution](diagnostics/T086-call-attribution/README.md);
   acceptance evidence comes from the iMac per stage.
 - Unresolved: every stage below.
-- Next action: review and land policy v9 (`agent/modern-portfolio/claude`,
-  publication runs on the iMac); then generate a fresh v9 queue and freeze
-  Stages P, C and I.
+- Next action: take the formal v9 comparison of `main`, generate the queue from
+  it, then freeze Stages P, C and I on that base.
 
 ## Goal
 
@@ -118,7 +117,9 @@ the `compare-qjs` fixtures `protected-region-*`, `parameter-prologue-semantics`,
 - [x] Callback register teardown fix (`e9b7bee2`, agy review, full gate and 356-case comparison).
 - [x] `call-attribution` lane (33 cases, agy review); iMac baseline at `9e253d21` in
   [T086-call-attribution](diagnostics/T086-call-attribution/README.md).
-- [ ] Policy v9 with `zod`, `jsonata` and held-out `mobx`.
+- [x] Policy v9 with `zod`, `jsonata` and held-out `mobx`: 89 selection and 10
+  held-out cases, qualified without a repeat or a continuation
+  ([record](diagnostics/T086-v9-qualification/README.md)).
 - [ ] Stage P.
 - [ ] Stage C.
 - [ ] Stage I.
