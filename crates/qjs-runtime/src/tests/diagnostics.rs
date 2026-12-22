@@ -335,3 +335,19 @@ fn unexposed_indexed_calls_do_not_materialize_context_per_entry() {
         assert!(observed[1] < 10);
     }
 }
+
+/// Calls through a bound function take the frame a direct call takes.
+#[test]
+fn bound_calls_push_direct_frames() {
+    let (total, counters) = counted(
+        "function add(a, b, c) { return a + b + c; }
+         function run(add2) { let total = 0; for (let i = 0; i < 20; i++) { total += add2(i); } return total; }
+         run(add.bind(null, 1).bind(null, 2));",
+    );
+    assert_eq!(total, Value::number(250.0));
+    assert_eq!(counters.ordinary_call_attempts, 21);
+    assert_eq!(counters.direct_leaf_frames, 21);
+    assert_eq!(counters.generic_call_frames, 0);
+    assert_eq!(counters.same_vm_frame_entries, 21);
+    assert_eq!(counters.nested_vm_constructions, 1);
+}
