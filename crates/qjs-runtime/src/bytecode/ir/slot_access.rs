@@ -512,7 +512,7 @@ impl Op {
                 computed_key: _,
             }
             | Self::FinishClass
-            | Self::SuperGet { key: _ }
+            | Self::SuperGet { key: _, name: _ }
             | Self::SuperReference
             | Self::SuperGetComputed
             | Self::SuperSet {
@@ -520,7 +520,7 @@ impl Op {
                 is_strict: _,
             }
             | Self::SuperSetComputed { is_strict: _ }
-            | Self::SuperMethod { key: _ }
+            | Self::SuperMethod { key: _, name: _ }
             | Self::SuperMethodComputed
             | Self::CallResolved(_)
             | Self::CallResolvedGuardedMathUnary

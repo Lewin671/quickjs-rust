@@ -117,7 +117,7 @@ impl Vm<'_, '_> {
     /// Finishes an opcode that read a property into `dst`: a register, or a
     /// local to assign when `assign_dst` is set.
     #[inline]
-    pub(super) fn settle_property_read(
+    pub(in crate::bytecode) fn settle_property_read(
         &mut self,
         dst: u16,
         read: PropertyRead,

@@ -363,7 +363,8 @@ pub(super) enum Op {
     /// Reads `super.<key>`: looks the property up on the current method's home
     /// object prototype, using `this` as the receiver. Pushes the value.
     SuperGet {
-        key: String,
+        key: Rc<str>,
+        name: PropertyNameId,
     },
     /// Captures the current super receiver and lookup base for `super[expr]`
     /// before evaluating the computed key expression. Pushes
@@ -388,7 +389,8 @@ pub(super) enum Op {
     /// then the resolved callee, so a following `CallResolved` invokes it with
     /// the right receiver.
     SuperMethod {
-        key: String,
+        key: Rc<str>,
+        name: PropertyNameId,
     },
     /// Like `SuperMethod` but pops the computed key and previously captured
     /// `[receiver, lookup_base]` from the stack first.

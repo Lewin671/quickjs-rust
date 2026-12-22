@@ -5,6 +5,8 @@
 //! discarding variant. The discarding one leaves nothing on the operand
 //! stack and may be used only where the expression's value is unobservable.
 
+use std::rc::Rc;
+
 use qjs_ast::{AssignmentOp, AssignmentTarget, Expr, Literal, UpdateOp};
 
 use crate::{RuntimeError, Value};
@@ -840,7 +842,10 @@ impl Compiler {
         };
         let emit_get = |compiler: &mut Self| match property {
             qjs_ast::MemberProperty::Named(name) => {
-                compiler.emit(Op::SuperGet { key: name.clone() });
+                compiler.emit(Op::SuperGet {
+                    key: Rc::from(name.as_str()),
+                    name: PropertyNameId::UNASSIGNED,
+                });
             }
             _ => {
                 let (receiver_slot, base_slot, slot) = key_slot.unwrap();
@@ -929,7 +934,10 @@ impl Compiler {
         let new_slot = self.temp_local("update_new");
         match property {
             qjs_ast::MemberProperty::Named(name) => {
-                self.emit(Op::SuperGet { key: name.clone() });
+                self.emit(Op::SuperGet {
+                    key: Rc::from(name.as_str()),
+                    name: PropertyNameId::UNASSIGNED,
+                });
             }
             _ => {
                 let (receiver_slot, base_slot, slot) = key_slot.unwrap();

@@ -214,7 +214,6 @@ impl FrameTemplate {
         // Determine lazy-arguments eligibility (orthogonal to inline cells).
         let lazy_arguments_slot = if bc.cached_needs_arguments_object
             && !has_dynamic_scope
-            && !has_super
             && !creates_capturing
             && !bc.has_rest_parameter()
             && bc.binding_plan.arguments_body_copy.is_none()
@@ -243,7 +242,6 @@ impl FrameTemplate {
 
         if creates_capturing
             && !has_dynamic_scope
-            && !has_super
             && !has_fresh_iter_scope
             && !bc.cached_needs_arguments_object
             && bc.binding_plan.prologue_end.is_none()

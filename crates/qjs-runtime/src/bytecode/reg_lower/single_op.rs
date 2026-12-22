@@ -5,7 +5,8 @@ use std::rc::Rc;
 
 use crate::bytecode::enumerate_keys_cache::EnumerateKeysCache;
 use crate::bytecode::ir::{
-    ArrayElementKind, ClassDefinition, Finalizer, ObjectRestExclusion, Op, decode_index_receiver,
+    ArrayElementKind, ClassDefinition, Finalizer, ObjectRestExclusion, Op, PropertyNameId,
+    decode_index_receiver,
 };
 use crate::bytecode::reg_code::{
     AppendGlobalSite, CALL_CONTIGUOUS_ARGS_TAG, FLAG_CALL_ARG0_TEMP, FLAG_CALL_ARG1_TEMP,
@@ -38,6 +39,14 @@ pub(super) struct SideTables {
 }
 
 impl SideTables {
+    /// A new cache site for reading `key`.
+    fn named_get_site(&mut self, key: Rc<str>, name: PropertyNameId) -> u32 {
+        let index = u32::try_from(self.named_get_sites.len()).expect("named get table overflow");
+        self.named_get_sites
+            .push(NamedGetSite::new(key, name, Default::default()));
+        index
+    }
+
     pub(super) fn intern_string(&mut self, text: String) -> u32 {
         if let Some(&idx) = self.string_pool.get(&text) {
             return idx;
@@ -576,7 +585,9 @@ pub(super) fn lower_single_op(
             u32::try_from(index).expect("class element index u32"),
         ),
         Op::FinishClass => RegInst::op_a(RegOp::FinishClass, t(d)),
-        Op::SuperGet { key } => RegInst::op_a_imm(RegOp::SuperGet, t(d), tables.intern_string(key)),
+        Op::SuperGet { key, name } => {
+            RegInst::op_a_imm(RegOp::SuperGet, t(d), tables.named_get_site(key, name))
+        }
         Op::SuperReference => RegInst::op_a(RegOp::SuperReference, t(d)),
         Op::SuperGetComputed => RegInst::op_a(RegOp::SuperGetComputed, t(d - 3)),
         Op::SuperSet { key, is_strict } => RegInst::full(
@@ -595,8 +606,8 @@ pub(super) fn lower_single_op(
             0,
             0,
         ),
-        Op::SuperMethod { key } => {
-            RegInst::op_a_imm(RegOp::SuperMethod, t(d), tables.intern_string(key))
+        Op::SuperMethod { key, name } => {
+            RegInst::op_a_imm(RegOp::SuperMethod, t(d), tables.named_get_site(key, name))
         }
         Op::SuperMethodComputed => RegInst::op_a(RegOp::SuperMethodComputed, t(d - 3)),
         Op::Typeof => RegInst::op_ab(RegOp::Typeof, t(d - 1), t(d - 1)),

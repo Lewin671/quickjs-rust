@@ -394,3 +394,19 @@ fn accessors_push_direct_frames() {
     assert_eq!(frames, 20);
     assert!(nested >= 1);
 }
+
+/// A method that uses `super` needs its receiver and home object, which a
+/// direct frame already has.
+#[test]
+fn super_methods_run_on_direct_frames() {
+    let (total, counters) = counted(
+        "class A { m(v) { return v + 1; } get g() { return 1; } }
+         class B extends A { m(v) { return super.m(v) + super.g; } }
+         function run(o) { let total = 0; for (let i = 0; i < 20; i++) { total += o.m(i); } return total; }
+         run(Object.create(B.prototype));",
+    );
+    assert_eq!(total, Value::number(230.0));
+    assert_eq!(counters.direct_leaf_frames, 61);
+    assert_eq!(counters.generic_call_frames, 0);
+    assert_eq!(counters.nested_vm_constructions, 1);
+}

@@ -1388,12 +1388,12 @@ static COLD_TABLE: [ColdOpHandler; NUM_REG_OPS] = build_cold_table! {
     BeginClass => cold_rare_op,
     DefineClassElement => cold_rare_op,
     FinishClass => cold_rare_op,
-    SuperGet => cold_rare_op,
+    SuperGet => cold_super_named_op,
     SuperReference => cold_rare_op,
     SuperGetComputed => cold_rare_op,
     SuperSet => cold_rare_op,
     SuperSetComputed => cold_rare_op,
-    SuperMethod => cold_rare_op,
+    SuperMethod => cold_super_named_op,
     SuperMethodComputed => cold_rare_op,
     CallResolvedSpread => cold_rare_op,
     SuperCall => cold_rare_op,
@@ -1797,6 +1797,21 @@ fn cold_named_prop_op(
         }
         _ => unreachable!("non-named-prop op routed to cold_named_prop_op"),
     }
+}
+
+fn cold_super_named_op(
+    vm: &mut Vm<'_, '_>,
+    inst: RegInst,
+) -> Result<Option<FrameExit>, RuntimeError> {
+    let owner = vm.clone_current_bytecode();
+    let program = FrameProgramView::new(&owner);
+    let site = &program.reg_code.named_get_sites()[inst.imm as usize];
+    vm.super_named_get(
+        program.bytecode,
+        inst.a,
+        site,
+        inst.op == RegOp::SuperMethod,
+    )
 }
 
 fn cold_binary_const(

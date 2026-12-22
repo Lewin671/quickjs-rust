@@ -650,7 +650,10 @@ impl Compiler {
     ) -> Result<(), RuntimeError> {
         match property {
             MemberProperty::Named(name) => {
-                self.emit(Op::SuperMethod { key: name.clone() });
+                self.emit(Op::SuperMethod {
+                    key: Rc::from(name.as_str()),
+                    name: PropertyNameId::UNASSIGNED,
+                });
             }
             MemberProperty::Computed(expr) => {
                 self.emit(Op::SuperReference);

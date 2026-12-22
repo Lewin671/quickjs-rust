@@ -220,3 +220,42 @@ fn an_accessors_error_is_caught_where_the_property_was_used() {
         "gf1,gf2",
     );
 }
+
+#[test]
+fn super_methods_follow_the_current_prototype_of_the_home_object() {
+    // The receiver of the lookup itself is `this`, also for a method call;
+    // QuickJS-NG passes the prototype there.
+    check(
+        "class A { constructor(v) { this.v = v; } m() { return 'A' + this.v; } }
+         class C extends A { m() { return super.m(); } }
+         var c = new C(1);
+         var out = [c.m(), c.m()];
+         Object.setPrototypeOf(C.prototype, { m() { return 'new' + this.v; } });
+         out.push(c.m());
+         Object.setPrototypeOf(C.prototype, { get m() { return () => 'got' + this.v; } });
+         out.push(c.m(), c.m());
+         Object.setPrototypeOf(C.prototype, new Proxy({}, { get(t, k, r) { return () => k + (r === c); } }));
+         out.push(c.m());
+         Object.setPrototypeOf(C.prototype, null);
+         try { c.m(); } catch (e) { out.push(e.name); }
+         out.join();",
+        "A1,A1,new1,got1,got1,mtrue,TypeError",
+    );
+}
+
+#[test]
+fn super_bodies_keep_arguments_closures_and_unwinding() {
+    check(
+        "class A { m(...a) { return this.k + a.join(''); } get g() { return this.k; }
+                   boom() { throw this.k; } }
+         class B extends A {
+             all() { return super.m.apply(this, arguments) + super.m(...arguments); }
+             later(a) { const f = () => super.m(a++); f(); return f; }
+             safe() { try { return super.boom(); } catch (e) { return super.g + e; } finally { this.k = 'z'; } }
+             static make() { return super.toString === Function.prototype.toString; }
+         }
+         var b = new B(); b.k = 'k';
+         [b.all(1, 2), b.later(3)(), b.safe(), b.k, B.make()].join();",
+        "k12k12,k4,kk,z,true",
+    );
+}

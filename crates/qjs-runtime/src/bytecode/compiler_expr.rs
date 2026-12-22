@@ -16,7 +16,7 @@ use crate::{
 
 use super::compiler::Compiler;
 use super::compiler_lexical::{for_init_lexical_names, stmt_declares_capturable_lexical};
-use super::ir::Op;
+use super::ir::{Op, PropertyNameId};
 use super::util::{parse_number_literal, stmt_writes_completion_first};
 
 enum PostfixChainStep<'a> {
@@ -812,7 +812,10 @@ impl Compiler {
     ) -> Result<(), RuntimeError> {
         match property {
             qjs_ast::MemberProperty::Named(name) => {
-                self.emit(Op::SuperGet { key: name.clone() });
+                self.emit(Op::SuperGet {
+                    key: Rc::from(name.as_str()),
+                    name: PropertyNameId::UNASSIGNED,
+                });
             }
             qjs_ast::MemberProperty::Computed(expr) => {
                 self.emit(Op::SuperReference);
