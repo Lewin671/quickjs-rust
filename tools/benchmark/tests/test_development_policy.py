@@ -540,6 +540,23 @@ class DevelopmentQualificationTests(unittest.TestCase):
         self.assertEqual(len(loaded['held_out']), 9)
         self.assertIn('development/d3-delaunay/tessellate', loaded['cases'])
 
+    def test_committed_v9_policy_loads_against_live_development_manifest(self):
+        policy_dir = Path(__file__).resolve().parents[3] / 'benchmarks/policies'
+        policy_path = policy_dir / 'imac-x86_64-rust1.95-fat1-layout-v9.json'
+        sidecar_path = policy_dir / 'imac-x86_64-rust1.95-fat1-layout-v9.sha256'
+        self.assertTrue(policy_path.is_file())
+        self.assertTrue(sidecar_path.is_file())
+        sidecar_hash, sidecar_name = sidecar_path.read_text().strip().split()
+        self.assertEqual(sidecar_name, policy_path.name)
+        self.assertEqual(sidecar_hash, digest(policy_path))
+        loaded = load_policy(policy_path, sidecar_hash, live=False, live_development=True)
+        self.assertTrue(loaded['qualified'])
+        self.assertEqual(len(loaded['cases']), 89)
+        self.assertEqual(len(loaded['held_out']), 10)
+        self.assertIn('development/zod/validate', loaded['cases'])
+        self.assertIn('development/jsonata/transform', loaded['cases'])
+        self.assertIn('held-out/mobx/reactions', loaded['held_out'])
+
 
 if __name__ == '__main__':
     unittest.main()

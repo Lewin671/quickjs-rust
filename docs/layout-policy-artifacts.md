@@ -12,8 +12,8 @@ their raw values for provenance. All other host/recipe fields remain exact.
 Analysis verifies the recorded host; collectors also verify the live host.
 An unqualified policy is never usable.
 
-`cases` maps the 76 legacy selection cases (87 with development in v8; 86 in v3–v7) to `wall_band` B_i and
-`instruction_band` I_i; `held_out` maps all nine acceptance programs to their
+`cases` maps the 76 legacy selection cases (89 with development in v9; 87 in v8; 86 in v3–v7) to `wall_band` B_i and
+`instruction_band` I_i; `held_out` maps all 10 acceptance programs (9 in v1–v8) to their
 wall bands (v4 adds per-program I_i; see [held-out policy v4](#held-out-policy-v4)). `lanes` holds broad, sentinel, external, optional development, equal-case portfolio
 and held-out ceilings. Qualification retains joint pilot intervals, extended case intervals and source
 hashes. B_i covers A2's two observed layout estimators and global A/A median
@@ -329,7 +329,7 @@ not needed. Increasing in-process work would require it.
 ## Development policy extension
 
 Development-enabled policies additionally bind `development_manifest_sha256`
-and its exact live development inventory (10 cases in v3–v7, 11 cases in v8). Non-target programs follow the same
+and its exact live development inventory (10 cases in v3–v7, 11 cases in v8, 13 cases in v9). Non-target programs follow the same
 instruction floor/hard cap and six-layout wall-persistence rules as external
 cases. Development and the expanded equal-case portfolio each have a ceiling.
 Legacy policies remain usable without development targets. Held-out stays
@@ -384,7 +384,7 @@ The seed is frozen before that A/A and replayed by the publisher.
 grown host, so the chain cannot reuse a matrix built before the manifest grew.
 Without the four inputs the publisher requires the parent's host unchanged.
 
-## Recipe fat1, policies v7 and v8
+## Recipe fat1, policies v7, v8 and v9
 
 [iMac v7](../benchmarks/policies/imac-x86_64-rust1.95-fat1-layout-v7.json) is
 the first artifact of a different measurement recipe: `codegen-units=1`, hence
@@ -403,6 +403,18 @@ held-out cases inherited unchanged, all 86 retained v7 case bands and the
 same `fat1` recipe, `OFFSETS`, and `workers-4` schedule; see
 [T083](../tasks/archive/T083-es2015-portfolio-coverage.md) and
 [v8 qualification](../tasks/diagnostics/T083-v8-qualification/README.md)).
+
+[iMac v9](../benchmarks/policies/imac-x86_64-rust1.95-fat1-layout-v9.json)
+(`33c12b85...`) is the additive `fat1` successor to v8 (`parent_policy_sha256`
+naming v8), adding development `zod/validate` and `jsonata/transform` and
+held-out `mobx/reactions` (89 selection cases, 10 held-out cases). All 87
+retained selection case bands, all 9 retained held-out bands, and the
+`broad`/`sentinel`/`external` lane ceilings are byte-identical to v8; the
+`development` (13 cases), `portfolio` (89 cases), and `held-out` (10 cases)
+ceilings are recomputed under the same `fat1` recipe, `OFFSETS`, and
+`workers-4` schedule. Its `host` differs from v8's only in
+`manifests["benchmarks/held-out-preview.json"]` (`e867ecda...`); see
+[v9 qualification](../tasks/diagnostics/T086-v9-qualification/README.md).
 
 The recipe is part of `host_identity()`, so this is a hard boundary, not a
 successor: `load_policy(live=True)` raises `host/recipe mismatch:

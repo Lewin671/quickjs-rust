@@ -44,7 +44,7 @@ QuickJS-NG's result; they are the controls for ordinary calls and property acces
 JetStream 3 subset. Results are never an official score and an incomplete suite
 has no suite score; the metric includes process start, parsing, execution and shutdown.
 
-**Held-out** (9 cases) and **development** (10) are pinned, unmodified
+**Held-out** (10 cases) and **development** (13) are pinned, unmodified
 third-party npm libraries driven by first-party scripts: acceptance, which
 nothing ever selects work from, and selectable work, which may be profiled and
 ranked. The shared loader refuses a program both lanes pin; see

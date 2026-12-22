@@ -10,8 +10,8 @@ T018 and T022. Priority comes from an opportunity queue that is generated from a
 | Broad | 25 cases of `benchmarks/workloads/broad-micro.js`, listed in `benchmarks/manifest.json` | ns per declared operation of small single-operation loops |
 | Sentinel | 6 cases, `benchmarks/generic-sentinels-manifest.json` | ns per operation of calls and property access whose callee, receiver or key varies at run time |
 | External | 45 cases in 3 suites, `benchmarks/external-preview.json` | whole-process wall time of pinned SunSpider, Kraken and JetStream 3 subset scripts |
-| Held-out | 9 cases, `benchmarks/held-out-preview.json` | whole-process wall time of pinned third-party npm libraries that never select work |
-| Development | 10 cases, `benchmarks/development-preview.json` | whole-process wall time of pinned third-party npm libraries that may select work |
+| Held-out | 10 cases, `benchmarks/held-out-preview.json` | whole-process wall time of pinned third-party npm libraries that never select work |
+| Development | 13 cases, `benchmarks/development-preview.json` | whole-process wall time of pinned third-party npm libraries that may select work |
 
 Broad cases are answered by whichever tier admits each loop, and that changes with the engine: do not assume a tier until its
 [execution counters](benchmarking.md#execution-counters) show it runs the path under test. The six sentinels are mandatory controls for every unit.
@@ -162,7 +162,7 @@ The standing rule is in [T022](../tasks/T022-performance-priority-controller.md#
 The policy's bands bind its host/toolchain/recipe; a mismatch requires recalibration. Every calibration/formal A/A automatically follows the
 [power/continuation procedure](layout-policy-artifacts.md#precision-power-and-continuation), including diagnostic bands/K=6 at the cap. Every screen
 covers every policy case; every non-target is a control. Development-enabled policies
-add ten cases and an independent lane ceiling; legacy policies cannot admit development targets.
+add the development lane cases (13 in v9) and an independent lane ceiling; legacy policies cannot admit development targets.
 It reports `pass`, `control event`, `wall event`, `reject`, or `incomplete`, with per-case dual metrics and independent lane/portfolio gates.
 An event is incomplete evidence, not a rejection or a passing screen. For an explicit panel (both output paths must have equal-length names):
 
