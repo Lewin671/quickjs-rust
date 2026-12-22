@@ -47,6 +47,7 @@ mod maps;
 mod math;
 mod modules;
 mod named_evaluation;
+mod native_iteration;
 mod numbers;
 mod numeric_loops;
 mod objects;

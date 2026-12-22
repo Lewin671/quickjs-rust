@@ -52,6 +52,10 @@ pub(crate) struct SetData {
     entries: RefCell<Vec<Option<Value>>>,
     index: RefCell<HashMap<CollectionKey, usize>>,
     live: Cell<usize>,
+    /// Storage positions dropped from the front of `entries`. An iteration's
+    /// position counts them, so it stays ahead of entries added after the
+    /// collection was emptied.
+    released: Cell<usize>,
     object: ObjectRef,
     orphan_sweep: Cell<bool>,
 }
@@ -109,6 +113,7 @@ impl SetRef {
             entries: RefCell::new(Vec::new()),
             index: RefCell::new(HashMap::new()),
             live: Cell::new(0),
+            released: Cell::new(0),
             object,
             orphan_sweep: Cell::new(false),
         }));
@@ -254,6 +259,7 @@ impl SetRef {
 
     pub(crate) fn clear(&self) {
         self.0.index.borrow_mut().clear();
+        self.count_released();
         let mut pending = Vec::new();
         for mut value in self.0.entries.borrow_mut().drain(..).flatten() {
             super::teardown::defer_if_last(&mut value, &mut pending);
@@ -268,35 +274,25 @@ impl SetRef {
         self.0.entries.borrow().iter().flatten().cloned().collect()
     }
 
-    /// Number of storage positions, including holes left by deletion. See
-    /// [`MapRef::storage_len`](super::MapRef::storage_len) for why positions
-    /// stay stable while any value is live.
-    pub(crate) fn storage_len(&self) -> usize {
-        self.0.entries.borrow().len()
-    }
-
-    /// Reads the value at one storage position, or `None` for a hole.
-    pub(crate) fn value_at(&self, position: usize) -> Option<Value> {
-        self.0.entries.borrow().get(position)?.clone()
-    }
-
-    /// Advances from `position` in a single borrow of the backing entries,
-    /// returning `Ok((value, next_position))` for the next live entry or
-    /// `Err(storage_len)` when exhausted.
+    /// Advances from storage position `position` in a single borrow of the
+    /// backing entries, returning `Ok((value, next_position))` for the next live
+    /// entry or `Err(end)` when exhausted. See
+    /// [`MapRef::step_from`](super::MapRef::step_from) for what a position is.
     #[inline]
-    pub(crate) fn step_from(&self, mut position: usize) -> Result<(Value, usize), usize> {
+    pub(crate) fn step_from(&self, position: usize) -> Result<(Value, usize), usize> {
         let entries = self.0.entries.borrow();
-        let len = entries.len();
-        while position < len {
-            if let Some(value) = &entries[position] {
+        let released = self.0.released.get();
+        let mut slot = position.saturating_sub(released);
+        while slot < entries.len() {
+            if let Some(value) = &entries[slot] {
                 return Ok((
                     crate::bytecode::frame_bank::clone_value_fast(value),
-                    position + 1,
+                    released + slot + 1,
                 ));
             }
-            position += 1;
+            slot += 1;
         }
-        Err(len)
+        Err(released + entries.len())
     }
 
     /// Appends every live element in insertion order into `out` in one borrow.
@@ -313,8 +309,15 @@ impl SetRef {
         if self.0.live.get() != 0 {
             return;
         }
+        self.count_released();
         self.0.entries.borrow_mut().clear();
         self.0.index.borrow_mut().clear();
+    }
+
+    /// Accounts for the entries that are about to be dropped.
+    fn count_released(&self) {
+        let entries = self.0.entries.borrow().len();
+        self.0.released.set(self.0.released.get() + entries);
     }
 }
 

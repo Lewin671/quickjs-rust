@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use crate::{
     ArrayRef, Function, MapRef, NativeFunction, ObjectRef, Property, RuntimeError, Value,
     array::{for_each_iterable_value_with_env, iterable_values_with_env},
+    bytecode::{CallbackArguments, CallbackLoop, CallbackTarget, LoopStep, run_callback_loop},
     property_value, symbol,
     value::{MapIteratorKind, MapIteratorSlots},
 };
@@ -360,23 +361,41 @@ pub(crate) fn native_map_prototype_for_each(
         .get(1)
         .cloned()
         .unwrap_or(Value::undefined());
-    // Walk storage positions: an entry added by the callback lands at the end
-    // and is visited, one deleted by it becomes a hole and is skipped, and a
-    // position never moves while any entry is live. Re-deriving the cursor from
-    // a copy of the entries after each callback made `forEach` quadratic.
-    let mut position = 0;
-    while position < map.storage_len() {
-        let entry = map.entry_at(position);
-        position += 1;
-        let Some((key, value)) = entry else { continue };
-        crate::function::call_function_slice(
-            &callback,
-            this_arg.clone(),
-            &[value, key, this_value.clone()],
-            env,
-        )?;
-    }
+    let mut entries = MapEntries {
+        map: &map,
+        receiver: &this_value,
+        position: 0,
+    };
+    run_callback_loop(
+        &CallbackTarget::new(&callback, &this_arg, 3),
+        &mut entries,
+        env,
+    )?;
     Ok(Value::undefined())
+}
+
+/// `forEach` walks storage positions: an entry added by the callback lands at
+/// the end and is visited, one deleted by it becomes a hole and is skipped, and
+/// a position never moves.
+struct MapEntries<'a> {
+    map: &'a MapRef,
+    receiver: &'a Value,
+    position: usize,
+}
+
+impl CallbackLoop for MapEntries<'_> {
+    fn step(&mut self, _result: Option<Value>, arguments: &mut CallbackArguments<'_>) -> LoopStep {
+        let Ok((key, value, next)) = self.map.step_from(self.position) else {
+            return LoopStep::Leave;
+        };
+        self.position = next;
+        arguments.put(0, value);
+        arguments.put(1, key);
+        if arguments.wants(2) {
+            arguments.put(2, self.receiver.clone());
+        }
+        LoopStep::Call
+    }
 }
 
 pub(crate) fn native_map_prototype_has(
@@ -448,12 +467,12 @@ pub(crate) fn native_map_iterator_next(
 
     // The cursor is a storage position, so advancing costs one read instead of
     // a copy of every entry, and a hole left by a deletion is skipped.
-    let mut position = slots.next_index;
-    let entry = loop {
-        if position >= slots.map.storage_len() {
+    let (key, value, next) = match slots.map.step_from(slots.next_index) {
+        Ok(entry) => entry,
+        Err(end) => {
             iterator.update_map_iterator_slots(|state| {
                 state.done = true;
-                state.next_index = position;
+                state.next_index = end;
             });
             return Ok(iterator_result(
                 Value::undefined(),
@@ -461,15 +480,8 @@ pub(crate) fn native_map_iterator_next(
                 &iterator.domain(),
             ));
         }
-        let entry = slots.map.entry_at(position);
-        position += 1;
-        if let Some(entry) = entry {
-            break entry;
-        }
     };
-    iterator.update_map_iterator_slots(|state| state.next_index = position);
-
-    let (key, value) = entry;
+    iterator.update_map_iterator_slots(|state| state.next_index = next);
     let item = match slots.kind {
         MapIteratorKind::Key => key,
         MapIteratorKind::Value => value,
