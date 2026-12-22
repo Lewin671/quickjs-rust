@@ -351,3 +351,23 @@ fn bound_calls_push_direct_frames() {
     assert_eq!(counters.same_vm_frame_entries, 21);
     assert_eq!(counters.nested_vm_constructions, 1);
 }
+
+/// `apply` of a dense array or of `arguments` takes the frame a direct call takes.
+#[test]
+fn applied_lists_push_direct_frames() {
+    let (total, counters) = counted(
+        "function add(a, b) { return a + b; }
+         function forward() { return add.apply(this, arguments); }
+         function run(list) {
+             let total = 0;
+             for (let i = 0; i < 20; i++) { list[0] = i; total += add.apply(null, list) + forward(i, 1); }
+             return total;
+         }
+         run([0, 1]);",
+    );
+    assert_eq!(total, Value::number(420.0));
+    assert_eq!(counters.ordinary_call_attempts, 61);
+    assert_eq!(counters.direct_leaf_frames, 61);
+    assert_eq!(counters.generic_call_frames, 0);
+    assert_eq!(counters.nested_vm_constructions, 1);
+}

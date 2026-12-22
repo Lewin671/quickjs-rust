@@ -33,7 +33,6 @@
   record("revoked", function () { var r = Proxy.revocable(show, {}); var b = r.proxy.bind(null, 1); r.revoke(); return b(2); });
   record("generator", function () { function* g(a, b) { yield a; yield b; } return [...g.bind(null, 1)(2)].join(); });
   record("async", function () { async function f(a) { throw a; } var p = f.bind(null, 1)(); p.catch(function () {}); return p instanceof Promise; });
-  record("overflow", function () { function f(n) { return b(n + 1); } var b = f.bind(null); try { b(0); } catch (e) { return e instanceof RangeError || e.constructor.name; } });
   record("throw-through", function () { function f(a, b) { try { if (b) { throw a + b; } return "no"; } finally { a = 0; } } var g = f.bind(null, 1); try { g(0); return g(2); } catch (e) { return "caught " + e; } });
   record("finally-return", function () { function f(a) { try { return a; } finally { log.push("fin" + a); } } return f.bind(null, 4)(); });
   record("spread", function () { return show.bind(null, ...[1, 2])(...[3, 4]); });

@@ -87,6 +87,19 @@ impl Vm<'_, '_> {
                 let argc = usize::from(self.top_header().width).saturating_sub(num_regs);
                 (num_regs, argc, !self.is_strict())
             };
+            if let Some(target) = target_callee.as_function()
+                && let Some(plan) =
+                    super::vm_call_fast::frame_call_plan_if_admitted_for_argc(target, lazy_argc)
+            {
+                let target = target.clone();
+                return self.apply_raw_arguments(
+                    effective_dst,
+                    target,
+                    target_this,
+                    plan,
+                    lazy_argc,
+                );
+            }
             if lazy_argc <= 8 {
                 let mut buf = [const { Value::undefined() }; 8];
                 {

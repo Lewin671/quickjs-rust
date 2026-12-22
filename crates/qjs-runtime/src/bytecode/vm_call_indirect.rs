@@ -1,9 +1,9 @@
 //! Clean-frame pushes for calls that reach a JS function indirectly.
 //!
 //! `vm_call.rs` moves the arguments of `f(a, b)` from adjacent caller registers
-//! into the callee's window. A bound function and the forwarding natives find
-//! their arguments elsewhere, but the callee needs exactly the frame a direct
-//! call gives it. This module owns the one push they share,
+//! into the callee's window. A bound function, `Function.prototype.apply` and
+//! the forwarding natives find their arguments elsewhere, but the callee needs
+//! exactly the frame a direct call gives it. This module owns the one push they share,
 //! [`Vm::push_indirect_frame`]: the plan (`vm_call_fast.rs`) decides admission
 //! from what the callee needs, and the caller of the push says where each
 //! argument is, so no argument list is allocated.
@@ -13,10 +13,12 @@
 //! exists, arguments are only cloned or moved; no user code runs before the
 //! frame is complete.
 
-use crate::{Function, RuntimeError, Value};
+use std::rc::Rc;
+
+use crate::{Function, NativeFunction, RuntimeError, Value};
 
 use super::frame_bank::{
-    LAZY_ARGUMENTS, PREFIX, receiver_for_used_this, store_into_undefined_slot,
+    LAZY_ARGUMENTS, PREFIX, clear_slot, receiver_for_used_this, store_into_undefined_slot,
 };
 use super::frame_stack::FrameExit;
 use super::vm::Vm;
@@ -264,5 +266,102 @@ impl Vm<'_, '_> {
             );
         }
         self.settle_indirect_push(pushed).map(Some)
+    }
+
+    /// `target.apply(this, list)` with `target` in `base`, `apply` behind it
+    /// and `argc` arguments after that, when `target` is an admitted JS
+    /// function and reading `list` cannot run user code: a dense array without
+    /// holes or indexed descriptors, `null`, `undefined`, or no argument.
+    /// `None` leaves every register as it was.
+    #[inline(never)]
+    pub(super) fn try_apply_dense_array(
+        &mut self,
+        dst: u16,
+        base: u16,
+        argc: usize,
+    ) -> Result<Option<Option<FrameExit>>, RuntimeError> {
+        let is_apply = self
+            .peek_reg(base + 1)
+            .as_function()
+            .is_some_and(|function| {
+                function.native == Some(NativeFunction::FunctionPrototypeApply)
+                    && function.bound.is_none()
+                    && Rc::ptr_eq(function.creation_realm(), self.realm())
+            });
+        if !is_apply {
+            return Ok(None);
+        }
+        let Some(target) = self.peek_reg(base).as_function() else {
+            return Ok(None);
+        };
+        let count = if argc < 2 || self.peek_reg(base + 3).is_nullish() {
+            0
+        } else if let Some(count) = self
+            .peek_reg(base + 3)
+            .as_array()
+            .and_then(|array| array.with_plain_dense_elements(<[Value]>::len))
+        {
+            count
+        } else {
+            return Ok(None);
+        };
+        let Some(plan) = frame_call_plan_if_admitted_for_argc(target, count) else {
+            return Ok(None);
+        };
+        crate::diagnostics::count!(native_calls);
+        let Some(target) = self.take_reg(base).into_function() else {
+            unreachable!("checked JS function");
+        };
+        clear_slot(&mut self.regs_mut()[usize::from(base + 1)]);
+        let this_value = if argc > 0 {
+            self.take_reg(base + 2)
+        } else {
+            Value::undefined()
+        };
+        let list = if argc > 1 {
+            self.take_reg(base + 3)
+        } else {
+            Value::undefined()
+        };
+        for unused in 2..argc {
+            drop(self.take_reg(base + 2 + unused as u16));
+        }
+        let pushed = self.push_indirect_frame(dst, target, this_value, plan, count, |_, window| {
+            if let Some(array) = list.as_array() {
+                let read = array.with_plain_dense_elements(|values| window.copy(0, values));
+                debug_assert!(read.is_some(), "staging runs no user code");
+            }
+        });
+        self.settle_indirect_push(pushed).map(Some)
+    }
+
+    /// `target.apply(this_value, arguments)` from a frame whose `arguments`
+    /// object does not exist yet: the callee's arguments are read from the
+    /// caller's parameters (where a sloppy function maps them) and raw
+    /// argument tail. The caller of this has checked that nothing shadows or
+    /// replaced `arguments`, and `plan` is `target`'s plan for them.
+    pub(super) fn apply_raw_arguments(
+        &mut self,
+        dst: u16,
+        target: Function,
+        this_value: Value,
+        plan: u16,
+        argc: usize,
+    ) -> Result<Option<FrameExit>, RuntimeError> {
+        let caller = self.clone_current_bytecode();
+        let base = self.top_base();
+        let raw_base = base + usize::from(caller.reg_code.num_registers);
+        let mapped = !self.is_strict();
+        let pushed =
+            self.push_indirect_frame(dst, target, this_value, plan, argc, |callers, window| {
+                for index in 0..window.kept(argc) {
+                    let slot = match caller.mapped_argument_slot(index) {
+                        Some(slot) if mapped => base + slot,
+                        _ => raw_base + index,
+                    };
+                    window.put(index, clone_local_value(&callers[slot]));
+                }
+            });
+        self.settle_indirect_push(pushed)
     }
 }

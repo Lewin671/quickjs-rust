@@ -9,10 +9,10 @@
 //! immutably while `Context` borrows `Vm::runtime` and `storage.frames` mutably
 //! (sound because Stage 1 executes native->JS callbacks in a separate `Vm` with
 //! its own pooled `FrameStorage`). Calls whose arguments are not adjacent caller
-//! registers (bound functions, forwarded lists) push the same clean frame from
-//! `vm_call_indirect.rs`; an argument list is built only for spread calls,
-//! forwarding (`Function.prototype.call`/`apply`, `Reflect.apply`/`construct`),
-//! direct `eval`, and callees without a frame plan.
+//! registers (bound functions, `apply` of a dense array or of `arguments`) push
+//! the same clean frame from `vm_call_indirect.rs`; an argument list is built
+//! only for spread calls, `Reflect.apply`/`construct`, observable argument
+//! lists, direct `eval`, and callees without a frame plan.
 
 #[cfg(test)]
 use std::cell::Cell;
@@ -383,15 +383,18 @@ impl Vm<'_, '_> {
                         && f.native == Some(NativeFunction::FunctionPrototypeCall)
                         && Rc::ptr_eq(f.creation_realm(), self.realm())
             )
-            && matches!(self.peek_reg(base).view(), crate::ValueView::Function(_))
+            && let Some(target) = self.peek_reg(base).as_function()
         {
-            if self.try_fast_native_slice_call(
-                effective_dst,
-                Some(base + 2),
-                base,
-                base + 3,
-                argc - 1,
-            ) {
+            let is_native = target.native_entry.is_some();
+            if is_native
+                && self.try_fast_native_slice_call(
+                    effective_dst,
+                    Some(base + 2),
+                    base,
+                    base + 3,
+                    argc - 1,
+                )
+            {
                 crate::diagnostics::count!(native_calls);
                 self.write_reg(base + 1, Value::undefined());
                 return Ok(None);
@@ -449,6 +452,9 @@ impl Vm<'_, '_> {
             argc,
         )? {
             return Ok(None);
+        }
+        if let Some(exit) = self.try_apply_dense_array(effective_dst, base, argc)? {
+            return Ok(exit);
         }
         self.call_resolved_general_slow(effective_dst, base, argc)
     }

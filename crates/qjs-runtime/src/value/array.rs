@@ -785,6 +785,15 @@ impl ArrayRef {
         _env: &crate::context::Context<'_>,
         read: impl FnOnce(&[Value]) -> R,
     ) -> Option<R> {
+        self.with_plain_dense_elements(read)
+    }
+
+    /// Borrows elements `0..length` when reading each index is just a load:
+    /// fully dense storage, no hole and no indexed descriptor.
+    pub(crate) fn with_plain_dense_elements<R>(
+        &self,
+        read: impl FnOnce(&[Value]) -> R,
+    ) -> Option<R> {
         if self.0.state.has_holes_or_indexed_named() {
             return None;
         }

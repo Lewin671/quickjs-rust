@@ -79,8 +79,9 @@ generators and where the body's own variable environment can be observed. A
 direct call to a function with a rest parameter stages the raw arguments behind
 the callee's registers, as for a deferred `arguments` object, and the body's
 first operation collects them (`bytecode/vm_call_lazy_args.rs`).
-A call that reaches a JS function through a bound function pushes the same
-clean frame, with each argument placed straight into the callee's registers
+A call that reaches a JS function through a bound function, or through `apply`
+with a dense array or an unmaterialized `arguments`, pushes the same clean
+frame, with each argument placed straight into the callee's registers
 (`bytecode/vm_call_indirect.rs`).
 Host script and module evaluation establish
 a `StackPolicy` host stack anchor (`enter_host`); native/Proxy/getter/JSON/RegExp
