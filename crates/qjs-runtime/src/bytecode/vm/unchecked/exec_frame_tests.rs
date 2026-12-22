@@ -846,7 +846,7 @@ fn stage_b2_t4_unified_single_segment_and_fallback_under_miri() {
     let inputs = [3.0, 3.0, 5.0, 7.0, 4.0, 4.0];
     for (idx, ((cb, &arg), &exp)) in fns.iter().zip(&inputs).zip(&expected).enumerate() {
         let func = cb.as_function().expect("cb function");
-        let plan = crate::bytecode::frame_call_plan_if_admitted(func).unwrap_or_else(|| {
+        let plan = crate::bytecode::frame_call_plan_if_admitted(func, 1).unwrap_or_else(|| {
             let bc = func.bytecode.as_deref().unwrap();
             panic!(
                 "cb {idx} not admitted: tpl={:?} cell_slots={:?} escaping={:?} has_clear={:?} preinit={:#x} arg_slot={:?}",
@@ -962,7 +962,7 @@ fn stage_b2_self_recursive_entry_frame_segment_exit_under_miri() {
         vm.run().expect("define recExit")
     };
     let rec_fn = rec_val.as_function().expect("recExit function");
-    let plan = crate::bytecode::frame_call_plan_if_admitted(rec_fn).expect("recExit admitted");
+    let plan = crate::bytecode::frame_call_plan_if_admitted(rec_fn, 1).expect("recExit admitted");
 
     // Push an outer frame so T4 runs at `boundary_depth == 1` (`recExit` is
     // `EXEC_ENTRY_FRAME` with `EXEC_STATIC_ACTIVE` and calls itself via `CallGlobal`).

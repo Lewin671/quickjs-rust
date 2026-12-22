@@ -555,6 +555,24 @@ pub(super) fn resolve_frame_call_plan(func: &Function) -> u16 {
     plan
 }
 
+/// Whether `plan` can stage `argc` arguments inside `ExecFrame::width` (`u16`).
+/// Only `PLAN_LAZY_ARGUMENTS` frames extend their window past `num_registers`
+/// (`width = num_registers + argc`), so all other plans pass in one bit test.
+#[inline(always)]
+pub(super) fn frame_plan_fits_argc(func: &Function, plan: u16, argc: usize) -> bool {
+    if (plan & PLAN_LAZY_ARGUMENTS) == 0 {
+        return true;
+    }
+    func.bytecode
+        .as_deref()
+        .and_then(|bc| bc.frame_template())
+        .is_some_and(|tpl| {
+            usize::from(tpl.num_registers)
+                .checked_add(argc)
+                .is_some_and(|width| width <= usize::from(u16::MAX))
+        })
+}
+
 #[inline(always)]
 pub(super) fn frame_call_plan_if_admitted(func: &Function) -> Option<u16> {
     let plan = match func.frame_call_plan.get() {
@@ -566,6 +584,12 @@ pub(super) fn frame_call_plan_if_admitted(func: &Function) -> Option<u16> {
     } else {
         None
     }
+}
+
+#[inline(always)]
+pub(super) fn frame_call_plan_if_admitted_for_argc(func: &Function, argc: usize) -> Option<u16> {
+    let plan = frame_call_plan_if_admitted(func)?;
+    frame_plan_fits_argc(func, plan, argc).then_some(plan)
 }
 
 /// Returns the `FrameCallPlan` for constructing a base class or ordinary
@@ -581,6 +605,17 @@ pub(super) fn frame_construct_plan_if_admitted(func: &Function) -> Option<u16> {
     } else {
         None
     }
+}
+
+/// Returns the `FrameCallPlan` for constructing a base class or ordinary
+/// function through `FrameTemplate` when `argc` fits in `ExecFrame::width`.
+#[inline(always)]
+pub(super) fn frame_construct_plan_if_admitted_for_argc(
+    func: &Function,
+    argc: usize,
+) -> Option<u16> {
+    let plan = frame_construct_plan_if_admitted(func)?;
+    frame_plan_fits_argc(func, plan, argc).then_some(plan)
 }
 
 pub(super) enum BorrowedCalleeAction {
@@ -1069,7 +1104,7 @@ impl Vm<'_, '_> {
             let Some(func) = self.peek_reg(base).as_function() else {
                 return Ok(None);
             };
-            let Some(plan) = frame_construct_plan_if_admitted(func) else {
+            let Some(plan) = frame_construct_plan_if_admitted_for_argc(func, argc) else {
                 return Ok(None);
             };
             let Some(bytecode) = &func.bytecode else {
@@ -1079,10 +1114,6 @@ impl Vm<'_, '_> {
                 return Ok(None);
             };
             if tpl.reads_new_target() {
-                return Ok(None);
-            }
-            let lazy_args = (plan & PLAN_LAZY_ARGUMENTS) != 0;
-            if lazy_args && usize::from(tpl.num_registers) + argc > usize::from(u16::MAX) {
                 return Ok(None);
             }
             (

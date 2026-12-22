@@ -242,7 +242,7 @@ pub(crate) fn call_with_arguments(
         // calls. Bodies needing dynamic scope, suspension or a general
         // prologue retain the prepared-frame route below.
         if !is_construct {
-            if let Some(plan) = frame_call_plan_if_admitted(function) {
+            if let Some(plan) = frame_call_plan_if_admitted(function, argument_values.len()) {
                 crate::diagnostics::count!(ordinary_call_forwardings);
                 crate::diagnostics::count!(direct_leaf_frames);
                 return eval_shared_stack_direct_leaf(
@@ -286,7 +286,7 @@ pub(crate) fn call_function_slice(
     // Preserve the base callback route: admitted JS bodies never enter the
     // general dispatcher's large generator/async/prepared-frame stack frame.
     if let Some(function) = callee.as_function() {
-        if let Some(plan) = frame_call_plan_if_admitted(function) {
+        if let Some(plan) = frame_call_plan_if_admitted(function, argument_values.len()) {
             crate::diagnostics::count!(ordinary_call_attempts);
             crate::diagnostics::count!(direct_leaf_frames);
             return eval_shared_stack_direct_leaf(
@@ -413,7 +413,7 @@ pub(crate) fn call_direct_leaf_function(
         unreachable!("direct leaf predicate only accepts functions");
     };
     crate::diagnostics::count!(direct_leaf_frames);
-    if let Some(plan) = frame_call_plan_if_admitted(function) {
+    if let Some(plan) = frame_call_plan_if_admitted(function, argument_values.len()) {
         return eval_shared_stack_direct_leaf(
             callee,
             this_value,
@@ -471,7 +471,7 @@ pub(crate) fn try_construct_direct_leaf_function(
     if function.native.is_some() || function.bound.is_some() || !function.constructable {
         return None;
     }
-    let construct_plan = frame_construct_plan_if_admitted(function);
+    let construct_plan = frame_construct_plan_if_admitted(function, argument_values.len());
     let class_fields = if function.is_class_constructor {
         if construct_plan.is_none()
             && (!is_direct_construct_class(function) || !lexical_scope_admits_entry(function))

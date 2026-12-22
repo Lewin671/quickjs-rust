@@ -191,7 +191,8 @@ impl Vm<'_, '_> {
         };
         if let Some(func) = getter.as_function()
             && func.native_entry.is_none()
-            && let Some(plan) = super::super::vm_call_fast::frame_call_plan_if_admitted(func)
+            && let Some(plan) =
+                super::super::vm_call_fast::frame_call_plan_if_admitted_for_argc(func, 0)
         {
             self.runtime
                 .stack_policy

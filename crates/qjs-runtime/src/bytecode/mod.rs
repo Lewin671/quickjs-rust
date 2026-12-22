@@ -257,13 +257,13 @@ pub(crate) fn eval_call_bytecode(
 }
 
 #[inline(always)]
-pub(crate) fn frame_call_plan_if_admitted(func: &crate::Function) -> Option<u16> {
-    vm_call_fast::frame_call_plan_if_admitted(func)
+pub(crate) fn frame_call_plan_if_admitted(func: &crate::Function, argc: usize) -> Option<u16> {
+    vm_call_fast::frame_call_plan_if_admitted_for_argc(func, argc)
 }
 
 #[inline(always)]
-pub(crate) fn frame_construct_plan_if_admitted(func: &crate::Function) -> Option<u16> {
-    vm_call_fast::frame_construct_plan_if_admitted(func)
+pub(crate) fn frame_construct_plan_if_admitted(func: &crate::Function, argc: usize) -> Option<u16> {
+    vm_call_fast::frame_construct_plan_if_admitted_for_argc(func, argc)
 }
 
 pub(crate) fn eval_shared_stack_direct_leaf(

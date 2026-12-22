@@ -770,3 +770,38 @@ fn array_patterns_do_not_step_an_exhausted_iterator() {
         Ok(Value::string("1,,d,0/2".into()))
     );
 }
+
+#[test]
+fn large_argument_counts_fall_back_on_host_and_proxy_forwarding() {
+    let source = "
+        var a = Array(65540).fill(1);
+        function f(...r) { return r.length; }
+        function F(...r) { this.len = r.length; }
+        class C { constructor(...r) { this.len = r.length; } }
+        class CF { x = 2; constructor(...r) { this.len = r.length + this.x; } }
+        var b = Array(65530).fill(1);
+        function wide(p0, p1, p2, p3, p4, ...r) {
+            let x0 = 1, x1 = 2, x2 = 3, x3 = 4;
+            return r.length + p0 + x0 + x1 + x2 + x3;
+        }
+        [
+            (new Proxy(f, {}))(...a),
+            (new Proxy(Reflect.construct, {}))(F, a).len,
+            (new Proxy(Reflect.construct, {}))(C, a).len,
+            (new Proxy(Reflect.construct, {}))(CF, a).len,
+            new (new Proxy(F, {}))(...a).len,
+            new (new Proxy(C, {}))(...a).len,
+            (new Proxy(Function.prototype.apply, {})).call(f, null, a),
+            (new Proxy(Function.prototype.call, {})).call(f, null, ...a),
+            (new Proxy(Reflect.apply, {}))(f, null, a),
+            (new Proxy(f.bind(null, 1, 2), {}))(...a),
+            (new Proxy(wide, {}))(...b),
+        ].join(',');
+    ";
+    assert_eq!(
+        eval(source),
+        Ok(Value::string(
+            "65540,65540,65540,65542,65540,65540,65540,65540,65540,65542,65536".into()
+        ))
+    );
+}
