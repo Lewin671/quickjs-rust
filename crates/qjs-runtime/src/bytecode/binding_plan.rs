@@ -22,6 +22,8 @@ pub(super) enum InitialSlot {
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct ParameterInfo {
+    /// The list is simple, or the body has no list at all.
+    pub(super) simple: bool,
     pub(super) direct_seedable: bool,
     pub(super) rest_slot: Option<usize>,
     pub(super) mapped_slots: Box<[Option<usize>]>,
@@ -30,6 +32,7 @@ pub(super) struct ParameterInfo {
 impl ParameterInfo {
     pub(super) fn compile(bytecode: &Bytecode, params: &FunctionParams) -> Self {
         Self {
+            simple: params.is_simple(),
             mapped_slots: bytecode
                 .parameter_slots()
                 .iter()
@@ -203,6 +206,7 @@ impl BindingPlan {
             arguments_slot: None,
             arguments_body_copy: None,
             parameters: ParameterInfo {
+                simple: true,
                 direct_seedable: bytecode.parameter_slots().is_empty(),
                 ..ParameterInfo::default()
             },

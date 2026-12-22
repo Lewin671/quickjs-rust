@@ -916,34 +916,7 @@ impl Bytecode {
             .binding_plan
             .compute_preinit_non_tdz_slots(&code, &bytecode.locals, is_generator);
         bytecode.cached_authoritative_mask_clean = bytecode.compute_authoritative_mask_clean();
-        let elide_prologue_end = !is_generator
-            && bytecode.binding_plan.arguments_body_copy.is_none()
-            && bytecode
-                .binding_plan
-                .prologue_end
-                .is_some_and(|prologue_pc| {
-                    // Decided on pre-lowering pcs while `enter_function_body`
-                    // reads the lowered pc. Safe because an unsplit body has
-                    // `variable_target == 0` in every scope, so a peephole that
-                    // skips the op after the prologue cannot change the answer.
-                    // When `prologue_pc == 0`, zero ops execute between frame
-                    // entry and `FunctionPrologueEnd`, so frame-entry
-                    // `link_frame_write_capabilities` already saw the exact
-                    // same `local_upvalues` and `enter_function_body` is a no-op.
-                    let body_var_target_zero = bytecode
-                        .binding_plan
-                        .pc_scopes
-                        .get(prologue_pc + 1)
-                        .is_none_or(|scope| {
-                            bytecode.binding_plan.scopes[scope.0].variable_target.0 == 0
-                        });
-                    let no_prologue_write_link = prologue_pc == 0
-                        || bytecode.parameter_slots.is_empty()
-                        || !bytecode.cached_creates_capturing_closures;
-                    body_var_target_zero
-                        && no_prologue_write_link
-                        && (!bytecode.cached_contains_direct_eval || prologue_pc == 0)
-                });
+        let elide_prologue_end = !is_generator && bytecode.prologue_end_is_unobservable();
         let static_proof = super::reg_lower::StaticLocalProof::compute(
             &bytecode.locals,
             &bytecode.binding_plan,
@@ -970,6 +943,41 @@ impl Bytecode {
             || !bytecode.reg_code.templates.is_empty();
         bytecode.frame_template = FrameTemplate::compute(&bytecode);
         bytecode
+    }
+
+    /// Whether `enter_function_body` would change nothing anyone can see.
+    ///
+    /// It selects the body's variable environment, which only a direct `eval`
+    /// or `with` in this body or below it can tell from the parameter
+    /// environment; it copies the parameters' `arguments` to a body `var`; and
+    /// it links the write capabilities of cells created since frame entry. Only
+    /// a closure in a parameter initializer creates one, and
+    /// `binding_writes::finish` grants none to a list that is not simple.
+    fn prologue_end_is_unobservable(&self) -> bool {
+        let plan = &self.binding_plan;
+        let Some(prologue_pc) = plan.prologue_end else {
+            return false;
+        };
+        if plan.arguments_body_copy.is_some() {
+            return false;
+        }
+        if plan.dynamic_scope_tree {
+            // Decided on pre-lowering pcs while `enter_function_body` reads the
+            // lowered pc. Safe because an unsplit body has `variable_target ==
+            // 0` in every scope, so a peephole that skips the op after the
+            // prologue cannot change the answer.
+            let split = plan
+                .pc_scopes
+                .get(prologue_pc + 1)
+                .is_some_and(|scope| plan.scopes[scope.0].variable_target.0 != 0);
+            if split || self.cached_contains_direct_eval && prologue_pc != 0 {
+                return false;
+            }
+        }
+        prologue_pc == 0
+            || self.parameter_slots.is_empty()
+            || !self.cached_creates_capturing_closures
+            || !plan.parameters.simple
     }
 
     #[inline(always)]

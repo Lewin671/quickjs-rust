@@ -7,9 +7,8 @@
 //! `num_locals + d`. No `Vec<Op>` interpreter remains at runtime.
 //!
 //! `Op::FunctionPrologueEnd` is omitted during lowering whenever the function
-//! is not a generator and `enter_function_body` has provably no work
-//! (no parameter-closure capability linking, no `arguments_body_copy`, and no
-//! split parameter/body variable target).
+//! is not a generator and `enter_function_body` would change nothing anyone can
+//! see (`Bytecode::prologue_end_is_unobservable`).
 
 use std::rc::Rc;
 

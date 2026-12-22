@@ -502,10 +502,15 @@ impl Compiler {
                 self.parameter_slot(&name);
             }
         }
-        if non_simple_params {
-            self.snapshot_non_simple_parameter_arguments(params)?;
+        let snapshot = non_simple_params && self.initializer_may_read_unbound_parameter(params);
+        if snapshot {
+            self.snapshot_parameter_arguments(params)?;
         }
-        self.compile_parameter_bindings(params, non_simple_params)?;
+        self.compile_parameter_bindings(params, snapshot)?;
+        #[cfg(debug_assertions)]
+        if !snapshot {
+            self.assert_parameters_bound_before_use(params);
+        }
         // Mark the end of parameter instantiation: generators run the prologue
         // synchronously at the call and suspend here; others skip past it.
         self.emit(Op::FunctionPrologueEnd);

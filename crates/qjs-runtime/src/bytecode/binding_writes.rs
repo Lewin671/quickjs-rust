@@ -4,12 +4,12 @@ use super::{binding_captures::CaptureRoute, ir::Bytecode, ir_class::*};
 use crate::binding::{BindingCell, BindingKind, WritePolicy};
 use std::rc::Rc;
 
-pub(super) fn finish(body: &mut Bytecode, params: Option<&qjs_ast::FunctionParams>) {
+pub(super) fn finish(body: &mut Bytecode) {
     if !body.creates_closures()
         || body.global_scope
         || body.is_direct_eval_code()
         || body.binding_plan.dynamic_scope_tree
-        || !params.is_none_or(qjs_ast::FunctionParams::is_simple)
+        || !body.binding_plan.parameters.simple
     {
         return;
     }
