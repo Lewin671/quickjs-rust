@@ -130,3 +130,9 @@ the `compare-qjs` fixtures `protected-region-*`, `parameter-prologue-semantics`,
   ranges than the packed encoding holds were not cleared on return, so a later
   callback read a stale value from a hoisted `var`. Present since Wave 11
   (`47e75965`), so releases `v0.1.0` to `v0.1.5` have it.
+- 2026-12-22: verifying Stage P exposed three more defects on `main`, fixed
+  there separately with tests: a host-entered frame with captured cells lost its
+  initialized `let` bindings after a call that popped back into it (which
+  releases have it was not checked), `arguments[i]` beyond the declared parameters
+  was lost after an unwind, and an array pattern stepped an iterator that had
+  already reported done.
