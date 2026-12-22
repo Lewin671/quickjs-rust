@@ -14,10 +14,11 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import platform
 from pathlib import Path
 
 from .development import MANIFEST_PATH, opportunity_ids
-from .layout_identity import digest, write_json, same_node
+from .layout_identity import OFFSETS, digest, host_identity, write_json, same_node
 from .layout_policy import analyze, load_policy, rows, selection_lanes
 from .layout_power import precision_record
 
@@ -93,6 +94,23 @@ def qualify(parent, seed, pilot, formal, extensions=None, formal_extensions=None
     return policy
 
 
+def _original_host_matches(orig_host, parent):
+    """Compare portfolio-a2's host against the parent's, allowing only held-out growth."""
+    if orig_host == parent['host']:
+        return True
+    if 'held_out_evidence' not in parent:
+        return False
+    from .layout_held_out_policy import HELD_OUT_MANIFEST
+    orig_manifests = orig_host.get('manifests') if isinstance(orig_host, dict) else None
+    parent_manifests = parent['host'].get('manifests') if isinstance(parent.get('host'), dict) else None
+    if (not isinstance(orig_manifests, dict) or not isinstance(parent_manifests, dict)
+            or HELD_OUT_MANIFEST not in orig_manifests or HELD_OUT_MANIFEST not in parent_manifests):
+        return False
+    compared = copy.deepcopy(orig_host)
+    compared['manifests'][HELD_OUT_MANIFEST] = parent_manifests[HELD_OUT_MANIFEST]
+    return compared == parent['host']
+
+
 def replay_original(parent, path):
     """Per-case A/A medians of the parent's original A2, after proving it is the parent's evidence."""
     from .case_schedule import require_same
@@ -103,7 +121,7 @@ def replay_original(parent, path):
         orig_hash = json.loads(path.read_text())['source']['variants'][0]['sha256']
         orig_packet, orig_raw = replay(path, orig_hash, 'portfolio')
         require_same(parent, orig_packet)
-        if orig_packet['host'] != parent['host'] or not same_node(orig_packet['host_node'], parent['host_node']):
+        if not _original_host_matches(orig_packet['host'], parent) or not same_node(orig_packet['host_node'], parent['host_node']):
             raise ValueError('original A2 host mismatch')
         return original_metrics(orig_raw)
     original_seed = json.loads((Path(__file__).parent / 'tests/fixtures/layout-policy/a2-bands.json').read_text())
@@ -136,18 +154,24 @@ def main():
     growth = [args.held_out_seed, args.held_out_a2, args.held_out_aa, args.held_out_qualification_aa]
     if (any(growth) or args.held_out_continuation) and not all(growth):
         raise ValueError('held-out growth needs its seed, A2, band-source A/A and qualification A/A')
-    # The manifest on disk already carries the case this successor adds, so the
-    # parent's recorded development digest cannot match it. qualify() below
-    # checks the successor relation instead: the new case set must be the
-    # parent's unioned with the live inventory, with retained bands unchanged.
-    parent = load_policy(args.parent_policy, args.parent_sha256, live_development=False)
+    # The manifest on disk already carries the cases this successor adds, so the
+    # parent's recorded development digest (and, on held-out growth, its
+    # held-out manifest digest in host_identity) cannot match disk. For
+    # held-out growth we load with live=False and verify offsets, host_node and
+    # grown_host(parent['host']) == host_identity() explicitly below; qualify()
+    # and extend() check the additive successor relations.
+    parent = load_policy(args.parent_policy, args.parent_sha256, live=not all(growth), live_development=False)
     host = parent['host']
     if all(growth):
         from .layout_policy import HELD_OUT_RULE
         from .layout_held_out_policy import grown_host
         if parent.get('held_out_rule') != HELD_OUT_RULE:
             raise ValueError('held-out growth needs a parent with the six-layout persistence rule')
+        if parent.get('offsets') != list(OFFSETS):
+            raise ValueError('layout policy offsets mismatch')
         host = grown_host(host)
+        if host != host_identity() or not same_node(parent.get('host_node'), platform.node()):
+            raise ValueError('layout policy host/recipe mismatch: recalibration required')
     seed = json.loads(args.seed.read_text())
     from .layout_development_a2 import replay, bands
     a2, raw = replay(args.a2, seed['calibration_binary_sha256'])

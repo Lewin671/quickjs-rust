@@ -229,9 +229,16 @@ class PublisherDryRunTests(unittest.TestCase):
         (folder / 'screen.json').write_text(name)
         return folder / 'screen.json'
 
-    def run_main(self, root, fixture, *, growth_args=True, host=None, held_pilot_host=None, tamper=None,
-                 same_aa=False, attestation_host=None):
-        ids, parent, host = fixture['ids'], fixture['parent'], host or fixture['host']
+    def run_main(self, root, fixture, *, growth_args=True, host=None, live_host=None, live_node='iMac.local',
+                 held_pilot_host=None, tamper=None, same_aa=False, attestation_host=None, parent_override=None):
+        ids = fixture['ids']
+        parent = parent_override if parent_override is not None else fixture['parent']
+        host = host or fixture['host']
+        live_host = live_host if live_host is not None else host
+        parent_path = fixture['parent_path']
+        if parent_override is not None:
+            parent_path = root / f'parent-{len(list(root.glob("parent-*.json")))}.json'
+            parent_path.write_text(json.dumps(parent))
         att = root / 'attestation.json'
         att.write_text(json.dumps({'node': 'iMac.local', 'host': attestation_host or host, 'started_at': 100.0}))
         load_path = root / 'load.log'
@@ -258,7 +265,7 @@ class PublisherDryRunTests(unittest.TestCase):
         by_path = {dev_pilot_path: dev_pilot, band_aa: band_pilot, qual_aa: held_pilot}
         held_raw_value = held_raw(.0003)
         out = root / f'v9-{len(list(root.glob("v9-*.json")))}.json'
-        argv = ['prog', '--parent-policy', str(fixture['parent_path']), '--parent-sha256', digest(fixture['parent_path']),
+        argv = ['prog', '--parent-policy', str(parent_path), '--parent-sha256', digest(parent_path),
                 '--seed', str(fixture['seed_path']), '--a2', str(fixture['a2_path']), '--original-a2', str(fixture['orig']),
                 '--portfolio', str(dev_pilot_path), '--formal-bundle', str(bundle_dir), '--formal-revision', 'c' * 40,
                 '--host-attestation', str(att), '--formal-load-log', str(load_path), '--output', str(out)]
@@ -266,7 +273,7 @@ class PublisherDryRunTests(unittest.TestCase):
         if growth_args:
             with patch('tools.benchmark.layout_development_a2.replay', side_effect=self.replayer(fixture, packets, held_raw_value)), \
                  patch('tools.benchmark.layout_qualification.replay_calibration', side_effect=lambda p, sha: by_path[p]):
-                seed = growth.growth_inputs(parent, digest(fixture['parent_path']), held_a2, original_metrics(fixture['portfolio_raw']),
+                seed = growth.growth_inputs(parent, digest(parent_path), held_a2, original_metrics(fixture['portfolio_raw']),
                                             digest(fixture['orig']), fixture['dev_raw'], digest(fixture['a2_path']), band_aa, IMAGE, host)
             if tamper:
                 tamper(seed)
@@ -275,7 +282,9 @@ class PublisherDryRunTests(unittest.TestCase):
                      '--held-out-aa', str(band_aa), '--held-out-qualification-aa', str(qual_aa)]
         replay = self.replayer(fixture, packets, held_raw_value)
         with patch('sys.argv', argv), \
-             patch.object(qualification, 'load_policy', return_value=parent), \
+             patch('tools.benchmark.layout_policy.host_identity', return_value=live_host), \
+             patch.object(qualification, 'host_identity', return_value=live_host), \
+             patch('platform.node', return_value=live_node), \
              patch('tools.benchmark.layout_development_a2.replay', side_effect=replay), \
              patch('tools.benchmark.layout_qualification.replay_calibration', side_effect=lambda p, sha: by_path[p]), \
              patch('tools.benchmark.pair_disturbance.verify_formal_load'), patch('tools.benchmark.bundle.verify'), \
@@ -337,7 +346,61 @@ class PublisherDryRunTests(unittest.TestCase):
             self.assertNotIn('held_out_evidence', published)
             # The parent's host is the only acceptable one when held-out does not grow.
             with self.assertRaisesRegex(ValueError, 'host mismatch'):
-                self.run_main(root, fixture, growth_args=False, host=fixture['host'], attestation_host=fixture['host'])
+                self.run_main(root, fixture, growth_args=False, host=fixture['host'],
+                              live_host=fixture['parent']['host'], attestation_host=fixture['host'])
+            with self.assertRaisesRegex(ValueError, 'host/recipe mismatch'):
+                self.run_main(root, fixture, growth_args=False, host=fixture['host'],
+                              live_host=fixture['host'], attestation_host=fixture['host'])
+
+    def test_growth_enforces_live_offsets_node_and_host_through_real_load_policy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fixture = self.build(root)
+            bad_offsets = copy.deepcopy(fixture['parent'])
+            bad_offsets['offsets'] = [0, 16, 64, 240, 512, 1008]
+            with self.assertRaisesRegex(ValueError, 'offsets mismatch'):
+                self.run_main(root, fixture, parent_override=bad_offsets)
+            with self.assertRaisesRegex(ValueError, 'host/recipe mismatch'):
+                self.run_main(root, fixture, live_node='OtherHost.lan')
+            with self.assertRaisesRegex(ValueError, 'host/recipe mismatch'):
+                self.run_main(root, fixture, live_host=fixture['parent']['host'])
+            drifted_live = copy.deepcopy(fixture['host'])
+            drifted_live['manifests']['benchmarks/manifest.json'] = 'other'
+            with self.assertRaisesRegex(ValueError, 'host/recipe mismatch'):
+                self.run_main(root, fixture, live_host=drifted_live)
+
+    def test_replay_original_accepts_held_out_grown_parent_and_rejects_other_drift(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fixture = self.build(root)
+            code, out = self.run_main(root, fixture)
+            self.assertEqual(code, 0)
+            published = json.loads(out.read_text())
+            orig_packet = {'host': copy.deepcopy(fixture['parent']['host']), 'host_node': 'iMac.lan',
+                           'measurement_schedule': published['measurement_schedule']}
+            with patch('tools.benchmark.layout_development_a2.replay',
+                       return_value=(orig_packet, fixture['portfolio_raw'])):
+                replayed = qualification.replay_original(published, fixture['orig'])
+            self.assertEqual(len(replayed['cases']), len({n for _, n in fixture['portfolio_raw']}))
+            # Without held_out_evidence, even held-out manifest drift is refused.
+            without_growth = copy.deepcopy(published)
+            without_growth.pop('held_out_evidence')
+            with patch('tools.benchmark.layout_development_a2.replay',
+                       return_value=(orig_packet, fixture['portfolio_raw'])), \
+                 self.assertRaisesRegex(ValueError, 'original A2 host mismatch'):
+                qualification.replay_original(without_growth, fixture['orig'])
+            # Any drift outside benchmarks/held-out-preview.json stays refused.
+            drifted = copy.deepcopy(orig_packet)
+            drifted['host']['manifests']['benchmarks/manifest.json'] = 'different'
+            with patch('tools.benchmark.layout_development_a2.replay',
+                       return_value=(drifted, fixture['portfolio_raw'])), \
+                 self.assertRaisesRegex(ValueError, 'original A2 host mismatch'):
+                qualification.replay_original(published, fixture['orig'])
+            wrong_node = {**orig_packet, 'host_node': 'OtherHost.lan'}
+            with patch('tools.benchmark.layout_development_a2.replay',
+                       return_value=(wrong_node, fixture['portfolio_raw'])), \
+                 self.assertRaisesRegex(ValueError, 'original A2 host mismatch'):
+                qualification.replay_original(published, fixture['orig'])
 
     def test_growth_rejects_wrong_host_missing_evidence_and_unfrozen_seed(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -359,7 +422,7 @@ class PublisherDryRunTests(unittest.TestCase):
             old_rule = copy.deepcopy(fixture['parent'])
             old_rule.pop('held_out_rule')
             with self.assertRaisesRegex(ValueError, 'persistence rule'):
-                self.run_main(root, {**fixture, 'parent': old_rule})
+                self.run_main(root, fixture, parent_override=old_rule)
         for dropped in ('--held-out-a2', '--held-out-aa', '--held-out-qualification-aa', '--held-out-seed'):
             with patch('sys.argv', ['prog'] + sum(
                     ([flag, 'x'] for flag in ('--parent-policy', '--parent-sha256', '--seed', '--a2', '--original-a2',
