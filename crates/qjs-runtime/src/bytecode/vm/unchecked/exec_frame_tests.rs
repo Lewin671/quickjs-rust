@@ -1012,6 +1012,34 @@ fn stage_b2_self_recursive_entry_frame_segment_exit_under_miri() {
     assert_eq!(direct_out, Ok(Value::number(13.0)));
 }
 
+/// Raw arguments staged on a frame with and without inline cells, taken by the
+/// rest array; and finalizers entered normally, by `return` and by a throw.
+#[test]
+fn rest_and_finalizer_frames_under_miri() {
+    let (out, _, _) = eval_under_miri(
+        r#"
+        function rest(...r) { return r.length + r[0].v; }
+        function both(a, ...r) { const get = () => r[1].v + a; r[2] = 1; return get(); }
+        function New(...r) { this.n = r[1].v; }
+        function fin(x) { try { if (x.v === 2) throw x; return x; } finally { x.w = 1; } }
+        function run(n) {
+            let s = 0;
+            const o = { m(a, ...r) { return () => r[0].v + a; } };
+            for (let i = 0; i < n; i++) {
+                const v = { v: i };
+                s += rest(v, v) + both(i, v, { v: 1 }) + new New(v, v).n + o.m(1, v)();
+                try { s += fin(v).w; } catch (e) { s += e.v * 100; }
+            }
+            return s;
+        }
+        run(4);
+        "#,
+        64,
+    );
+    // Per i: (2+i) + (1+i) + i + (i+1) + (1, or 200 for i == 2).
+    assert_eq!(out, Ok(Value::number(243.0)));
+}
+
 #[test]
 fn stage_b2_lazy_arguments_non_simple_default_params_unmapped_under_miri() {
     // Regression for P0-2: sloppy functions with non-simple (default)
