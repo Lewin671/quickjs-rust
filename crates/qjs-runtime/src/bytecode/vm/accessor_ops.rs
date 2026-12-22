@@ -4,11 +4,11 @@
 //! instead of calling it. The opcode then pushes the accessor's clean frame, and
 //! its return continues the caller, so no nested `Vm` runs. That is possible
 //! only where the frame's return value is the whole remaining effect of the
-//! opcode: a getter whose destination is a plain register, and a setter whose
-//! result is discarded. A destination that is a captured, constant or
-//! uninitialized local is assigned after the getter returns, and an assignment
-//! used as a value yields the assigned value; those run the accessor to
-//! completion first ([`Vm::run_accessor`]).
+//! opcode. A setter's result is always discarded: the value of the assignment
+//! is the assigned one, which its temporary receives before the setter runs. A
+//! getter's destination must be a plain register; a captured, constant or
+//! uninitialized local is assigned after the getter returned, so that getter
+//! runs to completion first ([`Vm::run_getter`]).
 
 use super::super::frame_stack::FrameExit;
 use super::super::vm_call_fast::frame_call_plan_if_admitted_for_argc;
@@ -92,12 +92,8 @@ impl Vm<'_, '_> {
         ordinary_chain_accessor(object, key)
     }
 
-    /// Calls `call` in a nested `Vm` and returns its result.
-    fn run_accessor(
-        &mut self,
-        call: AccessorCall,
-        arguments: &[Value],
-    ) -> Result<Value, RuntimeError> {
+    /// Calls a getter in a nested `Vm` and returns its result.
+    fn run_getter(&mut self, call: AccessorCall) -> Result<Value, RuntimeError> {
         self.runtime
             .stack_policy
             .check_call_entry_in_realm(self.realm())?;
@@ -107,7 +103,7 @@ impl Vm<'_, '_> {
             Value::function(call.function),
             call.receiver,
             None,
-            arguments,
+            &[],
             self.runtime,
             call.plan,
             false,
@@ -150,7 +146,7 @@ impl Vm<'_, '_> {
             );
             return self.settle_indirect_push(pushed);
         }
-        let result = self.run_accessor(call, &[]);
+        let result = self.run_getter(call);
         if let Some(value) = self.handle_runtime_result(result)? {
             self.write_dst_or_assign(dst, value, assign_dst)?;
         }
@@ -172,7 +168,10 @@ impl Vm<'_, '_> {
                 }
                 Ok(None)
             }
-            PropertyWrite::Setter(call, value) if discard => {
+            PropertyWrite::Setter(call, value) => {
+                if !discard {
+                    self.write_reg(dst, value.clone());
+                }
                 let pushed = self.push_indirect_frame(
                     NO_REG,
                     call.function,
@@ -182,13 +181,6 @@ impl Vm<'_, '_> {
                     |_, window| window.put(0, value),
                 );
                 self.settle_indirect_push(pushed)
-            }
-            PropertyWrite::Setter(call, value) => {
-                let result = self.run_accessor(call, std::slice::from_ref(&value));
-                if self.handle_runtime_result(result)?.is_some() {
-                    self.write_reg(dst, value);
-                }
-                Ok(None)
             }
         }
     }

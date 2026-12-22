@@ -259,3 +259,15 @@ fn super_bodies_keep_arguments_closures_and_unwinding() {
         "k12k12,k4,kk,z,true",
     );
 }
+
+#[test]
+fn a_setters_error_keeps_the_target_of_the_assignment() {
+    check(
+        "var o = { set x(v) { throw v; } }, kept = 'kept', out = [];
+         for (var i = 0; i < 4; i++) {
+             try { kept = (o.x = i); } catch (e) { out.push(kept + e); }
+         }
+         out.join();",
+        "kept0,kept1,kept2,kept3",
+    );
+}
