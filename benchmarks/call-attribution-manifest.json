@@ -1,0 +1,746 @@
+{
+  "build_recipes": [
+    {
+      "allocator": "system",
+      "build_mode": "release",
+      "engine_identity": "qjs-rust",
+      "features": [],
+      "flags": [
+        "-Cllvm-args=-align-all-functions=4",
+        "-Csymbol-mangling-version=v0"
+      ],
+      "host_features": "target-default",
+      "lto": "off",
+      "strip": "none",
+      "target": "aarch64-apple-darwin",
+      "toolchain": "rustc 1.95.0 (59807616e 2026-04-14); cargo 1.95.0 (f2d3ce0bd 2026-03-21); LLVM 22.1.2"
+    },
+    {
+      "allocator": "system",
+      "build_mode": "release",
+      "engine_identity": "quickjs-ng",
+      "features": [],
+      "flags": [
+        "-DCMAKE_BUILD_TYPE=Release",
+        "-DBUILD_QJS_LIBC=ON"
+      ],
+      "host_features": "target-default",
+      "lto": "off",
+      "strip": "none",
+      "target": "arm64-apple-darwin25.5.0",
+      "toolchain": "Homebrew clang version 21.1.8"
+    }
+  ],
+  "cases": [
+    {
+      "checksum": {
+        "factor": 1,
+        "model": "zero_based_triangular_plus_linear"
+      },
+      "critical": false,
+      "family": "controls",
+      "id": "empty_loop",
+      "measurement": {
+        "calibration_safety_factor": 1.25,
+        "initial_iterations": 16,
+        "max_iterations": 100000000,
+        "min_window_ms": 250,
+        "startup_max_fraction": 0.02,
+        "timeout_seconds": 30,
+        "warmup_runs": 1
+      },
+      "operations_per_iteration": 1,
+      "workload": "benchmarks/workloads/call-attribution.js",
+      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+    },
+    {
+      "checksum": {
+        "factor": 1,
+        "model": "zero_based_triangular_plus_linear"
+      },
+      "critical": false,
+      "family": "controls",
+      "id": "plain_call",
+      "measurement": {
+        "calibration_safety_factor": 1.25,
+        "initial_iterations": 16,
+        "max_iterations": 100000000,
+        "min_window_ms": 250,
+        "startup_max_fraction": 0.02,
+        "timeout_seconds": 30,
+        "warmup_runs": 1
+      },
+      "operations_per_iteration": 1,
+      "workload": "benchmarks/workloads/call-attribution.js",
+      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+    },
+    {
+      "checksum": {
+        "factor": 1,
+        "model": "zero_based_triangular_plus_linear"
+      },
+      "critical": false,
+      "family": "controls",
+      "id": "method_call",
+      "measurement": {
+        "calibration_safety_factor": 1.25,
+        "initial_iterations": 16,
+        "max_iterations": 100000000,
+        "min_window_ms": 250,
+        "startup_max_fraction": 0.02,
+        "timeout_seconds": 30,
+        "warmup_runs": 1
+      },
+      "operations_per_iteration": 1,
+      "workload": "benchmarks/workloads/call-attribution.js",
+      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+    },
+    {
+      "checksum": {
+        "factor": 2144,
+        "model": "linear"
+      },
+      "critical": false,
+      "family": "controls",
+      "id": "index_loop_call",
+      "measurement": {
+        "calibration_safety_factor": 1.25,
+        "initial_iterations": 16,
+        "max_iterations": 5000000,
+        "min_window_ms": 250,
+        "startup_max_fraction": 0.02,
+        "timeout_seconds": 30,
+        "warmup_runs": 1
+      },
+      "operations_per_iteration": 64,
+      "workload": "benchmarks/workloads/call-attribution.js",
+      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+    },
+    {
+      "checksum": {
+        "factor": 1,
+        "model": "zero_based_triangular_plus_linear"
+      },
+      "critical": false,
+      "family": "exception",
+      "id": "try_in_loop",
+      "measurement": {
+        "calibration_safety_factor": 1.25,
+        "initial_iterations": 16,
+        "max_iterations": 100000000,
+        "min_window_ms": 250,
+        "startup_max_fraction": 0.02,
+        "timeout_seconds": 30,
+        "warmup_runs": 1
+      },
+      "operations_per_iteration": 1,
+      "workload": "benchmarks/workloads/call-attribution.js",
+      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+    },
+    {
+      "checksum": {
+        "factor": 1,
+        "model": "zero_based_triangular_plus_linear"
+      },
+      "critical": false,
+      "family": "exception",
+      "id": "try_in_callee",
+      "measurement": {
+        "calibration_safety_factor": 1.25,
+        "initial_iterations": 16,
+        "max_iterations": 100000000,
+        "min_window_ms": 250,
+        "startup_max_fraction": 0.02,
+        "timeout_seconds": 30,
+        "warmup_runs": 1
+      },
+      "operations_per_iteration": 1,
+      "workload": "benchmarks/workloads/call-attribution.js",
+      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+    },
+    {
+      "checksum": {
+        "factor": 2,
+        "model": "zero_based_triangular_plus_linear"
+      },
+      "critical": false,
+      "family": "exception",
+      "id": "finally_in_callee",
+      "measurement": {
+        "calibration_safety_factor": 1.25,
+        "initial_iterations": 16,
+        "max_iterations": 100000000,
+        "min_window_ms": 250,
+        "startup_max_fraction": 0.02,
+        "timeout_seconds": 30,
+        "warmup_runs": 1
+      },
+      "operations_per_iteration": 1,
+      "workload": "benchmarks/workloads/call-attribution.js",
+      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+    },
+    {
+      "checksum": {
+        "factor": 1,
+        "model": "zero_based_triangular_plus_linear"
+      },
+      "critical": false,
+      "family": "exception",
+      "id": "throw_catch",
+      "measurement": {
+        "calibration_safety_factor": 1.25,
+        "initial_iterations": 16,
+        "max_iterations": 100000000,
+        "min_window_ms": 250,
+        "startup_max_fraction": 0.02,
+        "timeout_seconds": 30,
+        "warmup_runs": 1
+      },
+      "operations_per_iteration": 1,
+      "workload": "benchmarks/workloads/call-attribution.js",
+      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+    },
+    {
+      "checksum": {
+        "factor": 1,
+        "model": "zero_based_triangular_plus_linear"
+      },
+      "critical": false,
+      "family": "parameters",
+      "id": "default_param",
+      "measurement": {
+        "calibration_safety_factor": 1.25,
+        "initial_iterations": 16,
+        "max_iterations": 100000000,
+        "min_window_ms": 250,
+        "startup_max_fraction": 0.02,
+        "timeout_seconds": 30,
+        "warmup_runs": 1
+      },
+      "operations_per_iteration": 1,
+      "workload": "benchmarks/workloads/call-attribution.js",
+      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+    },
+    {
+      "checksum": {
+        "factor": 1,
+        "model": "zero_based_triangular_plus_linear"
+      },
+      "critical": false,
+      "family": "parameters",
+      "id": "destructured_param",
+      "measurement": {
+        "calibration_safety_factor": 1.25,
+        "initial_iterations": 16,
+        "max_iterations": 100000000,
+        "min_window_ms": 250,
+        "startup_max_fraction": 0.02,
+        "timeout_seconds": 30,
+        "warmup_runs": 1
+      },
+      "operations_per_iteration": 1,
+      "workload": "benchmarks/workloads/call-attribution.js",
+      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+    },
+    {
+      "checksum": {
+        "factor": 1,
+        "model": "zero_based_triangular_plus_linear"
+      },
+      "critical": false,
+      "family": "parameters",
+      "id": "rest_param",
+      "measurement": {
+        "calibration_safety_factor": 1.25,
+        "initial_iterations": 16,
+        "max_iterations": 100000000,
+        "min_window_ms": 250,
+        "startup_max_fraction": 0.02,
+        "timeout_seconds": 30,
+        "warmup_runs": 1
+      },
+      "operations_per_iteration": 1,
+      "workload": "benchmarks/workloads/call-attribution.js",
+      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+    },
+    {
+      "checksum": {
+        "factor": 1,
+        "model": "zero_based_triangular_plus_linear"
+      },
+      "critical": false,
+      "family": "parameters",
+      "id": "spread_call",
+      "measurement": {
+        "calibration_safety_factor": 1.25,
+        "initial_iterations": 16,
+        "max_iterations": 100000000,
+        "min_window_ms": 250,
+        "startup_max_fraction": 0.02,
+        "timeout_seconds": 30,
+        "warmup_runs": 1
+      },
+      "operations_per_iteration": 1,
+      "workload": "benchmarks/workloads/call-attribution.js",
+      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+    },
+    {
+      "checksum": {
+        "factor": 3,
+        "model": "linear"
+      },
+      "critical": false,
+      "family": "parameters",
+      "id": "arguments_length",
+      "measurement": {
+        "calibration_safety_factor": 1.25,
+        "initial_iterations": 16,
+        "max_iterations": 100000000,
+        "min_window_ms": 250,
+        "startup_max_fraction": 0.02,
+        "timeout_seconds": 30,
+        "warmup_runs": 1
+      },
+      "operations_per_iteration": 1,
+      "workload": "benchmarks/workloads/call-attribution.js",
+      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+    },
+    {
+      "checksum": {
+        "factor": 1,
+        "model": "zero_based_triangular_plus_linear"
+      },
+      "critical": false,
+      "family": "parameters",
+      "id": "arguments_loop",
+      "measurement": {
+        "calibration_safety_factor": 1.25,
+        "initial_iterations": 16,
+        "max_iterations": 100000000,
+        "min_window_ms": 250,
+        "startup_max_fraction": 0.02,
+        "timeout_seconds": 30,
+        "warmup_runs": 1
+      },
+      "operations_per_iteration": 1,
+      "workload": "benchmarks/workloads/call-attribution.js",
+      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+    },
+    {
+      "checksum": {
+        "factor": 1,
+        "model": "zero_based_triangular_plus_linear"
+      },
+      "critical": false,
+      "family": "indirection",
+      "id": "bound_call",
+      "measurement": {
+        "calibration_safety_factor": 1.25,
+        "initial_iterations": 16,
+        "max_iterations": 100000000,
+        "min_window_ms": 250,
+        "startup_max_fraction": 0.02,
+        "timeout_seconds": 30,
+        "warmup_runs": 1
+      },
+      "operations_per_iteration": 1,
+      "workload": "benchmarks/workloads/call-attribution.js",
+      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+    },
+    {
+      "checksum": {
+        "factor": 1,
+        "model": "zero_based_triangular_plus_linear"
+      },
+      "critical": false,
+      "family": "indirection",
+      "id": "call_js",
+      "measurement": {
+        "calibration_safety_factor": 1.25,
+        "initial_iterations": 16,
+        "max_iterations": 100000000,
+        "min_window_ms": 250,
+        "startup_max_fraction": 0.02,
+        "timeout_seconds": 30,
+        "warmup_runs": 1
+      },
+      "operations_per_iteration": 1,
+      "workload": "benchmarks/workloads/call-attribution.js",
+      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+    },
+    {
+      "checksum": {
+        "factor": 1,
+        "model": "zero_based_triangular_plus_linear"
+      },
+      "critical": false,
+      "family": "indirection",
+      "id": "apply_array",
+      "measurement": {
+        "calibration_safety_factor": 1.25,
+        "initial_iterations": 16,
+        "max_iterations": 100000000,
+        "min_window_ms": 250,
+        "startup_max_fraction": 0.02,
+        "timeout_seconds": 30,
+        "warmup_runs": 1
+      },
+      "operations_per_iteration": 1,
+      "workload": "benchmarks/workloads/call-attribution.js",
+      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+    },
+    {
+      "checksum": {
+        "factor": 1,
+        "model": "zero_based_triangular_plus_linear"
+      },
+      "critical": false,
+      "family": "indirection",
+      "id": "apply_arguments",
+      "measurement": {
+        "calibration_safety_factor": 1.25,
+        "initial_iterations": 16,
+        "max_iterations": 100000000,
+        "min_window_ms": 250,
+        "startup_max_fraction": 0.02,
+        "timeout_seconds": 30,
+        "warmup_runs": 1
+      },
+      "operations_per_iteration": 1,
+      "workload": "benchmarks/workloads/call-attribution.js",
+      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+    },
+    {
+      "checksum": {
+        "factor": 1,
+        "model": "zero_based_triangular_plus_linear"
+      },
+      "critical": false,
+      "family": "accessors",
+      "id": "getter",
+      "measurement": {
+        "calibration_safety_factor": 1.25,
+        "initial_iterations": 16,
+        "max_iterations": 100000000,
+        "min_window_ms": 250,
+        "startup_max_fraction": 0.02,
+        "timeout_seconds": 30,
+        "warmup_runs": 1
+      },
+      "operations_per_iteration": 1,
+      "workload": "benchmarks/workloads/call-attribution.js",
+      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+    },
+    {
+      "checksum": {
+        "factor": 1,
+        "model": "zero_based_triangular_plus_linear"
+      },
+      "critical": false,
+      "family": "accessors",
+      "id": "setter",
+      "measurement": {
+        "calibration_safety_factor": 1.25,
+        "initial_iterations": 16,
+        "max_iterations": 100000000,
+        "min_window_ms": 250,
+        "startup_max_fraction": 0.02,
+        "timeout_seconds": 30,
+        "warmup_runs": 1
+      },
+      "operations_per_iteration": 1,
+      "workload": "benchmarks/workloads/call-attribution.js",
+      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+    },
+    {
+      "checksum": {
+        "factor": 2,
+        "model": "zero_based_triangular_plus_linear"
+      },
+      "critical": false,
+      "family": "accessors",
+      "id": "tagged_template",
+      "measurement": {
+        "calibration_safety_factor": 1.25,
+        "initial_iterations": 16,
+        "max_iterations": 100000000,
+        "min_window_ms": 250,
+        "startup_max_fraction": 0.02,
+        "timeout_seconds": 30,
+        "warmup_runs": 1
+      },
+      "operations_per_iteration": 1,
+      "workload": "benchmarks/workloads/call-attribution.js",
+      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+    },
+    {
+      "checksum": {
+        "factor": 1,
+        "model": "zero_based_triangular_plus_linear"
+      },
+      "critical": false,
+      "family": "classes",
+      "id": "super_method",
+      "measurement": {
+        "calibration_safety_factor": 1.25,
+        "initial_iterations": 16,
+        "max_iterations": 100000000,
+        "min_window_ms": 250,
+        "startup_max_fraction": 0.02,
+        "timeout_seconds": 30,
+        "warmup_runs": 1
+      },
+      "operations_per_iteration": 1,
+      "workload": "benchmarks/workloads/call-attribution.js",
+      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+    },
+    {
+      "checksum": {
+        "factor": 1,
+        "model": "zero_based_triangular_plus_linear"
+      },
+      "critical": false,
+      "family": "classes",
+      "id": "derived_construct",
+      "measurement": {
+        "calibration_safety_factor": 1.25,
+        "initial_iterations": 16,
+        "max_iterations": 100000000,
+        "min_window_ms": 250,
+        "startup_max_fraction": 0.02,
+        "timeout_seconds": 30,
+        "warmup_runs": 1
+      },
+      "operations_per_iteration": 1,
+      "workload": "benchmarks/workloads/call-attribution.js",
+      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+    },
+    {
+      "checksum": {
+        "factor": 1,
+        "model": "zero_based_triangular_plus_linear"
+      },
+      "critical": false,
+      "family": "classes",
+      "id": "base_construct",
+      "measurement": {
+        "calibration_safety_factor": 1.25,
+        "initial_iterations": 16,
+        "max_iterations": 100000000,
+        "min_window_ms": 250,
+        "startup_max_fraction": 0.02,
+        "timeout_seconds": 30,
+        "warmup_runs": 1
+      },
+      "operations_per_iteration": 1,
+      "workload": "benchmarks/workloads/call-attribution.js",
+      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+    },
+    {
+      "checksum": {
+        "factor": 3,
+        "model": "zero_based_triangular_plus_linear"
+      },
+      "critical": false,
+      "family": "classes",
+      "id": "class_fields_construct",
+      "measurement": {
+        "calibration_safety_factor": 1.25,
+        "initial_iterations": 16,
+        "max_iterations": 100000000,
+        "min_window_ms": 250,
+        "startup_max_fraction": 0.02,
+        "timeout_seconds": 30,
+        "warmup_runs": 1
+      },
+      "operations_per_iteration": 1,
+      "workload": "benchmarks/workloads/call-attribution.js",
+      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+    },
+    {
+      "checksum": {
+        "factor": 1,
+        "model": "zero_based_triangular_plus_linear"
+      },
+      "critical": false,
+      "family": "classes",
+      "id": "private_field_method",
+      "measurement": {
+        "calibration_safety_factor": 1.25,
+        "initial_iterations": 16,
+        "max_iterations": 100000000,
+        "min_window_ms": 250,
+        "startup_max_fraction": 0.02,
+        "timeout_seconds": 30,
+        "warmup_runs": 1
+      },
+      "operations_per_iteration": 1,
+      "workload": "benchmarks/workloads/call-attribution.js",
+      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+    },
+    {
+      "checksum": {
+        "factor": 2144,
+        "model": "linear"
+      },
+      "critical": false,
+      "family": "callbacks",
+      "id": "array_foreach",
+      "measurement": {
+        "calibration_safety_factor": 1.25,
+        "initial_iterations": 16,
+        "max_iterations": 5000000,
+        "min_window_ms": 250,
+        "startup_max_fraction": 0.02,
+        "timeout_seconds": 30,
+        "warmup_runs": 1
+      },
+      "operations_per_iteration": 64,
+      "workload": "benchmarks/workloads/call-attribution.js",
+      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+    },
+    {
+      "checksum": {
+        "factor": 2209,
+        "model": "linear"
+      },
+      "critical": false,
+      "family": "callbacks",
+      "id": "array_map",
+      "measurement": {
+        "calibration_safety_factor": 1.25,
+        "initial_iterations": 16,
+        "max_iterations": 5000000,
+        "min_window_ms": 250,
+        "startup_max_fraction": 0.02,
+        "timeout_seconds": 30,
+        "warmup_runs": 1
+      },
+      "operations_per_iteration": 64,
+      "workload": "benchmarks/workloads/call-attribution.js",
+      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+    },
+    {
+      "checksum": {
+        "factor": 2144,
+        "model": "linear"
+      },
+      "critical": false,
+      "family": "callbacks",
+      "id": "array_reduce",
+      "measurement": {
+        "calibration_safety_factor": 1.25,
+        "initial_iterations": 16,
+        "max_iterations": 5000000,
+        "min_window_ms": 250,
+        "startup_max_fraction": 0.02,
+        "timeout_seconds": 30,
+        "warmup_runs": 1
+      },
+      "operations_per_iteration": 64,
+      "workload": "benchmarks/workloads/call-attribution.js",
+      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+    },
+    {
+      "checksum": {
+        "factor": 130,
+        "model": "linear"
+      },
+      "critical": false,
+      "family": "callbacks",
+      "id": "array_sort",
+      "measurement": {
+        "calibration_safety_factor": 1.25,
+        "initial_iterations": 16,
+        "max_iterations": 5000000,
+        "min_window_ms": 250,
+        "startup_max_fraction": 0.02,
+        "timeout_seconds": 30,
+        "warmup_runs": 1
+      },
+      "operations_per_iteration": 64,
+      "workload": "benchmarks/workloads/call-attribution.js",
+      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+    },
+    {
+      "checksum": {
+        "factor": 1,
+        "model": "zero_based_triangular_plus_linear"
+      },
+      "critical": false,
+      "family": "callbacks",
+      "id": "closure_callback",
+      "measurement": {
+        "calibration_safety_factor": 1.25,
+        "initial_iterations": 16,
+        "max_iterations": 100000000,
+        "min_window_ms": 250,
+        "startup_max_fraction": 0.02,
+        "timeout_seconds": 30,
+        "warmup_runs": 1
+      },
+      "operations_per_iteration": 1,
+      "workload": "benchmarks/workloads/call-attribution.js",
+      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+    },
+    {
+      "checksum": {
+        "factor": 36,
+        "model": "linear"
+      },
+      "critical": false,
+      "family": "suspension",
+      "id": "generator_forof",
+      "measurement": {
+        "calibration_safety_factor": 1.25,
+        "initial_iterations": 16,
+        "max_iterations": 5000000,
+        "min_window_ms": 250,
+        "startup_max_fraction": 0.02,
+        "timeout_seconds": 30,
+        "warmup_runs": 1
+      },
+      "operations_per_iteration": 8,
+      "workload": "benchmarks/workloads/call-attribution.js",
+      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+    }
+  ],
+  "lane": {
+    "id": "throughput/wall_ns_per_operation"
+  },
+  "profile": {
+    "id": "macos-arm64-release-v1",
+    "platform": "macos-arm64"
+  },
+  "protocol": {
+    "aggregate_sha256": "994cf140f7c597622c2f65bfad948571fadb47c66c9e8a6eacbfd53fd3c62c09",
+    "files": [
+      "benchmarks/workloads/call-attribution.js",
+      "scripts/benchmark.sh",
+      "tools/__init__.py",
+      "tools/benchmark/__init__.py",
+      "tools/benchmark/__main__.py",
+      "tools/benchmark/adapters.py",
+      "tools/benchmark/counters.py",
+      "tools/benchmark/linearity.py",
+      "tools/benchmark/planning.py",
+      "tools/benchmark/process.py",
+      "tools/benchmark/receipts.py",
+      "tools/benchmark/records.py",
+      "tools/benchmark/runner.py",
+      "tools/benchmark/schema.py",
+      "tools/benchmark/snapshots.py"
+    ],
+    "id": "quickjs-call-attribution-only-v1"
+  },
+  "reference_engine": {
+    "identity": "quickjs-ng",
+    "revision": "f7830186043e4488f2998759d60a514faf07cbc9",
+    "source_repo": "https://github.com/quickjs-ng/quickjs.git"
+  },
+  "schema_version": 4,
+  "series": {
+    "id": "call-attribution-v1",
+    "suite_id": "quickjs-rust-call-attribution@quickjs-ng-f7830186-v1"
+  }
+}

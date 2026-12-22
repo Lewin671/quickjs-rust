@@ -151,6 +151,58 @@ class ManifestTests(unittest.TestCase):
             all(sha256_file(case.workload) == case.workload_sha256 for case in manifest.cases)
         )
 
+    def test_call_attribution_manifest_validates_and_is_diagnostic_only(self) -> None:
+        manifest = load_manifest(ROOT / "benchmarks/call-attribution-manifest.json")
+        self.assertEqual(manifest.series_id, "call-attribution-v1")
+        self.assertEqual(manifest.protocol_id, "quickjs-call-attribution-only-v1")
+        self.assertEqual(manifest.lane_id, "throughput/wall_ns_per_operation")
+        families: dict[str, list[str]] = {}
+        for case in manifest.cases:
+            families.setdefault(case.family, []).append(case.id)
+        self.assertEqual(
+            families,
+            {
+                "controls": ["empty_loop", "plain_call", "method_call", "index_loop_call"],
+                "exception": [
+                    "try_in_loop", "try_in_callee", "finally_in_callee", "throw_catch",
+                ],
+                "parameters": [
+                    "default_param", "destructured_param", "rest_param", "spread_call",
+                    "arguments_length", "arguments_loop",
+                ],
+                "indirection": ["bound_call", "call_js", "apply_array", "apply_arguments"],
+                "accessors": ["getter", "setter", "tagged_template"],
+                "classes": [
+                    "super_method", "derived_construct", "base_construct",
+                    "class_fields_construct", "private_field_method",
+                ],
+                "callbacks": [
+                    "array_foreach", "array_map", "array_reduce", "array_sort",
+                    "closure_callback",
+                ],
+                "suspension": ["generator_forof"],
+            },
+        )
+        self.assertFalse(any(case.critical for case in manifest.cases))
+        self.assertTrue(
+            all(
+                abs(case.expected_checksum(case.max_iterations)) <= (2**53 - 1)
+                for case in manifest.cases
+            ),
+            "every maximum-iteration checksum must remain an exact JavaScript number",
+        )
+        self.assertTrue(
+            all(sha256_file(case.workload) == case.workload_sha256 for case in manifest.cases)
+        )
+        # Attribution only: no selection or acceptance lane may share its
+        # series, suite or workload.
+        for name in (
+            "manifest.json", "generic-sentinels-manifest.json",
+            "development-preview.json", "held-out-preview.json",
+        ):
+            text = (ROOT / "benchmarks" / name).read_text(encoding="utf-8")
+            self.assertNotIn("call-attribution", text, name)
+
     def test_calibration_target_applies_factor_and_rounds_up(self) -> None:
         case = load_manifest(ROOT / "benchmarks/manifest.json").cases[0]
         case = replace(

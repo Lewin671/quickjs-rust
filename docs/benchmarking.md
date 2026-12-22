@@ -22,6 +22,7 @@ are right.
 | Development | `benchmarks/development-preview.json` (npm tarballs, same protocol, selectable work) | whole-process wall time |
 | Resources | `benchmarks/resources.json`, `benchmarks/resource-analysis.json`, workload `benchmarks/workloads/resource-probe.js` | fresh-process latency, peak RSS, binary size |
 | Lifecycle | Criterion bench behind `scripts/lifecycle-bench.sh` | parse and compile time at the public Rust API |
+| Call attribution | `benchmarks/call-attribution-manifest.json`, workload `benchmarks/workloads/call-attribution.js`: 32 cases, one per call form, diagnostic only and never a selection lane; no async case because `qjs-cli` does not drain the job queue | wall ns per declared operation |
 
 Records from different lanes or series are never pooled, and no lane yields a headline engine score. The [public correctness sweep](public-workload-correctness.md) checks outputs without timing.
 
@@ -54,8 +55,7 @@ ranked. The shared loader refuses a program both lanes pin; see
 `scripts/resource-benchmark.sh --lane fresh|rss|size`: peak RSS is a single
 direct-process value, not a tree; binary size is the logical executable size. Protocol v4: the fresh and RSS lanes launch each new engine snapshot once with `-e 0`, untimed, before the plan (`exec_admission` in the run start; nonzero exit or a 120 s timeout stops the run), so macOS's first-exec assessment of a newly written executable (0.3 s to several seconds) is never sampled. v3 fresh-latency data carries it in each engine's first sample and is not directly comparable with v4.
 
-**Lifecycle** times `qjs_parser::parse_script` and `qjs_runtime::compile_script`
-on two repository fixtures; it is diagnostic and never pooled with the lanes above.
+**Lifecycle** times `qjs_parser::parse_script` and `qjs_runtime::compile_script` on two repository fixtures; it is diagnostic and never pooled with the lanes above.
 
 ## Engines compared
 
