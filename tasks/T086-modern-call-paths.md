@@ -132,7 +132,8 @@ the `compare-qjs` fixtures `protected-region-*`, `parameter-prologue-semantics`,
   (`47e75965`), so releases `v0.1.0` to `v0.1.5` have it.
 - 2026-12-22: verifying Stage P exposed three more defects on `main`, fixed
   there separately with tests: a host-entered frame with captured cells lost its
-  initialized `let` bindings after a call that popped back into it (which
-  releases have it was not checked), `arguments[i]` beyond the declared parameters
-  was lost after an unwind, and an array pattern stepped an iterator that had
-  already reported done.
+  initialized `let` bindings after a call that popped back into it (in
+  `v0.1.0`, `v0.1.3` and `v0.1.5`), `arguments[i]` beyond the declared
+  parameters was lost after an unwind (`v0.1.5`, not `v0.1.3`), and an array
+  pattern stepped an iterator that had already reported done (all three
+  releases). Fixed in `v0.1.6`.
