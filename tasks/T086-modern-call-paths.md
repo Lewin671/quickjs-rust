@@ -1,13 +1,13 @@
 # T086: Modern call paths
 
 - Status: active.
-- Implementation: partial. The callback register teardown fix is on its own
-  branch; the diagnostic lane, policy v9 and the runtime stages are in progress.
+- Implementation: partial. The callback register teardown fix is on `main`
+  (`e9b7bee2`); the diagnostic lane, policy v9 and the runtime stages are in progress.
 - Verified at: audit counters and instruction counts at `3de3bd31`, local
   arm64, directional only.
 - Evidence: tables below; acceptance evidence comes from the iMac per stage.
 - Unresolved: every stage below.
-- Next action: land the teardown fix, the `call-attribution` lane and policy
+- Next action: land the `call-attribution` lane and policy
   v9; then generate a fresh v9 queue and freeze Stages P, C and I.
 
 ## Goal
@@ -97,7 +97,7 @@ because of the shape of the call.
 - Zero Test262 gaps, differential binding fuzz, Miri for `vm/unchecked`, and an
   independent review by a model other than the author.
 
-- [ ] Callback register teardown fix.
+- [x] Callback register teardown fix (`e9b7bee2`, agy review, full gate and 358-case comparison).
 - [ ] `call-attribution` lane.
 - [ ] Policy v9 with `zod`, `jsonata` and held-out `mobx`.
 - [ ] Stage P.
