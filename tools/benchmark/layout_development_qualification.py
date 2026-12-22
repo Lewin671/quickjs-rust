@@ -1,7 +1,13 @@
 """Qualify an additive development policy without changing frozen v2 evidence.
 
 New case/lane envelopes come only from five-pair A2. Longer screen/formal
-A/A qualifies them; it never widens them. Held-out acceptance is inherited.
+A/A qualifies them; it never widens them. Held-out acceptance is inherited
+unless the four `--held-out-*` inputs are given: then the held-out inventory
+may grow too, under `layout_held_out_policy.growth_*` (fresh six-placement A2
+and 30-pair A/A for the new cases, retained held-out bands byte-identical, the
+held-out ceiling recomputed over the grown inventory, a second fresh A/A as
+qualification). That is the only way the host identity may differ from the
+parent's, and only in the held-out manifest digest.
 """
 from __future__ import annotations
 
@@ -28,7 +34,7 @@ def verify_seed_binding(seed, a2, parent_sha, qualified_engine, *, a2_sha, origi
         raise ValueError('development seed source/evidence binding mismatch')
 
 
-def qualify(parent, seed, pilot, formal, extensions=None, formal_extensions=None):
+def qualify(parent, seed, pilot, formal, extensions=None, formal_extensions=None, *, host=None):
     from .case_schedule import require_same
     require_same(parent, seed, pilot)
     ids = opportunity_ids()
@@ -38,7 +44,7 @@ def qualify(parent, seed, pilot, formal, extensions=None, formal_extensions=None
             or any(seed['lanes'][n] != v for n, v in parent['lanes'].items()
                    if n not in ('development', 'portfolio'))):
         raise ValueError('development extension changes parent case/lane contracts')
-    if pilot['host'] != parent['host']:
+    if pilot['host'] != (host or parent['host']):
         raise ValueError('development A/A parent host mismatch')
     extensions, formal_extensions = extensions or {}, formal_extensions or {}
     if not set(extensions) <= ids or not set(formal_extensions) <= set(formal):
@@ -87,6 +93,25 @@ def qualify(parent, seed, pilot, formal, extensions=None, formal_extensions=None
     return policy
 
 
+def replay_original(parent, path):
+    """Per-case A/A medians of the parent's original A2, after proving it is the parent's evidence."""
+    from .case_schedule import require_same
+    if 'portfolio-a2' in parent.get('evidence', {}):
+        from .layout_development_a2 import replay, original_metrics
+        if digest(path) != parent['evidence']['portfolio-a2']['sha256']:
+            raise ValueError('original A2 estimator source hash mismatch')
+        orig_hash = json.loads(path.read_text())['source']['variants'][0]['sha256']
+        orig_packet, orig_raw = replay(path, orig_hash, 'portfolio')
+        require_same(parent, orig_packet)
+        if orig_packet['host'] != parent['host'] or not same_node(orig_packet['host_node'], parent['host_node']):
+            raise ValueError('original A2 host mismatch')
+        return original_metrics(orig_raw)
+    original_seed = json.loads((Path(__file__).parent / 'tests/fixtures/layout-policy/a2-bands.json').read_text())
+    if digest(path) != original_seed['source_sha256']:
+        raise ValueError('original A2 estimator source hash mismatch')
+    return json.loads(path.read_text())
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--parent-policy', type=Path, required=True)
@@ -101,15 +126,30 @@ def main():
     parser.add_argument('--formal-load-log', type=Path, required=True)
     parser.add_argument('--continuation', type=Path, action='append', default=[])
     parser.add_argument('--formal-continuation', type=Path, action='append', default=[])
+    parser.add_argument('--held-out-seed', type=Path, help='frozen held-out growth seed')
+    parser.add_argument('--held-out-a2', type=Path, help='fresh six-placement held-out A2 of the qualified image')
+    parser.add_argument('--held-out-aa', type=Path, help='fresh 30-pair held-out A/A that is the band source')
+    parser.add_argument('--held-out-qualification-aa', type=Path, help='a second fresh 30-pair held-out A/A')
+    parser.add_argument('--held-out-continuation', type=Path, action='append', default=[])
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
+    growth = [args.held_out_seed, args.held_out_a2, args.held_out_aa, args.held_out_qualification_aa]
+    if (any(growth) or args.held_out_continuation) and not all(growth):
+        raise ValueError('held-out growth needs its seed, A2, band-source A/A and qualification A/A')
     # The manifest on disk already carries the case this successor adds, so the
     # parent's recorded development digest cannot match it. qualify() below
     # checks the successor relation instead: the new case set must be the
     # parent's unioned with the live inventory, with retained bands unchanged.
     parent = load_policy(args.parent_policy, args.parent_sha256, live_development=False)
+    host = parent['host']
+    if all(growth):
+        from .layout_policy import HELD_OUT_RULE
+        from .layout_held_out_policy import grown_host
+        if parent.get('held_out_rule') != HELD_OUT_RULE:
+            raise ValueError('held-out growth needs a parent with the six-layout persistence rule')
+        host = grown_host(host)
     seed = json.loads(args.seed.read_text())
-    from .layout_development_a2 import replay, bands, original_metrics
+    from .layout_development_a2 import replay, bands
     a2, raw = replay(args.a2, seed['calibration_binary_sha256'])
     from .case_schedule import require_same
     require_same(parent, seed, a2)
@@ -121,27 +161,14 @@ def main():
     verify_seed_binding(seed, a2, args.parent_sha256, qualified_engine,
                         a2_sha=digest(args.a2), original_sha=digest(args.original_a2),
                         formal_revision=args.formal_revision)
-    if 'portfolio-a2' in parent.get('evidence', {}):
-        if digest(args.original_a2) != parent['evidence']['portfolio-a2']['sha256']:
-            raise ValueError('original A2 estimator source hash mismatch')
-        orig_hash = json.loads(args.original_a2.read_text())['source']['variants'][0]['sha256']
-        orig_packet, orig_raw = replay(args.original_a2, orig_hash, 'portfolio')
-        require_same(parent, orig_packet)
-        if orig_packet['host'] != parent['host'] or not same_node(orig_packet['host_node'], parent['host_node']):
-            raise ValueError('original A2 host mismatch')
-        original = original_metrics(orig_raw)
-    else:
-        original_seed = json.loads((Path(__file__).parent / 'tests/fixtures/layout-policy/a2-bands.json').read_text())
-        if digest(args.original_a2) != original_seed['source_sha256']:
-            raise ValueError('original A2 estimator source hash mismatch')
-        original = json.loads(args.original_a2.read_text())
+    original = replay_original(parent, args.original_a2)
     rebuilt = bands(parent, original, raw)
     if any(seed[k] != v for k, v in rebuilt.items()):
         raise ValueError('development seed differs from frozen A2 estimators')
     attestation = json.loads(args.host_attestation.read_text())
-    if (a2['host'] != parent['host'] or not same_node(a2['host_node'], parent['host_node'])
+    if (a2['host'] != host or not same_node(a2['host_node'], parent['host_node'])
             or not same_node(attestation['node'], parent['host_node'])
-            or attestation['host'] != parent['host']):
+            or attestation['host'] != host):
         raise ValueError('development qualification host mismatch')
     from .layout_qualification import replay_calibration, verify_formal_identity
     pilot = replay_calibration(args.portfolio, seed['calibration_binary_sha256'])
@@ -176,13 +203,40 @@ def main():
             if name in target:
                 raise ValueError('duplicate latest continuation')
             if target is extended:
-                ratios, _, host = reader(path.resolve(), args.portfolio.resolve(), name)
+                ratios, _, recorded = reader(path.resolve(), args.portfolio.resolve(), name)
             else:
-                ratios, host = reader(path.resolve(), folder.resolve(), name, pilot=formal[name])
-            if host != parent['host']:
+                ratios, recorded = reader(path.resolve(), folder.resolve(), name, pilot=formal[name])
+            if recorded != host:
                 raise ValueError('continuation host mismatch')
             target[name] = ratios
-    policy = qualify(parent, seed, pilot, formal, extended, formal_extended)
+    policy = qualify(parent, seed, pilot, formal, extended, formal_extended, host=host)
+    held_paths = {}
+    if all(growth):
+        from . import layout_held_out_policy as grown
+        held_seed = json.loads(args.held_out_seed.read_text())
+        if digest(args.held_out_aa) == digest(args.held_out_qualification_aa):
+            raise ValueError('held-out qualification A/A must be a different run from the band source')
+        if held_seed.get('calibration_binary_sha256') != seed['calibration_binary_sha256']:
+            raise ValueError('held-out growth uses another image than the development seed')
+        rebuilt = grown.growth_inputs(parent, args.parent_sha256, args.held_out_a2, original, digest(args.original_a2),
+                                      raw, digest(args.a2), args.held_out_aa, held_seed['calibration_binary_sha256'], host)
+        if rebuilt != held_seed:
+            raise ValueError('held-out seed differs from its replayed frozen estimators')
+        held_pilot = replay_calibration(args.held_out_qualification_aa, held_seed['calibration_binary_sha256'])
+        if json.loads((args.held_out_qualification_aa.parent / 'identity.json').read_text()).get('lane') != 'held-out':
+            raise ValueError('held-out qualification A/A is not a held-out calibration')
+        held_extended = {}
+        for path in args.held_out_continuation:
+            name = json.loads(path.read_text())['case_id']
+            if name in held_extended:
+                raise ValueError('duplicate latest continuation')
+            held_extended[name], _, recorded = replay_screen(path.resolve(), args.held_out_qualification_aa.resolve(), name)
+            if recorded != host:
+                raise ValueError('continuation host mismatch')
+            held_paths['held-out-continuation/' + str(len(held_paths))] = path
+        policy = grown.extend(policy, parent, held_seed, held_pilot, held_extended, host=host)
+        held_paths.update({'seed': args.held_out_seed, 'a2': args.held_out_a2,
+                           'band-source-aa': args.held_out_aa, 'qualification-aa': args.held_out_qualification_aa})
     policy['parent_policy_sha256'] = args.parent_sha256
     paths = {'parent': args.parent_policy, 'a2': args.a2, 'original-a2': args.original_a2,
              'seed': args.seed, 'development-aa': args.portfolio,
@@ -191,6 +245,8 @@ def main():
     paths.update({'screen-continuation/' + str(i): p for i, p in enumerate(args.continuation)})
     paths.update({'formal-continuation/' + str(i): p for i, p in enumerate(args.formal_continuation)})
     policy['development_evidence'] = {n: {'path': str(p), 'sha256': digest(p)} for n, p in paths.items()}
+    if held_paths:
+        policy['held_out_evidence'] = {n: {'path': str(p), 'sha256': digest(p)} for n, p in held_paths.items()}
     write_json(args.output, policy)
     print(json.dumps({'qualified': policy['qualified'], 'failures': policy['failures'], 'lanes': policy['lanes']}))
     return 0 if policy['qualified'] else 3

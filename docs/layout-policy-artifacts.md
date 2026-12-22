@@ -363,6 +363,27 @@ evaluates held-out with v4's bands, ceiling, precision and rule
 the decision records `held_out_policy_sha256`. Promotion still requires the
 held-out gate.
 
+### Held-out growth
+
+`layout_development_qualification` can also grow the held-out inventory of a
+`six-layout-persistence-v4` parent (policy v9), when given all four of
+`--held-out-seed`, `--held-out-a2`, `--held-out-aa` and
+`--held-out-qualification-aa`; anything less is refused. The new cases' B_i and
+I_i come from a fresh six-placement held-out A2 of the parent's qualified image
+and a fresh 30-pair A/A, by the same estimator as v4 (bias over the original
+portfolio A2, the fresh development A2 and the fresh held-out A2). Retained
+held-out bands are copied and must stay byte-identical; the held-out ceiling is
+recomputed over the grown inventory by the lane estimator and only that lane
+changes among the held-out fields; a second, different fresh 30-pair A/A
+qualifies the seed and every program's precision record is refreshed from it.
+The seed is frozen before that A/A and replayed by the publisher.
+
+`host_identity()` hashes `benchmarks/held-out-preview.json`, so the grown policy's
+`host` differs from the parent's in exactly `manifests["benchmarks/held-out-preview.json"]`
+(`layout_held_out_policy.grown_host`); every packet in the chain must carry that
+grown host, so the chain cannot reuse a matrix built before the manifest grew.
+Without the four inputs the publisher requires the parent's host unchanged.
+
 ## Recipe fat1, policies v7 and v8
 
 [iMac v7](../benchmarks/policies/imac-x86_64-rust1.95-fat1-layout-v7.json) is
