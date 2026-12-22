@@ -502,6 +502,9 @@ pub(super) enum RegOp {
     EndFinally,
     Return,
     Throw,
+    /// `return` under an enclosing handler with a finalizer: unwinds the
+    /// positional handler stack so finalizers run. Plain `Return` never does.
+    ReturnFinalizing,
     ThrowReferenceError,
     FunctionPrologueEnd,
     Yield,
@@ -684,14 +687,35 @@ pub(super) struct FunctionTemplate {
     pub(super) source_text: Option<JsString>,
 }
 
+/// One protected region (`EnterTry`). In positional code ([`RegCode::positional_try`])
+/// it is reached only through [`TrySpan`]s; otherwise `RegOp::EnterTry` indexes it.
 #[derive(Clone, Debug)]
 pub(super) struct TryHandlerDef {
     pub(super) catch: Option<usize>,
     pub(super) finally: Option<usize>,
+    /// First instruction after the region, catch body included.
     pub(super) end: usize,
     pub(super) catch_scope: Option<CatchScope>,
     pub(super) cleanup_slots: Box<[usize]>,
+    /// First instruction of the region.
+    pub(super) start: usize,
+    /// Register that receives the thrown value; operand stack depth at entry.
+    pub(super) base_reg: u16,
 }
+
+/// Instructions `start..end` run with `handler` live, in `catch_active` state
+/// once the thrown value has taken the catch. Spans nest properly and are
+/// ordered by start, outer before inner; `parent` is the enclosing span.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct TrySpan {
+    pub(super) start: u32,
+    pub(super) end: u32,
+    pub(super) handler: u32,
+    pub(super) catch_active: bool,
+    pub(super) parent: u32,
+}
+
+pub(super) const NO_TRY_SPAN: u32 = u32::MAX;
 
 /// Verified register bytecode and immutable side tables for one script or function body.
 #[derive(Clone, Debug, Default)]
@@ -716,9 +740,32 @@ pub(super) struct RegCode {
     pub(super) classes: Box<[Rc<ClassDefinition>]>,
     pub(super) iter_scopes: Box<[Box<[usize]>]>,
     pub(super) try_handlers: Box<[TryHandlerDef]>,
+    /// Handler state is a function of the program counter: `try_spans` names
+    /// the live handlers at each instruction and no `EnterTry`/`ExitTry`
+    /// executes. False keeps the run-time `try_stack`.
+    pub(super) positional_try: bool,
+    pub(super) try_spans: Box<[TrySpan]>,
 }
 
 impl RegCode {
+    /// Innermost span containing instruction `pc`, if any.
+    pub(super) fn innermost_try_span(&self, pc: usize) -> Option<usize> {
+        let upto = self
+            .try_spans
+            .partition_point(|span| span.start as usize <= pc);
+        let mut id = upto.checked_sub(1)?;
+        loop {
+            let span = &self.try_spans[id];
+            if (span.end as usize) > pc {
+                return Some(id);
+            }
+            if span.parent == NO_TRY_SPAN {
+                return None;
+            }
+            id = span.parent as usize;
+        }
+    }
+
     #[inline(always)]
     pub(super) fn named_get_sites(&self) -> &Rc<[NamedGetSite]> {
         self.insts.named_get_sites()
@@ -768,6 +815,8 @@ impl RegCode {
             classes: self.classes.clone(),
             iter_scopes: self.iter_scopes.clone(),
             try_handlers: self.try_handlers.clone(),
+            positional_try: self.positional_try,
+            try_spans: self.try_spans.clone(),
         }
     }
 }

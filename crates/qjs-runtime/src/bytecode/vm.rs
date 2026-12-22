@@ -1405,6 +1405,7 @@ static COLD_TABLE: [ColdOpHandler; NUM_REG_OPS] = build_cold_table! {
     BeginFinally => cold_rare_op,
     EndFinally => cold_rare_op,
     Throw => cold_rare_op,
+    ReturnFinalizing => cold_rare_op,
     ThrowReferenceError => cold_rare_op,
     FunctionPrologueEnd => cold_rare_op,
     Yield => cold_rare_op,

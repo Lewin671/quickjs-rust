@@ -258,23 +258,23 @@ pub(in crate::bytecode) fn compute_reg_must_init(
                     }
                 }
             }
-            RegOp::EnterTry => {
-                if let Some(handler) = try_handlers.get(inst.imm as usize) {
-                    for &slot in handler.cleanup_slots.iter() {
-                        if slot < 128 {
-                            cleared_anywhere |= 1_u128 << slot;
-                        }
-                    }
-                    if let Some(CatchScope::Clear { slots }) = &handler.catch_scope {
-                        for &slot in slots {
-                            if slot < 128 {
-                                cleared_anywhere |= 1_u128 << slot;
-                            }
-                        }
-                    }
+            _ => {}
+        }
+    }
+    // A handler's cleanups run on unwind whether or not an `EnterTry`
+    // instruction exists (positional handlers have none).
+    for handler in try_handlers {
+        for &slot in handler.cleanup_slots.iter() {
+            if slot < 128 {
+                cleared_anywhere |= 1_u128 << slot;
+            }
+        }
+        if let Some(CatchScope::Clear { slots }) = &handler.catch_scope {
+            for &slot in slots {
+                if slot < 128 {
+                    cleared_anywhere |= 1_u128 << slot;
                 }
             }
-            _ => {}
         }
     }
     let never_cleared_entry = entry_init & !cleared_anywhere;
@@ -315,6 +315,21 @@ pub(in crate::bytecode) fn compute_reg_must_init(
         }
     };
 
+    // Exception edges: an unwind may arrive at a handler target from any
+    // instruction of its region with only the never-cleared entry slots known
+    // initialized. Seeding every handler is conservative for dead regions.
+    for handler in try_handlers {
+        for target in handler.catch.iter().chain(handler.finally.iter()) {
+            enqueue(
+                *target,
+                never_cleared_entry,
+                &mut in_masks,
+                &mut worklist,
+                &mut in_worklist,
+            );
+        }
+    }
+
     while let Some(pc) = worklist.pop() {
         in_worklist[pc] = false;
         let in_mask = in_masks[pc].unwrap_or(0);
@@ -351,35 +366,6 @@ pub(in crate::bytecode) fn compute_reg_must_init(
             RegOp::BindingBoundary | RegOp::EndFinally => {
                 let out = in_mask & never_cleared_entry;
                 enqueue(pc + 1, out, &mut in_masks, &mut worklist, &mut in_worklist);
-            }
-            RegOp::EnterTry => {
-                if let Some(handler) = try_handlers.get(inst.imm as usize) {
-                    if let Some(catch_pc) = handler.catch {
-                        enqueue(
-                            catch_pc,
-                            never_cleared_entry,
-                            &mut in_masks,
-                            &mut worklist,
-                            &mut in_worklist,
-                        );
-                    }
-                    if let Some(finally_pc) = handler.finally {
-                        enqueue(
-                            finally_pc,
-                            never_cleared_entry,
-                            &mut in_masks,
-                            &mut worklist,
-                            &mut in_worklist,
-                        );
-                    }
-                }
-                enqueue(
-                    pc + 1,
-                    in_mask,
-                    &mut in_masks,
-                    &mut worklist,
-                    &mut in_worklist,
-                );
             }
             RegOp::Jump => {
                 enqueue(
@@ -423,7 +409,11 @@ pub(in crate::bytecode) fn compute_reg_must_init(
                     &mut in_worklist,
                 );
             }
-            RegOp::Return | RegOp::Throw | RegOp::ThrowReferenceError | RegOp::Unreachable => {}
+            RegOp::Return
+            | RegOp::ReturnFinalizing
+            | RegOp::Throw
+            | RegOp::ThrowReferenceError
+            | RegOp::Unreachable => {}
             _ => {
                 enqueue(
                     pc + 1,

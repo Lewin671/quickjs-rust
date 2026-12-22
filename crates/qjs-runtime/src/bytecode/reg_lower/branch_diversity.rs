@@ -322,6 +322,7 @@ pub(super) fn executed_path_signature(inst: RegInst) -> u16 {
         | RegOp::BeginFinally
         | RegOp::EndFinally
         | RegOp::Return
+        | RegOp::ReturnFinalizing
         | RegOp::Throw
         | RegOp::ThrowReferenceError
         | RegOp::FunctionPrologueEnd
@@ -501,6 +502,7 @@ pub(super) fn withhold_cost(inst: RegInst) -> u8 {
         | RegOp::ExitTry
         | RegOp::BeginFinally
         | RegOp::EndFinally
+        | RegOp::ReturnFinalizing
         | RegOp::Throw
         | RegOp::ThrowReferenceError
         | RegOp::FunctionPrologueEnd

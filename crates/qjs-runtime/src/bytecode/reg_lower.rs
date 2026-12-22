@@ -18,7 +18,10 @@ use qjs_ast::BinaryOp;
 use super::binding_plan::BindingPlan;
 use super::global_binding_cache::GlobalBindingCache;
 use super::ir::{Local, Op, decode_index_receiver};
-use super::reg_code::{FLAG_BIN_OP_MASK, FLAG_CMP_OP_MASK, NO_REG, RegCode, RegInst, RegOp};
+use super::reg_code::{
+    FLAG_BIN_OP_MASK, FLAG_CMP_OP_MASK, NO_REG, NO_TRY_SPAN, RegCode, RegInst, RegOp, TrySpan,
+};
+use super::try_regions::{NO_SPAN, RegionPlan};
 
 mod branch_diversity;
 mod ctmp_forward;
@@ -373,6 +376,7 @@ pub(super) fn verify_and_lower(
     static_proof: &StaticLocalProof,
 ) -> RegCode {
     upvalue_call_fuse::fuse_child_hoisted_readonly_calls(&mut code, plan, locals, global_scope);
+    let regions = RegionPlan::compute(&code);
     let num_constants = constants.len();
     let num_locals = locals.len();
     let len = code.len();
@@ -383,6 +387,7 @@ pub(super) fn verify_and_lower(
         return RegCode {
             num_locals: num_locals_u16,
             num_registers,
+            positional_try: regions.positional,
             ..RegCode::default()
         };
     }
@@ -417,6 +422,10 @@ pub(super) fn verify_and_lower(
             }
             _ => {}
         }
+    }
+    for span in &regions.spans {
+        pinned[span.start] = true;
+        pinned[span.end] = true;
     }
     for site in &plan.references.sites {
         pinned[site.start] = true;
@@ -453,11 +462,13 @@ pub(super) fn verify_and_lower(
         elide_prologue_end,
         &pinned,
         &has_reference_event,
+        &regions,
     );
     let mut insts = lowered.insts;
     let new_pc_scopes = lowered.pc_scopes;
     let pc_start = lowered.pc_start;
     let tables = lowered.tables;
+    let try_spans = map_try_spans(&regions, &pc_start);
 
     for site in &mut plan.references.sites {
         site.start = pc_start[site.start];
@@ -562,7 +573,45 @@ pub(super) fn verify_and_lower(
         classes: tables.classes.into_boxed_slice(),
         iter_scopes: tables.iter_scopes.into_boxed_slice(),
         try_handlers: tables.try_handlers.into_boxed_slice(),
+        positional_try: regions.positional,
+        try_spans,
     }
+}
+
+/// Maps the op-index spans to instruction indices, dropping spans that cover no
+/// instruction (their region executes nothing) and re-pointing each `parent` at
+/// the nearest surviving enclosing span.
+fn map_try_spans(regions: &RegionPlan, pc_start: &[usize]) -> Box<[TrySpan]> {
+    if !regions.positional {
+        return Box::default();
+    }
+    let mut new_id: Vec<u32> = vec![NO_TRY_SPAN; regions.spans.len()];
+    let mut out: Vec<TrySpan> = Vec::with_capacity(regions.spans.len());
+    for (id, span) in regions.spans.iter().enumerate() {
+        let start = pc_start[span.start];
+        let end = pc_start[span.end];
+        // Surviving enclosing span (dropped ones inherit their own parent).
+        let mut parent = span.parent;
+        while parent != NO_SPAN && new_id[parent] == NO_TRY_SPAN {
+            parent = regions.spans[parent].parent;
+        }
+        if start >= end {
+            continue;
+        }
+        new_id[id] = u32::try_from(out.len()).expect("try span table overflow");
+        out.push(TrySpan {
+            start: u32::try_from(start).expect("span start u32"),
+            end: u32::try_from(end).expect("span end u32"),
+            handler: u32::try_from(span.handler).expect("span handler u32"),
+            catch_active: span.catch_active,
+            parent: if parent == NO_SPAN {
+                NO_TRY_SPAN
+            } else {
+                new_id[parent]
+            },
+        });
+    }
+    out.into_boxed_slice()
 }
 
 /// Late op-selection pass: rewrites measured high-frequency generic `Binary`,

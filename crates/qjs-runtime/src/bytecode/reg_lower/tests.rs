@@ -1316,6 +1316,8 @@ fn branch_diversity_preserves_full_stamping_for_negative_cases() {
         finally: None,
         catch_scope: None,
         cleanup_slots: Box::new([]),
+        start: 0,
+        base_reg: 0,
     }];
     preserve_repeating_pair_branch_diversity(&mut with_catch, &catch_handler);
     assert!(
@@ -1340,6 +1342,8 @@ fn branch_diversity_preserves_full_stamping_for_negative_cases() {
         finally: Some(3),
         catch_scope: None,
         cleanup_slots: Box::new([]),
+        start: 0,
+        base_reg: 0,
     }];
     preserve_repeating_pair_branch_diversity(&mut with_finally, &finally_handler);
     assert!(

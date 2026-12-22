@@ -376,7 +376,7 @@ impl Vm<'_, '_> {
                     handler.cleanup_slots.to_vec(),
                 );
             }
-            RegOp::ExitTry => self.exit_try()?,
+            RegOp::ExitTry => self.exit_try(),
             RegOp::BeginFinally => self.begin_finally(inst.imm as usize),
             RegOp::EndFinally => {
                 if let Some(value) = self.end_finally()? {
@@ -386,6 +386,12 @@ impl Vm<'_, '_> {
             RegOp::Throw => {
                 let value = self.take_reg(inst.a);
                 self.throw_value(value)?;
+            }
+            RegOp::ReturnFinalizing => {
+                let value = self.take_reg(inst.a);
+                if let Some(value) = self.return_value(value)? {
+                    return Ok(Some(FrameExit::Completed(Completion::Return(value))));
+                }
             }
             RegOp::ThrowReferenceError => {
                 let message = &reg_code.strings[inst.imm as usize];

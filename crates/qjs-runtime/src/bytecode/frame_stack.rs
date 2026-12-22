@@ -450,7 +450,9 @@ mod tests {
     #[test]
     fn a_throwing_frame_is_claimed_by_the_callers_live_handler() {
         let outer = parse_script("var seen = 1; seen;").expect("outer parses");
-        let outer = compile_script(&outer).expect("outer compiles");
+        let mut outer = compile_script(&outer).expect("outer compiles");
+        // This test installs its handler through the run-time stack.
+        outer.reg_code.positional_try = false;
         let inner = parse_script("throw new TypeError('claimed');").expect("inner parses");
         let inner = Rc::new(compile_script(&inner).expect("inner compiles"));
 

@@ -57,8 +57,9 @@ use crate::bytecode::reg_code::{
     FLAG_BIN_ASSIGN_DST, FLAG_BIN_LHS_LOCAL, FLAG_BIN_RHS_LOCAL, FLAG_CMP_LHS_LOCAL,
     FLAG_CMP_POP_FALLTHROUGH, FLAG_CMP_RHS_LOCAL, FLAG_SRC_LOCAL, FLAG_UPDATE_POSTFIX,
     FLAG_UPDATE_PRODUCE_VALUE, GuardedMathBinaryOp, NO_REG, NamedGetSite, NamedSetSite, RegInst,
-    RegOp, encode_binary_op, encode_update_op,
+    RegOp, TryHandlerDef, encode_binary_op, encode_update_op,
 };
+use crate::bytecode::try_regions::RegionPlan;
 
 use super::ctmp_forward::analyze_ctmp_forwarding;
 use super::must_init::compute_must_init;
@@ -424,6 +425,7 @@ pub(super) fn lower_with_operand_resolution(
     elide_prologue_end: bool,
     pinned: &[bool],
     has_reference_event: &[bool],
+    regions: &RegionPlan,
 ) -> LoweredStream {
     let len = code.len();
     let num_locals = locals.len();
@@ -565,6 +567,42 @@ pub(super) fn lower_with_operand_resolution(
         }
 
         pc_start[pc] = lowerer.insts.len();
+
+        // Positional handler state: the markers execute nothing. Each handler
+        // is recorded in emission order with unmapped op indices; spans map
+        // them once `pc_start` is final.
+        if regions.positional
+            && matches!(
+                code_slots[pc].as_ref(),
+                Some(Op::EnterTry { .. } | Op::ExitTry)
+            )
+        {
+            if reachable.is_some() {
+                lowerer.flush_all(scope);
+            }
+            if let Some(Op::EnterTry {
+                catch,
+                finally,
+                end,
+                catch_scope,
+                cleanup_slots,
+            }) = code_slots[pc].take()
+            {
+                let base = lowerer.num_locals + reachable.unwrap_or(0);
+                lowerer.tables.try_handlers.push(TryHandlerDef {
+                    catch,
+                    finally,
+                    end,
+                    catch_scope,
+                    cleanup_slots: cleanup_slots.into_boxed_slice(),
+                    start: pc + 1,
+                    base_reg: u16::try_from(base).unwrap_or(0),
+                });
+            }
+            in_block = false;
+            pc += 1;
+            continue;
+        }
 
         let Some(d) = reachable else {
             let op = code_slots[pc].take().expect("unconsumed unreachable op");
@@ -1748,12 +1786,13 @@ pub(super) fn lower_with_operand_resolution(
             Op::Return => {
                 let val = lowerer.vstack.pop().expect("Return value");
                 lowerer.flush_all(scope);
+                let finalizing = regions.finalizing_return.get(pc).copied().unwrap_or(false);
                 match val {
                     VirtualOp::Local {
                         slot,
                         fast_local: true,
                         ..
-                    } => {
+                    } if !finalizing => {
                         lowerer.emit(
                             RegInst::full(RegOp::Return, FLAG_SRC_LOCAL, slot, 0, 0, 0),
                             scope,
@@ -1762,7 +1801,12 @@ pub(super) fn lower_with_operand_resolution(
                     other => {
                         let reg = lowerer.temp(lowerer.vstack.len());
                         lowerer.materialize_value(other, reg, scope);
-                        lowerer.emit(RegInst::op_a(RegOp::Return, reg), scope);
+                        let op = if finalizing {
+                            RegOp::ReturnFinalizing
+                        } else {
+                            RegOp::Return
+                        };
+                        lowerer.emit(RegInst::op_a(op, reg), scope);
                     }
                 }
                 in_block = false;
@@ -1916,6 +1960,7 @@ pub(super) fn lower_with_operand_resolution(
         handler.catch = handler.catch.map(|t| pc_start[t]);
         handler.finally = handler.finally.map(|t| pc_start[t]);
         handler.end = pc_start[handler.end];
+        handler.start = pc_start[handler.start.min(len)];
     }
 
     LoweredStream {

@@ -667,6 +667,8 @@ pub(super) fn lower_single_op(
                 end: pc_start[end],
                 catch_scope,
                 cleanup_slots: cleanup_slots.into_boxed_slice(),
+                start: 0,
+                base_reg: t(d),
             });
             RegInst::op_a_imm(RegOp::EnterTry, t(d), idx)
         }
@@ -740,6 +742,12 @@ pub(super) fn compute_written_ranges(
         }
     }
 
+    // An unwind writes the thrown value here whether or not an `EnterTry`
+    // instruction exists (positional handlers have none).
+    for handler in &tables.try_handlers {
+        mark(handler.base_reg);
+    }
+
     for &inst in insts {
         match inst.op {
             RegOp::BindingBoundary
@@ -775,6 +783,7 @@ pub(super) fn compute_written_ranges(
             | RegOp::BeginFinally
             | RegOp::EndFinally
             | RegOp::Return
+            | RegOp::ReturnFinalizing
             | RegOp::Throw
             | RegOp::ThrowReferenceError
             | RegOp::FunctionPrologueEnd

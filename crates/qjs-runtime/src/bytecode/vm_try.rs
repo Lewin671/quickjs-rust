@@ -78,6 +78,9 @@ impl FinallyFrame {
 }
 
 impl Vm<'_, '_> {
+    /// Opens a protected region on the run-time stack. Only code that keeps
+    /// its handler stack at run time (see `RegCode::positional_try`) executes
+    /// `EnterTry`; positional code has no such instruction.
     pub(super) fn enter_try(
         &mut self,
         base_reg: u16,
@@ -105,11 +108,81 @@ impl Vm<'_, '_> {
         });
     }
 
-    pub(super) fn exit_try(&mut self) -> Result<(), RuntimeError> {
-        if let Some(frame) = self.cold_mut().try_stack.pop() {
-            self.cleanup_catch_scope(frame.catch_scope_active, frame.catch_scope)?;
+    /// Leaves the innermost run-time region. A catch parameter is cleared by
+    /// the `ClearLocal`s the compiler emits after this marker.
+    pub(super) fn exit_try(&mut self) {
+        self.cold_mut().try_stack.pop();
+    }
+
+    /// Whether an error raised at the current instruction has a live handler.
+    pub(super) fn has_try_handler(&self) -> bool {
+        let reg_code = &self.current_bytecode().reg_code;
+        if reg_code.positional_try {
+            return self
+                .ip()
+                .checked_sub(1)
+                .is_some_and(|pc| reg_code.innermost_try_span(pc).is_some());
         }
-        Ok(())
+        !self.try_stack_is_empty()
+    }
+
+    /// The live handler frames, outermost first. Positional code rebuilds them
+    /// from the span table at the instruction that just ran (`ip` is committed
+    /// past it, including for a popped callee and a resumed `yield`); the
+    /// unwind consumes them and nothing is stored. Otherwise they are the
+    /// run-time stack, which [`Self::restore_try_frames`] puts back.
+    fn take_try_frames(&mut self) -> Vec<TryFrame> {
+        let reg_code = &self.current_bytecode().reg_code;
+        if !reg_code.positional_try {
+            return self
+                .cold_opt_mut()
+                .map(|cold| std::mem::take(&mut cold.try_stack))
+                .unwrap_or_default();
+        }
+        let Some(pc) = self.ip().checked_sub(1) else {
+            return Vec::new();
+        };
+        let mut span = reg_code.innermost_try_span(pc);
+        let (with_depth, class_depth) = self.cold().map_or((0, 0), |cold| {
+            (cold.with_stack.len(), cold.class_regions.len())
+        });
+        let mut frames = Vec::new();
+        while let Some(id) = span {
+            let entry = reg_code.try_spans[id];
+            let handler = &reg_code.try_handlers[entry.handler as usize];
+            frames.push(TryFrame {
+                region: CodeRegion {
+                    start: handler.start,
+                    end: handler.end,
+                },
+                catch: if entry.catch_active {
+                    None
+                } else {
+                    handler.catch
+                },
+                finally: handler.finally,
+                catch_scope: handler.catch_scope.clone(),
+                cleanup_slots: handler.cleanup_slots.to_vec(),
+                catch_scope_active: entry.catch_active,
+                base_reg: handler.base_reg,
+                with_depth,
+                class_depth,
+            });
+            span = (entry.parent != crate::bytecode::reg_code::NO_TRY_SPAN)
+                .then_some(entry.parent as usize);
+        }
+        frames.reverse();
+        frames
+    }
+
+    fn restore_try_frames(&mut self, frames: Vec<TryFrame>) {
+        if self.current_bytecode().reg_code.positional_try {
+            return;
+        }
+        if frames.is_empty() && self.cold().is_none() {
+            return;
+        }
+        self.cold_mut().try_stack = frames;
     }
 
     /// Stages a fresh abrupt completion for the finalizer about to begin,
@@ -123,33 +196,58 @@ impl Vm<'_, '_> {
         cold.pending_abrupt = Some(completion);
     }
 
+    /// Releases what leaving `frame` abruptly owns: its operand registers,
+    /// `with` scopes and class regions opened inside it, its lexical
+    /// bindings, and a catch parameter that was bound.
+    fn leave_frame(&mut self, frame: &TryFrame) -> Result<(), RuntimeError> {
+        self.clear_regs_from(frame.base_reg as usize);
+        if let Some(cold) = self.cold_opt_mut() {
+            cold.with_stack.truncate(frame.with_depth);
+        }
+        self.restore_class_depth(frame.class_depth);
+        self.cleanup_slots(&frame.cleanup_slots)?;
+        self.cleanup_catch_scope(frame.catch_scope_active, frame.catch_scope.clone())
+    }
+
     pub(super) fn throw_value(&mut self, value: Value) -> Result<(), RuntimeError> {
-        // Fresh abrupt state is staged separately from active finalizers;
-        // only routing outside a finalizer discards its saved completion.
-        if !self.try_stack_is_empty() {
-            let (base_reg, with_depth, class_depth, catch, cleanup_slots) = {
-                let frame = self
-                    .cold_mut()
-                    .try_stack
-                    .last_mut()
-                    .expect("non-empty try stack must have a final frame");
-                let catch = frame.catch.take();
-                if catch.is_some() {
-                    frame.catch_scope_active = true;
-                }
-                let cleanup_slots = catch.is_some().then(|| frame.cleanup_slots.clone());
-                (
-                    frame.base_reg,
-                    frame.with_depth,
-                    frame.class_depth,
-                    catch,
-                    cleanup_slots,
-                )
+        let mut frames = self.take_try_frames();
+        let result = self.throw_through(&mut frames, value);
+        self.restore_try_frames(frames);
+        result
+    }
+
+    /// Routes `value` to the innermost frame's catch, else through its
+    /// finalizer, else to the next frame out. Fresh abrupt state is staged
+    /// separately from active finalizers; only routing outside a finalizer
+    /// discards its saved completion.
+    fn throw_through(
+        &mut self,
+        frames: &mut Vec<TryFrame>,
+        value: Value,
+    ) -> Result<(), RuntimeError> {
+        loop {
+            let Some(frame) = frames.last_mut() else {
+                self.clear_temp_regs();
+                self.discard_finalizers();
+                return Err(RuntimeError {
+                    thrown: Some(Box::new(value.clone())),
+                    message: format!("throw statement executed: {}", error_value(value)),
+                });
             };
+            let catch = frame.catch.take();
+            if catch.is_some() {
+                frame.catch_scope_active = true;
+            }
+            let base_reg = frame.base_reg;
+            let with_depth = frame.with_depth;
+            let class_depth = frame.class_depth;
+            let cleanup_slots = catch.is_some().then(|| frame.cleanup_slots.clone());
             self.clear_regs_from(base_reg as usize);
             self.restore_class_depth(class_depth);
             if let Some(catch) = catch {
-                self.cold_mut().with_stack.truncate(with_depth);
+                if let Some(cold) = self.cold_opt_mut() {
+                    cold.with_stack.truncate(with_depth);
+                }
                 self.cleanup_slots(
                     cleanup_slots
                         .as_deref()
@@ -160,38 +258,32 @@ impl Vm<'_, '_> {
                 self.set_ip(catch);
                 return Ok(());
             }
-        }
 
-        if let Some(frame) = self.cold_mut().try_stack.pop() {
-            self.clear_regs_from(frame.base_reg as usize);
-            self.cold_mut().with_stack.truncate(frame.with_depth);
-            self.restore_class_depth(frame.class_depth);
-            self.cleanup_slots(&frame.cleanup_slots)?;
-            self.cleanup_catch_scope(frame.catch_scope_active, frame.catch_scope)?;
+            let frame = frames.pop().expect("frame just inspected");
+            self.leave_frame(&frame)?;
             if let Some(finally) = frame.finally {
                 self.stage_abrupt(PendingAbrupt::Throw(value));
                 self.unwind_finalizers(finally);
                 self.set_ip(finally);
-            } else {
-                self.throw_value(value)?;
+                return Ok(());
             }
-            return Ok(());
         }
-        self.clear_temp_regs();
-        self.discard_finalizers();
-        Err(RuntimeError {
-            thrown: Some(Box::new(value.clone())),
-            message: format!("throw statement executed: {}", error_value(value)),
-        })
     }
 
     pub(super) fn return_value(&mut self, value: Value) -> Result<Option<Value>, RuntimeError> {
-        while let Some(frame) = self.cold_opt_mut().and_then(|cold| cold.try_stack.pop()) {
-            self.clear_regs_from(frame.base_reg as usize);
-            self.cold_mut().with_stack.truncate(frame.with_depth);
-            self.restore_class_depth(frame.class_depth);
-            self.cleanup_slots(&frame.cleanup_slots)?;
-            self.cleanup_catch_scope(frame.catch_scope_active, frame.catch_scope)?;
+        let mut frames = self.take_try_frames();
+        let result = self.return_through(&mut frames, value);
+        self.restore_try_frames(frames);
+        result
+    }
+
+    fn return_through(
+        &mut self,
+        frames: &mut Vec<TryFrame>,
+        value: Value,
+    ) -> Result<Option<Value>, RuntimeError> {
+        while let Some(frame) = frames.pop() {
+            self.leave_frame(&frame)?;
             if let Some(finally) = frame.finally {
                 self.stage_abrupt(PendingAbrupt::Return(value));
                 self.unwind_finalizers(finally);
@@ -204,23 +296,35 @@ impl Vm<'_, '_> {
         Ok(Some(value))
     }
 
+    /// A `return` no handler's finalizer can observe: positional code emits
+    /// plain `Return` only where the live frames have no finalizer, so there
+    /// is nothing to unwind and the frame's teardown releases its bindings.
+    pub(super) fn return_unobserved(&mut self, value: Value) -> Value {
+        self.clear_temp_regs();
+        self.discard_finalizers();
+        value
+    }
+
     /// Resume jumps through every exited region, retaining enclosing regions
     /// whose body/catch still contains the target (e.g. a loop inside a try).
     pub(super) fn abrupt_jump(&mut self, target: usize) -> Result<(), RuntimeError> {
-        loop {
-            let exits = self
-                .cold()
-                .and_then(|cold| cold.try_stack.last())
-                .is_some_and(|frame| !frame.region.contains(target));
-            if !exits {
-                break;
-            }
-            let frame = self.cold_mut().try_stack.pop().expect("exited region");
-            self.clear_regs_from(frame.base_reg as usize);
-            self.cold_mut().with_stack.truncate(frame.with_depth);
-            self.restore_class_depth(frame.class_depth);
-            self.cleanup_slots(&frame.cleanup_slots)?;
-            self.cleanup_catch_scope(frame.catch_scope_active, frame.catch_scope)?;
+        let mut frames = self.take_try_frames();
+        let result = self.jump_through(&mut frames, target);
+        self.restore_try_frames(frames);
+        result
+    }
+
+    fn jump_through(
+        &mut self,
+        frames: &mut Vec<TryFrame>,
+        target: usize,
+    ) -> Result<(), RuntimeError> {
+        while frames
+            .last()
+            .is_some_and(|frame| !frame.region.contains(target))
+        {
+            let frame = frames.pop().expect("exited region");
+            self.leave_frame(&frame)?;
             if let Some(finally) = frame.finally {
                 self.stage_abrupt(PendingAbrupt::Jump(target));
                 self.unwind_finalizers(finally);

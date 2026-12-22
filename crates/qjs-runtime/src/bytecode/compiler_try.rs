@@ -287,6 +287,12 @@ impl Compiler {
                     compiler.compile_block_body(&handler.body)
                 })?;
                 compiler.emit(Op::ExitTry);
+                // Leaving the catch normally restores the parameter's TDZ and
+                // detaches a captured cell, exactly as an abrupt exit does
+                // through `CatchScope`. Emitted after the region closes.
+                for &slot in &slots {
+                    compiler.emit(Op::ClearLocal(slot));
+                }
                 Ok(slots)
             })?;
             return Ok((target, Some(CatchScope::Clear { slots })));

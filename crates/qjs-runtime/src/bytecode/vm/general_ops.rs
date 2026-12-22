@@ -216,6 +216,7 @@ impl Vm<'_, '_> {
             | RegOp::ExitTry
             | RegOp::BeginFinally
             | RegOp::EndFinally
+            | RegOp::ReturnFinalizing
             | RegOp::Throw
             | RegOp::ThrowReferenceError
             | RegOp::FunctionPrologueEnd
@@ -1805,6 +1806,11 @@ impl Vm<'_, '_> {
         } else {
             self.take_reg(reg)
         };
+        if self.current_bytecode().reg_code.positional_try {
+            // Plain `Return` is emitted only where no live handler has a
+            // finalizer; `ReturnFinalizing` covers the rest.
+            return Ok(Some(self.return_unobserved(value)));
+        }
         self.return_value(value)
     }
 }

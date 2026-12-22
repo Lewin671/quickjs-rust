@@ -60,11 +60,17 @@ method calls, bound forwarding, `Function.prototype.{call,apply}`,
 `FrameHeader` records onto the VM's contiguous `FrameStorage` register bank
 (`bytecode/frame_bank.rs`, `bytecode/frame_stack.rs`), executing in $O(1)$ Rust
 stack up to `RuntimeOptions::max_js_frames`. Clean simple frames store zero
-heap state; cold frames (`try`/`with`/`using`/captured cells/generators) attach
+heap state; cold frames (`finally`/`with`/`using`/captured cells/generators) attach
 pooled `Box<ColdFrame>` records recycled alongside `FrameStorage` via
 `StackPool` and `GeneralPool` (`bytecode/frame_pool.rs`). Generators detach
 their owning `FrameStorage` into a boxed `SuspendedActivation` and re-attach to
-the single concrete `Vm` on resume. Host script and module evaluation establish
+the single concrete `Vm` on resume.
+`try`/`catch` regions are positional (`bytecode/try_regions.rs`): lowering
+drops `EnterTry`/`ExitTry` and records `TrySpan`s, so entering a region executes
+nothing and a throw rebuilds the live handlers from the program counter;
+`return` under a finalizer lowers to `ReturnFinalizing`. Bodies with `with` or
+class scopes keep the run-time `try_stack`.
+Host script and module evaluation establish
 a `StackPolicy` host stack anchor (`enter_host`); native/Proxy/getter/JSON/RegExp
 re-entry, loop backedges, `qjs-parser`, bytecode compilation, RegExp
 compilation, and module linking all share that same `StackPolicy` stack window

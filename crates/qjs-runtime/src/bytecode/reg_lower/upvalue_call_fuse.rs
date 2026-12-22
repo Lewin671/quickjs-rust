@@ -187,6 +187,7 @@ fn reg_inst_written_local_slot(inst: RegInst) -> Option<Option<usize>> {
         | RegOp::BeginFinally
         | RegOp::EndFinally
         | RegOp::Return
+        | RegOp::ReturnFinalizing
         | RegOp::Throw
         | RegOp::ThrowReferenceError
         | RegOp::FunctionPrologueEnd

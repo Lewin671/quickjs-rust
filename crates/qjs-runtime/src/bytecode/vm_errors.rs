@@ -45,7 +45,7 @@ impl Vm<'_, '_> {
             return Err(RuntimeError::interrupted());
         }
         let error = crate::error::capture_error_origin(error, &self.context());
-        if self.try_stack_is_empty() {
+        if !self.has_try_handler() {
             return Err(error);
         }
         let value = *error
