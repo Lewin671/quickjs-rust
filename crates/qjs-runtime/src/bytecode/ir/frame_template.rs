@@ -38,7 +38,7 @@ pub(in crate::bytecode) const TPL_PROMOTE_RO_UPVALUES: u32 = 1 << 15;
 pub(in crate::bytecode) const TPL_PROMOTE_EXTRA_GLOBALS: u32 = 1 << 16;
 pub(in crate::bytecode) const TPL_HAS_DYNAMIC_SCOPE: u32 = 1 << 17;
 pub(in crate::bytecode) const TPL_HAS_SUPER: u32 = 1 << 18;
-pub(in crate::bytecode) const TPL_DIRECT_SEEDABLE_PARAMS: u32 = 1 << 19;
+pub(in crate::bytecode) const TPL_REST_PARAMETER: u32 = 1 << 19;
 
 fn bytecode_needs_new_target_recursive(bc: &Bytecode) -> bool {
     bc.reads_new_target()
@@ -114,6 +114,14 @@ impl FrameTemplate {
     #[inline(always)]
     pub(in crate::bytecode) fn has_lazy_arguments(&self) -> bool {
         self.has_flag(TPL_LAZY_ARGUMENTS)
+    }
+
+    /// Whether a call leaves the raw arguments behind the frame's registers
+    /// (`frame_bank::LAZY_ARGUMENTS`): for a deferred `arguments` object, or
+    /// for the rest parameter to collect.
+    #[inline(always)]
+    pub(in crate::bytecode) fn stages_raw_arguments(&self) -> bool {
+        self.has_flag(TPL_LAZY_ARGUMENTS | TPL_REST_PARAMETER)
     }
 
     #[inline(always)]
@@ -208,7 +216,7 @@ impl FrameTemplate {
             && !has_dynamic_scope
             && !has_super
             && !creates_capturing
-            && bc.has_direct_seedable_parameters()
+            && !bc.has_rest_parameter()
             && bc.binding_plan.arguments_body_copy.is_none()
             && bc.binding_plan.prologue_end.is_none()
             && let Some(arg_slot) = bc.binding_plan.arguments_slot
@@ -239,7 +247,6 @@ impl FrameTemplate {
             && !has_fresh_iter_scope
             && !bc.cached_needs_arguments_object
             && bc.binding_plan.prologue_end.is_none()
-            && bc.has_direct_seedable_parameters()
         {
             let own_escaping: Vec<usize> = bc
                 .binding_plan
@@ -418,13 +425,14 @@ impl FrameTemplate {
             && bc.binding_plan.sloppy_global_slots.is_empty()
             && bc.has_direct_local_upvalue_routes();
         let uses_this = bc.needs_call_receiver();
+        let raw_arguments = lazy_arguments_slot.is_some() || bc.has_rest_parameter();
         let is_global_isolated = !creates_closures
             && !reads_new_target
             && !has_dynamic_scope
             && !has_inline_cells
-            && lazy_arguments_slot.is_none()
+            && !raw_arguments
             && slot_access::is_reg_code_global_isolated(&bc.reg_code.insts);
-        let ro_loop_span = if !has_inline_cells && lazy_arguments_slot.is_none() {
+        let ro_loop_span = if !has_inline_cells && !raw_arguments {
             slot_access::compute_promote_ro_upvalues(
                 &bc.reg_code.insts,
                 received_upvalues.len(),
@@ -438,7 +446,7 @@ impl FrameTemplate {
         let static_active_safe = static_active_base && !promote_ro_upvalues;
         let promote_extra_globals = !has_dynamic_scope
             && !has_inline_cells
-            && lazy_arguments_slot.is_none()
+            && !raw_arguments
             && slot_access::compute_promote_extra_globals(
                 &bc.reg_code.insts,
                 received_upvalues.len(),
@@ -468,6 +476,9 @@ impl FrameTemplate {
         }
         if lazy_arguments_slot.is_some() {
             flags |= TPL_LAZY_ARGUMENTS;
+        }
+        if bc.has_rest_parameter() {
+            flags |= TPL_REST_PARAMETER;
         }
         if has_sloppy_global_fallback {
             flags |= TPL_HAS_SLOPPY_GLOBAL_FALLBACK;
@@ -501,9 +512,6 @@ impl FrameTemplate {
         }
         if has_super {
             flags |= TPL_HAS_SUPER;
-        }
-        if bc.has_direct_seedable_parameters() {
-            flags |= TPL_DIRECT_SEEDABLE_PARAMS;
         }
 
         Some(Box::new(Self {

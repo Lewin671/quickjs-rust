@@ -387,19 +387,19 @@ mod tests {
                 a += 2;
                 return read();
             }
-            // Parameter-expression split scope (FunctionPrologueEnd retained).
+            // Parameter-expression split scope (no dynamic scope to see it).
             function paramExprSplit(a = () => b, b = 1) {
                 var b = 2;
                 return a() + ":" + b;
             }
-            // Destructured parameter captured + mutated (prologue_pc > 0, retained).
+            // Destructured parameter captured + mutated.
             function capDestruct([x]) {
                 x += 5;
                 const read = () => x;
                 x += 1;
                 return read();
             }
-            // Rest parameter captured + mutated (prologue_pc > 0, retained).
+            // Rest parameter captured + mutated.
             function capRest(...xs) {
                 const read = () => xs.length;
                 xs.push(99);
@@ -410,9 +410,20 @@ mod tests {
                 var arguments = 7;
                 return a + arguments;
             }
-            [capSimple(10), paramExprSplit(), capDestruct([4]), capRest(1, 2), argBodyCopy()].join("|");
+            // Raw arguments staged behind the frame, more than are declared.
+            function restTail(a, { b }, ...xs) {
+                const read = () => a + b + xs.join("");
+                a += 1;
+                return read();
+            }
+            // Forced exposure boxes these parameters before the tail is taken.
+            function restPlain(a, ...xs) {
+                return a + xs.join("");
+            }
+            [capSimple(10), paramExprSplit(), capDestruct([4]), capRest(1, 2), argBodyCopy(),
+             restTail(1, { b: 2 }, "x", "y"), restTail(1, { b: 2 }), restPlain(1, "z")].join("|");
         "#;
-        let expected_prologue = Value::string("13|1:2|10|3|10".into());
+        let expected_prologue = Value::string("13|1:2|10|3|10|4xy|4|1z".into());
         for force in [false, true] {
             assert_eq!(
                 eval_with_policy(prologue_src, force),

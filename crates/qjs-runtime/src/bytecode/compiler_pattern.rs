@@ -10,7 +10,7 @@ use qjs_ast::{
     AssignmentTargetPropertyKey, MemberProperty,
 };
 
-use crate::{RuntimeError, Value};
+use crate::RuntimeError;
 
 use super::compiler::Compiler;
 use super::compiler_binding::ArrayDestructuring;
@@ -107,9 +107,7 @@ impl Compiler {
     ) -> Result<ObjectRestExclusion, RuntimeError> {
         let exclusion = self.compile_assignment_property_key(&property.key)?;
         let reference = self.prepare_member_reference(&property.target)?;
-        self.emit(Op::LoadLocal(source_slot));
-        self.load_assignment_property_key(&property.key, &exclusion);
-        self.emit(Op::GetProp);
+        self.emit_pattern_property_get(source_slot, &exclusion);
         self.compile_binding_default(
             property.default.as_ref(),
             assignment_target_inferred_name(&property.target),
@@ -132,25 +130,6 @@ impl Compiler {
                 let slot = self.temp_local("object_pattern_key");
                 self.emit(Op::StoreLocal(slot));
                 Ok(ObjectRestExclusion::Local(slot))
-            }
-        }
-    }
-
-    fn load_assignment_property_key(
-        &mut self,
-        key: &AssignmentTargetPropertyKey,
-        exclusion: &ObjectRestExclusion,
-    ) {
-        match key {
-            AssignmentTargetPropertyKey::Literal(key) => {
-                let key = self.const_slot(Value::string(crate::JsString::from_lexer_wtf16(key)));
-                self.emit(Op::LoadConst(key));
-            }
-            AssignmentTargetPropertyKey::Computed(_) => {
-                let ObjectRestExclusion::Local(slot) = exclusion else {
-                    unreachable!("computed assignment key should record a local exclusion");
-                };
-                self.emit(Op::LoadLocal(*slot));
             }
         }
     }

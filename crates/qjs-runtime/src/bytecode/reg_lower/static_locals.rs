@@ -120,7 +120,7 @@
 //! and therefore does not independently prove the stamping judgement itself).
 
 use crate::bytecode::binding_plan::BindingPlan;
-use crate::bytecode::ir::{CatchScope, Local};
+use crate::bytecode::ir::Local;
 use crate::bytecode::reg_code::{
     BIN_STATIC_IMM, FLAG_BIN_ASSIGN_DST, FLAG_BIN_CONST_STATIC, FLAG_BIN_LHS_LOCAL,
     FLAG_BIN_RHS_LOCAL, FLAG_CMP_CONST_STATIC, FLAG_CMP_LHS_LOCAL, FLAG_CMP_RHS_LOCAL,
@@ -258,22 +258,6 @@ pub(in crate::bytecode) fn compute_reg_must_init(
                     }
                 }
             }
-            RegOp::EnterTry => {
-                if let Some(handler) = try_handlers.get(inst.imm as usize) {
-                    for &slot in handler.cleanup_slots.iter() {
-                        if slot < 128 {
-                            cleared_anywhere |= 1_u128 << slot;
-                        }
-                    }
-                    if let Some(CatchScope::Clear { slots }) = &handler.catch_scope {
-                        for &slot in slots {
-                            if slot < 128 {
-                                cleared_anywhere |= 1_u128 << slot;
-                            }
-                        }
-                    }
-                }
-            }
             _ => {}
         }
     }
@@ -315,6 +299,22 @@ pub(in crate::bytecode) fn compute_reg_must_init(
         }
     };
 
+    // Exception edges: an unwind may arrive at a handler target from any
+    // instruction of its region with only the never-cleared entry slots known
+    // initialized. Seeding every handler is conservative for dead regions.
+    for handler in try_handlers {
+        let finally = handler.finally.map(|finally| finally.target);
+        for target in handler.catch.into_iter().chain(finally) {
+            enqueue(
+                target,
+                never_cleared_entry,
+                &mut in_masks,
+                &mut worklist,
+                &mut in_worklist,
+            );
+        }
+    }
+
     while let Some(pc) = worklist.pop() {
         in_worklist[pc] = false;
         let in_mask = in_masks[pc].unwrap_or(0);
@@ -352,35 +352,6 @@ pub(in crate::bytecode) fn compute_reg_must_init(
                 let out = in_mask & never_cleared_entry;
                 enqueue(pc + 1, out, &mut in_masks, &mut worklist, &mut in_worklist);
             }
-            RegOp::EnterTry => {
-                if let Some(handler) = try_handlers.get(inst.imm as usize) {
-                    if let Some(catch_pc) = handler.catch {
-                        enqueue(
-                            catch_pc,
-                            never_cleared_entry,
-                            &mut in_masks,
-                            &mut worklist,
-                            &mut in_worklist,
-                        );
-                    }
-                    if let Some(finally_pc) = handler.finally {
-                        enqueue(
-                            finally_pc,
-                            never_cleared_entry,
-                            &mut in_masks,
-                            &mut worklist,
-                            &mut in_worklist,
-                        );
-                    }
-                }
-                enqueue(
-                    pc + 1,
-                    in_mask,
-                    &mut in_masks,
-                    &mut worklist,
-                    &mut in_worklist,
-                );
-            }
             RegOp::Jump => {
                 enqueue(
                     inst.imm as usize,
@@ -391,7 +362,7 @@ pub(in crate::bytecode) fn compute_reg_must_init(
                 );
             }
             RegOp::AbruptJump => {
-                // Exiting try regions may execute `cleanup_slots` / `catch_scope`.
+                // Finalizers may run in between and clear any slot.
                 enqueue(
                     inst.imm as usize,
                     in_mask & !cleared_anywhere,

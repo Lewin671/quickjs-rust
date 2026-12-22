@@ -14,9 +14,10 @@ use crate::{
 };
 
 use super::{
+    ir::CompletionSlots,
     reg_code::{RegInst, RegOp},
     vm::Vm,
-    vm_try::PendingAbrupt,
+    vm_try::CompletionKind,
 };
 
 /// A resource registered by a `using` declaration: the value and disposal
@@ -78,6 +79,7 @@ impl Vm<'_, '_> {
     /// Dispatches the `using` disposal ops, routing register/dispose failures
     /// through the throw machinery so a `try` can catch them.
     pub(super) fn run_disposal_op(&mut self, inst: RegInst) -> Result<(), RuntimeError> {
+        let completion = CompletionSlots(usize::from(inst.b));
         match inst.op {
             RegOp::EnterDisposableScope => {
                 self.cold_mut()
@@ -94,11 +96,11 @@ impl Vm<'_, '_> {
                 self.handle_runtime_result(result).map(|_| ())
             }
             RegOp::DisposeScope => {
-                let result = self.dispose_scope();
+                let result = self.dispose_scope(completion);
                 self.handle_runtime_result(result).map(|_| ())
             }
             RegOp::DisposeAsyncStep => {
-                let result = self.dispose_async_step();
+                let result = self.dispose_async_step(completion);
                 if let Some(step) = self.handle_runtime_result(result)? {
                     match step {
                         Some(awaited) => {
@@ -115,7 +117,7 @@ impl Vm<'_, '_> {
             }
             RegOp::DisposeAsyncRejected => {
                 let error = self.take_reg(inst.a);
-                let result = self.chain_dispose_error(error);
+                let result = self.chain_dispose_error(completion, error);
                 self.handle_runtime_result(result).map(|_| ())
             }
             _ => Ok(()),
@@ -175,26 +177,15 @@ impl Vm<'_, '_> {
     }
 
     /// Disposes a sync scope's resources LIFO without suspending.
-    fn dispose_scope(&mut self) -> Result<(), RuntimeError> {
+    fn dispose_scope(&mut self, completion: CompletionSlots) -> Result<(), RuntimeError> {
         let resources = self
             .cold_opt_mut()
             .and_then(|cold| cold.disposable_scopes.pop())
             .unwrap_or_default()
             .resources;
-        // The current finalizer owns the block's throw; disposal can suppress it.
-        let mut pending = self
-            .cold_mut()
-            .finally_stack
-            .last_mut()
-            .and_then(|frame| {
-                frame
-                    .completion
-                    .take_if(|completion| matches!(completion, PendingAbrupt::Throw(_)))
-            })
-            .and_then(|completion| match completion {
-                PendingAbrupt::Throw(value) => Some(value),
-                _ => None,
-            });
+        // The finalizer's completion holds the block's throw; disposal can
+        // suppress it.
+        let mut pending = self.pending_throw(completion)?;
         for resource in resources.into_iter().rev() {
             debug_assert!(resource.hint == DisposeHint::Sync);
             let result = self.with_context(|env| {
@@ -205,20 +196,19 @@ impl Vm<'_, '_> {
             }
         }
         if let Some(error) = pending {
-            self.cold_mut()
-                .finally_stack
-                .last_mut()
-                .expect("disposal runs inside a finalizer")
-                .completion = Some(PendingAbrupt::Throw(error));
+            self.store_completion(completion, CompletionKind::Throw, error)?;
         }
         Ok(())
     }
 
-    fn dispose_async_step(&mut self) -> Result<Option<Value>, RuntimeError> {
+    fn dispose_async_step(
+        &mut self,
+        completion: CompletionSlots,
+    ) -> Result<Option<Value>, RuntimeError> {
         loop {
             let scope = self.current_disposable_scope();
             if let Some(error) = scope.deferred_error.take() {
-                self.chain_dispose_error(error)?;
+                self.chain_dispose_error(completion, error)?;
                 continue;
             }
             let Some(resource) = scope.resources.last() else {
@@ -263,7 +253,7 @@ impl Vm<'_, '_> {
                 Err(error) => {
                     let env = self.context();
                     let error = runtime_error_to_value(error, &env);
-                    self.chain_dispose_error(error)?;
+                    self.chain_dispose_error(completion, error)?;
                 }
             }
         }
@@ -276,26 +266,30 @@ impl Vm<'_, '_> {
             .expect("an `await using` scope is open while it is disposed")
     }
 
-    fn chain_dispose_error(&mut self, error: Value) -> Result<(), RuntimeError> {
-        let previous = self
-            .cold_mut()
-            .finally_stack
-            .last_mut()
-            .expect("disposal runs inside a finalizer")
-            .completion
-            .take();
-        let error = match previous {
-            Some(PendingAbrupt::Throw(previous)) => {
+    fn chain_dispose_error(
+        &mut self,
+        completion: CompletionSlots,
+        error: Value,
+    ) -> Result<(), RuntimeError> {
+        let error = match self.pending_throw(completion)? {
+            Some(previous) => {
                 self.with_context(|env| create_suppressed_error(error, previous, env))?
             }
-            _ => error,
+            None => error,
         };
-        self.cold_mut()
-            .finally_stack
-            .last_mut()
-            .expect("disposal runs inside a finalizer")
-            .completion = Some(PendingAbrupt::Throw(error));
-        Ok(())
+        self.store_completion(completion, CompletionKind::Throw, error)
+    }
+
+    fn pending_throw(
+        &mut self,
+        completion: CompletionSlots,
+    ) -> Result<Option<Value>, RuntimeError> {
+        Ok(
+            match (self.completion_kind(completion)?, completion.value()) {
+                (Some(CompletionKind::Throw), slot) => Some(self.load_local(slot)?),
+                _ => None,
+            },
+        )
     }
 
     fn suppress_dispose_error(

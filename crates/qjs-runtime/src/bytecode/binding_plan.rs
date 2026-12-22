@@ -4,7 +4,7 @@
 //! Realm, module, mapped-arguments and dynamic-scope cells are resolved by the
 //! activation that owns them. Nested code is already prepared at construction.
 
-use qjs_ast::{BindingPattern, FunctionParams};
+use qjs_ast::FunctionParams;
 
 use super::ir::{Bytecode, Local, Op};
 use super::ir_class::{ClassElementDef, ClassPrivateElementDef};
@@ -22,7 +22,9 @@ pub(super) enum InitialSlot {
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct ParameterInfo {
-    pub(super) direct_seedable: bool,
+    /// The list is simple, or the body has no list at all.
+    pub(super) simple: bool,
+    /// The slot of the rest parameter, or of the array its pattern takes apart.
     pub(super) rest_slot: Option<usize>,
     pub(super) mapped_slots: Box<[Option<usize>]>,
 }
@@ -30,6 +32,7 @@ pub(super) struct ParameterInfo {
 impl ParameterInfo {
     pub(super) fn compile(bytecode: &Bytecode, params: &FunctionParams) -> Self {
         Self {
+            simple: params.is_simple(),
             mapped_slots: bytecode
                 .parameter_slots()
                 .iter()
@@ -40,11 +43,6 @@ impl ParameterInfo {
                     .then_some(slot)
                 })
                 .collect(),
-            direct_seedable: params.rest.is_none()
-                && params
-                    .positional
-                    .iter()
-                    .all(|element| matches!(element.binding, BindingPattern::Identifier { .. })),
             rest_slot: params.rest.as_deref().map(|rest| {
                 bytecode
                     .local_slot(&crate::function::rest_parameter_binding_name(rest))
@@ -82,7 +80,7 @@ pub(super) struct BindingPlan {
     pub(super) escaping_slots: Vec<usize>,
     /// Bitmask of non-escaping, non-hoisted, non-parameter block/loop lexical
     /// slots `< 128` whose TDZ state is provably unobservable along every
-    /// reachable CFG path and never cleared by exception-handler cleanup.
+    /// reachable CFG path.
     /// These slots are pre-initialized to `Undefined` at frame entry and their
     /// `Op::ClearLocal` resets are elided so declaration stores retain
     /// `FLAG_LOCAL_OP_STATIC`.
@@ -203,7 +201,7 @@ impl BindingPlan {
             arguments_slot: None,
             arguments_body_copy: None,
             parameters: ParameterInfo {
-                direct_seedable: bytecode.parameter_slots().is_empty(),
+                simple: true,
                 ..ParameterInfo::default()
             },
             dynamic_scope_tree,
@@ -442,8 +440,7 @@ impl BindingPlan {
     ///
     /// A non-escaping lexical slot `s < 128` is admitted iff:
     /// 1. `!is_generator` (values are never retained across `yield`/`await`),
-    /// 2. `s` never appears in any `Op::EnterTry` `cleanup_slots` or
-    ///    `CatchScope::Clear` (so unwinding can never clear `local_init_mask[s]`),
+    /// 2. no `Op::FreshIterationScope` names `s` (an unwind clears no local),
     /// 3. Along every reachable CFG path from `pc = 0`, every instruction that
     ///    reads, assigns, updates, or checks TDZ on `s` executes only after
     ///    `Op::StoreLocal(s)` has initialized `s` without an intervening
@@ -461,12 +458,12 @@ impl BindingPlan {
         }
 
         use super::ir::LocalSlotAccess;
-        let mut try_cleared = 0_u128;
+        let mut scope_cleared = 0_u128;
         let mut cleared_anywhere = 0_u128;
         let mut store_once = 0_u128;
         let mut multi_store_or_write = 0_u128;
         for op in code {
-            let is_non_local_clear = matches!(op, Op::FreshIterationScope(_) | Op::EnterTry { .. });
+            let is_non_local_clear = matches!(op, Op::FreshIterationScope(_));
             op.for_each_local_slot_access(|slot, access| {
                 if slot >= 128 {
                     return;
@@ -486,7 +483,7 @@ impl BindingPlan {
                     LocalSlotAccess::Clear => {
                         cleared_anywhere |= bit;
                         if is_non_local_clear {
-                            try_cleared |= bit;
+                            scope_cleared |= bit;
                         }
                     }
                     LocalSlotAccess::ObserveRead => {}
@@ -550,7 +547,7 @@ impl BindingPlan {
                 && (closure_or_class_visible & bit) == 0
                 && !self.slot_may_escape_to_cell(slot, local)
                 && matches!(self.initial_slots.get(slot), Some(InitialSlot::Empty))
-                && (try_cleared & bit) == 0
+                && (scope_cleared & bit) == 0
             {
                 candidates |= bit;
             }
@@ -649,7 +646,7 @@ impl BindingPlan {
                     }
                     if let Some(finally_pc) = finally {
                         enqueue(
-                            *finally_pc,
+                            finally_pc.target,
                             handler_mask,
                             &mut in_mask,
                             &mut worklist,

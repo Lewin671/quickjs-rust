@@ -7,9 +7,8 @@
 //! `num_locals + d`. No `Vec<Op>` interpreter remains at runtime.
 //!
 //! `Op::FunctionPrologueEnd` is omitted during lowering whenever the function
-//! is not a generator and `enter_function_body` has provably no work
-//! (no parameter-closure capability linking, no `arguments_body_copy`, and no
-//! split parameter/body variable target).
+//! is not a generator and `enter_function_body` would change nothing anyone can
+//! see (`Bytecode::prologue_end_is_unobservable`).
 
 use std::rc::Rc;
 
@@ -18,10 +17,15 @@ use qjs_ast::BinaryOp;
 use super::binding_plan::BindingPlan;
 use super::global_binding_cache::GlobalBindingCache;
 use super::ir::{Local, Op, decode_index_receiver};
-use super::reg_code::{FLAG_BIN_OP_MASK, FLAG_CMP_OP_MASK, NO_REG, RegCode, RegInst, RegOp};
+use super::reg_code::{
+    FLAG_BIN_OP_MASK, FLAG_CMP_OP_MASK, NO_REG, NO_TRY_SPAN, RegCode, RegInst, RegOp, TryRegions,
+    TrySpan,
+};
+use super::try_regions::{NO_SPAN, RegionPlan};
 
 mod branch_diversity;
 mod ctmp_forward;
+mod exits;
 mod math_fuse;
 mod must_init;
 mod operand_ops;
@@ -51,13 +55,12 @@ fn stack_effect(op: &Op) -> OpStackEffect {
         | Op::ExitWith
         | Op::ResolveIdentWith { .. }
         | Op::EnterDisposableScope
-        | Op::DisposeScope
+        | Op::DisposeScope(_)
         | Op::NewClass { .. }
         | Op::FreshIterationScope(_)
         | Op::EnterTry { .. }
         | Op::ExitTry
-        | Op::BeginFinally(_)
-        | Op::EndFinally
+        | Op::EndFinally(_)
         | Op::FunctionPrologueEnd => (0, 0, 0, true),
 
         Op::LoadConst(_)
@@ -65,6 +68,7 @@ fn stack_effect(op: &Op) -> OpStackEffect {
         | Op::LoadLocalOrUndefined(_)
         | Op::LoadThis
         | Op::LoadNewTarget
+        | Op::LoadRestArguments
         | Op::LoadGlobal(_)
         | Op::TypeofGlobal(_)
         | Op::DeleteIdent(_)
@@ -82,7 +86,7 @@ fn stack_effect(op: &Op) -> OpStackEffect {
         | Op::IteratorStep { .. }
         | Op::ImportMeta => (0, 0, 1, true),
 
-        Op::SuperReference | Op::SuperMethod { .. } | Op::DisposeAsyncStep => (0, 0, 2, true),
+        Op::SuperReference | Op::SuperMethod { .. } | Op::DisposeAsyncStep(_) => (0, 0, 2, true),
 
         Op::AppendStringLiteralLocal { discard, .. }
         | Op::AppendStringLiteralGlobal { discard, .. } => (0, 0, usize::from(!*discard), true),
@@ -96,7 +100,7 @@ fn stack_effect(op: &Op) -> OpStackEffect {
         | Op::EnterWith
         | Op::StoreIdentWith { .. }
         | Op::StoreResolvedIdentWith { .. }
-        | Op::DisposeAsyncRejected
+        | Op::DisposeAsyncRejected(_)
         | Op::IteratorClose { .. }
         | Op::Pop => (1, 1, 0, true),
 
@@ -279,9 +283,11 @@ fn verify_stack_depths(
                     seed(*catch_pc, depth + 1, &mut depths, &mut worklist);
                 }
                 if let Some(finally_pc) = finally {
-                    seed(*finally_pc, depth, &mut depths, &mut worklist);
+                    seed(finally_pc.target, depth, &mut depths, &mut worklist);
                 }
             }
+            // The lowered dispatch on the completion kind needs one register.
+            Op::EndFinally(_) => max_depth = max_depth.max(depth + 1),
             _ => {}
         }
 
@@ -339,7 +345,7 @@ fn validate_operands(op: &Op, num_locals: usize, num_constants: usize, code_len:
         } => {
             assert!(*iterator_slot < num_locals && *next_slot < num_locals);
         }
-        Op::EnterTry { end, .. } | Op::BeginFinally(end) => {
+        Op::EnterTry { end, .. } => {
             assert!(
                 *end <= code_len,
                 "region end {end} out of bounds ({code_len})"
@@ -368,11 +374,13 @@ pub(super) fn verify_and_lower(
     plan: &mut BindingPlan,
     locals: &[Local],
     global_scope: bool,
-    constants: Vec<crate::Value>,
+    mut constants: Vec<crate::Value>,
     elide_prologue_end: bool,
     static_proof: &StaticLocalProof,
 ) -> RegCode {
     upvalue_call_fuse::fuse_child_hoisted_readonly_calls(&mut code, plan, locals, global_scope);
+    let mut regions = RegionPlan::compute(&code);
+    regions.intern_completion_kinds(&mut constants);
     let num_constants = constants.len();
     let num_locals = locals.len();
     let len = code.len();
@@ -383,6 +391,7 @@ pub(super) fn verify_and_lower(
         return RegCode {
             num_locals: num_locals_u16,
             num_registers,
+            positional_try: regions.positional,
             ..RegCode::default()
         };
     }
@@ -400,7 +409,6 @@ pub(super) fn verify_and_lower(
             | Op::JumpIfTrue(t)
             | Op::JumpIfNotNullish(t)
             | Op::AbruptJump(t) => pinned[*t] = true,
-            Op::BeginFinally(end) => pinned[*end] = true,
             Op::EnterTry {
                 catch,
                 finally,
@@ -412,11 +420,18 @@ pub(super) fn verify_and_lower(
                     pinned[*c] = true;
                 }
                 if let Some(f) = finally {
-                    pinned[*f] = true;
+                    pinned[f.target] = true;
                 }
             }
             _ => {}
         }
+    }
+    for span in &regions.spans {
+        pinned[span.start] = true;
+        pinned[span.end] = true;
+    }
+    for &end_finally in regions.finalizer_ends.keys() {
+        pinned[end_finally + 1] = true;
     }
     for site in &plan.references.sites {
         pinned[site.start] = true;
@@ -453,11 +468,13 @@ pub(super) fn verify_and_lower(
         elide_prologue_end,
         &pinned,
         &has_reference_event,
+        &regions,
     );
     let mut insts = lowered.insts;
     let new_pc_scopes = lowered.pc_scopes;
     let pc_start = lowered.pc_start;
     let tables = lowered.tables;
+    let try_spans = map_try_spans(&regions, &pc_start);
 
     for site in &mut plan.references.sites {
         site.start = pc_start[site.start];
@@ -561,8 +578,50 @@ pub(super) fn verify_and_lower(
         functions: tables.functions.into_boxed_slice(),
         classes: tables.classes.into_boxed_slice(),
         iter_scopes: tables.iter_scopes.into_boxed_slice(),
-        try_handlers: tables.try_handlers.into_boxed_slice(),
+        positional_try: regions.positional,
+        try_regions: (!tables.try_handlers.is_empty()).then(|| {
+            Box::new(TryRegions {
+                handlers: tables.try_handlers.into_boxed_slice(),
+                spans: try_spans,
+            })
+        }),
     }
+}
+
+/// Maps the op-index spans to instruction indices, dropping spans that cover no
+/// instruction (their region executes nothing) and re-pointing each `parent` at
+/// the nearest surviving enclosing span.
+fn map_try_spans(regions: &RegionPlan, pc_start: &[usize]) -> Box<[TrySpan]> {
+    if !regions.positional {
+        return Box::default();
+    }
+    let mut new_id: Vec<u32> = vec![NO_TRY_SPAN; regions.spans.len()];
+    let mut out: Vec<TrySpan> = Vec::with_capacity(regions.spans.len());
+    for (id, span) in regions.spans.iter().enumerate() {
+        let start = pc_start[span.start];
+        let end = pc_start[span.end];
+        // Surviving enclosing span (dropped ones inherit their own parent).
+        let mut parent = span.parent;
+        while parent != NO_SPAN && new_id[parent] == NO_TRY_SPAN {
+            parent = regions.spans[parent].parent;
+        }
+        if start >= end {
+            continue;
+        }
+        new_id[id] = u32::try_from(out.len()).expect("try span table overflow");
+        out.push(TrySpan {
+            start: u32::try_from(start).expect("span start u32"),
+            end: u32::try_from(end).expect("span end u32"),
+            handler: u32::try_from(span.handler).expect("span handler u32"),
+            catch_active: span.catch_active,
+            parent: if parent == NO_SPAN {
+                NO_TRY_SPAN
+            } else {
+                new_id[parent]
+            },
+        });
+    }
+    out.into_boxed_slice()
 }
 
 /// Late op-selection pass: rewrites measured high-frequency generic `Binary`,

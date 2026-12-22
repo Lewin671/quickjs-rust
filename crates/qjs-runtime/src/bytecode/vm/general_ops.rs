@@ -155,6 +155,7 @@ impl Vm<'_, '_> {
             }
             RegOp::YieldDelegate => return self.op_yield_delegate(inst),
             RegOp::LoadNewTarget
+            | RegOp::LoadRestArguments
             | RegOp::DefineGlobalVar
             | RegOp::TypeofGlobal
             | RegOp::EnterWith
@@ -214,7 +215,6 @@ impl Vm<'_, '_> {
             | RegOp::AbruptJump
             | RegOp::EnterTry
             | RegOp::ExitTry
-            | RegOp::BeginFinally
             | RegOp::EndFinally
             | RegOp::Throw
             | RegOp::ThrowReferenceError
@@ -1805,6 +1805,11 @@ impl Vm<'_, '_> {
         } else {
             self.take_reg(reg)
         };
+        if self.current_bytecode().reg_code.positional_try {
+            // Lowering sent every `return` that a finalizer observes to it.
+            self.clear_temp_regs();
+            return Ok(Some(value));
+        }
         self.return_value(value)
     }
 }

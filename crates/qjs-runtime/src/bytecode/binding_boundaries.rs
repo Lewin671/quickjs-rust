@@ -72,8 +72,9 @@ pub(super) fn lower(raw_code: &mut Vec<Op>, plan: &mut BindingPlan, num_locals: 
                 }
             }
             Op::EnterTry { catch, finally, .. } => {
-                points.extend(catch.iter().chain(finally.iter()).copied());
-                cleanup_points.extend(catch.iter().chain(finally.iter()).copied());
+                let entries = [*catch, finally.map(|finally| finally.target)];
+                points.extend(entries.iter().flatten());
+                cleanup_points.extend(entries.iter().flatten());
             }
             Op::Yield | Op::Await | Op::YieldDelegate { .. } => {
                 points.insert(pc);
@@ -151,7 +152,6 @@ fn relocate_op(op: &mut Op, _old_pc: usize, boundary: &[usize]) {
         | Op::JumpIfTrue(target)
         | Op::JumpIfNotNullish(target)
         | Op::AbruptJump(target) => *target = boundary[*target],
-        Op::BeginFinally(end) => *end = boundary[*end],
         Op::EnterTry {
             catch,
             finally,
@@ -160,7 +160,9 @@ fn relocate_op(op: &mut Op, _old_pc: usize, boundary: &[usize]) {
         } => {
             *end = boundary[*end];
             *catch = catch.map(|pc| boundary[pc]);
-            *finally = finally.map(|pc| boundary[pc]);
+            if let Some(finally) = finally {
+                finally.target = boundary[finally.target];
+            }
         }
         _ => {}
     }

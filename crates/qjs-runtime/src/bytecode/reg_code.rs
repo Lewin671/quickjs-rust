@@ -15,7 +15,7 @@ use crate::{JsString, value::ObjectLiteralShape};
 use super::enumerate_keys_cache::EnumerateKeysCache;
 use super::global_binding_cache::GlobalBindingCache;
 use super::ir::{
-    ArrayElementKind, Bytecode, CatchScope, ClassDefinition, ComputedNameKind, ObjectPropertyMeta,
+    ArrayElementKind, Bytecode, ClassDefinition, ComputedNameKind, Finalizer, ObjectPropertyMeta,
     ObjectRestExclusion, PropertyNameId,
 };
 use super::named_property_cache::NamedPropertyCache;
@@ -498,11 +498,14 @@ pub(super) enum RegOp {
     FreshIterationScope,
     EnterTry,
     ExitTry,
-    BeginFinally,
     EndFinally,
-    Return,
     Throw,
+    /// The last opcode `run_frame_dispatch` handles; see [`LAST_HOT_OP`].
+    Return,
     ThrowReferenceError,
+    /// Collects the arguments a rest parameter takes; see
+    /// `Vm::load_rest_arguments`.
+    LoadRestArguments,
     FunctionPrologueEnd,
     Yield,
     Await,
@@ -511,6 +514,13 @@ pub(super) enum RegOp {
     ImportMeta,
     Unreachable,
 }
+
+/// The dispatch loop handles no opcode above this one. At exactly 127 the
+/// range check in front of its jump table is a single bit test; any other bound
+/// costs every dispatched instruction one more. Adding a hot opcode means moving
+/// a cold one behind `Return`.
+const LAST_HOT_OP: u8 = 127;
+const _: () = assert!(RegOp::Return as u8 == LAST_HOT_OP);
 
 // Keep every in-dispatch `RegOp` (`..=RegOp::Return`) within `0..=127` so
 // `dispatch.rs` switch bounds stay a 3-byte `testb %dil, %dil` sign test
@@ -684,14 +694,33 @@ pub(super) struct FunctionTemplate {
     pub(super) source_text: Option<JsString>,
 }
 
+/// One protected region (`EnterTry`). In positional code ([`RegCode::positional_try`])
+/// it is reached only through [`TrySpan`]s; otherwise `RegOp::EnterTry` indexes it.
 #[derive(Clone, Debug)]
 pub(super) struct TryHandlerDef {
     pub(super) catch: Option<usize>,
-    pub(super) finally: Option<usize>,
+    pub(super) finally: Option<Finalizer>,
+    /// First instruction after the region, catch body included.
     pub(super) end: usize,
-    pub(super) catch_scope: Option<CatchScope>,
-    pub(super) cleanup_slots: Box<[usize]>,
+    /// First instruction of the region.
+    pub(super) start: usize,
+    /// Register that receives the thrown value; operand stack depth at entry.
+    pub(super) base_reg: u16,
 }
+
+/// Instructions `start..end` run with `handler` live, in `catch_active` state
+/// once the thrown value has taken the catch. Spans nest properly and are
+/// ordered by start, outer before inner; `parent` is the enclosing span.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct TrySpan {
+    pub(super) start: u32,
+    pub(super) end: u32,
+    pub(super) handler: u32,
+    pub(super) catch_active: bool,
+    pub(super) parent: u32,
+}
+
+pub(super) const NO_TRY_SPAN: u32 = u32::MAX;
 
 /// Verified register bytecode and immutable side tables for one script or function body.
 #[derive(Clone, Debug, Default)]
@@ -715,10 +744,50 @@ pub(super) struct RegCode {
     pub(super) functions: Box<[FunctionTemplate]>,
     pub(super) classes: Box<[Rc<ClassDefinition>]>,
     pub(super) iter_scopes: Box<[Box<[usize]>]>,
-    pub(super) try_handlers: Box<[TryHandlerDef]>,
+    /// Handler state is a function of the program counter: `TryRegions::spans`
+    /// names the live handlers at each instruction and no `EnterTry`/`ExitTry`
+    /// executes. False keeps the run-time `try_stack`.
+    pub(super) positional_try: bool,
+    /// Behind one pointer, `None` without a region: only an unwind reads it, and
+    /// the fields around it are read on every call.
+    pub(super) try_regions: Option<Box<TryRegions>>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct TryRegions {
+    pub(super) handlers: Box<[TryHandlerDef]>,
+    /// Empty unless the code is positional.
+    pub(super) spans: Box<[TrySpan]>,
 }
 
 impl RegCode {
+    pub(super) fn try_handlers(&self) -> &[TryHandlerDef] {
+        self.try_regions
+            .as_ref()
+            .map_or(&[], |regions| &regions.handlers)
+    }
+
+    pub(super) fn try_spans(&self) -> &[TrySpan] {
+        self.try_regions
+            .as_ref()
+            .map_or(&[], |regions| &regions.spans)
+    }
+
+    /// Innermost span containing instruction `pc`, or [`NO_TRY_SPAN`].
+    pub(super) fn innermost_try_span(&self, pc: usize) -> u32 {
+        // Spans nest and are ordered by start, outer before inner, so the last
+        // one that starts at or before `pc` or one of its parents contains it.
+        let spans = self.try_spans();
+        let started = spans.partition_point(|span| span.start as usize <= pc);
+        let mut id = started.checked_sub(1).map_or(NO_TRY_SPAN, |id| id as u32);
+        while let Some(span) = spans.get(id as usize)
+            && span.end as usize <= pc
+        {
+            id = span.parent;
+        }
+        id
+    }
+
     #[inline(always)]
     pub(super) fn named_get_sites(&self) -> &Rc<[NamedGetSite]> {
         self.insts.named_get_sites()
@@ -767,7 +836,8 @@ impl RegCode {
             functions: self.functions.clone(),
             classes: self.classes.clone(),
             iter_scopes: self.iter_scopes.clone(),
-            try_handlers: self.try_handlers.clone(),
+            positional_try: self.positional_try,
+            try_regions: self.try_regions.clone(),
         }
     }
 }

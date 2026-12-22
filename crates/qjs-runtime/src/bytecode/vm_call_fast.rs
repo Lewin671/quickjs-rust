@@ -19,9 +19,9 @@ use super::{
     frame_stack::FrameExit,
     ir::{
         Bytecode, FrameTemplate, TPL_CAN_SKIP_REFERENCES, TPL_CREATES_CAPTURING_CLOSURES,
-        TPL_DIRECT_SEEDABLE_PARAMS, TPL_GLOBAL_ISOLATED, TPL_HAS_DYNAMIC_HIGH_LOCALS,
-        TPL_HAS_DYNAMIC_SCOPE, TPL_HAS_SLOPPY_GLOBAL_FALLBACK, TPL_HAS_SUPER,
-        TPL_ONLY_UPVALUE_CAPTURES, TPL_PROMOTE_EXTRA_GLOBALS,
+        TPL_GLOBAL_ISOLATED, TPL_HAS_DYNAMIC_HIGH_LOCALS, TPL_HAS_DYNAMIC_SCOPE,
+        TPL_HAS_SLOPPY_GLOBAL_FALLBACK, TPL_HAS_SUPER, TPL_ONLY_UPVALUE_CAPTURES,
+        TPL_PROMOTE_EXTRA_GLOBALS,
     },
     reg_code::{
         FLAG_CALL_ARG0_TEMP, FLAG_CALL_ARG1_TEMP, FLAG_MATH_BIN_OP_MASK, GuardedMathBinaryOp,
@@ -88,7 +88,6 @@ fn classify_frame_call_plan(
         || !func.creation_context().imports().is_empty()
         || tpl.has_flag(TPL_HAS_DYNAMIC_SCOPE)
         || tpl.has_flag(TPL_HAS_SUPER)
-        || !tpl.has_flag(TPL_DIRECT_SEEDABLE_PARAMS)
         || (func.lexical_this && (tpl.uses_this() || tpl.reads_new_target()))
         || (func.lexical_arguments && bytecode.reads_arguments())
         || (tpl.creates_closures() && func.lexical_scope().is_some())
@@ -146,7 +145,7 @@ fn classify_frame_call_plan(
         };
 
     // Inline cells and lazy `arguments` rely on `CLEAN_SIMPLE` frame invariants.
-    if !clean_simple && (tpl.has_inline_cells() || tpl.has_lazy_arguments()) {
+    if !clean_simple && (tpl.has_inline_cells() || tpl.stages_raw_arguments()) {
         return None;
     }
 
@@ -163,7 +162,7 @@ fn classify_frame_call_plan(
     if tpl.has_inline_cells() {
         raw |= PLAN_HAS_INLINE_CELLS;
     }
-    if tpl.has_lazy_arguments() {
+    if tpl.stages_raw_arguments() {
         raw |= PLAN_LAZY_ARGUMENTS;
     }
 
@@ -439,7 +438,6 @@ pub(super) fn compute_static_no_capture_call_plan(
     if !tpl.has_flag(TPL_CAN_SKIP_REFERENCES)
         || tpl.has_flag(TPL_HAS_DYNAMIC_SCOPE)
         || tpl.has_flag(TPL_HAS_SUPER)
-        || !tpl.has_flag(TPL_DIRECT_SEEDABLE_PARAMS)
         || (lexical_this && (tpl.uses_this() || tpl.reads_new_target()))
         || (bytecode.needs_arguments_object() && !tpl.has_lazy_arguments())
         || (tpl.has_flag(TPL_CREATES_CAPTURING_CLOSURES)
@@ -449,7 +447,7 @@ pub(super) fn compute_static_no_capture_call_plan(
         return PLAN_UNKNOWN;
     }
     let clean_simple = !tpl.has_flag(TPL_HAS_DYNAMIC_HIGH_LOCALS);
-    if !clean_simple && (tpl.has_inline_cells() || tpl.has_lazy_arguments()) {
+    if !clean_simple && (tpl.has_inline_cells() || tpl.stages_raw_arguments()) {
         return PLAN_UNKNOWN;
     }
     let mut raw = PLAN_NO_UPVALUES | PLAN_CALL_ADMITTED;
@@ -462,7 +460,7 @@ pub(super) fn compute_static_no_capture_call_plan(
     if tpl.has_inline_cells() {
         raw |= PLAN_HAS_INLINE_CELLS;
     }
-    if tpl.has_lazy_arguments() {
+    if tpl.stages_raw_arguments() {
         raw |= PLAN_LAZY_ARGUMENTS;
     }
     let in_dispatch_base = clean_simple
@@ -557,6 +555,24 @@ pub(super) fn resolve_frame_call_plan(func: &Function) -> u16 {
     plan
 }
 
+/// Whether `plan` can stage `argc` arguments inside `ExecFrame::width` (`u16`).
+/// Only `PLAN_LAZY_ARGUMENTS` frames extend their window past `num_registers`
+/// (`width = num_registers + argc`), so all other plans pass in one bit test.
+#[inline(always)]
+pub(super) fn frame_plan_fits_argc(func: &Function, plan: u16, argc: usize) -> bool {
+    if (plan & PLAN_LAZY_ARGUMENTS) == 0 {
+        return true;
+    }
+    func.bytecode
+        .as_deref()
+        .and_then(|bc| bc.frame_template())
+        .is_some_and(|tpl| {
+            usize::from(tpl.num_registers)
+                .checked_add(argc)
+                .is_some_and(|width| width <= usize::from(u16::MAX))
+        })
+}
+
 #[inline(always)]
 pub(super) fn frame_call_plan_if_admitted(func: &Function) -> Option<u16> {
     let plan = match func.frame_call_plan.get() {
@@ -568,6 +584,12 @@ pub(super) fn frame_call_plan_if_admitted(func: &Function) -> Option<u16> {
     } else {
         None
     }
+}
+
+#[inline(always)]
+pub(super) fn frame_call_plan_if_admitted_for_argc(func: &Function, argc: usize) -> Option<u16> {
+    let plan = frame_call_plan_if_admitted(func)?;
+    frame_plan_fits_argc(func, plan, argc).then_some(plan)
 }
 
 /// Returns the `FrameCallPlan` for constructing a base class or ordinary
@@ -583,6 +605,17 @@ pub(super) fn frame_construct_plan_if_admitted(func: &Function) -> Option<u16> {
     } else {
         None
     }
+}
+
+/// Returns the `FrameCallPlan` for constructing a base class or ordinary
+/// function through `FrameTemplate` when `argc` fits in `ExecFrame::width`.
+#[inline(always)]
+pub(super) fn frame_construct_plan_if_admitted_for_argc(
+    func: &Function,
+    argc: usize,
+) -> Option<u16> {
+    let plan = frame_construct_plan_if_admitted(func)?;
+    frame_plan_fits_argc(func, plan, argc).then_some(plan)
 }
 
 pub(super) enum BorrowedCalleeAction {
@@ -1071,7 +1104,7 @@ impl Vm<'_, '_> {
             let Some(func) = self.peek_reg(base).as_function() else {
                 return Ok(None);
             };
-            let Some(plan) = frame_construct_plan_if_admitted(func) else {
+            let Some(plan) = frame_construct_plan_if_admitted_for_argc(func, argc) else {
                 return Ok(None);
             };
             let Some(bytecode) = &func.bytecode else {
@@ -1081,10 +1114,6 @@ impl Vm<'_, '_> {
                 return Ok(None);
             };
             if tpl.reads_new_target() {
-                return Ok(None);
-            }
-            let lazy_args = (plan & PLAN_LAZY_ARGUMENTS) != 0;
-            if lazy_args && usize::from(tpl.num_registers) + argc > usize::from(u16::MAX) {
                 return Ok(None);
             }
             (

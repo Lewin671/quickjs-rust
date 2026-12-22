@@ -57,10 +57,12 @@ use crate::bytecode::reg_code::{
     FLAG_BIN_ASSIGN_DST, FLAG_BIN_LHS_LOCAL, FLAG_BIN_RHS_LOCAL, FLAG_CMP_LHS_LOCAL,
     FLAG_CMP_POP_FALLTHROUGH, FLAG_CMP_RHS_LOCAL, FLAG_SRC_LOCAL, FLAG_UPDATE_POSTFIX,
     FLAG_UPDATE_PRODUCE_VALUE, GuardedMathBinaryOp, NO_REG, NamedGetSite, NamedSetSite, RegInst,
-    RegOp, encode_binary_op, encode_update_op,
+    RegOp, TryHandlerDef, encode_binary_op, encode_update_op,
 };
+use crate::bytecode::try_regions::{Exit, RegionPlan};
 
 use super::ctmp_forward::analyze_ctmp_forwarding;
+use super::exits::ExitLowerer;
 use super::must_init::compute_must_init;
 use super::single_op::{SideTables, lower_single_op};
 use super::{is_fusable_compare, stack_effect};
@@ -424,6 +426,7 @@ pub(super) fn lower_with_operand_resolution(
     elide_prologue_end: bool,
     pinned: &[bool],
     has_reference_event: &[bool],
+    regions: &RegionPlan,
 ) -> LoweredStream {
     let len = code.len();
     let num_locals = locals.len();
@@ -534,6 +537,7 @@ pub(super) fn lower_with_operand_resolution(
         pending_math_binary: Vec::new(),
     };
 
+    let mut exits = ExitLowerer::new(regions);
     let mut pc_start = vec![0_usize; len + 1];
     let mut elided_prologue = false;
     let mut code_slots: Vec<Option<Op>> = code.into_iter().map(Some).collect();
@@ -565,6 +569,38 @@ pub(super) fn lower_with_operand_resolution(
         }
 
         pc_start[pc] = lowerer.insts.len();
+
+        // Positional handler state: the markers execute nothing. Each handler
+        // is recorded in emission order with unmapped op indices; spans map
+        // them once `pc_start` is final.
+        if regions.positional
+            && matches!(
+                code_slots[pc].as_ref(),
+                Some(Op::EnterTry { .. } | Op::ExitTry)
+            )
+        {
+            if reachable.is_some() {
+                lowerer.flush_all(scope);
+            }
+            if let Some(Op::EnterTry {
+                catch,
+                finally,
+                end,
+            }) = code_slots[pc].take()
+            {
+                let base = lowerer.num_locals + reachable.unwrap_or(0);
+                lowerer.tables.try_handlers.push(TryHandlerDef {
+                    catch,
+                    finally,
+                    end,
+                    start: pc + 1,
+                    base_reg: u16::try_from(base).unwrap_or(0),
+                });
+            }
+            in_block = false;
+            pc += 1;
+            continue;
+        }
 
         let Some(d) = reachable else {
             let op = code_slots[pc].take().expect("unconsumed unreachable op");
@@ -1744,27 +1780,36 @@ pub(super) fn lower_with_operand_resolution(
                 }
             }
 
-            // --- Return (`FLAG_SRC_LOCAL`) ---
+            // --- Return (`FLAG_SRC_LOCAL`), positional exits and finalizer ends ---
             Op::Return => {
                 let val = lowerer.vstack.pop().expect("Return value");
                 lowerer.flush_all(scope);
+                let exit = regions.exits.get(&pc).copied().unwrap_or(Exit::Direct);
                 match val {
                     VirtualOp::Local {
                         slot,
                         fast_local: true,
                         ..
-                    } => {
-                        lowerer.emit(
-                            RegInst::full(RegOp::Return, FLAG_SRC_LOCAL, slot, 0, 0, 0),
-                            scope,
-                        );
-                    }
+                    } => exits.emit_return(&mut lowerer, exit, slot, true, scope),
                     other => {
                         let reg = lowerer.temp(lowerer.vstack.len());
                         lowerer.materialize_value(other, reg, scope);
-                        lowerer.emit(RegInst::op_a(RegOp::Return, reg), scope);
+                        exits.emit_return(&mut lowerer, exit, reg, false, scope);
                     }
                 }
+                in_block = false;
+                pc += 1;
+            }
+            Op::AbruptJump(target) if regions.positional => {
+                lowerer.flush_all(scope);
+                exits.emit_jump(&mut lowerer, regions.exits[&pc], *target, scope);
+                in_block = false;
+                pc += 1;
+            }
+            Op::EndFinally(completion) if regions.positional => {
+                lowerer.flush_all(scope);
+                let scratch = lowerer.temp(d);
+                exits.emit_end_finally(&mut lowerer, *completion, pc, scratch, scope);
                 in_block = false;
                 pc += 1;
             }
@@ -1778,8 +1823,7 @@ pub(super) fn lower_with_operand_resolution(
                     Op::BindingBoundary { .. }
                         | Op::EnterTry { .. }
                         | Op::ExitTry
-                        | Op::BeginFinally(_)
-                        | Op::EndFinally
+                        | Op::EndFinally(_)
                         | Op::Jump(_)
                         | Op::AbruptJump(_)
                         | Op::Throw
@@ -1791,8 +1835,8 @@ pub(super) fn lower_with_operand_resolution(
                         | Op::EnterWith
                         | Op::ExitWith
                         | Op::EnterDisposableScope
-                        | Op::DisposeScope
-                        | Op::DisposeAsyncStep
+                        | Op::DisposeScope(_)
+                        | Op::DisposeAsyncStep(_)
                         | Op::FunctionPrologueEnd
                 );
 
@@ -1902,7 +1946,6 @@ pub(super) fn lower_with_operand_resolution(
             | RegOp::JumpIfTrue
             | RegOp::JumpIfNotNullish
             | RegOp::AbruptJump
-            | RegOp::BeginFinally
             | RegOp::CompareJumpFalse
             | RegOp::CompareConstJumpFalse
             | RegOp::CompareGlobalConstJumpFalse => {
@@ -1912,10 +1955,14 @@ pub(super) fn lower_with_operand_resolution(
             _ => {}
         }
     }
+    exits.patch_local_labels(&mut insts);
     for handler in &mut tables.try_handlers {
         handler.catch = handler.catch.map(|t| pc_start[t]);
-        handler.finally = handler.finally.map(|t| pc_start[t]);
+        if let Some(finally) = &mut handler.finally {
+            finally.target = pc_start[finally.target];
+        }
         handler.end = pc_start[handler.end];
+        handler.start = pc_start[handler.start.min(len)];
     }
 
     LoweredStream {

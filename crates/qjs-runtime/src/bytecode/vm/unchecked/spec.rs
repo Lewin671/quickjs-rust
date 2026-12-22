@@ -132,11 +132,11 @@ pub(in crate::bytecode) const ALL_REG_OPS: &[RegOp] = &[
     RegOp::FreshIterationScope,
     RegOp::EnterTry,
     RegOp::ExitTry,
-    RegOp::BeginFinally,
     RegOp::EndFinally,
-    RegOp::Return,
     RegOp::Throw,
+    RegOp::Return,
     RegOp::ThrowReferenceError,
+    RegOp::LoadRestArguments,
     RegOp::FunctionPrologueEnd,
     RegOp::Yield,
     RegOp::Await,
@@ -342,6 +342,7 @@ pub(in crate::bytecode::vm) const fn op_spec(op: RegOp) -> OpSpec {
         // --- Other cold / segment-exit opcodes (checked in OOL / frame handlers) ---
         RegOp::LoadLocalOrUndefined
         | RegOp::LoadNewTarget
+        | RegOp::LoadRestArguments
         | RegOp::AppendStringLiteralLocal
         | RegOp::AppendStringLiteralGlobal
         | RegOp::DefineGlobalVar
@@ -409,7 +410,6 @@ pub(in crate::bytecode::vm) const fn op_spec(op: RegOp) -> OpSpec {
         | RegOp::FreshIterationScope
         | RegOp::EnterTry
         | RegOp::ExitTry
-        | RegOp::BeginFinally
         | RegOp::EndFinally
         | RegOp::FunctionPrologueEnd
         | RegOp::ImportCall

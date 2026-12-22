@@ -68,6 +68,8 @@ pub(super) enum Op {
     LoadLocalOrUndefined(usize),
     LoadThis,
     LoadNewTarget,
+    /// Pushes the array for the rest parameter. Always the first operation.
+    LoadRestArguments,
     AppendStringLiteralLocal {
         slot: usize,
         value: JsString,
@@ -192,15 +194,16 @@ pub(super) enum Op {
     RegisterAsyncDisposable,
     /// Closes the current (sync) disposal scope, disposing its resources
     /// LIFO. A dispose failure while a throw is already propagating is
-    /// wrapped in a `SuppressedError`.
-    DisposeScope,
+    /// wrapped in a `SuppressedError`. Names the completion of the finalizer
+    /// it runs in, as the two async operations below do.
+    DisposeScope(CompletionSlots),
     /// Advances the current `await using` scope's disposal to its next await.
     /// Pushes `[value, true]` when the finally must await `value` before
     /// stepping again, or `[false]` once the scope is disposed and closed.
-    DisposeAsyncStep,
+    DisposeAsyncStep(CompletionSlots),
     /// Pops the error an awaited async dispose rejected with and chains it
     /// into the enclosing finalizer's completion like a sync dispose failure.
-    DisposeAsyncRejected,
+    DisposeAsyncRejected(CompletionSlots),
     /// Names an anonymous object-literal function/accessor from its computed
     /// key. Stack (unchanged): `[..., key, function]`. A symbol key yields
     /// `[description]`; accessors are prefixed with `get `/`set `.
@@ -429,8 +432,8 @@ pub(super) enum Op {
     /// other one becomes a plain `Jump` when the code is finalized). It
     /// carries no value and is emitted at statement level, so the operand
     /// stack is at each exited region's entry depth. The VM pops the exited
-    /// regions up to the first with a finally block, stages the jump for it,
-    /// and `EndFinally` resumes the jump.
+    /// regions up to the first with a finally block, records the jump as that
+    /// finalizer's completion, and `EndFinally` resumes it.
     AbruptJump(usize),
     /// Creates fresh upvalue cells for per-iteration bindings in
     /// `for (let/const ...)` loops. Closures created after this point capture
@@ -442,15 +445,13 @@ pub(super) enum Op {
     /// this region must not pop its handler. Regions nest properly.
     EnterTry {
         catch: Option<usize>,
-        finally: Option<usize>,
+        finally: Option<Finalizer>,
         end: usize,
-        catch_scope: Option<CatchScope>,
-        cleanup_slots: Vec<usize>,
     },
     ExitTry,
-    /// Opens a finalizer with its own pending completion, retained on suspension.
-    BeginFinally(usize),
-    EndFinally,
+    /// Resumes the completion that the finalizer owning these slots
+    /// interrupted; falls through when it was entered normally.
+    EndFinally(CompletionSlots),
     Return,
     Throw,
     /// Throws a `ReferenceError` with the given message at runtime, without
@@ -556,9 +557,28 @@ pub(super) struct ObjectPropertyMeta {
     pub(super) is_proto_setter: bool,
 }
 
-#[derive(Clone, Debug)]
-pub(super) enum CatchScope {
-    Clear { slots: Vec<usize> },
+/// The two consecutive compiler temporaries holding a finalizer's pending
+/// completion: its kind (see `vm_try::CompletionKind`), then its value. Every entry
+/// writes the kind, so a completion superseded by an exit from the finalizer
+/// is never read again, and nested or suspended finalizers cannot mix.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) struct CompletionSlots(pub(super) usize);
+
+impl CompletionSlots {
+    pub(super) fn kind(self) -> usize {
+        self.0
+    }
+
+    pub(super) fn value(self) -> usize {
+        self.0 + 1
+    }
+}
+
+/// Where a protected region's abrupt completions go when no catch takes them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Finalizer {
+    pub(super) target: usize,
+    pub(super) completion: CompletionSlots,
 }
 
 #[derive(Clone, Debug)]
@@ -898,34 +918,7 @@ impl Bytecode {
             .binding_plan
             .compute_preinit_non_tdz_slots(&code, &bytecode.locals, is_generator);
         bytecode.cached_authoritative_mask_clean = bytecode.compute_authoritative_mask_clean();
-        let elide_prologue_end = !is_generator
-            && bytecode.binding_plan.arguments_body_copy.is_none()
-            && bytecode
-                .binding_plan
-                .prologue_end
-                .is_some_and(|prologue_pc| {
-                    // Decided on pre-lowering pcs while `enter_function_body`
-                    // reads the lowered pc. Safe because an unsplit body has
-                    // `variable_target == 0` in every scope, so a peephole that
-                    // skips the op after the prologue cannot change the answer.
-                    // When `prologue_pc == 0`, zero ops execute between frame
-                    // entry and `FunctionPrologueEnd`, so frame-entry
-                    // `link_frame_write_capabilities` already saw the exact
-                    // same `local_upvalues` and `enter_function_body` is a no-op.
-                    let body_var_target_zero = bytecode
-                        .binding_plan
-                        .pc_scopes
-                        .get(prologue_pc + 1)
-                        .is_none_or(|scope| {
-                            bytecode.binding_plan.scopes[scope.0].variable_target.0 == 0
-                        });
-                    let no_prologue_write_link = prologue_pc == 0
-                        || bytecode.parameter_slots.is_empty()
-                        || !bytecode.cached_creates_capturing_closures;
-                    body_var_target_zero
-                        && no_prologue_write_link
-                        && (!bytecode.cached_contains_direct_eval || prologue_pc == 0)
-                });
+        let elide_prologue_end = !is_generator && bytecode.prologue_end_is_unobservable();
         let static_proof = super::reg_lower::StaticLocalProof::compute(
             &bytecode.locals,
             &bytecode.binding_plan,
@@ -952,6 +945,41 @@ impl Bytecode {
             || !bytecode.reg_code.templates.is_empty();
         bytecode.frame_template = FrameTemplate::compute(&bytecode);
         bytecode
+    }
+
+    /// Whether `enter_function_body` would change nothing anyone can see.
+    ///
+    /// It selects the body's variable environment, which only a direct `eval`
+    /// or `with` in this body or below it can tell from the parameter
+    /// environment; it copies the parameters' `arguments` to a body `var`; and
+    /// it links the write capabilities of cells created since frame entry. Only
+    /// a closure in a parameter initializer creates one, and
+    /// `binding_writes::finish` grants none to a list that is not simple.
+    fn prologue_end_is_unobservable(&self) -> bool {
+        let plan = &self.binding_plan;
+        let Some(prologue_pc) = plan.prologue_end else {
+            return false;
+        };
+        if plan.arguments_body_copy.is_some() {
+            return false;
+        }
+        if plan.dynamic_scope_tree {
+            // Decided on pre-lowering pcs while `enter_function_body` reads the
+            // lowered pc. Safe because an unsplit body has `variable_target ==
+            // 0` in every scope, so a peephole that skips the op after the
+            // prologue cannot change the answer.
+            let split = plan
+                .pc_scopes
+                .get(prologue_pc + 1)
+                .is_some_and(|scope| plan.scopes[scope.0].variable_target.0 != 0);
+            if split || self.cached_contains_direct_eval && prologue_pc != 0 {
+                return false;
+            }
+        }
+        prologue_pc == 0
+            || self.parameter_slots.is_empty()
+            || !self.cached_creates_capturing_closures
+            || !plan.parameters.simple
     }
 
     #[inline(always)]

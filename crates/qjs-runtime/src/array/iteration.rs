@@ -103,11 +103,11 @@ enum CallbackPlan {
 
 impl CallbackPlan {
     #[inline]
-    fn from_value(callback: &Value) -> Self {
+    fn from_value(callback: &Value, argc: usize) -> Self {
         if let crate::ValueView::Function(function) = callback.view()
             && function.lexical_scope_proof.get() == 0
             && crate::function::is_direct_leaf_function(callback)
-            && let Some(plan) = crate::bytecode::frame_call_plan_if_admitted(function)
+            && let Some(plan) = crate::bytecode::frame_call_plan_if_admitted(function, argc)
         {
             return Self::DirectLeaf { plan };
         }
@@ -156,7 +156,7 @@ fn prepare_array_iteration(
     if spec.check_species {
         validate_array_species_constructor(source.receiver.clone(), spec.name, env)?;
     }
-    let callback_plan = CallbackPlan::from_value(&callback);
+    let callback_plan = CallbackPlan::from_value(&callback, 3);
     Ok(ArrayIteration {
         receiver: source.receiver,
         source_len: source.length,
@@ -186,7 +186,7 @@ fn prepare_array_reduction(
             message: spec.not_callable_msg.to_owned(),
         });
     }
-    let callback_plan = CallbackPlan::from_value(&callback);
+    let callback_plan = CallbackPlan::from_value(&callback, 4);
     Ok(ArrayReduction {
         receiver: source.receiver,
         source_len: source.length,

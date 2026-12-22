@@ -1,6 +1,7 @@
 //! Cold and infrequent register opcodes kept out of `Vm::dispatch`.
 
 use super::{FrameExit, Vm};
+use crate::bytecode::ir::CompletionSlots;
 use crate::bytecode::reg_code::{RegCode, RegInst, RegOp, decode_computed_name_kind};
 use crate::bytecode::util::typeof_value;
 use crate::bytecode::vm_iter::DelegateStep;
@@ -53,6 +54,10 @@ impl Vm<'_, '_> {
         match inst.op {
             RegOp::LoadNewTarget => {
                 let value = self.load_new_target();
+                self.write_reg(inst.a, value);
+            }
+            RegOp::LoadRestArguments => {
+                let value = self.load_rest_arguments()?;
                 self.write_reg(inst.a, value);
             }
             RegOp::DefineGlobalVar => {
@@ -366,20 +371,12 @@ impl Vm<'_, '_> {
             }
             RegOp::AbruptJump => self.abrupt_jump(inst.imm as usize)?,
             RegOp::EnterTry => {
-                let handler = &reg_code.try_handlers[inst.imm as usize];
-                self.enter_try(
-                    inst.a,
-                    handler.catch,
-                    handler.finally,
-                    handler.end,
-                    handler.catch_scope.clone(),
-                    handler.cleanup_slots.to_vec(),
-                );
+                let handler = &reg_code.try_handlers()[inst.imm as usize];
+                self.enter_try(inst.a, handler.catch, handler.finally, handler.end);
             }
-            RegOp::ExitTry => self.exit_try()?,
-            RegOp::BeginFinally => self.begin_finally(inst.imm as usize),
+            RegOp::ExitTry => self.exit_try(),
             RegOp::EndFinally => {
-                if let Some(value) = self.end_finally()? {
+                if let Some(value) = self.end_finally(CompletionSlots(usize::from(inst.a)))? {
                     return Ok(Some(FrameExit::Completed(Completion::Return(value))));
                 }
             }

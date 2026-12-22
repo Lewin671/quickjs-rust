@@ -1652,3 +1652,18 @@ fn for_initializers_allow_in_inside_brackets() {
     assert!(eval("var o = {}; for (var f = x => 'k' in o; false;) {}").is_err());
     assert!(eval("var o = {}; for (var i = 'k' in o; false;) {}").is_err());
 }
+
+/// A catch pattern's names are in their TDZ until the pattern binds them.
+#[test]
+fn catch_pattern_initializers_cannot_reach_later_bindings() {
+    for pattern in ["{ a = b, b }", "{ a = (b = 1), b }", "[a = (() => b)(), b]"] {
+        assert_eq!(
+            eval(&format!(
+                "(function () {{ try {{ try {{ throw [] }} catch ({pattern}) {{ return 'body' }} }} \
+                 catch (e) {{ return e.name }} }})()"
+            )),
+            Ok(Value::string("ReferenceError".into())),
+            "{pattern}"
+        );
+    }
+}

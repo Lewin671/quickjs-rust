@@ -379,6 +379,8 @@ fn function_prologue_end_elision_matches_body_entry_and_generator_contracts() {
          function* emptyGen() {}\
          async function* asyncGen(x) { yield x; }\
          function splitDefault(a = 1) { var b = a + 1; return b; }\
+         function splitEval(a = 1) { var b = a; return () => eval('b'); }\
+         function capInitializer(a = 1, b = () => a) { var a = 2; return () => a + b(); }\
          function argBodyCopy(a = 1) { var arguments = 2; return arguments + a; }\
          function capParam(a) { return () => a; }\
          function capDestruct([a]) { return () => a; }\
@@ -407,17 +409,20 @@ fn function_prologue_end_elision_matches_body_entry_and_generator_contracts() {
     assert!(!has_prologue("plainAsync"));
     assert!(has_prologue("emptyGen"));
     assert!(has_prologue("asyncGen"));
-    assert!(has_prologue("splitDefault"));
+    // The body has its own variable environment, but only a dynamic scope
+    // below it could tell.
+    assert!(!has_prologue("splitDefault"));
+    assert!(!has_prologue("capInitializer"));
+    assert!(has_prologue("splitEval"));
     assert!(has_prologue("argBodyCopy"));
     // Simple parameter and plain identifier rest parameter with capturing closure
     // both have prologue_pc == 0: frame entry already ran link_frame_write_capabilities,
     // so FunctionPrologueEnd is elided.
     assert!(!has_prologue("capParam"));
     assert!(!has_prologue("capRest"));
-    // Non-simple parameter bindings (destructuring, defaults) have prologue_pc > 0
-    // and must retain FunctionPrologueEnd.
-    assert!(has_prologue("capDestruct"));
-    assert!(has_prologue("capDefault"));
+    // Cells of a non-simple list never carry a write capability to link.
+    assert!(!has_prologue("capDestruct"));
+    assert!(!has_prologue("capDefault"));
     assert!(has_prologue("evalParam"));
 
     let class_def = &top.reg_code.classes[0];
@@ -1314,8 +1319,8 @@ fn branch_diversity_preserves_full_stamping_for_negative_cases() {
         end: 2,
         catch: Some(2),
         finally: None,
-        catch_scope: None,
-        cleanup_slots: Box::new([]),
+        start: 0,
+        base_reg: 0,
     }];
     preserve_repeating_pair_branch_diversity(&mut with_catch, &catch_handler);
     assert!(
@@ -1337,9 +1342,12 @@ fn branch_diversity_preserves_full_stamping_for_negative_cases() {
     let finally_handler = [TryHandlerDef {
         end: 3,
         catch: None,
-        finally: Some(3),
-        catch_scope: None,
-        cleanup_slots: Box::new([]),
+        finally: Some(crate::bytecode::ir::Finalizer {
+            target: 3,
+            completion: crate::bytecode::ir::CompletionSlots(0),
+        }),
+        start: 0,
+        base_reg: 0,
     }];
     preserve_repeating_pair_branch_diversity(&mut with_finally, &finally_handler);
     assert!(
@@ -1407,7 +1415,7 @@ fn branch_diversity_preserves_full_stamping_for_negative_cases() {
         "allow_static_locals == false must leave all Add unstamped"
     );
     let mut after_pass = eval_insts.to_vec();
-    preserve_repeating_pair_branch_diversity(&mut after_pass, &eval_fn.reg_code.try_handlers);
+    preserve_repeating_pair_branch_diversity(&mut after_pass, eval_fn.reg_code.try_handlers());
     assert_eq!(
         after_pass.as_slice(),
         eval_insts.as_ref(),

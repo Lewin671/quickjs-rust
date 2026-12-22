@@ -180,7 +180,7 @@ impl ComparatorPlan {
         if function.lexical_scope_proof.get() == 0
             && crate::function::is_direct_leaf_function(&callee)
         {
-            if let Some(plan) = crate::bytecode::frame_call_plan_if_admitted(function) {
+            if let Some(plan) = crate::bytecode::frame_call_plan_if_admitted(function, 2) {
                 Ok(Self::DirectLeaf(
                     crate::bytecode::PinnedDirectLeafPair::new(callee, plan, runtime)?,
                 ))

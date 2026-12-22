@@ -1,10 +1,10 @@
 use qjs_ast::{BindingPattern, CatchClause, Stmt, VarKind};
 
-use crate::RuntimeError;
+use crate::{RuntimeError, Value};
 
 use super::compiler::Compiler;
 use super::compiler_lexical::{annex_b_blocked_names, catch_param_annex_b_blocked_names};
-use super::ir::{CatchScope, Op};
+use super::ir::{CompletionSlots, Finalizer, Op};
 use super::util::{stmts_contain_break_or_continue, stmts_write_completion_first};
 
 /// Whether a block directly declares a `using`/`await using` resource (so its
@@ -111,46 +111,45 @@ impl Compiler {
             catch: None,
             finally: None,
             end: usize::MAX,
-            catch_scope: None,
-            cleanup_slots: Vec::new(),
         });
         self.disposable_scope_depth += 1;
         let body_result = body(self);
         self.disposable_scope_depth -= 1;
         body_result?;
         self.emit(Op::ExitTry);
-        let normal_jump = self.emit(Op::Jump(usize::MAX));
-        let finally_target = self.compile_dispose_finally(await_async);
-        if let Op::EnterTry { finally, .. } = &mut self.code[enter] {
-            *finally = Some(finally_target);
+        let region_end = self.code.len();
+        let finalizer = self.enter_finalizer_normally();
+        if await_async {
+            self.compile_async_disposal_loop(finalizer.completion);
+        } else {
+            self.emit(Op::DisposeScope(finalizer.completion));
         }
-        self.patch_jump(normal_jump, finally_target);
-        self.finish_try(enter, finally_target);
+        self.end_finalizer(finalizer);
+        if let Op::EnterTry { finally, .. } = &mut self.code[enter] {
+            *finally = Some(finalizer);
+        }
+        self.finish_try(enter, region_end);
         Ok(())
     }
 
-    /// Emits the disposal finally body and returns its entry IP.
-    pub(super) fn compile_dispose_finally(&mut self, await_async: bool) -> usize {
-        let target = self.code.len();
-        let begin = self.emit(Op::BeginFinally(usize::MAX));
-        if await_async {
-            self.compile_async_disposal_loop();
-        } else {
-            self.emit(Op::DisposeScope);
-        }
-        self.emit(Op::EndFinally);
-        let end = self.code.len();
-        self.patch_finally_end(begin, end);
-        target
+    /// Starts a finalizer that the preceding code falls into: records the
+    /// normal completion, then lands every abrupt entry.
+    fn enter_finalizer_normally(&mut self) -> Finalizer {
+        let normal = self.const_slot(Value::boolean(false));
+        self.emit(Op::LoadConst(normal));
+        let store = self.emit(Op::StoreLocal(usize::MAX));
+        let finalizer = self.begin_finalizer();
+        self.code[store] = Op::StoreLocal(finalizer.completion.kind());
+        finalizer
     }
 
     /// Disposes an `await using` scope one await at a time: each async
     /// dispose result is awaited before the next resource is disposed, and
     /// the await sits in its own catch region so a rejection is chained into
     /// the finalizer's completion while disposal carries on.
-    fn compile_async_disposal_loop(&mut self) {
+    fn compile_async_disposal_loop(&mut self, completion: CompletionSlots) {
         let awaited = self.temp_local("dispose_awaited");
-        let step = self.emit(Op::DisposeAsyncStep);
+        let step = self.emit(Op::DisposeAsyncStep(completion));
         let done = self.emit(Op::JumpIfFalse(usize::MAX));
         self.emit(Op::Pop);
         self.emit(Op::StoreLocal(awaited));
@@ -158,8 +157,6 @@ impl Compiler {
             catch: None,
             finally: None,
             end: usize::MAX,
-            catch_scope: None,
-            cleanup_slots: Vec::new(),
         });
         self.emit(Op::LoadLocal(awaited));
         self.emit(Op::Await);
@@ -167,7 +164,7 @@ impl Compiler {
         self.emit(Op::ExitTry);
         self.emit(Op::Jump(step));
         let catch_target = self.code.len();
-        self.emit(Op::DisposeAsyncRejected);
+        self.emit(Op::DisposeAsyncRejected(completion));
         self.emit(Op::ExitTry);
         self.emit(Op::Jump(step));
         let done_target = self.code.len();
@@ -197,49 +194,34 @@ impl Compiler {
             catch: None,
             finally: None,
             end: usize::MAX,
-            catch_scope: None,
-            cleanup_slots: Vec::new(),
         });
-        let cleanup_start = self.scope_plan.scopes.len();
-        let mut cleanup_slots = Vec::new();
         if block_has_using(block) {
             self.compile_disposable_block(block)?;
         } else {
             self.with_lexical_scope(|compiler| compiler.compile_try_body(block))?;
-            cleanup_slots = self.lexical_cleanup_slots_since(cleanup_start);
         }
         self.emit(Op::ExitTry);
 
         let normal_jump = self.emit(Op::Jump(usize::MAX));
-        let (catch_target, catch_scope) = if let Some(handler) = handler {
-            let (target, scope) = self.compile_catch(handler)?;
-            (Some(target), scope)
-        } else {
-            (None, None)
+        let catch_target = match handler {
+            Some(handler) => Some(self.compile_catch(handler)?),
+            None => None,
         };
 
-        let finally_target = if let Some(finalizer) = finalizer {
-            Some(self.compile_finally(finalizer)?)
-        } else {
-            None
+        // The catch body falls into this point, and the protected block jumps
+        // to it: the finalizer's normal entry, or the end of the statement.
+        let completed = self.code.len();
+        let finalizer = match finalizer {
+            Some(finalizer) => Some(self.compile_finally(finalizer)?),
+            None => None,
         };
-        let after = self.code.len();
 
-        if let Op::EnterTry {
-            catch,
-            finally,
-            catch_scope: scope,
-            cleanup_slots: slots,
-            ..
-        } = &mut self.code[enter]
-        {
+        if let Op::EnterTry { catch, finally, .. } = &mut self.code[enter] {
             *catch = catch_target;
-            *finally = finally_target;
-            *scope = catch_scope;
-            *slots = cleanup_slots;
+            *finally = finalizer;
         }
-        self.patch_jump(normal_jump, finally_target.unwrap_or(after));
-        self.finish_try(enter, finally_target.unwrap_or(after));
+        self.patch_jump(normal_jump, completed);
+        self.finish_try(enter, completed);
         Ok(())
     }
 
@@ -254,82 +236,68 @@ impl Compiler {
         })
     }
 
-    fn lexical_cleanup_slots_since(&self, start: usize) -> Vec<usize> {
-        self.scope_plan
-            .declarations
-            .iter()
-            .filter(|(_, slot, scope)| {
-                scope.0 >= start
-                    && !self.locals[slot.0].is_received_upvalue()
-                    && !self.locals[slot.0].compiler_temporary
-            })
-            .map(|(_, slot, _)| slot.0)
-            .collect()
-    }
-
-    fn compile_catch(
-        &mut self,
-        handler: &CatchClause,
-    ) -> Result<(usize, Option<CatchScope>), RuntimeError> {
+    /// Compiles a catch clause and returns its entry. Like every other lexical
+    /// scope, the clause clears its own bindings on entry, so no exit, normal
+    /// or abrupt, has cleanup to do: a closure keeps the cell of its own entry
+    /// and a pattern default cannot read the previous entry's values.
+    fn compile_catch(&mut self, handler: &CatchClause) -> Result<usize, RuntimeError> {
         let target = self.code.len();
         // The catch block's completion replaces the protected block's, so
         // the shared register starts over from `undefined` once the thrown
         // value is bound.
         let reset = !stmts_write_completion_first(&handler.body);
-        if let Some(param) = &handler.param {
-            let slots = self.with_scope_kind(crate::binding::ScopeKind::Catch, |compiler| {
-                let slots = compiler.compile_catch_param(param)?;
-                if reset {
-                    compiler.reset_completion();
-                }
-                let blocked = catch_param_annex_b_blocked_names(Some(param));
-                compiler.with_annex_b_blocked_function_names(&blocked, |compiler| {
-                    compiler.compile_block_body(&handler.body)
-                })?;
-                compiler.emit(Op::ExitTry);
-                Ok(slots)
-            })?;
-            return Ok((target, Some(CatchScope::Clear { slots })));
-        }
-        self.emit(Op::Pop);
-        if reset {
-            self.reset_completion();
-        }
-        self.compile_block_body(&handler.body)?;
+        let Some(param) = &handler.param else {
+            self.emit(Op::Pop);
+            if reset {
+                self.reset_completion();
+            }
+            self.compile_block_body(&handler.body)?;
+            self.emit(Op::ExitTry);
+            return Ok(target);
+        };
+        self.with_scope_kind(crate::binding::ScopeKind::Catch, |compiler| {
+            compiler.compile_catch_param(param)?;
+            if reset {
+                compiler.reset_completion();
+            }
+            let blocked = catch_param_annex_b_blocked_names(Some(param));
+            compiler.with_annex_b_blocked_function_names(&blocked, |compiler| {
+                compiler.compile_block_body(&handler.body)
+            })
+        })?;
         self.emit(Op::ExitTry);
-        Ok((target, None))
+        Ok(target)
     }
 
-    /// Binds the thrown value on the stack to the catch parameter pattern,
-    /// returning the lexical slots to clear when the handler exits.
-    fn compile_catch_param(&mut self, param: &BindingPattern) -> Result<Vec<usize>, RuntimeError> {
+    /// Binds the thrown value on the stack to the catch parameter pattern.
+    fn compile_catch_param(&mut self, param: &BindingPattern) -> Result<(), RuntimeError> {
+        for name in param.names() {
+            let slot = self.declare_lexical_slot(&name, true);
+            self.emit(Op::ClearLocal(slot));
+        }
         if let BindingPattern::Identifier { name, .. } = param {
             let slot = self.declare_lexical_slot(name, true);
             self.locals[slot].catch_binding = true;
             self.emit(Op::StoreLocal(slot));
-            return Ok(vec![slot]);
+            return Ok(());
         }
-        self.compile_binding_initializer(param, VarKind::Let)?;
-        Ok(self.current_lexical_slots_for_names(&param.names()))
+        self.compile_binding_initializer(param, VarKind::Let)
     }
 
-    fn compile_finally(&mut self, finalizer: &[Stmt]) -> Result<usize, RuntimeError> {
+    fn compile_finally(&mut self, body: &[Stmt]) -> Result<Finalizer, RuntimeError> {
         // A finally block that completes normally yields the completion it
         // interrupted, so its statements must not touch the shared register.
         // Its own value matters only to a break/continue leaving it, which
         // carries it from a register of its own to the jump's target.
-        let register = (self.completion.is_some() && stmts_contain_break_or_continue(finalizer))
+        let register = (self.completion.is_some() && stmts_contain_break_or_continue(body))
             .then(|| self.temp_local("finally_result"));
-        let target = self.code.len();
-        let begin = self.emit(Op::BeginFinally(usize::MAX));
+        let finalizer = self.enter_finalizer_normally();
         self.with_completion(register, |compiler| {
             // Every entry (normal, thrown, returned or jumped) starts over.
             compiler.reset_completion();
-            compiler.with_lexical_scope(|compiler| compiler.compile_try_body(finalizer))
+            compiler.with_lexical_scope(|compiler| compiler.compile_try_body(body))
         })?;
-        self.emit(Op::EndFinally);
-        let end = self.code.len();
-        self.patch_finally_end(begin, end);
-        Ok(target)
+        self.end_finalizer(finalizer);
+        Ok(finalizer)
     }
 }

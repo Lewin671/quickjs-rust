@@ -66,11 +66,12 @@ fn recursion_reports_one_call_attempt_and_runs_on_single_vm_frame_stack() {
 
 #[test]
 fn every_call_attempt_is_attributed_to_exactly_one_frame_shape() {
+    // A rest array next to an `arguments` object still needs a generic frame.
     let (_, counters) = counted(
         "function leaf(value) { return value + 1; }
-         function withRest(value, ...rest) { return leaf(value) + rest.length; }
+         function withBoth(value, ...rest) { return leaf(value) + rest.length + arguments.length; }
          var total = 0;
-         for (var i = 0; i < 20; i++) { total += withRest(i, 1); }
+         for (var i = 0; i < 20; i++) { total += withBoth(i, 1); }
          total;",
     );
     let attributed = counters.direct_leaf_frames + counters.generic_call_frames;
@@ -82,6 +83,20 @@ fn every_call_attempt_is_attributed_to_exactly_one_frame_shape() {
     assert_eq!(counters.generic_call_frames, 20);
     assert_eq!(counters.same_vm_frame_entries, 40);
     assert_eq!(counters.nested_vm_constructions, 1);
+
+    // Non-simple parameters alone do not: they are slots of a direct frame.
+    let (total, parameter_counters) = counted(
+        "function leaf(value) { return value + 1; }
+         function withRest(value, { step = 1 }, ...rest) { return leaf(value) + step + rest.length; }
+         var total = 0;
+         for (var i = 0; i < 20; i++) { total += withRest(i, {}, 1, 2); }
+         total;",
+    );
+    assert_eq!(total, Value::number(270.0));
+    assert_eq!(parameter_counters.ordinary_call_attempts, 40);
+    assert_eq!(parameter_counters.direct_leaf_frames, 40);
+    assert_eq!(parameter_counters.generic_call_frames, 0);
+    assert_eq!(parameter_counters.same_vm_frame_entries, 40);
 
     // Stage B2: functions referencing `arguments` now run on `FrameTemplate`
     // via the lazy `arguments` sentinel rather than falling back to generic frames.

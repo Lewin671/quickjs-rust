@@ -57,6 +57,8 @@ pub(in crate::bytecode) const CONSTRUCT: u32 = 1;
 /// `registers[base + bc.reg_code.num_registers .. base + frame.width]`.
 /// Invariant: always `CLEAN_SIMPLE` (`HAS_AUX == 0`); demoting to `ColdFrame`
 /// or reading `arguments` as a value materializes into `cold.local_upvalues`.
+/// With a rest parameter instead of `arguments`, the first operation collects
+/// them and clears the flag.
 pub(in crate::bytecode) const LAZY_ARGUMENTS: u32 = 1 << 1;
 /// Frame owns inline Scope-0 captured `BindingCell`s in `FrameStorage::cells`
 /// starting at `cell_base` (encoded in `prefix[3]` alongside `local_init_mask`).

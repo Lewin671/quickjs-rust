@@ -525,17 +525,10 @@ impl Vm<'_, '_> {
             let Some(func) = self.peek_reg(callee_reg).as_function() else {
                 return Ok(None);
             };
-            let Some(p) = super::vm_call_fast::frame_call_plan_if_admitted(func) else {
+            let Some(p) = super::vm_call_fast::frame_call_plan_if_admitted_for_argc(func, argc)
+            else {
                 return Ok(None);
             };
-            if (p & super::vm_call_fast::PLAN_LAZY_ARGUMENTS) != 0 {
-                let Some(tpl) = func.bytecode.as_deref().and_then(|b| b.frame_template()) else {
-                    return Ok(None);
-                };
-                if usize::from(tpl.num_registers) + argc > usize::from(u16::MAX) {
-                    return Ok(None);
-                }
-            }
             p
         };
 

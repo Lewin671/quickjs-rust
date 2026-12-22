@@ -142,7 +142,7 @@ pub(super) fn compute_must_init(
                     propagate(*catch_pc, handler_mask, &mut in_mask, &mut worklist);
                 }
                 if let Some(finally_pc) = finally {
-                    propagate(*finally_pc, handler_mask, &mut in_mask, &mut worklist);
+                    propagate(finally_pc.target, handler_mask, &mut in_mask, &mut worklist);
                 }
                 if pc + 1 < len {
                     propagate(pc + 1, next, &mut in_mask, &mut worklist);

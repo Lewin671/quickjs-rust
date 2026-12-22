@@ -1,7 +1,8 @@
 //! Select abrupt jump routing from the final protected-region metadata.
 //!
 //! All break/continue sites start as AbruptJump. A region emitter only supplies
-//! EnterTry/BeginFinally bounds; no separate compiler stack may omit a cleanup.
+//! EnterTry bounds; no separate compiler stack may omit a cleanup. Leaving a
+//! running finalizer needs none: its next entry overwrites its completion.
 use super::ir::Op;
 
 /// Rewrites each `AbruptJump` whose target stays inside every protected
@@ -19,7 +20,7 @@ pub(super) fn route_jumps(code: &mut [Op]) {
             Op::AbruptJump(target) if open.last().is_none_or(|region| region.contains(&target)) => {
                 code[pc] = Op::Jump(target);
             }
-            Op::EnterTry { end, .. } | Op::BeginFinally(end) => {
+            Op::EnterTry { end, .. } => {
                 debug_assert!(end != usize::MAX && end <= code.len());
                 debug_assert!(
                     open.last().is_none_or(|outer| end <= outer.end),
@@ -36,6 +37,7 @@ pub(super) fn route_jumps(code: &mut [Op]) {
 
 #[cfg(test)]
 mod tests {
+    use super::super::ir::CompletionSlots;
     use super::*;
 
     #[test]
@@ -45,22 +47,19 @@ mod tests {
                 catch: None,
                 finally: None,
                 end: 4,
-                catch_scope: None,
-                cleanup_slots: vec![],
             },
             Op::AbruptJump(3),
             Op::AbruptJump(7),
             Op::ExitTry,
-            Op::BeginFinally(7),
             Op::AbruptJump(7),
-            Op::EndFinally,
+            Op::EndFinally(CompletionSlots(0)),
             Op::AbruptJump(0),
         ];
         route_jumps(&mut code);
         assert!(matches!(code[1], Op::Jump(3)));
         assert!(matches!(code[2], Op::AbruptJump(7)));
-        assert!(matches!(code[5], Op::AbruptJump(7)));
-        assert!(matches!(code[7], Op::Jump(0)));
+        assert!(matches!(code[4], Op::Jump(7)));
+        assert!(matches!(code[6], Op::Jump(0)));
     }
 
     #[test]
@@ -69,8 +68,6 @@ mod tests {
             catch: None,
             finally: None,
             end,
-            catch_scope: None,
-            cleanup_slots: vec![],
         };
         let mut code = vec![
             enter(9),

@@ -862,6 +862,40 @@ mod tests {
         realm.eval(source).expect("script should succeed")
     }
 
+    /// A finalizer does not make a callee touch the caller's promoted globals,
+    /// and a throw out of it writes them back before the catch reads them.
+    #[test]
+    fn finalizing_leaf_is_isolated_and_its_throw_sees_current_globals() {
+        let runtime = Runtime::new();
+        let realm = runtime.create_realm();
+        let leaf = realm
+            .eval("function leaf(x) { try { if (x === 5) throw x; return x } finally { } } leaf")
+            .expect("leaf");
+        let bytecode = leaf.as_function().unwrap().bytecode.clone().unwrap();
+        assert!(
+            bytecode
+                .frame_template()
+                .expect("frame template")
+                .has_flag(TPL_GLOBAL_ISOLATED)
+        );
+        let seen = realm
+            .eval(
+                "var total = 0, seen = ''; \
+                 function read() { return total } \
+                 function run(n) { \
+                   for (var i = 0; i < n; i++) { \
+                     total += 1; \
+                     try { total += leaf(i) } catch (e) { seen += read() + ':' + e } \
+                   } \
+                   return seen + '|' + total \
+                 } \
+                 run(8)",
+            )
+            .expect("run");
+        // 1+0 1+1 1+2 1+3 1+4 = 15, then 16 when leaf(5) throws.
+        assert_eq!(seen, crate::Value::string("16:5|31".into()));
+    }
+
     #[test]
     fn realm_global_this_is_promotable_and_isolated_leaf_is_flagged() {
         let runtime = Runtime::new();

@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use crate::bytecode::enumerate_keys_cache::EnumerateKeysCache;
 use crate::bytecode::ir::{
-    ArrayElementKind, ClassDefinition, ObjectRestExclusion, Op, decode_index_receiver,
+    ArrayElementKind, ClassDefinition, Finalizer, ObjectRestExclusion, Op, decode_index_receiver,
 };
 use crate::bytecode::reg_code::{
     AppendGlobalSite, CALL_CONTIGUOUS_ARGS_TAG, FLAG_CALL_ARG0_TEMP, FLAG_CALL_ARG1_TEMP,
@@ -104,6 +104,7 @@ pub(super) fn lower_single_op(
         Op::ClearLocal(slot) => RegInst::op_a(RegOp::ClearLocal, slot as u16),
         Op::LoadThis => RegInst::op_a(RegOp::LoadThis, t(d)),
         Op::LoadNewTarget => RegInst::op_a(RegOp::LoadNewTarget, t(d)),
+        Op::LoadRestArguments => RegInst::op_a(RegOp::LoadRestArguments, t(d)),
         Op::AppendStringLiteralLocal {
             slot,
             value,
@@ -287,9 +288,13 @@ pub(super) fn lower_single_op(
         Op::EnterDisposableScope => RegInst::new(RegOp::EnterDisposableScope),
         Op::RegisterDisposable => RegInst::op_a(RegOp::RegisterDisposable, t(d - 1)),
         Op::RegisterAsyncDisposable => RegInst::op_a(RegOp::RegisterAsyncDisposable, t(d - 1)),
-        Op::DisposeScope => RegInst::new(RegOp::DisposeScope),
-        Op::DisposeAsyncStep => RegInst::op_a(RegOp::DisposeAsyncStep, t(d)),
-        Op::DisposeAsyncRejected => RegInst::op_a(RegOp::DisposeAsyncRejected, t(d - 1)),
+        Op::DisposeScope(completion) => RegInst::op_ab(RegOp::DisposeScope, 0, completion.0 as u16),
+        Op::DisposeAsyncStep(completion) => {
+            RegInst::op_ab(RegOp::DisposeAsyncStep, t(d), completion.0 as u16)
+        }
+        Op::DisposeAsyncRejected(completion) => {
+            RegInst::op_ab(RegOp::DisposeAsyncRejected, t(d - 1), completion.0 as u16)
+        }
         Op::SetComputedFunctionName(kind) => RegInst::full(
             RegOp::SetComputedFunctionName,
             encode_computed_name_kind(kind),
@@ -657,25 +662,22 @@ pub(super) fn lower_single_op(
             catch,
             finally,
             end,
-            catch_scope,
-            cleanup_slots,
         } => {
             let idx = u32::try_from(tables.try_handlers.len()).expect("try handler table overflow");
             tables.try_handlers.push(TryHandlerDef {
                 catch: catch.map(|pc| pc_start[pc]),
-                finally: finally.map(|pc| pc_start[pc]),
+                finally: finally.map(|finally| Finalizer {
+                    target: pc_start[finally.target],
+                    ..finally
+                }),
                 end: pc_start[end],
-                catch_scope,
-                cleanup_slots: cleanup_slots.into_boxed_slice(),
+                start: 0,
+                base_reg: t(d),
             });
             RegInst::op_a_imm(RegOp::EnterTry, t(d), idx)
         }
         Op::ExitTry => RegInst::new(RegOp::ExitTry),
-        Op::BeginFinally(end) => RegInst::op_imm(
-            RegOp::BeginFinally,
-            u32::try_from(pc_start[end]).expect("finally end u32"),
-        ),
-        Op::EndFinally => RegInst::new(RegOp::EndFinally),
+        Op::EndFinally(completion) => RegInst::op_a(RegOp::EndFinally, completion.0 as u16),
         Op::Return => RegInst::op_a(RegOp::Return, t(d - 1)),
         Op::Throw => RegInst::op_a(RegOp::Throw, t(d - 1)),
         Op::ThrowReferenceError(message) => {
@@ -740,6 +742,12 @@ pub(super) fn compute_written_ranges(
         }
     }
 
+    // An unwind writes the thrown value here whether or not an `EnterTry`
+    // instruction exists (positional handlers have none).
+    for handler in &tables.try_handlers {
+        mark(handler.base_reg);
+    }
+
     for &inst in insts {
         match inst.op {
             RegOp::BindingBoundary
@@ -772,7 +780,6 @@ pub(super) fn compute_written_ranges(
             | RegOp::AbruptJump
             | RegOp::FreshIterationScope
             | RegOp::ExitTry
-            | RegOp::BeginFinally
             | RegOp::EndFinally
             | RegOp::Return
             | RegOp::Throw
@@ -879,6 +886,7 @@ pub(super) fn compute_written_ranges(
             | RegOp::LoadThis
             | RegOp::GetThisPropNamed
             | RegOp::LoadNewTarget
+            | RegOp::LoadRestArguments
             | RegOp::AppendStringLiteralGlobal
             | RegOp::LoadGlobal
             | RegOp::TypeofGlobal

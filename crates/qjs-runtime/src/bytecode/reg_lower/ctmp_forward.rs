@@ -12,7 +12,7 @@
 
 use std::collections::HashMap;
 
-use crate::bytecode::ir::{Local, ObjectRestExclusion, Op, decode_index_receiver};
+use crate::bytecode::ir::{Finalizer, Local, ObjectRestExclusion, Op, decode_index_receiver};
 
 pub(super) struct CtmpForwardPlan {
     /// Maps `def_pc` (where `code[def_pc]` is `Op::StoreLocal(ctmp)`) to the
@@ -54,8 +54,7 @@ fn is_block_ending_op(op: &Op) -> bool {
         Op::BindingBoundary { .. }
             | Op::EnterTry { .. }
             | Op::ExitTry
-            | Op::BeginFinally(_)
-            | Op::EndFinally
+            | Op::EndFinally(_)
             | Op::Jump(_)
             | Op::JumpIfFalse(_)
             | Op::JumpIfTrue(_)
@@ -71,8 +70,8 @@ fn is_block_ending_op(op: &Op) -> bool {
             | Op::EnterWith
             | Op::ExitWith
             | Op::EnterDisposableScope
-            | Op::DisposeScope
-            | Op::DisposeAsyncStep
+            | Op::DisposeScope(_)
+            | Op::DisposeAsyncStep(_)
             | Op::FunctionPrologueEnd
     )
 }
@@ -244,14 +243,21 @@ pub(super) fn analyze_ctmp_forwarding(
                     }
                 }
             }
-            Op::FreshIterationScope(slots) => {
-                for &s in slots {
+            Op::EndFinally(completion)
+            | Op::DisposeScope(completion)
+            | Op::DisposeAsyncStep(completion)
+            | Op::DisposeAsyncRejected(completion)
+            | Op::EnterTry {
+                finally: Some(Finalizer { completion, .. }),
+                ..
+            } => {
+                for s in [completion.kind(), completion.value()] {
                     record_write(s, pc, &mut slot_writes);
                     disqualify(s, &mut states);
                 }
             }
-            Op::EnterTry { cleanup_slots, .. } => {
-                for &s in cleanup_slots {
+            Op::FreshIterationScope(slots) => {
+                for &s in slots {
                     record_write(s, pc, &mut slot_writes);
                     disqualify(s, &mut states);
                 }
@@ -273,6 +279,7 @@ pub(super) fn analyze_ctmp_forwarding(
             | Op::Dup
             | Op::LoadThis
             | Op::LoadNewTarget
+            | Op::LoadRestArguments
             | Op::AppendStringLiteralGlobal { .. }
             | Op::DefineGlobalVar(_)
             | Op::LoadGlobal(_)
@@ -291,9 +298,6 @@ pub(super) fn analyze_ctmp_forwarding(
             | Op::EnterDisposableScope
             | Op::RegisterDisposable
             | Op::RegisterAsyncDisposable
-            | Op::DisposeScope
-            | Op::DisposeAsyncStep
-            | Op::DisposeAsyncRejected
             | Op::SetComputedFunctionName { .. }
             | Op::DefineObjectProperty(_)
             | Op::CopyObjectSpread
@@ -348,9 +352,8 @@ pub(super) fn analyze_ctmp_forwarding(
             | Op::JumpIfTrue(_)
             | Op::JumpIfNotNullish(_)
             | Op::AbruptJump(_)
+            | Op::EnterTry { .. }
             | Op::ExitTry
-            | Op::BeginFinally(_)
-            | Op::EndFinally
             | Op::Return
             | Op::Throw
             | Op::ThrowReferenceError(_)

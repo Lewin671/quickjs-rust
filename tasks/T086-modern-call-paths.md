@@ -3,15 +3,19 @@
 - Status: active.
 - Implementation: partial. The callback register teardown fix is on `main`
   (`e9b7bee2`), and so is the `call-attribution` lane with its iMac baseline;
-  policy v9 is published (`1714cee0`); the runtime stages are in progress.
+  policy v9 is published (`1714cee0`); Stage P is merged (code `04887f78`).
 - Verified at: audit counters and instruction counts at `3de3bd31`, local
   arm64, directional only.
-- Evidence: tables below; iMac per-form baseline in
+- Evidence: tables below; iMac per-form baseline and Stage P attribution in
   [T086-call-attribution](diagnostics/T086-call-attribution/README.md);
-  acceptance evidence comes from the iMac per stage.
-- Unresolved: every stage below.
-- Next action: take the formal v9 comparison of `main`, generate the queue from
-  it, then freeze Stages P, C and I on that base.
+  Stage P Policy v9 acceptance record in
+  [T086-stage-p-acceptance](diagnostics/T086-stage-p-acceptance.md) (plan
+  [t086-stage-p.json](performance-units/t086-stage-p.json)).
+- Unresolved: Stages C and I. Stage P is merged by lead decision under the
+  overall-first rule; its frozen `decide` receipt stays `rejected` because
+  `jsonata/transform` reached `0.980x`, not the predeclared `0.95x`.
+- Next action: review and accept Stage C layer C1
+  (`agent/t086-stage-c/claude`, target `development/zod/validate`), then Stage I.
 
 ## Goal
 
@@ -122,7 +126,8 @@ the `compare-qjs` fixtures `protected-region-*`, `parameter-prologue-semantics`,
 - [x] Policy v9 with `zod`, `jsonata` and held-out `mobx`: 89 selection and 10
   held-out cases, qualified without a repeat or a continuation
   ([record](diagnostics/T086-v9-qualification/README.md)).
-- [ ] Stage P.
+- [x] Stage P: development `0.965x`, external `0.986x`, portfolio `0.978x`,
+  held-out `0.965x`; target payoff missed, merged under overall-first.
 - [ ] Stage C.
 - [ ] Stage I.
 

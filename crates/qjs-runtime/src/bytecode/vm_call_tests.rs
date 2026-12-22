@@ -125,3 +125,104 @@ fn mutable_upvalue_closures_take_direct_leaf_frames_and_local_reg_pool() {
         c.local_slot_allocations
     );
 }
+
+/// Pattern and rest parameters are ordinary slots, so such functions are pushed
+/// on clean frames; a rest parameter asks for the raw arguments behind it. Only
+/// a function that needs both a rest array and an `arguments` object is not.
+#[test]
+fn pattern_and_rest_functions_take_clean_frames() {
+    use crate::bytecode::vm_call_fast::{
+        PLAN_CLEAN_SIMPLE, PLAN_HAS_INLINE_CELLS, PLAN_IN_DISPATCH, PLAN_LAZY_ARGUMENTS,
+        frame_call_plan_if_admitted,
+    };
+    let plan = |source: &str| {
+        let value = crate::eval(&format!("({source})")).expect("function");
+        frame_call_plan_if_admitted(value.as_function().expect("function"))
+    };
+    let clean = PLAN_CLEAN_SIMPLE | PLAN_IN_DISPATCH;
+    for (source, raw, cells) in [
+        (
+            "function ({ a, b = a }, [c]) { return a + b + c }",
+            false,
+            false,
+        ),
+        (
+            "function (a = 1, { b } = {}) { return a + b }",
+            false,
+            false,
+        ),
+        ("function ({ a }) { return () => a }", false, true),
+        ("function (...r) { return r }", true, false),
+        ("(a, ...[b, c]) => a + b + c", true, false),
+        ("function (a, ...r) { return () => r }", true, true),
+    ] {
+        let plan = plan(source).unwrap_or_else(|| panic!("not admitted: {source}"));
+        assert_eq!(plan & clean, clean, "{source}");
+        assert_eq!(plan & PLAN_LAZY_ARGUMENTS != 0, raw, "{source}");
+        assert_eq!(plan & PLAN_HAS_INLINE_CELLS != 0, cells, "{source}");
+    }
+    assert!(plan("function (...r) { return arguments.length + r.length }").is_none());
+}
+
+/// A `PLAN_LAZY_ARGUMENTS` frame stages raw arguments after `num_registers`
+/// within `ExecFrame::width` (`u16`), so admission must reject argument counts
+/// that would overflow `u16::MAX` and let callers fall back to general setup.
+#[test]
+fn lazy_argument_plans_reject_argument_counts_exceeding_frame_width() {
+    use crate::bytecode::{frame_call_plan_if_admitted, frame_construct_plan_if_admitted};
+
+    let func_of = |source: &str| {
+        let value = crate::eval(&format!("({source})")).expect("function");
+        let func = value.as_function().expect("function").clone();
+        let num_regs = usize::from(
+            func.bytecode
+                .as_deref()
+                .expect("bytecode")
+                .frame_template()
+                .expect("frame template")
+                .num_registers,
+        );
+        (func, num_regs)
+    };
+
+    for source in [
+        "function (...r) { return r.length }",
+        "function () { return arguments.length }",
+    ] {
+        let (func, num_regs) = func_of(source);
+        let max_argc = usize::from(u16::MAX) - num_regs;
+        assert!(
+            frame_call_plan_if_admitted(&func, max_argc).is_some(),
+            "{source}"
+        );
+        assert!(
+            frame_call_plan_if_admitted(&func, max_argc + 1).is_none(),
+            "{source}"
+        );
+        assert!(
+            frame_call_plan_if_admitted(&func, usize::MAX).is_none(),
+            "{source}"
+        );
+        assert!(
+            frame_construct_plan_if_admitted(&func, max_argc).is_some(),
+            "{source}"
+        );
+        assert!(
+            frame_construct_plan_if_admitted(&func, max_argc + 1).is_none(),
+            "{source}"
+        );
+        assert!(
+            frame_construct_plan_if_admitted(&func, usize::MAX).is_none(),
+            "{source}"
+        );
+    }
+
+    let (class_ctor, class_regs) = func_of("class { constructor(...r) { this.len = r.length } }");
+    let max_class_argc = usize::from(u16::MAX) - class_regs;
+    assert!(frame_construct_plan_if_admitted(&class_ctor, max_class_argc).is_some());
+    assert!(frame_construct_plan_if_admitted(&class_ctor, max_class_argc + 1).is_none());
+    assert!(frame_construct_plan_if_admitted(&class_ctor, usize::MAX).is_none());
+
+    let (plain, _) = func_of("function (a) { return a }");
+    assert!(frame_call_plan_if_admitted(&plain, usize::from(u16::MAX) + 10).is_some());
+}

@@ -96,6 +96,7 @@ fn reg_inst_written_local_slot(inst: RegInst) -> Option<Option<usize>> {
         | RegOp::LoadThis
         | RegOp::GetThisMethodNamed
         | RegOp::LoadNewTarget
+        | RegOp::LoadRestArguments
         | RegOp::AppendStringLiteralGlobal
         | RegOp::DefineGlobalVar
         | RegOp::LoadGlobal
@@ -184,7 +185,6 @@ fn reg_inst_written_local_slot(inst: RegInst) -> Option<Option<usize>> {
         | RegOp::FreshIterationScope
         | RegOp::EnterTry
         | RegOp::ExitTry
-        | RegOp::BeginFinally
         | RegOp::EndFinally
         | RegOp::Return
         | RegOp::Throw
@@ -441,8 +441,7 @@ fn compute_stable_local_pcs(
                 | Op::AbruptJump(_)
                 | Op::EnterTry { .. }
                 | Op::ExitTry
-                | Op::BeginFinally(_)
-                | Op::EndFinally
+                | Op::EndFinally(_)
                 | Op::Return
                 | Op::Throw
                 | Op::ThrowReferenceError(_)
@@ -450,7 +449,7 @@ fn compute_stable_local_pcs(
                 | Op::ExitWith
                 | Op::FreshIterationScope(_)
                 | Op::EnterDisposableScope
-                | Op::DisposeScope
+                | Op::DisposeScope(_)
                 | Op::Yield
                 | Op::Await
                 | Op::YieldDelegate { .. }
@@ -467,8 +466,7 @@ fn compute_stable_local_pcs(
                 | Op::JumpIfFalse(t)
                 | Op::JumpIfTrue(t)
                 | Op::JumpIfNotNullish(t)
-                | Op::AbruptJump(t)
-                | Op::BeginFinally(t) => {
+                | Op::AbruptJump(t) => {
                     entry_straight_line_end = entry_straight_line_end.min(t);
                 }
                 Op::EnterTry {
@@ -481,7 +479,7 @@ fn compute_stable_local_pcs(
                         entry_straight_line_end = entry_straight_line_end.min(c);
                     }
                     if let Some(f) = finally {
-                        entry_straight_line_end = entry_straight_line_end.min(f);
+                        entry_straight_line_end = entry_straight_line_end.min(f.target);
                     }
                     entry_straight_line_end = entry_straight_line_end.min(end);
                 }
@@ -807,7 +805,6 @@ fn op_breaks_fusion_window(op: RegOp) -> bool {
             op,
             RegOp::EnterTry
                 | RegOp::ExitTry
-                | RegOp::BeginFinally
                 | RegOp::EndFinally
                 | RegOp::BindingBoundary
                 | RegOp::EnterWith
@@ -830,6 +827,7 @@ fn inst_may_touch_temp_reg(inst: RegInst, target_reg: u16) -> bool {
         | RegOp::LoadLocalOrUndefined
         | RegOp::LoadThis
         | RegOp::LoadNewTarget
+        | RegOp::LoadRestArguments
         | RegOp::LoadGlobal
         | RegOp::TypeofGlobal
         | RegOp::NewConstArray
@@ -943,27 +941,31 @@ pub(super) fn rewrite_child_reg_code_for_stable_callees(child: &mut Bytecode, st
     let mut pinned = vec![false; old_len + 1];
     pinned[0] = true;
     for inst in old_insts {
-        if op_has_jump_target_imm(inst.op) || inst.op == RegOp::BeginFinally {
+        if op_has_jump_target_imm(inst.op) {
             let target = inst.imm as usize;
             if target <= old_len {
                 pinned[target] = true;
             }
         }
     }
-    for handler in &child.reg_code.try_handlers {
+    for handler in child.reg_code.try_handlers() {
         if let Some(c) = handler.catch
             && c <= old_len
         {
             pinned[c] = true;
         }
         if let Some(f) = handler.finally
-            && f <= old_len
+            && f.target <= old_len
         {
-            pinned[f] = true;
+            pinned[f.target] = true;
         }
         if handler.end <= old_len {
             pinned[handler.end] = true;
         }
+    }
+    for span in child.reg_code.try_spans() {
+        pinned[span.start as usize] = true;
+        pinned[span.end as usize] = true;
     }
     for site in &child.binding_plan.references.sites {
         if site.start <= old_len {
@@ -1092,18 +1094,26 @@ pub(super) fn rewrite_child_reg_code_for_stable_callees(child: &mut Bytecode, st
     old_to_new[old_len] = new_insts.len();
 
     for inst in &mut new_insts {
-        if op_has_jump_target_imm(inst.op) || inst.op == RegOp::BeginFinally {
+        if op_has_jump_target_imm(inst.op) {
             inst.imm = u32::try_from(old_to_new[inst.imm as usize]).expect("relocated pc u32");
         }
     }
-    for handler in &mut child.reg_code.try_handlers {
-        if let Some(c) = &mut handler.catch {
-            *c = old_to_new[*c];
+    if let Some(regions) = child.reg_code.try_regions.as_deref_mut() {
+        for handler in &mut regions.handlers {
+            if let Some(c) = &mut handler.catch {
+                *c = old_to_new[*c];
+            }
+            if let Some(f) = &mut handler.finally {
+                f.target = old_to_new[f.target];
+            }
+            handler.end = old_to_new[handler.end];
+            handler.start = old_to_new[handler.start];
         }
-        if let Some(f) = &mut handler.finally {
-            *f = old_to_new[*f];
+        let relocate = |pc: u32| u32::try_from(old_to_new[pc as usize]).expect("relocated pc u32");
+        for span in &mut regions.spans {
+            span.start = relocate(span.start);
+            span.end = relocate(span.end);
         }
-        handler.end = old_to_new[handler.end];
     }
     for site in &mut child.binding_plan.references.sites {
         site.start = old_to_new[site.start];
@@ -1147,7 +1157,7 @@ pub(super) fn rewrite_child_reg_code_for_stable_callees(child: &mut Bytecode, st
         named_set_sites,
         global_caches,
         &child.reg_code.iter_scopes,
-        &child.reg_code.try_handlers,
+        child.reg_code.try_handlers(),
         Some(&static_proof),
     )
     .expect("upvalue_call_fuse produced valid RegCode");
@@ -1351,7 +1361,7 @@ mod tests {
             named_set,
             global_caches,
             &synthetic_child.reg_code.iter_scopes,
-            &synthetic_child.reg_code.try_handlers,
+            synthetic_child.reg_code.try_handlers(),
             Some(&synthetic_proof),
         )
         .expect("valid synthetic child");

@@ -60,11 +60,26 @@ method calls, bound forwarding, `Function.prototype.{call,apply}`,
 `FrameHeader` records onto the VM's contiguous `FrameStorage` register bank
 (`bytecode/frame_bank.rs`, `bytecode/frame_stack.rs`), executing in $O(1)$ Rust
 stack up to `RuntimeOptions::max_js_frames`. Clean simple frames store zero
-heap state; cold frames (`try`/`with`/`using`/captured cells/generators) attach
+heap state; cold frames (`with`/`using`/captured cells/generators) attach
 pooled `Box<ColdFrame>` records recycled alongside `FrameStorage` via
 `StackPool` and `GeneralPool` (`bytecode/frame_pool.rs`). Generators detach
 their owning `FrameStorage` into a boxed `SuspendedActivation` and re-attach to
-the single concrete `Vm` on resume. Host script and module evaluation establish
+the single concrete `Vm` on resume.
+Protected regions are positional (`bytecode/try_regions.rs`): lowering drops
+`EnterTry`/`ExitTry` and records `TrySpan`s, so entering a region executes
+nothing and a throw finds the live handlers from the program counter. Every
+entry to a finalizer stores a completion kind (and value) in two ordinary
+registers; a `return` or jump that crosses finalizers is lowered to those
+stores and plain jumps (`reg_lower/exits.rs`), and only a throw needs the
+unwinder. Bodies with `with` or class scopes keep the run-time `try_stack`.
+Parameter lists with defaults and patterns bind in place: raw arguments move
+aside only when an initializer could look at a parameter that is not bound yet
+(`bytecode/compiler_params.rs`), and `FunctionPrologueEnd` is emitted only for
+generators and where the body's own variable environment can be observed. A
+direct call to a function with a rest parameter stages the raw arguments behind
+the callee's registers, as for a deferred `arguments` object, and the body's
+first operation collects them (`bytecode/vm_call_lazy_args.rs`).
+Host script and module evaluation establish
 a `StackPolicy` host stack anchor (`enter_host`); native/Proxy/getter/JSON/RegExp
 re-entry, loop backedges, `qjs-parser`, bytecode compilation, RegExp
 compilation, and module linking all share that same `StackPolicy` stack window

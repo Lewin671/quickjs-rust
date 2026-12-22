@@ -19,6 +19,10 @@ impl super::Bytecode {
     }
 }
 
+/// Whether a callee's instructions leave the caller's promoted registers alone
+/// while the callee runs inside the segment. Anything that could run other code
+/// (a throw, a getter, a coercion) misses, and leaving the segment writes the
+/// promoted registers back first.
 pub(super) fn is_reg_code_global_isolated(insts: &[crate::bytecode::reg_code::RegInst]) -> bool {
     use crate::bytecode::reg_code::RegOp;
     insts.iter().all(|inst| {
@@ -58,6 +62,9 @@ pub(super) fn is_reg_code_global_isolated(insts: &[crate::bytecode::reg_code::Re
                 | RegOp::GetPropNamed
                 | RegOp::SetPropNamed
                 | RegOp::Return
+                | RegOp::Throw
+                | RegOp::LoadRestArguments
+                | RegOp::EndFinally
                 | RegOp::RequireObjectCoercible
                 | RegOp::RequireCallable
                 | RegOp::Unreachable
@@ -259,7 +266,7 @@ pub(super) fn compute_promote_extra_globals(
     })
 }
 
-use super::{CatchScope, ObjectRestExclusion, Op, decode_index_receiver};
+use super::{ObjectRestExclusion, Op, decode_index_receiver};
 
 /// Classification of a direct frame-local slot reference on a stack-IR [`Op`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -400,30 +407,32 @@ impl Op {
                 visit(*iterator_slot, ObserveWrite);
                 visit(*next_slot, ObserveWrite);
             }
+            Self::EndFinally(completion)
+            | Self::DisposeScope(completion)
+            | Self::DisposeAsyncStep(completion)
+            | Self::DisposeAsyncRejected(completion) => {
+                visit(completion.kind(), ObserveWrite);
+                visit(completion.value(), ObserveWrite);
+            }
+            Self::EnterTry {
+                catch: _,
+                finally,
+                end: _,
+            } => {
+                if let Some(finally) = finally {
+                    visit(finally.completion.kind(), ObserveWrite);
+                    visit(finally.completion.value(), ObserveWrite);
+                }
+            }
             Self::FreshIterationScope(slots) => {
                 for &slot in slots {
                     visit(slot, Clear);
                 }
             }
-            Self::EnterTry {
-                catch: _,
-                finally: _,
-                end: _,
-                catch_scope,
-                cleanup_slots,
-            } => {
-                for &slot in cleanup_slots {
-                    visit(slot, Clear);
-                }
-                if let Some(CatchScope::Clear { slots }) = catch_scope {
-                    for &slot in slots {
-                        visit(slot, Clear);
-                    }
-                }
-            }
             Self::LoadConst(_)
             | Self::LoadThis
             | Self::LoadNewTarget
+            | Self::LoadRestArguments
             | Self::AppendStringLiteralGlobal {
                 name: _,
                 value: _,
@@ -455,9 +464,6 @@ impl Op {
             | Self::EnterDisposableScope
             | Self::RegisterDisposable
             | Self::RegisterAsyncDisposable
-            | Self::DisposeScope
-            | Self::DisposeAsyncStep
-            | Self::DisposeAsyncRejected
             | Self::SetComputedFunctionName(_)
             | Self::DefineObjectProperty(_)
             | Self::CopyObjectSpread
@@ -535,8 +541,6 @@ impl Op {
             | Self::JumpIfNotNullish(_)
             | Self::AbruptJump(_)
             | Self::ExitTry
-            | Self::BeginFinally(_)
-            | Self::EndFinally
             | Self::Return
             | Self::Throw
             | Self::ThrowReferenceError(_)

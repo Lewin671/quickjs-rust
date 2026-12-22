@@ -81,7 +81,7 @@ impl Bytecode {
                 );
             },
         );
-        super::binding_writes::finish(&mut bytecode, params);
+        super::binding_writes::finish(&mut bytecode);
         bytecode
     }
 

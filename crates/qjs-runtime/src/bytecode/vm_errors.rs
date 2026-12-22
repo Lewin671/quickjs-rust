@@ -41,11 +41,10 @@ impl Vm<'_, '_> {
     #[inline(never)]
     fn handle_runtime_error(&mut self, error: RuntimeError) -> Result<(), RuntimeError> {
         if error.is_interrupted() || self.runtime.stack_policy.is_interrupted() {
-            self.discard_finalizers();
             return Err(RuntimeError::interrupted());
         }
         let error = crate::error::capture_error_origin(error, &self.context());
-        if self.try_stack_is_empty() {
+        if !self.has_try_handler() {
             return Err(error);
         }
         let value = *error

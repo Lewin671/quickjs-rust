@@ -802,6 +802,12 @@ fn stage_b2_t4_unified_single_segment_and_fallback_under_miri() {
             function(x) {
                 var obj = { v: x };
                 return obj.v + 5;
+            },
+            function(...xs) { return xs.length * 10 + xs[0]; },
+            function(x, ...xs) {
+                const inner = () => xs.length + x;
+                xs[0] = x;
+                return inner();
             }
         ]
     "#;
@@ -836,11 +842,11 @@ fn stage_b2_t4_unified_single_segment_and_fallback_under_miri() {
             0,
         )
         .expect("outer frame");
-    let expected = [6.0, 12.0, 11.0, 12.0];
-    let inputs = [3.0, 3.0, 5.0, 7.0];
+    let expected = [6.0, 12.0, 11.0, 12.0, 14.0, 5.0];
+    let inputs = [3.0, 3.0, 5.0, 7.0, 4.0, 4.0];
     for (idx, ((cb, &arg), &exp)) in fns.iter().zip(&inputs).zip(&expected).enumerate() {
         let func = cb.as_function().expect("cb function");
-        let plan = crate::bytecode::frame_call_plan_if_admitted(func).unwrap_or_else(|| {
+        let plan = crate::bytecode::frame_call_plan_if_admitted(func, 1).unwrap_or_else(|| {
             let bc = func.bytecode.as_deref().unwrap();
             panic!(
                 "cb {idx} not admitted: tpl={:?} cell_slots={:?} escaping={:?} has_clear={:?} preinit={:#x} arg_slot={:?}",
@@ -956,7 +962,7 @@ fn stage_b2_self_recursive_entry_frame_segment_exit_under_miri() {
         vm.run().expect("define recExit")
     };
     let rec_fn = rec_val.as_function().expect("recExit function");
-    let plan = crate::bytecode::frame_call_plan_if_admitted(rec_fn).expect("recExit admitted");
+    let plan = crate::bytecode::frame_call_plan_if_admitted(rec_fn, 1).expect("recExit admitted");
 
     // Push an outer frame so T4 runs at `boundary_depth == 1` (`recExit` is
     // `EXEC_ENTRY_FRAME` with `EXEC_STATIC_ACTIVE` and calls itself via `CallGlobal`).
@@ -1004,6 +1010,34 @@ fn stage_b2_self_recursive_entry_frame_segment_exit_under_miri() {
         64,
     );
     assert_eq!(direct_out, Ok(Value::number(13.0)));
+}
+
+/// Raw arguments staged on a frame with and without inline cells, taken by the
+/// rest array; and finalizers entered normally, by `return` and by a throw.
+#[test]
+fn rest_and_finalizer_frames_under_miri() {
+    let (out, _, _) = eval_under_miri(
+        r#"
+        function rest(...r) { return r.length + r[0].v; }
+        function both(a, ...r) { const get = () => r[1].v + a; r[2] = 1; return get(); }
+        function New(...r) { this.n = r[1].v; }
+        function fin(x) { try { if (x.v === 2) throw x; return x; } finally { x.w = 1; } }
+        function run(n) {
+            let s = 0;
+            const o = { m(a, ...r) { return () => r[0].v + a; } };
+            for (let i = 0; i < n; i++) {
+                const v = { v: i };
+                s += rest(v, v) + both(i, v, { v: 1 }) + new New(v, v).n + o.m(1, v)();
+                try { s += fin(v).w; } catch (e) { s += e.v * 100; }
+            }
+            return s;
+        }
+        run(4);
+        "#,
+        64,
+    );
+    // Per i: (2+i) + (1+i) + i + (i+1) + (1, or 200 for i == 2).
+    assert_eq!(out, Ok(Value::number(243.0)));
 }
 
 #[test]

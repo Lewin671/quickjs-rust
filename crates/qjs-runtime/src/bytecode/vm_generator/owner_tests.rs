@@ -70,10 +70,7 @@ fn every_suspension_kind_keeps_one_box_and_one_code_handle() {
     let address = cold_address_of_record(&owner);
     {
         let (mut vm, slot) = owner.attach(&mut runtime);
-        vm.cold_mut().pending_abrupt = Some(super::super::vm_try::PendingAbrupt::Return(
-            Value::number(42.0),
-        ));
-        vm.begin_finally(100);
+        vm.cold_mut().with_stack.push(Value::number(42.0));
         owner = vm.detach_into_record(Some(slot), SuspensionKind::Ordinary);
     }
     for (completion, kind) in [
@@ -118,18 +115,8 @@ fn every_suspension_kind_keeps_one_box_and_one_code_handle() {
             std::mem::discriminant(&kind)
         );
         assert_eq!(
-            record
-                .0
-                .storage
-                .frame_cold(0)
-                .unwrap()
-                .finally_stack
-                .last()
-                .unwrap()
-                .completion,
-            Some(super::super::vm_try::PendingAbrupt::Return(Value::number(
-                42.0
-            )))
+            record.0.storage.frame_cold(0).unwrap().with_stack,
+            [Value::number(42.0)]
         );
         assert_eq!(
             Rc::strong_count(&code),
@@ -212,19 +199,11 @@ fn segment_resume_clears_declines_without_losing_semantic_state() {
         None,
     );
     vm.active.slow_flags = crate::bytecode::vm::SLOW_SCOPES;
-    vm.cold_mut().pending_abrupt = Some(super::super::vm_try::PendingAbrupt::Return(
-        Value::number(42.0),
-    ));
-    vm.begin_finally(100);
+    vm.cold_mut().with_stack.push(Value::number(42.0));
     let address = vm.cold().unwrap() as *const _ as usize;
     vm.reset_segment();
     assert_eq!(vm.active.slow_flags, 0);
-    assert_eq!(
-        vm.cold().unwrap().finally_stack.last().unwrap().completion,
-        Some(super::super::vm_try::PendingAbrupt::Return(Value::number(
-            42.0
-        )))
-    );
+    assert_eq!(vm.cold().unwrap().with_stack, [Value::number(42.0)]);
     assert_eq!(vm.cold().unwrap() as *const _ as usize, address);
 }
 
