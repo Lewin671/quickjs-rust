@@ -8,6 +8,10 @@ from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
 
+from tools.benchmark.analysis_schema import (
+    AnalysisManifestError,
+    load_analysis_manifest,
+)
 from tools.benchmark.schema import (
     ManifestError,
     load_manifest,
@@ -180,7 +184,7 @@ class ManifestTests(unittest.TestCase):
                     "array_foreach", "array_map", "array_reduce", "array_sort",
                     "closure_callback",
                 ],
-                "suspension": ["generator_forof"],
+                "suspension": ["generator_forof", "async_call"],
             },
         )
         self.assertFalse(any(case.critical for case in manifest.cases))
@@ -194,14 +198,30 @@ class ManifestTests(unittest.TestCase):
         self.assertTrue(
             all(sha256_file(case.workload) == case.workload_sha256 for case in manifest.cases)
         )
-        # Attribution only: no selection or acceptance lane may share its
-        # series, suite or workload.
-        for name in (
-            "manifest.json", "generic-sentinels-manifest.json",
-            "development-preview.json", "held-out-preview.json",
-        ):
-            text = (ROOT / "benchmarks" / name).read_text(encoding="utf-8")
-            self.assertNotIn("call-attribution", text, name)
+        # Cheap loops must not saturate their iteration cap before the window.
+        cases = {case.id: case for case in manifest.cases}
+        for case_id in ("empty_loop", "try_in_loop"):
+            self.assertEqual(cases[case_id].checksum_model, "linear")
+            self.assertEqual(cases[case_id].max_iterations, 2_000_000_000)
+        # Attribution only: no selection, acceptance or policy file may name
+        # its series, suite, protocol or workload.
+        benchmarks = ROOT / "benchmarks"
+        isolated = [
+            *(benchmarks / name for name in (
+                "manifest.json", "generic-sentinels-manifest.json",
+                "development-preview.json", "held-out-preview.json",
+                "external-preview.json", "analysis.json", "performance-policy.json",
+            )),
+            *sorted((benchmarks / "policies").glob("*.json")),
+        ]
+        self.assertTrue(len(isolated) > 7)
+        for path in isolated:
+            text = path.read_text(encoding="utf-8")
+            for needle in ("call-attribution", "quickjs-call-attribution-only"):
+                self.assertNotIn(needle, text, path.name)
+        # The analysis policy refuses to read this protocol's records.
+        with self.assertRaises(AnalysisManifestError):
+            load_analysis_manifest(benchmarks / "analysis.json", manifest)
 
     def test_calibration_target_applies_factor_and_rounds_up(self) -> None:
         case = load_manifest(ROOT / "benchmarks/manifest.json").cases[0]

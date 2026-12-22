@@ -12,8 +12,10 @@
  * runs unmodified on quickjs-rust and QuickJS-NG. Scalar cases perform one
  * operation per iteration and fold the call result into the checksum, so a
  * skipped or wrong call changes it. Array cases perform one operation per
- * element of a 64-element array. There is no async case: `qjs-cli` never
- * drains the job queue after a script, so a promise reaction cannot report.
+ * element of a 64-element array. `async_call` awaits one call to an async
+ * function per iteration and reports from a promise reaction once the job
+ * queue has drained (`console` is undefined in quickjs-rust, so it falls back
+ * to `print`; the host accepts exactly one result line anywhere in stdout).
  *
  * The host measures process wall time and counters. This program contains no
  * timer.
@@ -60,11 +62,15 @@ function buildPermutation64() {
     return a;
 }
 
-/* Controls. Each iteration adds i + 1 unless noted (checksum factor 1). */
+/*
+ * Controls. The two call-free loops add 1 per iteration (linear checksum, so
+ * the iteration cap can be high); every other scalar case adds i + 1 unless
+ * noted (zero-based triangular, factor 1).
+ */
 function runEmptyLoop(n) {
     var checksum = 0;
     for (var i = 0; i < n; i++) {
-        checksum += i + 1;
+        checksum += 1;
     }
     return result(n, checksum);
 }
@@ -103,7 +109,7 @@ function runTryInLoop(n) {
     var checksum = 0;
     for (var i = 0; i < n; i++) {
         try {
-            checksum += i + 1;
+            checksum += 1;
         } catch (e) {
             checksum = -1;
         }
@@ -502,6 +508,23 @@ function runGeneratorForOf(n) {
     return result(n * 8, checksum);
 }
 
+/*
+ * One awaited call to an async function per iteration (call, promise,
+ * resumption job), driven by one async function so pending jobs stay bounded.
+ * Returns a promise of the result.
+ */
+async function asyncAddOne(v) {
+    return v + 1;
+}
+
+async function driveAsyncCalls(n) {
+    var checksum = 0;
+    for (var i = 0; i < n; i++) {
+        checksum += await asyncAddOne(i);
+    }
+    return result(n, checksum);
+}
+
 var cases = {
     empty_loop: runEmptyLoop,
     plain_call: runPlainCall,
@@ -534,16 +557,21 @@ var cases = {
     array_reduce: runArrayReduce,
     array_sort: runArraySort,
     closure_callback: runClosureCallback,
-    generator_forof: runGeneratorForOf
+    generator_forof: runGeneratorForOf,
+    async_call: driveAsyncCalls
 };
 
-function report(caseId, iterations, benchmarkResult) {
-    var output = "QJS_BENCH_RESULT " + JSON.stringify({
+function format(caseId, iterations, benchmarkResult) {
+    return "QJS_BENCH_RESULT " + JSON.stringify({
         case_id: caseId,
         iterations: iterations,
         operations: benchmarkResult.operations,
         checksum: benchmarkResult.checksum
     });
+}
+
+function report(caseId, iterations, benchmarkResult) {
+    var output = format(caseId, iterations, benchmarkResult);
     if (typeof console !== "undefined") {
         console.log(output);
     }
@@ -559,5 +587,19 @@ var iterations = parseIterations(scriptArgs[2]);
 if (!Object.prototype.hasOwnProperty.call(cases, caseId)) {
     fail("unknown case " + caseId);
 }
-var benchmarkOutput = report(caseId, iterations, cases[caseId](iterations));
+var outcome = cases[caseId](iterations);
+var benchmarkOutput;
+if (outcome instanceof Promise) {
+    outcome.then(function (value) {
+        var line = format(caseId, iterations, value);
+        if (typeof console !== "undefined") {
+            console.log(line);
+        } else {
+            print(line);
+        }
+    });
+    benchmarkOutput = "pending";
+} else {
+    benchmarkOutput = report(caseId, iterations, outcome);
+}
 benchmarkOutput;

@@ -35,7 +35,7 @@
     {
       "checksum": {
         "factor": 1,
-        "model": "zero_based_triangular_plus_linear"
+        "model": "linear"
       },
       "critical": false,
       "family": "controls",
@@ -43,7 +43,7 @@
       "measurement": {
         "calibration_safety_factor": 1.25,
         "initial_iterations": 16,
-        "max_iterations": 100000000,
+        "max_iterations": 2000000000,
         "min_window_ms": 250,
         "startup_max_fraction": 0.02,
         "timeout_seconds": 30,
@@ -51,7 +51,7 @@
       },
       "operations_per_iteration": 1,
       "workload": "benchmarks/workloads/call-attribution.js",
-      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+      "workload_sha256": "2694231f6b2734b7ca7043b0e242eb8ade37570843e35bcd4b5bfc89a226658a"
     },
     {
       "checksum": {
@@ -64,7 +64,7 @@
       "measurement": {
         "calibration_safety_factor": 1.25,
         "initial_iterations": 16,
-        "max_iterations": 100000000,
+        "max_iterations": 134000000,
         "min_window_ms": 250,
         "startup_max_fraction": 0.02,
         "timeout_seconds": 30,
@@ -72,7 +72,7 @@
       },
       "operations_per_iteration": 1,
       "workload": "benchmarks/workloads/call-attribution.js",
-      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+      "workload_sha256": "2694231f6b2734b7ca7043b0e242eb8ade37570843e35bcd4b5bfc89a226658a"
     },
     {
       "checksum": {
@@ -85,7 +85,7 @@
       "measurement": {
         "calibration_safety_factor": 1.25,
         "initial_iterations": 16,
-        "max_iterations": 100000000,
+        "max_iterations": 134000000,
         "min_window_ms": 250,
         "startup_max_fraction": 0.02,
         "timeout_seconds": 30,
@@ -93,7 +93,7 @@
       },
       "operations_per_iteration": 1,
       "workload": "benchmarks/workloads/call-attribution.js",
-      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+      "workload_sha256": "2694231f6b2734b7ca7043b0e242eb8ade37570843e35bcd4b5bfc89a226658a"
     },
     {
       "checksum": {
@@ -114,12 +114,12 @@
       },
       "operations_per_iteration": 64,
       "workload": "benchmarks/workloads/call-attribution.js",
-      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+      "workload_sha256": "2694231f6b2734b7ca7043b0e242eb8ade37570843e35bcd4b5bfc89a226658a"
     },
     {
       "checksum": {
         "factor": 1,
-        "model": "zero_based_triangular_plus_linear"
+        "model": "linear"
       },
       "critical": false,
       "family": "exception",
@@ -127,7 +127,7 @@
       "measurement": {
         "calibration_safety_factor": 1.25,
         "initial_iterations": 16,
-        "max_iterations": 100000000,
+        "max_iterations": 2000000000,
         "min_window_ms": 250,
         "startup_max_fraction": 0.02,
         "timeout_seconds": 30,
@@ -135,7 +135,7 @@
       },
       "operations_per_iteration": 1,
       "workload": "benchmarks/workloads/call-attribution.js",
-      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+      "workload_sha256": "2694231f6b2734b7ca7043b0e242eb8ade37570843e35bcd4b5bfc89a226658a"
     },
     {
       "checksum": {
@@ -148,7 +148,7 @@
       "measurement": {
         "calibration_safety_factor": 1.25,
         "initial_iterations": 16,
-        "max_iterations": 100000000,
+        "max_iterations": 134000000,
         "min_window_ms": 250,
         "startup_max_fraction": 0.02,
         "timeout_seconds": 30,
@@ -156,7 +156,7 @@
       },
       "operations_per_iteration": 1,
       "workload": "benchmarks/workloads/call-attribution.js",
-      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+      "workload_sha256": "2694231f6b2734b7ca7043b0e242eb8ade37570843e35bcd4b5bfc89a226658a"
     },
     {
       "checksum": {
@@ -169,7 +169,7 @@
       "measurement": {
         "calibration_safety_factor": 1.25,
         "initial_iterations": 16,
-        "max_iterations": 100000000,
+        "max_iterations": 134000000,
         "min_window_ms": 250,
         "startup_max_fraction": 0.02,
         "timeout_seconds": 30,
@@ -177,7 +177,7 @@
       },
       "operations_per_iteration": 1,
       "workload": "benchmarks/workloads/call-attribution.js",
-      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+      "workload_sha256": "2694231f6b2734b7ca7043b0e242eb8ade37570843e35bcd4b5bfc89a226658a"
     },
     {
       "checksum": {
@@ -190,7 +190,7 @@
       "measurement": {
         "calibration_safety_factor": 1.25,
         "initial_iterations": 16,
-        "max_iterations": 100000000,
+        "max_iterations": 134000000,
         "min_window_ms": 250,
         "startup_max_fraction": 0.02,
         "timeout_seconds": 30,
@@ -198,7 +198,7 @@
       },
       "operations_per_iteration": 1,
       "workload": "benchmarks/workloads/call-attribution.js",
-      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+      "workload_sha256": "2694231f6b2734b7ca7043b0e242eb8ade37570843e35bcd4b5bfc89a226658a"
     },
     {
       "checksum": {
@@ -211,7 +211,7 @@
       "measurement": {
         "calibration_safety_factor": 1.25,
         "initial_iterations": 16,
-        "max_iterations": 100000000,
+        "max_iterations": 134000000,
         "min_window_ms": 250,
         "startup_max_fraction": 0.02,
         "timeout_seconds": 30,
@@ -219,7 +219,7 @@
       },
       "operations_per_iteration": 1,
       "workload": "benchmarks/workloads/call-attribution.js",
-      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+      "workload_sha256": "2694231f6b2734b7ca7043b0e242eb8ade37570843e35bcd4b5bfc89a226658a"
     },
     {
       "checksum": {
@@ -232,7 +232,7 @@
       "measurement": {
         "calibration_safety_factor": 1.25,
         "initial_iterations": 16,
-        "max_iterations": 100000000,
+        "max_iterations": 134000000,
         "min_window_ms": 250,
         "startup_max_fraction": 0.02,
         "timeout_seconds": 30,
@@ -240,7 +240,7 @@
       },
       "operations_per_iteration": 1,
       "workload": "benchmarks/workloads/call-attribution.js",
-      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+      "workload_sha256": "2694231f6b2734b7ca7043b0e242eb8ade37570843e35bcd4b5bfc89a226658a"
     },
     {
       "checksum": {
@@ -253,7 +253,7 @@
       "measurement": {
         "calibration_safety_factor": 1.25,
         "initial_iterations": 16,
-        "max_iterations": 100000000,
+        "max_iterations": 134000000,
         "min_window_ms": 250,
         "startup_max_fraction": 0.02,
         "timeout_seconds": 30,
@@ -261,7 +261,7 @@
       },
       "operations_per_iteration": 1,
       "workload": "benchmarks/workloads/call-attribution.js",
-      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+      "workload_sha256": "2694231f6b2734b7ca7043b0e242eb8ade37570843e35bcd4b5bfc89a226658a"
     },
     {
       "checksum": {
@@ -274,7 +274,7 @@
       "measurement": {
         "calibration_safety_factor": 1.25,
         "initial_iterations": 16,
-        "max_iterations": 100000000,
+        "max_iterations": 134000000,
         "min_window_ms": 250,
         "startup_max_fraction": 0.02,
         "timeout_seconds": 30,
@@ -282,7 +282,7 @@
       },
       "operations_per_iteration": 1,
       "workload": "benchmarks/workloads/call-attribution.js",
-      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+      "workload_sha256": "2694231f6b2734b7ca7043b0e242eb8ade37570843e35bcd4b5bfc89a226658a"
     },
     {
       "checksum": {
@@ -295,7 +295,7 @@
       "measurement": {
         "calibration_safety_factor": 1.25,
         "initial_iterations": 16,
-        "max_iterations": 100000000,
+        "max_iterations": 2000000000,
         "min_window_ms": 250,
         "startup_max_fraction": 0.02,
         "timeout_seconds": 30,
@@ -303,7 +303,7 @@
       },
       "operations_per_iteration": 1,
       "workload": "benchmarks/workloads/call-attribution.js",
-      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+      "workload_sha256": "2694231f6b2734b7ca7043b0e242eb8ade37570843e35bcd4b5bfc89a226658a"
     },
     {
       "checksum": {
@@ -316,7 +316,7 @@
       "measurement": {
         "calibration_safety_factor": 1.25,
         "initial_iterations": 16,
-        "max_iterations": 100000000,
+        "max_iterations": 134000000,
         "min_window_ms": 250,
         "startup_max_fraction": 0.02,
         "timeout_seconds": 30,
@@ -324,7 +324,7 @@
       },
       "operations_per_iteration": 1,
       "workload": "benchmarks/workloads/call-attribution.js",
-      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+      "workload_sha256": "2694231f6b2734b7ca7043b0e242eb8ade37570843e35bcd4b5bfc89a226658a"
     },
     {
       "checksum": {
@@ -337,7 +337,7 @@
       "measurement": {
         "calibration_safety_factor": 1.25,
         "initial_iterations": 16,
-        "max_iterations": 100000000,
+        "max_iterations": 134000000,
         "min_window_ms": 250,
         "startup_max_fraction": 0.02,
         "timeout_seconds": 30,
@@ -345,7 +345,7 @@
       },
       "operations_per_iteration": 1,
       "workload": "benchmarks/workloads/call-attribution.js",
-      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+      "workload_sha256": "2694231f6b2734b7ca7043b0e242eb8ade37570843e35bcd4b5bfc89a226658a"
     },
     {
       "checksum": {
@@ -358,7 +358,7 @@
       "measurement": {
         "calibration_safety_factor": 1.25,
         "initial_iterations": 16,
-        "max_iterations": 100000000,
+        "max_iterations": 134000000,
         "min_window_ms": 250,
         "startup_max_fraction": 0.02,
         "timeout_seconds": 30,
@@ -366,7 +366,7 @@
       },
       "operations_per_iteration": 1,
       "workload": "benchmarks/workloads/call-attribution.js",
-      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+      "workload_sha256": "2694231f6b2734b7ca7043b0e242eb8ade37570843e35bcd4b5bfc89a226658a"
     },
     {
       "checksum": {
@@ -379,7 +379,7 @@
       "measurement": {
         "calibration_safety_factor": 1.25,
         "initial_iterations": 16,
-        "max_iterations": 100000000,
+        "max_iterations": 134000000,
         "min_window_ms": 250,
         "startup_max_fraction": 0.02,
         "timeout_seconds": 30,
@@ -387,7 +387,7 @@
       },
       "operations_per_iteration": 1,
       "workload": "benchmarks/workloads/call-attribution.js",
-      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+      "workload_sha256": "2694231f6b2734b7ca7043b0e242eb8ade37570843e35bcd4b5bfc89a226658a"
     },
     {
       "checksum": {
@@ -400,7 +400,7 @@
       "measurement": {
         "calibration_safety_factor": 1.25,
         "initial_iterations": 16,
-        "max_iterations": 100000000,
+        "max_iterations": 134000000,
         "min_window_ms": 250,
         "startup_max_fraction": 0.02,
         "timeout_seconds": 30,
@@ -408,7 +408,7 @@
       },
       "operations_per_iteration": 1,
       "workload": "benchmarks/workloads/call-attribution.js",
-      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+      "workload_sha256": "2694231f6b2734b7ca7043b0e242eb8ade37570843e35bcd4b5bfc89a226658a"
     },
     {
       "checksum": {
@@ -421,7 +421,7 @@
       "measurement": {
         "calibration_safety_factor": 1.25,
         "initial_iterations": 16,
-        "max_iterations": 100000000,
+        "max_iterations": 134000000,
         "min_window_ms": 250,
         "startup_max_fraction": 0.02,
         "timeout_seconds": 30,
@@ -429,7 +429,7 @@
       },
       "operations_per_iteration": 1,
       "workload": "benchmarks/workloads/call-attribution.js",
-      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+      "workload_sha256": "2694231f6b2734b7ca7043b0e242eb8ade37570843e35bcd4b5bfc89a226658a"
     },
     {
       "checksum": {
@@ -442,7 +442,7 @@
       "measurement": {
         "calibration_safety_factor": 1.25,
         "initial_iterations": 16,
-        "max_iterations": 100000000,
+        "max_iterations": 134000000,
         "min_window_ms": 250,
         "startup_max_fraction": 0.02,
         "timeout_seconds": 30,
@@ -450,7 +450,7 @@
       },
       "operations_per_iteration": 1,
       "workload": "benchmarks/workloads/call-attribution.js",
-      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+      "workload_sha256": "2694231f6b2734b7ca7043b0e242eb8ade37570843e35bcd4b5bfc89a226658a"
     },
     {
       "checksum": {
@@ -463,7 +463,7 @@
       "measurement": {
         "calibration_safety_factor": 1.25,
         "initial_iterations": 16,
-        "max_iterations": 100000000,
+        "max_iterations": 134000000,
         "min_window_ms": 250,
         "startup_max_fraction": 0.02,
         "timeout_seconds": 30,
@@ -471,7 +471,7 @@
       },
       "operations_per_iteration": 1,
       "workload": "benchmarks/workloads/call-attribution.js",
-      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+      "workload_sha256": "2694231f6b2734b7ca7043b0e242eb8ade37570843e35bcd4b5bfc89a226658a"
     },
     {
       "checksum": {
@@ -484,7 +484,7 @@
       "measurement": {
         "calibration_safety_factor": 1.25,
         "initial_iterations": 16,
-        "max_iterations": 100000000,
+        "max_iterations": 134000000,
         "min_window_ms": 250,
         "startup_max_fraction": 0.02,
         "timeout_seconds": 30,
@@ -492,7 +492,7 @@
       },
       "operations_per_iteration": 1,
       "workload": "benchmarks/workloads/call-attribution.js",
-      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+      "workload_sha256": "2694231f6b2734b7ca7043b0e242eb8ade37570843e35bcd4b5bfc89a226658a"
     },
     {
       "checksum": {
@@ -505,7 +505,7 @@
       "measurement": {
         "calibration_safety_factor": 1.25,
         "initial_iterations": 16,
-        "max_iterations": 100000000,
+        "max_iterations": 134000000,
         "min_window_ms": 250,
         "startup_max_fraction": 0.02,
         "timeout_seconds": 30,
@@ -513,7 +513,7 @@
       },
       "operations_per_iteration": 1,
       "workload": "benchmarks/workloads/call-attribution.js",
-      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+      "workload_sha256": "2694231f6b2734b7ca7043b0e242eb8ade37570843e35bcd4b5bfc89a226658a"
     },
     {
       "checksum": {
@@ -526,7 +526,7 @@
       "measurement": {
         "calibration_safety_factor": 1.25,
         "initial_iterations": 16,
-        "max_iterations": 100000000,
+        "max_iterations": 134000000,
         "min_window_ms": 250,
         "startup_max_fraction": 0.02,
         "timeout_seconds": 30,
@@ -534,7 +534,7 @@
       },
       "operations_per_iteration": 1,
       "workload": "benchmarks/workloads/call-attribution.js",
-      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+      "workload_sha256": "2694231f6b2734b7ca7043b0e242eb8ade37570843e35bcd4b5bfc89a226658a"
     },
     {
       "checksum": {
@@ -547,7 +547,7 @@
       "measurement": {
         "calibration_safety_factor": 1.25,
         "initial_iterations": 16,
-        "max_iterations": 100000000,
+        "max_iterations": 134000000,
         "min_window_ms": 250,
         "startup_max_fraction": 0.02,
         "timeout_seconds": 30,
@@ -555,7 +555,7 @@
       },
       "operations_per_iteration": 1,
       "workload": "benchmarks/workloads/call-attribution.js",
-      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+      "workload_sha256": "2694231f6b2734b7ca7043b0e242eb8ade37570843e35bcd4b5bfc89a226658a"
     },
     {
       "checksum": {
@@ -568,7 +568,7 @@
       "measurement": {
         "calibration_safety_factor": 1.25,
         "initial_iterations": 16,
-        "max_iterations": 100000000,
+        "max_iterations": 134000000,
         "min_window_ms": 250,
         "startup_max_fraction": 0.02,
         "timeout_seconds": 30,
@@ -576,7 +576,7 @@
       },
       "operations_per_iteration": 1,
       "workload": "benchmarks/workloads/call-attribution.js",
-      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+      "workload_sha256": "2694231f6b2734b7ca7043b0e242eb8ade37570843e35bcd4b5bfc89a226658a"
     },
     {
       "checksum": {
@@ -597,7 +597,7 @@
       },
       "operations_per_iteration": 64,
       "workload": "benchmarks/workloads/call-attribution.js",
-      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+      "workload_sha256": "2694231f6b2734b7ca7043b0e242eb8ade37570843e35bcd4b5bfc89a226658a"
     },
     {
       "checksum": {
@@ -618,7 +618,7 @@
       },
       "operations_per_iteration": 64,
       "workload": "benchmarks/workloads/call-attribution.js",
-      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+      "workload_sha256": "2694231f6b2734b7ca7043b0e242eb8ade37570843e35bcd4b5bfc89a226658a"
     },
     {
       "checksum": {
@@ -639,7 +639,7 @@
       },
       "operations_per_iteration": 64,
       "workload": "benchmarks/workloads/call-attribution.js",
-      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+      "workload_sha256": "2694231f6b2734b7ca7043b0e242eb8ade37570843e35bcd4b5bfc89a226658a"
     },
     {
       "checksum": {
@@ -660,7 +660,7 @@
       },
       "operations_per_iteration": 64,
       "workload": "benchmarks/workloads/call-attribution.js",
-      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+      "workload_sha256": "2694231f6b2734b7ca7043b0e242eb8ade37570843e35bcd4b5bfc89a226658a"
     },
     {
       "checksum": {
@@ -673,7 +673,7 @@
       "measurement": {
         "calibration_safety_factor": 1.25,
         "initial_iterations": 16,
-        "max_iterations": 100000000,
+        "max_iterations": 134000000,
         "min_window_ms": 250,
         "startup_max_fraction": 0.02,
         "timeout_seconds": 30,
@@ -681,7 +681,7 @@
       },
       "operations_per_iteration": 1,
       "workload": "benchmarks/workloads/call-attribution.js",
-      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+      "workload_sha256": "2694231f6b2734b7ca7043b0e242eb8ade37570843e35bcd4b5bfc89a226658a"
     },
     {
       "checksum": {
@@ -702,7 +702,28 @@
       },
       "operations_per_iteration": 8,
       "workload": "benchmarks/workloads/call-attribution.js",
-      "workload_sha256": "bbd13503f03b8e4590c5f76e4287cd4bb6b6b7c8243c268b2d1ac7beac6aff1e"
+      "workload_sha256": "2694231f6b2734b7ca7043b0e242eb8ade37570843e35bcd4b5bfc89a226658a"
+    },
+    {
+      "checksum": {
+        "factor": 1,
+        "model": "zero_based_triangular_plus_linear"
+      },
+      "critical": false,
+      "family": "suspension",
+      "id": "async_call",
+      "measurement": {
+        "calibration_safety_factor": 1.25,
+        "initial_iterations": 16,
+        "max_iterations": 134000000,
+        "min_window_ms": 250,
+        "startup_max_fraction": 0.02,
+        "timeout_seconds": 30,
+        "warmup_runs": 1
+      },
+      "operations_per_iteration": 1,
+      "workload": "benchmarks/workloads/call-attribution.js",
+      "workload_sha256": "2694231f6b2734b7ca7043b0e242eb8ade37570843e35bcd4b5bfc89a226658a"
     }
   ],
   "lane": {
@@ -713,7 +734,7 @@
     "platform": "macos-arm64"
   },
   "protocol": {
-    "aggregate_sha256": "994cf140f7c597622c2f65bfad948571fadb47c66c9e8a6eacbfd53fd3c62c09",
+    "aggregate_sha256": "ee1f592f3141fc45ce1a76dee1203bed6a2c4c807ba593101f0c493f15fb66fe",
     "files": [
       "benchmarks/workloads/call-attribution.js",
       "scripts/benchmark.sh",

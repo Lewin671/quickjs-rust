@@ -22,7 +22,7 @@ are right.
 | Development | `benchmarks/development-preview.json` (npm tarballs, same protocol, selectable work) | whole-process wall time |
 | Resources | `benchmarks/resources.json`, `benchmarks/resource-analysis.json`, workload `benchmarks/workloads/resource-probe.js` | fresh-process latency, peak RSS, binary size |
 | Lifecycle | Criterion bench behind `scripts/lifecycle-bench.sh` | parse and compile time at the public Rust API |
-| Call attribution | `benchmarks/call-attribution-manifest.json`, workload `benchmarks/workloads/call-attribution.js`: 32 cases, one per call form, diagnostic only and never a selection lane; no async case because `qjs-cli` does not drain the job queue | wall ns per declared operation |
+| Call attribution | `benchmarks/call-attribution-manifest.json`, workload `benchmarks/workloads/call-attribution.js`: 33 cases, one per call form, diagnostic only and never a selection lane | wall ns per declared operation |
 
 Records from different lanes or series are never pooled, and no lane yields a headline engine score. The [public correctness sweep](public-workload-correctness.md) checks outputs without timing.
 
