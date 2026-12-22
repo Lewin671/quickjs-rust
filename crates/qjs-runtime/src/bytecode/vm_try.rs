@@ -45,10 +45,10 @@ enum HandlerCursor {
     Stack,
 }
 
-/// The kind stored in a finalizer's completion slots; `false` when the
-/// finalizer was entered normally. Every entry stores it, so a completion that
-/// an exit from the finalizer superseded is overwritten before it could be
-/// read. The slots are ordinary registers: they are traced, suspended and
+/// The kind stored in a finalizer's completion slots: a truthy value, or
+/// `false` when the finalizer was entered normally. Every entry stores it, so a
+/// completion that an exit from the finalizer superseded is overwritten before
+/// it could be read. The slots are ordinary registers: they are traced, suspended and
 /// released with the frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(super) enum CompletionKind {
@@ -59,18 +59,20 @@ pub(super) enum CompletionKind {
 
 impl CompletionKind {
     pub(super) fn to_value(self) -> Value {
-        Value::number(match self {
-            Self::Throw => 1.0,
-            Self::Return => 2.0,
-            Self::Jump(target) => target as f64 + 3.0,
-        })
+        match self {
+            Self::Return => Value::boolean(true),
+            Self::Throw => Value::number(1.0),
+            Self::Jump(target) => Value::number(target as f64 + 2.0),
+        }
     }
 
     fn from_value(value: &Value) -> Option<Self> {
+        if let Some(is_return) = value.as_boolean() {
+            return is_return.then_some(Self::Return);
+        }
         Some(match value.as_number()? {
             1.0 => Self::Throw,
-            2.0 => Self::Return,
-            target => Self::Jump(target as usize - 3),
+            target => Self::Jump(target as usize - 2),
         })
     }
 }

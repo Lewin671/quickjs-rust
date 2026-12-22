@@ -19,6 +19,10 @@ impl super::Bytecode {
     }
 }
 
+/// Whether a callee's instructions leave the caller's promoted registers alone
+/// while the callee runs inside the segment. Anything that could run other code
+/// (a throw, a getter, a coercion) misses, and leaving the segment writes the
+/// promoted registers back first.
 pub(super) fn is_reg_code_global_isolated(insts: &[crate::bytecode::reg_code::RegInst]) -> bool {
     use crate::bytecode::reg_code::RegOp;
     insts.iter().all(|inst| {
@@ -58,6 +62,8 @@ pub(super) fn is_reg_code_global_isolated(insts: &[crate::bytecode::reg_code::Re
                 | RegOp::GetPropNamed
                 | RegOp::SetPropNamed
                 | RegOp::Return
+                | RegOp::Throw
+                | RegOp::EndFinally
                 | RegOp::RequireObjectCoercible
                 | RegOp::RequireCallable
                 | RegOp::Unreachable

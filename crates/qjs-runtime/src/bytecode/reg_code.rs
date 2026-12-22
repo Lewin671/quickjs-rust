@@ -499,8 +499,9 @@ pub(super) enum RegOp {
     EnterTry,
     ExitTry,
     EndFinally,
-    Return,
     Throw,
+    /// The last opcode `run_frame_dispatch` handles; see [`LAST_HOT_OP`].
+    Return,
     ThrowReferenceError,
     FunctionPrologueEnd,
     Yield,
@@ -510,6 +511,13 @@ pub(super) enum RegOp {
     ImportMeta,
     Unreachable,
 }
+
+/// The dispatch loop handles no opcode above this one. At exactly 127 the
+/// range check in front of its jump table is a single bit test; any other bound
+/// costs every dispatched instruction one more. Adding a hot opcode means moving
+/// a cold one behind `Return`.
+const LAST_HOT_OP: u8 = 127;
+const _: () = assert!(RegOp::Return as u8 == LAST_HOT_OP);
 
 // Keep every in-dispatch `RegOp` (`..=RegOp::Return`) within `0..=127` so
 // `dispatch.rs` switch bounds stay a 3-byte `testb %dil, %dil` sign test
