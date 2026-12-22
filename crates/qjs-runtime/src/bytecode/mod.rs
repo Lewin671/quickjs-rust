@@ -56,7 +56,9 @@ mod upvalue_resolver;
 mod util;
 mod vm;
 pub(crate) use vm::ActiveFrameCache;
-pub(crate) use vm::PinnedDirectLeafPair;
+pub(crate) use vm::callback_session::{
+    CallbackArguments, CallbackLoop, CallbackTarget, LoopStep, run_callback_loop,
+};
 pub(crate) use vm::promoted_globals::PromotedExtraSlot;
 pub(crate) use vm::to_int32_fast;
 mod try_regions;

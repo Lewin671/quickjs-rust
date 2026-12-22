@@ -85,8 +85,10 @@ the callee's registers (`bytecode/vm_call_indirect.rs`). JS accessors do too whe
 the frame's return completes the opcode: a getter into a plain register, a setter
 whose result is discarded (`bytecode/vm/accessor_ops.rs`). `super.x` runs on
 clean frames; its site caches by the layout of the home object's prototype.
-Host script and module evaluation establish
-a `StackPolicy` host stack anchor (`enter_host`); native/Proxy/getter/JSON/RegExp
+Native loops over a callback (`forEach`, `reduce`, comparator sorts) run no JS
+themselves, so one clean frame and one fast segment serve all their calls
+(`bytecode/vm/callback_session.rs`). Host script and module evaluation
+establish a `StackPolicy` host stack anchor (`enter_host`); native/Proxy/getter/JSON/RegExp
 re-entry, loop backedges, `qjs-parser`, bytecode compilation, RegExp
 compilation, and module linking all share that same `StackPolicy` stack window
 and optional host interrupt callback, raising catchable intrinsic `RangeError`

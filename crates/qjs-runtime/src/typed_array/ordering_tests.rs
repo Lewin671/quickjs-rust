@@ -369,7 +369,7 @@ fn sort_fast_paths_ordered_comparator_inputs() {
              a.sort((x, y) => { calls++; return x - y; }); \
              calls + ':' + a.join(',');"
         ),
-        Ok(Value::string("5:1,2,3,4,5".to_owned().into()))
+        Ok(Value::string("4:1,2,3,4,5".to_owned().into()))
     );
 }
 

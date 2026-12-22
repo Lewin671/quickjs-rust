@@ -34,6 +34,7 @@ use crate::{
 };
 
 pub(in crate::bytecode) mod accessor_ops;
+pub(crate) mod callback_session;
 pub(super) mod dispatch;
 pub(super) mod frame_access;
 mod frame_meta;
@@ -46,13 +47,11 @@ mod inline_specialized;
 pub(crate) mod promoted_globals;
 mod prop_ops;
 mod rare_ops;
-mod t4_pair;
 pub(super) mod unchecked;
 
 use dispatch::DispatchSegment;
 pub(crate) use frame_access::ActiveFrameCache;
 pub(in crate::bytecode) use frame_access::ColdFrame;
-pub(crate) use t4_pair::PinnedDirectLeafPair;
 pub(crate) use unchecked::to_int32_fast;
 use unchecked::{Pc, Reg};
 
@@ -158,38 +157,6 @@ pub(super) fn eval_call_bytecode(
     vm.run()
 }
 
-#[derive(Clone, Copy)]
-enum DirectLeafArgs<'a> {
-    Slice(&'a [Value]),
-    Pair(&'a Value, &'a Value),
-}
-
-impl<'a> DirectLeafArgs<'a> {
-    #[inline(always)]
-    fn len(self) -> usize {
-        match self {
-            Self::Slice(s) => s.len(),
-            Self::Pair(_, _) => 2,
-        }
-    }
-
-    #[inline(always)]
-    fn is_empty(self) -> bool {
-        self.len() == 0
-    }
-
-    #[inline(always)]
-    fn get(self, idx: usize) -> &'a Value {
-        match self {
-            Self::Slice(s) => &s[idx],
-            Self::Pair(a, b) => {
-                debug_assert!(idx < 2);
-                if idx == 0 { a } else { b }
-            }
-        }
-    }
-}
-
 /// Executes an admitted direct-leaf JS function (or direct-construct class/fn)
 /// Runs an admitted `FrameTemplate` callee directly on the active shared
 /// `FrameStorage` (or a pooled `FrameStorage` at depth 0 for host entry) —
@@ -202,49 +169,6 @@ pub(super) fn eval_shared_stack_direct_leaf(
     this_value: Value,
     target: Option<Value>,
     arguments: &[Value],
-    runtime: &mut crate::context::RuntimeServices,
-    call_plan: u16,
-    is_construct: bool,
-) -> Result<Value, RuntimeError> {
-    eval_shared_stack_direct_leaf_inner(
-        callee,
-        this_value,
-        target,
-        DirectLeafArgs::Slice(arguments),
-        runtime,
-        call_plan,
-        is_construct,
-    )
-}
-
-/// Borrowed two-argument direct-leaf entry for native higher-order loops (e.g.,
-/// `Array.prototype.sort` comparators), cloning `(left, right)` directly into
-/// callee registers without staging a temporary `[Value; 2]` clone pair.
-#[inline(never)]
-pub(super) fn eval_shared_stack_direct_leaf_pair(
-    callee: Value,
-    left: &Value,
-    right: &Value,
-    runtime: &mut crate::context::RuntimeServices,
-    call_plan: u16,
-) -> Result<Value, RuntimeError> {
-    eval_shared_stack_direct_leaf_inner(
-        callee,
-        Value::undefined(),
-        None,
-        DirectLeafArgs::Pair(left, right),
-        runtime,
-        call_plan,
-        false,
-    )
-}
-
-#[inline(always)]
-fn eval_shared_stack_direct_leaf_inner(
-    callee: Value,
-    this_value: Value,
-    target: Option<Value>,
-    arguments: DirectLeafArgs<'_>,
     runtime: &mut crate::context::RuntimeServices,
     call_plan: u16,
     is_construct: bool,
@@ -516,22 +440,11 @@ fn eval_shared_stack_direct_leaf_inner(
         }
     }
 
-    let pair_buf;
-    let arg_slice = match arguments {
-        DirectLeafArgs::Slice(slice) => slice,
-        DirectLeafArgs::Pair(a, b) => {
-            pair_buf = [
-                super::vm_bindings::clone_local_value(a),
-                super::vm_bindings::clone_local_value(b),
-            ];
-            &pair_buf[..]
-        }
-    };
     let mut vm = push_shared_stack_direct_leaf(
         callee,
         recv,
         target,
-        arg_slice,
+        arguments,
         runtime,
         call_plan,
         is_construct,
@@ -694,7 +607,7 @@ fn stage_t4_arguments(
     num_regs: usize,
     copy_count: usize,
     contiguous_param_base: u16,
-    arguments: DirectLeafArgs<'_>,
+    arguments: &[Value],
     lazy_args: bool,
     has_inline_cells: bool,
 ) -> bool {
@@ -706,7 +619,7 @@ fn stage_t4_arguments(
             for (k, dst_slot) in callee_regs.iter_mut().enumerate() {
                 super::frame_bank::store_into_undefined_slot(
                     dst_slot,
-                    super::vm_bindings::clone_local_value(arguments.get(k)),
+                    super::vm_bindings::clone_local_value(&arguments[k]),
                 );
             }
         } else {
@@ -724,7 +637,7 @@ fn stage_t4_arguments(
             for (k, &slot) in param_slots.iter().take(copy_count).enumerate() {
                 super::frame_bank::store_into_undefined_slot(
                     &mut callee_tail[slot as usize],
-                    super::vm_bindings::clone_local_value(arguments.get(k)),
+                    super::vm_bindings::clone_local_value(&arguments[k]),
                 );
             }
         }
@@ -735,7 +648,7 @@ fn stage_t4_arguments(
         for (k, dst_slot) in raw_dst.iter_mut().enumerate() {
             super::frame_bank::store_into_undefined_slot(
                 dst_slot,
-                super::vm_bindings::clone_local_value(arguments.get(k)),
+                super::vm_bindings::clone_local_value(&arguments[k]),
             );
         }
     }
@@ -815,7 +728,7 @@ fn push_shared_stack_direct_leaf<'s>(
         num_regs,
         copy_count,
         contiguous_param_base,
-        DirectLeafArgs::Slice(arguments),
+        arguments,
         lazy_args,
         has_inline_cells,
     );
