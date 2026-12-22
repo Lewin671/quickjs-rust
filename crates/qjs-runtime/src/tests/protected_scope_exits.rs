@@ -78,3 +78,12 @@ fn catch_pattern_bindings_are_uninitialized_on_every_entry() {
         Ok(Value::string("10:20,ReferenceError".into()))
     );
 }
+
+#[test]
+fn an_unwind_keeps_arguments_beyond_the_declared_parameters() {
+    let source = "function c(a) { try { throw 1; } catch (e) { return arguments[2] + ':' + arguments.length; } } \
+         function r(a) { try { return 1; } finally { return arguments[1]; } } \
+         function j(a) { for (;;) { try { break; } finally {} } return arguments[1]; } \
+         [c(7, 8, 9), r(7, 8), j(7, 8)].join();";
+    assert_eq!(eval(source), Ok(text("9:3,8,8")));
+}

@@ -1734,11 +1734,14 @@ impl<'a> Vm<'a, '_> {
 
     #[inline]
     pub(in crate::bytecode) fn clear_regs_from(&mut self, start_reg: usize) {
+        let num_registers = usize::from(self.current_bytecode().reg_code.num_registers);
         let h = self.top_header();
         let base = h.base as usize;
-        let width = usize::from(h.width);
+        // The window of a `LAZY_ARGUMENTS` frame continues with its raw
+        // arguments, which `arguments` may still read.
+        let end = usize::from(h.width).min(num_registers);
         if let Some(slice) =
-            self.runtime.active_storage.registers[base..base + width].get_mut(start_reg..)
+            self.runtime.active_storage.registers[base..base + end].get_mut(start_reg..)
         {
             for slot in slice {
                 store_slot(slot, Value::undefined());
