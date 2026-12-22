@@ -46,7 +46,10 @@ operations across native/JS/constructor/loop entry), `protected` (nested
 try/catch/finally crossed by throw, return and labelled break/continue inside
 loops, iterator loops, switches and destructuring; default, destructured and
 rest parameters; mostly without direct eval or `with`, so the static region and
-prologue paths run), and `global-store` (global
+prologue paths run), `indirect` (bound functions, `call`/`apply`/
+`Reflect.apply` with every list kind, accessors with every destination, `super`
+members and `super(...)`, with callees that throw, rewrite `arguments` or
+redefine the running accessor), and `global-store` (global
 Name assignments, plain/compound/update/destructuring/for-in/of, whose RHS
 deletes or redefines the global property, declares a lexical or var through
 another script or eval, or changes Object.prototype; repeated sloppy/strict

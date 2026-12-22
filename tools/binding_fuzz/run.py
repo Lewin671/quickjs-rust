@@ -17,10 +17,11 @@ from collections import Counter
 
 from .generate import Gen
 from .generate_global import GlobalStoreGen
+from .generate_indirect import IndirectGen
 from .generate_protected import ProtectedGen
 from .generate_this import G
 
-PROFILES = ("binding", "binding-simple", "receiver", "global-store", "protected")
+PROFILES = ("binding", "binding-simple", "receiver", "global-store", "protected", "indirect")
 STRESS = {"QJS_VERIFY_BINDINGS": "1", "QJS_FORCE_EVAL_EXPOSURE": "1",
           "QJS_POISON_RELEASED_SCOPES": "1", "QJS_POISON_RELEASED_ACTIVATIONS": "1",
           "QJS_VERIFY_IC": "1"}
@@ -40,6 +41,8 @@ def program(profile, seed):
         return GlobalStoreGen(seed).program()
     if profile == "protected":
         return ProtectedGen(seed).program()
+    if profile == "indirect":
+        return IndirectGen(seed).program()
     raise ValueError(profile)
 
 
