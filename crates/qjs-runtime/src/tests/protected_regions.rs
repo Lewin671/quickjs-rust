@@ -154,3 +154,30 @@ fn a_popped_derived_constructor_failure_is_claimed_by_the_call_site_region() {
         "TypeError",
     );
 }
+
+#[test]
+fn fusing_stable_sibling_calls_keeps_regions_on_their_instructions() {
+    // The parent rewrites `child` after it was lowered and drops one instruction
+    // per fused call, so every region below one moves.
+    expect(
+        "function outer() {
+               function h(a, b, c) { return a; }
+               function child(x) {
+                 h(x + 1); h(x + 2, x); h(x + 3); h(x + 4); h(x + 5);
+                 var r = '';
+                 try { h(x + 1); r += 't'; null.foo; r += 'bad'; } catch (e) { r += 'c'; h(x + 1); }
+                 h(x + 6); h(x + 7);
+                 try { h(x + 1); return r; } finally { r += 'z'; h(x); }
+               }
+               function outside(x) {
+                 h(x + 1); h(x + 2, x); h(x + 3);
+                 try { h(1); } catch (e) { return 'wrong'; }
+                 null.foo;
+               }
+               var m; try { m = outside(1); } catch (e) { m = e.name; }
+               return child(1) + child(2) + m;
+             }
+             outer();",
+        "tctcTypeError",
+    );
+}

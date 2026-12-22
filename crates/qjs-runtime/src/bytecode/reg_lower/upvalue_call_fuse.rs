@@ -966,6 +966,10 @@ pub(super) fn rewrite_child_reg_code_for_stable_callees(child: &mut Bytecode, st
             pinned[handler.end] = true;
         }
     }
+    for span in &child.reg_code.try_spans {
+        pinned[span.start as usize] = true;
+        pinned[span.end as usize] = true;
+    }
     for site in &child.binding_plan.references.sites {
         if site.start <= old_len {
             pinned[site.start] = true;
@@ -1105,6 +1109,12 @@ pub(super) fn rewrite_child_reg_code_for_stable_callees(child: &mut Bytecode, st
             *f = old_to_new[*f];
         }
         handler.end = old_to_new[handler.end];
+        handler.start = old_to_new[handler.start];
+    }
+    let relocate = |pc: u32| u32::try_from(old_to_new[pc as usize]).expect("relocated pc u32");
+    for span in &mut child.reg_code.try_spans {
+        span.start = relocate(span.start);
+        span.end = relocate(span.end);
     }
     for site in &mut child.binding_plan.references.sites {
         site.start = old_to_new[site.start];

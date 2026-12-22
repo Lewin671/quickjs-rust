@@ -152,6 +152,24 @@ impl RegionPlan {
                 {
                     return None;
                 }
+                Op::AbruptJump(target) => {
+                    // The unwinder leaves every region that does not contain
+                    // the target; what remains must be the target's own stack.
+                    let mut id = before[pc];
+                    while id != NO_SPAN {
+                        let enter = enters[spans[id].handler];
+                        let Op::EnterTry { end, .. } = &code[enter] else {
+                            unreachable!("enters lists EnterTry ops");
+                        };
+                        if (enter + 1..*end).contains(target) {
+                            break;
+                        }
+                        id = spans[id].parent;
+                    }
+                    if *target > len || before[*target] != id {
+                        return None;
+                    }
+                }
                 Op::EnterTry {
                     finally: Some(target),
                     ..
