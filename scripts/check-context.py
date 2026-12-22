@@ -4,8 +4,9 @@
 Prose rules go stale; these do not. The checks are deliberately few:
 
 * `CLAUDE.md` is a symlink to `AGENTS.md`.
-* Each entry document stays within its line budget, so current guidance
-  cannot quietly turn back into a log.
+* Each entry document stays within its line and byte budgets, so current
+  guidance cannot quietly turn back into a log or stuff multi-stage logs onto
+  single lines.
 * Relative Markdown links, images and `#anchors` in current documents
   resolve. Inline links and reference definitions are read the way
   CommonMark reads them; fenced code blocks and code spans are skipped.
@@ -50,9 +51,30 @@ BUDGETS = {
     # until it no longer says what to measure.
     "docs/performance-knowledge.md": 145,
     "docs/benchmarking.md": 480,
+    "docs/layout-policy-artifacts.md": 440,
 }
 DESIGN_BUDGET = 160
 ACTIVE_TASK_BUDGET = 220
+
+# Ceilings in UTF-8 bytes alongside line ceilings so single-line log stuffing
+# cannot bypass line budgets.
+BYTE_BUDGETS = {
+    "AGENTS.md": 16000,
+    "README.md": 10000,
+    "tasks/README.md": 24000,
+    "tasks/TEMPLATE.md": 4000,
+    "tasks/performance-units/README.md": 50000,
+    "scripts/README.md": 10000,
+    "docs/architecture.md": 16000,
+    "docs/harness.md": 16000,
+    "docs/conformance/README.md": 6000,
+    "docs/performance-workflow.md": 20000,
+    "docs/performance-knowledge.md": 14000,
+    "docs/benchmarking.md": 34000,
+    "docs/layout-policy-artifacts.md": 32000,
+}
+DESIGN_BYTE_BUDGET = 14000
+ACTIVE_TASK_BYTE_BUDGET = 19000
 
 RESUME_FIELDS = (
     "Status",
@@ -88,6 +110,10 @@ TASK_NAME = re.compile(r"^T\d{3}-.+\.md$")
 
 def line_count(path: Path) -> int:
     return len(path.read_text(encoding="utf-8").splitlines())
+
+
+def byte_count(path: Path) -> int:
+    return len(path.read_bytes())
 
 
 def slug(heading: str) -> str:
@@ -268,19 +294,31 @@ def check_symlink(root: Path) -> list[str]:
 
 def check_budgets(root: Path) -> list[str]:
     errors = []
-    limits = {root / name: limit for name, limit in BUDGETS.items()}
+    line_limits = {root / name: limit for name, limit in BUDGETS.items()}
+    byte_limits = {root / name: limit for name, limit in BYTE_BUDGETS.items()}
     for path in sorted((root / "docs/design").glob("*.md")):
-        limits[path] = DESIGN_BUDGET
+        line_limits[path] = DESIGN_BUDGET
+        byte_limits[path] = DESIGN_BYTE_BUDGET
     for path in sorted((root / "tasks").glob("T*.md")):
         if TASK_NAME.match(path.name):
-            limits[path] = ACTIVE_TASK_BUDGET
-    for path, limit in limits.items():
+            line_limits[path] = ACTIVE_TASK_BUDGET
+            byte_limits[path] = ACTIVE_TASK_BYTE_BUDGET
+    for path, limit in line_limits.items():
         if not path.is_file():
             continue
         lines = line_count(path)
         if lines > limit:
             errors.append(
                 f"{path.relative_to(root)}: {lines} lines, budget {limit}; "
+                "split the document or move history to tasks/archive/"
+            )
+    for path, limit in byte_limits.items():
+        if not path.is_file():
+            continue
+        size = byte_count(path)
+        if size > limit:
+            errors.append(
+                f"{path.relative_to(root)}: {size} bytes, budget {limit}; "
                 "split the document or move history to tasks/archive/"
             )
     return errors

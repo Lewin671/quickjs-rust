@@ -1,8 +1,12 @@
 # Performance workflow
 
-How to select, measure and decide one performance unit. This is the only procedural document for performance work. Tool and artifact meanings are in
-[benchmarking.md](benchmarking.md), rules that hold across revisions in [performance-knowledge.md](performance-knowledge.md), campaign targets in
-T018 and T022. Priority comes from an opportunity queue that is generated from a fresh formal run and is not stored in the repository (step 1).
+How to select, measure and decide one performance unit for `quickjs-rust`. Every unit measures compiled JavaScript
+interpreter executables (`qjs-rust` vs the C reference interpreter `QuickJS-NG`) executing pinned JavaScript suites
+(`SunSpider`, `Kraken`, `JetStream 3`) and third-party JavaScript npm libraries (`Development` = npm workloads open
+to profiling; `Held-out` = npm workloads reserved for anti-overfitting acceptance). This is the only procedural
+document for performance work; tool/artifact meanings live in [benchmarking.md](benchmarking.md), cross-revision
+rules in [performance-knowledge.md](performance-knowledge.md), and campaign targets in T018 and T022. Priority comes
+from an opportunity queue generated from a fresh formal run and not stored in the repository (step 1).
 
 ## Terms
 | Lane | Inventory | What a run measures |

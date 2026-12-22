@@ -1,15 +1,15 @@
 # Durable performance knowledge
 
-What we know about making this engine fast that stays true across
-revisions. Read it before any performance unit.
+Durable rules for making `quickjs-rust`—a Rust ECMA-262 (ES2025) JavaScript
+bytecode interpreter (`qjs`) benchmarked against the C JavaScript engine
+`QuickJS-NG`—fast across revisions. Read before any performance unit.
 
 Admission rule: an entry belongs here only if it would still hold after a
 major refactor. It is a rule with its reason. It carries no measured
 numbers, dates, offsets or commit hashes. Ratios, rankings, per-operation
 costs, profile conclusions and falsified mechanisms are state: they live in
-the unit plans and task files, bound to a base revision, and dated
-observations are in
-[the archive](../tasks/archive/performance-observations.md).
+the unit plans and task files, bound to a base revision, and dated observations
+live in [the archive](../tasks/archive/performance-observations.md).
 
 The procedure is in [performance-workflow.md](performance-workflow.md);
 tool and artifact meanings are in [benchmarking.md](benchmarking.md).

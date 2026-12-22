@@ -1,10 +1,10 @@
 # Performance benchmarking reference
 
-What the measurement tools and their artifacts mean; the procedure for one
-unit is in [performance-workflow.md](performance-workflow.md), rules that hold
-across revisions in [performance-knowledge.md](performance-knowledge.md), and
-the earlier, longer text of this document in
-[the archive](../tasks/archive/benchmarking-history.md).
+Reference for `quickjs-rust` benchmarking tools and artifacts. All lanes time
+standalone JavaScript engine processes (`qjs` vs the C engine `QuickJS-NG`)
+running pinned `.js` scripts and npm packages. Unit procedure lives in
+[performance-workflow.md](performance-workflow.md), cross-revision rules in
+[performance-knowledge.md](performance-knowledge.md), older text in [the archive](../tasks/archive/benchmarking-history.md).
 
 Inventories, schemas, protocol hashes and thresholds are defined by the
 files under `benchmarks/` and the loaders under `tools/benchmark/`; this document

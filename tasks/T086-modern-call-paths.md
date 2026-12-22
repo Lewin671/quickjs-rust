@@ -15,9 +15,11 @@
 
 ## Goal
 
-Every ordinary ES2015+ call form costs no more than QuickJS-NG, without slowing
-plain calls. Plain calls already win; the losses are forms that leave the fast
-segment, usually into a `ColdFrame`, on every execution.
+In `quickjs-rust` (this Rust ECMA-262 JavaScript interpreter), make every
+ordinary ES2015+ call form cost no more than the C reference JS engine
+(`QuickJS-NG`), without slowing plain calls. Plain calls already win; the losses
+are forms that leave the fast segment, usually into a `ColdFrame`, on every
+execution.
 
 ## Measured gap at `3de3bd31`
 

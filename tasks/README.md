@@ -7,7 +7,7 @@ update the resume block in the commit that lands it. When a task closes, move it
 ## Active
 | Task | Status | What it is |
 | --- | --- | --- |
-| [T077](T077-core-rebuild.md) core rebuild | active | Execution-core Stages 0–19 on `main`; `S19.1`/`S19.2` accepted and merged (`f3ffb695`), `S19.3` skipped, `S19.5`/`S19.6` deferred into T082; keeps `S19.4` and the standing rules. Structural NG-gap work moved to [T082](T082-structural-ng-gap.md). |
+| [T077](T077-core-rebuild.md) core rebuild | active | Execution-core Stages 0–19 on `main` ([log](archive/T077-core-rebuild-log.md)); `S19.1`/`S19.2` accepted and merged (`f3ffb695`), `S19.3` skipped, `S19.5`/`S19.6` deferred into T082; keeps `S19.4` and the standing rules. Structural NG-gap work moved to [T082](T082-structural-ng-gap.md). |
 | [T082](T082-structural-ng-gap.md) structural NG gap | active | Structural QuickJS-NG gap closure under Policy v8: A1+Lex ([log](archive/T082-log.md)), Iter, T0a, `t082-tax-fix`, D1, B1e, B2, Waves 3–12 (`56193581`, `72/87 < 1.0x` NG) on `main`; 15 cases `>= 1.00x` NG remain for Wave 13+. |
 | [T086](T086-modern-call-paths.md) modern call paths | active | ES2015+ call forms that leave the fast segment (`try`, default/destructured parameters, bound, accessors, `super`, native callbacks): diagnostic lane, policy v9, then Stages P, C and I. |
 | [T018](T018-broad-performance.md) broad performance | active | The performance campaign contract and its targets against QuickJS-NG. Start performance work here, then follow [the workflow](../docs/performance-workflow.md). |
