@@ -112,7 +112,7 @@ the `compare-qjs` fixtures `protected-region-*`, `parameter-prologue-semantics`,
   independent review by a model other than the author.
 
 - [x] Callback register teardown fix (`e9b7bee2`, agy review, full gate and 356-case comparison).
-- [ ] `call-attribution` lane.
+- [x] `call-attribution` lane (33 cases, agy review; iMac baseline pending).
 - [ ] Policy v9 with `zod`, `jsonata` and held-out `mobx`.
 - [ ] Stage P.
 - [ ] Stage C.
