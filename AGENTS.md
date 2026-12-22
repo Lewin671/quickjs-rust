@@ -1,9 +1,8 @@
 # Agent Instructions
 
-Authoritative rules for autonomous agents (Claude Code, Codex, or similar;
-`CLAUDE.md` is a symlink to this file). This file says what the rules are and
-where to start. Mechanics live in the documents it links; do not copy them
-here.
+Authoritative rules for autonomous agents (Claude Code, Codex, or similar; `CLAUDE.md`
+is a symlink to this file). This file states what the rules are and where to start;
+mechanics live in the linked documents—do not copy them here.
 
 ## Prime Directive
 
@@ -49,9 +48,8 @@ before runtime code is written, and the plan's attempt budget decides when it
 closes. For structural changes, define the target architecture and migration
 stages before coding.
 
-`tasks/archive/` is history: what was tried and observed at a named revision.
-Search it before repeating an experiment
-(`grep -rn -i "<mechanism>" tasks/`); do not treat it as current guidance.
+`tasks/archive/` is history: what was tried and observed at a named revision. Search it
+before repeating an experiment (`grep -rn -i "<mechanism>" tasks/`); not current guidance.
 
 ## Standard Commands
 
@@ -170,38 +168,38 @@ installed, report that clearly and do not fake test results.
 
 ## Context Rules
 
-The repository is the only memory a later session has. Keep it true and
-small.
+The repository is the only memory a later session has. Keep it true and small.
 
-- Every fact has one home. Instructions live here and in the runbooks;
-  what exists now lives in `docs/architecture.md`, `docs/design/`, and module
-  headers; what to do next lives in the active task file; what was tried
-  lives in `tasks/archive/`. Link to the home instead of restating it.
-  `README.md` is the human overview and carries no agent procedure or task
-  status.
-- Documentation is part of the change. When behavior, commands, APIs, or the
-  shape of a subsystem change, update the document that owns that fact in the
-  same commit, and replace the stale statement rather than appending a
-  correction under it.
-- An active task opens with the resume block from
-  [tasks/TEMPLATE.md](tasks/TEMPLATE.md). Update it before ending a session:
-  status, whether the implementation is present, the revision and checks that
-  verified it, where the evidence is, what is unresolved, and the next action.
-  When a task closes, move it to `tasks/archive/` and update
-  `tasks/README.md`.
-- State what was verified and at which revision. "Checked at commit X" is not
-  a claim about HEAD, and a rejected experiment is not a claim that its code
-  is absent.
-- Evidence a later session cannot open (`target/`, `/tmp`, private notes) does
-  not count as recorded. Put the conclusion, the numbers, and the revision in
-  the task file.
+- Every fact has one home. Instructions live here and in the runbooks; what exists now lives in
+  `docs/architecture.md`, `docs/design/`, and module headers; what to do next lives in the active
+  task file; what was tried lives in `tasks/archive/`. Link to the home instead of restating it.
+  `README.md` is the human overview and carries no agent procedure or task status.
+- Documentation is part of the change. When behavior, commands, APIs, or the shape of a subsystem
+  change, update the document that owns that fact in the same commit, and replace the stale
+  statement rather than appending a correction under it.
+- An active task opens with the resume block from [tasks/TEMPLATE.md](tasks/TEMPLATE.md). Update
+  it before ending a session: status, whether the implementation is present, the revision and
+  checks that verified it, where the evidence is, what is unresolved, and the next action. When a
+  task closes, move it to `tasks/archive/` and update `tasks/README.md`.
+- State what was verified and at which revision. "Checked at commit X" is not a claim about HEAD,
+  and a rejected experiment is not a claim that its code is absent.
+- Evidence a later session cannot open (`target/`, `/tmp`, private notes) does not count as
+  recorded. Put the conclusion, the numbers, and the revision in the task file.
 - Frozen evidence is never edited: committed `tasks/performance-units/*.json`
   plans, `docs/conformance/burndown.jsonl` records, and archived logs.
 - A module header says what the module owns and the invariant that keeps it
   correct. Dated measurements and priorities belong in task files.
-- `./scripts/check-context.py` enforces the mechanical part (document
-  budgets, links, resume blocks, indexes). If a stale document is outside the
-  task boundary, name the file and topic in the final response.
+- Host-side isolation (Opus 5.6) and delegated benchmark handoffs: Opus 5.6 coding sessions touch
+  only Rust source, unit tests, and change diffs. Delegate statistical policy qualification,
+  held-out acceptance, benchmark queues, and full `benchmarks/policies/*.json` interpretation to a
+  separate non-Opus 5.6 task (e.g., `agy`); never `cat`/`tail` raw `events.jsonl`, background
+  `.output` streams, full policy JSONs, or end-to-end qualification scripts in an Opus 5.6
+  session—keep raw streams and multi-stage logs on disk and read only `result.md` final verdicts
+  and hashes (plus concise handoffs: commit/branch, pass/fail, key ratios, artifact paths). Close
+  long sessions per phase (~250k–300k tokens); if a safeguard block occurs, stop scheduling timers
+  or advancing work in that session immediately, finish background jobs, and start a clean session.
+- `./scripts/check-context.py` enforces the mechanical part (line/byte budgets, links, resume
+  blocks, indexes). If a stale document is outside the task boundary, name it in the final response.
 
 ## Commit Discipline
 
@@ -261,9 +259,8 @@ For documentation-only changes: one clear audience, no duplication across
 documents, and `./scripts/check.sh` when scripts, Cargo files, or examples
 changed.
 
-When an LSP tool is available, prefer it over text search for semantic
-navigation (`findReferences`, `goToDefinition`, call hierarchy); fall back to
-`grep`/`glob` for plain-text searches.
+Prefer an LSP tool over text search for semantic navigation (`findReferences`,
+`goToDefinition`, call hierarchy); fall back to `grep`/`glob` for plain-text searches.
 
 If requirements are ambiguous, prefer a small reversible implementation and
 state the assumption. Ask for user input only when the ambiguity changes

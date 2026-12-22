@@ -38,7 +38,7 @@ performance result or freeze a performance plan.
 
 ## Historical T057 decomposition
 
-The remaining structural storage target is now [T077 S7](../../tasks/T077-core-rebuild.md#s7--primary-latin-1utf-16-strings);
+The remaining structural storage target is now [T077 S7](../../tasks/archive/T077-core-rebuild-log.md#s7--primary-latin-1utf-16-strings);
 its primary-unit design supersedes the lazy-view route below. For separate
 T057 semantic/local work, each unit still needs fresh evidence and a validated committed
 plan before runtime edits, focused correctness/work-count tests and the

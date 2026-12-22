@@ -1,7 +1,13 @@
 # Layout policy and panel artifacts
 
-`benchmarks/policies/<host>-layout-vN.json` is a measured, hash-checked
-`quickjs-layout-policy` schema-1 artifact. A schema-3 unit binds its exact
+A layout policy (`benchmarks/policies/<host>-layout-vN.json`) calibrates native
+CPU machine-code `.text` placement (linker function order and leading NOP byte
+offsets) of the compiled Rust `qjs` ECMA-262 JavaScript interpreter binary on a
+specific host to bound instruction-cache and branch-predictor variance across
+pinned JavaScript benchmark suites (`cases` and `held_out` npm libraries).
+
+Each policy is a measured, hash-checked `quickjs-layout-policy` schema-1
+artifact. A schema-3 unit binds its exact
 repository-relative `policy_path` and `policy_sha256`; policy changes require
 a new version. `host` records machine/OS/CPU/memory/toolchain/linker, Cargo
 configuration, canonical recipe and manifest hashes; `host_node` binds the

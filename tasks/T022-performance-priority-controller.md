@@ -12,14 +12,14 @@
 - Unresolved: ruleset check unconfigured; tooling does not yet encode the [overall-first rule](#overall-first-acceptance-user-rule-2026-10-22) (plans state it in prose); [T065 amendment](proposals/T065-core-migration-acceptance.md) is superseded; T077 uses its authorized milestone contract. **Whether to lower the `1.01` per-case instruction floor**, now priced in [diagnostics](diagnostics/T022-instruction-floor/README.md): v7's bands are `1.0008` on median, so `max(1.01, I_i)` sits `12x` above the measured noise. The floor **cannot reject on its own** — rejection needs a consistent excess *and* a median above `1.03` — so no floor down to `1.0010` would have rejected any accepted case in Stage 17 or 18; it governs labels, and the data supports `1.0030`-`1.0050` (no rejections, no `incomplete`, and it surfaces the `~0.8%` instruction rises on `broad/string_slice` and `broad/array_index_of` that Stage 18 shipped unexamined because `1.01` hid them). **Blocked on scope, not evidence**: `max(1.01, I_i)` is a published decision rule used twice above, the second time for held-out promotion under `six-layout-persistence-v4`, so changing it needs a new held-out rule version and a republished artifact, and must not happen inside a stage.
 - Next action: freeze fresh schema-3 queue/unit plans against the qualified Policy v8 (`imac-x86_64-rust1.95-fat1-layout-v8.json`, 11 development suites, workers-4); preserve the independent promotion gates below.
 
-Commands and their interpretation are in
-[the performance workflow](../docs/performance-workflow.md); schemas and
-protocol mechanics are in `docs/benchmarking.md`. This file states the rules.
+Commands and interpretation: [the performance workflow](../docs/performance-workflow.md);
+schemas and protocol mechanics: `docs/benchmarking.md`. This file states the rules.
 ## Goal
 
-Prevent an optimization campaign from spending successive commits on a
-low-reach leaf path while the largest external bottleneck remains unchanged.
-The controller turns the existing candidate/base/QuickJS-NG artifacts into a
+Govern optimization work on `quickjs-rust` (this Rust ECMA-262 JavaScript
+interpreter) so a campaign does not spend successive commits on a low-reach leaf
+path while larger gaps against the C reference JS engine (`QuickJS-NG`) remain.
+The controller turns candidate/base/QuickJS-NG benchmark artifacts into a
 current opportunity queue, binds each optimization to a predeclared plan, and
 records an explicit retain/reject/inconclusive decision after measurement.
 
