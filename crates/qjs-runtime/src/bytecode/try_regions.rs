@@ -555,11 +555,11 @@ mod tests {
         );
         assert!(code.reg_code.positional_try);
         assert_eq!(markers(&code), 0);
-        assert_eq!(code.reg_code.try_handlers.len(), 1);
+        assert_eq!(code.reg_code.try_handlers().len(), 1);
         // One span for the protected body, one for the catch body.
         let states: Vec<bool> = code
             .reg_code
-            .try_spans
+            .try_spans()
             .iter()
             .map(|s| s.catch_active)
             .collect();
@@ -612,10 +612,10 @@ mod tests {
         // below the region's end yet must not be covered by any span.
         let code = function_code("function f(it) { const [a] = it; return a; }", "f");
         assert!(code.reg_code.positional_try);
-        let handler = &code.reg_code.try_handlers[0];
+        let handler = &code.reg_code.try_handlers()[0];
         let covered: usize = code
             .reg_code
-            .try_spans
+            .try_spans()
             .iter()
             .map(|s| (s.end - s.start) as usize)
             .sum();

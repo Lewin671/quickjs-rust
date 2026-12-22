@@ -48,8 +48,8 @@ enum HandlerCursor {
 /// The kind stored in a finalizer's completion slots: a truthy value, or
 /// `false` when the finalizer was entered normally. Every entry stores it, so a
 /// completion that an exit from the finalizer superseded is overwritten before
-/// it could be read. The slots are ordinary registers: they are traced, suspended and
-/// released with the frame.
+/// it could be read. The slots are ordinary registers: they are traced,
+/// suspended and released with the frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(super) enum CompletionKind {
     Throw,
@@ -145,7 +145,7 @@ impl Vm<'_, '_> {
                 self.cold_mut().try_stack.pop();
             }
             HandlerCursor::Span(id) => {
-                *id = self.current_bytecode().reg_code.try_spans[*id as usize].parent;
+                *id = self.current_bytecode().reg_code.try_spans()[*id as usize].parent;
             }
         }
     }
@@ -277,8 +277,8 @@ impl Vm<'_, '_> {
 }
 
 fn positional_frame(reg_code: &RegCode, id: u32) -> TryFrame {
-    let span = &reg_code.try_spans[id as usize];
-    let handler = &reg_code.try_handlers[span.handler as usize];
+    let span = &reg_code.try_spans()[id as usize];
+    let handler = &reg_code.try_handlers()[span.handler as usize];
     TryFrame {
         region: CodeRegion {
             start: handler.start,

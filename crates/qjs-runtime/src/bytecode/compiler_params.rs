@@ -188,9 +188,9 @@ impl Compiler {
     }
 
     /// Moves identifier parameters aside and clears their real slots when an
-    /// initializer might look at one too early. Default initializers then observe the
-    /// parameter environment's TDZ while still retaining the original argument
-    /// values for ordered binding initialization.
+    /// initializer might look at one too early. Default initializers then observe
+    /// the parameter environment's TDZ while still retaining the original
+    /// argument values for ordered binding initialization.
     pub(super) fn snapshot_parameter_arguments(
         &mut self,
         params: &FunctionParams,

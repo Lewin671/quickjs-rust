@@ -1415,7 +1415,7 @@ fn branch_diversity_preserves_full_stamping_for_negative_cases() {
         "allow_static_locals == false must leave all Add unstamped"
     );
     let mut after_pass = eval_insts.to_vec();
-    preserve_repeating_pair_branch_diversity(&mut after_pass, &eval_fn.reg_code.try_handlers);
+    preserve_repeating_pair_branch_diversity(&mut after_pass, eval_fn.reg_code.try_handlers());
     assert_eq!(
         after_pass.as_slice(),
         eval_insts.as_ref(),

@@ -17,8 +17,8 @@ impl Vm<'_, '_> {
     /// the registers of a frame that a direct call pushed, which end here, or
     /// already in the parameter's slot when general frame setup made it.
     ///
-    /// Runs before any other operation of the body, so nothing has read, grown
-    /// or demoted the frame since its arguments were staged.
+    /// Runs before any other operation of the body, so nothing has read or
+    /// grown the frame since its arguments were staged.
     #[cold]
     #[inline(never)]
     pub(in crate::bytecode) fn load_rest_arguments(&mut self) -> Result<Value, RuntimeError> {

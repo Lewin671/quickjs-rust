@@ -744,24 +744,43 @@ pub(super) struct RegCode {
     pub(super) functions: Box<[FunctionTemplate]>,
     pub(super) classes: Box<[Rc<ClassDefinition>]>,
     pub(super) iter_scopes: Box<[Box<[usize]>]>,
-    pub(super) try_handlers: Box<[TryHandlerDef]>,
-    /// Handler state is a function of the program counter: `try_spans` names
-    /// the live handlers at each instruction and no `EnterTry`/`ExitTry`
+    /// Handler state is a function of the program counter: `TryRegions::spans`
+    /// names the live handlers at each instruction and no `EnterTry`/`ExitTry`
     /// executes. False keeps the run-time `try_stack`.
     pub(super) positional_try: bool,
-    pub(super) try_spans: Box<[TrySpan]>,
+    /// Behind one pointer, `None` without a region: only an unwind reads it, and
+    /// the fields around it are read on every call.
+    pub(super) try_regions: Option<Box<TryRegions>>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct TryRegions {
+    pub(super) handlers: Box<[TryHandlerDef]>,
+    /// Empty unless the code is positional.
+    pub(super) spans: Box<[TrySpan]>,
 }
 
 impl RegCode {
+    pub(super) fn try_handlers(&self) -> &[TryHandlerDef] {
+        self.try_regions
+            .as_ref()
+            .map_or(&[], |regions| &regions.handlers)
+    }
+
+    pub(super) fn try_spans(&self) -> &[TrySpan] {
+        self.try_regions
+            .as_ref()
+            .map_or(&[], |regions| &regions.spans)
+    }
+
     /// Innermost span containing instruction `pc`, or [`NO_TRY_SPAN`].
     pub(super) fn innermost_try_span(&self, pc: usize) -> u32 {
         // Spans nest and are ordered by start, outer before inner, so the last
         // one that starts at or before `pc` or one of its parents contains it.
-        let started = self
-            .try_spans
-            .partition_point(|span| span.start as usize <= pc);
+        let spans = self.try_spans();
+        let started = spans.partition_point(|span| span.start as usize <= pc);
         let mut id = started.checked_sub(1).map_or(NO_TRY_SPAN, |id| id as u32);
-        while let Some(span) = self.try_spans.get(id as usize)
+        while let Some(span) = spans.get(id as usize)
             && span.end as usize <= pc
         {
             id = span.parent;
@@ -817,9 +836,8 @@ impl RegCode {
             functions: self.functions.clone(),
             classes: self.classes.clone(),
             iter_scopes: self.iter_scopes.clone(),
-            try_handlers: self.try_handlers.clone(),
             positional_try: self.positional_try,
-            try_spans: self.try_spans.clone(),
+            try_regions: self.try_regions.clone(),
         }
     }
 }

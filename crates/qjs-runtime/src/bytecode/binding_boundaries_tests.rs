@@ -59,7 +59,7 @@ fn every_pc_owner_is_relocated_before_a_tier_can_build_its_maps() {
         assert_eq!(insts[life.start].op, RegOp::BindingBoundary);
         assert_eq!(insts[life.end].op, RegOp::BindingBoundary);
     }
-    for handler in &code.reg_code.try_handlers {
+    for handler in code.reg_code.try_handlers() {
         let finally = handler.finally.map(|finally| finally.target);
         for target in handler.catch.into_iter().chain(finally) {
             assert_eq!(insts[target].op, RegOp::BindingBoundary);

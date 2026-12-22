@@ -18,7 +18,8 @@ use super::binding_plan::BindingPlan;
 use super::global_binding_cache::GlobalBindingCache;
 use super::ir::{Local, Op, decode_index_receiver};
 use super::reg_code::{
-    FLAG_BIN_OP_MASK, FLAG_CMP_OP_MASK, NO_REG, NO_TRY_SPAN, RegCode, RegInst, RegOp, TrySpan,
+    FLAG_BIN_OP_MASK, FLAG_CMP_OP_MASK, NO_REG, NO_TRY_SPAN, RegCode, RegInst, RegOp, TryRegions,
+    TrySpan,
 };
 use super::try_regions::{NO_SPAN, RegionPlan};
 
@@ -577,9 +578,13 @@ pub(super) fn verify_and_lower(
         functions: tables.functions.into_boxed_slice(),
         classes: tables.classes.into_boxed_slice(),
         iter_scopes: tables.iter_scopes.into_boxed_slice(),
-        try_handlers: tables.try_handlers.into_boxed_slice(),
         positional_try: regions.positional,
-        try_spans,
+        try_regions: (!tables.try_handlers.is_empty()).then(|| {
+            Box::new(TryRegions {
+                handlers: tables.try_handlers.into_boxed_slice(),
+                spans: try_spans,
+            })
+        }),
     }
 }
 

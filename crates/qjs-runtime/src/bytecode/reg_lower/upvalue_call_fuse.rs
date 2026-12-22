@@ -948,7 +948,7 @@ pub(super) fn rewrite_child_reg_code_for_stable_callees(child: &mut Bytecode, st
             }
         }
     }
-    for handler in &child.reg_code.try_handlers {
+    for handler in child.reg_code.try_handlers() {
         if let Some(c) = handler.catch
             && c <= old_len
         {
@@ -963,7 +963,7 @@ pub(super) fn rewrite_child_reg_code_for_stable_callees(child: &mut Bytecode, st
             pinned[handler.end] = true;
         }
     }
-    for span in &child.reg_code.try_spans {
+    for span in child.reg_code.try_spans() {
         pinned[span.start as usize] = true;
         pinned[span.end as usize] = true;
     }
@@ -1098,20 +1098,22 @@ pub(super) fn rewrite_child_reg_code_for_stable_callees(child: &mut Bytecode, st
             inst.imm = u32::try_from(old_to_new[inst.imm as usize]).expect("relocated pc u32");
         }
     }
-    for handler in &mut child.reg_code.try_handlers {
-        if let Some(c) = &mut handler.catch {
-            *c = old_to_new[*c];
+    if let Some(regions) = child.reg_code.try_regions.as_deref_mut() {
+        for handler in &mut regions.handlers {
+            if let Some(c) = &mut handler.catch {
+                *c = old_to_new[*c];
+            }
+            if let Some(f) = &mut handler.finally {
+                f.target = old_to_new[f.target];
+            }
+            handler.end = old_to_new[handler.end];
+            handler.start = old_to_new[handler.start];
         }
-        if let Some(f) = &mut handler.finally {
-            f.target = old_to_new[f.target];
+        let relocate = |pc: u32| u32::try_from(old_to_new[pc as usize]).expect("relocated pc u32");
+        for span in &mut regions.spans {
+            span.start = relocate(span.start);
+            span.end = relocate(span.end);
         }
-        handler.end = old_to_new[handler.end];
-        handler.start = old_to_new[handler.start];
-    }
-    let relocate = |pc: u32| u32::try_from(old_to_new[pc as usize]).expect("relocated pc u32");
-    for span in &mut child.reg_code.try_spans {
-        span.start = relocate(span.start);
-        span.end = relocate(span.end);
     }
     for site in &mut child.binding_plan.references.sites {
         site.start = old_to_new[site.start];
@@ -1155,7 +1157,7 @@ pub(super) fn rewrite_child_reg_code_for_stable_callees(child: &mut Bytecode, st
         named_set_sites,
         global_caches,
         &child.reg_code.iter_scopes,
-        &child.reg_code.try_handlers,
+        child.reg_code.try_handlers(),
         Some(&static_proof),
     )
     .expect("upvalue_call_fuse produced valid RegCode");
@@ -1359,7 +1361,7 @@ mod tests {
             named_set,
             global_caches,
             &synthetic_child.reg_code.iter_scopes,
-            &synthetic_child.reg_code.try_handlers,
+            synthetic_child.reg_code.try_handlers(),
             Some(&synthetic_proof),
         )
         .expect("valid synthetic child");
