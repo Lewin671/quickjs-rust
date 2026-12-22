@@ -6,8 +6,10 @@ here decides a promotion.
 
 - Revision: `9e253d21` (binary sha256 `3d65486f…`); QuickJS-NG `f7830186`
   (binary `919f7235…`).
-- Host: the iMac (aarch64-apple-darwin), canonical release recipe
-  (fat LTO, one codegen unit, `panic=abort`, `--features agents`).
+- Host: the iMac (x86_64, i7-10700), canonical release recipe (fat LTO, one
+  codegen unit, `panic=abort`, `--features agents`). The raw result file names
+  an arm64 target and `lto: off`: those are static fields of the manifest, not
+  detected values.
 - Run: job `20261222T055750Z-t086-call-attr-base`, 30 blocks, 1,536 s.
   All 33 cases printed identical checksums and operation counts on both
   engines before timing.

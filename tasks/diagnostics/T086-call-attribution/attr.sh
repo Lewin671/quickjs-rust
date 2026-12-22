@@ -1,6 +1,6 @@
 set -euo pipefail
 export PYTHONDONTWRITEBYTECODE=1
-# T086 call-attribution: per-form cost against QuickJS-NG on the iMac (arm64).
+# T086 call-attribution: per-form cost against QuickJS-NG on the iMac (x86_64).
 # Diagnostic only; no figure here decides a promotion.
 REV=${REV:?set REV to the revision to measure}
 cd "$HOME/Code/co-work-space/projects/quickjs-rust"
