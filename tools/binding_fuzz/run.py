@@ -65,7 +65,10 @@ def normalize(stdout, stderr, rust):
 def execute(binary, source, extra, timeout, ng=False):
     env = {k: v for k, v in os.environ.items() if not k.startswith("QJS_")}
     env.update(TZ="UTC", **extra)
-    command = [str(binary), *(["--std", "--script"] if ng else []), str(source)]
+    # Both sides need their script-evaluation host function: std.evalScript, and
+    # the Test262 host's __quickjsRustEvalScript.
+    host = ["--std", "--script"] if ng else ["--test262-host"]
+    command = [str(binary), *host, str(source)]
     try:
         run = subprocess.run(command, env=env, capture_output=True, text=True,
                              errors="replace", timeout=timeout)
