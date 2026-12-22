@@ -16,7 +16,9 @@ not been timed on any engine except single QuickJS-NG runs to size the drivers
 | --- | --- | --- |
 | `d1de8b4c` | inert drivers (no manifest entry, nothing binds them) | |
 | `ef80e17e` | publisher growth path, tests, `performance-policy.json` re-pin | |
-| `dd03a314` | manifest entries, pins moved to 13 development / 10 held-out | **`REF=dd03a314`** (`--with 94efda72` where listed) |
+| `dd03a314` | manifest entries, pins moved to 13 development / 10 held-out | |
+| `58c8c8fd` | qualification chain plan and six phase scripts | |
+| `f23ff636` | fix held-out growth parent load & `replay_original`, un-mock test, `performance-policy.json` re-pin | **`REF=f23ff636`** (`--with 94efda72` where listed) |
 | publication | v9 `.json`/`.sha256`, docs counts, this README's record | not a run ref |
 
 The fast gate passes at each commit: the tooling commit comes first and is tolerant,
@@ -40,7 +42,7 @@ stop: the publisher binds the parent's qualified image.
 ```bash
 IMAC=/Users/qingyingliu/Code/co-work-space/scripts/imac-bench.sh
 S=tasks/diagnostics/T086-v9-qualification
-REF=dd03a314        # full sha as printed by git rev-parse
+REF=f23ff636        # full sha as printed by git rev-parse
 # every phase: "$IMAC" wait "$P"; "$IMAC" fetch "$P"; read $P/out/result.json before the next
 P1="$("$IMAC" run --ref "$REF" --with 94efda72 --timing --name t086-v9-phase1 -- "$(cat $S/phase1.sh)")"
 P2="$("$IMAC" run --ref "$REF" --timing --name t086-v9-phase2 -- "export PHASE1_JOB=$P1"$'\n'"$(cat $S/phase2.sh)")"
