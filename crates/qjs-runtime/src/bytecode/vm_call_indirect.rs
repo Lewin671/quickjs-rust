@@ -22,6 +22,7 @@ use super::frame_bank::{
     LAZY_ARGUMENTS, PREFIX, clear_slot, receiver_for_used_this, store_into_undefined_slot,
 };
 use super::frame_stack::FrameExit;
+use super::ir::Bytecode;
 use super::vm::Vm;
 use super::vm_bindings::clone_local_value;
 use super::vm_call_fast::{
@@ -40,7 +41,51 @@ pub(super) struct ArgumentWindow<'a> {
     raw_base: Option<usize>,
 }
 
-impl ArgumentWindow<'_> {
+/// Where a chain of bound functions ends.
+pub(super) struct BoundTarget<'a> {
+    pub(super) target: &'a Function,
+    pub(super) this_value: &'a Value,
+    /// How many arguments the chain puts in front of the caller's.
+    pub(super) count: usize,
+}
+
+/// The end of the chain that starts at the bound function `function`, or `None`
+/// if it is no bound function, ends in a proxy, or is too long.
+#[inline]
+pub(super) fn resolve_bound(function: &Function) -> Option<BoundTarget<'_>> {
+    let mut bound = function.bound.as_ref()?;
+    let mut count = 0;
+    for _ in 0..MAX_BOUND_HOPS {
+        let target = bound.target.as_function()?;
+        count += bound.arguments.len();
+        match &target.bound {
+            Some(next) => bound = next,
+            None => {
+                return Some(BoundTarget {
+                    target,
+                    this_value: &bound.this_value,
+                    count,
+                });
+            }
+        }
+    }
+    None
+}
+
+impl<'a> ArgumentWindow<'a> {
+    #[inline(always)]
+    pub(super) fn new(
+        registers: &'a mut [Value],
+        parameters: &'a [u16],
+        raw_base: Option<usize>,
+    ) -> Self {
+        Self {
+            registers,
+            parameters,
+            raw_base,
+        }
+    }
+
     /// How many of `argc` arguments the callee keeps.
     pub(super) fn kept(&self, argc: usize) -> usize {
         if self.raw_base.is_some() {
@@ -50,7 +95,7 @@ impl ArgumentWindow<'_> {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     pub(super) fn put(&mut self, index: usize, value: Value) {
         if let Some(raw_base) = self.raw_base {
             store_into_undefined_slot(
@@ -69,6 +114,43 @@ impl ArgumentWindow<'_> {
         let kept = self.kept(first + values.len()).saturating_sub(first);
         for (offset, value) in values.iter().take(kept).enumerate() {
             self.put(first + offset, clone_local_value(value));
+        }
+    }
+
+    /// Stages the `count` arguments that the chain starting at `function` binds.
+    /// The innermost function's come first.
+    #[inline]
+    pub(super) fn put_bound(&mut self, function: &Function, count: usize) {
+        let mut end = count;
+        let mut function = Some(function);
+        while let Some(bound) = function.and_then(|function| function.bound.as_ref()) {
+            end -= bound.arguments.len();
+            for (offset, value) in bound.arguments.iter().enumerate() {
+                self.put(end + offset, clone_local_value(value));
+            }
+            function = bound.target.as_function();
+        }
+    }
+
+    /// Stages the `argc` arguments that the frame of `bytecode` was called with.
+    /// Its registers start at `base` in `registers`, with the raw arguments
+    /// behind them; a sloppy function maps some of them to its parameters.
+    #[inline]
+    pub(super) fn copy_own_arguments(
+        &mut self,
+        registers: &[Value],
+        base: usize,
+        bytecode: &Bytecode,
+        mapped: bool,
+        argc: usize,
+    ) {
+        let raw_base = base + usize::from(bytecode.reg_code.num_registers);
+        for index in 0..self.kept(argc) {
+            let slot = match bytecode.mapped_argument_slot(index) {
+                Some(slot) if mapped => base + slot,
+                _ => raw_base + index,
+            };
+            self.put(index, clone_local_value(&registers[slot]));
         }
     }
 }
@@ -212,33 +294,24 @@ impl Vm<'_, '_> {
         arg_start: u16,
         argc: usize,
     ) -> Result<Option<Option<FrameExit>>, RuntimeError> {
-        let (target, plan, bound_this, total) = {
-            let Some(mut function) = self.peek_reg(callee_reg).as_function() else {
+        let (target, plan, bound_this, count) = {
+            let Some(BoundTarget {
+                target,
+                this_value,
+                count,
+            }) = self
+                .peek_reg(callee_reg)
+                .as_function()
+                .and_then(resolve_bound)
+            else {
                 return Ok(None);
             };
-            let mut bound_this = None;
-            let mut total = argc;
-            let mut hops = 0;
-            while let Some(bound) = &function.bound {
-                hops += 1;
-                let Some(target) = bound.target.as_function() else {
-                    return Ok(None);
-                };
-                if hops > MAX_BOUND_HOPS {
-                    return Ok(None);
-                }
-                total += bound.arguments.len();
-                bound_this = Some(&bound.this_value);
-                function = target;
-            }
-            let Some(bound_this) = bound_this else {
+            let Some(plan) = frame_call_plan_if_admitted_for_argc(target, count + argc) else {
                 return Ok(None);
             };
-            let Some(plan) = frame_call_plan_if_admitted_for_argc(function, total) else {
-                return Ok(None);
-            };
-            (function.clone(), plan, bound_this.clone(), total)
+            (target.clone(), plan, this_value.clone(), count)
         };
+        let total = count + argc;
         let base = self.top_base();
         let start = base + usize::from(arg_start);
         let bound = self.take_reg(callee_reg);
@@ -247,16 +320,12 @@ impl Vm<'_, '_> {
         }
         let pushed =
             self.push_indirect_frame(dst, target, bound_this, plan, total, |callers, window| {
-                let mut end = total - argc;
-                let mut function = bound.as_function();
-                while let Some(bound) = function.and_then(|function| function.bound.as_ref()) {
-                    end -= bound.arguments.len();
-                    window.copy(end, &bound.arguments);
-                    function = bound.target.as_function();
+                if let Some(bound) = bound.as_function() {
+                    window.put_bound(bound, count);
                 }
                 for (offset, slot) in callers[start..start + argc].iter_mut().enumerate() {
                     let value = std::mem::replace(slot, Value::undefined());
-                    window.put(total - argc + offset, value);
+                    window.put(count + offset, value);
                 }
             });
         if pushed.is_err() {
@@ -351,17 +420,10 @@ impl Vm<'_, '_> {
     ) -> Result<Option<FrameExit>, RuntimeError> {
         let caller = self.clone_current_bytecode();
         let base = self.top_base();
-        let raw_base = base + usize::from(caller.reg_code.num_registers);
         let mapped = !self.is_strict();
         let pushed =
             self.push_indirect_frame(dst, target, this_value, plan, argc, |callers, window| {
-                for index in 0..window.kept(argc) {
-                    let slot = match caller.mapped_argument_slot(index) {
-                        Some(slot) if mapped => base + slot,
-                        _ => raw_base + index,
-                    };
-                    window.put(index, clone_local_value(&callers[slot]));
-                }
+                window.copy_own_arguments(callers, base, &caller, mapped, argc);
             });
         self.settle_indirect_push(pushed)
     }

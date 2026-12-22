@@ -271,3 +271,88 @@ fn a_setters_error_keeps_the_target_of_the_assignment() {
         "kept0,kept1,kept2,kept3",
     );
 }
+
+#[test]
+fn functions_of_another_realm_run_in_their_own() {
+    let runtime = Runtime::new();
+    let realm = runtime.main_realm();
+    realm.install_test262_host();
+    let result = realm.eval(
+        "var other = __quickjsRustCreateRealm().global;
+         var f = other.eval('(function f() { return this === globalThis ? \"theirs\" : typeof this; })');
+         var bound = f.bind(undefined);
+         var o = Object.defineProperty({}, 'g', { get: other.eval('(function () { return Object; })') });
+         var out;
+         function mine(o) { return o.g; }
+         for (var i = 0; i < 4; i++) {
+             out = [bound(), f.call(undefined), f.apply(null, []), Reflect.apply(f, 1, []),
+                    other.Function.prototype.call.call(f), mine(o) === other.Object].join();
+         }
+         out;",
+    );
+    let expected = "theirs,theirs,theirs,object,theirs,true".to_owned();
+    assert_eq!(result, Ok(Value::string(expected.into())));
+}
+
+#[test]
+fn indirect_calls_work_inside_generators_and_async_functions() {
+    check(
+        "function add(a, b) { return this.v + a + b; }
+         var o = { v: 1, get g() { return this.v; }, set s(x) { this.v = x; } }, seen = [];
+         var bound = add.bind(o, 1);
+         function* gen(n) {
+             for (let i = 0; i < n; i++) {
+                 o.s = i;
+                 yield bound(i) + (yield o.g) + add.call(o, 1, 2) + add.apply(o, [i, i]);
+             }
+         }
+         function* deep(g) { yield* { [Symbol.iterator]: gen.bind(null, 3) }; return bound(g); }
+         var it = deep(5), r = it.next();
+         while (!r.done) { seen.push(r.value); r = it.next(10); }
+         seen.push(r.value);
+         seen.join();",
+        "0,14,1,20,2,26,8",
+    );
+}
+
+#[test]
+fn a_callee_replaced_while_it_runs_keeps_running() {
+    check(
+        "var log = [];
+         var o = {
+             get g() { Object.defineProperty(o, 'g', { get: () => 'second', configurable: true }); return 'first'; }
+         };
+         function read(o) { return o.g; }
+         function swap(x) { bound = other; swap = null; return x + 'kept'; }
+         function other() { return 'other'; }
+         var bound = swap.bind(null, 'a');
+         for (var i = 0; i < 3; i++) { log.push(read(o), bound()); }
+         log.join();",
+        "first,akept,second,other,second,other",
+    );
+}
+
+#[test]
+fn an_interrupt_stops_recursion_and_loops_through_every_indirect_form() {
+    let runtime = Runtime::new();
+    let realm = runtime.main_realm();
+    for source in [
+        "var f = function () { return b(); }, b = f.bind(null); for (;;) { try { b(); } catch (e) {} }",
+        "function c() { return c.call(null); } for (;;) { try { c(); } catch (e) {} }",
+        "function a() { return a.apply(this, arguments); } for (;;) { try { a(1); } catch (e) {} }",
+        "var o = { get g() { return this.g; } }; for (;;) { try { o.g; } catch (e) {} }",
+        "var o = { set s(v) { this.s = v; } }; for (;;) { try { o.s = 1; } catch (e) {} }",
+    ] {
+        let mut polls = 0;
+        runtime.set_interrupt_handler(Some(Box::new(move || {
+            polls += 1;
+            polls >= 500
+        })));
+        let error = realm
+            .eval(source)
+            .expect_err("the handler stops the script");
+        assert_eq!(error.message, "InternalError: interrupted", "{source}");
+    }
+    runtime.set_interrupt_handler(None);
+    assert_eq!(realm.eval("40 + 2"), Ok(Value::number(42.0)));
+}

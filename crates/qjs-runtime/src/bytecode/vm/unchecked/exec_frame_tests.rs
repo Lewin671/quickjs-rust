@@ -29,7 +29,14 @@ fn eval_under_miri(
     src: &str,
     max_js_frames: usize,
 ) -> (Result<Value, crate::RuntimeError>, usize, usize) {
-    let root = minimal_root();
+    eval_in_root_under_miri(minimal_root(), src, max_js_frames)
+}
+
+fn eval_in_root_under_miri(
+    root: HostRoot,
+    src: &str,
+    max_js_frames: usize,
+) -> (Result<Value, crate::RuntimeError>, usize, usize) {
     let program = qjs_parser::parse_script(src).expect("parse");
     let bc = crate::compile_script(&program).expect("compile");
     let (mut runtime, activation) = root.into_parts();

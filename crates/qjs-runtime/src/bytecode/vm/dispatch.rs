@@ -1146,6 +1146,19 @@ fn run_frame_dispatch_body<'s, 'r, 'c, const SLOW: bool>(
             }
             continue 'dispatch;
         }
+        // Off the hot path: the last look at an opcode that missed.
+        if !SLOW && let Some(nf) = ctx.resume_after_miss(frame, pc.after_pc()) {
+            apply_frame_switch(
+                nf,
+                &mut frame,
+                &mut regs,
+                &mut active_ref,
+                &mut pc,
+                #[cfg(debug_assertions)]
+                &mut authority_at_entry,
+            );
+            continue 'frame;
+        }
         break 'frame;
     }
     *frame_out = frame;

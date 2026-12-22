@@ -1725,6 +1725,7 @@ mod exec_frame_calls_multi;
 mod exec_frame_entry;
 mod exec_frame_extended;
 mod generator_fast;
+mod miss_resolver;
 pub(super) use exec_frame::{
     ActiveAccess, ActiveRef, ExecCtx, ExecFramePtr, ExecFrameRef, FastSegmentRunner, FrameRef,
     SegmentOutcome, exec_frame_bytecode, exec_frame_callee_fn, exec_frame_cold,
