@@ -71,11 +71,13 @@ EXPECTED_IDS = frozenset(
         "development/graphlib/paths",
         "development/immutable/persistent",
         "development/js-yaml/document",
+        "development/jsonata/transform",
         "development/lodash/transform",
         "development/matter-js/simulate",
         "development/meriyah/parse",
         "development/moment/dates",
         "development/papaparse/csv",
+        "development/zod/validate",
     }
 )
 
@@ -109,8 +111,8 @@ class DevelopmentManifestTests(unittest.TestCase):
         self.assertEqual(manifest.preview_id, "quickjs-development-preview-v2")
         self.assertFalse(self.data["claim_eligible"])
         self.assertEqual(manifest.role, "development")
-        self.assertEqual(len(manifest.suites), 11)
-        self.assertEqual(sum(len(suite.cases) for suite in manifest.suites), 11)
+        self.assertEqual(len(manifest.suites), 13)
+        self.assertEqual(sum(len(suite.cases) for suite in manifest.suites), 13)
         self.assertTrue(
             all(case.role == "development" for suite in manifest.suites for case in suite.cases)
         )

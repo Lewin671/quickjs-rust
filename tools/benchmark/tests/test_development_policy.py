@@ -523,7 +523,9 @@ class DevelopmentQualificationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'reference derivation'):
                 load_development_manifest(path)
 
-    def test_committed_v8_policy_loads_against_live_development_manifest(self):
+    def test_committed_v8_policy_stays_loadable_as_an_archived_inventory(self):
+        # v8 binds its own 11-case inventory; the live manifest has since grown (v9),
+        # so only the archived-policy load applies.
         policy_dir = Path(__file__).resolve().parents[3] / 'benchmarks/policies'
         policy_path = policy_dir / 'imac-x86_64-rust1.95-fat1-layout-v8.json'
         sidecar_path = policy_dir / 'imac-x86_64-rust1.95-fat1-layout-v8.sha256'
@@ -532,7 +534,7 @@ class DevelopmentQualificationTests(unittest.TestCase):
         sidecar_hash, sidecar_name = sidecar_path.read_text().strip().split()
         self.assertEqual(sidecar_name, policy_path.name)
         self.assertEqual(sidecar_hash, digest(policy_path))
-        loaded = load_policy(policy_path, sidecar_hash, live=False, live_development=True)
+        loaded = load_policy(policy_path, sidecar_hash, live=False, live_development=False)
         self.assertTrue(loaded['qualified'])
         self.assertEqual(len(loaded['cases']), 87)
         self.assertEqual(len(loaded['held_out']), 9)

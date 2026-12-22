@@ -38,6 +38,7 @@ EXPECTED_IDS = frozenset(
         "held-out/esprima/parse",
         "held-out/handlebars/render",
         "held-out/marked/render",
+        "held-out/mobx/reactions",
         "held-out/mustache/render",
         "held-out/ramda/pipeline",
     }
@@ -73,8 +74,8 @@ class HeldOutManifestTests(unittest.TestCase):
         self.assertEqual(manifest.preview_id, "quickjs-held-out-preview-v1")
         self.assertFalse(self.data["claim_eligible"])
         self.assertEqual(manifest.role, "held-out")
-        self.assertEqual(len(manifest.suites), 9)
-        self.assertEqual(sum(len(suite.cases) for suite in manifest.suites), 9)
+        self.assertEqual(len(manifest.suites), 10)
+        self.assertEqual(sum(len(suite.cases) for suite in manifest.suites), 10)
         self.assertTrue(
             all(item.role == "held-out" for suite in manifest.suites for item in suite.cases)
         )

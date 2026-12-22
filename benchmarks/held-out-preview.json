@@ -380,6 +380,47 @@
         "version": "10.6.0"
       },
       "reporting_rule": "Held-out acceptance diagnostic only; never a leaderboard score and never used to select or rank work."
+    },
+    {
+      "cases": [
+        {
+          "driver": {
+            "path": "benchmarks/held-out/mobx.js",
+            "sha256": "6cf2edfa92bf9fb62f13aa3cd81edc79787fcf54221e1bc155409c629de59f95"
+          },
+          "expected_checksum": "c24197b4",
+          "files": [
+            {
+              "path": "dist/mobx.umd.development.js",
+              "sha256": "67c93af8b2451ecf93b83a34964a30c5298a1b1bfefb5ad09bf2abad3061d930"
+            }
+          ],
+          "id": "reactions",
+          "role": "held-out"
+        }
+      ],
+      "id": "mobx",
+      "license_review": {
+        "evidence_urls": [
+          "https://www.npmjs.com/package/mobx/v/6.16.1"
+        ],
+        "redistribute_source_in_artifact": false,
+        "status": "execution-only"
+      },
+      "name": "mobx",
+      "package": {
+        "integrity": "sha512-syNcDdX3KT+Jq3je6eGjBhuc24Z68td2VG0zNFqRswaE433D9SNH5VRy/xrGbJsUixfppLLccXhAW9JSf6n+SQ==",
+        "license": "MIT",
+        "license_evidence_urls": [
+          "https://www.npmjs.com/package/mobx/v/6.16.1"
+        ],
+        "name": "mobx",
+        "registry": "npm",
+        "sha256": "f204f2da40322c874b3cecb4b9a976217d3dffeb20fe958a33f34093927b2fad",
+        "tarball_url": "https://registry.npmjs.org/mobx/-/mobx-6.16.1.tgz",
+        "version": "6.16.1"
+      },
+      "reporting_rule": "Held-out acceptance diagnostic only; never a leaderboard score and never used to select or rank work."
     }
   ]
 }

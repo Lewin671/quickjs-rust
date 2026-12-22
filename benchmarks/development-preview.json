@@ -32,6 +32,10 @@
           "reference_median_ns": 980255654.5,
           "timeout_seconds": 60
         },
+        "jsonata/transform": {
+          "reference_median_ns": 1280000000.0,
+          "timeout_seconds": 60
+        },
         "lodash/transform": {
           "reference_median_ns": 629638950.0,
           "timeout_seconds": 60
@@ -50,6 +54,10 @@
         },
         "papaparse/csv": {
           "reference_median_ns": 983035923.5,
+          "timeout_seconds": 60
+        },
+        "zod/validate": {
+          "reference_median_ns": 940000000.0,
           "timeout_seconds": 60
         }
       },
@@ -520,6 +528,88 @@
         "sha256": "642eef95edb32cba9b7c7d2d6dc0c201fad3f7ce4f9a45c5c13c0f253b8621d1",
         "tarball_url": "https://registry.npmjs.org/d3-delaunay/-/d3-delaunay-6.0.6.tgz",
         "version": "6.0.6"
+      },
+      "reporting_rule": "Development lane: may be profiled and may rank in the opportunity queue; never a leaderboard score and never an official benchmark result."
+    },
+    {
+      "cases": [
+        {
+          "driver": {
+            "path": "benchmarks/development/zod.js",
+            "sha256": "a03046036b67d172ef17f45ee0433ca89446cc2484ae63b99cfa6fc21a0d7f26"
+          },
+          "expected_checksum": "d0b83ca7",
+          "files": [
+            {
+              "path": "lib/index.umd.js",
+              "sha256": "25623a1c332de4571b75a2a6fb8be1fae40180c8fdfd7b4420f09bea727cee1c"
+            }
+          ],
+          "id": "validate",
+          "role": "development"
+        }
+      ],
+      "id": "zod",
+      "license_review": {
+        "evidence_urls": [
+          "https://www.npmjs.com/package/zod/v/3.24.4"
+        ],
+        "redistribute_source_in_artifact": false,
+        "status": "execution-only"
+      },
+      "name": "zod",
+      "package": {
+        "integrity": "sha512-OdqJE9UDRPwWsrHjLN2F8bPxvwJBK22EHLWtanu0LSYr5YqzsaaW3RMgmjwr8Rypg5k+meEJdSPXJZXE/yqOMg==",
+        "license": "MIT",
+        "license_evidence_urls": [
+          "https://www.npmjs.com/package/zod/v/3.24.4"
+        ],
+        "name": "zod",
+        "registry": "npm",
+        "sha256": "b060ad48003e050a18fdd5d5cb8214a099998e16fd0ed43776fb655ac0c4b5ca",
+        "tarball_url": "https://registry.npmjs.org/zod/-/zod-3.24.4.tgz",
+        "version": "3.24.4"
+      },
+      "reporting_rule": "Development lane: may be profiled and may rank in the opportunity queue; never a leaderboard score and never an official benchmark result."
+    },
+    {
+      "cases": [
+        {
+          "driver": {
+            "path": "benchmarks/development/jsonata.js",
+            "sha256": "4122b0e06a7bc1f18cac72836528f9c7f6510d1aec2dd237712aba8097db97df"
+          },
+          "expected_checksum": "98ea4561",
+          "files": [
+            {
+              "path": "jsonata.js",
+              "sha256": "314fbdca336d3534cee64b0ed250949639d3298a0c7c65abcdda0120b4553081"
+            }
+          ],
+          "id": "transform",
+          "role": "development"
+        }
+      ],
+      "id": "jsonata",
+      "license_review": {
+        "evidence_urls": [
+          "https://www.npmjs.com/package/jsonata/v/2.3.3"
+        ],
+        "redistribute_source_in_artifact": false,
+        "status": "execution-only"
+      },
+      "name": "jsonata",
+      "package": {
+        "integrity": "sha512-F7YHWbFEsv0ar9Azybz7H//PnFeLxlTSPaHymY+UkH1CrF/KxDDFMogQuuTPzdkrn9fku/NI9K0K6rk3gb0tVQ==",
+        "license": "MIT",
+        "license_evidence_urls": [
+          "https://www.npmjs.com/package/jsonata/v/2.3.3"
+        ],
+        "name": "jsonata",
+        "registry": "npm",
+        "sha256": "e345f9394932465ca6b13d41c7f6e890b9d680f4968aab8e4ae1b5c5fe5c6dd0",
+        "tarball_url": "https://registry.npmjs.org/jsonata/-/jsonata-2.3.3.tgz",
+        "version": "2.3.3"
       },
       "reporting_rule": "Development lane: may be profiled and may rank in the opportunity queue; never a leaderboard score and never an official benchmark result."
     }
