@@ -28,8 +28,8 @@ impl Bytecode {
         self.binding_plan.needs_receiver
     }
 
-    pub(crate) fn has_direct_seedable_parameters(&self) -> bool {
-        self.binding_plan.parameters.direct_seedable
+    pub(crate) fn has_rest_parameter(&self) -> bool {
+        self.binding_plan.parameters.rest_slot.is_some()
     }
 
     pub(crate) fn mapped_argument_slot(&self, index: usize) -> Option<usize> {

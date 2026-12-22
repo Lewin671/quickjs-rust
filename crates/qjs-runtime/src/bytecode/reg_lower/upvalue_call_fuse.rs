@@ -96,6 +96,7 @@ fn reg_inst_written_local_slot(inst: RegInst) -> Option<Option<usize>> {
         | RegOp::LoadThis
         | RegOp::GetThisMethodNamed
         | RegOp::LoadNewTarget
+        | RegOp::LoadRestArguments
         | RegOp::AppendStringLiteralGlobal
         | RegOp::DefineGlobalVar
         | RegOp::LoadGlobal
@@ -826,6 +827,7 @@ fn inst_may_touch_temp_reg(inst: RegInst, target_reg: u16) -> bool {
         | RegOp::LoadLocalOrUndefined
         | RegOp::LoadThis
         | RegOp::LoadNewTarget
+        | RegOp::LoadRestArguments
         | RegOp::LoadGlobal
         | RegOp::TypeofGlobal
         | RegOp::NewConstArray

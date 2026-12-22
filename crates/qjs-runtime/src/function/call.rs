@@ -1297,7 +1297,7 @@ fn can_seed_slot_backed_call(function: &Function, bytecode: &Bytecode) -> bool {
         && !function.is_generator
         && !function.is_async
         && !function.has_name_binding
-        && bytecode.has_direct_seedable_parameters()
+        && !bytecode.has_rest_parameter()
         && !bytecode.needs_arguments_object()
         && !bytecode.has_dynamic_scope_tree()
         && !bytecode.contains_direct_eval()

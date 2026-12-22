@@ -494,7 +494,9 @@ impl Compiler {
         }
         if let Some(rest) = &params.rest {
             let binding_name = rest_parameter_binding_name(rest);
-            self.parameter_slot(&binding_name);
+            let slot = self.parameter_slot(&binding_name);
+            self.emit(Op::LoadRestArguments);
+            self.emit(Op::StoreLocal(slot));
         }
         let non_simple_params = !params.is_simple();
         if non_simple_params {

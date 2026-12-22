@@ -4,7 +4,7 @@
 //! Realm, module, mapped-arguments and dynamic-scope cells are resolved by the
 //! activation that owns them. Nested code is already prepared at construction.
 
-use qjs_ast::{BindingPattern, FunctionParams};
+use qjs_ast::FunctionParams;
 
 use super::ir::{Bytecode, Local, Op};
 use super::ir_class::{ClassElementDef, ClassPrivateElementDef};
@@ -24,7 +24,7 @@ pub(super) enum InitialSlot {
 pub(super) struct ParameterInfo {
     /// The list is simple, or the body has no list at all.
     pub(super) simple: bool,
-    pub(super) direct_seedable: bool,
+    /// The slot of the rest parameter, or of the array its pattern takes apart.
     pub(super) rest_slot: Option<usize>,
     pub(super) mapped_slots: Box<[Option<usize>]>,
 }
@@ -43,11 +43,6 @@ impl ParameterInfo {
                     .then_some(slot)
                 })
                 .collect(),
-            direct_seedable: params.rest.is_none()
-                && params
-                    .positional
-                    .iter()
-                    .all(|element| matches!(element.binding, BindingPattern::Identifier { .. })),
             rest_slot: params.rest.as_deref().map(|rest| {
                 bytecode
                     .local_slot(&crate::function::rest_parameter_binding_name(rest))
@@ -207,7 +202,6 @@ impl BindingPlan {
             arguments_body_copy: None,
             parameters: ParameterInfo {
                 simple: true,
-                direct_seedable: bytecode.parameter_slots().is_empty(),
                 ..ParameterInfo::default()
             },
             dynamic_scope_tree,

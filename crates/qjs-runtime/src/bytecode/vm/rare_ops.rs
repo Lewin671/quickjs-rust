@@ -56,6 +56,10 @@ impl Vm<'_, '_> {
                 let value = self.load_new_target();
                 self.write_reg(inst.a, value);
             }
+            RegOp::LoadRestArguments => {
+                let value = self.load_rest_arguments()?;
+                self.write_reg(inst.a, value);
+            }
             RegOp::DefineGlobalVar => {
                 let name = reg_code.strings[inst.imm as usize].to_string();
                 let value = self.take_reg(inst.a);

@@ -67,6 +67,7 @@ fn stack_effect(op: &Op) -> OpStackEffect {
         | Op::LoadLocalOrUndefined(_)
         | Op::LoadThis
         | Op::LoadNewTarget
+        | Op::LoadRestArguments
         | Op::LoadGlobal(_)
         | Op::TypeofGlobal(_)
         | Op::DeleteIdent(_)

@@ -279,6 +279,7 @@ pub(super) fn analyze_ctmp_forwarding(
             | Op::Dup
             | Op::LoadThis
             | Op::LoadNewTarget
+            | Op::LoadRestArguments
             | Op::AppendStringLiteralGlobal { .. }
             | Op::DefineGlobalVar(_)
             | Op::LoadGlobal(_)

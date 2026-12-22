@@ -1,5 +1,6 @@
-//! Cold non-materializing fast path for `fn.apply(thisArg, arguments)` on
-//! `LAZY_ARGUMENTS` frames, routed through `RegOp::CallResolvedSpread` with
+//! Readers of the raw arguments behind a `LAZY_ARGUMENTS` frame's registers:
+//! collecting a rest parameter, and a non-materializing fast path for
+//! `fn.apply(thisArg, arguments)`, routed through `RegOp::CallResolvedSpread` with
 //! [`FLAG_CALL_RESOLVED_LAZY_ARGS`] so the hot `CallResolved` dispatch path
 //! remains completely untouched.
 
@@ -12,6 +13,39 @@ use super::reg_code::{NO_REG, RegInst};
 use super::vm::Vm;
 
 impl Vm<'_, '_> {
+    /// The array for the rest parameter: built from the raw arguments behind
+    /// the registers of a frame that a direct call pushed, which end here, or
+    /// already in the parameter's slot when general frame setup made it.
+    ///
+    /// Runs before any other operation of the body, so nothing has read, grown
+    /// or demoted the frame since its arguments were staged.
+    #[cold]
+    #[inline(never)]
+    pub(in crate::bytecode) fn load_rest_arguments(&mut self) -> Result<Value, RuntimeError> {
+        let header = self.top_header();
+        let (base, width) = (header.base as usize, usize::from(header.width));
+        let raw = (header.flags & super::frame_bank::LAZY_ARGUMENTS) != 0;
+        let bc = self.current_bytecode();
+        let registers = usize::from(bc.reg_code.num_registers);
+        let positional = bc.parameter_slots().len();
+        let slot = bc.binding_plan.parameters.rest_slot;
+        if !raw {
+            return self.load_local_or_undefined(slot.expect("rest parameter slot"));
+        }
+        let top = self.top_index();
+        let storage = &mut self.runtime.active_storage;
+        let mut arguments = storage.registers[base + registers..base + width].iter_mut();
+        for unused in arguments.by_ref().take(positional) {
+            super::frame_bank::clear_slot(unused);
+        }
+        let elements = arguments
+            .map(|value| std::mem::replace(value, Value::undefined()))
+            .collect();
+        storage.frames[top].width = registers as u16;
+        storage.frames[top].flags &= !super::frame_bank::LAZY_ARGUMENTS;
+        Ok(Value::array(crate::ArrayRef::new(self.realm(), elements)))
+    }
+
     /// Non-materializing fast path for `fn.apply(thisArg, arguments)` on
     /// `LAZY_ARGUMENTS` frames (`RegOp::CallResolvedSpread` with
     /// `FLAG_CALL_RESOLVED_LAZY_ARGS`). Reads inline argument slots directly

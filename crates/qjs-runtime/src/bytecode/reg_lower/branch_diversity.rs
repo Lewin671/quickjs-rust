@@ -225,6 +225,7 @@ pub(super) fn executed_path_signature(inst: RegInst) -> u16 {
         | RegOp::LoadThis
         | RegOp::GetThisMethodNamed
         | RegOp::LoadNewTarget
+        | RegOp::LoadRestArguments
         | RegOp::AppendStringLiteralLocal
         | RegOp::AppendStringLiteralGlobal
         | RegOp::DefineGlobalVar
@@ -408,6 +409,7 @@ pub(super) fn withhold_cost(inst: RegInst) -> u8 {
         | RegOp::LoadThis
         | RegOp::GetThisMethodNamed
         | RegOp::LoadNewTarget
+        | RegOp::LoadRestArguments
         | RegOp::AppendStringLiteralLocal
         | RegOp::AppendStringLiteralGlobal
         | RegOp::DefineGlobalVar

@@ -104,6 +104,7 @@ pub(super) fn lower_single_op(
         Op::ClearLocal(slot) => RegInst::op_a(RegOp::ClearLocal, slot as u16),
         Op::LoadThis => RegInst::op_a(RegOp::LoadThis, t(d)),
         Op::LoadNewTarget => RegInst::op_a(RegOp::LoadNewTarget, t(d)),
+        Op::LoadRestArguments => RegInst::op_a(RegOp::LoadRestArguments, t(d)),
         Op::AppendStringLiteralLocal {
             slot,
             value,
@@ -885,6 +886,7 @@ pub(super) fn compute_written_ranges(
             | RegOp::LoadThis
             | RegOp::GetThisPropNamed
             | RegOp::LoadNewTarget
+            | RegOp::LoadRestArguments
             | RegOp::AppendStringLiteralGlobal
             | RegOp::LoadGlobal
             | RegOp::TypeofGlobal

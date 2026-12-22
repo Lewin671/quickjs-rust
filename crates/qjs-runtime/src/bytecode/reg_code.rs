@@ -503,6 +503,9 @@ pub(super) enum RegOp {
     /// The last opcode `run_frame_dispatch` handles; see [`LAST_HOT_OP`].
     Return,
     ThrowReferenceError,
+    /// Collects the arguments a rest parameter takes; see
+    /// `Vm::load_rest_arguments`.
+    LoadRestArguments,
     FunctionPrologueEnd,
     Yield,
     Await,

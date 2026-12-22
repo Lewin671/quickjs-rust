@@ -155,6 +155,7 @@ impl Vm<'_, '_> {
             }
             RegOp::YieldDelegate => return self.op_yield_delegate(inst),
             RegOp::LoadNewTarget
+            | RegOp::LoadRestArguments
             | RegOp::DefineGlobalVar
             | RegOp::TypeofGlobal
             | RegOp::EnterWith

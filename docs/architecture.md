@@ -75,7 +75,10 @@ unwinder. Bodies with `with` or class scopes keep the run-time `try_stack`.
 Parameter lists with defaults and patterns bind in place: raw arguments move
 aside only when an initializer could look at a parameter that is not bound yet
 (`bytecode/compiler_params.rs`), and `FunctionPrologueEnd` is emitted only for
-generators and where the body's own variable environment can be observed.
+generators and where the body's own variable environment can be observed. A
+direct call to a function with a rest parameter stages the raw arguments behind
+the callee's registers, as for a deferred `arguments` object, and the body's
+first operation collects them (`bytecode/vm_call_lazy_args.rs`).
 Host script and module evaluation establish
 a `StackPolicy` host stack anchor (`enter_host`); native/Proxy/getter/JSON/RegExp
 re-entry, loop backedges, `qjs-parser`, bytecode compilation, RegExp

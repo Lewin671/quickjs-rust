@@ -63,6 +63,7 @@ pub(super) fn is_reg_code_global_isolated(insts: &[crate::bytecode::reg_code::Re
                 | RegOp::SetPropNamed
                 | RegOp::Return
                 | RegOp::Throw
+                | RegOp::LoadRestArguments
                 | RegOp::EndFinally
                 | RegOp::RequireObjectCoercible
                 | RegOp::RequireCallable
@@ -431,6 +432,7 @@ impl Op {
             Self::LoadConst(_)
             | Self::LoadThis
             | Self::LoadNewTarget
+            | Self::LoadRestArguments
             | Self::AppendStringLiteralGlobal {
                 name: _,
                 value: _,

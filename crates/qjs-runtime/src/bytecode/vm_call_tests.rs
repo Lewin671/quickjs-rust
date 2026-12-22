@@ -125,3 +125,41 @@ fn mutable_upvalue_closures_take_direct_leaf_frames_and_local_reg_pool() {
         c.local_slot_allocations
     );
 }
+
+/// Pattern and rest parameters are ordinary slots, so such functions are pushed
+/// on clean frames; a rest parameter asks for the raw arguments behind it. Only
+/// a function that needs both a rest array and an `arguments` object is not.
+#[test]
+fn pattern_and_rest_functions_take_clean_frames() {
+    use crate::bytecode::vm_call_fast::{
+        PLAN_CLEAN_SIMPLE, PLAN_HAS_INLINE_CELLS, PLAN_IN_DISPATCH, PLAN_LAZY_ARGUMENTS,
+        frame_call_plan_if_admitted,
+    };
+    let plan = |source: &str| {
+        let value = crate::eval(&format!("({source})")).expect("function");
+        frame_call_plan_if_admitted(value.as_function().expect("function"))
+    };
+    let clean = PLAN_CLEAN_SIMPLE | PLAN_IN_DISPATCH;
+    for (source, raw, cells) in [
+        (
+            "function ({ a, b = a }, [c]) { return a + b + c }",
+            false,
+            false,
+        ),
+        (
+            "function (a = 1, { b } = {}) { return a + b }",
+            false,
+            false,
+        ),
+        ("function ({ a }) { return () => a }", false, true),
+        ("function (...r) { return r }", true, false),
+        ("(a, ...[b, c]) => a + b + c", true, false),
+        ("function (a, ...r) { return () => r }", true, true),
+    ] {
+        let plan = plan(source).unwrap_or_else(|| panic!("not admitted: {source}"));
+        assert_eq!(plan & clean, clean, "{source}");
+        assert_eq!(plan & PLAN_LAZY_ARGUMENTS != 0, raw, "{source}");
+        assert_eq!(plan & PLAN_HAS_INLINE_CELLS != 0, cells, "{source}");
+    }
+    assert!(plan("function (...r) { return arguments.length + r.length }").is_none());
+}

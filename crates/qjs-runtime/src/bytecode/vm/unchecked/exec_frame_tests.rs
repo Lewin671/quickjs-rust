@@ -802,6 +802,12 @@ fn stage_b2_t4_unified_single_segment_and_fallback_under_miri() {
             function(x) {
                 var obj = { v: x };
                 return obj.v + 5;
+            },
+            function(...xs) { return xs.length * 10 + xs[0]; },
+            function(x, ...xs) {
+                const inner = () => xs.length + x;
+                xs[0] = x;
+                return inner();
             }
         ]
     "#;
@@ -836,8 +842,8 @@ fn stage_b2_t4_unified_single_segment_and_fallback_under_miri() {
             0,
         )
         .expect("outer frame");
-    let expected = [6.0, 12.0, 11.0, 12.0];
-    let inputs = [3.0, 3.0, 5.0, 7.0];
+    let expected = [6.0, 12.0, 11.0, 12.0, 14.0, 5.0];
+    let inputs = [3.0, 3.0, 5.0, 7.0, 4.0, 4.0];
     for (idx, ((cb, &arg), &exp)) in fns.iter().zip(&inputs).zip(&expected).enumerate() {
         let func = cb.as_function().expect("cb function");
         let plan = crate::bytecode::frame_call_plan_if_admitted(func).unwrap_or_else(|| {

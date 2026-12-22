@@ -68,6 +68,8 @@ pub(super) enum Op {
     LoadLocalOrUndefined(usize),
     LoadThis,
     LoadNewTarget,
+    /// Pushes the array for the rest parameter. Always the first operation.
+    LoadRestArguments,
     AppendStringLiteralLocal {
         slot: usize,
         value: JsString,
