@@ -6,12 +6,16 @@
   policy v9 is published (`1714cee0`); the runtime stages are in progress.
 - Verified at: audit counters and instruction counts at `3de3bd31`, local
   arm64, directional only.
-- Evidence: tables below; iMac per-form baseline in
+- Evidence: tables below; iMac per-form baseline and Stage P attribution in
   [T086-call-attribution](diagnostics/T086-call-attribution/README.md);
-  acceptance evidence comes from the iMac per stage.
-- Unresolved: every stage below.
-- Next action: take the formal v9 comparison of `main`, generate the queue from
-  it, then freeze Stages P, C and I on that base.
+  Stage P Policy v9 acceptance record in
+  [T086-stage-p-acceptance](diagnostics/T086-stage-p-acceptance.md) (plan
+  [t086-stage-p.json](performance-units/t086-stage-p.json)).
+- Unresolved: Stage P awaits lead/user overall-first merge decision (`decide`
+  `rejected` solely on predeclared `jsonata/transform` `0.95` payoff while all
+  four overall gates, RSS and Test262 pass); Stages C and I remain open.
+- Next action: lead/user decision on merging Stage P under T022 overall-first;
+  then accept/proceed with Stages C and I.
 
 ## Goal
 

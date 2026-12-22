@@ -1,8 +1,10 @@
-# T086 call attribution: baseline
+# T086 call attribution
 
 Per-form cost of call shapes against QuickJS-NG, from the `call-attribution`
 lane (`benchmarks/call-attribution-manifest.json`). Diagnostic only: no figure
 here decides a promotion.
+
+## Baseline (`9e253d21`)
 
 - Revision: `9e253d21` (binary sha256 `3d65486f…`); QuickJS-NG `f7830186`
   (binary `919f7235…`).
@@ -57,18 +59,65 @@ retired instructions per operation, ours / NG.
 | generator_forof | suspension | 30 | 270.7 | 117.5 | 2.30 | 264.5 | 107.1 | 2.47 | 2.13 |
 | async_call | suspension | 30 | 1956.3 | 1923.3 | 1.02 | 1950.1 | 1913.0 | 1.02 | 0.87 |
 
+## Stage P (`c292c237`, candidate code `04887f78`)
+
+- Revision: `c292c237` (identical `crates/` to `04887f78`, binary sha256
+  `81c3b24a…`); QuickJS-NG `f7830186` (binary `919f7235…`).
+- Run: job `20261222T134544Z-t086-stage-p-call-attr`, 30 blocks, 1,539 s, zero
+  heavy disturbance (`1` light sample below threshold), `attribution.json`
+  sha256 `eff71c62…`. All 33 cases matched checksums and operation counts on
+  both engines before timing.
+
+| case | family | n | ours ns/op | NG ns/op | ratio | ours−empty | NG−empty | net ratio | instr ratio |
+|---|---|--:|--:|--:|--:|--:|--:|--:|--:|
+| empty_loop | controls | 30 | 6.6 | 10.3 | 0.64 | 0.0 | 0.0 | nan | 0.64 |
+| plain_call | controls | 30 | 23.0 | 44.8 | 0.51 | 16.4 | 34.5 | 0.47 | 0.59 |
+| method_call | controls | 30 | 38.8 | 48.3 | 0.80 | 32.2 | 38.0 | 0.85 | 0.85 |
+| index_loop_call | controls | 30 | 35.0 | 45.8 | 0.76 | 28.4 | 35.5 | 0.80 | 0.84 |
+| try_in_loop | exception | 30 | 7.9 | 13.2 | 0.60 | 1.3 | 2.9 | 0.46 | 0.57 |
+| try_in_callee | exception | 30 | 23.3 | 48.6 | 0.48 | 16.7 | 38.3 | 0.44 | 0.55 |
+| finally_in_callee | exception | 30 | 40.2 | 56.6 | 0.71 | 33.6 | 46.3 | 0.73 | 0.81 |
+| throw_catch | exception | 30 | 405.3 | 2382.3 | 0.17 | 398.7 | 2372.0 | 0.17 | 0.19 |
+| default_param | parameters | 30 | 41.3 | 66.9 | 0.62 | 34.7 | 56.6 | 0.61 | 0.69 |
+| destructured_param | parameters | 30 | 54.6 | 77.7 | 0.70 | 48.0 | 67.4 | 0.71 | 0.86 |
+| rest_param | parameters | 30 | 166.0 | 326.4 | 0.51 | 159.4 | 316.1 | 0.50 | 0.58 |
+| spread_call | parameters | 30 | 462.2 | 942.5 | 0.49 | 455.6 | 932.2 | 0.49 | 0.47 |
+| arguments_length | parameters | 30 | 134.0 | 292.7 | 0.46 | 127.4 | 282.3 | 0.45 | 0.53 |
+| arguments_loop | parameters | 30 | 435.5 | 370.4 | 1.18 | 428.9 | 360.1 | 1.19 | 1.25 |
+| bound_call | indirection | 30 | 366.8 | 61.7 | 5.94 | 360.2 | 51.4 | 7.01 | 4.76 |
+| call_js | indirection | 30 | 141.3 | 78.1 | 1.81 | 134.7 | 67.7 | 1.99 | 1.93 |
+| apply_array | indirection | 30 | 410.3 | 193.9 | 2.12 | 403.7 | 183.5 | 2.20 | 2.10 |
+| apply_arguments | indirection | 30 | 526.8 | 453.9 | 1.16 | 520.2 | 443.6 | 1.17 | 1.17 |
+| getter | accessors | 30 | 172.1 | 65.5 | 2.63 | 165.5 | 55.2 | 3.00 | 2.54 |
+| setter | accessors | 30 | 397.4 | 83.0 | 4.79 | 390.8 | 72.7 | 5.38 | 4.71 |
+| tagged_template | accessors | 30 | 86.5 | 50.2 | 1.72 | 79.9 | 39.9 | 2.00 | 1.59 |
+| super_method | classes | 30 | 562.8 | 113.3 | 4.97 | 556.2 | 103.0 | 5.40 | 3.73 |
+| derived_construct | classes | 30 | 1162.7 | 417.1 | 2.79 | 1156.1 | 406.8 | 2.84 | 2.50 |
+| base_construct | classes | 30 | 139.2 | 350.2 | 0.40 | 132.6 | 339.9 | 0.39 | 0.42 |
+| class_fields_construct | classes | 30 | 194.1 | 571.2 | 0.34 | 187.5 | 560.9 | 0.33 | 0.37 |
+| private_field_method | classes | 30 | 132.2 | 64.5 | 2.05 | 125.6 | 54.2 | 2.32 | 1.96 |
+| array_foreach | callbacks | 30 | 111.1 | 46.0 | 2.42 | 104.5 | 35.6 | 2.93 | 2.50 |
+| array_map | callbacks | 30 | 117.9 | 103.7 | 1.14 | 111.3 | 93.4 | 1.19 | 1.29 |
+| array_reduce | callbacks | 30 | 80.4 | 41.9 | 1.92 | 73.8 | 31.5 | 2.34 | 2.03 |
+| array_sort | callbacks | 30 | 241.7 | 225.8 | 1.07 | 235.1 | 215.5 | 1.09 | 1.14 |
+| closure_callback | callbacks | 30 | 369.9 | 643.5 | 0.57 | 363.3 | 633.2 | 0.57 | 0.62 |
+| generator_forof | suspension | 30 | 258.9 | 117.8 | 2.20 | 252.3 | 107.5 | 2.35 | 1.99 |
+| async_call | suspension | 30 | 2024.8 | 1922.0 | 1.05 | 2018.2 | 1911.7 | 1.06 | 0.87 |
+
 ## Reading
 
-- Plain, method and indexed calls, `throw`/`catch`, spread, `arguments.length`,
-  base and field construction, and closure callbacks are already faster than
-  QuickJS-NG.
-- The largest gaps are the forms that Stage P owns: `try` in a loop (44x
-  net), `try` and `finally` in a callee (6.5x, 7.2x), and default,
-  destructured and rest parameters (3.5x, 7.9x, 1.7x).
-- Stage C owns bound calls (7.2x), setters and getters (5.3x, 3.0x),
-  `super.m()` (5.2x), derived `new` (2.8x), `apply` of an array (2.2x) and
-  `f.call` (2.0x).
-- Stage I owns `forEach` and `reduce` (3.0x, 2.4x net); `map` and `sort` are
-  near parity.
-- Not owned by any T086 stage yet: private method calls (2.3x), generator
-  `for-of` (2.5x) and tagged templates (1.9x).
+- **Stage P closes every gap it owns and beats QuickJS-NG on all seven forms**:
+  `try_in_loop` `132.8 -> 7.9 ns/op` (`10.06x -> 0.60x`, net `44.22x -> 0.46x`),
+  `try_in_callee` `254.4 -> 23.3 ns/op` (`5.22x -> 0.48x`, net `6.47x -> 0.44x`),
+  `finally_in_callee` `339.1 -> 40.2 ns/op` (`5.99x -> 0.71x`, net `7.19x -> 0.73x`),
+  `throw_catch` `616.9 -> 405.3 ns/op` (`0.26x -> 0.17x`),
+  `default_param` `205.9 -> 41.3 ns/op` (`3.07x -> 0.62x`, net `3.53x -> 0.61x`),
+  `destructured_param` `536.5 -> 54.6 ns/op` (`6.90x -> 0.70x`, net `7.87x -> 0.71x`),
+  and `rest_param` `548.7 -> 166.0 ns/op` (`1.67x -> 0.51x`, net `1.71x -> 0.50x`).
+- Plain, method, and indexed controls keep identical instruction ratios (`0.59`,
+  `0.85`, `0.84` vs NG); `plain_call` is `23.0 ns/op` (`0.51x` NG).
+- Remaining gaps belong to Stage C (bound calls `7.01x` net, setters/getters
+  `5.38x`/`3.00x`, `super.m()` `5.40x`, derived `new` `2.84x`, `apply` array
+  `2.20x`, `call_js` `1.99x`), Stage I (`forEach` `2.93x`, `reduce` `2.34x`),
+  and non-T086 forms (private methods `2.32x`, generator `for-of` `2.35x`,
+  tagged templates `2.00x`).
