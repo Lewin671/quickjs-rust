@@ -1,6 +1,6 @@
 use crate::{
-    MapRef, RuntimeError, SetRef, Value, array::array_like_values_with_env, call_function,
-    is_truthy, property_value, to_number_with_env,
+    MapRef, RuntimeError, SetRef, Value, call_function, is_truthy, property_value,
+    to_number_with_env,
 };
 
 pub(super) enum SetRecord {
@@ -72,9 +72,12 @@ impl SetRecord {
             Self::Set(set) => Ok(set.values()),
             Self::Map(map) => Ok(map.entries().into_iter().map(|(key, _)| key).collect()),
             Self::SetLike { object, keys, .. } => {
-                let values =
-                    call_function((**keys).clone(), (**object).clone(), Vec::new(), env, false)?;
-                iterator_values(values, "Set-like keys", env)
+                let keys = KeysIterator::open(keys, object, env)?;
+                let mut values = Vec::new();
+                while let Some(value) = keys.step(env)? {
+                    values.push(value);
+                }
+                Ok(values)
             }
         }
     }
@@ -88,9 +91,14 @@ impl SetRecord {
             Self::Set(other) => Ok(other.values().into_iter().any(|value| set.has(&value))),
             Self::Map(map) => Ok(map.entries().into_iter().any(|(key, _)| set.has(&key))),
             Self::SetLike { object, keys, .. } => {
-                let values =
-                    call_function((**keys).clone(), (**object).clone(), Vec::new(), env, false)?;
-                iterator_has_value_in_set(values, set, env)
+                let keys = KeysIterator::open(keys, object, env)?;
+                while let Some(value) = keys.step(env)? {
+                    if set.has(&value) {
+                        keys.close(env)?;
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
             }
         }
     }
@@ -104,9 +112,14 @@ impl SetRecord {
             Self::Set(other) => Ok(other.values().into_iter().all(|value| set.has(&value))),
             Self::Map(map) => Ok(map.entries().into_iter().all(|(key, _)| set.has(&key))),
             Self::SetLike { object, keys, .. } => {
-                let values =
-                    call_function((**keys).clone(), (**object).clone(), Vec::new(), env, false)?;
-                iterator_all_values_in_set(values, set, env)
+                let keys = KeysIterator::open(keys, object, env)?;
+                while let Some(value) = keys.step(env)? {
+                    if !set.has(&value) {
+                        keys.close(env)?;
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
             }
         }
     }
@@ -147,34 +160,74 @@ impl SetRecord {
     }
 }
 
-fn iterator_all_values_in_set(
-    value: Value,
-    set: &SetRef,
-    env: &mut crate::context::Context<'_>,
-) -> Result<bool, RuntimeError> {
-    if !matches!(value.view(), crate::ValueView::Object(_)) {
-        return Ok(array_like_values_with_env(value, "Set-like keys", env)?
-            .into_iter()
-            .all(|value| set.has(&value)));
-    }
-    let next = property_value(value.clone(), "next", env)?;
-    if !crate::function::is_callable_value(&next) {
-        return Ok(array_like_values_with_env(value, "Set-like keys", env)?
-            .into_iter()
-            .all(|value| set.has(&value)));
+/// The iterator record of a set-like object's `keys()`.
+struct KeysIterator {
+    iterator: Value,
+    next: Value,
+}
+
+impl KeysIterator {
+    fn open(
+        keys: &Value,
+        object: &Value,
+        env: &mut crate::context::Context<'_>,
+    ) -> Result<Self, RuntimeError> {
+        let iterator = call_function(keys.clone(), object.clone(), Vec::new(), env, false)?;
+        require_object(&iterator, "Set-like keys result")?;
+        let next = property_value(iterator.clone(), "next", env)?;
+        Ok(Self { iterator, next })
     }
 
-    loop {
-        let step = call_function(next.clone(), value.clone(), Vec::new(), env, false)?;
-        let done = is_truthy(&property_value(step.clone(), "done", env)?);
-        if done {
-            return Ok(true);
+    /// The next key, or `None` once the iterator reports that it is done.
+    fn step(&self, env: &mut crate::context::Context<'_>) -> Result<Option<Value>, RuntimeError> {
+        if !crate::function::is_callable_value(&self.next) {
+            return Err(RuntimeError {
+                thrown: None,
+                message: "TypeError: Set-like keys next must be callable".to_owned(),
+            });
         }
-        if !set.has(&property_value(step, "value", env)?) {
-            close_iterator(value, env)?;
-            return Ok(false);
+        let step = call_function(
+            self.next.clone(),
+            self.iterator.clone(),
+            Vec::new(),
+            env,
+            false,
+        )?;
+        require_object(&step, "iterator result")?;
+        if is_truthy(&property_value(step.clone(), "done", env)?) {
+            return Ok(None);
         }
+        property_value(step, "value", env).map(Some)
     }
+
+    /// `IteratorClose` with a normal completion.
+    fn close(self, env: &mut crate::context::Context<'_>) -> Result<(), RuntimeError> {
+        let method = property_value(self.iterator.clone(), "return", env)?;
+        if matches!(
+            method.view(),
+            crate::ValueView::Undefined | crate::ValueView::Null
+        ) {
+            return Ok(());
+        }
+        if !crate::function::is_callable_value(&method) {
+            return Err(RuntimeError {
+                thrown: None,
+                message: "TypeError: iterator return must be callable".to_owned(),
+            });
+        }
+        let result = call_function(method, self.iterator, Vec::new(), env, false)?;
+        require_object(&result, "iterator return result")
+    }
+}
+
+fn require_object(value: &Value, what: &str) -> Result<(), RuntimeError> {
+    if value.is_object() {
+        return Ok(());
+    }
+    Err(RuntimeError {
+        thrown: None,
+        message: format!("TypeError: {what} must be an object"),
+    })
 }
 
 fn set_record_size(
@@ -196,76 +249,4 @@ fn set_record_size(
         });
     }
     Ok(integer_size)
-}
-
-fn iterator_has_value_in_set(
-    value: Value,
-    set: &SetRef,
-    env: &mut crate::context::Context<'_>,
-) -> Result<bool, RuntimeError> {
-    if !matches!(value.view(), crate::ValueView::Object(_)) {
-        return Ok(array_like_values_with_env(value, "Set-like keys", env)?
-            .into_iter()
-            .any(|value| set.has(&value)));
-    }
-    let next = property_value(value.clone(), "next", env)?;
-    if !crate::function::is_callable_value(&next) {
-        return Ok(array_like_values_with_env(value, "Set-like keys", env)?
-            .into_iter()
-            .any(|value| set.has(&value)));
-    }
-
-    loop {
-        let step = call_function(next.clone(), value.clone(), Vec::new(), env, false)?;
-        let done = is_truthy(&property_value(step.clone(), "done", env)?);
-        if done {
-            return Ok(false);
-        }
-        if set.has(&property_value(step, "value", env)?) {
-            close_iterator(value, env)?;
-            return Ok(true);
-        }
-    }
-}
-
-fn close_iterator(
-    iterator: Value,
-    env: &mut crate::context::Context<'_>,
-) -> Result<(), RuntimeError> {
-    let return_method = property_value(iterator.clone(), "return", env)?;
-    match return_method.view() {
-        crate::ValueView::Undefined => Ok(()),
-        _ if crate::function::is_callable_value(&return_method) => {
-            let _ = call_function(return_method, iterator, Vec::new(), env, false)?;
-            Ok(())
-        }
-        _ => Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: iterator return must be callable".to_owned(),
-        }),
-    }
-}
-
-fn iterator_values(
-    value: Value,
-    context: &str,
-    env: &mut crate::context::Context<'_>,
-) -> Result<Vec<Value>, RuntimeError> {
-    if !matches!(value.view(), crate::ValueView::Object(_)) {
-        return array_like_values_with_env(value, context, env);
-    }
-    let next = property_value(value.clone(), "next", env)?;
-    if !crate::function::is_callable_value(&next) {
-        return array_like_values_with_env(value, context, env);
-    }
-
-    let mut values = Vec::new();
-    loop {
-        let step = call_function(next.clone(), value.clone(), Vec::new(), env, false)?;
-        let done = is_truthy(&property_value(step.clone(), "done", env)?);
-        if done {
-            return Ok(values);
-        }
-        values.push(property_value(step, "value", env)?);
-    }
 }
