@@ -140,9 +140,8 @@ impl Compiler {
                     let exclusion = self.compile_object_binding_key(&property.key)?;
                     excluded.push(exclusion);
                     let prepared = self.prepare_binding_target(&property.binding, kind);
-                    self.emit(Op::LoadLocal(source_slot));
-                    self.load_object_binding_key(&property.key, &excluded);
-                    self.emit(Op::GetProp);
+                    let key = excluded.last().expect("the property's own key");
+                    self.emit_pattern_property_get(source_slot, key);
                     self.compile_binding_default(
                         property.default.as_ref(),
                         binding_inferred_name(&property.binding),
@@ -221,23 +220,39 @@ impl Compiler {
         }
     }
 
-    fn load_object_binding_key(
+    /// Reads one property of an object pattern's source. A key written as a
+    /// name is a named read like `source.key`, inline cache included.
+    pub(super) fn emit_pattern_property_get(
         &mut self,
-        key: &ObjectBindingPropertyKey,
-        excluded: &[ObjectRestExclusion],
+        source_slot: usize,
+        key: &ObjectRestExclusion,
     ) {
         match key {
-            ObjectBindingPropertyKey::Literal(key) => {
-                let key = self.const_slot(Value::string(crate::JsString::from_lexer_wtf16(key)));
+            ObjectRestExclusion::Literal(key) => {
+                let name = key.as_ascii().filter(|name| {
+                    name.starts_with(|c: char| !c.is_ascii_digit())
+                        && name
+                            .bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'$')
+                });
+                if let Some(name) = name {
+                    self.emit(Op::GetPropNamed {
+                        key: Rc::from(name),
+                        name: PropertyNameId::UNASSIGNED,
+                        cache: NamedPropertyCache::for_local(source_slot),
+                    });
+                    return;
+                }
+                let key = self.const_slot(Value::string(key.clone()));
+                self.emit(Op::LoadLocal(source_slot));
                 self.emit(Op::LoadConst(key));
             }
-            ObjectBindingPropertyKey::Computed(_) => {
-                let Some(ObjectRestExclusion::Local(slot)) = excluded.last() else {
-                    unreachable!("computed binding key should record a local exclusion");
-                };
+            ObjectRestExclusion::Local(slot) => {
+                self.emit(Op::LoadLocal(source_slot));
                 self.emit(Op::LoadLocal(*slot));
             }
         }
+        self.emit(Op::GetProp);
     }
 
     pub(super) fn compile_binding_uninitialized(

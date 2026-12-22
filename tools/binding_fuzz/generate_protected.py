@@ -146,9 +146,9 @@ class ProtectedGen:
                 return guard + f"continue {self.r.choice(loops)};"
         return f"t({self.expr(s)});"
 
-    def pattern(self, names):
-        """A binding pattern over `names`, with defaults reading other names."""
-        s = Scope("arrow", tuple(names))
+    def pattern(self, names, visible=None):
+        """A binding pattern over `names`, with defaults reading `visible`."""
+        s = Scope("arrow", tuple(visible or names))
         items = [name + (f" = {self.expr(s, 1)}" if self.chance(0.5) else "") for name in names]
         if self.chance(0.5):
             if self.chance(0.3):
@@ -239,11 +239,13 @@ class ProtectedGen:
         """Returns (source, bound names, call arguments)."""
         parts, names, arguments = [], [], []
         everything = [self.fresh("a") for _ in range(4)]
-        reader = Scope("plain", tuple(everything))
-        arrow = Scope("arrow", tuple(everything))
+        # Initializers see every name, or in half of the lists only bound ones.
+        ordered, all_names = self.chance(0.5), tuple(everything)
         plain = Scope("arrow", ())
         while everything and len(parts) < 3 and self.chance(0.8):
             k = self.r.randrange(6)
+            visible = (tuple(names) or ("undefined",)) if ordered else all_names
+            reader, arrow = Scope("plain", visible), Scope("arrow", visible)
             if k < 2 or len(everything) < 2:
                 names.append(everything.pop(0))
                 default = ""
@@ -256,7 +258,7 @@ class ProtectedGen:
             else:
                 used = [everything.pop(0), everything.pop(0)]
                 names += used
-                parts.append(self.pattern(used) + (self.r.choice([" = {}", " = []", " = [4, 5]"]) if self.chance(0.4) else ""))
+                parts.append(self.pattern(used, visible if ordered else used) + (self.r.choice([" = {}", " = []", " = [4, 5]"]) if self.chance(0.4) else ""))
                 arguments.append(self.source_value(plain))
         if self.chance(0.3) and everything:
             names.append(everything.pop(0))
