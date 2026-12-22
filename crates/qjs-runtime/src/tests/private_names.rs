@@ -551,3 +551,38 @@ fn private_method_is_not_writable() {
         "writing a private method should throw, got {result:?}"
     );
 }
+
+#[test]
+fn array_map_and_set_instances_carry_private_elements() {
+    let program = |base: &str| {
+        format!(
+            "class C extends {base} {{ \
+                 #f = 1; #m() {{ return this.#f + 10; }} \
+                 get #a() {{ return this.#f; }} set #a(v) {{ this.#f = v; }} \
+                 static has(o) {{ return #f in o && #m in o; }} \
+                 run() {{ this.#a = this.#m(); this.#f++; return this.#f; }} \
+             }} \
+             let c = new C(); \
+             [c.run(), C.has(c), C.has(new {base}()), Reflect.ownKeys(c).join('|')].join();"
+        )
+    };
+    for (base, keys) in [("Array", "length"), ("Map", ""), ("Set", "")] {
+        assert_eq!(
+            eval(&program(base)),
+            Ok(Value::string(format!("12,true,false,{keys}").into())),
+            "{base}"
+        );
+    }
+}
+
+#[test]
+fn returned_array_cannot_get_a_private_field_twice() {
+    let result = eval(
+        "let shared = []; class B { constructor() { return shared; } } \
+         class C extends B { #f = 1; } new C(); new C();",
+    );
+    assert!(
+        matches!(&result, Err(error) if error.message.contains("TypeError")),
+        "adding the same private field twice should throw, got {result:?}"
+    );
+}
