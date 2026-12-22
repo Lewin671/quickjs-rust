@@ -1,12 +1,13 @@
 //! Clean-frame pushes for calls that reach a JS function indirectly.
 //!
 //! `vm_call.rs` moves the arguments of `f(a, b)` from adjacent caller registers
-//! into the callee's window. A bound function, `Function.prototype.apply` and
-//! the forwarding natives find their arguments elsewhere, but the callee needs
-//! exactly the frame a direct call gives it. This module owns the one push they share,
-//! [`Vm::push_indirect_frame`]: the plan (`vm_call_fast.rs`) decides admission
-//! from what the callee needs, and the caller of the push says where each
-//! argument is, so no argument list is allocated.
+//! into the callee's window. A bound function, `Function.prototype.apply`, the
+//! forwarding natives and accessors (`vm/accessor_ops.rs`) find their arguments
+//! elsewhere, but the callee needs exactly the frame a direct call gives it.
+//! This module owns the one push they share, [`Vm::push_indirect_frame`]: the
+//! plan (`vm_call_fast.rs`) decides admission from what the callee needs, and
+//! the caller of the push says where each argument is, so no argument list is
+//! allocated.
 //!
 //! Resolution comes first and changes nothing: a call these helpers decline is
 //! still intact in its registers for the general path. Once the callee's window

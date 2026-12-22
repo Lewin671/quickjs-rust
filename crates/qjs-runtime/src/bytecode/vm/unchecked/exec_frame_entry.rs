@@ -692,9 +692,10 @@ pub(in crate::bytecode::vm) fn enter_fast_segment<
         cells_total_len,
         "storage.cells length changed during fast segment"
     );
+    // Every frame this segment pushed, and the callers it may have returned
+    // into; checking the whole stack would make deep recursion quadratic.
     debug_assert!(
-        storage
-            .frames
+        storage.frames[entry_idx.min(end_idx).saturating_sub(64)..]
             .iter()
             .all(|f| (f.flags & EXEC_TRANSIENT_FLAGS) == 0),
         "Phase-1 transient ExecFrame flags leaked past segment exit"

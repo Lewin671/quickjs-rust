@@ -82,7 +82,9 @@ first operation collects them (`bytecode/vm_call_lazy_args.rs`).
 A call that reaches a JS function through a bound function, or through `apply`
 with a dense array or an unmaterialized `arguments`, pushes the same clean
 frame, with each argument placed straight into the callee's registers
-(`bytecode/vm_call_indirect.rs`).
+(`bytecode/vm_call_indirect.rs`). JS getters and setters run on such a frame
+too when its return completes the property opcode: a getter into a plain
+register, a setter whose result is discarded (`bytecode/vm/accessor_ops.rs`).
 Host script and module evaluation establish
 a `StackPolicy` host stack anchor (`enter_host`); native/Proxy/getter/JSON/RegExp
 re-entry, loop backedges, `qjs-parser`, bytecode compilation, RegExp

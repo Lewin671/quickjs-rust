@@ -1,5 +1,6 @@
 //! Computed, named, and indexed property slow-path helpers for `Vm`.
 
+use super::accessor_ops::{PropertyRead, PropertyWrite};
 use super::{
     NO_REG, NamedPropertyCache, ObjectRef, OwnDataPropertyWrite, PropertyKey, RuntimeError, Value,
     Vm, array_index_from_number, get_property, get_property_key, set_property_key,
@@ -101,7 +102,7 @@ impl Vm<'_, '_> {
         &mut self,
         object: Value,
         key_value: Value,
-    ) -> Result<Value, RuntimeError> {
+    ) -> Result<PropertyRead, RuntimeError> {
         if object.is_nullish() {
             let object_name = if object.is_null() {
                 "null"
@@ -130,7 +131,7 @@ impl Vm<'_, '_> {
         {
             if let Some(elements) = (object).as_array() {
                 if let Some(value) = elements.direct_dense_index_value(index) {
-                    return Ok(value);
+                    return Ok(PropertyRead::Value(value));
                 }
                 if !elements.has_index(index)
                     && !elements.has_property_at_index(index)
@@ -139,18 +140,22 @@ impl Vm<'_, '_> {
                         .array_prototype_chain_has_index_hazard()
                         .unwrap_or(true)
                 {
-                    return Ok(Value::undefined());
+                    return Ok(PropertyRead::Value(Value::undefined()));
                 }
             }
             if let Some(object) = (object).as_object()
                 && crate::typed_array::is_typed_array_object(object)
             {
-                return Ok(crate::typed_array::integer_indexed_value(object, index));
+                return Ok(PropertyRead::Value(
+                    crate::typed_array::integer_indexed_value(object, index),
+                ));
             }
             if let Some(text) = (object).as_js_string()
                 && let Some(code_unit) = text.unit_at(index)
             {
-                return Ok(Value::string(crate::JsString::from_code_unit(code_unit)));
+                return Ok(PropertyRead::Value(Value::string(
+                    crate::JsString::from_code_unit(code_unit),
+                )));
             }
         }
         if let Some(name) = (key_value).as_js_string() {
@@ -159,58 +164,33 @@ impl Vm<'_, '_> {
                 && let crate::value::OwnDataPropertyRead::Data(value) =
                     receiver.own_data_property_read_string(name)
             {
-                return Ok(value);
+                return Ok(PropertyRead::Value(value));
             }
             if let Some(value) = self.try_direct_get_string(&object, name) {
-                return Ok(value);
+                return Ok(PropertyRead::Value(value));
             }
         }
         let key = self.coerce_property_key_cached(key_value)?;
         let value = if let Some(value) = self.try_direct_get(&object, &key) {
             value
         } else if let PropertyKey::String(key) = &key
-            && let Some(result) = self.try_direct_leaf_getter(&object, key)
+            && let Some(property) = Self::ordinary_js_getter(&object, key)
         {
-            result?
+            return self.read_accessor(property, object);
         } else {
             self.with_context(|env| get_property_key(object, &key, env))?
         };
-        Ok(value)
+        Ok(PropertyRead::Value(value))
     }
 
-    fn invoke_cached_accessor(
-        &mut self,
-        property: crate::Property,
-        receiver: Value,
-    ) -> Result<Value, RuntimeError> {
-        let Some((getter, _)) = property.into_accessor_parts() else {
-            return Ok(Value::undefined());
-        };
-        let Some(getter) = getter else {
-            return Ok(Value::undefined());
-        };
-        if let Some(func) = getter.as_function()
-            && func.native_entry.is_none()
-            && let Some(plan) =
-                super::super::vm_call_fast::frame_call_plan_if_admitted_for_argc(func, 0)
-        {
-            self.runtime
-                .stack_policy
-                .check_call_entry_in_realm(self.realm())?;
-            crate::diagnostics::count!(ordinary_call_attempts);
-            crate::diagnostics::count!(direct_leaf_frames);
-            return super::eval_shared_stack_direct_leaf(
-                getter,
-                receiver,
-                None,
-                &[],
-                self.runtime,
-                plan,
-                false,
-            );
-        }
-        self.with_context(|env| {
-            crate::function::call_function(getter, receiver, Vec::new(), env, false)
+    /// The accessor `key` resolves to on an ordinary object when its getter is
+    /// a JS function; native getters and exotic chains keep the full `[[Get]]`.
+    fn ordinary_js_getter(object: &Value, key: &crate::JsString) -> Option<crate::Property> {
+        Self::ordinary_accessor(object, key).filter(|property| {
+            property
+                .getter()
+                .and_then(Value::as_function)
+                .is_some_and(|getter| getter.bytecode.is_some())
         })
     }
 
@@ -220,14 +200,14 @@ impl Vm<'_, '_> {
         local_slot_reg: u16,
         name: &crate::property::atom::Atom,
         cache: &NamedPropertyCache,
-    ) -> Result<Value, RuntimeError> {
+    ) -> Result<PropertyRead, RuntimeError> {
         let key = name.js_string();
         let object = if local_slot_reg != NO_REG {
             let slot = local_slot_reg as usize;
             if (self.top_header().flags & super::super::frame_bank::LAZY_ARGUMENTS) != 0
                 && let Some(value) = self.try_read_lazy_arguments_named_cold(slot, key)
             {
-                return Ok(value);
+                return Ok(PropertyRead::Value(value));
             }
             let direct_eval_lookup =
                 self.direct_eval_with_stack() && self.current_bytecode().local_is_from_env(slot);
@@ -243,15 +223,15 @@ impl Vm<'_, '_> {
         } else {
             self.take_reg(obj_reg)
         };
-        self.get_named_prop_of_value_result(object, name, cache)
+        self.get_named_prop_of_value(object, name, cache)
     }
 
-    pub(in crate::bytecode) fn get_named_prop_of_value_result(
+    pub(in crate::bytecode) fn get_named_prop_of_value(
         &mut self,
         object: Value,
         name: &crate::property::atom::Atom,
         cache: &NamedPropertyCache,
-    ) -> Result<Value, RuntimeError> {
+    ) -> Result<PropertyRead, RuntimeError> {
         let key = name.js_string();
         if object.is_nullish() {
             let object_name = if object.is_null() {
@@ -267,45 +247,36 @@ impl Vm<'_, '_> {
             });
         }
         if let Some(value) = object.unconditional_named_js_hook(key) {
-            return Ok(value);
+            return Ok(PropertyRead::Value(value));
         }
         if let Some(receiver) = object.as_object()
             && receiver.is_typed_array_exotic()
             && key.eq_str("length")
             && let Some(value) = Self::cached_typed_array_length(&object, receiver, cache)
         {
-            return Ok(value);
+            return Ok(PropertyRead::Value(value));
         }
         if let Some(value) = cache.get_value(&object, None) {
-            return Ok(value);
+            return Ok(PropertyRead::Value(value));
         }
         if let Some(property) = cache.hot_mono_accessor(&object) {
-            return self.invoke_cached_accessor(property, object);
+            return self.read_accessor(property, object);
         }
         if let Some(outcome) = self.cached_get_named_miss_outcome(&object, name, cache) {
             return match outcome {
-                super::super::named_property_cache::ReadOutcome::Value(value) => Ok(value),
+                super::super::named_property_cache::ReadOutcome::Value(value) => {
+                    Ok(PropertyRead::Value(value))
+                }
                 super::super::named_property_cache::ReadOutcome::Accessor(property) => {
-                    self.invoke_cached_accessor(property, object)
+                    self.read_accessor(property, object)
                 }
             };
         }
-        if let Some(result) = self.try_direct_leaf_getter(&object, key) {
-            return result;
+        if let Some(property) = Self::ordinary_js_getter(&object, key) {
+            return self.read_accessor(property, object);
         }
         self.with_context(|env| get_property(object, key, env))
-    }
-
-    pub(in crate::bytecode) fn get_named_prop_of_value(
-        &mut self,
-        dst: u16,
-        object: Value,
-        name: &crate::property::atom::Atom,
-        cache: &NamedPropertyCache,
-    ) -> Result<(), RuntimeError> {
-        let value = self.get_named_prop_of_value_result(object, name, cache)?;
-        self.write_reg(dst, value);
-        Ok(())
+            .map(PropertyRead::Value)
     }
 
     pub(super) fn get_index_prop_value(
@@ -387,13 +358,12 @@ impl Vm<'_, '_> {
 
     pub(super) fn set_prop_values(
         &mut self,
-        dst: u16,
         object: Value,
         key_value: Value,
         value: Value,
         is_strict: bool,
         discard: bool,
-    ) -> Result<(), RuntimeError> {
+    ) -> Result<PropertyWrite, RuntimeError> {
         let array_index = match (key_value).view() {
             crate::ValueView::Number(number) => array_index_from_number(number),
             crate::ValueView::String(key) => crate::value::array_index_property_key_js(key),
@@ -403,10 +373,7 @@ impl Vm<'_, '_> {
             && let Some(elements) = (object).as_array()
             && elements.try_overwrite_dense_index(index, &value)
         {
-            if !discard {
-                self.write_reg(dst, value);
-            }
-            return Ok(());
+            return Ok(PropertyWrite::Done(value));
         }
         if let Some(index) = array_index
             && let Some(elements) = (object).as_array()
@@ -416,15 +383,14 @@ impl Vm<'_, '_> {
                 .array_prototype_chain_has_index_hazard()
                 .unwrap_or(true)
         {
-            if discard {
-                let wrote = elements.set(index, value);
-                debug_assert!(wrote);
+            let result = if discard {
+                Value::undefined()
             } else {
-                let wrote = elements.set(index, value.clone());
-                debug_assert!(wrote);
-                self.write_reg(dst, value);
-            }
-            return Ok(());
+                value.clone()
+            };
+            let wrote = elements.set(index, value);
+            debug_assert!(wrote);
+            return Ok(PropertyWrite::Done(result));
         }
         if let Some(number) = (key_value).as_number()
             && let Some(index) = array_index_from_number(number)
@@ -432,10 +398,7 @@ impl Vm<'_, '_> {
             && crate::typed_array::is_typed_array_object(typed_array)
         {
             self.set_typed_array_index(typed_array, index, &value, is_strict)?;
-            if !discard {
-                self.write_reg(dst, value);
-            }
-            return Ok(());
+            return Ok(PropertyWrite::Done(value));
         }
         if let Some(name) = (key_value).as_js_string()
             && let Some(target) = (object).as_object()
@@ -443,10 +406,7 @@ impl Vm<'_, '_> {
         {
             match target.write_existing_own_data_property_js(name, &value) {
                 OwnDataPropertyWrite::Written => {
-                    if !discard {
-                        self.write_reg(dst, value);
-                    }
-                    return Ok(());
+                    return Ok(PropertyWrite::Done(value));
                 }
                 OwnDataPropertyWrite::ReadOnly => {
                     if is_strict {
@@ -455,10 +415,7 @@ impl Vm<'_, '_> {
                             message: "TypeError: cannot set property".to_owned(),
                         });
                     }
-                    if !discard {
-                        self.write_reg(dst, value);
-                    }
-                    return Ok(());
+                    return Ok(PropertyWrite::Done(value));
                 }
                 OwnDataPropertyWrite::NeedsSlowPath => {}
             }
@@ -468,10 +425,7 @@ impl Vm<'_, '_> {
                     .result
                 {
                     OwnDataPropertyWrite::Written => {
-                        if !discard {
-                            self.write_reg(dst, value);
-                        }
-                        return Ok(());
+                        return Ok(PropertyWrite::Done(value));
                     }
                     OwnDataPropertyWrite::ReadOnly => {
                         if is_strict {
@@ -480,21 +434,23 @@ impl Vm<'_, '_> {
                                 message: "TypeError: cannot set property".to_owned(),
                             });
                         }
-                        if !discard {
-                            self.write_reg(dst, value);
-                        }
-                        return Ok(());
+                        return Ok(PropertyWrite::Done(value));
                     }
                     OwnDataPropertyWrite::NeedsSlowPath => {}
                 }
             }
         }
-        let key = self.coerce_property_key_cached(key_value)?;
-        let written = self.set_property_value(object, key, value, is_strict)?;
-        if !discard {
-            self.write_reg(dst, written);
+        if array_index.is_none()
+            && let Some(name) = (key_value).as_js_string()
+            && !self.is_global_object(&object)
+            && let Some(property) = Self::ordinary_accessor(&object, name)
+            && let Some(setter) = Self::admitted_setter(&property, &object)
+        {
+            return Ok(PropertyWrite::Setter(setter, value));
         }
-        Ok(())
+        let key = self.coerce_property_key_cached(key_value)?;
+        self.set_property_value(object, key, value, is_strict)
+            .map(PropertyWrite::Done)
     }
 
     pub(super) fn set_index_prop(

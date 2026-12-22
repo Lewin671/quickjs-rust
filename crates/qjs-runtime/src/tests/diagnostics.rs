@@ -371,3 +371,26 @@ fn applied_lists_push_direct_frames() {
     assert_eq!(counters.generic_call_frames, 0);
     assert_eq!(counters.nested_vm_constructions, 1);
 }
+
+/// Accessors run on frames of the VM that uses the property, except where the
+/// opcode still has work to do with the result.
+#[test]
+fn accessors_push_direct_frames() {
+    let run = |body: &str| {
+        let (_, counters) = counted(&format!(
+            "class O {{ get x() {{ return this.v; }} set x(v) {{ this.v = v; }} }}
+             function run(o) {{ var captured = 0; var read = () => captured; let s = 0;
+                 for (let i = 0; i < 20; i++) {{ {body} }} return s + read(); }}
+             run(new O());"
+        ));
+        assert_eq!(counters.generic_call_frames, 0, "{body}");
+        (
+            counters.direct_leaf_frames - 3,
+            counters.nested_vm_constructions,
+        )
+    };
+    assert_eq!(run("o.x = i; s += o.x;"), (40, 1));
+    let (frames, nested) = run("s = (o.x = i);");
+    assert_eq!(frames, 20);
+    assert!(nested >= 1);
+}

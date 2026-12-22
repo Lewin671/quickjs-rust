@@ -124,6 +124,8 @@ fn recursion_through_indirect_calls_ends_in_a_catchable_range_error() {
         "function f(n) { return f.apply(null, [n + 1]); } f(0);",
         "function f(n) { return f.apply(null, arguments); } f(0);",
         "function f(n) { return again.call(null, n + 1); } var again = f.bind(null); f(0);",
+        "var o = { get x() { return o.x; } }; return o.x;",
+        "var o = { set x(v) { o.x = v; } }; o.x = 1;",
     ] {
         let runtime = Runtime::with_options(RuntimeOptions {
             max_js_frames: 300,
@@ -144,4 +146,77 @@ fn recursion_through_indirect_calls_ends_in_a_catchable_range_error() {
         let result = realm.eval(&source).expect("caught");
         assert_eq!(result, Value::string("true,0,true,1".into()), "{body}");
     }
+}
+
+#[test]
+fn a_getter_result_reaches_every_kind_of_destination() {
+    check(
+        "var o = { n: 0, get x() { return ++this.n; } };
+         function plain() { let a; a = o.x; return a; }
+         function captured() { let a = 0; const read = () => a; a = o.x; return read(); }
+         function constant() { const c = 'c'; try { c = o.x; } catch (e) { return e.name + c; } }
+         function early() { try { z = o.x; let z; } catch (e) { return e.name; } }
+         function fused() { var k = 'x'; return o.x + 10 * o[k]; }
+         [plain(), captured(), constant(), early(), fused(), plain()].join();",
+        "1,2,TypeErrorc,ReferenceError,65,7",
+    );
+}
+
+#[test]
+fn an_assignment_through_a_setter_keeps_the_assigned_value() {
+    check(
+        "var o = { set x(v) { this.seen = v; return 'returned'; } };
+         function use(o) { var k = 'x'; var a = (o.x = 1); var b = (o[k] = 2); o.x = 3; return [a, b, o.seen]; }
+         var self = o; o = (o.x = 5);
+         [use(self), o, use(self)].join();",
+        "1,2,3,5,1,2,3",
+    );
+}
+
+#[test]
+fn cached_accessors_follow_changes_of_the_holder() {
+    check(
+        "var o = Object.create({ get x() { return 'a'; }, set x(v) { this.log += 'a' + v; } });
+         o.log = '';
+         function use() { o.x = 1; return o.x; }
+         var out = [use(), use()];
+         Object.setPrototypeOf(o, { get x() { return 'b'; }, set x(v) { this.log += 'b' + v; } });
+         out.push(use());
+         Object.defineProperty(o, 'x', { value: 'own', writable: true, configurable: true });
+         out.push(use(), o.log);
+         var once = { get x() { delete this.x; this.x = 'fixed'; return 'first'; } };
+         function read() { return once.x; }
+         out.push(read(), read());
+         out.join();",
+        "a,a,b,1,a1a1b1,first,fixed",
+    );
+}
+
+#[test]
+fn accessor_receivers_follow_the_accessors_strictness() {
+    check(
+        "Object.defineProperty(Number.prototype, 'loose',
+             { get() { return typeof this; }, set(v) { v.push(typeof this); } });
+         Object.defineProperty(Number.prototype, 'strict',
+             { get() { 'use strict'; return typeof this; }, set(v) { 'use strict'; v.push(typeof this); } });
+         var seen = [];
+         (1).loose = seen; (1).strict = seen;
+         [(1).loose, (1).strict, seen].join();",
+        "object,number,object,number",
+    );
+}
+
+#[test]
+fn an_accessors_error_is_caught_where_the_property_was_used() {
+    check(
+        "var o = { get g() { throw 'g'; }, set s(v) { throw v; } };
+         function run(i) {
+             var log = [];
+             try { log.push(o.g); } catch (e) { log.push(e); } finally { log.push('f'); }
+             try { o.s = i; } catch (e) { log.push(e); }
+             return log.join('');
+         }
+         [run(1), run(2)].join();",
+        "gf1,gf2",
+    );
 }
