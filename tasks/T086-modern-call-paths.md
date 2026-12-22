@@ -102,6 +102,12 @@ the `compare-qjs` fixtures `protected-region-*`, `parameter-prologue-semantics`,
   [overall-first rule](T022-performance-priority-controller.md#overall-first-acceptance-user-rule-2026-10-22).
   Overall gates: development, external, portfolio and held-out. Local gates:
   single broad, sentinel or external cases, reported and not blocking.
+- Predeclared 2026-12-22, before any run of the v9 cases on either engine:
+  Stage P targets `development/jsonata/transform`; Stage C targets
+  `development/zod/validate`; Stage I targets `development/lodash/transform`.
+  Implementation may start before the v9 queue exists, but each JSON plan is
+  frozen on the v9 base before its candidate is measured. If the v9 profile
+  does not back a target, the plan says so and uses the override mode.
 - Zero Test262 gaps, differential binding fuzz, Miri for `vm/unchecked`, and an
   independent review by a model other than the author.
 
