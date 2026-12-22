@@ -11,7 +11,8 @@
   Stage P Policy v9 acceptance record in
   [T086-stage-p-acceptance](diagnostics/T086-stage-p-acceptance.md) (plan
   [t086-stage-p.json](performance-units/t086-stage-p.json)).
-- Unresolved: Stages C and I. Stage P is merged by lead decision under the
+- Unresolved: Stage C, and the acceptance of Stage I
+  (`agent/t086-stage-i/claude`). Stage P is merged by lead decision under the
   overall-first rule; its frozen `decide` receipt stays `rejected` because
   `jsonata/transform` reached `0.980x`, not the predeclared `0.95x`.
 - Next action: review and accept Stage C layer C1
@@ -95,13 +96,23 @@ the `compare-qjs` fixtures `protected-region-*`, `parameter-prologue-semantics`,
 
 ### Stage I: one session per native iteration
 
-- Dense elements are read directly, without running JS. Before any access that
-  could run JS, the session unpins; every exit path unpins.
+- **One segment per loop.** A native loop is a state machine whose `step`
+  consumes the last result and writes the next arguments into the callee's
+  registers. It gets no `Context`, so it cannot run JS or move the frame stack,
+  and can therefore run inside the fast segment. Entering and committing a
+  segment, about 600 instructions, is paid once per loop, not per element.
+- Whatever may run JS (getter, proxy, conversion of a comparator's result)
+  leaves the session, which pops the frame; the owner does the work and runs the
+  loop on. A callback that misses finishes in the general VM and the next call
+  starts a new session, so nothing a cold operation changed is assumed.
 - Arguments a callback does not declare are not staged.
-- Not pinned: a sloppy callback with a primitive receiver (each call needs a
-  fresh wrapper), inline cells, lazy `arguments`.
-- Re-entry of a pinned frame skips setup that cannot have changed, but always
-  checks the interrupt flag and the realm binding generation.
+- Between two calls the result is moved out, the written registers are cleared
+  from the full range list, and the active cache, resume state and frame tail
+  are restored.
+- Not reused: frames with inline cells or lazy `arguments`, callees whose segment
+  promotes upvalues or globals, a sloppy callback with a primitive receiver that
+  uses `this`, a retained `with` scope, and any call under an armed interrupt
+  handler.
 
 ## Acceptance
 
@@ -144,3 +155,16 @@ the `compare-qjs` fixtures `protected-region-*`, `parameter-prologue-semantics`,
   parameters was lost after an unwind (`v0.1.5`, not `v0.1.3`), and an array
   pattern stepped an iterator that had already reported done (all three
   releases). Fixed in `v0.1.6`.
+- 2026-12-22: Stage I implemented on `agent/t086-stage-i/claude` (base
+  `27cf2dbc`). Instructions per element over 100 elements, loop included, base /
+  Stage I / NG:
+  `forEach` 945 / 274 / 340, `map` 1,026 / 307 / 790, `filter` 1,051 / 372 / 679,
+  `reduce` 970 / 300 / 396, `find` 989 / 322 / 386, comparator `sort` 3,455 /
+  1,993 / 2,772, typed array `forEach` 978 / 327 / 350, `Map` 930 / 264 / 279,
+  `Set` 1,195 / 245 / 261; a plain call 318 / 317 / 368.
+  Loops over fewer than about 20 elements still cost more than in NG because of
+  the fixed cost of a native method call: 2,590 against 1,010 instructions for a
+  one-element `forEach` (2,490 before). Fixed on the way, both older than T086:
+  `Map` and `Set` iteration ended early when the collection was emptied and
+  refilled during it, and `Array.from` read a whole array-like before the first
+  callback.
