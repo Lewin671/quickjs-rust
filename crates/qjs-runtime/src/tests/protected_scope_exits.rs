@@ -59,3 +59,22 @@ fn suspended_with_finalizers_keep_their_object_until_completion() {
     let crate::ValueOwned::Array(log) = (eval("var log=[];async function f(){with({x:'w'}){try{return 1;}finally{await 0;log.push(x);}}}f().then(v=>log.push(v));log;").unwrap()).into_owned() else { panic!("expected array") };
     assert_eq!(log.to_vec(), vec![text("w"), Value::number(1.0)]);
 }
+
+/// Every entry to a catch clause creates fresh parameter bindings, so a
+/// default that reads a later name is in its temporal dead zone even when an
+/// earlier iteration initialized that name.
+#[test]
+fn catch_pattern_bindings_are_uninitialized_on_every_entry() {
+    let source = "let out = []; \
+        for (let i = 0; i < 2; i++) { \
+          try { \
+            try { throw i === 0 ? [10, 20] : [undefined, 30]; } \
+            catch ([a = b, b]) { out.push(a + ':' + b); } \
+          } catch (e) { out.push(e.name); } \
+        } \
+        out.join();";
+    assert_eq!(
+        eval(source),
+        Ok(Value::string("10:20,ReferenceError".into()))
+    );
+}

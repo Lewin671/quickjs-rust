@@ -746,3 +746,13 @@ fn freezing_arguments_snapshots_and_severs_only_its_mapped_parameters() {
         Ok(Value::string("1,2,5".into()))
     );
 }
+
+/// Without a body `var` of the same name, a closure in a parameter initializer
+/// and the body share one parameter binding (ES2025 10.2.11 step 27).
+#[test]
+fn parameter_initializer_closure_sees_body_assignment() {
+    assert_eq!(
+        eval("function f(a, read = () => a) { a = 3; return read(); } f(1);"),
+        Ok(Value::number(3.0))
+    );
+}

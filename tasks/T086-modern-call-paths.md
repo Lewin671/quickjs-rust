@@ -42,49 +42,57 @@ so that portfolio can neither reward this work nor catch a regression in it.
 
 ## Target architecture
 
-One rule covers all stages: a call form leaves the fast segment only when it
-needs the host (allocation of dynamic scopes, suspension, throwing), never
-because of the shape of the call.
+One rule covers all stages: a call form pays for host work only when it needs
+the host (dynamic scopes, suspension, throwing), never because of the shape of
+the call. The design was reviewed by agy on 2026-12-22; its counterexamples are
+the `compare-qjs` fixtures `protected-region-*`, `parameter-prologue-semantics`,
+`indirect-call-semantics` and `native-iteration-callback-semantics`.
 
 ### Stage P: protected regions and parameter prologues on clean frames
 
-- **Static regions.** `try` regions nest statically, so a frame's handler
-  stack is a function of its pc. Entering and leaving a region does nothing at
-  run time. When an error, a `return` through a finalizer or an abrupt jump
-  needs handlers, the VM builds the `TryFrame` stack from the pc, runs the
-  existing unwinding algorithm once, and drops it.
-- The proof is per body and made at compile time. A body whose handler state is
-  not a function of its pc (`with`, class-key regions) keeps the run-time stack.
-- `return` inside a region that has an enclosing finalizer lowers to its own
-  opcode, so the hot `Return` gains no test.
-- **Catch and block bindings** that no closure can see and that every path
-  stores before reading count as initialized, as the non-TDZ proof already does
-  outside `try`; the proof gains exact exception edges.
-- **Parameter prologues.** Default, destructured and rest parameters run on a
-  template frame. `FunctionPrologueEnd` does no work unless the body has a
-  separate variable environment that something can observe.
-- Invariants: handler choice, finalizer order, completion values, TDZ errors,
-  generator resumption and error origins are unchanged.
+- **Static regions.** Lowering turns the exact `EnterTry`/`ExitTry` nesting
+  into a table of non-overlapping spans per handler: the protected span and the
+  catch span are separate entries, each with its handler, `catch_scope_active`
+  and base register. Code after an `ExitTry` is outside, even below the
+  region's `end` (iterator close and rethrow in `for-of` and destructuring).
+  Entering and leaving a span does nothing at run time.
+- Unwinding looks up `ip - 1`, because `pc` is committed after the faulting
+  instruction, including for a popped callee and a resumed `yield`. It builds
+  the `TryFrame` stack, runs the existing algorithm once, and drops it.
+- `with` and class-key bodies keep the run-time stack.
+- Running finalizers are data, not position: `finally_stack` stays. A finalizer
+  entered normally on a frame with no cold state, and no `using`, keeps none.
+- `return` with an enclosing finalizer lowers to its own opcode, so the hot
+  `Return` gains no test. A catch clause clears its bindings on entry.
+- The passes that read `EnterTry` (written ranges, must-init, static locals,
+  global isolation) read the table instead.
+- **Parameter prologues.** `FunctionPrologueEnd` is elided whenever nothing can
+  observe the separate variable environment. The raw-argument snapshot is
+  elided when no initializer can read a later parameter. Destructured and rest
+  parameters are admitted to templates; rest uses the raw argument tail.
 
-### Stage C: calls resolved inside the segment
+### Stage C: indirect calls on clean frames
 
-- Between two dispatch-loop runs, `DispatchSegment::run` gets one out-of-line
-  resolver for a missed instruction. It either pushes a frame or finishes the
-  operation, then re-enters the loop; otherwise the segment exits as today.
-  The dispatch loop gains no arm and no live value.
-- It covers bound targets, `call`/`apply` with a JS target, accessors,
-  `super` methods, and later derived construction.
-- Invariants: `ExecFrame` Invariant B7 (no growth inside a segment), the
-  `js_frames` limit, receiver coercion, observable argument-list reads.
+- C1, safe code only: bound targets, `apply` of a plain dense array, accessors
+  and `super` methods push a `CLEAN_SIMPLE` frame from the slow path instead of
+  a `ColdFrame`, an argument `Vec` or a nested host session.
+- C2, only if C1's numbers still justify it: an out-of-line resolver between
+  two dispatch-loop runs handles the hot subset without leaving the segment.
+  It changes no caller register before it commits. The dispatch loop gains no
+  arm and no live value.
+- An accessor frame returns into a plain register only; a destination that is
+  a local, and a setter used as an expression, keep today's path.
+- Derived construction stays in the slow path; it only loses its cold frame.
 
 ### Stage I: one session per native iteration
 
-- Array iteration methods use a pinned callback frame for the whole loop, as
-  `sort` does now, extended to any argument count.
-- Re-entry of a pinned frame skips work that cannot have changed since the
-  previous element.
-- Invariants: a callback that throws, suspends, exposes its frame or reaches
-  the interrupt check unpins before host code observes the frame.
+- Dense elements are read directly, without running JS. Before any access that
+  could run JS, the session unpins; every exit path unpins.
+- Arguments a callback does not declare are not staged.
+- Not pinned: a sloppy callback with a primitive receiver (each call needs a
+  fresh wrapper), inline cells, lazy `arguments`.
+- Re-entry of a pinned frame skips setup that cannot have changed, but always
+  checks the interrupt flag and the realm binding generation.
 
 ## Acceptance
 
@@ -97,7 +105,7 @@ because of the shape of the call.
 - Zero Test262 gaps, differential binding fuzz, Miri for `vm/unchecked`, and an
   independent review by a model other than the author.
 
-- [x] Callback register teardown fix (`e9b7bee2`, agy review, full gate and 358-case comparison).
+- [x] Callback register teardown fix (`e9b7bee2`, agy review, full gate and 356-case comparison).
 - [ ] `call-attribution` lane.
 - [ ] Policy v9 with `zod`, `jsonata` and held-out `mobx`.
 - [ ] Stage P.
