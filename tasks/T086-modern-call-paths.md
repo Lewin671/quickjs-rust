@@ -3,7 +3,7 @@
 - Status: active.
 - Implementation: partial. The callback register teardown fix is on `main`
   (`e9b7bee2`), and so is the `call-attribution` lane with its iMac baseline;
-  policy v9 is published (`1714cee0`); the runtime stages are in progress.
+  policy v9 is published (`1714cee0`); Stage P is merged (code `04887f78`).
 - Verified at: audit counters and instruction counts at `3de3bd31`, local
   arm64, directional only.
 - Evidence: tables below; iMac per-form baseline and Stage P attribution in
@@ -11,17 +11,19 @@
   Stage P Policy v9 acceptance record in
   [T086-stage-p-acceptance](diagnostics/T086-stage-p-acceptance.md) (plan
   [t086-stage-p.json](performance-units/t086-stage-p.json)).
-- Unresolved: Stage P awaits lead/user overall-first merge decision (`decide`
-  `rejected` solely on predeclared `jsonata/transform` `0.95` payoff while all
-  four overall gates, RSS and Test262 pass); Stages C and I remain open.
-- Next action: lead/user decision on merging Stage P under T022 overall-first;
-  then accept/proceed with Stages C and I.
+- Unresolved: Stages C and I. Stage P is merged by lead decision under the
+  overall-first rule; its frozen `decide` receipt stays `rejected` because
+  `jsonata/transform` reached `0.980x`, not the predeclared `0.95x`.
+- Next action: review and accept Stage C layer C1
+  (`agent/t086-stage-c/claude`, target `development/zod/validate`), then Stage I.
 
 ## Goal
 
-Every ordinary ES2015+ call form costs no more than QuickJS-NG, without slowing
-plain calls. Plain calls already win; the losses are forms that leave the fast
-segment, usually into a `ColdFrame`, on every execution.
+In `quickjs-rust` (this Rust ECMA-262 JavaScript interpreter), make every
+ordinary ES2015+ call form cost no more than the C reference JS engine
+(`QuickJS-NG`), without slowing plain calls. Plain calls already win; the losses
+are forms that leave the fast segment, usually into a `ColdFrame`, on every
+execution.
 
 ## Measured gap at `3de3bd31`
 
@@ -124,7 +126,8 @@ the `compare-qjs` fixtures `protected-region-*`, `parameter-prologue-semantics`,
 - [x] Policy v9 with `zod`, `jsonata` and held-out `mobx`: 89 selection and 10
   held-out cases, qualified without a repeat or a continuation
   ([record](diagnostics/T086-v9-qualification/README.md)).
-- [ ] Stage P.
+- [x] Stage P: development `0.965x`, external `0.986x`, portfolio `0.978x`,
+  held-out `0.965x`; target payoff missed, merged under overall-first.
 - [ ] Stage C.
 - [ ] Stage I.
 

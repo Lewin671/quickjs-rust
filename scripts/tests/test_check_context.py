@@ -55,10 +55,45 @@ class ContextCheckTests(unittest.TestCase):
         self.write("AGENTS.md", "line\n" * (limit + 1))
         self.assertTrue(any("AGENTS.md" in e and "budget" in e for e in self.errors()))
 
+    def test_byte_budgets_catch_single_line_log_stuffing(self):
+        self.assertEqual(set(check_context.BUDGETS), set(check_context.BYTE_BUDGETS))
+
+        # Entry document under line budget but over byte budget.
+        limit = check_context.BYTE_BUDGETS["docs/layout-policy-artifacts.md"]
+        self.write("docs/layout-policy-artifacts.md", "a" * (limit + 1) + "\n")
+        self.assertTrue(
+            any(
+                "docs/layout-policy-artifacts.md" in e and "bytes, budget" in e
+                for e in self.errors()
+            )
+        )
+        (self.root / "docs/layout-policy-artifacts.md").unlink()
+
+        # Active task under line budget but over byte budget.
+        task_limit = check_context.ACTIVE_TASK_BYTE_BUDGET
+        self.write("tasks/T001-example.md", RESUME + "\n" + "x" * task_limit + "\n")
+        self.assertTrue(
+            any(
+                "tasks/T001-example.md" in e and "bytes, budget" in e
+                for e in self.errors()
+            )
+        )
+        self.write("tasks/T001-example.md", RESUME)
+
+        # Design doc under line budget but over byte budget.
+        design_limit = check_context.DESIGN_BYTE_BUDGET
+        self.write("docs/design/sample.md", "# Sample\n" + "y" * design_limit + "\n")
+        self.assertTrue(
+            any(
+                "docs/design/sample.md" in e and "bytes, budget" in e
+                for e in self.errors()
+            )
+        )
+
     def test_archived_records_are_exempt_from_budget_and_links(self):
         self.write(
             "tasks/archive/T000-old.md",
-            "[gone](../../docs/removed.md)\n" + "line\n" * 5000,
+            "[gone](../../docs/removed.md)\n" + "line\n" * 5000 + "z" * 60000 + "\n",
         )
         self.write("tasks/README.md", "# Tasks\n\nT001-example.md T000-old.md\n")
         self.assertEqual(self.errors(), [])

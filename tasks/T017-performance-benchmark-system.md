@@ -24,9 +24,11 @@ Milestones and original assignment: `tasks/archive/T017-performance-benchmark-sy
 
 ## Goal
 
-Build a long-lived, reproducible candidate/base/QuickJS-NG benchmark platform
-whose evidence can eventually support conservative regression gates and public
-claims without coupling the Rust engine to the reference implementation.
+Build a long-lived, reproducible benchmark platform comparing compiled
+executables of `quickjs-rust` (this Rust ECMA-262 JavaScript interpreter,
+`candidate` and `base`) against the C reference JS engine (`QuickJS-NG`), so
+evidence can eventually support conservative regression gates and public claims
+without coupling the Rust engine to the reference implementation.
 
 The platform itself is described in `docs/benchmarking.md`. This file tracks
 only what is still owed.

@@ -1,9 +1,8 @@
 # Agent Instructions
 
-Authoritative rules for autonomous agents (Claude Code, Codex, or similar;
-`CLAUDE.md` is a symlink to this file). This file says what the rules are and
-where to start. Mechanics live in the documents it links; do not copy them
-here.
+Authoritative rules for autonomous agents (Claude Code, Codex, or similar; `CLAUDE.md`
+is a symlink to this file). This file states what the rules are and where to start;
+mechanics live in the linked documents—do not copy them here.
 
 ## Prime Directive
 
@@ -49,9 +48,8 @@ before runtime code is written, and the plan's attempt budget decides when it
 closes. For structural changes, define the target architecture and migration
 stages before coding.
 
-`tasks/archive/` is history: what was tried and observed at a named revision.
-Search it before repeating an experiment
-(`grep -rn -i "<mechanism>" tasks/`); do not treat it as current guidance.
+`tasks/archive/` is history: what was tried and observed at a named revision. Search it
+before repeating an experiment (`grep -rn -i "<mechanism>" tasks/`); not current guidance.
 
 ## Standard Commands
 
@@ -170,8 +168,7 @@ installed, report that clearly and do not fake test results.
 
 ## Context Rules
 
-The repository is the only memory a later session has. Keep it true and
-small.
+The repository is the only memory a later session has. Keep it true and small.
 
 - Every fact has one home. Instructions live here and in the runbooks;
   what exists now lives in `docs/architecture.md`, `docs/design/`, and module
@@ -199,7 +196,10 @@ small.
   plans, `docs/conformance/burndown.jsonl` records, and archived logs.
 - A module header says what the module owns and the invariant that keeps it
   correct. Dated measurements and priorities belong in task files.
-- `./scripts/check-context.py` enforces the mechanical part (document
+- Subagent and delegated benchmark handoffs keep raw runner streams, full policy
+  JSONs, and multi-stage logs in files on disk and return only concise conclusions
+  (commit/branch, pass/fail, key ratios, artifact paths) into conversation context.
+- `./scripts/check-context.py` enforces the mechanical part (line/byte
   budgets, links, resume blocks, indexes). If a stale document is outside the
   task boundary, name the file and topic in the final response.
 
@@ -261,9 +261,8 @@ For documentation-only changes: one clear audience, no duplication across
 documents, and `./scripts/check.sh` when scripts, Cargo files, or examples
 changed.
 
-When an LSP tool is available, prefer it over text search for semantic
-navigation (`findReferences`, `goToDefinition`, call hierarchy); fall back to
-`grep`/`glob` for plain-text searches.
+Prefer an LSP tool over text search for semantic navigation (`findReferences`,
+`goToDefinition`, call hierarchy); fall back to `grep`/`glob` for plain-text searches.
 
 If requirements are ambiguous, prefer a small reversible implementation and
 state the assumption. Ask for user input only when the ambiguity changes

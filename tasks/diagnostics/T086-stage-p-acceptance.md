@@ -171,3 +171,13 @@ Result: **PASS** — `13/13` cases within `1.10`, development geomean **`1.00142
   0.60x`, `try_in_callee` `5.22x -> 0.48x`, `finally_in_callee` `5.99x ->
   0.71x`, `throw_catch` `0.26x -> 0.17x`, `default_param` `3.07x -> 0.62x`,
   `destructured_param` `6.90x -> 0.70x`, `rest_param` `1.67x -> 0.51x`).
+
+## Lead merge decision (2026-12-22)
+
+The lead merges Stage P. The plan named the overall and local gates before the
+candidate was measured, and every overall gate, RSS and Test262 pass. The
+target missed its payoff (`0.9804x` against `0.95x`) but is not slower, which is
+the situation T069 was merged in. The `decide` receipt stays `rejected`; no
+threshold, target or plan was changed. Stage P does not explain the remaining
+`jsonata/transform` gap (`1.92x` QuickJS-NG): the profile puts `97.8%` of it in
+promise jobs and generator resumption, which no T086 stage covers.
