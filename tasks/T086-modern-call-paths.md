@@ -6,16 +6,22 @@
   policy v9 is published (`1714cee0`); Stage P is merged (code `04887f78`).
 - Verified at: audit counters and instruction counts at `3de3bd31`, local
   arm64, directional only.
-- Evidence: tables below; iMac per-form baseline and Stage P attribution in
-  [T086-call-attribution](diagnostics/T086-call-attribution/README.md);
+- Evidence: tables below; iMac per-form baseline, Stage P, and Stage C1
+  attribution in [T086-call-attribution](diagnostics/T086-call-attribution/README.md);
   Stage P Policy v9 acceptance record in
   [T086-stage-p-acceptance](diagnostics/T086-stage-p-acceptance.md) (plan
-  [t086-stage-p.json](performance-units/t086-stage-p.json)).
-- Unresolved: Stages C and I. Stage P is merged by lead decision under the
-  overall-first rule; its frozen `decide` receipt stays `rejected` because
-  `jsonata/transform` reached `0.980x`, not the predeclared `0.95x`.
-- Next action: review and accept Stage C layer C1
-  (`agent/t086-stage-c/claude`, target `development/zod/validate`), then Stage I.
+  [t086-stage-p.json](performance-units/t086-stage-p.json)); Stage C1 Policy v9
+  acceptance record in
+  [T086-stage-c1-acceptance](diagnostics/T086-stage-c1-acceptance.md) (plan
+  [t086-stage-c1.json](performance-units/t086-stage-c1.json)).
+- Unresolved: Stage C1 (`agent/t086-stage-c/claude`, `a78c8d0e`) awaits
+  lead/user overall-first merge decision (`decide` `rejected` solely on
+  predeclared `zod/validate` `0.95` payoff at `0.9860x` while all four overall
+  gates, RSS and Test262 pass); Stage C2 (if warranted) and Stage I remain open.
+  Stage P is merged by lead decision under the overall-first rule; its frozen
+  `decide` receipt stays `rejected` (`jsonata/transform` `0.980x` vs `0.95x`).
+- Next action: lead/user decision on merging Stage C1 under T022 overall-first
+  (and whether to proceed with C2), then Stage I.
 
 ## Goal
 
