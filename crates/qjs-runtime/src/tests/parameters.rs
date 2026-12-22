@@ -756,3 +756,17 @@ fn parameter_initializer_closure_sees_body_assignment() {
         Ok(Value::number(3.0))
     );
 }
+
+#[test]
+fn array_patterns_do_not_step_an_exhausted_iterator() {
+    assert_eq!(
+        eval(
+            "let calls = 0, source = { [Symbol.iterator]() { return this }, \
+               next() { calls++; return { done: calls > 1, value: calls } } }; \
+             let result = (function ([a, b, , c = 'd', ...rest]) { \
+               return [a, b, c, rest.length].join() })(source); \
+             result + '/' + calls"
+        ),
+        Ok(Value::string("1,,d,0/2".into()))
+    );
+}

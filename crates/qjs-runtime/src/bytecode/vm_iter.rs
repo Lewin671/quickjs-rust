@@ -89,6 +89,18 @@ impl Vm<'_, '_> {
         done_slot: usize,
     ) -> Result<(), RuntimeError> {
         let fast_done = self.active.fast_assign_slot_hot(done_slot);
+        let exhausted = if fast_done {
+            self.regs()[done_slot].as_boolean()
+        } else {
+            self.load_local(done_slot)?.as_boolean()
+        };
+        // A pattern with elements left asks again; the iterator must not hear
+        // of it. (Stepping an exhausted built-in, as the inline path does, is
+        // not observable.)
+        if exhausted == Some(true) {
+            self.write_reg(dst, Value::undefined());
+            return Ok(());
+        }
         if fast_done {
             store_bool_slot(&mut self.regs_mut()[done_slot], true);
         } else {
