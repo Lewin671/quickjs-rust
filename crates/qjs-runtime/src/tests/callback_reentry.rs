@@ -312,3 +312,23 @@ fn wide_callback_frames_leave_no_values_for_the_next_callback() {
         assert_eq!(eval_script(&source), Ok(Value::boolean(true)), "{invoke}");
     }
 }
+
+/// Popping a callee reloads the caller's initialized-binding mask. A
+/// host-entered frame with inline captured cells packs that mask beside its cell
+/// base, so the packed word is not the plain mask.
+#[test]
+fn host_entered_frames_with_captured_cells_keep_their_initialized_lexicals() {
+    let setup = "function cold({ a }) { return a; } \
+         function s() { let ft = 5; let c = 1; const g = () => c; cold({ a: 1 }); return ft + g(); }";
+    for invoke in [
+        "s.call(null);",
+        "[0].map(s)[0];",
+        "({ get p() { return s(); } }).p;",
+    ] {
+        assert_eq!(
+            eval_script(&format!("{setup} {invoke}")),
+            Ok(Value::number(6.0)),
+            "{invoke}"
+        );
+    }
+}

@@ -1422,7 +1422,11 @@ impl<'a> Vm<'a, '_> {
             let tpl = bc
                 .frame_template()
                 .expect("CLEAN_SIMPLE frame has FrameTemplate");
-            if header.aux_or_written() == tpl.local_init_mask as u32 {
+            // `aux_or_written` carries the init mask only without inline cells;
+            // with them the live mask is packed beside the cell base.
+            if (header.flags & HAS_INLINE_CELLS) == 0
+                && header.aux_or_written() == tpl.local_init_mask as u32
+            {
                 let upv_flags = header.flags & (READONLY_UPVALUES | DIRECT_MUTABLE_UPVALUES);
                 let (initialized_mutable_slots, realm_binding_slots) = if upv_flags == 0 {
                     (tpl.cell_init_mutable_mask, 0_u128)
