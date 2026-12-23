@@ -276,9 +276,10 @@ pub(in crate::bytecode::vm) const fn op_spec(op: RegOp) -> OpSpec {
         RegOp::GetPropNamed | RegOp::GetMethodNamed => {
             OpSpec::new(F::Reg, F::OptReg, F::RegIfBIsNoReg, I::NamedGetSite, false)
         }
-        RegOp::GetThisPropNamed | RegOp::GetThisMethodNamed => {
-            OpSpec::new(F::Reg, F::Other, F::Other, I::NamedGetSite, false)
-        }
+        RegOp::GetThisPropNamed
+        | RegOp::GetThisMethodNamed
+        | RegOp::SuperGet
+        | RegOp::SuperMethod => OpSpec::new(F::Reg, F::Other, F::Other, I::NamedGetSite, false),
         RegOp::SetPropNamed => OpSpec::new(F::Other, F::OptReg, F::Reg, I::NamedSetSite, false),
         RegOp::GetProp => OpSpec::new(F::Reg, F::Reg, F::Reg, I::Other, false),
         RegOp::SetProp => OpSpec::new(
@@ -396,12 +397,10 @@ pub(in crate::bytecode::vm) const fn op_spec(op: RegOp) -> OpSpec {
         | RegOp::BeginClass
         | RegOp::DefineClassElement
         | RegOp::FinishClass
-        | RegOp::SuperGet
         | RegOp::SuperReference
         | RegOp::SuperGetComputed
         | RegOp::SuperSet
         | RegOp::SuperSetComputed
-        | RegOp::SuperMethod
         | RegOp::SuperMethodComputed
         | RegOp::Typeof
         | RegOp::ToString

@@ -132,9 +132,9 @@ pub(crate) fn native_array_from(
         .get(2)
         .cloned()
         .unwrap_or(Value::undefined());
-    let mapping = match map_fn.into_owned() {
-        crate::ValueOwned::Undefined => None,
-        crate::ValueOwned::Function(f) => Some(Value::function(f)),
+    let mapping = match map_fn.view() {
+        crate::ValueView::Undefined => None,
+        _ if crate::function::is_callable_value(&map_fn) => Some(map_fn),
         _ => {
             return Err(RuntimeError {
                 thrown: None,
@@ -164,9 +164,9 @@ pub(crate) fn native_array_from_async(
         .get(2)
         .cloned()
         .unwrap_or(Value::undefined());
-    let mapping = match map_fn.into_owned() {
-        crate::ValueOwned::Undefined => None,
-        crate::ValueOwned::Function(f) => Some(Value::function(f)),
+    let mapping = match map_fn.view() {
+        crate::ValueView::Undefined => None,
+        _ if crate::function::is_callable_value(&map_fn) => Some(map_fn),
         _ => {
             return array_from_async_rejected(
                 RuntimeError {
@@ -239,7 +239,7 @@ fn array_from_values(
             }
             array_from_iterable_result(items, iterator_method, mapping, this_arg, constructor, env)
         }
-        crate::ValueView::Function(_) => {
+        _ if crate::function::is_callable_value(&iterator_method) => {
             array_from_iterable_result(items, iterator_method, mapping, this_arg, constructor, env)
         }
         _ => Err(RuntimeError {
@@ -329,7 +329,7 @@ fn array_from_async_start_result(
             None => Value::array(ArrayRef::new(env.realm(), Vec::new())),
         };
         let next = property_value(iterator.clone(), "next", env)?;
-        if !matches!(next.view(), crate::ValueView::Function(_)) {
+        if !crate::function::is_callable_value(&next) {
             return Err(RuntimeError {
                 thrown: None,
                 message: "TypeError: Array.fromAsync iterator next method is not callable"
@@ -385,16 +385,11 @@ fn array_from_async_iterator(
             &PropertyKey::Symbol(async_iterator_symbol),
             env,
         )?;
-        match method.into_owned() {
-            crate::ValueOwned::Undefined | crate::ValueOwned::Null => {}
-            crate::ValueOwned::Function(f) => {
-                let iterator = call_function(Value::function(f), items, Vec::new(), env, false)?;
-                if !matches!(
-                    iterator.view(),
-                    crate::ValueView::Object(_)
-                        | crate::ValueView::Array(_)
-                        | crate::ValueView::Function(_)
-                ) {
+        match method.view() {
+            crate::ValueView::Undefined | crate::ValueView::Null => {}
+            _ if crate::function::is_callable_value(&method) => {
+                let iterator = call_function(method, items, Vec::new(), env, false)?;
+                if !iterator.is_object() {
                     return Err(RuntimeError {
                         thrown: None,
                         message: "TypeError: async iterator method must return an object"
@@ -419,10 +414,10 @@ fn array_from_async_iterator(
         }
         None => Value::undefined(),
     };
-    match iterator_method.into_owned() {
-        crate::ValueOwned::Undefined | crate::ValueOwned::Null => Ok(None),
-        crate::ValueOwned::Function(f) => {
-            let sync_iterator = call_function(Value::function(f), items, Vec::new(), env, false)?;
+    match iterator_method.view() {
+        crate::ValueView::Undefined | crate::ValueView::Null => Ok(None),
+        _ if crate::function::is_callable_value(&iterator_method) => {
+            let sync_iterator = call_function(iterator_method, items, Vec::new(), env, false)?;
             crate::async_generator::create_async_from_sync_iterator(sync_iterator, env).map(Some)
         }
         _ => Err(RuntimeError {
@@ -787,7 +782,7 @@ fn array_from_async_close_iterator(
     let Ok(return_method) = property_value(iterator.clone(), "return", env) else {
         return;
     };
-    if matches!(return_method.view(), crate::ValueView::Function(_)) {
+    if crate::function::is_callable_value(&return_method) {
         let _ = call_function(return_method, iterator, Vec::new(), env, false);
     }
 }

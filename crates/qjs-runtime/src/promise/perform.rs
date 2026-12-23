@@ -90,7 +90,7 @@ fn perform<H: ElementHandler>(
 ) -> Result<(), RuntimeError> {
     // promiseResolve = ? Get(C, "resolve"); if not callable, throw TypeError.
     let promise_resolve = property_value(this_value.clone(), "resolve", env)?;
-    if !matches!(promise_resolve.view(), crate::ValueView::Function(_)) {
+    if !crate::function::is_callable_value(&promise_resolve) {
         return Err(RuntimeError {
             thrown: None,
             message: format!("TypeError: {context_label} resolve is not callable"),
@@ -104,7 +104,7 @@ fn perform<H: ElementHandler>(
     // iteratorRecord = ? GetIterator(iterable, sync).
     let iterator = get_iterator(iterable, context_label, env)?;
     let next = property_value(iterator.clone(), "next", env)?;
-    if !matches!(next.view(), crate::ValueView::Function(_)) {
+    if !crate::function::is_callable_value(&next) {
         return Err(RuntimeError {
             thrown: None,
             message: format!("TypeError: {context_label} iterator next is not callable"),
@@ -184,7 +184,7 @@ fn get_iterator(
     };
     let method =
         crate::property_value_key(iterable.clone(), &PropertyKey::Symbol(iterator_symbol), env)?;
-    if !matches!(method.view(), crate::ValueView::Function(_)) {
+    if !crate::function::is_callable_value(&method) {
         return Err(RuntimeError {
             thrown: None,
             message: format!("TypeError: {context_label} argument is not iterable"),
@@ -219,7 +219,7 @@ fn iterator_close_on_error(
     ) {
         return error;
     }
-    if !matches!(return_method.view(), crate::ValueView::Function(_)) {
+    if !crate::function::is_callable_value(&return_method) {
         // Per spec a non-callable, non-undefined return is a TypeError, but the
         // original abrupt completion takes precedence, so it is discarded.
         return error;

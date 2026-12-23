@@ -50,7 +50,7 @@ pub(crate) fn native_regexp_prototype_replace(
         .get(1)
         .cloned()
         .unwrap_or(Value::undefined());
-    let replacement = if matches!(replace_value.view(), crate::ValueView::Function(_)) {
+    let replacement = if crate::function::is_callable_value(&replace_value) {
         Replacement::Function(Box::new(replace_value))
     } else {
         Replacement::String(to_js_string_with_env(replace_value, env)?)

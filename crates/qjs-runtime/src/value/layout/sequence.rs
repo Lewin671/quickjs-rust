@@ -107,7 +107,7 @@ impl DataSequence {
             if let Some(index) = matches {
                 if let Some(pair) = property.shared_accessors() {
                     accessors
-                        .get_or_insert_with(|| Box::new(HashMap::new()))
+                        .get_or_insert_with(Box::default)
                         .insert(values.len() as u32, pair);
                     values.push(Value::undefined());
                 } else {

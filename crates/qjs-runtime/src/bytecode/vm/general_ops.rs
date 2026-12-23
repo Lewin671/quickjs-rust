@@ -778,14 +778,14 @@ impl Vm<'_, '_> {
     }
 
     #[inline]
-    fn write_dst_or_assign(
+    pub(super) fn write_dst_or_assign(
         &mut self,
         dst: u16,
         value: Value,
         assign_dst: bool,
     ) -> Result<(), RuntimeError> {
         if assign_dst {
-            if dst < 128 && (self.active.fast_assign_locals & (1_u128 << dst)) != 0 {
+            if self.is_plain_assignable_local(dst) {
                 self.write_reg(dst, value);
                 crate::diagnostics::count!(authoritative_assign_local_hits);
             } else {
@@ -809,7 +809,7 @@ impl Vm<'_, '_> {
         local_slot_reg: u16,
         site: &NamedGetSite,
         flags: u8,
-    ) -> Result<(), RuntimeError> {
+    ) -> Result<Option<FrameExit>, RuntimeError> {
         let assign_dst = (flags & FLAG_DST_ASSIGN_LOCAL) != 0;
         let result = code
             .linked_property_name(self.realm().atoms(), site.name)
@@ -817,10 +817,10 @@ impl Vm<'_, '_> {
                 debug_assert_eq!(atom.js_string(), &site.js_key);
                 self.get_named_prop_value(obj_reg, local_slot_reg, &atom, &site.cache)
             });
-        if let Some(value) = self.handle_runtime_result(result)? {
-            self.write_dst_or_assign(dst, value, assign_dst)?;
-        }
-        Ok(())
+        let Some(read) = self.handle_runtime_result(result)? else {
+            return Ok(None);
+        };
+        self.settle_property_read(dst, read, assign_dst)
     }
 
     #[inline(never)]
@@ -830,11 +830,11 @@ impl Vm<'_, '_> {
         dst: u16,
         site: &NamedGetSite,
         flags: u8,
-    ) -> Result<(), RuntimeError> {
+    ) -> Result<Option<FrameExit>, RuntimeError> {
         let assign_dst = (flags & FLAG_DST_ASSIGN_LOCAL) != 0;
         let this_res = self.this_value();
         let Some(object) = self.handle_runtime_result(this_res)? else {
-            return Ok(());
+            return Ok(None);
         };
         if (object).is_string()
             && site.is_non_index
@@ -842,18 +842,18 @@ impl Vm<'_, '_> {
             && let Some(value) = site.cache.get(proto)
         {
             self.write_dst_or_assign(dst, value, assign_dst)?;
-            return Ok(());
+            return Ok(None);
         }
         let result = code
             .linked_property_name(self.realm().atoms(), site.name)
             .and_then(|atom| {
                 let _ = &site.js_key;
-                self.get_named_prop_of_value_result(object, &atom, &site.cache)
+                self.get_named_prop_of_value(object, &atom, &site.cache)
             });
-        if let Some(value) = self.handle_runtime_result(result)? {
-            self.write_dst_or_assign(dst, value, assign_dst)?;
-        }
-        Ok(())
+        let Some(read) = self.handle_runtime_result(result)? else {
+            return Ok(None);
+        };
+        self.settle_property_read(dst, read, assign_dst)
     }
 
     #[inline(never)]
@@ -862,10 +862,10 @@ impl Vm<'_, '_> {
         code: &Bytecode,
         dst: u16,
         site: &NamedGetSite,
-    ) -> Result<(), RuntimeError> {
+    ) -> Result<Option<FrameExit>, RuntimeError> {
         let this_res = self.this_value();
         let Some(object) = self.handle_runtime_result(this_res)? else {
-            return Ok(());
+            return Ok(None);
         };
         let recv_copy = crate::bytecode::vm_bindings::clone_local_value(&object);
         self.write_reg(dst, recv_copy);
@@ -875,13 +875,15 @@ impl Vm<'_, '_> {
             && let Some(value) = site.cache.get(proto)
         {
             self.write_reg(dst + 1, value);
-            return Ok(());
+            return Ok(None);
         }
         let result = code
             .linked_property_name(self.realm().atoms(), site.name)
-            .and_then(|atom| self.get_named_prop_of_value(dst + 1, object, &atom, &site.cache));
-        self.handle_runtime_result(result)?;
-        Ok(())
+            .and_then(|atom| self.get_named_prop_of_value(object, &atom, &site.cache));
+        let Some(read) = self.handle_runtime_result(result)? else {
+            return Ok(None);
+        };
+        self.settle_property_read(dst + 1, read, false)
     }
 
     #[inline(never)]
@@ -892,7 +894,7 @@ impl Vm<'_, '_> {
         recv_reg: u16,
         local_slot_reg: u16,
         site: &NamedGetSite,
-    ) -> Result<(), RuntimeError> {
+    ) -> Result<Option<FrameExit>, RuntimeError> {
         let (object, callee_dst) = if local_slot_reg != crate::bytecode::reg_code::NO_REG {
             let slot = local_slot_reg as usize;
             let load_res = if self.direct_eval_with_stack()
@@ -904,7 +906,7 @@ impl Vm<'_, '_> {
                 self.load_local(slot)
             };
             let Some(val) = self.handle_runtime_result(load_res)? else {
-                return Ok(());
+                return Ok(None);
             };
             let recv_copy = crate::bytecode::vm_bindings::clone_local_value(&val);
             self.write_reg(dst, recv_copy);
@@ -921,13 +923,15 @@ impl Vm<'_, '_> {
             && let Some(value) = site.cache.get(proto)
         {
             self.write_reg(callee_dst, value);
-            return Ok(());
+            return Ok(None);
         }
         let result = code
             .linked_property_name(self.realm().atoms(), site.name)
-            .and_then(|atom| self.get_named_prop_of_value(callee_dst, object, &atom, &site.cache));
-        self.handle_runtime_result(result)?;
-        Ok(())
+            .and_then(|atom| self.get_named_prop_of_value(object, &atom, &site.cache));
+        let Some(read) = self.handle_runtime_result(result)? else {
+            return Ok(None);
+        };
+        self.settle_property_read(callee_dst, read, false)
     }
 
     #[inline(never)]
@@ -1019,7 +1023,7 @@ impl Vm<'_, '_> {
         obj_reg: u16,
         key_reg: u16,
         flags: u8,
-    ) -> Result<(), RuntimeError> {
+    ) -> Result<Option<FrameExit>, RuntimeError> {
         let obj_is_local = (flags & 0x01) != 0;
         let key_is_local = (flags & 0x02) != 0;
         let assign_dst = (flags & 0x80) != 0;
@@ -1043,7 +1047,7 @@ impl Vm<'_, '_> {
                 assign_dst,
             )?
         {
-            return Ok(());
+            return Ok(None);
         }
         if (!obj_is_local || obj_fast_local) && (!key_is_local || key_fast_local) {
             let direct = {
@@ -1071,20 +1075,8 @@ impl Vm<'_, '_> {
                 }
             };
             if let Some(value) = direct {
-                if assign_dst {
-                    if dst < 128 && (self.active.fast_assign_locals & (1_u128 << dst)) != 0 {
-                        self.write_reg(dst, value);
-                        crate::diagnostics::count!(authoritative_assign_local_hits);
-                    } else {
-                        let res = self.eval_assign_local_op(dst as usize, value);
-                        if self.handle_runtime_result(res)?.is_some() {
-                            self.populate_local_global_store_cache(dst as usize);
-                        }
-                    }
-                } else {
-                    self.write_reg(dst, value);
-                }
-                return Ok(());
+                self.write_dst_or_assign(dst, value, assign_dst)?;
+                return Ok(None);
             }
         }
         let result = (|| {
@@ -1110,22 +1102,12 @@ impl Vm<'_, '_> {
                     v
                 }
             };
-            let value = self.get_prop_values(object, key_value)?;
-            if assign_dst {
-                if dst < 128 && (self.active.fast_assign_locals & (1_u128 << dst)) != 0 {
-                    self.write_reg(dst, value);
-                    crate::diagnostics::count!(authoritative_assign_local_hits);
-                } else {
-                    self.eval_assign_local_op(dst as usize, value)?;
-                    self.populate_local_global_store_cache(dst as usize);
-                }
-            } else {
-                self.write_reg(dst, value);
-            }
-            Ok(())
+            self.get_prop_values(object, key_value)
         })();
-        self.handle_runtime_result(result)?;
-        Ok(())
+        let Some(read) = self.handle_runtime_result(result)? else {
+            return Ok(None);
+        };
+        self.settle_property_read(dst, read, assign_dst)
     }
 
     #[inline(never)]
@@ -1136,7 +1118,7 @@ impl Vm<'_, '_> {
         val_reg: u16,
         imm: u32,
         flags: u8,
-    ) -> Result<(), RuntimeError> {
+    ) -> Result<Option<FrameExit>, RuntimeError> {
         let is_strict = (flags & FLAG_SET_STRICT) != 0;
         let obj_is_local = (flags & FLAG_SET_OBJ_LOCAL) != 0;
         let key_is_local = (flags & FLAG_SET_KEY_LOCAL) != 0;
@@ -1158,10 +1140,12 @@ impl Vm<'_, '_> {
                 Some(v) => v,
                 None => self.eval_load_local_op(val_reg as usize)?,
             };
-            self.set_prop_values(dst, object, key_value, value, is_strict, discard)
+            self.set_prop_values(object, key_value, value, is_strict, discard)
         })();
-        self.handle_runtime_result(result)?;
-        Ok(())
+        let Some(write) = self.handle_runtime_result(result)? else {
+            return Ok(None);
+        };
+        self.settle_property_write(dst, write, discard)
     }
 
     #[inline(never)]
@@ -1190,7 +1174,7 @@ impl Vm<'_, '_> {
         name: PropertyNameId,
         cache: Option<&NamedPropertyCache>,
         flags: u8,
-    ) -> Result<(), RuntimeError> {
+    ) -> Result<Option<FrameExit>, RuntimeError> {
         let is_strict = (flags & 0x01) != 0;
         let obj_is_local = (flags & 0x02) != 0;
         let obj_is_this = (flags & 0x04) != 0;
@@ -1213,12 +1197,10 @@ impl Vm<'_, '_> {
             let atom = code.linked_property_name(self.realm().atoms(), name)?;
             self.set_named_prop(object, value, key_str, &atom, cache, is_strict)
         })();
-        if let Some(written) = self.handle_runtime_result(result)?
-            && !discard
-        {
-            self.write_reg(dst, written);
-        }
-        Ok(())
+        let Some(write) = self.handle_runtime_result(result)? else {
+            return Ok(None);
+        };
+        self.settle_property_write(dst, write, discard)
     }
 
     #[inline(never)]

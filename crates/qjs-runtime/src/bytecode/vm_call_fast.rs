@@ -87,8 +87,8 @@ fn classify_frame_call_plan(
         || func.has_name_binding
         || !func.creation_context().imports().is_empty()
         || tpl.has_flag(TPL_HAS_DYNAMIC_SCOPE)
-        || tpl.has_flag(TPL_HAS_SUPER)
-        || (func.lexical_this && (tpl.uses_this() || tpl.reads_new_target()))
+        || (func.lexical_this
+            && (tpl.uses_this() || tpl.reads_new_target() || tpl.has_flag(TPL_HAS_SUPER)))
         || (func.lexical_arguments && bytecode.reads_arguments())
         || (tpl.creates_closures() && func.lexical_scope().is_some())
         || (bytecode.needs_arguments_object() && !tpl.has_lazy_arguments())

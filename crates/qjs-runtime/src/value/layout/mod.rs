@@ -8,7 +8,7 @@
 //! guarded constants until the holder becomes value-unstable. No borrow may cross JS.
 
 use std::cell::{OnceCell, RefCell};
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
 
 use crate::property::atom::{AtomDomain, KeyId, KeyLease, LayoutId};
@@ -229,7 +229,10 @@ impl PropertyOwner {
     }
 }
 
-type AccessorSlots = HashMap<u32, Rc<super::property::AccessorState>>;
+/// Accessor pairs by slot. The key is an engine-assigned index and every
+/// accessor read that is not cached as a constant looks one up, so the table
+/// uses the engine's internal hasher.
+type AccessorSlots = crate::value::name_hash::NameMap<u32, Rc<super::property::AccessorState>>;
 
 pub(crate) struct NamedStore {
     layout: Rc<Layout>,
@@ -546,7 +549,10 @@ impl NamedStore {
                 }
                 assert_eq!(Attributes::of(&self.descriptor(position)), entry.attrs);
             }
-            assert_eq!(self.cold.as_deref().map_or(0, HashMap::len), accessor_count);
+            assert_eq!(
+                self.cold.as_deref().map_or(0, |slots| slots.len()),
+                accessor_count
+            );
             if layout.dictionary {
                 assert!(layout.transitions_empty());
             }

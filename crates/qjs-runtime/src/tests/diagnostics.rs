@@ -335,3 +335,94 @@ fn unexposed_indexed_calls_do_not_materialize_context_per_entry() {
         assert!(observed[1] < 10);
     }
 }
+
+/// Calls through a bound function take the frame a direct call takes.
+#[test]
+fn bound_calls_push_direct_frames() {
+    let (total, counters) = counted(
+        "function add(a, b, c) { return a + b + c; }
+         function run(add2) { let total = 0; for (let i = 0; i < 20; i++) { total += add2(i); } return total; }
+         run(add.bind(null, 1).bind(null, 2));",
+    );
+    assert_eq!(total, Value::number(250.0));
+    assert_eq!(counters.ordinary_call_attempts, 21);
+    assert_eq!(counters.direct_leaf_frames, 21);
+    assert_eq!(counters.generic_call_frames, 0);
+    assert_eq!(counters.same_vm_frame_entries, 21);
+    assert_eq!(counters.nested_vm_constructions, 1);
+}
+
+/// `apply` of a dense array or of `arguments` takes the frame a direct call takes.
+#[test]
+fn applied_lists_push_direct_frames() {
+    let (total, counters) = counted(
+        "function add(a, b) { return a + b; }
+         function forward() { return add.apply(this, arguments); }
+         function run(list) {
+             let total = 0;
+             for (let i = 0; i < 20; i++) { list[0] = i; total += add.apply(null, list) + forward(i, 1); }
+             return total;
+         }
+         run([0, 1]);",
+    );
+    assert_eq!(total, Value::number(420.0));
+    assert_eq!(counters.ordinary_call_attempts, 61);
+    assert_eq!(counters.direct_leaf_frames, 61);
+    assert_eq!(counters.generic_call_frames, 0);
+    assert_eq!(counters.nested_vm_constructions, 1);
+}
+
+/// Accessors run on frames of the VM that uses the property, except where the
+/// opcode still has work to do with the result.
+#[test]
+fn accessors_push_direct_frames() {
+    let run = |body: &str| {
+        let (_, counters) = counted(&format!(
+            "class O {{ get x() {{ return this.v; }} set x(v) {{ this.v = v; }} }}
+             function run(o) {{ var captured = 0; var read = () => captured; let s = 0;
+                 for (let i = 0; i < 20; i++) {{ {body} }} return s + read(); }}
+             run(new O());"
+        ));
+        assert_eq!(counters.generic_call_frames, 0, "{body}");
+        (
+            counters.direct_leaf_frames - 3,
+            counters.nested_vm_constructions,
+        )
+    };
+    assert_eq!(run("o.x = i; s += o.x;"), (40, 1));
+    let (frames, nested) = run("s = (o.x = i);");
+    assert_eq!(frames, 20);
+    assert!(nested >= 1);
+}
+
+/// A method that uses `super` needs its receiver and home object, which a
+/// direct frame already has.
+#[test]
+fn super_methods_run_on_direct_frames() {
+    let (total, counters) = counted(
+        "class A { m(v) { return v + 1; } get g() { return 1; } }
+         class B extends A { m(v) { return super.m(v) + super.g; } }
+         function run(o) { let total = 0; for (let i = 0; i < 20; i++) { total += o.m(i); } return total; }
+         run(Object.create(B.prototype));",
+    );
+    assert_eq!(total, Value::number(230.0));
+    assert_eq!(counters.direct_leaf_frames, 61);
+    assert_eq!(counters.generic_call_frames, 0);
+    assert_eq!(counters.nested_vm_constructions, 1);
+}
+
+/// `super(...)` runs an admitted base constructor on a direct frame. The
+/// derived constructor itself still needs a prepared one: its `this` starts
+/// uninitialised.
+#[test]
+fn parent_constructors_run_on_direct_frames() {
+    let (total, counters) = counted(
+        "class A { p = 1; constructor(v) { this.v = v + this.p; this.t = new.target; } }
+         class B extends A { constructor(v) { super(v); } }
+         function run() { let total = 0; for (let i = 0; i < 20; i++) { let b = new B(i); total += b.v + (b.t === B); } return total; }
+         run();",
+    );
+    assert_eq!(total, Value::number(230.0));
+    assert_eq!(counters.direct_leaf_frames, 21);
+    assert_eq!(counters.generic_call_frames, 20);
+}

@@ -1578,3 +1578,18 @@ r.join(',');"#;
         ))
     );
 }
+
+#[test]
+fn instanceof_a_bound_function_applies_the_whole_operator_to_its_target() {
+    assert_eq!(
+        eval(
+            "class Always { static [Symbol.hasInstance]() { return this === Always; } }\
+             function F() {}\
+             var long = F; for (var i = 0; i < 5000; i++) long = Function.prototype.bind.call(long);\
+             [({}) instanceof Always.bind(), ({}) instanceof Always.bind().bind(),\
+              Function.prototype[Symbol.hasInstance].call(Always.bind(), 1),\
+              new F() instanceof long, ({}) instanceof long].join();"
+        ),
+        Ok(Value::string_from_utf8("true,true,true,true,false"))
+    );
+}

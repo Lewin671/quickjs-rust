@@ -26,7 +26,7 @@ impl NamedStore {
         if let Some(pair) = property.shared_accessors() {
             self.values[position] = Value::undefined();
             self.cold
-                .get_or_insert_with(|| Box::new(HashMap::new()))
+                .get_or_insert_with(Box::default)
                 .insert(position as u32, pair);
         } else {
             self.values[position] = property.value;

@@ -12,8 +12,8 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 
 use crate::{
-    Function, NativeFunction, ObjectRef, Property, RuntimeError, Value, array, array_buffer,
-    call_function, object_prototype, to_number_with_env,
+    NativeFunction, ObjectRef, Property, RuntimeError, Value, array, array_buffer, call_function,
+    object_prototype, to_number_with_env,
 };
 
 use super::element::{get_view_element, read_view_elements, set_view_elements};
@@ -316,15 +316,11 @@ pub(crate) fn native_typed_array_prototype_to_sorted(
 fn sort_comparator(
     argument_values: &[Value],
     context: &str,
-) -> Result<Option<Function>, RuntimeError> {
-    match argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined())
-        .into_owned()
-    {
-        crate::ValueOwned::Undefined => Ok(None),
-        crate::ValueOwned::Function(function) => Ok(Some(function)),
+) -> Result<Option<Value>, RuntimeError> {
+    match argument_values.first() {
+        None => Ok(None),
+        Some(value) if matches!(value.view(), crate::ValueView::Undefined) => Ok(None),
+        Some(value) if crate::function::is_callable_value(value) => Ok(Some(value.clone())),
         _ => Err(RuntimeError {
             thrown: None,
             message: format!(
@@ -338,7 +334,7 @@ fn sort_comparator(
 /// `comparator` when supplied.
 fn sort_values(
     values: &mut [Value],
-    comparator: Option<&Function>,
+    comparator: Option<&Value>,
     env: &mut crate::context::Context<'_>,
 ) -> Result<(), RuntimeError> {
     if values.len() < 2 {
@@ -360,7 +356,7 @@ fn sort_values(
 
 fn values_are_sorted(
     values: &[Value],
-    comparator: &Function,
+    comparator: &Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<bool, RuntimeError> {
     for window in values.windows(2) {
@@ -373,7 +369,7 @@ fn values_are_sorted(
 
 fn values_are_strictly_reversed(
     values: &[Value],
-    comparator: &Function,
+    comparator: &Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<bool, RuntimeError> {
     for window in values.windows(2) {
@@ -386,7 +382,7 @@ fn values_are_strictly_reversed(
 
 fn merge_sort_values(
     mut values: Vec<Value>,
-    comparator: Option<&Function>,
+    comparator: Option<&Value>,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Vec<Value>, RuntimeError> {
     if values.len() < 2 {
@@ -401,7 +397,7 @@ fn merge_sort_values(
 fn merge_sorted_values(
     left: Vec<Value>,
     right: Vec<Value>,
-    comparator: Option<&Function>,
+    comparator: Option<&Value>,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Vec<Value>, RuntimeError> {
     let mut merged = Vec::with_capacity(left.len() + right.len());
@@ -424,12 +420,12 @@ fn merge_sorted_values(
 fn compare(
     left: &Value,
     right: &Value,
-    comparator: Option<&Function>,
+    comparator: Option<&Value>,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Ordering, RuntimeError> {
     if let Some(function) = comparator {
         let result = call_function(
-            Value::function(function.clone()),
+            function.clone(),
             Value::undefined(),
             vec![left.clone(), right.clone()],
             env,

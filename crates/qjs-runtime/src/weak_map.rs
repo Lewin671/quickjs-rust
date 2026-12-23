@@ -231,7 +231,7 @@ pub(crate) fn native_weak_map(
         )
     {
         let adder = property_value(weak_map.clone(), "set", env)?;
-        if !matches!(adder.view(), crate::ValueView::Function(_)) {
+        if !crate::function::is_callable_value(&adder) {
             return Err(RuntimeError {
                 thrown: None,
                 message: "TypeError: WeakMap constructor set adder must be callable".to_owned(),
@@ -353,7 +353,7 @@ pub(crate) fn native_weak_map_prototype_get_or_insert_computed(
         .get(1)
         .cloned()
         .unwrap_or(Value::undefined());
-    if !matches!(callback.view(), crate::ValueView::Function(_)) {
+    if !crate::function::is_callable_value(&callback) {
         return Err(RuntimeError {
             thrown: None,
             message: "TypeError: WeakMap.prototype.getOrInsertComputed callback must be callable"

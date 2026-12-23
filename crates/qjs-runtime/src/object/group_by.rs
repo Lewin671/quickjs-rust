@@ -17,7 +17,7 @@ pub(crate) fn native_object_group_by(
         .get(1)
         .cloned()
         .unwrap_or(Value::undefined());
-    if !matches!(callback.view(), crate::ValueView::Function(_)) {
+    if !crate::function::is_callable_value(&callback) {
         return Err(RuntimeError {
             thrown: None,
             message: "TypeError: Object.groupBy callback must be callable".to_owned(),

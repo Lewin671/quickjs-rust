@@ -33,6 +33,7 @@ use crate::{
     value::OwnDataPropertyWrite,
 };
 
+pub(in crate::bytecode) mod accessor_ops;
 pub(super) mod dispatch;
 pub(super) mod frame_access;
 mod frame_meta;
@@ -1387,12 +1388,12 @@ static COLD_TABLE: [ColdOpHandler; NUM_REG_OPS] = build_cold_table! {
     BeginClass => cold_rare_op,
     DefineClassElement => cold_rare_op,
     FinishClass => cold_rare_op,
-    SuperGet => cold_rare_op,
+    SuperGet => cold_super_named_op,
     SuperReference => cold_rare_op,
     SuperGetComputed => cold_rare_op,
     SuperSet => cold_rare_op,
     SuperSetComputed => cold_rare_op,
-    SuperMethod => cold_rare_op,
+    SuperMethod => cold_super_named_op,
     SuperMethodComputed => cold_rare_op,
     CallResolvedSpread => cold_rare_op,
     SuperCall => cold_rare_op,
@@ -1534,13 +1535,11 @@ fn cold_get_prop_index(
 }
 
 fn cold_get_prop(vm: &mut Vm<'_, '_>, inst: RegInst) -> Result<Option<FrameExit>, RuntimeError> {
-    vm.op_get_prop(inst.a, inst.b, inst.c, inst.flags)?;
-    Ok(None)
+    vm.op_get_prop(inst.a, inst.b, inst.c, inst.flags)
 }
 
 fn cold_set_prop(vm: &mut Vm<'_, '_>, inst: RegInst) -> Result<Option<FrameExit>, RuntimeError> {
-    vm.op_set_prop(inst.a, inst.b, inst.c, inst.imm, inst.flags)?;
-    Ok(None)
+    vm.op_set_prop(inst.a, inst.b, inst.c, inst.imm, inst.flags)
 }
 
 fn cold_set_prop_index(
@@ -1769,19 +1768,19 @@ fn cold_named_prop_op(
     match inst.op {
         RegOp::GetPropNamed => {
             let site = &reg_code.named_get_sites()[inst.imm as usize];
-            vm.op_get_prop_named(program.bytecode, inst.a, inst.b, inst.c, site, inst.flags)?;
+            vm.op_get_prop_named(program.bytecode, inst.a, inst.b, inst.c, site, inst.flags)
         }
         RegOp::GetThisPropNamed => {
             let site = &reg_code.named_get_sites()[inst.imm as usize];
-            vm.op_get_this_prop_named(program.bytecode, inst.a, site, inst.flags)?;
+            vm.op_get_this_prop_named(program.bytecode, inst.a, site, inst.flags)
         }
         RegOp::GetThisMethodNamed => {
             let site = &reg_code.named_get_sites()[inst.imm as usize];
-            vm.op_get_this_method_named(program.bytecode, inst.a, site)?;
+            vm.op_get_this_method_named(program.bytecode, inst.a, site)
         }
         RegOp::GetMethodNamed => {
             let site = &reg_code.named_get_sites()[inst.imm as usize];
-            vm.op_get_method_named(program.bytecode, inst.a, inst.b, inst.c, site)?;
+            vm.op_get_method_named(program.bytecode, inst.a, inst.b, inst.c, site)
         }
         RegOp::SetPropNamed => {
             let site = &reg_code.named_set_sites()[inst.imm as usize];
@@ -1794,11 +1793,25 @@ fn cold_named_prop_op(
                 site.name,
                 site.cache.as_ref(),
                 inst.flags,
-            )?;
+            )
         }
         _ => unreachable!("non-named-prop op routed to cold_named_prop_op"),
     }
-    Ok(None)
+}
+
+fn cold_super_named_op(
+    vm: &mut Vm<'_, '_>,
+    inst: RegInst,
+) -> Result<Option<FrameExit>, RuntimeError> {
+    let owner = vm.clone_current_bytecode();
+    let program = FrameProgramView::new(&owner);
+    let site = &program.reg_code.named_get_sites()[inst.imm as usize];
+    vm.super_named_get(
+        program.bytecode,
+        inst.a,
+        site,
+        inst.op == RegOp::SuperMethod,
+    )
 }
 
 fn cold_binary_const(

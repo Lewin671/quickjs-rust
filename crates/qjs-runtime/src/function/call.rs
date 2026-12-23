@@ -1090,16 +1090,19 @@ pub(crate) fn construct_function_slice(
             })
         };
 
-        let result = call_with_arguments(
-            &target,
-            this_value.clone(),
-            argument_values,
-            env,
-            true,
-            Some(&new_target),
-        );
-
-        let result = result?;
+        let result =
+            match construct_on_clean_frame(&target, &new_target, &this_value, argument_values, env)
+            {
+                Some(result) => result?,
+                None => call_with_arguments(
+                    &target,
+                    this_value.clone(),
+                    argument_values,
+                    env,
+                    true,
+                    Some(&new_target),
+                )?,
+            };
 
         match result.view() {
             crate::ValueView::Object(object) if crate::symbol::is_symbol_primitive(object) => {
@@ -1121,6 +1124,38 @@ pub(crate) fn construct_function_slice(
             _ => Ok(this_value),
         }
     })()
+}
+
+/// Runs a base constructor whose receiver already exists on a clean frame:
+/// the parent of a `super(...)` call, and `Reflect.construct` with another
+/// `new.target`. The frame carries `new_target`, so a body that reads it, or
+/// that needs a binding owner later, sees the same value as the general route.
+/// `None` when the body needs a prepared frame; nothing has run then.
+fn construct_on_clean_frame(
+    target: &Value,
+    new_target: &Value,
+    this_value: &Value,
+    argument_values: &[Value],
+    env: &mut crate::context::Context<'_>,
+) -> Option<Result<Value, RuntimeError>> {
+    let function = target.as_function()?;
+    let plan = frame_construct_plan_if_admitted(function, argument_values.len())?;
+    crate::diagnostics::count!(ordinary_call_attempts);
+    crate::diagnostics::count!(direct_leaf_frames);
+    if function.is_class_constructor
+        && let Err(error) = initialize_instance_fields(function, this_value, env)
+    {
+        return Some(Err(error));
+    }
+    Some(eval_shared_stack_direct_leaf(
+        target.clone(),
+        this_value.clone(),
+        Some(new_target.clone()),
+        argument_values,
+        env.runtime,
+        plan,
+        true,
+    ))
 }
 
 fn native_constructs_receiver_lazily(target: &Value) -> bool {

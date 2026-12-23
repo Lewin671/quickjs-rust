@@ -1,0 +1,64 @@
+{
+  "schema_version": 3,
+  "unit_kind": "leaf",
+  "artifact_type": "quickjs-performance-unit",
+  "unit_id": "t086-stage-c1",
+  "base_sha": "c292c2376f08264afa4b02c0608a23a5bbe0b8de",
+  "queue": {
+    "candidate_sha": "c292c2376f08264afa4b02c0608a23a5bbe0b8de",
+    "sha256": "5591df8602ea864140c665e4c9ae3834de2d634df0abb91253820186d069000e"
+  },
+  "priority": {
+    "mode": "override",
+    "opportunity_ids": [
+      "development/zod/validate"
+    ],
+    "rank_ceiling": 1,
+    "override_reason": "T086 predeclared development/zod/validate as Stage C's target on 2026-12-22 before any Policy v9 case was timed on either engine. In the Policy v9 queue at c292c237 (5591df86..., identical crates/benchmarks/tools to main d3144d2a), development/zod/validate ranks #2 in development (1.3374x QuickJS-NG, behind #1 development/jsonata/transform at 1.9242x), and the exact-binary macOS sample profile at c292c237 (receipt 77e3dfd4..., 2,395 samples) does not back Layer C1 as the dominant cost capable of clearing the 0.95 ceiling: the non-overlapping Layer-C1-reachable union is 197/2,395 (8.23%) inclusive of getter, callee, and constructor bodies (invoke_cached_accessor 4.09%, call_resolved_general_slow 2.30%, super_call 1.54%, residual push_prepared_frame 0.29%; function_prototype_call/apply 0%), whereas the dominant costs are Array.prototype.map callback iteration (20.29%, Stage I), object spread and literal construction (~9%), cycle GC (7.10%), and Function.prototype.bind allocation (2.71%). Override mode records this mismatch explicitly before measuring the candidate while keeping the frozen target, 0.95 ceiling, Policy v9, and gates unchanged."
+  },
+  "mechanism": {
+    "summary": "T086 Stage C layer C1 on top of base c292c237 (main d3144d2a, Stage P; identical crates/Cargo/benchmarks/tools) targeting development/zod/validate (target ceiling <= 0.95, max 2 attempts, Policy v9 K=6 panel / 30 formal blocks / 30 held-out pairs): safe-code clean-frame indirect calls via shared Vm::push_indirect_frame (vm_call_indirect.rs) for bound-function chains (<=32 hops), Function.prototype.apply of plain dense arrays, lazy arguments, or nullish lists (plus skipping native probes in Function.prototype.call for JS targets), and forwarding natives; running admitted JS getters and setters directly on the active VM frame stack with per-site setter caching (vm/accessor_ops.rs) when returning to a plain register or simple local (retaining nested run_accessor for captured/const/uninitialized locals and value-yielding setter expressions) plus internal table hashing for accessor side-table slots; admitting non-arrow super-using methods to clean frames with inline-cached super property lookups and running admitted base constructors reached through super(...) / Reflect.construct on clean frames with new.target in the frame prefix (vm_class.rs); and callable-Proxy IsCallable, bound-target instanceof, and Set composition iterator conformance fixes. T022 overall-first acceptance rule (stated before candidate measurement): overall gates are development, external, whole portfolio, and held-out; single broad, sentinel, and external cases (as well as single broad/sentinel lane ceilings and peak RSS, checked at per-case <= 1.10 and development geomean <= 1.05 over >= 15 alternating pairs) are local, reported, and not blocking. Correctness and zero Test262 gaps are never waivable.",
+    "generality": "Admits bound targets, apply argument lists, JS accessors, super-using methods, and super() base constructors purely by ECMA-262 runtime callability/storage invariants (chain length <= 32, plain dense array without holes or indexed descriptors, non-arrow super methods, plain-register or simple-local accessor destinations) and static FrameTemplate admission. Applies uniformly to any JavaScript program; zero benchmark names, source-text patterns, bytecode templates, unsafe additions, or new dependencies.",
+    "semantic_risks": [
+      "Bound-function unwrapping must fall back to the general path for chains longer than 32 hops (to poll interrupts), Proxy/generator/async/class-constructor targets, and full Symbol.hasInstance dispatch during instanceof.",
+      "Function.prototype.apply direct argument staging must check for plain dense arrays without holes or indexed property descriptors and lazy arguments without user-observable materialization, falling back to CreateListFromArrayLike for all other array-likes.",
+      "Frame-stack JS getter and setter execution must only elide the nested VM session when the getter writes a plain register or simple local (preserving TDZ, const, and captured-local assignment checks) and when a setter result is discarded (preserving the assigned value when used as an expression), and must bound accessor recursion by the JS frame limit.",
+      "Clean-frame super-using methods and super() base constructors must re-read the home object's prototype dynamically on every super access while caching only layout resolution, bind inherited getters with the current this, keep arrow-function super and derived constructors with uninitialized this on the general path, and preserve Miri Stacked Borrows invariants when cold property opcodes push frames back into the unchecked segment.",
+      "Callable-Proxy IsCallable admission across descriptors, proxy traps, collection/iteration callbacks, sort comparators, promises, iterators, instanceof, string replacers, and FinalizationRegistry must preserve Proxy trap semantics and Set keys() iterator closing."
+    ]
+  },
+  "profile_evidence": [
+    {
+      "source": "dev-zod-validate/receipt.json",
+      "sha256": "77e3dfd422ae2acdfed077cc690e617783b909eafeded12216e5c5b1796ab9da",
+      "base_sha": "c292c2376f08264afa4b02c0608a23a5bbe0b8de",
+      "opportunity_ids": [
+        "development/zod/validate"
+      ],
+      "inclusive_fraction": 0.08225469728601252,
+      "shared_cost": "iMac job 20261222T174932Z-t086-stage-c1-queue-profile exact-binary macOS sample of development/zod/validate at c292c237 (binary a1a0d62b..., 2,395 thread samples; queue #2 development at 1.3374x QuickJS-NG). Non-overlapping Stage-C1-reachable union is 197/2,395 (8.23%) inclusive of getter/callee/constructor bodies: invoke_cached_accessor 98 (4.09%, invoking eval_shared_stack_direct_leaf), call_resolved_general_slow 55 (2.30%, via dispatch_call_slice -> push_prepared_frame), vm_class::Vm::super_call 37 (1.54% non-overlapping, 41 total, via construct_function_slice -> run_prepared_bytecode_call), and residual push_prepared_frame 7 (0.29%; 53 total); function_prototype_call/apply 0. Dominant costs are Array.prototype.map callback iteration (call_iteration_callback 486 = 20.29%, Stage I), object spread/literal construction (copy_object_spread 110 = 4.59%, define_object_literal_property 108 = 4.51%), cycle GC (170 = 7.10%), and Function.prototype.bind allocation (65 = 2.71%). Because the target is rank #2 in development and the profile does not back Layer C1 as the dominant cost, priority.mode is set to override."
+    }
+  ],
+  "fast_gate": {
+    "target_ids": [
+      "development/zod/validate"
+    ],
+    "target_max_candidate_over_base": 0.95,
+    "max_attempts": 2
+  },
+  "promotion_gate": {
+    "require_complete_broad": true,
+    "require_complete_external": true,
+    "require_test262_zero_gap": true
+  },
+  "layout_gate": {
+    "policy_path": "benchmarks/policies/imac-x86_64-rust1.95-fat1-layout-v9.json",
+    "policy_sha256": "33c12b8511a3ab33bd3a173d7f29a5420a1a238a567d78d931781408d3e84e55",
+    "mechanism_class": "cpu-work",
+    "memory_wall_targets": [],
+    "panel_required": true,
+    "panel_pairs": 5,
+    "held_out_pairs": 30,
+    "formal_blocks": 30
+  }
+}

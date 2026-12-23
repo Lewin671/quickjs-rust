@@ -76,6 +76,12 @@ class DifferentialTests(unittest.TestCase):
             self.assertNotEqual(program(profile, 9), program(profile, 10), profile)
         self.assertTrue(program("global-store", 0).endswith('SNAP("final");\n'))
 
+    def test_indirect_programs_cover_every_call_form(self):
+        text = "".join(program("indirect", seed) for seed in range(40))
+        for form in (".bind(", ".call(", ".apply(this, arguments)", "Reflect.apply(", "get x()", "set x(v)",
+                     "super.m(", "super.g", "super(...", "new Proxy(", "finally", "function* "):
+            self.assertIn(form, text)
+
 
 if __name__ == "__main__":
     unittest.main()

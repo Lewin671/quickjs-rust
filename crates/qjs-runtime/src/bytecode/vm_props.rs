@@ -19,6 +19,8 @@ use crate::{
 use super::vm::Vm;
 
 use super::ir::NamedPropertyCache;
+use super::named_property_cache::ReadOutcome;
+use super::vm::accessor_ops::PropertyWrite;
 use super::vm_set::property_set_uses_setter;
 
 impl Vm<'_, '_> {
@@ -32,7 +34,7 @@ impl Vm<'_, '_> {
         key: &crate::property::atom::Atom,
         cache: Option<&NamedPropertyCache>,
         is_strict: bool,
-    ) -> Result<Value, RuntimeError> {
+    ) -> Result<PropertyWrite, RuntimeError> {
         if !self.is_global_object(&object)
             && let Some(receiver) = object.as_ordinary_object()
         {
@@ -42,7 +44,7 @@ impl Vm<'_, '_> {
             {
                 match result {
                     OwnDataPropertyWrite::Written => {
-                        return Ok(value);
+                        return Ok(PropertyWrite::Done(value));
                     }
                     OwnDataPropertyWrite::ReadOnly => {
                         if is_strict {
@@ -51,10 +53,15 @@ impl Vm<'_, '_> {
                                 message: "TypeError: cannot set property".to_owned(),
                             });
                         }
-                        return Ok(value);
+                        return Ok(PropertyWrite::Done(value));
                     }
                     OwnDataPropertyWrite::NeedsSlowPath => {}
                 }
+            }
+            if let Some(property) = cache.and_then(|cache| cache.hot_mono_accessor(&object))
+                && let Some(setter) = Self::admitted_setter(&property, &object)
+            {
+                return Ok(PropertyWrite::Setter(setter, value));
             }
             let before = cache.and_then(|cache| cache.before_write_version(receiver));
             let write = receiver.write_or_create_data_key(key, &value, false);
@@ -70,7 +77,7 @@ impl Vm<'_, '_> {
                             Some(self.realm().atoms()),
                         );
                     }
-                    return Ok(value);
+                    return Ok(PropertyWrite::Done(value));
                 }
                 OwnDataPropertyWrite::ReadOnly => {
                     if is_strict {
@@ -79,9 +86,22 @@ impl Vm<'_, '_> {
                             message: "TypeError: cannot set property".to_owned(),
                         });
                     }
-                    return Ok(value);
+                    return Ok(PropertyWrite::Done(value));
                 }
-                OwnDataPropertyWrite::NeedsSlowPath => {}
+                OwnDataPropertyWrite::NeedsSlowPath => {
+                    // An accessor, or a chain that only [[Set]] can walk.
+                    let domain = Some(self.realm().atoms());
+                    let found = match cache {
+                        Some(cache) => cache.read_outcome_after_data_miss(&object, key, domain),
+                        None => Self::ordinary_accessor(&object, key.js_string())
+                            .map(ReadOutcome::Accessor),
+                    };
+                    if let Some(ReadOutcome::Accessor(property)) = found
+                        && let Some(setter) = Self::admitted_setter(&property, &object)
+                    {
+                        return Ok(PropertyWrite::Setter(setter, value));
+                    }
+                }
             }
         }
         self.set_property_value(
@@ -90,6 +110,7 @@ impl Vm<'_, '_> {
             value,
             is_strict,
         )
+        .map(PropertyWrite::Done)
     }
 
     /// `store_global_binding`'s data-property write for a hoisted global
@@ -523,20 +544,6 @@ impl Vm<'_, '_> {
         }
     }
 
-    /// Invokes an ordinary object's getter without materializing the caller's
-    /// compatibility environment when the getter already satisfies the direct
-    /// leaf contract. Such a getter cannot observe direct eval, `with`, or a
-    /// caller-local writeback channel; shared realm and upvalue state remains
-    /// live through the function object. Accessors outside that contract and
-    /// any exotic or Proxy-bearing chain retain the generic path.
-    pub(super) fn try_direct_leaf_getter(
-        &mut self,
-        receiver: &Value,
-        key: &JsString,
-    ) -> Option<Result<Value, RuntimeError>> {
-        self.with_context(|env| direct_leaf_getter(receiver, key, env))
-    }
-
     /// Phase-1 TypedArray `.length` IC fast path writing directly into `dst`:
     /// verifies the cached `%TypedArray%.prototype.length` native getter without
     /// cloning `Property` / upgrading `Weak`s on warm mono or poly hits, warms
@@ -938,36 +945,13 @@ pub(super) fn ordinary_chain_data_value(
     }
 }
 
-/// `Vm::try_direct_leaf_getter` for an executor without a `Vm`: `env` is the
-/// caller's environment and the host fields are the ones the caller's frame
-/// would install.
-pub(super) fn direct_leaf_getter(
-    receiver: &Value,
-    key: &JsString,
-    env: &mut crate::context::Context<'_>,
-) -> Option<Result<Value, RuntimeError>> {
-    let object = receiver.as_object()?;
-    if symbol::is_symbol_primitive(object)
-        || crate::typed_array::is_typed_array_object(object)
-        || object.is_module_namespace_exotic()
-    {
-        return None;
-    }
-    let property = ordinary_chain_property(object, key).ok().flatten()?;
-    let (getter, _) = property.into_accessor_parts()?;
-    let getter = getter?;
-    if !crate::function::is_direct_leaf_function(&getter) {
-        return None;
-    }
-    if let Err(error) = env.check_call_entry() {
-        return Some(Err(error));
-    }
-    Some(crate::function::call_direct_leaf_function(
-        getter,
-        receiver.clone(),
-        &[],
-        env,
-    ))
+/// The accessor property `key` resolves to on `object`, if the whole chain up
+/// to it is ordinary.
+pub(super) fn ordinary_chain_accessor(object: &ObjectRef, key: &JsString) -> Option<Property> {
+    ordinary_chain_property(object, key)
+        .ok()
+        .flatten()
+        .filter(Property::is_accessor)
 }
 
 /// Walks `object`'s own property then its [[Prototype]] chain for `key`,

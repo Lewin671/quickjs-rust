@@ -356,3 +356,23 @@ fn indexed_set_storage_preserves_order_and_holes() {
         Ok(Value::string("10000:100:true:false".to_owned().into()))
     );
 }
+
+#[test]
+fn set_composition_validates_and_closes_the_keys_iterator() {
+    assert_eq!(
+        eval(
+            "function like(iterator) { return { size: 0, has() { return false; }, keys() { return iterator; } }; }\
+             function endless(extra) { return Object.assign({ next() { return { done: false, value: 1 }; } }, extra); }\
+             function run(f) { try { return String(f()); } catch (e) { return e.name; } }\
+             var one = new Set([1]);\
+             [run(() => one.isDisjointFrom(like(endless({ return: null })))),\
+              run(() => one.isDisjointFrom(like(endless({ return() { return {}; } })))),\
+              run(() => one.isDisjointFrom(like(endless({ return() { return 1; } })))),\
+              run(() => one.union(like([1, 2]))),\
+              run(() => one.union(like({ next() { return 1; } })))].join();"
+        ),
+        Ok(Value::string_from_utf8(
+            "false,false,TypeError,TypeError,TypeError"
+        ))
+    );
+}

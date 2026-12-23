@@ -269,13 +269,6 @@ impl Vm<'_, '_> {
                     self.write_reg(inst.a, value);
                 }
             }
-            RegOp::SuperGet => {
-                let key = crate::JsString::from(reg_code.strings[inst.imm as usize].as_str());
-                let result = self.super_get(&PropertyKey::String(key));
-                if let Some(value) = self.handle_runtime_result(result)? {
-                    self.write_reg(inst.a, value);
-                }
-            }
             RegOp::SuperReference => {
                 let result = self.super_reference();
                 if let Some((receiver, lookup_base)) = self.handle_runtime_result(result)? {
@@ -320,11 +313,6 @@ impl Vm<'_, '_> {
                         self.write_reg(inst.a, value);
                     }
                 }
-            }
-            RegOp::SuperMethod => {
-                let key = crate::JsString::from(reg_code.strings[inst.imm as usize].as_str());
-                let result = self.super_method(inst.a, PropertyKey::String(key));
-                self.handle_runtime_result(result)?;
             }
             RegOp::SuperMethodComputed => {
                 let key_value = self.take_reg(inst.a + 2);

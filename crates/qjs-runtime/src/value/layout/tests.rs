@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::HashMap;
 
 fn owner() -> PropertyOwner {
     PropertyOwner::new(AtomDomain::new())

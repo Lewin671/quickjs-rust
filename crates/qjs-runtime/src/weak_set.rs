@@ -140,7 +140,7 @@ pub(crate) fn native_weak_set(
         )
     {
         let adder = property_value(weak_set.clone(), "add", env)?;
-        if !matches!(adder.view(), crate::ValueView::Function(_)) {
+        if !crate::function::is_callable_value(&adder) {
             return Err(RuntimeError {
                 thrown: None,
                 message: "TypeError: WeakSet constructor add adder must be callable".to_owned(),

@@ -68,19 +68,19 @@ pub(crate) fn native_finalization_registry(
         .first()
         .cloned()
         .unwrap_or(Value::undefined());
-    let crate::ValueView::Function(cleanup_callback) = cleanup_callback.view() else {
+    if !crate::function::is_callable_value(&cleanup_callback) {
         return Err(RuntimeError {
             thrown: None,
             message: "TypeError: FinalizationRegistry cleanup callback must be callable".to_owned(),
         });
-    };
+    }
     let object = ObjectRef::with_prototype_slot(
         HashMap::new(),
         crate::native_construct_prototype_slot(function, env)?,
         env.realm().atoms(),
     );
     object.set_to_string_tag("FinalizationRegistry");
-    object.init_finalization_registry(cleanup_callback.clone());
+    object.init_finalization_registry(cleanup_callback);
     env.realm()
         .atoms()
         .gc()
@@ -181,13 +181,7 @@ pub(crate) fn run_finalization_cleanup_job(
         let Some((callback, holdings)) = next_cleanup.flatten() else {
             break;
         };
-        let result = call_function(
-            Value::function(callback),
-            Value::undefined(),
-            vec![holdings],
-            env,
-            false,
-        );
+        let result = call_function(callback, Value::undefined(), vec![holdings], env, false);
         if let Err(err) = result {
             let needs_requeue = fr
                 .with_finalization_registry_mut(|slots| {

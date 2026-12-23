@@ -4,18 +4,23 @@
 
 use crate::{
     Function, JsString, ObjectRef, Property, PropertyKey, RuntimeError, Value,
-    array_as_prototype_slot, function::CompiledUserFunction, function_own_js_property_descriptor,
-    object, property_value, symbol::symbol_function_name_description, value::JsStringBuilder,
+    function::CompiledUserFunction, function_own_js_property_descriptor, object, property_value,
+    symbol::symbol_function_name_description, value::JsStringBuilder,
 };
 use crate::{
     call_field_initializer, construct_function, property_value_key_with_receiver,
     value_prototype_slot,
 };
 
+use super::frame_stack::FrameExit;
 use super::ir::{
-    ClassFieldDef, ClassFieldInitializerDef, ClassMethodDef, ClassMethodKind, ClassStaticBlockDef,
+    Bytecode, ClassFieldDef, ClassFieldInitializerDef, ClassMethodDef, ClassMethodKind,
+    ClassStaticBlockDef,
 };
+use super::named_property_cache::ReadOutcome;
+use super::reg_code::NamedGetSite;
 use super::vm::Vm;
+use super::vm::accessor_ops::PropertyRead;
 
 impl Vm<'_, '_> {
     /// Builds and installs a single method/accessor on the prototype (instance)
@@ -216,13 +221,68 @@ impl Vm<'_, '_> {
         self.with_context(|env| call_field_initializer(thunk, this_value, env))
     }
 
-    /// Resolves `super.<key>` (or `super[key]`): the property is looked up on
-    /// the current method's home object [[Prototype]] with the current `this`
-    /// as the receiver, so inherited accessors run with the right `this`.
-    pub(super) fn super_get(&mut self, key: &PropertyKey) -> Result<Value, RuntimeError> {
-        let receiver = self.current_this()?;
-        let lookup_base = self.super_lookup_base()?;
-        self.super_get_from(lookup_base, receiver, key)
+    /// Reads `super.<name>`: the property is looked up on the [[Prototype]] of
+    /// the current method's home object with the current `this` as the
+    /// receiver, so inherited accessors run with the right `this`. The site
+    /// caches by the layout of that prototype; which object it is comes from
+    /// the home object every time. The value goes to `dst`, or for a method to
+    /// `dst + 1` with the receiver in `dst`, ready for `CallResolved`.
+    pub(super) fn super_named_get(
+        &mut self,
+        code: &Bytecode,
+        dst: u16,
+        site: &NamedGetSite,
+        method: bool,
+    ) -> Result<Option<FrameExit>, RuntimeError> {
+        let operands = self.super_reference();
+        let Some((receiver, lookup_base)) = self.handle_runtime_result(operands)? else {
+            return Ok(None);
+        };
+        let dst = if method {
+            self.write_reg(dst, receiver.clone());
+            dst + 1
+        } else {
+            dst
+        };
+        let read = self.super_named_read(code, lookup_base, receiver, site);
+        let Some(read) = self.handle_runtime_result(read)? else {
+            return Ok(None);
+        };
+        self.settle_property_read(dst, read, false)
+    }
+
+    fn super_named_read(
+        &mut self,
+        code: &Bytecode,
+        lookup_base: Value,
+        receiver: Value,
+        site: &NamedGetSite,
+    ) -> Result<PropertyRead, RuntimeError> {
+        if let Some(value) = lookup_base.unconditional_named_js_hook(&site.js_key) {
+            return Ok(PropertyRead::Value(value));
+        }
+        if let Some(value) = site.cache.get_value(&lookup_base, None) {
+            return Ok(PropertyRead::Value(value));
+        }
+        if let Some(property) = site.cache.hot_mono_accessor(&lookup_base) {
+            return self.read_accessor(property, receiver);
+        }
+        let name = code.linked_property_name(self.realm().atoms(), site.name)?;
+        let domain = Some(self.realm().atoms());
+        match site
+            .cache
+            .read_outcome_after_data_miss(&lookup_base, &name, domain)
+        {
+            Some(ReadOutcome::Value(value)) => Ok(PropertyRead::Value(value)),
+            Some(ReadOutcome::Accessor(property)) => self.read_accessor(property, receiver),
+            None => self
+                .super_get_from(
+                    lookup_base,
+                    receiver,
+                    &PropertyKey::String(site.js_key.clone()),
+                )
+                .map(PropertyRead::Value),
+        }
     }
 
     pub(super) fn super_get_from(
@@ -297,14 +357,8 @@ impl Vm<'_, '_> {
         Ok(value)
     }
 
-    /// Resolves `super.<key>` as a method call target, writing `[this, callee]`
+    /// Resolves `super[key]` as a method call target, writing `[this, callee]`
     /// to `dst` and `dst + 1` for a following `CallResolved`.
-    pub(super) fn super_method(&mut self, dst: u16, key: PropertyKey) -> Result<(), RuntimeError> {
-        let receiver = self.current_this()?;
-        let lookup_base = self.super_lookup_base()?;
-        self.super_method_from(dst, lookup_base, receiver, key)
-    }
-
     pub(super) fn super_method_from(
         &mut self,
         dst: u16,
@@ -459,10 +513,10 @@ impl ClassHeritage {
         value: Value,
         env: &mut crate::context::Context<'_>,
     ) -> Result<Self, RuntimeError> {
-        match value.into_owned() {
-            crate::ValueOwned::Null => Ok(Self::Null),
-            crate::ValueOwned::Function(function) if function.constructable => {
-                let constructor = Value::function(function);
+        match value.view() {
+            crate::ValueView::Null => Ok(Self::Null),
+            _ if crate::function::ensure_constructor(&value).is_ok() => {
+                let constructor = value;
                 let prototype = class_heritage_prototype_slot(
                     property_value(constructor.clone(), "prototype", env)?,
                     env,
@@ -486,13 +540,9 @@ fn class_heritage_prototype_slot(
 ) -> Result<Option<crate::Prototype>, RuntimeError> {
     match value.into_owned() {
         crate::ValueOwned::Null => Ok(None),
-        crate::ValueOwned::Object(prototype) if crate::symbol::is_symbol_primitive(&prototype) => {
-            Err(class_heritage_prototype_error())
-        }
-        crate::ValueOwned::Object(prototype) => Ok(Some(crate::Prototype::Object(prototype))),
-        crate::ValueOwned::Function(prototype) => Ok(Some(crate::Prototype::Function(prototype))),
-        crate::ValueOwned::Array(array) => Ok(Some(array_as_prototype_slot(&array, env))),
-        _ => Err(class_heritage_prototype_error()),
+        value => crate::property::prototype_value_to_slot(value.into_value(), env)
+            .map(Some)
+            .ok_or_else(class_heritage_prototype_error),
     }
 }
 

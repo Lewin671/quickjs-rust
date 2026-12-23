@@ -99,7 +99,10 @@ impl PropertyNamePool {
         let mut ids: NameMap<Rc<str>, PropertyNameId> = NameMap::default();
         let mut names: Vec<Rc<str>> = Vec::new();
         for op in code {
-            let (Op::GetPropNamed { key, name, .. } | Op::SetPropNamed { key, name, .. }) = op
+            let (Op::GetPropNamed { key, name, .. }
+            | Op::SetPropNamed { key, name, .. }
+            | Op::SuperGet { key, name }
+            | Op::SuperMethod { key, name }) = op
             else {
                 continue;
             };

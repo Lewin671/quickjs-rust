@@ -181,7 +181,7 @@ pub(crate) fn native_set(
         )
     {
         let adder = property_value(set_value.clone(), "add", env)?;
-        if !matches!(adder.view(), crate::ValueView::Function(_)) {
+        if !crate::function::is_callable_value(&adder) {
             return Err(RuntimeError {
                 thrown: None,
                 message: "TypeError: Set constructor add adder must be callable".to_owned(),
@@ -397,7 +397,7 @@ pub(crate) fn native_set_prototype_for_each(
         .first()
         .cloned()
         .unwrap_or(Value::undefined());
-    if !matches!(callback.view(), crate::ValueView::Function(_)) {
+    if !crate::function::is_callable_value(&callback) {
         return Err(RuntimeError {
             thrown: None,
             message: "TypeError: Set.prototype.forEach callback must be callable".to_owned(),

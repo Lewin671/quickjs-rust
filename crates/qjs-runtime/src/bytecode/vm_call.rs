@@ -8,10 +8,11 @@
 //! Zero-copy native calls borrow caller argument slices `&storage.registers[..]`
 //! immutably while `Context` borrows `Vm::runtime` and `storage.frames` mutably
 //! (sound because Stage 1 executes native->JS callbacks in a separate `Vm` with
-//! its own pooled `FrameStorage`). Copies occur only where JS semantics require
-//! a new list: spread calls, bound-argument concatenation, forwarding
-//! (`Function.prototype.call`/`apply`, `Reflect.apply`/`construct`), and direct
-//! `eval`.
+//! its own pooled `FrameStorage`). Calls whose arguments are not adjacent caller
+//! registers (bound functions, `apply` of a dense array or of `arguments`) push
+//! the same clean frame from `vm_call_indirect.rs`; an argument list is built
+//! only for spread calls, `Reflect.apply`/`construct`, observable argument
+//! lists, direct `eval`, and callees without a frame plan.
 
 #[cfg(test)]
 use std::cell::Cell;
@@ -323,6 +324,9 @@ impl Vm<'_, '_> {
         base: u16,
         argc: usize,
     ) -> Result<Option<FrameExit>, RuntimeError> {
+        if let Some(exit) = self.try_call_bound(effective_dst, None, base, base + 1, argc)? {
+            return Ok(exit);
+        }
         if self.try_zero_copy_general_native_call(effective_dst, None, base, base + 1, argc)? {
             return Ok(None);
         }
@@ -379,15 +383,18 @@ impl Vm<'_, '_> {
                         && f.native == Some(NativeFunction::FunctionPrototypeCall)
                         && Rc::ptr_eq(f.creation_realm(), self.realm())
             )
-            && matches!(self.peek_reg(base).view(), crate::ValueView::Function(_))
+            && let Some(target) = self.peek_reg(base).as_function()
         {
-            if self.try_fast_native_slice_call(
-                effective_dst,
-                Some(base + 2),
-                base,
-                base + 3,
-                argc - 1,
-            ) {
+            let is_native = target.native_entry.is_some();
+            if is_native
+                && self.try_fast_native_slice_call(
+                    effective_dst,
+                    Some(base + 2),
+                    base,
+                    base + 3,
+                    argc - 1,
+                )
+            {
                 crate::diagnostics::count!(native_calls);
                 self.write_reg(base + 1, Value::undefined());
                 return Ok(None);
@@ -421,6 +428,21 @@ impl Vm<'_, '_> {
                 );
                 return Ok(None);
             }
+            if let Some(exit) =
+                self.try_call_bound(effective_dst, Some(base + 2), base, base + 3, argc - 1)?
+            {
+                crate::diagnostics::count!(native_calls);
+                store_slot(
+                    &mut self.runtime.active_storage.registers[caller_base + (base + 1) as usize],
+                    Value::undefined(),
+                );
+                return Ok(exit);
+            }
+        }
+        if let Some(exit) =
+            self.try_call_bound(effective_dst, Some(base), base + 1, base + 2, argc)?
+        {
+            return Ok(exit);
         }
         if self.try_zero_copy_general_native_call(
             effective_dst,
@@ -430,6 +452,9 @@ impl Vm<'_, '_> {
             argc,
         )? {
             return Ok(None);
+        }
+        if let Some(exit) = self.try_apply_dense_array(effective_dst, base, argc)? {
+            return Ok(exit);
         }
         self.call_resolved_general_slow(effective_dst, base, argc)
     }
@@ -1117,6 +1142,21 @@ impl Vm<'_, '_> {
                     self.write_call_dst(dst, value);
                 }
                 return Ok(None);
+            }
+
+            if let Some(plan) =
+                super::vm_call_fast::frame_call_plan_if_admitted_for_argc(func, args.len())
+            {
+                let func = func.clone();
+                let pushed = self.push_indirect_frame(
+                    dst,
+                    func,
+                    this_value,
+                    plan,
+                    args.len(),
+                    |_, window| window.copy(0, args),
+                );
+                return self.settle_indirect_push(pushed);
             }
 
             let bytecode = Rc::clone(

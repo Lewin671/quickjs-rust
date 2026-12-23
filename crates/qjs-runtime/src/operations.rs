@@ -1034,53 +1034,88 @@ fn eval_instanceof(
     right: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
+    instance_of(left, right, env).map(Value::boolean)
+}
+
+/// `InstanceofOperator`. A bound function defers to its target through the
+/// whole operator, so the target's own `Symbol.hasInstance` decides; a chain of
+/// bound functions is walked here instead of by recursion.
+fn instance_of(
+    left: Value,
+    mut right: Value,
+    env: &mut crate::context::Context<'_>,
+) -> Result<bool, RuntimeError> {
+    let mut unwrap_hops: u32 = 0;
+    loop {
+        if unwrap_hops != 0 && (unwrap_hops & 0xff) == 0 {
+            env.poll_interrupt()?;
+        }
+        if let Some(result) = custom_has_instance(&left, &right, env)? {
+            return Ok(result);
+        }
+        let Some(target) = bound_target(&right) else {
+            return unbound_has_instance(left, right, env);
+        };
+        right = target;
+        unwrap_hops = unwrap_hops.wrapping_add(1);
+    }
+}
+
+/// Calls the `Symbol.hasInstance` method of `right`. `None` means that there is
+/// none, or that it is the intrinsic one, so OrdinaryHasInstance applies.
+fn custom_has_instance(
+    left: &Value,
+    right: &Value,
+    env: &mut crate::context::Context<'_>,
+) -> Result<Option<bool>, RuntimeError> {
     if matches!(
-        (right).view(),
+        right.view(),
         crate::ValueView::Function(function) if function.native.is_some_and(error::is_native_error)
     ) {
-        return ordinary_has_instance(left, right, env).map(Value::boolean);
+        return Ok(None);
     }
-
-    if let Some(symbol) = symbol::has_instance_symbol(env) {
-        // An ordinary function with no own @@hasInstance whose [[Prototype]]
-        // is %Function.prototype% inherits that object's method, which is
-        // non-writable and non-configurable: OrdinaryHasInstance.
-        if let crate::ValueView::Function(function) = (right).view()
-            && function.bound.is_none()
-            && !function.is_generator
-            && !function.is_async
-            && function.internal_prototype_slot().is_none()
-            && function.own_symbol_property(&symbol).is_none()
-        {
-            return ordinary_has_instance(left, right, env).map(Value::boolean);
-        }
-        let method = crate::property_value_key(right.clone(), &PropertyKey::Symbol(symbol), env)?;
+    let Some(symbol) = symbol::has_instance_symbol(env) else {
+        return Ok(None);
+    };
+    // An ordinary function with no own @@hasInstance whose [[Prototype]]
+    // is %Function.prototype% inherits that object's method, which is
+    // non-writable and non-configurable: OrdinaryHasInstance.
+    if let crate::ValueView::Function(function) = right.view()
+        && function.bound.is_none()
+        && !function.is_generator
+        && !function.is_async
+        && function.internal_prototype_slot().is_none()
+        && function.own_symbol_property(&symbol).is_none()
+    {
+        return Ok(None);
+    }
+    let method = crate::property_value_key(right.clone(), &PropertyKey::Symbol(symbol), env)?;
+    match method.view() {
+        crate::ValueView::Undefined | crate::ValueView::Null => return Ok(None),
         // `Function.prototype[Symbol.hasInstance]` is OrdinaryHasInstance, so
         // invoking it observably does nothing the direct call does not. Skipping
         // the call keeps the whole operation off the native-call path.
-        if matches!(
-            (method).view(),
-            crate::ValueView::Function(function)
-                if function.native == Some(crate::function::NativeFunction::FunctionPrototypeHasInstance)
-        ) {
-            return ordinary_has_instance(left, right, env).map(Value::boolean);
+        crate::ValueView::Function(function)
+            if function.native
+                == Some(crate::function::NativeFunction::FunctionPrototypeHasInstance) =>
+        {
+            return Ok(None);
         }
-        if !matches!(
-            method.view(),
-            crate::ValueView::Undefined | crate::ValueView::Null
-        ) {
-            let crate::ValueView::Function(_) = method.view() else {
-                return Err(RuntimeError {
-                    thrown: None,
-                    message: "TypeError: Symbol.hasInstance method is not callable".to_owned(),
-                });
-            };
-            let result = call_function(method, right, vec![left], env, false)?;
-            return Ok(Value::boolean(is_truthy(&result)));
-        }
+        _ => {}
     }
+    if !crate::function::is_callable_value(&method) {
+        return Err(RuntimeError {
+            thrown: None,
+            message: "TypeError: Symbol.hasInstance method is not callable".to_owned(),
+        });
+    }
+    let result = call_function(method, right.clone(), vec![left.clone()], env, false)?;
+    Ok(Some(is_truthy(&result)))
+}
 
-    ordinary_has_instance(left, right, env).map(Value::boolean)
+fn bound_target(value: &Value) -> Option<Value> {
+    let bound = value.as_function()?.bound.as_ref()?;
+    Some(bound.target.clone())
 }
 
 pub(crate) fn ordinary_has_instance(
@@ -1088,31 +1123,30 @@ pub(crate) fn ordinary_has_instance(
     right: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<bool, RuntimeError> {
-    let mut current_right = right;
-    let mut unwrap_hops: u32 = 0;
-    let constructor = loop {
-        if unwrap_hops != 0 && (unwrap_hops & 0xff) == 0 {
-            env.poll_interrupt()?;
-        }
-        let crate::ValueOwned::Function(constructor) = current_right.into_owned() else {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "right-hand side of instanceof is not callable".to_owned(),
-            });
-        };
-        if let Some(bound) = &constructor.bound {
-            current_right = bound.target.clone();
-            unwrap_hops = unwrap_hops.wrapping_add(1);
-            continue;
-        }
-        break constructor;
-    };
+    match bound_target(&right) {
+        Some(target) => instance_of(left, target, env),
+        None => unbound_has_instance(left, right, env),
+    }
+}
+
+/// OrdinaryHasInstance for a constructor that is not a bound function.
+fn unbound_has_instance(
+    left: Value,
+    constructor: Value,
+    env: &mut crate::context::Context<'_>,
+) -> Result<bool, RuntimeError> {
+    if !crate::function::is_callable_value(&constructor) {
+        return Err(RuntimeError {
+            thrown: None,
+            message: "right-hand side of instanceof is not callable".to_owned(),
+        });
+    }
     // OrdinaryHasInstance step 3: a non-object operand is never an instance
     // (checked before reading the constructor's `prototype`).
     if !instanceof_prototype_is_object(&left) {
         return Ok(false);
     }
-    let prototype = property_value(Value::function(constructor), "prototype", env)?;
+    let prototype = property_value(constructor, "prototype", env)?;
     if !instanceof_prototype_is_object(&prototype) {
         return Err(RuntimeError {
             thrown: None,

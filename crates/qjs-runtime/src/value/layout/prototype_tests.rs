@@ -1,6 +1,7 @@
 //! Lazy metadata, graph re-arming, reparenting and shared holder shapes.
 use super::*;
 use crate::ObjectRef;
+use std::collections::HashMap;
 
 fn object(domain: &AtomDomain, parent: Option<ObjectRef>) -> ObjectRef {
     ObjectRef::with_prototype(HashMap::new(), parent, domain)

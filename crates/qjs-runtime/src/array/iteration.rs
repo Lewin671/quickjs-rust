@@ -141,7 +141,7 @@ fn prepare_array_iteration(
         .first()
         .cloned()
         .unwrap_or(Value::undefined());
-    if !matches!(callback.view(), crate::ValueView::Function(_)) {
+    if !crate::function::is_callable_value(&callback) {
         return Err(RuntimeError {
             thrown: None,
             message: spec.not_callable_msg.to_owned(),
@@ -180,7 +180,7 @@ fn prepare_array_reduction(
         .first()
         .cloned()
         .unwrap_or(Value::undefined());
-    if !matches!(callback.view(), crate::ValueView::Function(_)) {
+    if !crate::function::is_callable_value(&callback) {
         return Err(RuntimeError {
             thrown: None,
             message: spec.not_callable_msg.to_owned(),

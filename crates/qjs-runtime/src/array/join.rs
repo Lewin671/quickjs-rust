@@ -45,7 +45,7 @@ pub(crate) fn native_array_prototype_to_string(
         }
     };
     let join = property_value(receiver.clone(), "join", env)?;
-    if matches!(join.view(), crate::ValueView::Function(_)) {
+    if crate::function::is_callable_value(&join) {
         return call_function(join, receiver, Vec::new(), env, false);
     }
     object::native_object_prototype_to_string(receiver, env)

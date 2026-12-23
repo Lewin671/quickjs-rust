@@ -41,7 +41,7 @@ fn require_callback(
         .first()
         .cloned()
         .unwrap_or(Value::undefined());
-    if !matches!(callback.view(), crate::ValueView::Function(_)) {
+    if !crate::function::is_callable_value(&callback) {
         let err = RuntimeError {
             thrown: None,
             message: format!("TypeError: Iterator.prototype.{method} callback is not a function"),

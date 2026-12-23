@@ -685,3 +685,39 @@ fn proxy_own_keys_classifies_missing_symbol_with_all_snapshot_keys_in_order() {
         ))
     );
 }
+
+/// IsCallable and IsConstructor are true of a proxy whose target has the
+/// internal method, so a proxy is accepted wherever a function is.
+#[test]
+fn callable_proxies_are_accepted_as_accessors_callbacks_and_parents() {
+    let value = eval(
+        "let P = (f) => new Proxy(f, {});
+         class D extends P(class { constructor(v) { this.v = v; } }) {}
+         let o = Object.defineProperty({}, 'x', { get: P(() => 3), set: P(function (v) { this.y = v; }) });
+         o.x = 4;
+         let seen = 0;
+         new Map([[1, 2]]).forEach(P((v) => { seen += v; }));
+         [o.x, o.y, seen, [2, 1].sort(P((a, b) => a - b)).join('-'), new D(5).v,
+          new Proxy({}, { get: P(() => 6) }).q, ({}) instanceof P(Object),
+          [...{ [Symbol.iterator]: P(() => [7].values()) }][0]].join();",
+    );
+    assert_eq!(value, Ok(Value::string("3,4,2,1-2,5,6,true,7".into())));
+    assert!(eval("Object.defineProperty({}, 'x', { get: new Proxy({}, {}) });").is_err());
+}
+
+#[test]
+fn callable_proxies_are_accepted_as_promise_handlers() {
+    let settled = eval(
+        "let P = (f) => new Proxy(f, {});
+         let source = { [Symbol.asyncIterator]: P(() => P({ next: P(() => ({ done: true })) })) };
+         (async () => { for await (let x of source); return 1; })()
+             .then(P((v) => { throw v + 1; }))
+             .catch(P((v) => ({ then: P((resolve) => resolve(v + 1)) })))
+             .finally(P(() => 0));",
+    )
+    .unwrap();
+    assert_eq!(
+        crate::promise::promise_debug_state_result(&settled),
+        Some(("fulfilled".to_owned(), Value::number(3.0)))
+    );
+}

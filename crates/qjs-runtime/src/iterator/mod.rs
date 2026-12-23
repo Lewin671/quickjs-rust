@@ -649,7 +649,7 @@ fn native_iterator_dispose(
         return_method.view(),
         crate::ValueView::Undefined | crate::ValueView::Null
     ) {
-        if !matches!(return_method.view(), crate::ValueView::Function(_)) {
+        if !crate::function::is_callable_value(&return_method) {
             return Err(RuntimeError {
                 thrown: None,
                 message: "TypeError: iterator return is not a function".to_owned(),

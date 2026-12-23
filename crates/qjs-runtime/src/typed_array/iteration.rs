@@ -37,7 +37,7 @@ fn prepare_iteration(
         .first()
         .cloned()
         .unwrap_or(Value::undefined());
-    if !matches!(callback.view(), crate::ValueView::Function(_)) {
+    if !crate::function::is_callable_value(&callback) {
         return Err(RuntimeError {
             thrown: None,
             message: format!("TypeError: %TypedArray%.prototype.{method} callback is not callable"),
@@ -608,7 +608,7 @@ fn require_callback(method: &str, argument_values: &[Value]) -> Result<Value, Ru
         .first()
         .cloned()
         .unwrap_or(Value::undefined());
-    if matches!(callback.view(), crate::ValueView::Function(_)) {
+    if crate::function::is_callable_value(&callback) {
         Ok(callback)
     } else {
         Err(RuntimeError {

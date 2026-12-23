@@ -321,19 +321,21 @@ fn run_promise_reaction_job(
     // The handler completion produces a value or a thrown reason that is fed to
     // the result capability's resolve/reject. Missing handler => identity (for
     // fulfill) or thrower (for reject), per HandleRejection/HandleFulfillment.
-    let completion = match reaction.handler.into_owned() {
-        crate::ValueOwned::Function(handler) => call_function(
-            Value::function(handler),
+    let completion = if crate::function::is_callable_value(&reaction.handler) {
+        call_function(
+            reaction.handler,
             Value::undefined(),
             vec![argument],
             env,
             false,
-        ),
-        _ if reaction.fulfill => Ok(argument),
-        _ => Err(RuntimeError {
+        )
+    } else if reaction.fulfill {
+        Ok(argument)
+    } else {
+        Err(RuntimeError {
             thrown: Some(Box::new(argument)),
             message: "Promise reaction rejected".to_owned(),
-        }),
+        })
     };
 
     settle_reaction_capability(reaction.target, completion, env)

@@ -1,5 +1,6 @@
 //! Predictions must preserve live payloads and exactly the completed prefix.
 use super::*;
+use std::collections::HashMap;
 fn accessor(value: f64) -> Property {
     Property::accessor(Some(Value::number(value)), None, false, true)
 }

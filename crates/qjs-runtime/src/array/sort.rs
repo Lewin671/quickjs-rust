@@ -1,6 +1,6 @@
 use std::cmp::Ordering;
 
-use crate::{ArrayRef, Function, RuntimeError, Value, to_js_string_with_env, to_number_with_env};
+use crate::{ArrayRef, RuntimeError, Value, to_js_string_with_env, to_number_with_env};
 
 use super::{
     array_like::array_like_length,
@@ -69,7 +69,7 @@ fn to_sorted_array_like_values(
 
 fn sorted_array_values(
     values: Vec<Value>,
-    comparator: Option<&Function>,
+    comparator: Option<&Value>,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Vec<Value>, RuntimeError> {
     let mut defined = Vec::new();
@@ -90,7 +90,7 @@ fn sorted_array_values(
 fn sorted_present_array_like_values(
     receiver: &Value,
     length: usize,
-    comparator: Option<&Function>,
+    comparator: Option<&Value>,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Vec<Value>, RuntimeError> {
     // A fully dense array's elements are all present own data values, so the
@@ -141,15 +141,11 @@ fn write_sorted_array_like_values(
 fn array_sort_comparator(
     argument_values: &[Value],
     context: &str,
-) -> Result<Option<Function>, RuntimeError> {
-    match argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined())
-        .into_owned()
-    {
-        crate::ValueOwned::Undefined => Ok(None),
-        crate::ValueOwned::Function(function) => Ok(Some(function)),
+) -> Result<Option<Value>, RuntimeError> {
+    match argument_values.first() {
+        None => Ok(None),
+        Some(value) if matches!(value.view(), crate::ValueView::Undefined) => Ok(None),
+        Some(value) if crate::function::is_callable_value(value) => Ok(Some(value.clone())),
         _ => Err(RuntimeError {
             thrown: None,
             message: format!("{context} comparator must be callable"),
@@ -167,13 +163,16 @@ enum ComparatorPlan {
 
 impl ComparatorPlan {
     fn from_option(
-        comparator: Option<&Function>,
+        comparator: Option<&Value>,
         runtime: &mut crate::context::RuntimeServices,
     ) -> Result<Self, RuntimeError> {
-        let Some(function) = comparator else {
+        let Some(comparator) = comparator else {
             return Ok(Self::DefaultLexicographic);
         };
-        let callee = Value::function(function.clone());
+        let callee = comparator.clone();
+        let Some(function) = comparator.as_function() else {
+            return Ok(Self::General { callee });
+        };
         // Only cache the direct-leaf plan across comparisons when the function
         // carries no retained dynamic lexical (`with`) chain; otherwise a
         // mid-sort mutation to the `with` object can invalidate the proof.
@@ -207,7 +206,7 @@ impl ComparatorPlan {
 /// fixture) from timing out the way the previous `O(n^2)` insertion sort did.
 fn merge_sort(
     values: &mut Vec<Value>,
-    comparator: Option<&Function>,
+    comparator: Option<&Value>,
     env: &mut crate::context::Context<'_>,
 ) -> Result<(), RuntimeError> {
     let len = values.len();

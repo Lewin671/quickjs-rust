@@ -1192,9 +1192,10 @@ fn proxy_trap(
     name: &str,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Option<Value>, RuntimeError> {
-    match (property_value(handler, name, env)?).into_owned() {
-        crate::ValueOwned::Undefined | crate::ValueOwned::Null => Ok(None),
-        crate::ValueOwned::Function(function) => Ok(Some(Value::function(function))),
+    let trap = property_value(handler, name, env)?;
+    match trap.view() {
+        crate::ValueView::Undefined | crate::ValueView::Null => Ok(None),
+        _ if crate::function::is_callable_value(&trap) => Ok(Some(trap)),
         _ => Err(RuntimeError {
             thrown: None,
             message: format!("TypeError: Proxy {name} trap is not callable"),

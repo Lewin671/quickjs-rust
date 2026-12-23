@@ -17,10 +17,11 @@ from collections import Counter
 
 from .generate import Gen
 from .generate_global import GlobalStoreGen
+from .generate_indirect import IndirectGen
 from .generate_protected import ProtectedGen
 from .generate_this import G
 
-PROFILES = ("binding", "binding-simple", "receiver", "global-store", "protected")
+PROFILES = ("binding", "binding-simple", "receiver", "global-store", "protected", "indirect")
 STRESS = {"QJS_VERIFY_BINDINGS": "1", "QJS_FORCE_EVAL_EXPOSURE": "1",
           "QJS_POISON_RELEASED_SCOPES": "1", "QJS_POISON_RELEASED_ACTIVATIONS": "1",
           "QJS_VERIFY_IC": "1"}
@@ -40,6 +41,8 @@ def program(profile, seed):
         return GlobalStoreGen(seed).program()
     if profile == "protected":
         return ProtectedGen(seed).program()
+    if profile == "indirect":
+        return IndirectGen(seed).program()
     raise ValueError(profile)
 
 
@@ -62,7 +65,10 @@ def normalize(stdout, stderr, rust):
 def execute(binary, source, extra, timeout, ng=False):
     env = {k: v for k, v in os.environ.items() if not k.startswith("QJS_")}
     env.update(TZ="UTC", **extra)
-    command = [str(binary), *(["--std", "--script"] if ng else []), str(source)]
+    # Both sides need their script-evaluation host function: std.evalScript, and
+    # the Test262 host's __quickjsRustEvalScript.
+    host = ["--std", "--script"] if ng else ["--test262-host"]
+    command = [str(binary), *host, str(source)]
     try:
         run = subprocess.run(command, env=env, capture_output=True, text=True,
                              errors="replace", timeout=timeout)

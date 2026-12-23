@@ -70,7 +70,7 @@ fn symbol_method(
             method: None,
         });
     }
-    if !matches!(method.view(), crate::ValueView::Function(_)) {
+    if !crate::function::is_callable_value(&method) {
         return Err(RuntimeError {
             thrown: None,
             message: format!("TypeError: {name} method is not callable"),
