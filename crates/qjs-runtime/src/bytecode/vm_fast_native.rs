@@ -115,8 +115,18 @@ pub(super) fn try_fast_native_borrowed_args_values(
     func: &crate::Function,
     args: &mut [Value],
 ) -> Option<Value> {
+    try_fast_native_borrowed_args_with_this(realm, func, const { &Value::undefined() }, args)
+}
+
+#[inline]
+pub(super) fn try_fast_native_borrowed_args_with_this(
+    realm: &Realm,
+    func: &crate::Function,
+    this_val: &Value,
+    args: &mut [Value],
+) -> Option<Value> {
     let admitted = admit_fast_native_callee(func, realm)?;
-    let result = eval_fast_native_in_place(admitted, realm, const { &Value::undefined() }, args)?;
+    let result = eval_fast_native_in_place(admitted, realm, this_val, args)?;
     crate::diagnostics::count!(native_calls);
     Some(result)
 }

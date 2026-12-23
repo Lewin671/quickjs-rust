@@ -22,7 +22,7 @@ use crate::bytecode::vm::unchecked::AfterPc;
 use crate::bytecode::vm::unchecked::exec_frame::{ExecCtx, ExecFrameRef};
 use crate::bytecode::vm_bindings::clone_local_value;
 use crate::bytecode::vm_call_indirect::{ArgumentWindow, BoundTarget, resolve_bound};
-use crate::bytecode::vm_fast_native::try_fast_native_borrowed_args_values;
+use crate::bytecode::vm_fast_native::try_fast_native_borrowed_args_with_this;
 use crate::{Function, NativeFunction, Value};
 
 /// Most arguments a native target of a bound function is given here.
@@ -341,7 +341,11 @@ impl<'s, 'c> Miss<'_, 's, 'c> {
         consumed: Range<usize>,
     ) -> Option<ExecFrameRef<'s, 'c>> {
         const SLOTS: [u16; MAX_NATIVE_ARGUMENTS] = [0, 1, 2, 3];
-        let BoundTarget { target, count, .. } = resolve_bound(bound)?;
+        let BoundTarget {
+            target,
+            this_value,
+            count,
+        } = resolve_bound(bound)?;
         let total = count + argc;
         if total > MAX_NATIVE_ARGUMENTS {
             return None;
@@ -355,8 +359,12 @@ impl<'s, 'c> Miss<'_, 's, 'c> {
             }
             Operands::Pair(values, _) => window.copy(count, values.get(..argc)?),
         }
-        let result =
-            try_fast_native_borrowed_args_values(self.realm(), target, &mut values[..total])?;
+        let result = try_fast_native_borrowed_args_with_this(
+            self.realm(),
+            target,
+            this_value,
+            &mut values[..total],
+        )?;
         let dst = self.call_dst();
         let registers = self.registers_mut();
         match operands {

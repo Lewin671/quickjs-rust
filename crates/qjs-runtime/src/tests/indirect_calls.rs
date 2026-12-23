@@ -261,6 +261,68 @@ fn super_bodies_keep_arguments_closures_and_unwinding() {
 }
 
 #[test]
+fn accessors_reached_from_leaf_functions_see_the_scripts_globals() {
+    // `read` and `write` touch no global themselves, but their accessors do.
+    check(
+        "var calls = 0, last = 0;
+         const step = 1;
+         var o = {
+             get g() { calls += step; return calls; },
+             set s(v) { calls += v; last = calls; },
+             get through() { return this.g; }
+         };
+         function read(o) { return o.g; }
+         function nested(o) { return o.through; }
+         function write(o, v) { o.s = v; }
+         var out = 0;
+         for (var i = 0; i < 40; i++) {
+             out = read(o) + nested(o);
+             write(o, 1);
+             if (last !== calls) { throw 'stale'; }
+         }
+         [out, calls, last].join();",
+        "237,120,120",
+    );
+}
+
+#[test]
+fn accessors_reached_from_leaf_functions_see_captured_variables() {
+    check(
+        "(function () {
+             let calls = 0, bias = 0;
+             const o = { get g() { bias++; return ++calls; }, set s(v) { bias = v; } };
+             function read(o) { return o.g; }
+             function write(o, v) { o.s = v; }
+             function loop(n) {
+                 let sum = 0;
+                 for (let i = 0; i < n; i++) { read(o); sum += bias; write(o, i); sum += bias; }
+                 return sum;
+             }
+             return [loop(40), calls, bias].join();
+         })()",
+        "1561,40,39",
+    );
+}
+
+#[test]
+fn private_members_check_their_brand_on_every_access() {
+    check(
+        "class P {
+             #f; #m() { return 'm' + this.#f; }
+             get #a() { return this.#f + 1; } set #a(v) { this.#f = v * 2; }
+             constructor(f) { this.#f = f; }
+             run(o) { var r = (o.#a = o.#f + 1); return [o.#m(), o.#a, r].join(':'); }
+         }
+         var p = new P(1), out = [];
+         [p, p, {}, new P(5), p, new Proxy(p, {}), 1].forEach(function (o) {
+             try { out.push(p.run(o)); } catch (e) { out.push(e.name); }
+         });
+         out.join();",
+        "m4:5:2,m10:11:5,TypeError,m12:13:6,m22:23:11,TypeError,TypeError",
+    );
+}
+
+#[test]
 fn a_setters_error_keeps_the_target_of_the_assignment() {
     check(
         "var o = { set x(v) { throw v; } }, kept = 'kept', out = [];
@@ -329,6 +391,67 @@ fn a_callee_replaced_while_it_runs_keeps_running() {
          for (var i = 0; i < 3; i++) { log.push(read(o), bound()); }
          log.join();",
         "first,akept,second,other,second,other",
+    );
+}
+
+#[test]
+fn a_callee_released_by_its_accessor_keeps_its_code() {
+    // The function in `read` calls nothing, so a frame borrows it from the
+    // variable, which the getter overwrites. `new Function` leaves no other
+    // owner of the code.
+    check(
+        "(function () {
+             let read, armed = false, junk = [], out = [];
+             const o = {
+                 get g() {
+                     if (armed) { read = null; for (let i = 0; i < 20; i++) { junk.push([i, { i }]); } }
+                     return 1;
+                 },
+                 get boom() { if (armed) { read = null; throw 'boom'; } return 0; }
+             };
+             function run(p) { return read(p); }
+             function wide(p) { return read(p, 1, 2, 3); }
+             for (var i = 0; i < 20; i++) {
+                 for (const call of [run, wide]) {
+                     read = new Function('o', 'var a = o.g; var b = o.g; return a + b + o.g + ' + i);
+                     armed = false; call(o); call(o); call(o); armed = true;
+                     out.push(call(o));
+                 }
+                 read = new Function('o', 'var a = o.boom; return a + ' + i);
+                 armed = false; run(o); run(o); run(o); armed = true;
+                 try { run(o); } catch (e) { out.push(e === 'boom' ? 0 : e); }
+             }
+             return String(out.reduce((a, b) => a + b));
+         })()",
+        "500",
+    );
+}
+
+#[test]
+fn bound_native_targets_preserve_bound_receiver_and_leading_arguments() {
+    check(
+        "(function () {
+             const tag = Object.prototype.toString.bind([]);
+             const slice1 = String.prototype.slice.bind('hello', 1);
+             const sliceNested = slice1.bind('ignored', 4);
+             const hasOwn = Object.prototype.hasOwnProperty.bind({ a: 1 });
+             const callAbs = Function.prototype.call.bind(Math.abs);
+             const max5 = Math.max.bind(null, 5);
+             let out = [];
+             for (let i = 0; i < 4; i++) {
+                 out.push([
+                     tag(),
+                     slice1(4),
+                     sliceNested(),
+                     hasOwn('a'),
+                     hasOwn('b'),
+                     callAbs(null, -7),
+                     max5(i),
+                 ].join(':'));
+             }
+             return out.join('|');
+         })()",
+        "[object Array]:ell:ell:true:false:7:5|[object Array]:ell:ell:true:false:7:5|[object Array]:ell:ell:true:false:7:5|[object Array]:ell:ell:true:false:7:5",
     );
 }
 
