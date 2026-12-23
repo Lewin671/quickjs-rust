@@ -41,6 +41,51 @@ fn collects_self_and_mutual_object_array_cycles() {
 }
 
 #[test]
+fn collects_cycles_through_private_fields_of_arrays_maps_and_sets() {
+    let rt = new_gc_runtime();
+    let realm = rt.main_realm();
+    realm
+        .eval(
+            r#"
+            var live = [], dead = [];
+            (function () {
+                for (const Base of [Array, Map, Set]) {
+                    class C extends Base {
+                        #self = [this];
+                        get self() { return this.#self[0]; }
+                    }
+                    live.push(new C());
+                    dead.push(new WeakRef(new C()));
+                }
+            })();
+            "#,
+        )
+        .unwrap();
+    rt.collect_garbage();
+    assert_eq!(
+        realm.eval("live.every(c => c.self === c)"),
+        Ok(Value::boolean(true))
+    );
+    assert_eq!(
+        realm.eval("dead.every(ref => ref.deref() === undefined)"),
+        Ok(Value::boolean(true))
+    );
+}
+
+#[test]
+fn deep_chain_through_private_fields_of_arrays_drops_without_stack_overflow() {
+    let rt = new_gc_runtime();
+    assert_eq!(
+        rt.main_realm().eval(
+            "class C extends Array { #next; constructor(next) { super(); this.#next = next; } } \
+             let head = null; for (let i = 0; i < 100000; i++) head = new C(head); \
+             head = null; 1;"
+        ),
+        Ok(Value::number(1.0))
+    );
+}
+
+#[test]
 fn collects_closure_binding_cell_named_fn_arrow_this_and_private_class_cycles() {
     let rt = new_gc_runtime();
     let realm = rt.main_realm();

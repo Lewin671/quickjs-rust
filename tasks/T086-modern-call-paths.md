@@ -3,20 +3,26 @@
 - Status: active.
 - Implementation: partial. The callback register teardown fix is on `main`
   (`e9b7bee2`), and so is the `call-attribution` lane with its iMac baseline;
-  policy v9 is published (`1714cee0`); Stage P is merged (code `04887f78`).
+  policy v9 is published (`1714cee0`); Stage P (code `04887f78`) and Stage C
+  layer C1 (code `27cf2dbc`) are merged.
 - Verified at: audit counters and instruction counts at `3de3bd31`, local
   arm64, directional only.
-- Evidence: tables below; iMac per-form baseline and Stage P attribution in
-  [T086-call-attribution](diagnostics/T086-call-attribution/README.md);
+- Evidence: tables below; iMac per-form baseline, Stage P, and Stage C1
+  attribution in [T086-call-attribution](diagnostics/T086-call-attribution/README.md);
   Stage P Policy v9 acceptance record in
   [T086-stage-p-acceptance](diagnostics/T086-stage-p-acceptance.md) (plan
-  [t086-stage-p.json](performance-units/t086-stage-p.json)).
-- Unresolved: Stage C, and the acceptance of Stage I
-  (`agent/t086-stage-i/claude`). Stage P is merged by lead decision under the
-  overall-first rule; its frozen `decide` receipt stays `rejected` because
-  `jsonata/transform` reached `0.980x`, not the predeclared `0.95x`.
-- Next action: review and accept Stage C layer C1
-  (`agent/t086-stage-c/claude`, target `development/zod/validate`), then Stage I.
+  [t086-stage-p.json](performance-units/t086-stage-p.json)); Stage C1 Policy v9
+  acceptance record in
+  [T086-stage-c1-acceptance](diagnostics/T086-stage-c1-acceptance.md) (plan
+  [t086-stage-c1.json](performance-units/t086-stage-c1.json)).
+- Unresolved: Stage C layer C2 (pending decision) and the acceptance of Stage I
+  (`agent/t086-stage-i/claude`). Stage P and Stage C layer C1 are merged by lead
+  decision under the overall-first rule; their frozen `decide` receipts stay
+  `rejected` (`jsonata/transform` `0.980x` and `zod/validate` `0.986x` vs
+  `0.95x`).
+- Next action: complete local gates and Policy v9 acceptance for Stage I
+  (`agent/t086-stage-i/claude`, target `development/lodash/transform`), then
+  decide on Stage C2.
 
 ## Goal
 
@@ -139,7 +145,10 @@ the `compare-qjs` fixtures `protected-region-*`, `parameter-prologue-semantics`,
   ([record](diagnostics/T086-v9-qualification/README.md)).
 - [x] Stage P: development `0.965x`, external `0.986x`, portfolio `0.978x`,
   held-out `0.965x`; target payoff missed, merged under overall-first.
-- [ ] Stage C.
+- [x] Stage C layer C1: development `0.9964x`, external `0.9969x`, portfolio
+  `0.9980x`, held-out `0.9681x`; target payoff missed, merged under
+  overall-first.
+- [ ] Stage C layer C2 (pending decision).
 - [ ] Stage I.
 
 ## Log
