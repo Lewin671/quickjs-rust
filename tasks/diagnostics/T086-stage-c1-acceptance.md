@@ -204,3 +204,17 @@ Result: **PASS** — `13/13` cases within `1.10`, development geomean **`1.00342
   `derived_construct` `1162.7 -> 978.0 ns/op` `2.79x -> 2.35x` NG, `call_js`
   `141.3 -> 131.1 ns/op` `1.81x -> 1.68x` NG), while control instruction ratios
   stayed identical (`0.59`, `0.85`, `0.84` vs NG).
+
+## Lead merge decision (2026-12-22)
+
+Stage C layer C1 merges to `main` under the T022 overall-first rule frozen in
+its plan before measurement (same precedent as Stage P and T069). All four
+overall gates pass and are strictly faster than base with full 95% confidence
+intervals below `1.000x` (`development` `0.9964x`, `external` `0.9969x`,
+`portfolio` `0.9980x`, `held-out` `0.9681x`), `30/30` panel lane×layout cells
+pass with zero persistent local regressions, peak RSS passes (`13/13 <= 1.10`,
+geomean `1.0034x`), and Test262 passes with zero gaps (`42,672/42,672`). The
+frozen plan and `decide` receipt remain `rejected` solely because the
+predeclared target `development/zod/validate` reached `0.9860x` formal /
+`0.9796x` K=6 against `0.95x` (explained pre-measurement by the `8.23%`
+Stage-C1-reachable profile union); no threshold, target, or plan was changed.

@@ -3,7 +3,8 @@
 - Status: active.
 - Implementation: partial. The callback register teardown fix is on `main`
   (`e9b7bee2`), and so is the `call-attribution` lane with its iMac baseline;
-  policy v9 is published (`1714cee0`); Stage P is merged (code `04887f78`).
+  policy v9 is published (`1714cee0`); Stage P (code `04887f78`) and Stage C
+  layer C1 (code `27cf2dbc`) are merged.
 - Verified at: audit counters and instruction counts at `3de3bd31`, local
   arm64, directional only.
 - Evidence: tables below; iMac per-form baseline, Stage P, and Stage C1
@@ -14,14 +15,12 @@
   acceptance record in
   [T086-stage-c1-acceptance](diagnostics/T086-stage-c1-acceptance.md) (plan
   [t086-stage-c1.json](performance-units/t086-stage-c1.json)).
-- Unresolved: Stage C1 (`agent/t086-stage-c/claude`, `a78c8d0e`) awaits
-  lead/user overall-first merge decision (`decide` `rejected` solely on
-  predeclared `zod/validate` `0.95` payoff at `0.9860x` while all four overall
-  gates, RSS and Test262 pass); Stage C2 (if warranted) and Stage I remain open.
-  Stage P is merged by lead decision under the overall-first rule; its frozen
-  `decide` receipt stays `rejected` (`jsonata/transform` `0.980x` vs `0.95x`).
-- Next action: lead/user decision on merging Stage C1 under T022 overall-first
-  (and whether to proceed with C2), then Stage I.
+- Unresolved: Stage C layer C2 (pending decision) and Stage I remain open.
+  Stage P and Stage C layer C1 are merged by lead decision under the
+  overall-first rule; their frozen `decide` receipts stay `rejected`
+  (`jsonata/transform` `0.980x` and `zod/validate` `0.986x` vs `0.95x`).
+- Next action: investigate Stage I fuzz failures (`agent/t086-stage-i/claude`),
+  decide on Stage C2, and accept Stage I.
 
 ## Goal
 
@@ -134,7 +133,10 @@ the `compare-qjs` fixtures `protected-region-*`, `parameter-prologue-semantics`,
   ([record](diagnostics/T086-v9-qualification/README.md)).
 - [x] Stage P: development `0.965x`, external `0.986x`, portfolio `0.978x`,
   held-out `0.965x`; target payoff missed, merged under overall-first.
-- [ ] Stage C.
+- [x] Stage C layer C1: development `0.9964x`, external `0.9969x`, portfolio
+  `0.9980x`, held-out `0.9681x`; target payoff missed, merged under
+  overall-first.
+- [ ] Stage C layer C2 (pending decision).
 - [ ] Stage I.
 
 ## Log
