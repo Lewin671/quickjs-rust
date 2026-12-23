@@ -149,6 +149,51 @@ retired instructions per operation, ours / NG.
 | generator_forof | suspension | 30 | 264.3 | 117.7 | 2.24 | 257.7 | 107.4 | 2.40 | 1.99 |
 | async_call | suspension | 30 | 1953.6 | 1932.0 | 1.01 | 1947.0 | 1921.6 | 1.01 | 0.87 |
 
+## Stage I (`eae6d8a2`, candidate code `42191408`)
+
+- Revision: `eae6d8a2` (identical `crates/` to `42191408`, binary sha256
+  `3c66930d…`); QuickJS-NG `f7830186` (binary `919f7235…`).
+- Run: job `20261223T052330Z-t086-stage-i-call-attr`, 30 blocks, 1,542 s, zero
+  heavy disturbance (`2` light samples below threshold), `attribution.json`
+  sha256 `002aee23…`. All 33 cases matched checksums and operation counts on
+  both engines before timing.
+
+| case | family | n | ours ns/op | NG ns/op | ratio | ours−empty | NG−empty | net ratio | instr ratio |
+|---|---|--:|--:|--:|--:|--:|--:|--:|--:|
+| empty_loop | controls | 30 | 6.1 | 10.3 | 0.59 | 0.0 | 0.0 | nan | 0.64 |
+| plain_call | controls | 30 | 22.9 | 44.9 | 0.51 | 16.8 | 34.5 | 0.49 | 0.59 |
+| method_call | controls | 30 | 37.3 | 48.4 | 0.77 | 31.3 | 38.0 | 0.82 | 0.85 |
+| index_loop_call | controls | 30 | 32.3 | 45.9 | 0.70 | 26.3 | 35.5 | 0.74 | 0.84 |
+| try_in_loop | exception | 30 | 7.4 | 13.2 | 0.56 | 1.4 | 2.9 | 0.48 | 0.57 |
+| try_in_callee | exception | 30 | 23.4 | 48.6 | 0.48 | 17.3 | 38.2 | 0.45 | 0.55 |
+| finally_in_callee | exception | 30 | 37.9 | 56.7 | 0.67 | 31.9 | 46.3 | 0.69 | 0.81 |
+| throw_catch | exception | 30 | 397.9 | 2378.7 | 0.17 | 391.9 | 2368.3 | 0.17 | 0.19 |
+| default_param | parameters | 30 | 40.5 | 67.0 | 0.60 | 34.5 | 56.7 | 0.61 | 0.69 |
+| destructured_param | parameters | 30 | 51.1 | 77.7 | 0.66 | 45.1 | 67.3 | 0.67 | 0.86 |
+| rest_param | parameters | 30 | 162.6 | 326.7 | 0.50 | 156.5 | 316.4 | 0.49 | 0.57 |
+| spread_call | parameters | 30 | 238.3 | 942.8 | 0.25 | 232.2 | 932.5 | 0.25 | 0.28 |
+| arguments_length | parameters | 30 | 129.1 | 291.5 | 0.44 | 123.0 | 281.2 | 0.44 | 0.52 |
+| arguments_loop | parameters | 30 | 431.7 | 370.6 | 1.16 | 425.7 | 360.3 | 1.18 | 1.24 |
+| bound_call | indirection | 30 | 130.7 | 61.7 | 2.12 | 124.7 | 51.4 | 2.43 | 2.04 |
+| call_js | indirection | 30 | 127.0 | 78.1 | 1.63 | 121.0 | 67.8 | 1.79 | 1.79 |
+| apply_array | indirection | 30 | 152.6 | 194.6 | 0.78 | 146.6 | 184.2 | 0.80 | 0.93 |
+| apply_arguments | indirection | 30 | 280.6 | 454.4 | 0.62 | 274.5 | 444.1 | 0.62 | 0.71 |
+| getter | accessors | 30 | 129.3 | 65.6 | 1.97 | 123.2 | 55.2 | 2.23 | 2.05 |
+| setter | accessors | 30 | 170.9 | 83.0 | 2.06 | 164.9 | 72.7 | 2.27 | 2.19 |
+| tagged_template | accessors | 30 | 85.2 | 50.2 | 1.70 | 79.2 | 39.8 | 1.99 | 1.58 |
+| super_method | classes | 30 | 150.2 | 113.5 | 1.32 | 144.2 | 103.1 | 1.40 | 1.28 |
+| derived_construct | classes | 30 | 937.9 | 417.0 | 2.25 | 931.9 | 406.7 | 2.29 | 2.05 |
+| base_construct | classes | 30 | 135.1 | 351.6 | 0.38 | 129.0 | 341.3 | 0.38 | 0.42 |
+| class_fields_construct | classes | 30 | 189.0 | 571.3 | 0.33 | 183.0 | 561.0 | 0.33 | 0.37 |
+| private_field_method | classes | 30 | 128.9 | 64.5 | 2.00 | 122.8 | 54.2 | 2.27 | 1.96 |
+| array_foreach | callbacks | 30 | 47.4 | 46.0 | 1.03 | 41.3 | 35.6 | 1.16 | 1.20 |
+| array_map | callbacks | 30 | 54.2 | 103.9 | 0.52 | 48.1 | 93.5 | 0.51 | 0.63 |
+| array_reduce | callbacks | 30 | 25.0 | 41.9 | 0.60 | 18.9 | 31.5 | 0.60 | 0.67 |
+| array_sort | callbacks | 30 | 130.3 | 226.2 | 0.58 | 124.2 | 215.9 | 0.58 | 0.61 |
+| closure_callback | callbacks | 30 | 368.6 | 641.1 | 0.57 | 362.5 | 630.8 | 0.57 | 0.62 |
+| generator_forof | suspension | 30 | 254.4 | 117.8 | 2.16 | 248.4 | 107.5 | 2.31 | 1.98 |
+| async_call | suspension | 30 | 1963.9 | 1928.7 | 1.02 | 1957.9 | 1918.4 | 1.02 | 0.87 |
+
 ## Reading
 
 - **Stage P closes every gap it owns and beats QuickJS-NG on all seven forms**:
@@ -170,10 +215,18 @@ retired instructions per operation, ours / NG.
   `spread_call` `462.2 -> 237.2 ns/op` (`0.49x -> 0.25x`),
   `derived_construct` `1162.7 -> 978.0 ns/op` (`2.79x -> 2.35x`), and
   `call_js` `141.3 -> 131.1 ns/op` (`1.81x -> 1.68x`).
+- **Stage I cuts all four array callback iteration/sort forms by `1.86–3.23x`,
+  flipping `map`, `reduce`, and `sort` well below QuickJS-NG** (vs Stage C1
+  `a78c8d0e`): `array_foreach` `111.6 -> 47.4 ns/op` (`2.42x -> 1.03x`, net
+  `2.94x -> 1.16x`, instr `2.50 -> 1.20`), `array_map` `119.8 -> 54.2 ns/op`
+  (`1.15x -> 0.52x`, net `1.21x -> 0.51x`, instr `1.29 -> 0.63`), `array_reduce`
+  `80.8 -> 25.0 ns/op` (`1.93x -> 0.60x`, net `2.35x -> 0.60x`, instr `2.03 ->
+  0.67`), and `array_sort` `242.2 -> 130.3 ns/op` (`1.07x -> 0.58x`, net `1.09x
+  -> 0.58x`, instr `1.14 -> 0.61`), while `closure_callback` stays `0.57x` NG.
 - Plain, method, and indexed controls keep identical instruction ratios (`0.59`,
-  `0.85`, `0.84` vs NG); `plain_call` is `23.3 ns/op` (`0.52x` NG).
+  `0.85`, `0.84` vs NG); `plain_call` is `22.9 ns/op` (`0.51x` NG).
 - Remaining gaps belong to Stage C2 (segment-exit overhead on `bound_call`
-  `2.45x` net, `getter`/`setter` `2.30x`/`2.27x`, `call_js` `1.84x`,
-  `super_method` `1.38x`; plus `derived_construct` `2.39x`), Stage I (`forEach`
-  `2.94x`, `reduce` `2.35x`), and non-T086 forms (private methods `2.36x`,
-  generator `for-of` `2.40x`, tagged templates `1.99x`).
+  `2.43x` net, `getter`/`setter` `2.23x`/`2.27x`, `call_js` `1.79x`,
+  `super_method` `1.40x`; plus `derived_construct` `2.29x`) and non-T086 forms
+  (private methods `2.27x`, generator `for-of` `2.31x`, tagged templates
+  `1.99x`).

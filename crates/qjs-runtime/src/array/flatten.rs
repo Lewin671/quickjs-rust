@@ -1,6 +1,11 @@
 use crate::{RuntimeError, Value, property_value, to_length_with_env, to_number_with_env};
 
-use super::{array_like::array_like_length, species::array_species_create};
+use super::{
+    array_like::array_like_length,
+    element_loop::{Absent, ElementCursor, ElementOrder, ElementSink, Flow, run_element_loop},
+    iteration::define_directly,
+    species::array_species_create,
+};
 
 const MAX_SAFE_LENGTH: usize = (1usize << 53) - 1;
 
@@ -51,23 +56,90 @@ pub(crate) fn native_array_prototype_flat_map(
         .get(1)
         .cloned()
         .unwrap_or(Value::undefined());
-    let mut target_index = 0;
-    for index in 0..source.length {
-        let Some(value) =
-            crate::property::get_present_index_property(&source.receiver, index, env)?
-        else {
-            continue;
-        };
-        let mapped = crate::function::call_function_slice(
-            &callback,
-            callback_this.clone(),
-            &[value, Value::number(index as f64), source.receiver.clone()],
-            env,
-        )?;
-        target_index = flatten_value_into_result(result.clone(), target_index, mapped, 1, env)?;
+    let mut sink = FlattenResults {
+        is_new_array: result
+            .as_array()
+            .is_some_and(|array| array.strong_count() == 1),
+        result,
+        next_index: 0,
+    };
+    run_element_loop(
+        ElementCursor::new(
+            &source.receiver,
+            source.length,
+            ElementOrder::Forward,
+            Absent::Skip,
+        ),
+        &callback,
+        &callback_this,
+        &mut sink,
+        env,
+    )?;
+    Ok(sink.result)
+}
+
+struct FlattenResults {
+    result: Value,
+    next_index: usize,
+    /// Nothing else holds the result, so it is no element of itself and every
+    /// index can be defined directly.
+    is_new_array: bool,
+}
+
+impl FlattenResults {
+    /// Appends `mapped`, or its elements when it is a dense array.
+    #[inline(always)]
+    fn append_directly(&mut self, mapped: &Value) -> bool {
+        if !self.is_new_array {
+            return false;
+        }
+        match mapped.view() {
+            crate::ValueView::Array(array) => array
+                .with_plain_dense_elements(|elements| {
+                    for (offset, element) in elements.iter().enumerate() {
+                        if define_directly(&self.result, self.next_index + offset, element.clone())
+                            .is_err()
+                        {
+                            return false;
+                        }
+                    }
+                    self.next_index += elements.len();
+                    true
+                })
+                .unwrap_or(false),
+            crate::ValueView::Proxy(_) => false,
+            _ => {
+                let stored = define_directly(&self.result, self.next_index, mapped.clone()).is_ok();
+                self.next_index += usize::from(stored);
+                stored
+            }
+        }
+    }
+}
+
+impl ElementSink for FlattenResults {
+    const USES_ELEMENT: bool = false;
+
+    #[inline(always)]
+    fn accept(&mut self, _index: usize, _element: &mut Value, result: Value) -> Flow {
+        if self.append_directly(&result) {
+            Flow::Next
+        } else {
+            Flow::Host(result)
+        }
     }
 
-    Ok(result)
+    fn accept_in_host(
+        &mut self,
+        _index: usize,
+        _element: &mut Value,
+        result: Value,
+        env: &mut crate::context::Context<'_>,
+    ) -> Result<(), RuntimeError> {
+        self.next_index =
+            flatten_value_into_result(self.result.clone(), self.next_index, result, 1, env)?;
+        Ok(())
+    }
 }
 
 fn flat_depth(value: Value, env: &mut crate::context::Context<'_>) -> Result<usize, RuntimeError> {

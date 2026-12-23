@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use crate::{
     ArrayRef, Function, NativeFunction, ObjectRef, Property, RuntimeError, SetRef, Value,
     array::for_each_iterable_value_with_env,
+    bytecode::{CallbackArguments, CallbackLoop, CallbackTarget, LoopStep, run_callback_loop},
     call_function, property_value, symbol,
     value::{SetIteratorKind, SetIteratorSlots},
 };
@@ -407,23 +408,43 @@ pub(crate) fn native_set_prototype_for_each(
         .get(1)
         .cloned()
         .unwrap_or(Value::undefined());
-    // Walk storage positions, as `Map.prototype.forEach` does: a value added by
-    // the callback is visited, one deleted by it is skipped, and positions stay
-    // stable while any value is live.
-    let mut position = 0;
-    while position < set.storage_len() {
-        let entry = set.value_at(position);
-        position += 1;
-        let Some(value) = entry else { continue };
-        crate::call_function(
-            callback.clone(),
-            this_arg.clone(),
-            vec![value.clone(), value, this_value.clone()],
-            env,
-            false,
-        )?;
-    }
+    let mut values = SetValues {
+        set: &set,
+        receiver: &this_value,
+        position: 0,
+    };
+    run_callback_loop(
+        &CallbackTarget::new(&callback, &this_arg, 3),
+        &mut values,
+        env,
+    )?;
     Ok(Value::undefined())
+}
+
+/// `forEach` walks storage positions, as that of `Map` does: a value added by
+/// the callback is visited, one deleted by it is skipped, and a position never
+/// moves.
+struct SetValues<'a> {
+    set: &'a SetRef,
+    receiver: &'a Value,
+    position: usize,
+}
+
+impl CallbackLoop for SetValues<'_> {
+    fn step(&mut self, _result: Option<Value>, arguments: &mut CallbackArguments<'_>) -> LoopStep {
+        let Ok((value, next)) = self.set.step_from(self.position) else {
+            return LoopStep::Leave;
+        };
+        self.position = next;
+        if arguments.wants(1) {
+            arguments.put(1, value.clone());
+        }
+        if arguments.wants(2) {
+            arguments.put(2, self.receiver.clone());
+        }
+        arguments.put(0, value);
+        LoopStep::Call
+    }
 }
 
 pub(crate) fn native_set_prototype_has(
@@ -470,12 +491,12 @@ pub(crate) fn native_set_iterator_next(
     }
 
     // The cursor is a storage position, as in the Map iterator.
-    let mut position = slots.next_index;
-    let value = loop {
-        if position >= slots.set.storage_len() {
+    let (value, next) = match slots.set.step_from(slots.next_index) {
+        Ok(entry) => entry,
+        Err(end) => {
             iterator.update_set_iterator_slots(|state| {
                 state.done = true;
-                state.next_index = position;
+                state.next_index = end;
             });
             return Ok(iterator_result(
                 Value::undefined(),
@@ -483,13 +504,8 @@ pub(crate) fn native_set_iterator_next(
                 &iterator.domain(),
             ));
         }
-        let entry = slots.set.value_at(position);
-        position += 1;
-        if let Some(value) = entry {
-            break value;
-        }
     };
-    iterator.update_set_iterator_slots(|state| state.next_index = position);
+    iterator.update_set_iterator_slots(|state| state.next_index = next);
 
     let item = match slots.kind {
         SetIteratorKind::Value => value,
@@ -522,10 +538,8 @@ where
     F: FnMut(Value) -> Result<bool, RuntimeError>,
 {
     let mut position = 0;
-    while position < set.storage_len() {
-        let entry = set.value_at(position);
-        position += 1;
-        let Some(value) = entry else { continue };
+    while let Ok((value, next)) = set.step_from(position) {
+        position = next;
         if !visit(value)? {
             return Ok(false);
         }

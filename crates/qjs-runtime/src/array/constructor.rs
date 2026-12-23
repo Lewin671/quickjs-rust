@@ -11,6 +11,9 @@ use crate::{
 };
 
 use super::array_like::{array_like_length, array_like_values_with_env};
+use super::element_loop::{
+    Absent, ElementCursor, ElementOrder, ElementSink, Flow, run_element_loop,
+};
 
 enum ArrayFromAsyncSource {
     Uninitialized,
@@ -892,27 +895,33 @@ fn map_array_like_values(
     this_arg: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Vec<Value>, RuntimeError> {
-    let values = array_like_values_with_env(items, "Array.from", env)?;
-    map_array_from_values(values, mapping, this_arg, env)
+    let Some(callback) = mapping else {
+        return array_like_values_with_env(items, "Array.from", env);
+    };
+    let source = array_like_length(items, "Array.from", env)?;
+    let cursor = ElementCursor::new(
+        &source.receiver,
+        source.length,
+        ElementOrder::Forward,
+        Absent::Read,
+    );
+    let mut mapped = MappedValues(Vec::new());
+    run_element_loop(cursor, callback, &this_arg, &mut mapped, env)?;
+    Ok(mapped.0)
 }
 
-fn map_array_from_values(
-    values: Vec<Value>,
-    mapping: Option<&Value>,
-    this_arg: Value,
-    env: &mut crate::context::Context<'_>,
-) -> Result<Vec<Value>, RuntimeError> {
-    let mut result = Vec::with_capacity(values.len());
-    for (index, value) in values.into_iter().enumerate() {
-        result.push(array_from_mapped_value(
-            value,
-            index,
-            mapping,
-            this_arg.clone(),
-            env,
-        )?);
+/// `Array.from` over an array-like: the results become the elements.
+struct MappedValues(Vec<Value>);
+
+impl ElementSink for MappedValues {
+    const USES_ELEMENT: bool = false;
+    const PASSES_SOURCE: bool = false;
+
+    #[inline(always)]
+    fn accept(&mut self, _index: usize, _element: &mut Value, result: Value) -> Flow {
+        self.0.push(result);
+        Flow::Next
     }
-    Ok(result)
 }
 
 fn array_from_iterable_result(

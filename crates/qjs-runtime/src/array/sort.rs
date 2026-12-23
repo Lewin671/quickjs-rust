@@ -1,9 +1,10 @@
 use std::cmp::Ordering;
 
-use crate::{ArrayRef, RuntimeError, Value, to_js_string_with_env, to_number_with_env};
+use crate::{ArrayRef, RuntimeError, Value, to_js_string_with_env};
 
 use super::{
     array_like::array_like_length,
+    comparator_sort::sort_with_comparator,
     mutation::{delete_array_like_index_property, set_array_like_index_property},
 };
 
@@ -82,7 +83,10 @@ fn sorted_array_values(
         }
     }
 
-    merge_sort(&mut defined, comparator, env)?;
+    let mut defined = match comparator {
+        Some(comparator) => sort_with_comparator(defined, comparator, env)?,
+        None => sort_by_strings(defined, env)?,
+    };
     defined.extend(std::iter::repeat_n(Value::undefined(), undefined_count));
     Ok(defined)
 }
@@ -153,93 +157,28 @@ fn array_sort_comparator(
     }
 }
 
-#[allow(clippy::large_enum_variant)]
-enum ComparatorPlan {
-    DefaultLexicographic,
-    DirectLeaf(crate::bytecode::PinnedDirectLeafPair),
-    DirectLeafSlow { callee: Value },
-    General { callee: Value },
-}
-
-impl ComparatorPlan {
-    fn from_option(
-        comparator: Option<&Value>,
-        runtime: &mut crate::context::RuntimeServices,
-    ) -> Result<Self, RuntimeError> {
-        let Some(comparator) = comparator else {
-            return Ok(Self::DefaultLexicographic);
-        };
-        let callee = comparator.clone();
-        let Some(function) = comparator.as_function() else {
-            return Ok(Self::General { callee });
-        };
-        // Only cache the direct-leaf plan across comparisons when the function
-        // carries no retained dynamic lexical (`with`) chain; otherwise a
-        // mid-sort mutation to the `with` object can invalidate the proof.
-        if function.lexical_scope_proof.get() == 0
-            && crate::function::is_direct_leaf_function(&callee)
-        {
-            if let Some(plan) = crate::bytecode::frame_call_plan_if_admitted(function, 2) {
-                Ok(Self::DirectLeaf(
-                    crate::bytecode::PinnedDirectLeafPair::new(callee, plan, runtime)?,
-                ))
-            } else {
-                Ok(Self::DirectLeafSlow { callee })
-            }
-        } else {
-            Ok(Self::General { callee })
-        }
-    }
-
-    fn unpin(&mut self, runtime: &mut crate::context::RuntimeServices) {
-        if let Self::DirectLeaf(pair) = self {
-            pair.unpin(runtime);
-        }
-    }
-}
-
-/// Stable, O(n log n)-comparison bottom-up merge sort.
-///
-/// QuickJS-NG and the ECMAScript specification both require `Array.prototype.sort`
-/// to be stable. A merge sort keeps the comparator-call count at `O(n log n)`,
-/// which prevents harness-heavy Test262 cases (e.g. the 513-element stability
-/// fixture) from timing out the way the previous `O(n^2)` insertion sort did.
-fn merge_sort(
-    values: &mut Vec<Value>,
-    comparator: Option<&Value>,
+/// Without a comparator values are ordered by the UTF-16 code units of their
+/// `ToString`, each taken once per comparison as the merge needs it.
+fn sort_by_strings(
+    values: Vec<Value>,
     env: &mut crate::context::Context<'_>,
-) -> Result<(), RuntimeError> {
-    let len = values.len();
-    if len <= 1 {
-        return Ok(());
-    }
-    let mut plan = ComparatorPlan::from_option(comparator, env.runtime)?;
-    let res = merge_sort_with_plan(values, &mut plan, env);
-    plan.unpin(env.runtime);
-    res
-}
-
-fn merge_sort_with_plan(
-    values: &mut Vec<Value>,
-    plan: &mut ComparatorPlan,
-    env: &mut crate::context::Context<'_>,
-) -> Result<(), RuntimeError> {
+) -> Result<Vec<Value>, RuntimeError> {
+    let mut values = values;
     let len = values.len();
     let mut buffer: Vec<Value> = (0..len).map(|_| Value::undefined()).collect();
     let mut width = 1;
     while width < len {
         let mut start = 0;
         while start < len {
-            let left = start;
             let mid = (start + width).min(len);
             let right = (start + 2 * width).min(len);
-            merge_runs(values, &mut buffer, left, mid, right, plan, env)?;
+            merge_runs(&mut values, &mut buffer, start, mid, right, env)?;
             start += 2 * width;
         }
-        std::mem::swap(values, &mut buffer);
+        std::mem::swap(&mut values, &mut buffer);
         width *= 2;
     }
-    Ok(())
+    Ok(values)
 }
 
 #[inline(always)]
@@ -250,14 +189,12 @@ fn move_slice_values(src: &mut [Value], dst: &mut [Value]) {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn merge_runs(
     src: &mut [Value],
     dst: &mut [Value],
     left: usize,
     mid: usize,
     right: usize,
-    plan: &mut ComparatorPlan,
     env: &mut crate::context::Context<'_>,
 ) -> Result<(), RuntimeError> {
     if mid >= right {
@@ -266,7 +203,7 @@ fn merge_runs(
     }
     let mut mid_pair_known_greater = false;
     if mid - left > 1 {
-        if compare_values(&src[mid - 1], &src[mid], plan, env)? != Ordering::Greater {
+        if compare_strings(&src[mid - 1], &src[mid], env)? != Ordering::Greater {
             move_slice_values(&mut src[left..right], &mut dst[left..right]);
             return Ok(());
         }
@@ -281,7 +218,7 @@ fn merge_runs(
         let take_right = if mid_pair_known_greater && i == mid - 1 && j == mid {
             true
         } else {
-            compare_values(&src[i], &src[j], plan, env)? == Ordering::Greater
+            compare_strings(&src[i], &src[j], env)? == Ordering::Greater
         };
         if take_right {
             dst[k] = std::mem::replace(&mut src[j], Value::undefined());
@@ -300,54 +237,19 @@ fn merge_runs(
     Ok(())
 }
 
-fn compare_values(
+/// SortCompare orders the ToString results by UTF-16 code units, which differs
+/// from Rust's code-point order once astral characters meet U+E000..U+FFFF.
+fn compare_strings(
     left: &Value,
     right: &Value,
-    plan: &mut ComparatorPlan,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Ordering, RuntimeError> {
-    let result = match plan {
-        ComparatorPlan::DirectLeaf(pair) => pair.eval_pair(left, right, env.runtime)?,
-        ComparatorPlan::DirectLeafSlow { callee } => crate::function::call_direct_leaf_function(
-            callee.clone(),
-            Value::undefined(),
-            &[left.clone(), right.clone()],
-            env,
-        )?,
-        ComparatorPlan::General { callee } => crate::function::call_with_arguments(
-            callee,
-            Value::undefined(),
-            &[left.clone(), right.clone()],
-            env,
-            false,
-            None,
-        )?,
-        ComparatorPlan::DefaultLexicographic => {
-            // SortCompare orders the ToString results by UTF-16 code units, which
-            // differs from Rust's code-point order once astral characters meet
-            // U+E000..U+FFFF.
-            if let (crate::ValueView::String(left), crate::ValueView::String(right)) =
-                (left.view(), right.view())
-            {
-                return Ok(left.cmp(right));
-            }
-            let left = to_js_string_with_env(left.clone(), env)?;
-            let right = to_js_string_with_env(right.clone(), env)?;
-            return Ok(left.cmp(&right));
-        }
-    };
-    let order = match result.as_number() {
-        Some(n) => n,
-        None => {
-            plan.unpin(env.runtime);
-            to_number_with_env(result, env)?
-        }
-    };
-    if order.is_nan() || order == 0.0 {
-        Ok(Ordering::Equal)
-    } else if order < 0.0 {
-        Ok(Ordering::Less)
-    } else {
-        Ok(Ordering::Greater)
+    if let (crate::ValueView::String(left), crate::ValueView::String(right)) =
+        (left.view(), right.view())
+    {
+        return Ok(left.cmp(right));
     }
+    let left = to_js_string_with_env(left.clone(), env)?;
+    let right = to_js_string_with_env(right.clone(), env)?;
+    Ok(left.cmp(&right))
 }

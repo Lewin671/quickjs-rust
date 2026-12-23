@@ -12,7 +12,7 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 
 use crate::{
-    NativeFunction, ObjectRef, Property, RuntimeError, Value, array, array_buffer, call_function,
+    NativeFunction, ObjectRef, Property, RuntimeError, Value, array, array_buffer,
     object_prototype, to_number_with_env,
 };
 
@@ -333,114 +333,19 @@ fn sort_comparator(
 /// Stable sort by the TypedArray default numeric ordering, or by the result of
 /// `comparator` when supplied.
 fn sort_values(
-    values: &mut [Value],
+    values: &mut Vec<Value>,
     comparator: Option<&Value>,
     env: &mut crate::context::Context<'_>,
 ) -> Result<(), RuntimeError> {
-    if values.len() < 2 {
-        return Ok(());
-    }
-    if let Some(function) = comparator {
-        if values_are_sorted(values, function, env)? {
-            return Ok(());
+    match comparator {
+        Some(comparator) => {
+            let sorted =
+                crate::array::sort_with_comparator(std::mem::take(values), comparator, env)?;
+            *values = sorted;
         }
-        if values_are_strictly_reversed(values, function, env)? {
-            values.reverse();
-            return Ok(());
-        }
+        None => values.sort_by(default_numeric_order),
     }
-    let sorted = merge_sort_values(values.to_vec(), comparator, env)?;
-    values.clone_from_slice(&sorted);
     Ok(())
-}
-
-fn values_are_sorted(
-    values: &[Value],
-    comparator: &Value,
-    env: &mut crate::context::Context<'_>,
-) -> Result<bool, RuntimeError> {
-    for window in values.windows(2) {
-        if compare(&window[0], &window[1], Some(comparator), env)? == Ordering::Greater {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
-fn values_are_strictly_reversed(
-    values: &[Value],
-    comparator: &Value,
-    env: &mut crate::context::Context<'_>,
-) -> Result<bool, RuntimeError> {
-    for window in values.windows(2) {
-        if compare(&window[0], &window[1], Some(comparator), env)? != Ordering::Greater {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
-fn merge_sort_values(
-    mut values: Vec<Value>,
-    comparator: Option<&Value>,
-    env: &mut crate::context::Context<'_>,
-) -> Result<Vec<Value>, RuntimeError> {
-    if values.len() < 2 {
-        return Ok(values);
-    }
-    let right = values.split_off(values.len() / 2);
-    let left = merge_sort_values(values, comparator, env)?;
-    let right = merge_sort_values(right, comparator, env)?;
-    merge_sorted_values(left, right, comparator, env)
-}
-
-fn merge_sorted_values(
-    left: Vec<Value>,
-    right: Vec<Value>,
-    comparator: Option<&Value>,
-    env: &mut crate::context::Context<'_>,
-) -> Result<Vec<Value>, RuntimeError> {
-    let mut merged = Vec::with_capacity(left.len() + right.len());
-    let mut left = left.into_iter().peekable();
-    let mut right = right.into_iter().peekable();
-
-    while left.peek().is_some() && right.peek().is_some() {
-        let order = compare(left.peek().unwrap(), right.peek().unwrap(), comparator, env)?;
-        if order == Ordering::Greater {
-            merged.push(right.next().unwrap());
-        } else {
-            merged.push(left.next().unwrap());
-        }
-    }
-    merged.extend(left);
-    merged.extend(right);
-    Ok(merged)
-}
-
-fn compare(
-    left: &Value,
-    right: &Value,
-    comparator: Option<&Value>,
-    env: &mut crate::context::Context<'_>,
-) -> Result<Ordering, RuntimeError> {
-    if let Some(function) = comparator {
-        let result = call_function(
-            function.clone(),
-            Value::undefined(),
-            vec![left.clone(), right.clone()],
-            env,
-            false,
-        )?;
-        let order = to_number_with_env(result, env)?;
-        return Ok(if order.is_nan() || order == 0.0 {
-            Ordering::Equal
-        } else if order < 0.0 {
-            Ordering::Less
-        } else {
-            Ordering::Greater
-        });
-    }
-    Ok(default_numeric_order(left, right))
 }
 
 /// Default TypedArray numeric ordering: ascending, NaN sorts to the end, and

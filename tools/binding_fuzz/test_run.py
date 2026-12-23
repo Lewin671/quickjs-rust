@@ -82,6 +82,14 @@ class DifferentialTests(unittest.TestCase):
                      "super.m(", "super.g", "super(...", "new Proxy(", "finally", "function* "):
             self.assertIn(form, text)
 
+    def test_iteration_programs_cover_every_loop(self):
+        text = "".join(program("iteration", seed) for seed in range(100))
+        for form in [".%s(" % method for method in (
+                "forEach", "map", "filter", "some", "every", "find", "findIndex", "findLast", "findLastIndex", "flatMap",
+                "reduce", "reduceRight", "sort", "toSorted")] + ["new Map(", "new Set(", "Array.from(", "Float64Array",
+                "new Proxy(", "arguments[0]", "eval(", "function* ", "all.pop()", "all.delete("]:
+            self.assertIn(form, text)
+
 
 if __name__ == "__main__":
     unittest.main()

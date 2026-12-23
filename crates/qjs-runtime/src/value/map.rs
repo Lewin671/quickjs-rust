@@ -52,6 +52,10 @@ pub(crate) struct MapData {
     entries: RefCell<Vec<Option<(Value, Value)>>>,
     index: RefCell<HashMap<CollectionKey, usize>>,
     live: Cell<usize>,
+    /// Storage positions dropped from the front of `entries`. An iteration's
+    /// position counts them, so it stays ahead of entries added after the
+    /// collection was emptied.
+    released: Cell<usize>,
     object: ObjectRef,
     orphan_sweep: Cell<bool>,
 }
@@ -111,6 +115,7 @@ impl MapRef {
             entries: RefCell::new(Vec::new()),
             index: RefCell::new(HashMap::new()),
             live: Cell::new(0),
+            released: Cell::new(0),
             object,
             orphan_sweep: Cell::new(false),
         }));
@@ -265,6 +270,7 @@ impl MapRef {
 
     pub(crate) fn clear(&self) {
         self.0.index.borrow_mut().clear();
+        self.count_released();
         let mut pending = Vec::new();
         for (mut key, mut value) in self.0.entries.borrow_mut().drain(..).flatten() {
             super::teardown::defer_if_last(&mut key, &mut pending);
@@ -280,76 +286,69 @@ impl MapRef {
         self.0.entries.borrow().iter().flatten().cloned().collect()
     }
 
-    /// Number of storage positions, including holes left by deletion.
+    /// Advances from storage position `position` in a single borrow of the
+    /// backing entries, returning `Ok((key, value, next_position))` for the next
+    /// live entry or `Err(end)` when exhausted.
     ///
     /// Iteration walks positions rather than a filtered copy, because the
     /// specification requires it to observe entries added during the walk and
-    /// to skip ones deleted during it. A position therefore has to stay stable
-    /// for the lifetime of every entry, so the storage is only rebuilt once the
-    /// map is empty — a hole is reused by nothing until then.
-    pub(crate) fn storage_len(&self) -> usize {
-        self.0.entries.borrow().len()
-    }
-
-    /// Reads the entry at one storage position, or `None` for a hole.
-    pub(crate) fn entry_at(&self, position: usize) -> Option<(Value, Value)> {
-        self.0.entries.borrow().get(position)?.clone()
-    }
-
-    /// Advances from `position` in a single borrow of the backing entries,
-    /// returning `Ok((key, value, next_position))` for the next live entry or
-    /// `Err(storage_len)` when exhausted.
+    /// to skip ones deleted during it. A position therefore never changes: a
+    /// hole is not reused, and storage released once the map is empty still
+    /// counts.
     #[inline]
-    pub(crate) fn step_from(&self, mut position: usize) -> Result<(Value, Value, usize), usize> {
+    pub(crate) fn step_from(&self, position: usize) -> Result<(Value, Value, usize), usize> {
         let entries = self.0.entries.borrow();
-        let len = entries.len();
-        while position < len {
-            if let Some((key, value)) = &entries[position] {
+        let released = self.0.released.get();
+        let mut slot = position.saturating_sub(released);
+        while slot < entries.len() {
+            if let Some((key, value)) = &entries[slot] {
                 return Ok((
                     crate::bytecode::frame_bank::clone_value_fast(key),
                     crate::bytecode::frame_bank::clone_value_fast(value),
-                    position + 1,
+                    released + slot + 1,
                 ));
             }
-            position += 1;
+            slot += 1;
         }
-        Err(len)
+        Err(released + entries.len())
     }
 
     /// Advances from `position` returning only the live key (avoiding cloning
     /// the associated value when iterating `map.keys()`).
     #[inline]
-    pub(crate) fn step_key_from(&self, mut position: usize) -> Result<(Value, usize), usize> {
+    pub(crate) fn step_key_from(&self, position: usize) -> Result<(Value, usize), usize> {
         let entries = self.0.entries.borrow();
-        let len = entries.len();
-        while position < len {
-            if let Some((key, _)) = &entries[position] {
+        let released = self.0.released.get();
+        let mut slot = position.saturating_sub(released);
+        while slot < entries.len() {
+            if let Some((key, _)) = &entries[slot] {
                 return Ok((
                     crate::bytecode::frame_bank::clone_value_fast(key),
-                    position + 1,
+                    released + slot + 1,
                 ));
             }
-            position += 1;
+            slot += 1;
         }
-        Err(len)
+        Err(released + entries.len())
     }
 
     /// Advances from `position` returning only the live value (avoiding cloning
     /// the associated key when iterating `map.values()`).
     #[inline]
-    pub(crate) fn step_value_from(&self, mut position: usize) -> Result<(Value, usize), usize> {
+    pub(crate) fn step_value_from(&self, position: usize) -> Result<(Value, usize), usize> {
         let entries = self.0.entries.borrow();
-        let len = entries.len();
-        while position < len {
-            if let Some((_, value)) = &entries[position] {
+        let released = self.0.released.get();
+        let mut slot = position.saturating_sub(released);
+        while slot < entries.len() {
+            if let Some((_, value)) = &entries[slot] {
                 return Ok((
                     crate::bytecode::frame_bank::clone_value_fast(value),
-                    position + 1,
+                    released + slot + 1,
                 ));
             }
-            position += 1;
+            slot += 1;
         }
-        Err(len)
+        Err(released + entries.len())
     }
 
     /// Releases the storage once nothing is left to keep a position stable for.
@@ -357,8 +356,15 @@ impl MapRef {
         if self.0.live.get() != 0 {
             return;
         }
+        self.count_released();
         self.0.entries.borrow_mut().clear();
         self.0.index.borrow_mut().clear();
+    }
+
+    /// Accounts for the entries that are about to be dropped.
+    fn count_released(&self) {
+        let entries = self.0.entries.borrow().len();
+        self.0.released.set(self.0.released.get() + entries);
     }
 }
 
