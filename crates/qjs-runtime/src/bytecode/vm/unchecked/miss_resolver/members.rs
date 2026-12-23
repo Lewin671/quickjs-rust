@@ -173,10 +173,15 @@ pub(super) fn super_get<'s, 'c>(
     let is_method = inst.op == RegOp::SuperMethod;
     let dst = inst.a + u16::from(is_method);
     let domain = miss.realm().atoms();
+    let bytecode = miss.frame.bytecode();
     let registers = miss.registers_mut();
     let found = &mut registers[usize::from(dst)];
     let hit = match base.as_ordinary_object() {
-        Some(object) => site.cache.get_slow_into(domain, None, None, object, found),
+        Some(object) if !object.blocks_inline_object_read() => {
+            site.cache
+                .get_slow_into(domain, Some(bytecode), Some(site.name), object, found)
+        }
+        Some(_) => return None,
         None => site.cache.get_value_into(&base, found),
     };
     if hit {
