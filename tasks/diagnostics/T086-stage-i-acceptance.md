@@ -13,7 +13,7 @@
   instructions; flipped below QuickJS-NG (`1.0529x -> 0.9904x` NG, raising
   development `< 1.00x` NG from `9/13` to **`10/13`**).
 - **Pre-measurement override explanation**: `development/lodash/transform` was
-  predeclared in [T086](../T086-modern-call-paths.md) before any v9 case was
+  predeclared in [T086](../archive/T086-modern-call-paths.md) before any v9 case was
   timed. In the `f8798c4f` Policy v9 queue (`e0e9cd9b…`), `lodash/transform`
   ranked `#4` in development (`1.0529x` QuickJS-NG, behind `#1 jsonata/transform`
   at `1.9037x`, `#2 zod/validate` at `1.3220x`, and `#3 immutable/persistent` at

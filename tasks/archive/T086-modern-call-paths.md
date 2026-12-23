@@ -1,32 +1,39 @@
 # T086: Modern call paths
 
-- Status: active.
-- Implementation: partial. The callback register teardown fix is on `main`
-  (`e9b7bee2`), and so is the `call-attribution` lane with its iMac baseline;
-  policy v9 is published (`1714cee0`); Stage P (code `04887f78`), Stage C layer
-  C1 (code `27cf2dbc`), and Stage I (code `42191408`) are implemented and
-  accepted.
+- Status: closed (2026-12-23).
+- Implementation: complete for the landed stages. On `main`: callback register
+  teardown fix (`e9b7bee2`), `call-attribution` diagnostic lane, Policy v9
+  (`1714cee0`), Stage P (`d3144d2a`, code `04887f78`), Stage C layer C1
+  (`f5a458bc`, code `27cf2dbc`), exotic-object private elements (`f8798c4f`),
+  Stage I (`a0d82975`, code `42191408`), and debug-stress fixes (`53ca08c4`).
+  Stage C layer C2 (`t086-stage-c2`, `agent/t086-stage-c2/claude`) was
+  implemented, verified, and closed-rejected after `2/2` Policy v9 K=6 panel
+  attempts without merging runtime code.
 - Verified at: audit counters and instruction counts at `3de3bd31`, local
   arm64, directional only; iMac Policy v9 acceptance through Stage I
-  (`eae6d8a2`).
+  (`a0d82975` / `eae6d8a2`) and Stage C2 K=6 rejection (`fd2fa767` vs `53ca08c4`).
 - Evidence: tables below; iMac per-form baseline, Stage P, Stage C1, and Stage I
-  attribution in [T086-call-attribution](diagnostics/T086-call-attribution/README.md);
+  attribution in [T086-call-attribution](../diagnostics/T086-call-attribution/README.md);
   Stage P Policy v9 acceptance record in
-  [T086-stage-p-acceptance](diagnostics/T086-stage-p-acceptance.md) (plan
-  [t086-stage-p.json](performance-units/t086-stage-p.json)); Stage C1 Policy v9
+  [T086-stage-p-acceptance](../diagnostics/T086-stage-p-acceptance.md) (plan
+  [t086-stage-p.json](../performance-units/t086-stage-p.json)); Stage C1 Policy v9
   acceptance record in
-  [T086-stage-c1-acceptance](diagnostics/T086-stage-c1-acceptance.md) (plan
-  [t086-stage-c1.json](performance-units/t086-stage-c1.json)); Stage I Policy v9
+  [T086-stage-c1-acceptance](../diagnostics/T086-stage-c1-acceptance.md) (plan
+  [t086-stage-c1.json](../performance-units/t086-stage-c1.json)); Stage I Policy v9
   acceptance record in
-  [T086-stage-i-acceptance](diagnostics/T086-stage-i-acceptance.md) (plan
-  [t086-stage-i.json](performance-units/t086-stage-i.json)).
-- Unresolved: Stage C layer C2 (pending decision). Stage P and Stage C layer C1
-  are merged by lead decision under the overall-first rule (their frozen
-  `decide` receipts stay `rejected`: `jsonata/transform` `0.980x` and
-  `zod/validate` `0.986x` vs `0.95x`); Stage I passed `decide --mode promotion`
-  unconditionally (`retained`, `lodash/transform` `0.9337x` formal / `0.9904x`
-  NG).
-- Next action: merge Stage I to `main`, then decide on Stage C layer C2.
+  [T086-stage-i-acceptance](../diagnostics/T086-stage-i-acceptance.md) (plan
+  [t086-stage-i.json](../performance-units/t086-stage-i.json)); Stage C2 Policy v9
+  rejection record in
+  [T086-stage-c2-acceptance](../diagnostics/T086-stage-c2-acceptance.md) (plan
+  [t086-stage-c2.json](../performance-units/t086-stage-c2.json)).
+- Unresolved: none within T086. Derived-class construction (`super(...)` clean
+  frames) was intentionally left out of scope, and Stage C layer C2 is parked on
+  diagnostic branch `origin/agent/t086-stage-c2/claude` (no mechanism-family ban
+  per T022). Remaining development workloads `>= 1.0x` QuickJS-NG on `main`
+  (`53ca08c4`) are `#1 jsonata/transform` (`1.9196x`), `#2 zod/validate`
+  (`1.3095x`), and `#3 immutable/persistent` (`1.1613x`).
+- Next action: closed; follow-up performance work returns to the freshly
+  generated Policy v9 opportunity queue under [T082](../T082-structural-ng-gap.md).
 
 ## Goal
 
@@ -129,7 +136,7 @@ the `compare-qjs` fixtures `protected-region-*`, `parameter-prologue-semantics`,
 - Diagnostic: the `call-attribution` lane on the iMac, reported per form. It
   never decides a promotion.
 - Promotion: policy v9, frozen plans, and the
-  [overall-first rule](T022-performance-priority-controller.md#overall-first-acceptance-user-rule-2026-10-22).
+  [overall-first rule](../T022-performance-priority-controller.md#overall-first-acceptance-user-rule-2026-10-22).
   Overall gates: development, external, portfolio and held-out. Local gates:
   single broad, sentinel or external cases, reported and not blocking.
 - Predeclared 2026-12-22, before any run of the v9 cases on either engine:
@@ -143,16 +150,20 @@ the `compare-qjs` fixtures `protected-region-*`, `parameter-prologue-semantics`,
 
 - [x] Callback register teardown fix (`e9b7bee2`, agy review, full gate and 356-case comparison).
 - [x] `call-attribution` lane (33 cases, agy review); iMac baseline at `9e253d21` in
-  [T086-call-attribution](diagnostics/T086-call-attribution/README.md).
+  [T086-call-attribution](../diagnostics/T086-call-attribution/README.md).
 - [x] Policy v9 with `zod`, `jsonata` and held-out `mobx`: 89 selection and 10
   held-out cases, qualified without a repeat or a continuation
-  ([record](diagnostics/T086-v9-qualification/README.md)).
+  ([record](../diagnostics/T086-v9-qualification/README.md)).
 - [x] Stage P: development `0.965x`, external `0.986x`, portfolio `0.978x`,
   held-out `0.965x`; target payoff missed, merged under overall-first.
 - [x] Stage C layer C1: development `0.9964x`, external `0.9969x`, portfolio
   `0.9980x`, held-out `0.9681x`; target payoff missed, merged under
   overall-first.
-- [ ] Stage C layer C2 (pending decision).
+- [x] Stage C layer C2 decision: closed-rejected after `2/2` Policy v9 K=6 panel
+  attempts (`fd2fa767` vs `53ca08c4`, [T086-stage-c2-acceptance.md](../diagnostics/T086-stage-c2-acceptance.md));
+  not merged to `main` (Attempt 2 restored byte-identical `run_frame_dispatch_fast`
+  and `88/89` pass, but non-`Return` miss probing slowed all 5 lanes: Dev `1.0064x`,
+  Ext `1.0032x`, Portfolio `1.0033x`; diagnostic branch retained).
 - [x] Stage I: unconditional Policy v9 `retained` (`lodash/transform` `0.9337x`
   formal / `0.9904x` NG, development `0.9957x` 10/13 `<1` NG, external `0.9989x`,
   portfolio `1.0010x` formal / `0.9994x` K=6, held-out `0.9962x` with
@@ -185,11 +196,27 @@ the `compare-qjs` fixtures `protected-region-*`, `parameter-prologue-semantics`,
   refilled during it, and `Array.from` read a whole array-like before the first
   callback.
 - 2026-12-23: Stage I accepted on iMac Policy v9 (`eae6d8a2` vs `main`
-  `f8798c4f`, [T086-stage-i-acceptance.md](diagnostics/T086-stage-i-acceptance.md)):
+  `f8798c4f`, [T086-stage-i-acceptance.md](../diagnostics/T086-stage-i-acceptance.md)):
   unconditional `retained` (`80108a51…`), `development/lodash/transform`
   `0.9337x` formal / `0.9339x` K=6 (`1.0529x -> 0.9904x` NG), `string-tagcloud`
   `0.9483x`, `held-out/ramda/pipeline` `0.9511x`, RSS `1.0051x`, Test262
   `42,672/42,672` zero gaps, and iMac `call-attribution` cutting `array_foreach`
   `111.6 -> 47.4 ns/op` (`1.03x` NG), `array_map` `119.8 -> 54.2 ns/op`
   (`0.52x` NG), `array_reduce` `80.8 -> 25.0 ns/op` (`0.60x` NG), and
-  `array_sort` `242.2 -> 130.3 ns/op` (`0.58x` NG).
+  `array_sort` `242.2 -> 130.3 ns/op` (`0.58x` NG). Merged to `main` (`a0d82975`),
+  followed by pre-existing debug-stress fixes (`53ca08c4`).
+- 2026-12-23: Stage C layer C2 closed-rejected after `2/2` Policy v9 K=6 panel
+  attempts on base `53ca08c4` ([T086-stage-c2-acceptance.md](../diagnostics/T086-stage-c2-acceptance.md),
+  frozen plan [t086-stage-c2.json](../performance-units/t086-stage-c2.json)):
+  independent review fixed a bound fast-native `this_value` bug (`fa7c6ba5`),
+  and Attempt 2 (`fd2fa767`) fixed three x86_64 codegen regressions from
+  Attempt 1 (`ec2eba2b`), restoring exact `12,112 B / 2,955 insns / 190 spills /
+  87 movabsq` on `run_frame_dispatch_fast`, `+0 B` on all `get_slow_into` /
+  `inline_props` callers, `88/89` panel cases `pass`, `29/29` Miri, `3,100` fuzz
+  seeds, and `42,672/42,672` Test262 zero gaps. Even so, `zod/validate` had only
+  `2.06%` C2-reachable samples post-C1 and regressed to `1.0159x` wall (`0.9978x`
+  insns), and probing `resume_after_miss` on every non-`Return` segment exit
+  added `+0.5%–1.5%` instructions on miss-heavy non-C2 workloads (`jsonata`
+  `1.0152x`, `string-validate-input` `1.0131x`), slowing all 5 lanes (`dev
+  1.0064x`, `ext 1.0032x`, `port 1.0033x`). Runtime code not merged; diagnostic
+  branch `origin/agent/t086-stage-c2/claude` retained. T086 closed.

@@ -13,7 +13,7 @@
   cells pass), all 10 held-out cases (`0` events), formal precision (`0`
   continuations), RSS, or Test262 (`missing: []`).
 - **Pre-measurement override explanation**: `development/zod/validate` was
-  predeclared in [T086](../T086-modern-call-paths.md) before any v9 case was
+  predeclared in [T086](../archive/T086-modern-call-paths.md) before any v9 case was
   timed. In the `c292c237` Policy v9 queue (`5591df86…`), `zod/validate` ranked
   `#2` in development (`1.3374x` QuickJS-NG, behind `#1 jsonata/transform` at
   `1.9242x`), and the exact-binary `c292c237` macOS `sample` profile (`2,395`

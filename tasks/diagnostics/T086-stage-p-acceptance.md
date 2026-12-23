@@ -12,7 +12,7 @@
   cases, all 5 selection lanes, all 10 held-out cases, formal precision
   (`0` continuations), RSS, or Test262 (`missing: []`).
 - **Pre-measurement override explanation**: `development/jsonata/transform` was
-  predeclared in [T086](../T086-modern-call-paths.md) before any v9 case was
+  predeclared in [T086](../archive/T086-modern-call-paths.md) before any v9 case was
   timed. The exact-binary `658397d8` macOS `sample` profile (`5,008` samples,
   receipt `ac1d6da5…`) showed `97.82%` of samples inside
   `drain_promise_jobs_with_mode` (`87.76%` `resume_generator_with_runtime`,
