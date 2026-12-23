@@ -83,6 +83,7 @@ struct Entering<'a, 's, 'c> {
 impl<'c> ExecCtx<'c> {
     /// The frame to run next when the opcode that ends at `after` and missed on
     /// `frame` can be finished, or its callee entered, without the host.
+    #[cold]
     #[inline(never)]
     pub(in crate::bytecode::vm) fn resume_after_miss<'s>(
         &self,

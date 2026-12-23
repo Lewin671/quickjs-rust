@@ -42,14 +42,30 @@ impl<'r, 'c, const SLOW: bool> unchecked::FastSegmentRunner<'r, 'c> for Dispatch
         self,
         ctx: &unchecked::ExecCtx<'c>,
         mut frame: unchecked::ExecFrameRef<'s, 'c>,
-        regs: unchecked::RegWindow<'s, 'r>,
-        entry_active: unchecked::ActiveRef<'s, 'c>,
-        pc: Pc<'s>,
+        mut regs: unchecked::RegWindow<'s, 'r>,
+        mut entry_active: unchecked::ActiveRef<'s, 'c>,
+        mut pc: Pc<'s>,
     ) -> (usize, unchecked::SegmentTag, RegInst, usize) {
         let exit = if SLOW {
             run_frame_dispatch_slow(ctx, &mut frame, regs, entry_active, pc)
         } else {
-            run_frame_dispatch_fast(ctx, &mut frame, regs, entry_active, pc)
+            loop {
+                match run_frame_dispatch_fast(ctx, &mut frame, regs.reborrow(), entry_active, pc) {
+                    unchecked::SegmentExit::Miss(after) => {
+                        if frame.code_ref().inst_copy_prev(after).op != RegOp::Return
+                            && let Some(nf) = ctx.resume_after_miss(frame, after)
+                        {
+                            frame = nf;
+                            frame.apply_regs(&mut regs);
+                            entry_active = frame.active_ref();
+                            pc = frame.resume_pc();
+                            continue;
+                        }
+                        break unchecked::SegmentExit::Miss(after);
+                    }
+                    other => break other,
+                }
+            }
         };
         let code = frame.code_ref();
         let end_idx = ctx.frame_index(frame);
@@ -1145,19 +1161,6 @@ fn run_frame_dispatch_body<'s, 'r, 'c, const SLOW: bool>(
                 }
             }
             continue 'dispatch;
-        }
-        // Off the hot path: the last look at an opcode that missed.
-        if !SLOW && let Some(nf) = ctx.resume_after_miss(frame, pc.after_pc()) {
-            apply_frame_switch(
-                nf,
-                &mut frame,
-                &mut regs,
-                &mut active_ref,
-                &mut pc,
-                #[cfg(debug_assertions)]
-                &mut authority_at_entry,
-            );
-            continue 'frame;
         }
         break 'frame;
     }

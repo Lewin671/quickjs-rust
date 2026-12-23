@@ -276,7 +276,6 @@ impl Entry {
             _ => unreachable!(),
         }
     }
-    #[inline]
     fn matches(&self, target: NamedTarget<'_>) -> bool {
         (if self.flags & SHARED != 0 {
             target.matches_shared_version(&self.version)
@@ -1555,7 +1554,7 @@ impl CacheData {
     pub(super) fn cached_setter(&self, value: &Value) -> Option<crate::Function> {
         self.cached_accessor_half(value, AccessorHalf::Set)
     }
-    #[inline(always)]
+    #[inline(never)]
     fn cached_accessor_half(&self, value: &Value, half: AccessorHalf) -> Option<crate::Function> {
         let (Some(object), Some(entry)) = (value.as_ordinary_object(), self.hot_mono()) else {
             return self.accessor(value)?.accessor_half(half);
