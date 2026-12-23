@@ -141,10 +141,13 @@ impl ArrayData {
         let elements = self.elements.get_mut();
         defer_children(elements, &mut pending);
         elements.clear();
-        if let Some(cold) = self.cold.get_mut()
-            && let Some(named) = cold.named.get_mut()
-        {
-            named.get_mut().clear_cycle_edges(&mut pending);
+        if let Some(cold) = self.cold.get_mut() {
+            if let Some(named) = cold.named.get_mut() {
+                named.get_mut().clear_cycle_edges(&mut pending);
+            }
+            if let Some(private) = cold.private.take() {
+                private.release_into(&mut pending);
+            }
         }
         if let Some(seed) = self.seed.get_mut().take() {
             crate::diagnostics::count!(property_array_seed_releases);
@@ -180,6 +183,9 @@ impl Drop for ArrayData {
 struct ArrayColdData {
     named: OnceCell<Box<RefCell<super::layout::NamedStore>>>,
     holes: RefCell<HoleSet>,
+    /// Private names of a class that extends `Array`, or that got the array
+    /// from its superclass constructor.
+    private: OnceCell<crate::private::PrivateStorage>,
 }
 
 impl ArrayData {
@@ -242,6 +248,9 @@ impl ArrayData {
         if let Some(cold) = self.cold.get_mut() {
             if let Some(named) = cold.named.get_mut() {
                 named.get_mut().defer_children(pending);
+            }
+            if let Some(private) = cold.private.take() {
+                private.release_into(pending);
             }
         }
         if let Some(seed) = self.seed.get_mut().take() {
@@ -493,6 +502,9 @@ impl ArrayRef {
                 visitor.visit_value(element);
             }
         }
+        if let Some(private) = self.0.cold_if_present().and_then(|c| c.private.get()) {
+            visitor.visit_private_storage(private);
+        }
         if let Some(named) = self.0.materialized_named() {
             if let Ok(store) = named.try_borrow() {
                 store.visit_gc_edges(visitor);
@@ -506,6 +518,15 @@ impl ArrayRef {
                 visitor.visit_named_storage(seed);
             }
         }
+    }
+
+    /// Returns the array's private-name storage, creating it on first use.
+    pub(crate) fn private_storage(&self) -> crate::private::PrivateStorage {
+        self.0
+            .cold()
+            .private
+            .get_or_init(crate::private::PrivateStorage::new)
+            .clone()
     }
 
     pub(crate) fn clear_cycle_edges(&self, pending: &mut Vec<Value>) {
@@ -525,6 +546,9 @@ impl ArrayRef {
             {
                 store.clear_cycle_edges(pending);
                 self.0.state.set_has_indexed_named(false);
+            }
+            if let Some(private) = cold.private.get() {
+                private.clear_cycle_edges(pending);
             }
         }
         if let Some(seed) = self.0.seed.take() {
@@ -1696,7 +1720,7 @@ impl fmt::Debug for ArrayRef {
 #[cfg(target_pointer_width = "64")]
 const _: () = {
     assert!(std::mem::size_of::<ArrayData>() == 56);
-    assert!(std::mem::size_of::<ArrayColdData>() == 32);
+    assert!(std::mem::size_of::<ArrayColdData>() == 40);
 };
 
 #[cfg(test)]
