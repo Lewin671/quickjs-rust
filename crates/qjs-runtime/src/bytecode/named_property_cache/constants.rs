@@ -96,6 +96,13 @@ impl Constant {
         )
     }
     #[inline(always)]
+    pub(super) fn accessor_half(&self, half: AccessorHalf) -> Option<crate::Function> {
+        match self {
+            Self::Accessor { pair, .. } => pair.half(half),
+            Self::Data(_) => None,
+        }
+    }
+    #[inline(always)]
     pub(crate) fn data(&self) -> Option<Value> {
         match self {
             Self::Data(value) => value.load(),

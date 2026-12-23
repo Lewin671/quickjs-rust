@@ -426,3 +426,39 @@ fn parent_constructors_run_on_direct_frames() {
     assert_eq!(counters.direct_leaf_frames, 21);
     assert_eq!(counters.generic_call_frames, 20);
 }
+
+#[test]
+fn indirect_calls_and_member_functions_stay_in_the_dispatch_segment() {
+    // One iteration must not add an exit, whatever the first ones cost.
+    let setup = "'use strict';
+         function add(a, b) { return a + b; }
+         const bound = add.bind(null, 1), list = [1, 2], self = {};
+         function own(a, b) { return add.apply(null, arguments); }
+         class A { constructor() { this.v = 1; } m(a) { return a; } get g() { return this.v; } set s(x) { this.v = x; } }
+         class B extends A {
+             #f = 1; get #g() { return this.#f; } #m(a) { return a; }
+             up(a) { return super.m(a); } read() { return super.g; }
+             hidden(a) { this.#f = a; return this.#g + this.#m(a); }
+         }
+         const o = new B();";
+    for form in [
+        "bound(i)",
+        "add.call(self, i, 1)",
+        "add.apply(self, list)",
+        "Reflect.apply(add, self, list)",
+        "own(i, 1)",
+        "o.g",
+        "(o.s = i)",
+        "o.up(i)",
+        "o.read()",
+        "o.hidden(i)",
+    ] {
+        let exits = |iterations: usize| {
+            let (_, counters) = counted(&format!(
+                "{setup} (function (n) {{ let r; for (let i = 0; i < n; i++) {{ r = {form}; }} return r; }})({iterations});"
+            ));
+            counters.fast_segment_miss_exits
+        };
+        assert_eq!(exits(40), exits(20), "{form}");
+    }
+}

@@ -22,8 +22,8 @@
 //! it never shares entries across domains.
 use crate::property::atom::{AtomDomain, KeyLease, WeakKeyLease};
 use crate::value::{
-    OwnDataPropertyWrite, POLY_MISSING_BIT, POLY_NON_OWN_BIT, POLY_READONLY_BIT, POLY_SLOT_MASK,
-    POLY_WRITABLE_BIT, PolySharedMatch,
+    AccessorHalf, OwnDataPropertyWrite, POLY_MISSING_BIT, POLY_NON_OWN_BIT, POLY_READONLY_BIT,
+    POLY_SLOT_MASK, POLY_WRITABLE_BIT, PolySharedMatch,
     layout::{LayoutVersion, StructuralDependency},
     named::{NamedTarget, Probe, Virtual, WeakTarget},
 };
@@ -276,6 +276,7 @@ impl Entry {
             _ => unreachable!(),
         }
     }
+    #[inline]
     fn matches(&self, target: NamedTarget<'_>) -> bool {
         (if self.flags & SHARED != 0 {
             target.matches_shared_version(&self.version)
@@ -1543,6 +1544,40 @@ impl CacheData {
                 _ => None,
             }
         })?
+    }
+    /// The getter of the accessor property this site has cached for `value`.
+    #[inline(always)]
+    pub(super) fn cached_getter(&self, value: &Value) -> Option<crate::Function> {
+        self.cached_accessor_half(value, AccessorHalf::Get)
+    }
+    /// The setter of the accessor property this site has cached for `value`.
+    #[inline(always)]
+    pub(super) fn cached_setter(&self, value: &Value) -> Option<crate::Function> {
+        self.cached_accessor_half(value, AccessorHalf::Set)
+    }
+    #[inline(always)]
+    fn cached_accessor_half(&self, value: &Value, half: AccessorHalf) -> Option<crate::Function> {
+        let (Some(object), Some(entry)) = (value.as_ordinary_object(), self.hot_mono()) else {
+            return self.accessor(value)?.accessor_half(half);
+        };
+        let target = NamedTarget::Object(object);
+        if (entry.flags & 7) != ACCESSOR || !entry.matches(target) {
+            return None;
+        }
+        #[cfg(debug_assertions)]
+        self.verify_hot(entry, target);
+        count_event(target, Event::Hit);
+        match entry.chain.as_deref() {
+            None => object.own_accessor_half(entry.slot as usize, half),
+            Some(Chain {
+                constant: Some(constant),
+                ..
+            }) => constant.accessor_half(half),
+            Some(_) => match entry.fetch(target)? {
+                ReadOutcome::Accessor(property) => property.accessor_half(half),
+                ReadOutcome::Value(_) => None,
+            },
+        }
     }
     pub(super) fn has_cached_native_getter(
         &self,

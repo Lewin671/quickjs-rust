@@ -21,8 +21,10 @@ impl super::Bytecode {
 
 /// Whether a callee's instructions leave the caller's promoted registers alone
 /// while the callee runs inside the segment. Anything that could run other code
-/// (a throw, a getter, a coercion) misses, and leaving the segment writes the
-/// promoted registers back first.
+/// (a throw, a getter, a coercion) misses. Leaving the segment then writes the
+/// promoted registers back first; the miss resolver, which can enter an accessor
+/// without leaving, looks for promoted frames below and gives a callee that was
+/// borrowed on this ground its own reference (`vm/unchecked/miss_resolver.rs`).
 pub(super) fn is_reg_code_global_isolated(insts: &[crate::bytecode::reg_code::RegInst]) -> bool {
     use crate::bytecode::reg_code::RegOp;
     insts.iter().all(|inst| {

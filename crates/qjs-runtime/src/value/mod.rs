@@ -67,7 +67,7 @@ pub(crate) use object::{
     ObjectLiteralShape, OrderedDataPropertyBuilder, POLY_MISSING_BIT, POLY_NON_OWN_BIT,
     POLY_READONLY_BIT, POLY_SLOT_MASK, POLY_WRITABLE_BIT, PolySharedMatch,
 };
-pub(crate) use property::{AccessorState, Property, WeakAccessorState};
+pub(crate) use property::{AccessorHalf, AccessorState, Property, WeakAccessorState};
 pub(crate) use repr::{DoubleOffset, EncodedNumber};
 pub use set::SetRef;
 pub(crate) use set::SetWeakRef;

@@ -1,6 +1,6 @@
 //! Unit and Miri tests for the frames of particular call forms: rest
-//! parameters, finalizers, accessors, `super`, bound functions and the
-//! forwarding builtins.
+//! parameters, finalizers, accessors, `super`, private members, bound functions
+//! and the forwarding builtins.
 
 use super::*;
 use crate::{Function, NativeFunction};
@@ -165,4 +165,142 @@ fn forwarded_call_frames_under_miri() {
     // Per i: 100 + (100 + i) + (101 + i) + 0 + (7 + i) + 100 + (101 + i) + 3
     //        + 101 + (102 + 2 * i) + (103 + 2 * i) + (150 + i).
     assert_eq!(out, Ok(Value::number(3926.0)));
+}
+
+/// Accessors in every operand position, `super` reads and private members, in
+/// functions with and without inline cells.
+#[test]
+fn member_frames_under_miri() {
+    let (out, _, _) = eval_under_miri(
+        r#"
+        class A {
+            get up() { return this.k.v; }
+            get way() { const get = () => this.k.v; return get; }
+        }
+        A.prototype.plain = { v: 5 };
+        class B extends A {
+            #f = { v: 1 };
+            #twice(a) { return a.v * 2; }
+            get #half() { return this.#f; }
+            set #half(x) { this.#f = x; }
+            k = { v: 3 };
+            supers() { return super.up + super.plain.v + super.way(); }
+            hidden(a) { this.#half = a; const r = (this.#f = a); return this.#half.v + this.#twice(r); }
+            own() { return this.up + this.way(); }
+            set s(x) { const keep = () => x; this.k = keep(); }
+            store(x) { this.s = x; return (this.s = x).v; }
+        }
+        const b = new B();
+        function read(o) { return o.up; }
+        function write(o, x) { o.s = x; }
+        function run(n) {
+            let s = 0;
+            for (let i = 0; i < n; i++) {
+                const v = { v: i };
+                write(b, v);
+                const { up } = b;
+                s += read(b) + up + b.way() + b.own() + b.supers() + b.hidden(v) + b.store({ v: i });
+            }
+            return s;
+        }
+        run(4);
+        "#,
+        64,
+    );
+    // Per i: 3 * i + 2 * i + (2 * i + 5) + 3 * i + i.
+    assert_eq!(out, Ok(Value::number(86.0)));
+}
+
+/// An accessor called by a function that touches no global itself runs while
+/// the script's globals would be in registers.
+#[test]
+fn accessor_frames_above_promoted_bindings_under_miri() {
+    let (out, _, _) = eval_under_miri(
+        r#"
+        var calls = 0, last = 0;
+        const o = { get g() { calls++; return calls; }, set s(v) { last = v + calls; } };
+        function read(o) { return o.g; }
+        function write(o, v) { o.s = v; }
+        for (var i = 0; i < 6; i++) { if (read(o) !== calls) throw 1; write(o, i); if (last !== i + calls) throw 2; }
+        calls * 100 + last;
+        "#,
+        64,
+    );
+    assert_eq!(out, Ok(Value::number(611.0)));
+}
+
+/// A callee without calls of its own is entered on the strength of the captured
+/// variable that holds it. An accessor that it reaches may replace that variable
+/// and release the callee while its frame is live.
+#[test]
+fn accessor_that_replaces_its_running_caller_under_miri() {
+    let (out, _, _) = eval_under_miri(
+        r#"
+        function setup() {
+            const o = { get g() { read = null; return 1; }, h: 2, set s(v) { write = null; } };
+            let read, write;
+            function reads(p) { return read(p); }
+            function writes(p, a, b) { return write(p, a, b, 0); }
+            return function (n) {
+                let s = 0;
+                for (let i = 0; i < n; i++) {
+                    read = function (o) { const g = o.g; return g + o.h; };
+                    s += reads(o);
+                    write = function (o, a, b) { o.s = a; return a + b; };
+                    s += writes(o, i, 1);
+                }
+                return s;
+            };
+        }
+        setup()(4);
+        "#,
+        64,
+    );
+    // Per i: 3 + (i + 1).
+    assert_eq!(out, Ok(Value::number(22.0)));
+}
+
+/// Errors that unwind through frames entered for each form, and recursion
+/// through them up to the frame limit.
+#[test]
+fn call_form_unwinding_and_depth_under_miri() {
+    let (out, frames, _) = eval_in_root_under_miri(
+        root_with_forwarding_builtins(),
+        r#"
+        function boom(a) { const get = () => a; throw { v: get().v + 1 }; }
+        boom.bind = bind; boom.call = call; boom.apply = apply;
+        const bound = boom.bind(null);
+        const o = { get g() { throw { v: 1 }; }, set s(v) { throw { v }; } };
+        let s = 0;
+        function one(form, i) {
+            let kept = i;
+            try {
+                if (form === 0) kept = bound({ v: i });
+                else if (form === 1) kept = boom.call(o, { v: i });
+                else if (form === 2) kept = boom.apply(o, [{ v: i }]);
+                else if (form === 3) kept = o.g;
+                else kept = (o.s = i);
+            } catch (e) { return e.v + kept; }
+        }
+        for (let i = 0; i < 4; i++) for (let form = 0; form < 5; form++) s += one(form, i);
+        let depth = 0;
+        const deep = {
+            get g() { depth++; return this.g; },
+            m() { depth++; return m2.call(this); },
+        };
+        const m2 = deep.m; m2.call = call; m2.bind = bind;
+        const again = function () { depth++; return self(); };
+        again.bind = bind;
+        const self = again.bind(null);
+        let caught = 0;
+        try { deep.g; } catch (e) { caught++; }
+        try { deep.m(); } catch (e) { caught++; }
+        try { self(); } catch (e) { caught++; }
+        s * 10 + caught + (depth > 60 ? 0.5 : 0);
+        "#,
+        48,
+    );
+    // Per i: 3 * (2 * i + 1) + (1 + i) + 2 * i.
+    assert_eq!(out, Ok(Value::number(703.5)));
+    assert!(frames >= 48);
 }

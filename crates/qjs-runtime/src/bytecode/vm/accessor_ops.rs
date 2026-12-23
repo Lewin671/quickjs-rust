@@ -9,6 +9,9 @@
 //! getter's destination must be a plain register; a captured, constant or
 //! uninitialized local is assigned after the getter returned, so that getter
 //! runs to completion first ([`Vm::run_getter`]).
+//!
+//! A read or write whose site already knows the accessor seldom gets here: the
+//! miss resolver (`vm/unchecked/miss_resolver.rs`) enters it from the segment.
 
 use super::super::frame_stack::FrameExit;
 use super::super::vm_call_fast::frame_call_plan_if_admitted_for_argc;

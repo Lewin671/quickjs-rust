@@ -3,30 +3,38 @@
 //! Before a miss ends the segment, [`ExecCtx::resume_after_miss`] gets one look
 //! at the opcode. It handles the ways of reaching a JS function that the loop's
 //! own trampolines do not know: bound functions, `call`, `apply` and
-//! `Reflect.apply` (`calls.rs`). It answers with the frame to run next, or
-//! `None`, and then the segment ends as if nobody had asked. The loop's arms
-//! know nothing of this, and an opcode with no form here costs one comparison.
+//! `Reflect.apply` (`calls.rs`), accessors, `super` lookups and private members
+//! (`members.rs`). It answers with the frame to run next, or `None`, and then
+//! the segment ends as if nobody had asked. The loop's arms know nothing of
+//! this, and an opcode with no form here costs one comparison.
 //!
 //! Invariants:
 //! - A form is decided completely before any register, binding or cell changes,
 //!   so `None` always leaves the opcode intact for the general path.
 //! - Everything runs under Invariant B7: no `FrameStorage` buffer grows, no user
 //!   code runs, and what cannot be decided without them is declined.
+//! - The loop trusts a function without calls to run no other code: it enters
+//!   one above registers that hold promoted bindings, and borrows it from a
+//!   variable that can change. An accessor entered here can run other code, so
+//!   [`Miss::admit`] looks at the frames below, and [`Miss::open`] first gives a
+//!   borrowed caller its own reference.
 //! - [`Miss`] is the only access to the frame. A callee gets its frame in three
 //!   steps that each consume the one before: [`Miss::admit`] checks that it
 //!   fits, [`Miss::open`] claims the space, and [`Entering::enter`] makes it the
 //!   top frame once its arguments are in place.
 
 use super::exec_frame::{
-    ExecCtx, ExecFrameRef, PROMOTED_CALL_GUARD, fast_read_slot_128, is_fast_object_receiver,
-    load_local_value_for_call,
+    ExecCtx, ExecFrameRef, PROMOTED_CALL_GUARD, exec_frame_callee_fn_raw, fast_read_slot_128,
+    is_fast_object_receiver, load_local_value_for_call,
 };
 use super::{AfterPc, VerifiedInsts};
 use crate::bytecode::frame_bank::{
-    EXEC_STATIC_ACTIVE, EntryColdEnv, ExecFrame, INLINE_CELL_BASE_MASK, NO_AUX, PREFIX, RECEIVER,
-    pack_exec_tail, store_into_undefined_slot,
+    BORROWED_ANCESTOR_FLAG, BORROWED_CALLER_UPVALUE_FLAG, BORROWED_PAYLOAD_MASK, CLEAN_SIMPLE,
+    EXEC_ENTRY_FRAME, EXEC_HAS_COLD_ENV, EXEC_IN_SEGMENT, EXEC_STATIC_ACTIVE, EntryColdEnv,
+    ExecFrame, HAS_AUX, HAS_INLINE_CELLS, HAS_OWNER, INLINE_CELL_BASE_MASK, NO_AUX, PREFIX,
+    RECEIVER, pack_exec_tail, store_into_undefined_slot,
 };
-use crate::bytecode::ir::Bytecode;
+use crate::bytecode::ir::{Bytecode, TPL_GLOBAL_ISOLATED};
 use crate::bytecode::reg_code::{RegInst, RegOp};
 use crate::bytecode::vm::ActiveFrameCache;
 use crate::bytecode::vm::inline_data::FrameMeta;
@@ -40,6 +48,7 @@ use crate::context::Realm;
 use crate::{Function, Value};
 
 mod calls;
+mod members;
 
 /// An opcode that missed, on the segment's top frame.
 struct Miss<'a, 's, 'c> {
@@ -89,6 +98,14 @@ impl<'c> ExecCtx<'c> {
             RegOp::CallLocal => calls::call_local(self, frame, after),
             RegOp::CallGlobal => calls::call_global(self, frame, after),
             RegOp::CallResolvedSpread => calls::apply_own_arguments(self, frame, after),
+            RegOp::GetPropNamed => members::get_named(self, frame, after),
+            RegOp::GetThisPropNamed => members::get_this_named(self, frame, after),
+            RegOp::GetMethodNamed => members::get_method_named(self, frame, after),
+            RegOp::GetThisMethodNamed => members::get_this_method_named(self, frame, after),
+            RegOp::SetPropNamed => members::set_named(self, frame, after),
+            RegOp::SuperGet | RegOp::SuperMethod => members::super_get(self, frame, after),
+            RegOp::GetPrivate => members::get_private(self, frame, after),
+            RegOp::SetPrivate => members::set_private(self, frame, after),
             _ => None,
         }
     }
@@ -182,6 +199,49 @@ impl<'a, 's, 'c> Miss<'a, 's, 'c> {
         .then_some(value)
     }
 
+    /// Whether the frame runs an ordinary function body whose callee and
+    /// receiver are in its prefix.
+    #[inline(always)]
+    fn has_plain_activation(&self) -> bool {
+        (self.header().flags & (CLEAN_SIMPLE | EXEC_HAS_COLD_ENV | HAS_OWNER | HAS_AUX))
+            == CLEAN_SIMPLE
+    }
+
+    /// Whether a frame of this segment, from this one down, holds bindings in
+    /// registers that code which is not global-isolated could read or write.
+    ///
+    /// The loop checks only the frame that calls, because an isolated function
+    /// calls nothing. Here it can: through an accessor. So the frames below an
+    /// isolated one count as well, down to the first that is not isolated, which
+    /// was entered only because nothing below it is promoted.
+    #[inline(always)]
+    fn runs_over_promoted_registers(&self) -> bool {
+        let mut frame = self.frame.ptr.as_ptr();
+        // SAFETY: the walk starts at the live top frame, and the slot below a
+        // frame that is not the lowest one is initialized. `bytecode` is live in
+        // every frame that carries `EXEC_IN_SEGMENT`.
+        unsafe {
+            loop {
+                let flags = (*frame).flags;
+                if (flags & PROMOTED_CALL_GUARD) != 0 {
+                    return true;
+                }
+                if (flags & EXEC_ENTRY_FRAME) != 0
+                    || frame == self.ctx.frame_base
+                    || !(*(*frame).bytecode)
+                        .frame_template()
+                        .is_some_and(|template| template.has_flag(TPL_GLOBAL_ISOLATED))
+                {
+                    return false;
+                }
+                frame = frame.sub(1);
+                if ((*frame).flags & EXEC_IN_SEGMENT) == 0 {
+                    return false;
+                }
+            }
+        }
+    }
+
     /// Checks everything that could keep `callee` from running in this segment
     /// with `argc` arguments and `receiver` as its `this`.
     #[inline(always)]
@@ -198,8 +258,7 @@ impl<'a, 's, 'c> Miss<'a, 's, 'c> {
             plan = resolve_frame_call_plan(callee);
         }
         if (plan & PLAN_IN_DISPATCH) == 0
-            || ((plan & PLAN_GLOBAL_ISOLATED) == 0
-                && (self.header().flags & PROMOTED_CALL_GUARD) != 0)
+            || ((plan & PLAN_GLOBAL_ISOLATED) == 0 && self.runs_over_promoted_registers())
             || ((plan & PLAN_NO_THIS) == 0
                 && !callee.is_strict
                 && !is_fast_object_receiver(receiver))
@@ -267,6 +326,7 @@ impl<'a, 's, 'c> Miss<'a, 's, 'c> {
         // alive from here on.
         unsafe {
             ctx.flush_caller_active_before_push(caller);
+            own_callee_borrowed_from_cell(caller);
             (*caller).resume_pc = self.after.0;
             let prefix = (*caller).regs_ptr.add(usize::from((*caller).width));
             let bytecode: *const Bytecode = callee.bytecode.as_deref().unwrap_unchecked();
@@ -301,6 +361,50 @@ impl<'a, 's, 'c> Miss<'a, 's, 'c> {
         // opcode finished here ends a block.
         unsafe { (*self.frame.ptr.as_ptr()).resume_pc = self.after.0 };
         self.frame
+    }
+}
+
+/// Stores the callee of `frame` in its own prefix if a captured variable holds
+/// it. The loop borrows it from there also when the variable can change, because
+/// a callee that calls nothing cannot change it; the function about to be
+/// entered can.
+///
+/// # Safety
+/// `frame` must be the live top frame of the segment.
+#[inline(always)]
+unsafe fn own_callee_borrowed_from_cell(frame: *mut ExecFrame) {
+    const FORM: u32 =
+        CLEAN_SIMPLE | EXEC_STATIC_ACTIVE | EXEC_ENTRY_FRAME | EXEC_HAS_COLD_ENV | HAS_INLINE_CELLS;
+    // SAFETY: the frame is live, and without `EXEC_HAS_COLD_ENV` and
+    // `HAS_INLINE_CELLS` its tail holds the borrow tag.
+    unsafe {
+        if ((*frame).flags & FORM) != (CLEAN_SIMPLE | EXEC_STATIC_ACTIVE) {
+            return;
+        }
+        let tag = (*frame).aux_or_written();
+        // `NO_AUX` has the ancestor bit as well.
+        if (tag & (BORROWED_ANCESTOR_FLAG | BORROWED_CALLER_UPVALUE_FLAG))
+            == BORROWED_CALLER_UPVALUE_FLAG
+        {
+            own_callee_from_cell(frame, (tag & BORROWED_PAYLOAD_MASK) as usize);
+        }
+    }
+}
+
+/// # Safety
+/// As for [`own_callee_borrowed_from_cell`], and the callee of `frame` must be
+/// borrowed from received variable `index` of the function that called it.
+#[inline(never)]
+unsafe fn own_callee_from_cell(frame: *mut ExecFrame, index: usize) {
+    // SAFETY: a borrowed callee's caller is the live frame below, and nothing
+    // ran since the borrow that could have replaced the variable's value.
+    unsafe {
+        let caller = exec_frame_callee_fn_raw(frame.sub(1));
+        let owned = caller
+            .and_then(|caller| caller.upvalues.get(index))
+            .is_some_and(|cell| cell.copy_value_into(&mut *(*frame).regs_ptr.sub(PREFIX)));
+        assert!(owned, "a borrowed callee is in its caller's variable");
+        (*frame).set_aux_or_written(NO_AUX);
     }
 }
 

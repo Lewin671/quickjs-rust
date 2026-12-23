@@ -464,6 +464,77 @@ impl Vm<'_, '_> {
     }
 }
 
+/// What reading a private member that the receiver has leads to.
+pub(super) enum PrivateRead {
+    Value(Value),
+    /// A function to call on the receiver for the value.
+    Getter(Function),
+}
+
+/// What writing a private member that the receiver has leads to.
+pub(super) enum PrivateWrite {
+    Done,
+    /// A function to call on the receiver with the value.
+    Setter(Function),
+}
+
+/// Reads `object.#name` in `method`, a member of the class that declares the
+/// name or of one nested in it. `None` stands for every error and for receivers
+/// without stored private members.
+#[inline]
+pub(super) fn read_private(method: &Function, object: &Value, name: &str) -> Option<PrivateRead> {
+    let environment = method.creation.as_ref()?.private.as_ref()?;
+    environment.with_binding(name, |binding| {
+        with_private_storage(object, |storage| match &binding.kind {
+            PrivateKind::Field => storage.get_field(&binding.id).map(PrivateRead::Value),
+            _ if !storage.has(&binding.id) => None,
+            PrivateKind::Method(function) => Some(PrivateRead::Value(Value::clone(function))),
+            PrivateKind::Accessor(accessor) => {
+                let getter = accessor.get.as_ref()?.as_function()?;
+                Some(PrivateRead::Getter(getter.clone()))
+            }
+        })
+    })?
+}
+
+/// Writes `object.#name = value` in `method`, as [`read_private`] reads it.
+#[inline]
+pub(super) fn write_private(
+    method: &Function,
+    object: &Value,
+    name: &str,
+    value: &Value,
+) -> Option<PrivateWrite> {
+    let environment = method.creation.as_ref()?.private.as_ref()?;
+    environment.with_binding(name, |binding| {
+        with_private_storage(object, |storage| match &binding.kind {
+            PrivateKind::Field => storage
+                .set_field(&binding.id, value.clone())
+                .then_some(PrivateWrite::Done),
+            PrivateKind::Method(_) => None,
+            PrivateKind::Accessor(accessor) => {
+                let setter = accessor.set.as_ref()?.as_function()?;
+                storage
+                    .has(&binding.id)
+                    .then(|| PrivateWrite::Setter(setter.clone()))
+            }
+        })
+    })?
+}
+
+/// Reads the private storage of an object or function that has one.
+#[inline]
+fn with_private_storage<R>(
+    value: &Value,
+    read: impl FnOnce(&PrivateStorage) -> Option<R>,
+) -> Option<R> {
+    if let Some(object) = value.as_ordinary_object() {
+        object.with_private_storage(read)
+    } else {
+        value.as_function()?.with_private_storage(read)
+    }
+}
+
 /// Applies one constructor instance private element to a freshly created
 /// instance: branding it with a private name or installing a field value.
 pub(crate) fn apply_instance_private_element(

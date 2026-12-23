@@ -562,6 +562,14 @@ impl CacheData {
         object: &ObjectRef,
         value: &Value,
     ) -> bool {
+        // A site whose lookup ends at an accessor property writes no data.
+        if !self.has_add.get()
+            && self
+                .hot_mono()
+                .is_some_and(|entry| (entry.flags & 7) == ACCESSOR)
+        {
+            return false;
+        }
         matches!(
             self.write_slow_in_domain(domain, bytecode, site_name, object, value),
             Some(OwnDataPropertyWrite::Written)

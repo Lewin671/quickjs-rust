@@ -8,7 +8,23 @@ pub(crate) struct AccessorState {
     set: Option<Value>,
 }
 
+/// One of the two functions of an accessor property.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum AccessorHalf {
+    Get,
+    Set,
+}
+
 impl AccessorState {
+    #[inline(always)]
+    pub(in crate::value) fn half(&self, half: AccessorHalf) -> Option<crate::Function> {
+        let function = match half {
+            AccessorHalf::Get => &self.get,
+            AccessorHalf::Set => &self.set,
+        };
+        function.as_ref()?.as_function().cloned()
+    }
+
     pub(in crate::value) fn defer_children(&mut self, pending: &mut Vec<Value>) {
         for value in [&mut self.get, &mut self.set].into_iter().flatten() {
             super::teardown::defer_if_last(value, pending);
@@ -43,6 +59,12 @@ impl WeakAccessorState {
     #[inline(always)]
     pub(crate) fn is_alive(&self) -> bool {
         self.0.strong_count() > 0
+    }
+
+    /// The function of one half, if the pair is alive and has it.
+    #[inline(always)]
+    pub(crate) fn half(&self, half: AccessorHalf) -> Option<crate::Function> {
+        self.0.upgrade()?.half(half)
     }
 
     pub(crate) fn upgrade(&self, enumerable: bool, configurable: bool) -> Option<Property> {
@@ -140,6 +162,11 @@ impl Property {
 
     pub(crate) fn is_accessor(&self) -> bool {
         self.accessors.is_some()
+    }
+
+    /// The function of one half of an accessor property, if it has it.
+    pub(crate) fn accessor_half(&self, half: AccessorHalf) -> Option<crate::Function> {
+        self.accessors.as_deref()?.half(half)
     }
 
     pub(crate) fn getter(&self) -> Option<&Value> {

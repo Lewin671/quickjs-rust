@@ -115,6 +115,19 @@ impl NamedStore {
             _ => None,
         }
     }
+    /// One half of the accessor property in `slot`, which must be one.
+    #[inline(always)]
+    pub(crate) fn accessor_half_at(
+        &self,
+        slot: usize,
+        half: crate::value::AccessorHalf,
+    ) -> Option<crate::Function> {
+        let entry = self.layout.entry_at(slot)?;
+        if !entry.attrs.has(Attributes::ACCESSOR) {
+            return None;
+        }
+        self.cold.as_deref()?.get(&entry.slot)?.half(half)
+    }
     pub(crate) fn accessor_at(&self, slot: usize) -> Option<Property> {
         let entry = self.layout.entry_at(slot)?;
         entry

@@ -14,6 +14,18 @@ use std::{cell::RefCell, rc::Rc};
 
 use crate::{ObjectRef, Value};
 
+/// Compares names without calling out for one of ordinary length.
+#[inline(always)]
+fn same_name(a: &str, b: &str) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    if a.len() > 16 {
+        return a == b;
+    }
+    a.bytes().zip(b.bytes()).all(|(a, b)| a == b)
+}
+
 /// A unique private-name identity. Two [`PrivateName`]s are equal only when
 /// they share the same allocation, so each class evaluation produces distinct
 /// identities even for the same source text.
@@ -225,6 +237,24 @@ impl PrivateEnvironment {
         None
     }
 
+    /// Reads the binding that [`Self::resolve`] finds.
+    #[inline]
+    pub(crate) fn with_binding<R>(
+        &self,
+        name: &str,
+        read: impl FnOnce(&PrivateBinding) -> R,
+    ) -> Option<R> {
+        let mut environment = self;
+        loop {
+            let bindings = environment.bindings.borrow();
+            if let Some((_, binding)) = bindings.iter().find(|(known, _)| same_name(known, name)) {
+                return Some(read(binding));
+            }
+            drop(bindings);
+            environment = environment.outer.as_deref()?;
+        }
+    }
+
     pub(crate) fn visible_names(&self) -> Vec<String> {
         let mut chain = Vec::new();
         let mut current = Some(self);
@@ -395,13 +425,18 @@ impl PrivateStorage {
     /// Writes a stored field value. Returns `false` when no field slot exists.
     pub(crate) fn set_field(&self, id: &PrivateName, value: Value) -> bool {
         let mut slots = self.slots.borrow_mut();
-        if let Some(slot) = slots.iter_mut().find(|slot| slot.id.same(id)) {
-            if slot.value.is_some() {
-                slot.value = Some(value);
-                return true;
-            }
-        }
-        false
+        let Some(stored) = slots
+            .iter_mut()
+            .find(|slot| slot.id.same(id))
+            .and_then(|slot| slot.value.as_mut())
+        else {
+            return false;
+        };
+        let previous = std::mem::replace(stored, value);
+        // Releasing the old value can free objects; no borrow may be open then.
+        drop(slots);
+        drop(previous);
+        true
     }
 
     pub(crate) fn address(&self) -> usize {

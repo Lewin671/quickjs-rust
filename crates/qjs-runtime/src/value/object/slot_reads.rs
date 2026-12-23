@@ -277,6 +277,16 @@ impl ObjectRef {
         true
     }
 
+    /// One half of the own accessor property in `slot`.
+    #[inline(always)]
+    pub(crate) fn own_accessor_half(
+        &self,
+        slot: usize,
+        half: crate::value::AccessorHalf,
+    ) -> Option<crate::Function> {
+        self.0.properties.borrow().accessor_half_at(slot, half)
+    }
+
     /// Direct monomorphic own-data slot load guarded by `LayoutVersion`
     /// (covering dictionary ordinary objects in `get_slow_into`). Releases the
     /// `RefCell` borrow before dropping any overwritten value in `dst`.

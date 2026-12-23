@@ -79,12 +79,14 @@ generators and where the body's own variable environment can be observed. A
 direct call to a function with a rest parameter stages the raw arguments behind
 the callee's registers, as for a deferred `arguments` object, and the body's
 first operation collects them (`bytecode/vm_call_lazy_args.rs`).
-Bound functions, and `apply` with a dense array or an unmaterialized
-`arguments`, push the same clean frame with each argument placed straight into
-the callee's registers (`bytecode/vm_call_indirect.rs`). JS accessors do too when
-the frame's return completes the opcode: a getter into a plain register, a setter
-whose result is discarded (`bytecode/vm/accessor_ops.rs`). `super.x` runs on
-clean frames; its site caches by the layout of the home object's prototype.
+Bound functions, `call`, `apply` with a dense array or an unmaterialized
+`arguments`, accessors, `super.x` and private members run on the same clean
+frames, with each argument placed straight into the callee's registers. An opcode
+of these that misses goes to the miss resolver (`vm/unchecked/miss_resolver.rs`)
+once before the segment ends: it enters the callee, finishes the opcode, or
+declines without a change. `vm_call_indirect.rs` and `vm/accessor_ops.rs` then push
+the frame outside the segment, except for a getter into a captured or uninitialized
+local. A `super.x` site caches by the layout of the home object's prototype.
 Host script and module evaluation establish
 a `StackPolicy` host stack anchor (`enter_host`); native/Proxy/getter/JSON/RegExp
 re-entry, loop backedges, `qjs-parser`, bytecode compilation, RegExp

@@ -1043,6 +1043,16 @@ impl Function {
         })
     }
 
+    /// Reads the function's private-name storage, if it has one.
+    #[inline]
+    pub(crate) fn with_private_storage<R>(
+        &self,
+        read: impl FnOnce(&crate::private::PrivateStorage) -> Option<R>,
+    ) -> Option<R> {
+        self.auxiliary
+            .with_cold(|cold| read(cold?.private_state.storage.as_ref()?))
+    }
+
     pub(crate) fn private_environment(&self) -> Option<crate::private::PrivateEnvironment> {
         self.creation
             .as_ref()
@@ -1132,6 +1142,22 @@ impl Function {
     pub(crate) fn home_object(&self) -> Option<Value> {
         self.auxiliary
             .with_cold(|cold| cold.and_then(|cold| cold.home_object.clone()))
+    }
+
+    /// The [[Prototype]] of the home object, where a `super` reference in this
+    /// method starts its lookup. `None` if there is no home object, or if it is
+    /// not an ordinary object or a function with a prototype of its own.
+    #[inline]
+    pub(crate) fn plain_super_lookup_base(&self) -> Option<Value> {
+        let prototype = self.auxiliary.with_cold(|cold| {
+            let home = cold?.home_object.as_ref()?;
+            if let Some(object) = home.as_ordinary_object() {
+                object.prototype_slot()
+            } else {
+                home.as_function()?.internal_prototype_slot()?
+            }
+        })?;
+        Some(prototype.to_value())
     }
 
     pub(crate) fn set_home_object(&self, home_object: Value) {

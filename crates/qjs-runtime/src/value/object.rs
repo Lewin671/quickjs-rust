@@ -924,6 +924,22 @@ impl ObjectRef {
             .clone()
     }
 
+    /// Reads the object's private-name storage, if it has one.
+    #[inline]
+    pub(crate) fn with_private_storage<R>(
+        &self,
+        read: impl FnOnce(&PrivateStorage) -> Option<R>,
+    ) -> Option<R> {
+        read(
+            self.0
+                .cold_if_present()?
+                .private_state
+                .borrow()
+                .storage
+                .as_ref()?,
+        )
+    }
+
     /// Sets the private environment carried by a class prototype object.
     pub(crate) fn set_private_environment(&self, environment: PrivateEnvironment) {
         self.0.cold().private_state.borrow_mut().environment = Some(environment);
