@@ -1,11 +1,15 @@
 use super::{
     array_like::array_like_length,
+    element_loop::{
+        Absent, ElementCursor, ElementOrder, ElementSink, Flow, IgnoreResults, Search,
+        run_element_loop, run_reduction,
+    },
     species::{
         array_species_create, create_index_data_property_or_throw,
         validate_array_species_constructor,
     },
 };
-use crate::{RuntimeError, Value, array_prototype, function::call_function_slice, is_truthy};
+use crate::{RuntimeError, Value, array_prototype, is_truthy};
 
 const MAX_ARRAY_LENGTH: usize = u32::MAX as usize;
 const DYNAMIC_MAP_INDEX_LIMIT: usize = 100_000;
@@ -96,29 +100,9 @@ const SPEC_REDUCE_RIGHT: MethodSpec = MethodSpec {
     check_species: false,
 };
 
-enum CallbackPlan {
-    DirectLeaf { plan: u16 },
-    General,
-}
-
-impl CallbackPlan {
-    #[inline]
-    fn from_value(callback: &Value, argc: usize) -> Self {
-        if let crate::ValueView::Function(function) = callback.view()
-            && function.lexical_scope_proof.get() == 0
-            && crate::function::is_direct_leaf_function(callback)
-            && let Some(plan) = crate::bytecode::frame_call_plan_if_admitted(function, argc)
-        {
-            return Self::DirectLeaf { plan };
-        }
-        Self::General
-    }
-}
-
 struct ArrayIteration {
     receiver: Value,
     callback: Value,
-    callback_plan: CallbackPlan,
     callback_this: Value,
     source_len: usize,
 }
@@ -126,7 +110,6 @@ struct ArrayIteration {
 struct ArrayReduction {
     receiver: Value,
     callback: Value,
-    callback_plan: CallbackPlan,
     source_len: usize,
 }
 
@@ -156,12 +139,10 @@ fn prepare_array_iteration(
     if spec.check_species {
         validate_array_species_constructor(source.receiver.clone(), spec.name, env)?;
     }
-    let callback_plan = CallbackPlan::from_value(&callback, 3);
     Ok(ArrayIteration {
         receiver: source.receiver,
         source_len: source.length,
         callback,
-        callback_plan,
         callback_this: argument_values
             .get(1)
             .cloned()
@@ -186,113 +167,135 @@ fn prepare_array_reduction(
             message: spec.not_callable_msg.to_owned(),
         });
     }
-    let callback_plan = CallbackPlan::from_value(&callback, 4);
     Ok(ArrayReduction {
         receiver: source.receiver,
         source_len: source.length,
         callback,
-        callback_plan,
     })
 }
 
-#[inline]
-fn call_iteration_callback(
+/// The order `forEach` and its kin visit a source in. A large source that is
+/// not dense is walked by the indices it has, not by its length.
+fn present_elements(iteration: &ArrayIteration, env: &crate::context::Context<'_>) -> ElementOrder {
+    let dense = || {
+        iteration.receiver.as_array().is_some_and(|array| {
+            array.with_plain_dense_elements(<[Value]>::len) == Some(iteration.source_len)
+        })
+    };
+    if iteration.source_len <= DYNAMIC_MAP_INDEX_LIMIT || dense() {
+        ElementOrder::Forward
+    } else {
+        ElementOrder::Listed(sparse_iteration_indices(iteration, env))
+    }
+}
+
+/// Calls the callback for each present element, in ascending order.
+fn visit_present<S: ElementSink>(
     iteration: &ArrayIteration,
-    value: Value,
-    index: usize,
-    env: &mut crate::context::Context<'_>,
-) -> Result<Value, RuntimeError> {
-    let args = [
-        value,
-        Value::number(index as f64),
-        iteration.receiver.clone(),
-    ];
-    match iteration.callback_plan {
-        CallbackPlan::DirectLeaf { plan } => {
-            crate::diagnostics::count!(ordinary_call_attempts);
-            crate::diagnostics::count!(direct_leaf_frames);
-            crate::bytecode::eval_shared_stack_direct_leaf(
-                iteration.callback.clone(),
-                iteration.callback_this.clone(),
-                None,
-                &args,
-                env.runtime,
-                plan,
-                false,
-            )
-        }
-        CallbackPlan::General => call_function_slice(
-            &iteration.callback,
-            iteration.callback_this.clone(),
-            &args,
-            env,
-        ),
-    }
-}
-
-#[inline]
-fn call_reduction_callback(
-    reduction: &ArrayReduction,
-    accumulator: Value,
-    value: Value,
-    index: usize,
-    env: &mut crate::context::Context<'_>,
-) -> Result<Value, RuntimeError> {
-    let args = [
-        accumulator,
-        value,
-        Value::number(index as f64),
-        reduction.receiver.clone(),
-    ];
-    match reduction.callback_plan {
-        CallbackPlan::DirectLeaf { plan } => {
-            crate::diagnostics::count!(ordinary_call_attempts);
-            crate::diagnostics::count!(direct_leaf_frames);
-            crate::bytecode::eval_shared_stack_direct_leaf(
-                reduction.callback.clone(),
-                Value::undefined(),
-                None,
-                &args,
-                env.runtime,
-                plan,
-                false,
-            )
-        }
-        CallbackPlan::General => {
-            call_function_slice(&reduction.callback, Value::undefined(), &args, env)
-        }
-    }
-}
-
-/// Reads element `index` of an iteration receiver (`HasProperty` + `Get`).
-#[inline]
-fn iteration_element(
-    receiver: &Value,
-    index: usize,
-    env: &mut crate::context::Context<'_>,
-) -> Result<Option<Value>, RuntimeError> {
-    crate::property::get_present_index_property(receiver, index, env)
-}
-
-/// Reads element `index` unconditionally (`Get` without `HasProperty`, used by
-/// `find` / `findIndex` / `findLast` / `findLastIndex`).
-#[inline]
-fn find_element(
-    receiver: &Value,
-    index: usize,
-    env: &mut crate::context::Context<'_>,
-) -> Result<Value, RuntimeError> {
-    crate::property::property_index_value(receiver.clone(), index, env)
-}
-
-#[inline]
-fn define_result_element(
-    result: &Value,
-    index: usize,
-    value: Value,
+    sink: &mut S,
     env: &mut crate::context::Context<'_>,
 ) -> Result<(), RuntimeError> {
-    create_index_data_property_or_throw(result.clone(), index, value, env)
+    let order = present_elements(iteration, env);
+    visit(iteration, order, Absent::Skip, sink, env)
+}
+
+fn visit<S: ElementSink>(
+    iteration: &ArrayIteration,
+    order: ElementOrder,
+    absent: Absent,
+    sink: &mut S,
+    env: &mut crate::context::Context<'_>,
+) -> Result<(), RuntimeError> {
+    let cursor = ElementCursor::new(&iteration.receiver, iteration.source_len, order, absent);
+    run_element_loop(
+        cursor,
+        &iteration.callback,
+        &iteration.callback_this,
+        sink,
+        env,
+    )
+}
+
+/// `CreateDataProperty(result, index, value)` when `result` is an array that
+/// can take it as a dense element, which nothing observes. Returns the value
+/// otherwise.
+#[inline(always)]
+pub(super) fn define_directly(result: &Value, index: usize, value: Value) -> Result<(), Value> {
+    let Some(array) = result.as_array() else {
+        return Err(value);
+    };
+    let value = match array.try_define_plain_dense_index(index, value) {
+        Ok(()) => return Ok(()),
+        Err(value) => value,
+    };
+    if !array.dense_data_property_eligible(index) {
+        return Err(value);
+    }
+    let stored = array.set(index, value);
+    debug_assert!(stored, "an eligible index takes a dense element");
+    Ok(())
+}
+
+struct MapResults {
+    result: Value,
+}
+
+impl ElementSink for MapResults {
+    const USES_ELEMENT: bool = false;
+
+    #[inline(always)]
+    fn accept(&mut self, index: usize, _element: &mut Value, result: Value) -> Flow {
+        match define_directly(&self.result, index, result) {
+            Ok(()) => Flow::Next,
+            Err(result) => Flow::Host(result),
+        }
+    }
+
+    fn accept_in_host(
+        &mut self,
+        index: usize,
+        _element: &mut Value,
+        result: Value,
+        env: &mut crate::context::Context<'_>,
+    ) -> Result<(), RuntimeError> {
+        create_index_data_property_or_throw(self.result.clone(), index, result, env)
+    }
+}
+
+struct FilterElements {
+    result: Value,
+    next_index: usize,
+}
+
+impl ElementSink for FilterElements {
+    const USES_ELEMENT: bool = true;
+
+    #[inline(always)]
+    fn accept(&mut self, _index: usize, element: &mut Value, result: Value) -> Flow {
+        if !is_truthy(&result) {
+            return Flow::Next;
+        }
+        let selected = std::mem::replace(element, Value::undefined());
+        match define_directly(&self.result, self.next_index, selected) {
+            Ok(()) => {
+                self.next_index += 1;
+                Flow::Next
+            }
+            Err(selected) => Flow::Host(selected),
+        }
+    }
+
+    fn accept_in_host(
+        &mut self,
+        _index: usize,
+        _element: &mut Value,
+        selected: Value,
+        env: &mut crate::context::Context<'_>,
+    ) -> Result<(), RuntimeError> {
+        create_index_data_property_or_throw(self.result.clone(), self.next_index, selected, env)?;
+        self.next_index += 1;
+        Ok(())
+    }
 }
 
 fn sparse_iteration_indices(
@@ -344,23 +347,9 @@ pub(crate) fn native_array_prototype_map(
     let iteration = prepare_array_iteration(&SPEC_MAP, this_value, argument_values, env)?;
     let result =
         array_species_create(iteration.receiver.clone(), iteration.source_len, "map", env)?;
-    if iteration.source_len <= DYNAMIC_MAP_INDEX_LIMIT {
-        for index in 0..iteration.source_len {
-            if let Some(value) = iteration_element(&iteration.receiver, index, env)? {
-                let mapped = call_iteration_callback(&iteration, value, index, env)?;
-                define_result_element(&result, index, mapped, env)?;
-            }
-        }
-    } else {
-        for index in sparse_iteration_indices(&iteration, env) {
-            if let Some(value) = iteration_element(&iteration.receiver, index, env)? {
-                let mapped = call_iteration_callback(&iteration, value, index, env)?;
-                define_result_element(&result, index, mapped, env)?;
-            }
-        }
-    }
-
-    Ok(result)
+    let mut sink = MapResults { result };
+    visit_present(&iteration, &mut sink, env)?;
+    Ok(sink.result)
 }
 
 pub(crate) fn native_array_prototype_filter(
@@ -370,30 +359,12 @@ pub(crate) fn native_array_prototype_filter(
 ) -> Result<Value, RuntimeError> {
     let iteration = prepare_array_iteration(&SPEC_FILTER, this_value, argument_values, env)?;
     let result = array_species_create(iteration.receiver.clone(), 0, "filter", env)?;
-    let mut target_index = 0;
-    if iteration.source_len <= DYNAMIC_MAP_INDEX_LIMIT {
-        for index in 0..iteration.source_len {
-            if let Some(value) = iteration_element(&iteration.receiver, index, env)? {
-                let selected = call_iteration_callback(&iteration, value.clone(), index, env)?;
-                if is_truthy(&selected) {
-                    define_result_element(&result, target_index, value, env)?;
-                    target_index += 1;
-                }
-            }
-        }
-    } else {
-        for index in sparse_iteration_indices(&iteration, env) {
-            if let Some(value) = iteration_element(&iteration.receiver, index, env)? {
-                let selected = call_iteration_callback(&iteration, value.clone(), index, env)?;
-                if is_truthy(&selected) {
-                    define_result_element(&result, target_index, value, env)?;
-                    target_index += 1;
-                }
-            }
-        }
-    }
-
-    Ok(result)
+    let mut sink = FilterElements {
+        result,
+        next_index: 0,
+    };
+    visit_present(&iteration, &mut sink, env)?;
+    Ok(sink.result)
 }
 
 pub(crate) fn native_array_prototype_find(
@@ -402,15 +373,15 @@ pub(crate) fn native_array_prototype_find(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let iteration = prepare_array_iteration(&SPEC_FIND, this_value, argument_values, env)?;
-    for index in 0..iteration.source_len {
-        let value = find_element(&iteration.receiver, index, env)?;
-        let selected = call_iteration_callback(&iteration, value.clone(), index, env)?;
-        if is_truthy(&selected) {
-            return Ok(value);
-        }
-    }
-
-    Ok(Value::undefined())
+    let mut search = Search::<true>::new(true);
+    visit(
+        &iteration,
+        ElementOrder::Forward,
+        Absent::Read,
+        &mut search,
+        env,
+    )?;
+    Ok(search.into_element())
 }
 
 pub(crate) fn native_array_prototype_find_last(
@@ -419,15 +390,15 @@ pub(crate) fn native_array_prototype_find_last(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let iteration = prepare_array_iteration(&SPEC_FIND_LAST, this_value, argument_values, env)?;
-    for index in (0..iteration.source_len).rev() {
-        let value = find_element(&iteration.receiver, index, env)?;
-        let selected = call_iteration_callback(&iteration, value.clone(), index, env)?;
-        if is_truthy(&selected) {
-            return Ok(value);
-        }
-    }
-
-    Ok(Value::undefined())
+    let mut search = Search::<true>::new(true);
+    visit(
+        &iteration,
+        ElementOrder::Reverse,
+        Absent::Read,
+        &mut search,
+        env,
+    )?;
+    Ok(search.into_element())
 }
 
 pub(crate) fn native_array_prototype_find_last_index(
@@ -437,15 +408,15 @@ pub(crate) fn native_array_prototype_find_last_index(
 ) -> Result<Value, RuntimeError> {
     let iteration =
         prepare_array_iteration(&SPEC_FIND_LAST_INDEX, this_value, argument_values, env)?;
-    for index in (0..iteration.source_len).rev() {
-        let value = find_element(&iteration.receiver, index, env)?;
-        let selected = call_iteration_callback(&iteration, value, index, env)?;
-        if is_truthy(&selected) {
-            return Ok(Value::number(index as f64));
-        }
-    }
-
-    Ok(Value::number(-1.0))
+    let mut search = Search::<false>::new(true);
+    visit(
+        &iteration,
+        ElementOrder::Reverse,
+        Absent::Read,
+        &mut search,
+        env,
+    )?;
+    Ok(search.into_index())
 }
 
 pub(crate) fn native_array_prototype_find_index(
@@ -454,15 +425,15 @@ pub(crate) fn native_array_prototype_find_index(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let iteration = prepare_array_iteration(&SPEC_FIND_INDEX, this_value, argument_values, env)?;
-    for index in 0..iteration.source_len {
-        let value = find_element(&iteration.receiver, index, env)?;
-        let selected = call_iteration_callback(&iteration, value, index, env)?;
-        if is_truthy(&selected) {
-            return Ok(Value::number(index as f64));
-        }
-    }
-
-    Ok(Value::number(-1.0))
+    let mut search = Search::<false>::new(true);
+    visit(
+        &iteration,
+        ElementOrder::Forward,
+        Absent::Read,
+        &mut search,
+        env,
+    )?;
+    Ok(search.into_index())
 }
 
 pub(crate) fn native_array_prototype_for_each(
@@ -471,20 +442,7 @@ pub(crate) fn native_array_prototype_for_each(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let iteration = prepare_array_iteration(&SPEC_FOR_EACH, this_value, argument_values, env)?;
-    if iteration.source_len <= DYNAMIC_MAP_INDEX_LIMIT {
-        for index in 0..iteration.source_len {
-            if let Some(value) = iteration_element(&iteration.receiver, index, env)? {
-                call_iteration_callback(&iteration, value, index, env)?;
-            }
-        }
-    } else {
-        for index in sparse_iteration_indices(&iteration, env) {
-            if let Some(value) = iteration_element(&iteration.receiver, index, env)? {
-                call_iteration_callback(&iteration, value, index, env)?;
-            }
-        }
-    }
-
+    visit_present(&iteration, &mut IgnoreResults, env)?;
     Ok(Value::undefined())
 }
 
@@ -494,27 +452,9 @@ pub(crate) fn native_array_prototype_some(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let iteration = prepare_array_iteration(&SPEC_SOME, this_value, argument_values, env)?;
-    if iteration.source_len <= DYNAMIC_MAP_INDEX_LIMIT {
-        for index in 0..iteration.source_len {
-            if let Some(value) = iteration_element(&iteration.receiver, index, env)? {
-                let selected = call_iteration_callback(&iteration, value, index, env)?;
-                if is_truthy(&selected) {
-                    return Ok(Value::boolean(true));
-                }
-            }
-        }
-    } else {
-        for index in sparse_iteration_indices(&iteration, env) {
-            if let Some(value) = iteration_element(&iteration.receiver, index, env)? {
-                let selected = call_iteration_callback(&iteration, value, index, env)?;
-                if is_truthy(&selected) {
-                    return Ok(Value::boolean(true));
-                }
-            }
-        }
-    }
-
-    Ok(Value::boolean(false))
+    let mut search = Search::<false>::new(true);
+    visit_present(&iteration, &mut search, env)?;
+    Ok(Value::boolean(search.is_found()))
 }
 
 pub(crate) fn native_array_prototype_every(
@@ -523,27 +463,9 @@ pub(crate) fn native_array_prototype_every(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let iteration = prepare_array_iteration(&SPEC_EVERY, this_value, argument_values, env)?;
-    if iteration.source_len <= DYNAMIC_MAP_INDEX_LIMIT {
-        for index in 0..iteration.source_len {
-            if let Some(value) = iteration_element(&iteration.receiver, index, env)? {
-                let selected = call_iteration_callback(&iteration, value, index, env)?;
-                if !is_truthy(&selected) {
-                    return Ok(Value::boolean(false));
-                }
-            }
-        }
-    } else {
-        for index in sparse_iteration_indices(&iteration, env) {
-            if let Some(value) = iteration_element(&iteration.receiver, index, env)? {
-                let selected = call_iteration_callback(&iteration, value, index, env)?;
-                if !is_truthy(&selected) {
-                    return Ok(Value::boolean(false));
-                }
-            }
-        }
-    }
-
-    Ok(Value::boolean(true))
+    let mut search = Search::<false>::new(false);
+    visit_present(&iteration, &mut search, env)?;
+    Ok(Value::boolean(!search.is_found()))
 }
 
 pub(crate) fn native_array_prototype_reduce(
@@ -552,25 +474,12 @@ pub(crate) fn native_array_prototype_reduce(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let reduction = prepare_array_reduction(&SPEC_REDUCE, this_value, argument_values, env)?;
-    let (mut accumulator, start_index) = if argument_values.len() >= 2 {
-        (argument_values[1].clone(), 0)
-    } else {
-        let Some((index, value)) = first_reduction_value(&reduction, env)? else {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "Reduce of empty array with no initial value".to_owned(),
-            });
-        };
-        (value, index + 1)
-    };
-
-    for index in start_index..reduction.source_len {
-        if let Some(value) = iteration_element(&reduction.receiver, index, env)? {
-            accumulator = call_reduction_callback(&reduction, accumulator, value, index, env)?;
-        }
-    }
-
-    Ok(accumulator)
+    reduce_elements(
+        &reduction,
+        ElementOrder::Forward,
+        argument_values.get(1),
+        env,
+    )
 }
 
 pub(crate) fn native_array_prototype_reduce_right(
@@ -579,47 +488,32 @@ pub(crate) fn native_array_prototype_reduce_right(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let reduction = prepare_array_reduction(&SPEC_REDUCE_RIGHT, this_value, argument_values, env)?;
-    let (mut accumulator, next_index) = if argument_values.len() >= 2 {
-        (argument_values[1].clone(), reduction.source_len)
-    } else {
-        let Some((index, value)) = last_reduction_value(&reduction, env)? else {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "Reduce of empty array with no initial value".to_owned(),
-            });
-        };
-        (value, index)
+    reduce_elements(
+        &reduction,
+        ElementOrder::Reverse,
+        argument_values.get(1),
+        env,
+    )
+}
+
+fn reduce_elements(
+    reduction: &ArrayReduction,
+    order: ElementOrder,
+    initial: Option<&Value>,
+    env: &mut crate::context::Context<'_>,
+) -> Result<Value, RuntimeError> {
+    let mut cursor = ElementCursor::new(
+        &reduction.receiver,
+        reduction.source_len,
+        order,
+        Absent::Skip,
+    );
+    let initial = match initial {
+        Some(initial) => initial.clone(),
+        None => cursor.take_first(env)?.ok_or_else(|| RuntimeError {
+            thrown: None,
+            message: "Reduce of empty array with no initial value".to_owned(),
+        })?,
     };
-
-    for index in (0..next_index).rev() {
-        if let Some(value) = iteration_element(&reduction.receiver, index, env)? {
-            accumulator = call_reduction_callback(&reduction, accumulator, value, index, env)?;
-        }
-    }
-
-    Ok(accumulator)
-}
-
-fn first_reduction_value(
-    reduction: &ArrayReduction,
-    env: &mut crate::context::Context<'_>,
-) -> Result<Option<(usize, Value)>, RuntimeError> {
-    for index in 0..reduction.source_len {
-        if let Some(value) = iteration_element(&reduction.receiver, index, env)? {
-            return Ok(Some((index, value)));
-        }
-    }
-    Ok(None)
-}
-
-fn last_reduction_value(
-    reduction: &ArrayReduction,
-    env: &mut crate::context::Context<'_>,
-) -> Result<Option<(usize, Value)>, RuntimeError> {
-    for index in (0..reduction.source_len).rev() {
-        if let Some(value) = iteration_element(&reduction.receiver, index, env)? {
-            return Ok(Some((index, value)));
-        }
-    }
-    Ok(None)
+    run_reduction(cursor, &reduction.callback, initial, env)
 }

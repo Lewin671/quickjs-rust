@@ -1,5 +1,7 @@
 mod array_like;
+mod comparator_sort;
 mod constructor;
+pub(crate) mod element_loop;
 mod flatten;
 mod indexing;
 mod install;
@@ -21,6 +23,7 @@ pub(crate) use array_like::{
     array_like_values_with_env, for_each_iterable_value_with_env,
     iterable_values_from_method_with_env, iterable_values_with_env,
 };
+pub(crate) use comparator_sort::sort_with_comparator;
 pub(crate) use constructor::{
     ArrayFromAsyncState, native_array, native_array_from, native_array_from_async,
     native_array_from_async_array_like_mapped_fulfilled,

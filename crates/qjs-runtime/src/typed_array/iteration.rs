@@ -9,7 +9,15 @@ use crate::{
     to_js_string_with_env, to_number_with_env,
 };
 
-use super::element::{get_view_element, read_view_elements, set_view_elements};
+use crate::array::element_loop::{
+    Absent, ElementCursor, ElementOrder, ElementSink, Flow, IgnoreResults, Search,
+    run_element_loop, run_reduction,
+};
+
+use super::element::{
+    get_view_element, read_view_elements, set_view_elements,
+    try_set_integer_indexed_primitive_element_fast,
+};
 use super::{
     bytes_per_element, typed_array_buffer, typed_array_buffer_detached, typed_array_byte_offset,
     typed_array_is_length_tracking, typed_array_is_out_of_bounds, typed_array_kind,
@@ -55,20 +63,21 @@ fn prepare_iteration(
     })
 }
 
-fn call_callback(
+/// Calls the callback for every index below the length the method started with.
+/// Values are read live: what a callback writes is seen, and an index that a
+/// callback made invalid reads as `undefined`.
+fn visit<S: ElementSink>(
     iteration: &Iteration,
-    value: Value,
-    index: usize,
+    order: ElementOrder,
+    sink: &mut S,
     env: &mut crate::context::Context<'_>,
-) -> Result<Value, RuntimeError> {
-    crate::function::call_function_slice(
+) -> Result<(), RuntimeError> {
+    let cursor = ElementCursor::new(&iteration.receiver, iteration.length, order, Absent::Read);
+    run_element_loop(
+        cursor,
         &iteration.callback,
-        iteration.callback_this.clone(),
-        &[
-            value,
-            Value::number(index as f64),
-            iteration.receiver.clone(),
-        ],
+        &iteration.callback_this,
+        sink,
         env,
     )
 }
@@ -383,10 +392,7 @@ pub(crate) fn native_typed_array_prototype_for_each(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let iteration = prepare_iteration("forEach", this_value, argument_values)?;
-    for index in 0..iteration.length {
-        let value = get_view_element(&iteration.object, index);
-        call_callback(&iteration, value, index, env)?;
-    }
+    visit(&iteration, ElementOrder::Forward, &mut IgnoreResults, env)?;
     Ok(Value::undefined())
 }
 
@@ -396,13 +402,9 @@ pub(crate) fn native_typed_array_prototype_some(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let iteration = prepare_iteration("some", this_value, argument_values)?;
-    for index in 0..iteration.length {
-        let value = get_view_element(&iteration.object, index);
-        if is_truthy(&call_callback(&iteration, value, index, env)?) {
-            return Ok(Value::boolean(true));
-        }
-    }
-    Ok(Value::boolean(false))
+    let mut search = Search::<false>::new(true);
+    visit(&iteration, ElementOrder::Forward, &mut search, env)?;
+    Ok(Value::boolean(search.is_found()))
 }
 
 pub(crate) fn native_typed_array_prototype_every(
@@ -411,13 +413,9 @@ pub(crate) fn native_typed_array_prototype_every(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let iteration = prepare_iteration("every", this_value, argument_values)?;
-    for index in 0..iteration.length {
-        let value = get_view_element(&iteration.object, index);
-        if !is_truthy(&call_callback(&iteration, value, index, env)?) {
-            return Ok(Value::boolean(false));
-        }
-    }
-    Ok(Value::boolean(true))
+    let mut search = Search::<false>::new(false);
+    visit(&iteration, ElementOrder::Forward, &mut search, env)?;
+    Ok(Value::boolean(!search.is_found()))
 }
 
 pub(crate) fn native_typed_array_prototype_find(
@@ -426,13 +424,9 @@ pub(crate) fn native_typed_array_prototype_find(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let iteration = prepare_iteration("find", this_value, argument_values)?;
-    for index in 0..iteration.length {
-        let value = get_view_element(&iteration.object, index);
-        if is_truthy(&call_callback(&iteration, value.clone(), index, env)?) {
-            return Ok(value);
-        }
-    }
-    Ok(Value::undefined())
+    let mut search = Search::<true>::new(true);
+    visit(&iteration, ElementOrder::Forward, &mut search, env)?;
+    Ok(search.into_element())
 }
 
 pub(crate) fn native_typed_array_prototype_find_index(
@@ -441,13 +435,9 @@ pub(crate) fn native_typed_array_prototype_find_index(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let iteration = prepare_iteration("findIndex", this_value, argument_values)?;
-    for index in 0..iteration.length {
-        let value = get_view_element(&iteration.object, index);
-        if is_truthy(&call_callback(&iteration, value, index, env)?) {
-            return Ok(Value::number(index as f64));
-        }
-    }
-    Ok(Value::number(-1.0))
+    let mut search = Search::<false>::new(true);
+    visit(&iteration, ElementOrder::Forward, &mut search, env)?;
+    Ok(search.into_index())
 }
 
 pub(crate) fn native_typed_array_prototype_find_last(
@@ -456,13 +446,9 @@ pub(crate) fn native_typed_array_prototype_find_last(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let iteration = prepare_iteration("findLast", this_value, argument_values)?;
-    for index in (0..iteration.length).rev() {
-        let value = get_view_element(&iteration.object, index);
-        if is_truthy(&call_callback(&iteration, value.clone(), index, env)?) {
-            return Ok(value);
-        }
-    }
-    Ok(Value::undefined())
+    let mut search = Search::<true>::new(true);
+    visit(&iteration, ElementOrder::Reverse, &mut search, env)?;
+    Ok(search.into_element())
 }
 
 pub(crate) fn native_typed_array_prototype_find_last_index(
@@ -471,16 +457,73 @@ pub(crate) fn native_typed_array_prototype_find_last_index(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let iteration = prepare_iteration("findLastIndex", this_value, argument_values)?;
-    for index in (0..iteration.length).rev() {
-        let value = get_view_element(&iteration.object, index);
-        if is_truthy(&call_callback(&iteration, value, index, env)?) {
-            return Ok(Value::number(index as f64));
-        }
-    }
-    Ok(Value::number(-1.0))
+    let mut search = Search::<false>::new(true);
+    visit(&iteration, ElementOrder::Reverse, &mut search, env)?;
+    Ok(search.into_index())
 }
 
 // --- map / filter / reduce / reduceRight ------------------------------------
+
+/// Stores each result through the element coercion of the new array, matching
+/// the spec's `Set(A, Pk, mappedValue, true)`.
+struct MapResults {
+    result: Value,
+    object: ObjectRef,
+}
+
+impl ElementSink for MapResults {
+    const USES_ELEMENT: bool = false;
+
+    #[inline(always)]
+    fn accept(&mut self, index: usize, _element: &mut Value, result: Value) -> Flow {
+        match try_set_integer_indexed_primitive_element_fast(&self.object, index, &result) {
+            Some(true) => Flow::Next,
+            Some(false) | None => Flow::Host(result),
+        }
+    }
+
+    fn accept_in_host(
+        &mut self,
+        index: usize,
+        _element: &mut Value,
+        result: Value,
+        env: &mut crate::context::Context<'_>,
+    ) -> Result<(), RuntimeError> {
+        set_element_or_throw(&self.result, index, result, env)
+    }
+}
+
+struct FilterElements {
+    kept: Vec<Value>,
+}
+
+impl ElementSink for FilterElements {
+    const USES_ELEMENT: bool = true;
+
+    #[inline(always)]
+    fn accept(&mut self, _index: usize, element: &mut Value, result: Value) -> Flow {
+        if is_truthy(&result) {
+            self.kept
+                .push(std::mem::replace(element, Value::undefined()));
+        }
+        Flow::Next
+    }
+}
+
+fn set_element_or_throw(
+    target: &Value,
+    index: usize,
+    value: Value,
+    env: &mut crate::context::Context<'_>,
+) -> Result<(), RuntimeError> {
+    if crate::property::set_index_property(target.clone(), index, value, env)? {
+        return Ok(());
+    }
+    Err(RuntimeError {
+        thrown: None,
+        message: "TypeError: cannot assign typed array element".to_owned(),
+    })
+}
 
 pub(crate) fn native_typed_array_prototype_map(
     this_value: Value,
@@ -488,25 +531,12 @@ pub(crate) fn native_typed_array_prototype_map(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let iteration = prepare_iteration("map", this_value, argument_values)?;
-    let len = iteration.length;
     // TypedArraySpeciesCreate(O, « len ») runs before the callback loop, so a
     // throwing/observed @@species is reflected even when len is zero.
-    let (result, _result_object) = typed_array_species_create(&iteration.object, len, env)?;
-    for index in 0..len {
-        // Read live each step (values are not cached): a callback that mutates
-        // the source must be observed on the following iterations.
-        let value = get_view_element(&iteration.object, index);
-        let mapped = call_callback(&iteration, value, index, env)?;
-        // Set on the result routes through the typed array's element
-        // coercion, matching the spec's Set(A, Pk, mappedValue, true).
-        if !crate::property::set_index_property(result.clone(), index, mapped, env)? {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "TypeError: cannot assign typed array element".to_owned(),
-            });
-        }
-    }
-    Ok(result)
+    let (result, object) = typed_array_species_create(&iteration.object, iteration.length, env)?;
+    let mut sink = MapResults { result, object };
+    visit(&iteration, ElementOrder::Forward, &mut sink, env)?;
+    Ok(sink.result)
 }
 
 pub(crate) fn native_typed_array_prototype_filter(
@@ -515,24 +545,14 @@ pub(crate) fn native_typed_array_prototype_filter(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let iteration = prepare_iteration("filter", this_value, argument_values)?;
-    let mut kept = Vec::new();
-    for index in 0..iteration.length {
-        // Live read so callbacks observe in-flight mutations, not a snapshot.
-        let value = get_view_element(&iteration.object, index);
-        if is_truthy(&call_callback(&iteration, value.clone(), index, env)?) {
-            kept.push(value);
-        }
-    }
+    let mut sink = FilterElements { kept: Vec::new() };
+    visit(&iteration, ElementOrder::Forward, &mut sink, env)?;
     // TypedArraySpeciesCreate runs after every callback has fired, with the
     // captured count as its only argument.
-    let (result, _result_object) = typed_array_species_create(&iteration.object, kept.len(), env)?;
-    for (index, value) in kept.into_iter().enumerate() {
-        if !crate::property::set_index_property(result.clone(), index, value, env)? {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "TypeError: cannot assign typed array element".to_owned(),
-            });
-        }
+    let (result, _result_object) =
+        typed_array_species_create(&iteration.object, sink.kept.len(), env)?;
+    for (index, value) in sink.kept.into_iter().enumerate() {
+        set_element_or_throw(&result, index, value, env)?;
     }
     Ok(result)
 }
@@ -542,32 +562,13 @@ pub(crate) fn native_typed_array_prototype_reduce(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let (object, length) = validate_typed_array(&this_value)?;
-    let callback = require_callback("reduce", argument_values)?;
-    let (mut accumulator, mut index) = if argument_values.len() >= 2 {
-        (argument_values[1].clone(), 0)
-    } else {
-        if length == 0 {
-            return Err(reduce_empty_error());
-        }
-        (get_view_element(&object, 0), 1)
-    };
-    while index < length {
-        let value = get_view_element(&object, index);
-        accumulator = crate::function::call_function_slice(
-            &callback,
-            Value::undefined(),
-            &[
-                accumulator,
-                value,
-                Value::number(index as f64),
-                this_value.clone(),
-            ],
-            env,
-        )?;
-        index += 1;
-    }
-    Ok(accumulator)
+    reduce_elements(
+        "reduce",
+        &this_value,
+        ElementOrder::Forward,
+        argument_values,
+        env,
+    )
 }
 
 pub(crate) fn native_typed_array_prototype_reduce_right(
@@ -575,32 +576,30 @@ pub(crate) fn native_typed_array_prototype_reduce_right(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let (object, length) = validate_typed_array(&this_value)?;
-    let callback = require_callback("reduceRight", argument_values)?;
-    let (mut accumulator, mut next) = if argument_values.len() >= 2 {
-        (argument_values[1].clone(), length)
-    } else {
-        if length == 0 {
-            return Err(reduce_empty_error());
-        }
-        (get_view_element(&object, length - 1), length - 1)
+    reduce_elements(
+        "reduceRight",
+        &this_value,
+        ElementOrder::Reverse,
+        argument_values,
+        env,
+    )
+}
+
+fn reduce_elements(
+    method: &str,
+    this_value: &Value,
+    order: ElementOrder,
+    argument_values: &[Value],
+    env: &mut crate::context::Context<'_>,
+) -> Result<Value, RuntimeError> {
+    let (_, length) = validate_typed_array(this_value)?;
+    let callback = require_callback(method, argument_values)?;
+    let mut cursor = ElementCursor::new(this_value, length, order, Absent::Read);
+    let initial = match argument_values.get(1) {
+        Some(initial) => initial.clone(),
+        None => cursor.take_first(env)?.ok_or_else(reduce_empty_error)?,
     };
-    while next > 0 {
-        next -= 1;
-        let value = get_view_element(&object, next);
-        accumulator = crate::function::call_function_slice(
-            &callback,
-            Value::undefined(),
-            &[
-                accumulator,
-                value,
-                Value::number(next as f64),
-                this_value.clone(),
-            ],
-            env,
-        )?;
-    }
-    Ok(accumulator)
+    run_reduction(cursor, &callback, initial, env)
 }
 
 fn require_callback(method: &str, argument_values: &[Value]) -> Result<Value, RuntimeError> {

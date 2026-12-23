@@ -456,6 +456,36 @@ fn bound_native_targets_preserve_bound_receiver_and_leading_arguments() {
 }
 
 #[test]
+fn native_iteration_callbacks_compose_with_in_segment_indirect_calls_and_exotic_privates() {
+    check(
+        "(function () {
+             function make(n) {
+                 return {
+                     _v: n,
+                     get g() { return this._v * 2; },
+                     set s(v) { this._v = v; },
+                 };
+             }
+             const add = (a, b) => a + b;
+             const addTen = add.bind(null, 10);
+             const items = [make(1), make(2), make(3), make(4)];
+             items.forEach(x => { x.s = addTen(x.g); });
+             const mapped = items.map(x => x.g);
+
+             class ExoticPrivate extends Array {
+                 #tag;
+                 constructor(t, ...xs) { super(...xs); this.#tag = t; }
+                 bump(d) { this.#tag += d; return this.#tag; }
+             }
+             const ea = new ExoticPrivate(5, 1, 2);
+             const bumped = [1, 2, 3].map(d => ea.bump(d));
+             return mapped.join(',') + '|' + bumped.join(',');
+         })()",
+        "24,28,32,36|6,8,11",
+    );
+}
+
+#[test]
 fn an_interrupt_stops_recursion_and_loops_through_every_indirect_form() {
     let runtime = Runtime::new();
     let realm = runtime.main_realm();

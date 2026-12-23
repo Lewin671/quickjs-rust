@@ -49,7 +49,10 @@ rest parameters; mostly without direct eval or `with`, so the static region and
 prologue paths run), `indirect` (bound functions, `call`/`apply`/
 `Reflect.apply` with every list kind, accessors with every destination, `super`
 members and `super(...)`, with callees that throw, rewrite `arguments` or
-redefine the running accessor), and `global-store` (global
+redefine the running accessor), `iteration` (callbacks run by array, typed
+array, `Map`, `Set`, `Array.from` and sort loops: locals read before they are
+written, captures, `arguments`, `this`, eval, throws, nested loops, and changes to
+the walked collection), and `global-store` (global
 Name assignments, plain/compound/update/destructuring/for-in/of, whose RHS
 deletes or redefines the global property, declares a lexical or var through
 another script or eval, or changes Object.prototype; repeated sloppy/strict

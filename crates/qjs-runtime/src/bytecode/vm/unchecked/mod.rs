@@ -1719,6 +1719,7 @@ pub(super) fn enter_segment<
     runner.run(code, window, tables, Pc(entry_ptr, brand))
 }
 
+mod callback_segment;
 mod exec_frame;
 mod exec_frame_calls;
 mod exec_frame_calls_multi;
@@ -1726,6 +1727,7 @@ mod exec_frame_entry;
 mod exec_frame_extended;
 mod generator_fast;
 mod miss_resolver;
+pub(super) use callback_segment::{CallbackFrame, CallbackSegment};
 pub(super) use exec_frame::{
     ActiveAccess, ActiveRef, ExecCtx, ExecFramePtr, ExecFrameRef, FastSegmentRunner, FrameRef,
     SegmentOutcome, exec_frame_bytecode, exec_frame_callee_fn, exec_frame_cold,

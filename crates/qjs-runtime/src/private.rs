@@ -345,14 +345,8 @@ pub(crate) struct PrivateState {
 
 impl PrivateState {
     pub(crate) fn defer_children(&mut self, pending: &mut Vec<Value>) {
-        if let Some(storage) = self.storage.take()
-            && let Some(slots) = Rc::into_inner(storage.slots)
-        {
-            for mut slot in slots.into_inner() {
-                if let Some(mut value) = slot.value.take() {
-                    crate::value::teardown::defer_if_last(&mut value, pending);
-                }
-            }
+        if let Some(storage) = self.storage.take() {
+            storage.release_into(pending);
         }
         if let Some(environment) = self.environment.take() {
             environment.release_into(pending);
@@ -437,6 +431,19 @@ impl PrivateStorage {
         drop(slots);
         drop(previous);
         true
+    }
+
+    /// Drops this reference; when it was the last, the stored values go onto
+    /// `pending` first.
+    pub(crate) fn release_into(self, pending: &mut Vec<Value>) {
+        let Some(slots) = Rc::into_inner(self.slots) else {
+            return;
+        };
+        for mut slot in slots.into_inner() {
+            if let Some(mut value) = slot.value.take() {
+                crate::value::teardown::defer_if_last(&mut value, pending);
+            }
+        }
     }
 
     pub(crate) fn address(&self) -> usize {

@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 #[derive(Default, Debug)]
 pub(super) struct HoleSet {
     low_mask: u64,
-    // Intentionally boxed so `HoleSet` stays 16 B (`ArrayColdData` 32 B) in the
+    // Intentionally boxed so `HoleSet` stays 16 B (`ArrayColdData` 40 B) in the
     // common case where no hole index is `>= 64`.
     #[allow(clippy::box_collection)]
     high: Option<Box<BTreeSet<usize>>>,

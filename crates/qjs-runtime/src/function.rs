@@ -17,9 +17,9 @@ pub(crate) use value::FunctionData;
 
 pub(crate) use arguments::{native_mapped_argument_get, native_mapped_argument_set};
 pub(crate) use call::{
-    call_direct_leaf_function, call_field_initializer, call_function, call_function_slice,
-    call_with_arguments, class_constructor_call_error, class_has_only_direct_public_fields,
-    construct_function, construct_function_slice, construct_prototype_slot, ensure_constructor,
+    call_field_initializer, call_function, call_function_slice, call_with_arguments,
+    class_constructor_call_error, class_has_only_direct_public_fields, construct_function,
+    construct_function_slice, construct_prototype_slot, ensure_constructor,
     enter_function_activation, enter_indexed_function_activation, has_only_constant_public_fields,
     initialize_direct_instance_fields, initialize_instance_fields, is_direct_construct_class,
     is_direct_leaf_function, lexical_scope_admits_entry, try_install_constant_public_fields,

@@ -600,6 +600,9 @@ fn instance_private_storage(value: &Value) -> Option<PrivateStorage> {
         crate::ValueView::Object(object) => Some(object.private_storage()),
         crate::ValueView::Function(function) => Some(function.private_storage()),
         crate::ValueView::Proxy(proxy) => Some(proxy.private_storage()),
+        crate::ValueView::Array(array) => Some(array.private_storage()),
+        crate::ValueView::Map(map) => Some(map.object_ref().private_storage()),
+        crate::ValueView::Set(set) => Some(set.object_ref().private_storage()),
         _ => None,
     }
 }

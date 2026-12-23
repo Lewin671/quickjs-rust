@@ -87,8 +87,10 @@ once before the segment ends: it enters the callee, finishes the opcode, or
 declines without a change. `vm_call_indirect.rs` and `vm/accessor_ops.rs` then push
 the frame outside the segment, except for a getter into a captured or uninitialized
 local. A `super.x` site caches by the layout of the home object's prototype.
-Host script and module evaluation establish
-a `StackPolicy` host stack anchor (`enter_host`); native/Proxy/getter/JSON/RegExp
+Native loops over a callback (`forEach`, `reduce`, comparator sorts) run no JS
+themselves, so one clean frame and one fast segment serve all their calls
+(`bytecode/vm/callback_session.rs`). Host script and module evaluation
+establish a `StackPolicy` host stack anchor (`enter_host`); native/Proxy/getter/JSON/RegExp
 re-entry, loop backedges, `qjs-parser`, bytecode compilation, RegExp
 compilation, and module linking all share that same `StackPolicy` stack window
 and optional host interrupt callback, raising catchable intrinsic `RangeError`
