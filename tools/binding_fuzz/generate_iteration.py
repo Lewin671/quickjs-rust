@@ -97,7 +97,7 @@ class IterationGen:
             return "%s[%s + 1] = 9;" % (coll, index)
         if kind == "map":
             return self.pick("%s.delete(%s);" % (coll, index), "if (%s.size < 8 && G++ < 60) %s.set(%s.size + 20, DEPTH);" % (coll, coll, coll),
-                             "%s.clear();" % coll, "%s.set(%s, 'over');" % (coll, index))
+                             "%s.clear();" % coll, "if (G++ < 60) %s.set(%s, 'over');" % (coll, index))
         if kind == "set":
             return self.pick("%s.delete(%s);" % (coll, index), "if (%s.size < 8 && G++ < 60) %s.add(%s.size + 20);" % (coll, coll, coll),
                              "%s.clear();" % coll)
