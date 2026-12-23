@@ -1,0 +1,64 @@
+{
+  "schema_version": 3,
+  "unit_kind": "leaf",
+  "artifact_type": "quickjs-performance-unit",
+  "unit_id": "t086-stage-c2",
+  "base_sha": "53ca08c4a25c599bc964881964d903826448817f",
+  "queue": {
+    "candidate_sha": "53ca08c4a25c599bc964881964d903826448817f",
+    "sha256": "3d26d283bd6c35b7a400c0a5987258371c706ea493fce5fd3d49f373c1fc3ea4"
+  },
+  "priority": {
+    "mode": "override",
+    "opportunity_ids": [
+      "development/zod/validate"
+    ],
+    "rank_ceiling": 1,
+    "override_reason": "T086 predeclared development/zod/validate as Stage C's target on 2026-12-22 before any Policy v9 case was timed on either engine. In the Policy v9 queue at main 53ca08c4 (3d26d283..., post Stage P, Stage C1, exotic private elements, Stage I, and debug-stress fixes), development/zod/validate ranks #2 in development (1.3095x QuickJS-NG, behind #1 development/jsonata/transform at 1.9196x), and the exact-binary macOS sample profile at 53ca08c4 (receipt c2f338b0..., binary 0979fe71..., 2,376 samples) does not back Layer C2 as the dominant cost capable of clearing the 0.95 ceiling: after Layer C1 moved indirect/accessor calls onto clean frames, the non-overlapping Layer-C2-reachable cold path union is 49/2,376 (2.06%) inclusive (call_resolved_general_slow 33 = 1.39%, vm_call_indirect 10 = 0.42%, accessor_ops 6 = 0.25%), whereas the dominant remaining costs are Array.prototype.map callback loops (20.45–23.06%), RuntimeServices drop/cycle GC (7.24–8.88%), object spread and literal construction (~13%), json_stringify (3.66%), Function.prototype.bind allocation (2.82%), and super_call derived construction (1.64%, out of C2 scope). Override mode records this mismatch explicitly before measuring the candidate while keeping the frozen target, 0.95 ceiling, Policy v9, and all gates unchanged."
+  },
+  "mechanism": {
+    "summary": "T086 Stage C layer C2 on top of main 53ca08c4 (Stage P + Stage C1 + exotic private elements + Stage I + debug-stress fixes) targeting development/zod/validate (target ceiling <= 0.95, max 2 attempts, Policy v9 K=6 panel / 30 formal blocks / 30 held-out pairs): add an out-of-line cold-tail miss resolver (bytecode/vm/unchecked/miss_resolver.rs, calls.rs, members.rs; 13 lines in dispatch.rs cold miss path, leaving the hot dispatch loop untouched) so indirect JS calls (bound functions via Call/CallLocal/CallGlobal/CallResolved, in-place bound fast natives preserving bound this_value, Function.prototype.call, Function.prototype.apply / Reflect.apply on plain dense arrays or nullish lists, and CallResolvedSpread on lazy unmaterialized arguments), cached getters/setters (including expression-valued setters, which also push frames on the slow path), cached super.x/super.m() lookups/getters, and ordinary-object private field/method/accessor reads and writes execute without leaving the fast dispatch segment. Admission enforces Invariant B7 (no FrameStorage growth, no user code before commit, interrupt/frame/register/cell headroom, ancestor promoted-register check across global-isolated frames, materializing borrowed caller-upvalue callees before pushing, fast_assign_locals check for local getter destinations, and exotic-object fallback for private storage). T022 overall-first acceptance rule (stated before candidate measurement): overall gates are development, external, whole portfolio, and held-out; single broad, sentinel, and external cases (as well as single broad/sentinel lane ceilings and peak RSS, checked at per-case <= 1.10 and development geomean <= 1.05 over >= 15 alternating pairs) are local, reported, and not blocking. Correctness and zero Test262 gaps are never waivable.",
+    "generality": "Admits indirect calls, accessors, super lookups, and private member accesses purely by ECMA-262 runtime callability/storage invariants (bound chain <= 32, plain dense array without holes or indexed descriptors, lazy unmaterialized arguments, plain-register or fast_assign_locals destinations, ordinary-object private storage, non-arrow home-object prototype) and static FrameTemplate admission. Applies uniformly to any JavaScript program; zero benchmark names, source-text patterns, bytecode templates, or new dependencies. All new unsafe code is confined to bytecode/vm/unchecked/miss_resolver.rs behind typed Miss/Entering state transitions and verified under Miri.",
+    "semantic_risks": [
+      "A miss resolver running inside the fast segment must decide admission completely before mutating any register, binding, or cell, so declining leaves the opcode intact for the general VM path under Invariant B7.",
+      "An accessor entered from a global-isolated frame can run arbitrary JS that observes or mutates promoted globals/bindings in ancestor frames; runs_over_promoted_registers must walk down through contiguous global-isolated frames, and own_callee_borrowed_from_cell must copy a borrowed caller-upvalue callee into the frame prefix before pushing.",
+      "Bound fast native calls executed in place must pass the resolved BoundTarget::this_value (not undefined) and bound leading arguments, clearing consumed operand registers only after the native succeeds.",
+      "Getter frame return destinations must only target plain temporary registers or initialized mutable uncaptured locals (fast_assign_locals), and expression-valued setter frames must write the assigned RHS to the temporary destination while discarding the setter's return value.",
+      "Private member fast paths must decline exotic objects (Array, Map, Set, Proxy) and missing/unbranded receivers so exotic private-elements storage and TypeError throws stay on the general path."
+    ]
+  },
+  "profile_evidence": [
+    {
+      "source": "dev-zod-validate/receipt.json",
+      "sha256": "c2f338b01fabb124958074e55e758f81f71e9f2f10ab5c765d422e4a9abc5458",
+      "base_sha": "53ca08c4a25c599bc964881964d903826448817f",
+      "opportunity_ids": [
+        "development/zod/validate"
+      ],
+      "inclusive_fraction": 0.020622895622895624,
+      "shared_cost": "iMac job 20261223T072803Z-t086-stage-c2-queue-profile exact-binary macOS sample of development/zod/validate at main 53ca08c4 (binary 0979fe71..., 2,376 thread samples; queue #2 development at 1.3095x QuickJS-NG). Non-overlapping Stage-C2-reachable cold path union is 49/2,376 (2.06%) inclusive: call_resolved_general_slow 33 (1.39%), vm_call_indirect 10 (0.42%: call_bound 9 + try_apply_dense_array 1), and accessor_ops 6 (0.25%: settle_getter 3 + read_accessor 2 + settle_property_write 1). Dominant remaining costs are Array.prototype.map / callback_session (20.45–23.06%), RuntimeServices drop/cycle GC (7.24–8.88%), object spread and literal construction (~13%), json_stringify (3.66%), Function.prototype.bind allocation (2.82%), and super_call derived construction (1.64%, out of C2 scope). Because the target is rank #2 in development and the profile does not back Layer C2 as the dominant cost, priority.mode is set to override."
+    }
+  ],
+  "fast_gate": {
+    "target_ids": [
+      "development/zod/validate"
+    ],
+    "target_max_candidate_over_base": 0.95,
+    "max_attempts": 2
+  },
+  "promotion_gate": {
+    "require_complete_broad": true,
+    "require_complete_external": true,
+    "require_test262_zero_gap": true
+  },
+  "layout_gate": {
+    "policy_path": "benchmarks/policies/imac-x86_64-rust1.95-fat1-layout-v9.json",
+    "policy_sha256": "33c12b8511a3ab33bd3a173d7f29a5420a1a238a567d78d931781408d3e84e55",
+    "mechanism_class": "cpu-work",
+    "memory_wall_targets": [],
+    "panel_required": true,
+    "panel_pairs": 5,
+    "held_out_pairs": 30,
+    "formal_blocks": 30
+  }
+}
