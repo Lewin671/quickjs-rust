@@ -79,22 +79,18 @@ generators and where the body's own variable environment can be observed. A
 direct call to a function with a rest parameter stages the raw arguments behind
 the callee's registers, as for a deferred `arguments` object, and the body's
 first operation collects them (`bytecode/vm_call_lazy_args.rs`).
-Bound functions, `call`, `apply` with a dense array or an unmaterialized
-`arguments`, accessors, `super.x` and private members run on the same clean
-frames, with each argument placed straight into the callee's registers. An opcode
-of these that misses goes to the miss resolver (`vm/unchecked/miss_resolver.rs`)
-once before the segment ends: it enters the callee, finishes the opcode, or
-declines without a change. `vm_call_indirect.rs` and `vm/accessor_ops.rs` then push
-the frame outside the segment, except for a getter into a captured or uninitialized
-local. A `super.x` site caches by the layout of the home object's prototype.
-Native loops over a callback (`forEach`, `reduce`, comparator sorts) run no JS
-themselves, so one clean frame and one fast segment serve all their calls
-(`bytecode/vm/callback_session.rs`). Host script and module evaluation
-establish a `StackPolicy` host stack anchor (`enter_host`); native/Proxy/getter/JSON/RegExp
-re-entry, loop backedges, `qjs-parser`, bytecode compilation, RegExp
-compilation, and module linking all share that same `StackPolicy` stack window
-and optional host interrupt callback, raising catchable intrinsic `RangeError`
-before touching the OS guard page.
+Bound functions, `call`, `apply` (dense array or unmaterialized `arguments`),
+accessors, `super.x`, and private members run on clean frames with arguments
+staged straight into callee registers. A miss checks the miss resolver
+(`vm/unchecked/miss_resolver.rs`) once before leaving the segment (entering the
+callee, finishing the op, or declining unchanged); `vm_call_indirect.rs` and
+`vm/accessor_ops.rs` handle the out-of-segment fallback (except getters into
+captured/uninitialized locals), with `super.x` cached by home-object prototype
+layout. Native callback loops (`forEach`, `reduce`, comparator sorts) share one
+clean frame and fast segment (`bytecode/vm/callback_session.rs`). Host script
+and module evaluation establish a `StackPolicy` host stack anchor (`enter_host`);
+re-entry, loop backedges, parsing, compilation, and linking share that window
+and interrupt hook, raising catchable `RangeError` before the OS guard page.
 
 **Native entries.** `native/entry.rs` binds each operation at installation.
 `CallInfo` borrows callee/receiver and records construct mode;
