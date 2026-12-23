@@ -12,9 +12,10 @@ impl Vm<'_, '_> {
         }
         let owner = self.clone_current_bytecode();
         let has_global_root = self.has_global_binding_root();
+        let preinit_mask = owner.binding_plan.preinit_non_tdz_mask;
         let mut current = Some(id);
-        while let Some(id) = current {
-            let descriptor = &owner.binding_plan.scopes[id.0];
+        while let Some(scope_id) = current {
+            let descriptor = &owner.binding_plan.scopes[scope_id.0];
             for binding in &descriptor.declarations {
                 let meta = &owner.binding_plan.bindings[binding.0];
                 let slot = meta.slot.0;
@@ -25,6 +26,19 @@ impl Vm<'_, '_> {
                     || has_global_root && local.hoisted && !local.parameter
                 {
                     continue;
+                }
+                if !local.hoisted
+                    && !local.parameter
+                    && meta.kind != BindingKind::Catch
+                    && slot < u128::BITS as usize
+                    && (preinit_mask & (1_u128 << slot)) != 0
+                    && self.local_upvalue_cell(slot).is_none()
+                {
+                    // `preinit_non_tdz_mask` pre-marks non-escaping lexical slots
+                    // as initialized at frame entry; clear that synthetic bit
+                    // before creating a forced cell at scope entry so `const`
+                    // declarations initialize the cell instead of assigning to it.
+                    self.clear_local_slot(slot);
                 }
                 self.ensure_upvalue_for_parent_slot(slot);
             }
@@ -430,6 +444,70 @@ mod tests {
                 Ok(expected_prologue.clone()),
                 "prologue elision failed with force={force}"
             );
+        }
+    }
+
+    #[test]
+    fn forced_exposure_allows_preinit_non_tdz_const_and_teardown_skips_poison() {
+        // Non-escaping `const` in a function with a parameter initializer is
+        // pre-marked by `preinit_non_tdz_mask`; forcing a BindingCell at scope
+        // entry must still leave the cell uninitialized until the declaration runs.
+        let src = r#"
+            function f1(c, a = 1) {
+                const z = a + c;
+                {
+                    const w = z * 2;
+                    return z + ":" + w;
+                }
+            }
+            function f2(n) {
+                let out = 0;
+                for (let i = 0; i < n; i++) {
+                    const k = i + 1;
+                    out += k;
+                }
+                return out;
+            }
+            let reassigned = "";
+            try {
+                (function f3(a = 1) { const z = a; z = 2; return z; })();
+            } catch (e) {
+                reassigned = e.name;
+            }
+            [f1(3), f2(4), reassigned].join("|");
+        "#;
+        let expected = Value::string("4:8|10|TypeError".into());
+        for force in [false, true] {
+            assert_eq!(
+                eval_with_policy(src, force),
+                Ok(expected.clone()),
+                "preinit_non_tdz const failed with force={force}"
+            );
+        }
+
+        // Poisoned register slots left in recycled FrameStorage must never
+        // panic when iterative teardown drains the frame storage.
+        let mut poison = Value::debug_poison();
+        let mut pending = Vec::new();
+        crate::value::teardown::defer_if_last(&mut poison, &mut pending);
+        assert!(pending.is_empty());
+        assert!(poison.is_debug_poison());
+
+        // Exercise FrameStorage::defer_children with recycled poisoned slots
+        // via a generator drop path under full stress flags (verify + force + poison).
+        let poison_src = r#"
+            function* gen(x) {
+                let a = { v: x };
+                yield a.v;
+                return a.v + 1;
+            }
+            let g = gen(7);
+            let first = g.next().value;
+            g = null;
+            first;
+        "#;
+        for force in [false, true] {
+            assert_eq!(eval_with_policy(poison_src, force), Ok(Value::number(7.0)));
         }
     }
 }

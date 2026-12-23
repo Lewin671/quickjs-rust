@@ -17,6 +17,9 @@ use super::Value;
 /// inside this drop. Anything else stays for the ordinary drop.
 #[inline]
 pub(crate) fn defer_if_last(value: &mut Value, pending: &mut Vec<Value>) {
+    if !value.is_heap_value() {
+        return;
+    }
     let last = match value.view() {
         crate::ValueView::Object(object) => object.is_last_reference(),
         crate::ValueView::Array(array) => array.is_last_reference(),
