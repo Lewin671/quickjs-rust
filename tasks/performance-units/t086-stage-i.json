@@ -1,0 +1,63 @@
+{
+  "schema_version": 3,
+  "unit_kind": "leaf",
+  "artifact_type": "quickjs-performance-unit",
+  "unit_id": "t086-stage-i",
+  "base_sha": "f8798c4f370f4326a3cd6ebd81a18707b4297030",
+  "queue": {
+    "candidate_sha": "f8798c4f370f4326a3cd6ebd81a18707b4297030",
+    "sha256": "e0e9cd9b00c921b4fbcdb955052dfd2522565015b737d65bdc83b1fd83f10c51"
+  },
+  "priority": {
+    "mode": "override",
+    "opportunity_ids": [
+      "development/lodash/transform"
+    ],
+    "rank_ceiling": 1,
+    "override_reason": "T086 predeclared development/lodash/transform as Stage I's target on 2026-12-22 before any Policy v9 case was timed on either engine. In the Policy v9 queue at main f8798c4f (e0e9cd9b...), development/lodash/transform ranks #4 in development (1.0529x QuickJS-NG, behind #1 jsonata/transform at 1.9037x, #2 zod/validate at 1.3220x, and #3 immutable/persistent at 1.1842x). The exact-binary macOS sample profile at f8798c4f (receipt 12374d73..., 561 samples) strongly backs Stage I: 380/561 (67.74%) samples lie inside array_prototype_sort -> sorted_array_values (376/561 = 67.02% compare_values, 375/561 = 66.84% eval_shared_stack_direct_leaf_pair), and Stage I also addresses the 20.29% Array.prototype.map callback iteration hotspot previously profiled in #2 development/zod/validate. Override mode is required solely because rank is #4 > rank_ceiling 1, while keeping the frozen target, 0.95 ceiling, Policy v9, and all gates unchanged."
+  },
+  "mechanism": {
+    "summary": "T086 Stage I on top of main f8798c4f (Stage P + Stage C layer C1 + exotic private elements) targeting development/lodash/transform (target ceiling <= 0.95, max 2 attempts, Policy v9 K=6 panel / 30 formal blocks / 30 held-out pairs): replace per-element segment entry/exit (t4_pair.rs) with a single-segment callback session (bytecode/vm/callback_session.rs and bytecode/vm/unchecked/callback_segment.rs) driven by a no-Context CallbackLoop state machine so Array and TypedArray iteration/reduce/flatMap, Array.from over array-likes, Map/Set forEach, and stable merge comparator sorts (array/element_loop.rs and array/comparator_sort.rs) keep one clean frame and one fast segment across the entire loop, staging only declared parameters, clearing written register ranges and restoring ActiveFrameCache between calls, leaving the segment before any JS-observable host work (getters, proxies, non-number comparator ToNumber, cold misses, or armed interrupts), and fixing Map/Set iteration past clear/empty-refill and interleaved Array.from array-like element reads. T022 overall-first acceptance rule (stated before candidate measurement): overall gates are development, external, whole portfolio, and held-out; single broad, sentinel, and external cases (as well as single broad/sentinel lane ceilings and peak RSS, checked at per-case <= 1.10 and development geomean <= 1.05 over >= 15 alternating pairs) are local, reported, and not blocking. Correctness and zero Test262 gaps are never waivable.",
+    "generality": "Admits native iteration and sort callbacks purely by ECMA-262 runtime storage/callability invariants (direct-leaf CLEAN_SIMPLE frame without inline cells, lazy arguments, segment promotions, retained with scopes, or sloppy primitive this-boxing; dense array or valid typed-array element reads; numeric comparator results) and static FrameTemplate admission. Applies uniformly to any JavaScript program; zero benchmark names, source-text patterns, bytecode templates, or new dependencies. All new unsafe code is confined to bytecode/vm/unchecked/callback_segment.rs behind a safe API and verified under Miri.",
+    "semantic_risks": [
+      "Reusing a clean callback frame across iterations must clear every compiler-declared written register range and restore ActiveFrameCache (including TDZ/local_init_mask and realm_binding_generation = u64::MAX) and ExecFrame tail/flags before staging the next call's arguments, so hoisted vars, TDZ checks, and mutated globals/bindings never leak across calls.",
+      "Any operation that may invoke JS (sparse/accessor/proxy element reads, non-dense result writes, non-number comparator ToNumber conversions, cold opcode misses, exceptions, or armed interrupts) must leave the segment and hand control back to the host or general VM with js_frames and frame stack invariants intact.",
+      "Sloppy callbacks using `this` with primitive receivers (including Symbol primitives, excluded by Value::is_object()) must decline frame sharing so each call allocates a fresh wrapper object per ECMA-262.",
+      "Monotonic Map/Set `released` position counters must preserve ECMA-262 iteration semantics across deletions, clear(), empty-compaction, and subsequent re-insertions without revisiting already-visited entries or terminating prematurely."
+    ]
+  },
+  "profile_evidence": [
+    {
+      "source": "dev-lodash-transform/receipt.json",
+      "sha256": "12374d7374a5487247f9774df04ac691b3ac209569610a1daa35f7abc77457c8",
+      "base_sha": "f8798c4f370f4326a3cd6ebd81a18707b4297030",
+      "opportunity_ids": [
+        "development/lodash/transform"
+      ],
+      "inclusive_fraction": 0.6684491978609626,
+      "shared_cost": "iMac job 20261223T032330Z-t086-stage-i-queue-profile exact-binary macOS sample of development/lodash/transform at f8798c4f (binary 39a88bad..., 561 thread samples; queue #4 development at 1.0529x QuickJS-NG). Inclusive tree-union shows 380/561 (67.74%) inside array_prototype_sort -> sorted_array_values, 376/561 (67.02%) in compare_values, and 375/561 (66.84%) in eval_shared_stack_direct_leaf_pair (27 self samples = 4.81% plus per-comparison segment entry/exit overhead), directly targeted by Stage I's single-segment CallbackSegment and ComparatorSort."
+    }
+  ],
+  "fast_gate": {
+    "target_ids": [
+      "development/lodash/transform"
+    ],
+    "target_max_candidate_over_base": 0.95,
+    "max_attempts": 2
+  },
+  "promotion_gate": {
+    "require_complete_broad": true,
+    "require_complete_external": true,
+    "require_test262_zero_gap": true
+  },
+  "layout_gate": {
+    "policy_path": "benchmarks/policies/imac-x86_64-rust1.95-fat1-layout-v9.json",
+    "policy_sha256": "33c12b8511a3ab33bd3a173d7f29a5420a1a238a567d78d931781408d3e84e55",
+    "mechanism_class": "cpu-work",
+    "memory_wall_targets": [],
+    "panel_required": true,
+    "panel_pairs": 5,
+    "held_out_pairs": 30,
+    "formal_blocks": 30
+  }
+}
