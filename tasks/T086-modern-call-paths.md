@@ -3,26 +3,30 @@
 - Status: active.
 - Implementation: partial. The callback register teardown fix is on `main`
   (`e9b7bee2`), and so is the `call-attribution` lane with its iMac baseline;
-  policy v9 is published (`1714cee0`); Stage P (code `04887f78`) and Stage C
-  layer C1 (code `27cf2dbc`) are merged.
+  policy v9 is published (`1714cee0`); Stage P (code `04887f78`), Stage C layer
+  C1 (code `27cf2dbc`), and Stage I (code `42191408`) are implemented and
+  accepted.
 - Verified at: audit counters and instruction counts at `3de3bd31`, local
-  arm64, directional only.
-- Evidence: tables below; iMac per-form baseline, Stage P, and Stage C1
+  arm64, directional only; iMac Policy v9 acceptance through Stage I
+  (`eae6d8a2`).
+- Evidence: tables below; iMac per-form baseline, Stage P, Stage C1, and Stage I
   attribution in [T086-call-attribution](diagnostics/T086-call-attribution/README.md);
   Stage P Policy v9 acceptance record in
   [T086-stage-p-acceptance](diagnostics/T086-stage-p-acceptance.md) (plan
   [t086-stage-p.json](performance-units/t086-stage-p.json)); Stage C1 Policy v9
   acceptance record in
   [T086-stage-c1-acceptance](diagnostics/T086-stage-c1-acceptance.md) (plan
-  [t086-stage-c1.json](performance-units/t086-stage-c1.json)).
-- Unresolved: Stage C layer C2 (pending decision) and the acceptance of Stage I
-  (`agent/t086-stage-i/claude`). Stage P and Stage C layer C1 are merged by lead
-  decision under the overall-first rule; their frozen `decide` receipts stay
-  `rejected` (`jsonata/transform` `0.980x` and `zod/validate` `0.986x` vs
-  `0.95x`).
-- Next action: complete local gates and Policy v9 acceptance for Stage I
-  (`agent/t086-stage-i/claude`, target `development/lodash/transform`), then
-  decide on Stage C2.
+  [t086-stage-c1.json](performance-units/t086-stage-c1.json)); Stage I Policy v9
+  acceptance record in
+  [T086-stage-i-acceptance](diagnostics/T086-stage-i-acceptance.md) (plan
+  [t086-stage-i.json](performance-units/t086-stage-i.json)).
+- Unresolved: Stage C layer C2 (pending decision). Stage P and Stage C layer C1
+  are merged by lead decision under the overall-first rule (their frozen
+  `decide` receipts stay `rejected`: `jsonata/transform` `0.980x` and
+  `zod/validate` `0.986x` vs `0.95x`); Stage I passed `decide --mode promotion`
+  unconditionally (`retained`, `lodash/transform` `0.9337x` formal / `0.9904x`
+  NG).
+- Next action: merge Stage I to `main`, then decide on Stage C layer C2.
 
 ## Goal
 
@@ -149,7 +153,10 @@ the `compare-qjs` fixtures `protected-region-*`, `parameter-prologue-semantics`,
   `0.9980x`, held-out `0.9681x`; target payoff missed, merged under
   overall-first.
 - [ ] Stage C layer C2 (pending decision).
-- [ ] Stage I.
+- [x] Stage I: unconditional Policy v9 `retained` (`lodash/transform` `0.9337x`
+  formal / `0.9904x` NG, development `0.9957x` 10/13 `<1` NG, external `0.9989x`,
+  portfolio `1.0010x` formal / `0.9994x` K=6, held-out `0.9962x` with
+  `ramda/pipeline` `0.9511x`, RSS `1.0051x`, Test262 `42,672/42,672` zero gaps).
 
 ## Log
 
@@ -177,3 +184,12 @@ the `compare-qjs` fixtures `protected-region-*`, `parameter-prologue-semantics`,
   `Map` and `Set` iteration ended early when the collection was emptied and
   refilled during it, and `Array.from` read a whole array-like before the first
   callback.
+- 2026-12-23: Stage I accepted on iMac Policy v9 (`eae6d8a2` vs `main`
+  `f8798c4f`, [T086-stage-i-acceptance.md](diagnostics/T086-stage-i-acceptance.md)):
+  unconditional `retained` (`80108a51…`), `development/lodash/transform`
+  `0.9337x` formal / `0.9339x` K=6 (`1.0529x -> 0.9904x` NG), `string-tagcloud`
+  `0.9483x`, `held-out/ramda/pipeline` `0.9511x`, RSS `1.0051x`, Test262
+  `42,672/42,672` zero gaps, and iMac `call-attribution` cutting `array_foreach`
+  `111.6 -> 47.4 ns/op` (`1.03x` NG), `array_map` `119.8 -> 54.2 ns/op`
+  (`0.52x` NG), `array_reduce` `80.8 -> 25.0 ns/op` (`0.60x` NG), and
+  `array_sort` `242.2 -> 130.3 ns/op` (`0.58x` NG).
