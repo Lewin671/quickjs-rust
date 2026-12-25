@@ -1,277 +1,55 @@
-use std::{cell::Cell, cell::RefCell, collections::HashMap, fmt};
+use std::collections::HashMap;
 
 use super::{
     CollectionKey, ObjectRef, Prototype, Value,
-    heap_rc::{HeapRc, HeapWeak},
+    heap_rc::HeapRc,
+    ordered_table::{OrderedTable, canonical_collection_key, define_ordered_collection_ref},
 };
 
-/// Set storage reference.
-#[repr(transparent)]
-#[derive(Clone)]
-pub struct SetRef(HeapRc<SetData>);
-
-/// Insertion-ordered values plus a value index.
-///
-/// A `Set` must iterate in insertion order, so the values stay in a vector; a
-/// deleted value becomes a hole rather than shifting every later index. The
-/// index answers `has`/`add`/`delete` in constant time — the vector alone made
-/// every operation a scan, so filling a set was quadratic.
-#[derive(Clone)]
-pub(crate) struct SetWeakRef(HeapWeak<SetData>);
-impl SetWeakRef {
-    pub(crate) fn upgrade(&self) -> Option<SetRef> {
-        self.0.upgrade().map(SetRef)
-    }
-    pub(crate) fn address(&self) -> usize {
-        self.0.as_ptr() as usize
-    }
-    #[inline]
-    pub(crate) fn strong_count(&self) -> usize {
-        self.0.strong_count()
-    }
-    #[inline]
-    pub(crate) fn is_alive(&self) -> bool {
-        self.0.strong_count() > 0
-    }
-    #[inline]
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        HeapWeak::ptr_eq(&self.0, &other.0)
-    }
-    #[inline(always)]
-    pub(crate) fn gc_slot(&self) -> u32 {
-        self.0.gc_slot()
-    }
-}
-impl std::fmt::Debug for SetWeakRef {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("SetWeakRef(..)")
-    }
-}
-
-pub(crate) struct SetData {
-    entries: RefCell<Vec<Option<Value>>>,
-    index: RefCell<HashMap<CollectionKey, usize>>,
-    live: Cell<usize>,
-    /// Storage positions dropped from the front of `entries`. An iteration's
-    /// position counts them, so it stays ahead of entries added after the
-    /// collection was emptied.
-    released: Cell<usize>,
-    object: ObjectRef,
-    orphan_sweep: Cell<bool>,
-}
-
-impl SetData {
-    #[cold]
-    #[inline(never)]
-    fn drop_orphaned(&mut self) {
-        let mut pending = Vec::new();
-        self.index.get_mut().clear();
-        for mut value in self.entries.get_mut().drain(..).flatten() {
-            super::teardown::defer_if_last(&mut value, &mut pending);
-        }
-        let domain = self.object.domain();
-        self.object.clear_cycle_edges(&mut pending);
-        if !pending.is_empty() {
-            super::teardown::release(pending);
-        }
-        crate::gc::sweep_orphaned_domain(&domain);
-    }
-}
-
-impl Drop for SetData {
-    fn drop(&mut self) {
-        if self.orphan_sweep.get() {
-            self.drop_orphaned();
-            return;
-        }
-        let mut pending = Vec::new();
-        self.index.get_mut().clear();
-        for mut value in self.entries.get_mut().drain(..).flatten() {
-            super::teardown::defer_if_last(&mut value, &mut pending);
-        }
-        if !pending.is_empty() {
-            super::teardown::release(pending);
-        }
-    }
-}
+define_ordered_collection_ref!(
+    ref_doc = "Set storage reference.",
+    weak_doc = "Weak reference to Set storage.",
+    ref_type = SetRef,
+    weak_type = SetWeakRef,
+    data_type = SetData,
+    entry_type = Value
+);
 
 impl SetRef {
-    pub(crate) fn new(
-        prototype: Option<ObjectRef>,
-        domain: &crate::property::atom::AtomDomain,
-    ) -> Self {
-        Self::with_prototype_slot(prototype.map(Prototype::Object), domain)
-    }
-
     pub(crate) fn with_prototype_slot(
         prototype: Option<Prototype>,
         domain: &crate::property::atom::AtomDomain,
     ) -> Self {
         let object = ObjectRef::with_prototype_slot(HashMap::new(), prototype, domain);
         object.set_to_string_tag("Set");
-        let set = Self(HeapRc::new(SetData {
-            entries: RefCell::new(Vec::new()),
-            index: RefCell::new(HashMap::new()),
-            live: Cell::new(0),
-            released: Cell::new(0),
-            object,
-            orphan_sweep: Cell::new(false),
-        }));
+        let set = Self(HeapRc::new(SetData(OrderedTable::new(object))));
         domain.gc().register_set(&set);
         set
     }
 
-    #[inline(always)]
-    #[allow(dead_code)]
-    pub(crate) fn into_heap_rc(self) -> HeapRc<SetData> {
-        self.0
-    }
-
-    #[inline(always)]
-    #[allow(dead_code)]
-    pub(crate) fn from_heap_rc(inner: HeapRc<SetData>) -> Self {
-        Self(inner)
-    }
-
-    pub(crate) fn downgrade(&self) -> SetWeakRef {
-        SetWeakRef(HeapRc::downgrade(&self.0))
-    }
-    pub(crate) fn strong_count(&self) -> usize {
-        HeapRc::strong_count(&self.0)
-    }
-    pub(crate) fn is_last_reference(&self) -> bool {
-        HeapRc::strong_count(&self.0) == 1
-    }
-    pub(super) fn release_into(self, pending: &mut Vec<Value>) {
-        if let Some(mut data) = HeapRc::into_inner(self.0) {
-            data.index.get_mut().clear();
-            for mut value in data.entries.get_mut().drain(..).flatten() {
-                super::teardown::defer_if_last(&mut value, pending);
-            }
-            if !data.orphan_sweep.get() && data.object.is_last_reference() {
-                pending.push(Value::object(data.object.clone()));
-            }
-        }
-    }
-
-    pub(crate) fn arm_orphan_sweep(&self) {
-        self.0.orphan_sweep.set(true);
-    }
-
     #[inline]
-    pub(crate) fn is_in_domain(&self, domain: &crate::property::atom::AtomDomain) -> bool {
-        self.0.object.is_in_domain(domain)
-    }
-
-    #[cold]
-    pub(crate) fn atom_domain(&self) -> Option<crate::property::atom::AtomDomain> {
-        self.0.object.atom_domain()
-    }
-
-    pub(crate) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
-        visitor.visit_object(&self.0.object);
-        if let Ok(entries) = self.0.entries.try_borrow() {
-            for value in entries.iter().flatten() {
-                visitor.visit_value(value);
-            }
-        }
-        if let Ok(index) = self.0.index.try_borrow() {
-            for key in index.keys() {
-                visitor.visit_value(key.value());
-            }
-        }
-    }
-    pub(crate) fn clear_cycle_edges(&self, pending: &mut Vec<Value>) {
-        self.0.orphan_sweep.set(false);
-        if let Ok(mut index) = self.0.index.try_borrow_mut() {
-            index.clear();
-        }
-        if let Ok(mut entries) = self.0.entries.try_borrow_mut() {
-            for mut value in entries.drain(..).flatten() {
-                super::teardown::defer_if_last(&mut value, pending);
-            }
-        }
-        self.0.live.set(0);
-    }
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
-        HeapRc::ptr_eq(&self.0, &other.0)
-    }
-
-    /// Identity of the shared storage, for hashing this reference as a key.
-    pub(crate) fn address(&self) -> usize {
-        HeapRc::as_ptr(&self.0) as usize
-    }
-
-    #[inline(always)]
-    pub(crate) fn gc_slot(&self) -> u32 {
-        HeapRc::gc_slot(&self.0)
-    }
-
-    #[inline(always)]
-    pub(crate) fn set_gc_slot(&self, slot: u32) {
-        HeapRc::set_gc_slot(&self.0, slot);
-    }
-
-    /// Borrow the ordinary named-property carrier without cloning its handle.
-    pub(crate) fn object_ref(&self) -> &ObjectRef {
-        &self.0.object
-    }
-
-    pub(crate) fn object(&self) -> ObjectRef {
-        self.0.object.clone()
-    }
-
-    pub(crate) fn len(&self) -> usize {
-        self.0.live.get()
-    }
-
-    pub(crate) fn has(&self, value: &Value) -> bool {
-        self.0
-            .index
-            .borrow()
-            .contains_key(&CollectionKey::new(value))
-    }
-
     pub(crate) fn add(&self, value: Value) {
-        let value = canonical_set_value(value);
+        let value = canonical_collection_key(value);
         let key = CollectionKey::new(&value);
-        let mut index = self.0.index.borrow_mut();
+        let mut index = self.0.0.index.borrow_mut();
         if index.contains_key(&key) {
             return;
         }
-        let mut entries = self.0.entries.borrow_mut();
+        let mut entries = self.0.0.entries.borrow_mut();
         index.insert(key, entries.len());
         entries.push(Some(value));
-        self.0.live.set(self.0.live.get() + 1);
-    }
-
-    pub(crate) fn delete(&self, value: &Value) -> bool {
-        let mut index = self.0.index.borrow_mut();
-        let Some(position) = index.remove(&CollectionKey::new(value)) else {
-            return false;
-        };
-        self.0.entries.borrow_mut()[position] = None;
-        self.0.live.set(self.0.live.get() - 1);
-        drop(index);
-        self.compact_if_sparse();
-        true
-    }
-
-    pub(crate) fn clear(&self) {
-        self.0.index.borrow_mut().clear();
-        self.count_released();
-        let mut pending = Vec::new();
-        for mut value in self.0.entries.borrow_mut().drain(..).flatten() {
-            super::teardown::defer_if_last(&mut value, &mut pending);
-        }
-        self.0.live.set(0);
-        if !pending.is_empty() {
-            super::teardown::release(pending);
-        }
+        self.0.0.live.set(self.0.0.live.get() + 1);
     }
 
     pub(crate) fn values(&self) -> Vec<Value> {
-        self.0.entries.borrow().iter().flatten().cloned().collect()
+        self.0
+            .0
+            .entries
+            .borrow()
+            .iter()
+            .flatten()
+            .cloned()
+            .collect()
     }
 
     /// Advances from storage position `position` in a single borrow of the
@@ -280,60 +58,17 @@ impl SetRef {
     /// [`MapRef::step_from`](super::MapRef::step_from) for what a position is.
     #[inline]
     pub(crate) fn step_from(&self, position: usize) -> Result<(Value, usize), usize> {
-        let entries = self.0.entries.borrow();
-        let released = self.0.released.get();
-        let mut slot = position.saturating_sub(released);
-        while slot < entries.len() {
-            if let Some(value) = &entries[slot] {
-                return Ok((
-                    crate::bytecode::frame_bank::clone_value_fast(value),
-                    released + slot + 1,
-                ));
-            }
-            slot += 1;
-        }
-        Err(released + entries.len())
+        self.0
+            .0
+            .step_entry_from(position, crate::bytecode::frame_bank::clone_value_fast)
     }
 
     /// Appends every live element in insertion order into `out` in one borrow.
     pub(crate) fn clone_live_values_into(&self, out: &mut Vec<Value>) {
-        let entries = self.0.entries.borrow();
-        out.reserve(self.0.live.get());
+        let entries = self.0.0.entries.borrow();
+        out.reserve(self.0.0.live.get());
         for value in entries.iter().flatten() {
             out.push(crate::bytecode::frame_bank::clone_value_fast(value));
         }
-    }
-
-    /// Releases the storage once nothing is left to keep a position stable for.
-    fn compact_if_sparse(&self) {
-        if self.0.live.get() != 0 {
-            return;
-        }
-        self.count_released();
-        self.0.entries.borrow_mut().clear();
-        self.0.index.borrow_mut().clear();
-    }
-
-    /// Accounts for the entries that are about to be dropped.
-    fn count_released(&self) {
-        let entries = self.0.entries.borrow().len();
-        self.0.released.set(self.0.released.get() + entries);
-    }
-}
-
-impl fmt::Debug for SetRef {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("SetRef")
-            .field("len", &self.0.live.get())
-            .finish()
-    }
-}
-
-fn canonical_set_value(value: Value) -> Value {
-    if matches!(value.view(), crate::ValueView::Number(number) if number == 0.0) {
-        Value::number(0.0)
-    } else {
-        value
     }
 }

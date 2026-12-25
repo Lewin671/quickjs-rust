@@ -33,6 +33,7 @@ pub(crate) mod layout;
 mod map;
 pub(crate) mod name_hash;
 mod object;
+mod ordered_table;
 mod property;
 mod repr;
 mod set;

@@ -1,9 +1,12 @@
 use std::collections::HashMap;
 
 use crate::{
-    Function, NativeFunction, ObjectRef, RuntimeError, Value,
-    array::for_each_iterable_value_with_env, call_function, property_value, symbol,
+    Function, NativeFunction, ObjectRef, RuntimeError, Value, symbol,
     value::WeakTarget,
+    weak_map::{
+        WeakCollectionKind, construct_weak_collection, incompatible_weak_receiver,
+        require_weak_target,
+    },
 };
 
 #[derive(Default)]
@@ -116,43 +119,13 @@ pub(crate) fn native_weak_set(
     is_construct: bool,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    if !is_construct {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: Constructor WeakSet requires 'new'".to_owned(),
-        });
-    }
-
-    let object = ObjectRef::with_prototype_slot(
-        HashMap::new(),
-        crate::native_construct_prototype_slot(function, env)?,
-        env.realm().atoms(),
-    );
-    object.set_to_string_tag("WeakSet");
-    object.init_weak_set();
-    env.realm().atoms().gc().register_weak_set(&object);
-    let weak_set = Value::object(object);
-
-    if let Some(iterable) = argument_values.first().cloned()
-        && !matches!(
-            iterable.view(),
-            crate::ValueView::Undefined | crate::ValueView::Null
-        )
-    {
-        let adder = property_value(weak_set.clone(), "add", env)?;
-        if !crate::function::is_callable_value(&adder) {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "TypeError: WeakSet constructor add adder must be callable".to_owned(),
-            });
-        }
-        for_each_iterable_value_with_env(iterable, "WeakSet constructor", env, |value, env| {
-            call_function(adder.clone(), weak_set.clone(), vec![value], env, false)?;
-            Ok(())
-        })?;
-    }
-
-    Ok(weak_set)
+    construct_weak_collection(
+        WeakCollectionKind::Set,
+        function,
+        argument_values,
+        is_construct,
+        env,
+    )
 }
 
 pub(crate) fn native_weak_set_prototype_add(
@@ -165,7 +138,10 @@ pub(crate) fn native_weak_set_prototype_add(
         .first()
         .cloned()
         .unwrap_or(Value::undefined());
-    weak_set_add(&object, &value, env)?;
+    let target = require_weak_target(&value, WeakCollectionKind::Set, env)?;
+    object
+        .with_weak_set_mut(|slots| slots.add(target))
+        .ok_or_else(|| incompatible_weak_receiver(WeakCollectionKind::Set))?;
     Ok(this_value)
 }
 
@@ -202,37 +178,9 @@ pub(crate) fn native_weak_set_prototype_has(
 }
 
 fn weak_set_object(value: &Value) -> Result<ObjectRef, RuntimeError> {
-    let crate::ValueView::Object(object) = value.view() else {
-        return Err(incompatible_receiver());
-    };
-    if object.is_weak_set() {
-        Ok(object.clone())
-    } else {
-        Err(incompatible_receiver())
-    }
-}
-
-fn weak_set_add(
-    object: &ObjectRef,
-    value: &Value,
-    env: &crate::context::Context<'_>,
-) -> Result<(), RuntimeError> {
-    if !crate::finalization_registry::can_be_held_weakly(value, env) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: WeakSet value must be an object".to_owned(),
-        });
-    }
-    let target = WeakTarget::from_value(value).expect("CanBeHeldWeakly guarantees WeakTarget");
-    object
-        .with_weak_set_mut(|slots| slots.add(target))
-        .ok_or_else(incompatible_receiver)
-}
-
-fn incompatible_receiver() -> RuntimeError {
-    RuntimeError {
-        thrown: None,
-        message: "TypeError: incompatible WeakSet receiver".to_owned(),
+    match value.view() {
+        crate::ValueView::Object(object) if object.is_weak_set() => Ok(object.clone()),
+        _ => Err(incompatible_weak_receiver(WeakCollectionKind::Set)),
     }
 }
 
