@@ -217,57 +217,85 @@ const LAZY_FIRST_BYTE_MASK: u64 = {
     mask
 };
 
-/// 128-bit bloom filter over the 3-byte prefix `(b0, b1, b2)` of every Tier-B
-/// lazy global name (~36 distinct prefixes across 128 bits, ~25% occupancy).
-/// Paired with `LAZY_FIRST_BYTE_MASK` and length bounds, rejects >95% of
-/// non-built-in identifier misses in ~6 ALU instructions with zero memory loads
-/// or `memcmp` calls.
-const LAZY_PREFIX3_BLOOM: u128 = {
-    let mut mask = 0u128;
+/// Compile-time multiplicative hash constant producing a collision-free
+/// 256-slot table over all Tier-B lazy global names (`LAZY_GLOBAL_NAMES`).
+const LAZY_HASH_MUL: u32 = 0x9e9b_7a79;
+
+/// Constant-time 32-bit hash over `(b[0], b[1], b[2], b[(len-1)>>1], b[len-1], len)`.
+/// Caller guarantees `bytes.len() >= LAZY_NAME_MIN_LEN` (3), so every index is
+/// proven in-bounds with zero loops and zero bounds checks.
+#[inline(always)]
+const fn lazy_name_hash(bytes: &[u8]) -> u32 {
+    let len = bytes.len();
+    let mid = (len - 1) >> 1;
+    let packed = (bytes[0] as u32)
+        | ((bytes[1] as u32) << 8)
+        | ((bytes[mid] as u32) << 16)
+        | ((bytes[len - 1] as u32) << 24);
+    let mixed = packed ^ (((bytes[2] as u32) << 5) | (len as u32));
+    mixed.wrapping_mul(LAZY_HASH_MUL)
+}
+
+/// Collision-free direct-mapped perfect hash table over `LAZY_GLOBAL_NAMES`
+/// (512 B in `.rodata`). Slot `0` is empty; occupied slots encode
+/// `(tag8 << 8) | (index + 1)` where `tag8 = (h >> 16) as u8` and `index`
+/// indexes `LAZY_GLOBAL_NAMES` directly in O(1) without binary search.
+const LAZY_HASH_TABLE: [u16; 256] = {
+    let mut table = [0u16; 256];
     let mut i = 0;
     while i < LAZY_GLOBAL_NAMES.len() {
-        let b = LAZY_GLOBAL_NAMES[i].0.as_bytes();
-        let h = lazy_prefix3_bit(b[0], b[1], b[2]);
-        mask |= 1u128 << h;
+        let bytes = LAZY_GLOBAL_NAMES[i].0.as_bytes();
+        assert!(
+            bytes.len() >= LAZY_NAME_MIN_LEN && bytes.len() <= LAZY_NAME_MAX_LEN,
+            "Tier-B lazy global name length out of range"
+        );
+        let h = lazy_name_hash(bytes);
+        let slot = (h >> 24) as usize;
+        assert!(
+            table[slot] == 0,
+            "LAZY_HASH_TABLE slot collision; choose a new LAZY_HASH_MUL"
+        );
+        let tag = ((h >> 16) & 0xff) as u16;
+        table[slot] = (tag << 8) | ((i + 1) as u16);
         i += 1;
     }
-    mask
+    table
 };
 
+/// Fast inline pre-filter returning the matched `LAZY_HASH_TABLE` entry if
+/// `name` matches a Tier-B lazy global's length bounds, starting-byte bitmap,
+/// perfect-hash slot, and 8-bit tag (~0.04% false-positive rate).
 #[inline(always)]
-const fn lazy_prefix3_bit(b0: u8, b1: u8, b2: u8) -> u32 {
-    let mut h = (b0 as u32).wrapping_mul(31);
-    h = h.wrapping_add((b1 as u32).wrapping_mul(17));
-    h = h.wrapping_add((b2 as u32).wrapping_mul(7));
-    (h ^ (h >> 7)) & 127
+fn lazy_hash_entry(name: &str) -> Option<u16> {
+    let bytes = name.as_bytes();
+    let len = bytes.len();
+    if !(LAZY_NAME_MIN_LEN..=LAZY_NAME_MAX_LEN).contains(&len) {
+        return None;
+    }
+    let idx = bytes[0].wrapping_sub(b'A');
+    if idx >= 64 || ((LAZY_FIRST_BYTE_MASK >> idx) & 1) == 0 {
+        return None;
+    }
+    let h = lazy_name_hash(bytes);
+    let entry = LAZY_HASH_TABLE[(h >> 24) as usize];
+    (entry != 0 && (entry >> 8) as u8 == (h >> 16) as u8).then_some(entry)
 }
 
 /// Fast inline pre-filter: returns `false` immediately if `name` cannot match
-/// any Tier-B lazy global name by length, starting byte, or 3-byte prefix.
+/// any Tier-B lazy global name by length, starting byte, or perfect-hash tag.
 #[inline(always)]
 pub(crate) fn may_be_lazy_global_name(name: &str) -> bool {
-    let bytes = name.as_bytes();
-    if bytes.len() < LAZY_NAME_MIN_LEN || bytes.len() > LAZY_NAME_MAX_LEN {
-        return false;
-    }
-    let idx = bytes[0].wrapping_sub(b'A');
-    idx < 64
-        && ((LAZY_FIRST_BYTE_MASK >> idx) & 1) != 0
-        && ((LAZY_PREFIX3_BLOOM >> lazy_prefix3_bit(bytes[0], bytes[1], bytes[2])) & 1) != 0
+    lazy_hash_entry(name).is_some()
 }
 
 /// Maps a Tier-B global property name to the lazy built-in family that defines
-/// it, returning `None` immediately for non-built-in or Tier-A names.
+/// it in O(1), returning `None` immediately for non-built-in or Tier-A names.
 #[cold]
 #[inline(never)]
 pub(crate) fn family_for_global_name(name: &str) -> Option<LazyBuiltinFamily> {
-    if !may_be_lazy_global_name(name) {
-        return None;
-    }
-    LAZY_GLOBAL_NAMES
-        .binary_search_by_key(&name, |&(key, _)| key)
-        .ok()
-        .map(|idx| LAZY_GLOBAL_NAMES[idx].1)
+    let entry = lazy_hash_entry(name)?;
+    let (key, family) = LAZY_GLOBAL_NAMES.get((entry & 0xff) as usize - 1)?;
+    (*key == name).then_some(*family)
 }
 
 #[inline]
@@ -494,6 +522,60 @@ mod tests {
         assert_eq!(family_for_global_name("Function"), None);
         assert_eq!(family_for_global_name("Symbol"), None);
         assert_eq!(family_for_global_name("x"), None);
+        for non_lazy in [
+            "evaluate",
+            "environment",
+            "param",
+            "part",
+            "parse",
+            "position",
+            "input",
+            "path",
+            "data",
+            "isFunction",
+            "isNumeric",
+            "JSONata",
+            "decimal",
+            "Evaluate",
+            "enclosingEnvironment",
+            "parent",
+            "parser",
+        ] {
+            assert!(
+                !may_be_lazy_global_name(non_lazy),
+                "near-miss identifier `{non_lazy}` should be rejected inline"
+            );
+            assert_eq!(family_for_global_name(non_lazy), None);
+        }
+    }
+
+    #[test]
+    fn closure_capturing_shadowed_lazy_names_does_not_realize_builtins() {
+        let runtime = Runtime::new();
+        let realm = runtime.main_realm();
+        let inner = realm.inner_realm();
+        let result = realm
+            .eval(
+                "(function() { \
+                     let Map = 40, Date = 2; \
+                     async function read() { return Map + Date; } \
+                     let p = read(); \
+                     return typeof p; \
+                 })()",
+            )
+            .expect("async closure reading shadowed lazy names");
+        assert_eq!(result, Value::string("object".into()));
+        let pending = inner.pending_lazy_mask();
+        assert_ne!(
+            pending & LazyBuiltinFamily::Map.bit(),
+            0,
+            "captured local named `Map` must not realize globalThis.Map"
+        );
+        assert_ne!(
+            pending & LazyBuiltinFamily::Date.bit(),
+            0,
+            "captured local named `Date` must not realize globalThis.Date"
+        );
     }
 
     #[test]

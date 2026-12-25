@@ -251,6 +251,7 @@ fn prepare_full_frame_into_storage(
                 regs,
                 &mut local_init_mask,
                 &mut cold.local_init_extra,
+                upvalues.len(),
             );
         }
 

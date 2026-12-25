@@ -53,9 +53,9 @@ impl Vm<'_, '_> {
         regs: &mut [Value],
         local_init_mask: &mut u128,
         local_init_extra: &mut [bool],
+        upvalues_len: usize,
     ) {
         for (slot, route) in bytecode.binding_plan.initial_slots.iter().enumerate() {
-            let name = &bytecode.locals[slot].name;
             match route {
                 InitialSlot::Empty | InitialSlot::Arguments => {}
                 InitialSlot::Undefined | InitialSlot::IncomingOrUndefined => {
@@ -74,7 +74,18 @@ impl Vm<'_, '_> {
                     mark_local_initialized(slot, local_init_mask, local_init_extra);
                 }
                 InitialSlot::IncomingOrRealm => {
-                    if let Some(val) = env.get_realm(name) {
+                    // Received upvalues supplied by `upvalues` are always bound
+                    // in `initial_local_upvalues` and have their register slot
+                    // cleared immediately after; skip dead realm lookups (and
+                    // avoid spuriously realizing shadowed lazy built-ins).
+                    let local = &bytecode.locals[slot];
+                    if !local.sloppy_global_fallback
+                        && bytecode.binding_plan.received_indices[slot]
+                            .is_some_and(|idx| idx < upvalues_len)
+                    {
+                        continue;
+                    }
+                    if let Some(val) = env.get_realm(&local.name) {
                         store_slot(&mut regs[slot], val);
                         mark_local_initialized(slot, local_init_mask, local_init_extra);
                     }
