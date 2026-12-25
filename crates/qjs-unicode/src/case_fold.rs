@@ -106,7 +106,13 @@ impl FoldEquivalenceIndex {
         let mut buckets = Vec::with_capacity(by_canon.len());
         let mut members = Vec::new();
         for mut group in by_canon.into_values() {
-            group.sort_unstable();
+            for i in 1..group.len() {
+                let mut j = i;
+                while j > 0 && group[j] < group[j - 1] {
+                    group.swap(j, j - 1);
+                    j -= 1;
+                }
+            }
             group.dedup();
             if group.len() < 2 {
                 continue;
@@ -117,8 +123,38 @@ impl FoldEquivalenceIndex {
             }
             buckets.push(group);
         }
-        members.sort_unstable_by_key(|&(cp, _)| cp);
+        sort_u32_pairs(&mut members);
         Self { members, buckets }
+    }
+}
+
+fn sort_u32_pairs(slice: &mut [(u32, u32)]) {
+    fn sift_down(slice: &mut [(u32, u32)], mut root: usize, end: usize) {
+        loop {
+            let mut child = root * 2 + 1;
+            if child >= end {
+                break;
+            }
+            if child + 1 < end && slice[child] < slice[child + 1] {
+                child += 1;
+            }
+            if slice[root] >= slice[child] {
+                break;
+            }
+            slice.swap(root, child);
+            root = child;
+        }
+    }
+    let len = slice.len();
+    if len <= 1 {
+        return;
+    }
+    for start in (0..len / 2).rev() {
+        sift_down(slice, start, len);
+    }
+    for end in (1..len).rev() {
+        slice.swap(0, end);
+        sift_down(slice, 0, end);
     }
 }
 
@@ -162,7 +198,7 @@ pub fn normalize_ranges(mut ranges: Vec<(u32, u32)>) -> Vec<(u32, u32)> {
     if ranges.len() <= 1 {
         return ranges;
     }
-    ranges.sort_unstable();
+    sort_u32_pairs(&mut ranges);
     let mut merged: Vec<(u32, u32)> = Vec::with_capacity(ranges.len());
     let mut current = ranges[0];
     for &(start, end) in &ranges[1..] {

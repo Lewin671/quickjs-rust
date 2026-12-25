@@ -584,6 +584,17 @@ pub(crate) fn has_only_constant_public_fields(function: &Function) -> bool {
         .all(|element| constant_public_field(element).is_some())
 }
 
+#[inline(never)]
+fn install_constant_fields_slice(
+    receiver: &ObjectRef,
+    elements: &[InstanceElementInitializer],
+) -> bool {
+    let fields = elements
+        .iter()
+        .map(|element| constant_public_field(element).expect("verified constant field"));
+    receiver.install_constant_class_fields(fields)
+}
+
 /// Installs all constant-only public fields of a base class onto a freshly
 /// allocated `receiver` in Phase 1 without running any JS code. Returns
 /// `false` if any field cannot be installed via the fast ordinary-object path
@@ -610,10 +621,7 @@ pub(crate) fn try_install_constant_public_fields(
             {
                 return false;
             }
-            let fields = elements
-                .iter()
-                .map(|element| constant_public_field(element).expect("verified constant field"));
-            receiver.install_constant_class_fields(fields)
+            install_constant_fields_slice(receiver, &elements)
         }
     }
 }
@@ -758,7 +766,7 @@ fn prove_lexical_scope(
                     None => named = false,
                 }
             }
-            captured.sort_by(|left, right| left.0.cmp(&right.0));
+            sort_captured_bindings(&mut captured);
             let captured: Vec<_> = captured
                 .iter()
                 .map(|(name, cell)| (name.as_str(), *cell))
@@ -910,14 +918,45 @@ impl ConstantFieldSegments {
         if count < 2 {
             return 0;
         }
-        let fields = elements[next..next + count]
-            .iter()
-            .map(|element| constant_public_field(element).expect("constant segment"));
-        if receiver.install_constant_class_fields(fields) {
+        if install_constant_fields_slice(receiver, &elements[next..next + count]) {
             count
         } else {
             0
         }
+    }
+}
+
+fn sort_captured_bindings(slice: &mut [(String, &crate::binding::BindingCell)]) {
+    fn sift_down(
+        slice: &mut [(String, &crate::binding::BindingCell)],
+        mut root: usize,
+        end: usize,
+    ) {
+        loop {
+            let mut child = root * 2 + 1;
+            if child >= end {
+                break;
+            }
+            if child + 1 < end && slice[child].0 < slice[child + 1].0 {
+                child += 1;
+            }
+            if slice[root].0 >= slice[child].0 {
+                break;
+            }
+            slice.swap(root, child);
+            root = child;
+        }
+    }
+    let len = slice.len();
+    if len <= 1 {
+        return;
+    }
+    for start in (0..len / 2).rev() {
+        sift_down(slice, start, len);
+    }
+    for end in (1..len).rev() {
+        slice.swap(0, end);
+        sift_down(slice, 0, end);
     }
 }
 

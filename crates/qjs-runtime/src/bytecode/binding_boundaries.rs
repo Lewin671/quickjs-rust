@@ -3,7 +3,6 @@
 //! poll scope/reference side tables. Jump and resume entries include cleanup.
 use super::binding_plan::BindingPlan;
 use super::ir::Op;
-use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) fn lower(raw_code: &mut Vec<Op>, plan: &mut BindingPlan, num_locals: usize) {
     let len = raw_code.len();
@@ -38,17 +37,25 @@ pub(super) fn lower(raw_code: &mut Vec<Op>, plan: &mut BindingPlan, num_locals: 
     }
     let scopes = &plan.pc_scopes;
     let references = &plan.references;
-    let mut points = BTreeSet::new();
+    let mut points = vec![false; len + 1];
+    let mut any_point = false;
     for pc in 1..len {
         if scopes[pc] != scopes[pc - 1] {
-            points.insert(pc);
+            points[pc] = true;
+            any_point = true;
         }
     }
-    points.extend(references.events.iter().map(|event| event.pc));
-    let mut cleanup_points: BTreeSet<_> =
-        references.lifetimes.iter().map(|life| life.end).collect();
-    points.extend(cleanup_points.iter().copied());
-    if points.is_empty() {
+    for event in &references.events {
+        points[event.pc] = true;
+        any_point = true;
+    }
+    let mut cleanup_points = vec![false; len + 1];
+    for life in &references.lifetimes {
+        cleanup_points[life.end] = true;
+        points[life.end] = true;
+        any_point = true;
+    }
+    if !any_point {
         return;
     }
     for (pc, op) in raw_code.iter().enumerate() {
@@ -65,38 +72,37 @@ pub(super) fn lower(raw_code: &mut Vec<Op>, plan: &mut BindingPlan, num_locals: 
                         && !(*target >= life.start && *target < life.end)
                 });
                 if crosses_scope || leaves_reference {
-                    points.insert(*target);
+                    points[*target] = true;
                 }
                 if leaves_reference {
-                    cleanup_points.insert(*target);
+                    cleanup_points[*target] = true;
                 }
             }
             Op::EnterTry { catch, finally, .. } => {
-                let entries = [*catch, finally.map(|finally| finally.target)];
-                points.extend(entries.iter().flatten());
-                cleanup_points.extend(entries.iter().flatten());
+                for target in [*catch, finally.map(|finally| finally.target)]
+                    .into_iter()
+                    .flatten()
+                {
+                    points[target] = true;
+                    cleanup_points[target] = true;
+                }
             }
             Op::Yield | Op::Await | Op::YieldDelegate { .. } => {
-                points.insert(pc);
-                points.insert(pc + 1);
+                points[pc] = true;
+                points[pc + 1] = true;
             }
             _ => {}
         }
     }
-    debug_assert!(points.iter().all(|&pc| pc <= len));
-    let events: BTreeMap<_, _> = references
-        .events
-        .iter()
-        .enumerate()
-        .map(|(index, event)| (event.pc, index))
-        .collect();
+    let mut events = vec![None; len + 1];
+    for (index, event) in references.events.iter().enumerate() {
+        events[event.pc] = Some(index);
+    }
     let mut boundary = Vec::with_capacity(len + 1);
     let mut next = 0;
-    let mut point_cursor = points.iter().copied().peekable();
-    for pc in 0..=len {
+    for (pc, &has_point) in points.iter().enumerate() {
         boundary.push(next);
-        if point_cursor.peek() == Some(&pc) {
-            point_cursor.next();
+        if has_point {
             next += 1;
         }
         if pc < len {
@@ -105,13 +111,11 @@ pub(super) fn lower(raw_code: &mut Vec<Op>, plan: &mut BindingPlan, num_locals: 
     }
     let mut code = Vec::with_capacity(next);
     let mut pc_scopes = Vec::with_capacity(next);
-    let mut point_cursor = points.iter().copied().peekable();
     for (pc, mut op) in std::mem::take(raw_code).into_iter().enumerate() {
-        if point_cursor.peek() == Some(&pc) {
-            point_cursor.next();
+        if points[pc] {
             code.push(Op::BindingBoundary {
-                event: events.get(&pc).copied(),
-                cleanup: cleanup_points.contains(&pc),
+                event: events[pc],
+                cleanup: cleanup_points[pc],
             });
             pc_scopes.push(scopes[pc]);
         }
@@ -119,10 +123,10 @@ pub(super) fn lower(raw_code: &mut Vec<Op>, plan: &mut BindingPlan, num_locals: 
         code.push(op);
         pc_scopes.push(scopes[pc]);
     }
-    if points.contains(&len) {
+    if points[len] {
         code.push(Op::BindingBoundary {
-            event: events.get(&len).copied(),
-            cleanup: cleanup_points.contains(&len),
+            event: events[len],
+            cleanup: cleanup_points[len],
         });
         pc_scopes.push(scopes[len - 1]);
     }

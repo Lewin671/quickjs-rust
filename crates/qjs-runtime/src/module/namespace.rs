@@ -19,12 +19,42 @@ pub(super) fn empty_namespace(
     namespace
 }
 
+fn sort_namespace_bindings(bindings: &mut [(crate::JsString, Value)]) {
+    fn sift_down(slice: &mut [(crate::JsString, Value)], mut root: usize, end: usize) {
+        loop {
+            let mut child = root * 2 + 1;
+            if child >= end {
+                break;
+            }
+            if child + 1 < end && slice[child].0 < slice[child + 1].0 {
+                child += 1;
+            }
+            if slice[root].0 >= slice[child].0 {
+                break;
+            }
+            slice.swap(root, child);
+            root = child;
+        }
+    }
+    let len = bindings.len();
+    if len <= 1 {
+        return;
+    }
+    for start in (0..len / 2).rev() {
+        sift_down(bindings, start, len);
+    }
+    for end in (1..len).rev() {
+        bindings.swap(0, end);
+        sift_down(bindings, 0, end);
+    }
+}
+
 pub(super) fn populate_namespace(
     namespace: &ObjectRef,
     bindings: &mut Vec<(crate::JsString, Value)>,
     realm: &crate::function::Realm,
 ) {
-    bindings.sort_by(|(left, _), (right, _)| left.cmp(right));
+    sort_namespace_bindings(bindings);
     for (name, value) in bindings.drain(..) {
         // Non-writable + non-configurable so reassignment and deletion of an
         // existing export fail, matching the sealed namespace behavior.

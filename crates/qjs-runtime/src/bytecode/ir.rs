@@ -1322,12 +1322,43 @@ struct SinglePassAnalysis {
     readonly_received_upvalue_slots: u128,
 }
 
-#[inline]
+#[inline(never)]
+fn sort_strs(slice: &mut [&str]) {
+    fn sift_down(slice: &mut [&str], mut root: usize, end: usize) {
+        loop {
+            let mut child = root * 2 + 1;
+            if child >= end {
+                break;
+            }
+            if child + 1 < end && slice[child] < slice[child + 1] {
+                child += 1;
+            }
+            if slice[root] >= slice[child] {
+                break;
+            }
+            slice.swap(root, child);
+            root = child;
+        }
+    }
+    let len = slice.len();
+    if len <= 1 {
+        return;
+    }
+    for start in (0..len / 2).rev() {
+        sift_down(slice, start, len);
+    }
+    for end in (1..len).rev() {
+        slice.swap(0, end);
+        sift_down(slice, 0, end);
+    }
+}
+
+#[inline(never)]
 fn finish_sorted_unique(mut raw: Vec<&str>) -> Vec<String> {
     if raw.is_empty() {
         return Vec::new();
     }
-    raw.sort_unstable();
+    sort_strs(&mut raw);
     raw.dedup();
     raw.into_iter().map(str::to_owned).collect()
 }
@@ -1533,7 +1564,7 @@ fn analyze_ops_single_pass(
             .filter(|local| !local.sloppy_global_fallback && !local.from_env)
             .map(|local| local.name.as_str())
             .collect();
-        names.sort_unstable();
+        sort_strs(&mut names);
         names.dedup();
         names
     };

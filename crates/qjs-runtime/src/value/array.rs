@@ -1572,7 +1572,8 @@ impl ArrayRef {
                 .filter_map(|key| key.as_ascii().and_then(array_index_property_key))
                 .filter(|index| *index >= min_above && *index <= MAX_ARRAY_INDEX)
                 .collect();
-            high_sparse_indices.sort_unstable_by(|left, right| right.cmp(left));
+            high_sparse_indices.sort_unstable();
+            high_sparse_indices.reverse();
             for index in high_sparse_indices {
                 if !self.delete_index(index) {
                     return Some(index + 1);

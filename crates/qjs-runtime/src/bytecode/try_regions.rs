@@ -311,7 +311,7 @@ impl RegionPlan {
                     .map(|&(target, _)| CompletionKind::Jump(target)),
             );
         }
-        kinds.sort_unstable();
+        sort_completion_kinds(&mut kinds);
         kinds.dedup();
         if kinds.is_empty() {
             return;
@@ -328,6 +328,36 @@ impl RegionPlan {
 
     pub(super) fn kind_constant(&self, kind: CompletionKind) -> u32 {
         self.kinds[&kind]
+    }
+}
+
+fn sort_completion_kinds(slice: &mut [CompletionKind]) {
+    fn sift_down(slice: &mut [CompletionKind], mut root: usize, end: usize) {
+        loop {
+            let mut child = root * 2 + 1;
+            if child >= end {
+                break;
+            }
+            if child + 1 < end && slice[child] < slice[child + 1] {
+                child += 1;
+            }
+            if slice[root] >= slice[child] {
+                break;
+            }
+            slice.swap(root, child);
+            root = child;
+        }
+    }
+    let len = slice.len();
+    if len <= 1 {
+        return;
+    }
+    for start in (0..len / 2).rev() {
+        sift_down(slice, start, len);
+    }
+    for end in (1..len).rev() {
+        slice.swap(0, end);
+        sift_down(slice, 0, end);
     }
 }
 
