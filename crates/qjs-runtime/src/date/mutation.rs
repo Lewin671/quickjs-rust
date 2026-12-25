@@ -11,7 +11,7 @@ use crate::{
 };
 
 #[inline]
-pub(crate) fn fast_date_set_time(object: &ObjectRef, argument_values: &[Value]) -> Option<Value> {
+pub(super) fn fast_date_set_time(object: &ObjectRef, argument_values: &[Value]) -> Option<Value> {
     if !is_date_object(object) {
         return None;
     }
@@ -26,121 +26,51 @@ pub(crate) fn fast_date_set_time(object: &ObjectRef, argument_values: &[Value]) 
 }
 
 #[inline]
-pub(crate) fn fast_date_set_year(object: &ObjectRef, argument_values: &[Value]) -> Option<Value> {
+pub(super) fn fast_date_set_year(object: &ObjectRef, argument_values: &[Value]) -> Option<Value> {
     let millis = object.date_value()?;
     let year = argument_values.first()?.as_number()?;
     Some(Value::number(apply_set_year(object, millis, year)))
 }
 
 #[inline]
-pub(crate) fn fast_date_set_utc_full_year(
+pub(super) fn fast_set_utc_date_fields(
     object: &ObjectRef,
     argument_values: &[Value],
+    first_field: usize,
 ) -> Option<Value> {
     let millis = object.date_value()?;
-    let year = argument_values.first()?.as_number()?;
-    let opt_month = match argument_values.get(1) {
-        Some(value) => Some(value.as_number()?),
-        None => None,
-    };
-    let opt_date = match argument_values.get(2) {
-        Some(value) => Some(value.as_number()?),
-        None => None,
-    };
-    let base = if millis.is_nan() { 0.0 } else { millis };
+    if argument_values.is_empty() {
+        return None;
+    }
+    let count = argument_values.len().min(3 - first_field);
+    let mut parsed = [0.0; 3];
+    for (slot, argument) in parsed.iter_mut().zip(argument_values.iter().take(count)) {
+        *slot = argument.as_number()?;
+    }
+    if first_field != 0 && !millis.is_finite() {
+        return Some(Value::number(f64::NAN));
+    }
+    let base = if millis.is_finite() { millis } else { 0.0 };
     let components = utc_date_time(base);
-    let month = opt_month.unwrap_or_else(|| f64::from(components.month));
-    let date = opt_date.unwrap_or_else(|| f64::from(components.date));
+    let mut fields = [
+        f64::from(components.year),
+        f64::from(components.month),
+        f64::from(components.date),
+    ];
+    for (offset, value) in parsed.iter().take(count).enumerate() {
+        fields[first_field + offset] = *value;
+    }
     let updated = time_clip(utc_time_from_components(
-        year,
-        month,
-        date,
+        fields[0],
+        fields[1],
+        fields[2],
         time_within_day(base),
     ));
     define_date_value(object, updated);
     Some(Value::number(updated))
 }
 
-#[inline]
-pub(crate) fn fast_date_set_utc_month(
-    object: &ObjectRef,
-    argument_values: &[Value],
-) -> Option<Value> {
-    let millis = object.date_value()?;
-    let month = argument_values.first()?.as_number()?;
-    let opt_date = match argument_values.get(1) {
-        Some(value) => Some(value.as_number()?),
-        None => None,
-    };
-    if !millis.is_finite() {
-        return Some(Value::number(f64::NAN));
-    }
-    let components = utc_date_time(millis);
-    let date = opt_date.unwrap_or_else(|| f64::from(components.date));
-    let updated = time_clip(utc_time_from_components(
-        f64::from(components.year),
-        month,
-        date,
-        time_within_day(millis),
-    ));
-    define_date_value(object, updated);
-    Some(Value::number(updated))
-}
-
-#[inline]
-pub(crate) fn fast_date_set_utc_date(
-    object: &ObjectRef,
-    argument_values: &[Value],
-) -> Option<Value> {
-    let millis = object.date_value()?;
-    let date = argument_values.first()?.as_number()?;
-    if !millis.is_finite() {
-        return Some(Value::number(f64::NAN));
-    }
-    let components = utc_date_time(millis);
-    let updated = time_clip(utc_time_from_components(
-        f64::from(components.year),
-        f64::from(components.month),
-        date,
-        time_within_day(millis),
-    ));
-    define_date_value(object, updated);
-    Some(Value::number(updated))
-}
-
-#[inline]
-pub(crate) fn fast_date_set_utc_hours(
-    object: &ObjectRef,
-    argument_values: &[Value],
-) -> Option<Value> {
-    fast_set_utc_time_fields(object, argument_values, 0)
-}
-
-#[inline]
-pub(crate) fn fast_date_set_utc_minutes(
-    object: &ObjectRef,
-    argument_values: &[Value],
-) -> Option<Value> {
-    fast_set_utc_time_fields(object, argument_values, 1)
-}
-
-#[inline]
-pub(crate) fn fast_date_set_utc_seconds(
-    object: &ObjectRef,
-    argument_values: &[Value],
-) -> Option<Value> {
-    fast_set_utc_time_fields(object, argument_values, 2)
-}
-
-#[inline]
-pub(crate) fn fast_date_set_utc_milliseconds(
-    object: &ObjectRef,
-    argument_values: &[Value],
-) -> Option<Value> {
-    fast_set_utc_time_fields(object, argument_values, 3)
-}
-
-fn fast_set_utc_time_fields(
+pub(super) fn fast_set_utc_time_fields(
     object: &ObjectRef,
     argument_values: &[Value],
     first_field: usize,
@@ -243,27 +173,15 @@ pub(crate) fn native_date_prototype_set_utc_full_year(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let object = date_object(this_value)?;
-    let millis = date_value_from_object(&object)?;
-    let base = if millis.is_nan() { 0.0 } else { millis };
-    let components = utc_date_time(base);
-    let year = to_number_with_env(
-        argument_values
-            .first()
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
-    let month = optional_number(argument_values, 1, f64::from(components.month), env)?;
-    let date = optional_number(argument_values, 2, f64::from(components.date), env)?;
-    let updated = time_clip(utc_time_from_components(
-        year,
-        month,
-        date,
-        time_within_day(base),
-    ));
-    define_date_value(&object, updated);
-    Ok(Value::number(updated))
+    set_utc_date_fields(this_value, argument_values, 0, env)
+}
+
+pub(crate) fn native_date_prototype_set_utc_month(
+    this_value: Value,
+    argument_values: &[Value],
+    env: &mut crate::context::Context<'_>,
+) -> Result<Value, RuntimeError> {
+    set_utc_date_fields(this_value, argument_values, 1, env)
 }
 
 pub(crate) fn native_date_prototype_set_utc_date(
@@ -271,31 +189,7 @@ pub(crate) fn native_date_prototype_set_utc_date(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let object = date_object(this_value)?;
-    let millis = date_value_from_object(&object)?;
-    let components = if millis.is_finite() {
-        utc_date_time(millis)
-    } else {
-        utc_date_time(0.0)
-    };
-    let date = to_number_with_env(
-        argument_values
-            .first()
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
-    if !millis.is_finite() {
-        return Ok(Value::number(f64::NAN));
-    }
-    let updated = time_clip(utc_time_from_components(
-        f64::from(components.year),
-        f64::from(components.month),
-        date,
-        time_within_day(millis),
-    ));
-    define_date_value(&object, updated);
-    Ok(Value::number(updated))
+    set_utc_date_fields(this_value, argument_values, 2, env)
 }
 
 pub(crate) fn native_date_prototype_set_utc_hours(
@@ -306,14 +200,6 @@ pub(crate) fn native_date_prototype_set_utc_hours(
     set_utc_time_fields(this_value, argument_values, 0, env)
 }
 
-pub(crate) fn native_date_prototype_set_utc_milliseconds(
-    this_value: Value,
-    argument_values: &[Value],
-    env: &mut crate::context::Context<'_>,
-) -> Result<Value, RuntimeError> {
-    set_utc_time_fields(this_value, argument_values, 3, env)
-}
-
 pub(crate) fn native_date_prototype_set_utc_minutes(
     this_value: Value,
     argument_values: &[Value],
@@ -322,45 +208,60 @@ pub(crate) fn native_date_prototype_set_utc_minutes(
     set_utc_time_fields(this_value, argument_values, 1, env)
 }
 
-pub(crate) fn native_date_prototype_set_utc_month(
-    this_value: Value,
-    argument_values: &[Value],
-    env: &mut crate::context::Context<'_>,
-) -> Result<Value, RuntimeError> {
-    let object = date_object(this_value)?;
-    let millis = date_value_from_object(&object)?;
-    let components = if millis.is_finite() {
-        utc_date_time(millis)
-    } else {
-        utc_date_time(0.0)
-    };
-    let month = to_number_with_env(
-        argument_values
-            .first()
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
-    let date = optional_number(argument_values, 1, f64::from(components.date), env)?;
-    if !millis.is_finite() {
-        return Ok(Value::number(f64::NAN));
-    }
-    let updated = time_clip(utc_time_from_components(
-        f64::from(components.year),
-        month,
-        date,
-        time_within_day(millis),
-    ));
-    define_date_value(&object, updated);
-    Ok(Value::number(updated))
-}
-
 pub(crate) fn native_date_prototype_set_utc_seconds(
     this_value: Value,
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     set_utc_time_fields(this_value, argument_values, 2, env)
+}
+
+pub(crate) fn native_date_prototype_set_utc_milliseconds(
+    this_value: Value,
+    argument_values: &[Value],
+    env: &mut crate::context::Context<'_>,
+) -> Result<Value, RuntimeError> {
+    set_utc_time_fields(this_value, argument_values, 3, env)
+}
+
+fn set_utc_date_fields(
+    this_value: Value,
+    argument_values: &[Value],
+    first_field: usize,
+    env: &mut crate::context::Context<'_>,
+) -> Result<Value, RuntimeError> {
+    let object = date_object(this_value)?;
+    let millis = date_value_from_object(&object)?;
+    let base = if millis.is_finite() { millis } else { 0.0 };
+    let components = utc_date_time(base);
+    let mut fields = [
+        f64::from(components.year),
+        f64::from(components.month),
+        f64::from(components.date),
+    ];
+    fields[first_field] = to_number_with_env(
+        argument_values
+            .first()
+            .cloned()
+            .unwrap_or(Value::undefined()),
+        env,
+    )?;
+    for offset in 1..(3 - first_field) {
+        if let Some(argument) = argument_values.get(offset) {
+            fields[first_field + offset] = to_number_with_env(argument.clone(), env)?;
+        }
+    }
+    if first_field != 0 && !millis.is_finite() {
+        return Ok(Value::number(f64::NAN));
+    }
+    let updated = time_clip(utc_time_from_components(
+        fields[0],
+        fields[1],
+        fields[2],
+        time_within_day(base),
+    ));
+    define_date_value(&object, updated);
+    Ok(Value::number(updated))
 }
 
 fn set_utc_time_fields(
@@ -403,18 +304,4 @@ fn set_utc_time_fields(
     );
     define_date_value(&object, updated);
     Ok(Value::number(updated))
-}
-
-fn optional_number(
-    argument_values: &[Value],
-    index: usize,
-    default: f64,
-    env: &mut crate::context::Context<'_>,
-) -> Result<f64, RuntimeError> {
-    argument_values
-        .get(index)
-        .cloned()
-        .map(|value| to_number_with_env(value, env))
-        .transpose()
-        .map(|value| value.unwrap_or(default))
 }

@@ -196,20 +196,7 @@ pub(crate) fn native_async_disposable_stack(
     is_construct: bool,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    if !is_construct {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: Constructor AsyncDisposableStack requires 'new'".to_owned(),
-        });
-    }
-    let object = ObjectRef::with_prototype_slot(
-        HashMap::new(),
-        crate::native_construct_prototype_slot(function, env)?,
-        env.realm().atoms(),
-    );
-    object.set_to_string_tag("AsyncDisposableStack");
-    object.init_disposable_stack(true, Vec::new());
-    Ok(Value::object(object))
+    construct_stack(true, function, is_construct, env)
 }
 
 pub(crate) fn native_disposable_stack(
@@ -217,81 +204,27 @@ pub(crate) fn native_disposable_stack(
     is_construct: bool,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    if !is_construct {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: Constructor DisposableStack requires 'new'".to_owned(),
-        });
-    }
-    let object = ObjectRef::with_prototype_slot(
-        HashMap::new(),
-        crate::native_construct_prototype_slot(function, env)?,
-        env.realm().atoms(),
-    );
-    object.set_to_string_tag("DisposableStack");
-    object.init_disposable_stack(false, Vec::new());
-    Ok(Value::object(object))
+    construct_stack(false, function, is_construct, env)
 }
 
 pub(crate) fn native_async_disposable_stack_prototype_adopt(
     this_value: Value,
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
-    let object = async_disposable_stack_object(&this_value)?;
-    ensure_async_pending(&object)?;
-    let value = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
-    let on_dispose = argument_values
-        .get(1)
-        .cloned()
-        .unwrap_or(Value::undefined());
-    if !is_callable(&on_dispose) {
-        return Err(not_callable_error(
-            "AsyncDisposableStack.prototype.adopt disposer",
-        ));
-    }
-    push_resource(
-        &object,
-        true,
-        DisposableResourceKind::Adopt,
-        value.clone(),
-        on_dispose,
-    )?;
-    Ok(value)
+    stack_adopt(true, this_value, argument_values)
 }
 
 pub(crate) fn native_async_disposable_stack_prototype_defer(
     this_value: Value,
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
-    let object = async_disposable_stack_object(&this_value)?;
-    ensure_async_pending(&object)?;
-    let on_dispose = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
-    if !is_callable(&on_dispose) {
-        return Err(not_callable_error(
-            "AsyncDisposableStack.prototype.defer disposer",
-        ));
-    }
-    push_resource(
-        &object,
-        true,
-        DisposableResourceKind::Defer,
-        Value::undefined(),
-        on_dispose,
-    )?;
-    Ok(Value::undefined())
+    stack_defer(true, this_value, argument_values)
 }
 
 pub(crate) fn native_async_disposable_stack_prototype_disposed(
     this_value: Value,
 ) -> Result<Value, RuntimeError> {
-    let object = async_disposable_stack_object(&this_value)?;
-    Ok(Value::boolean(is_async_disposed(&object)))
+    stack_disposed(true, this_value)
 }
 
 pub(crate) fn native_async_disposable_stack_prototype_dispose_async(
@@ -299,7 +232,7 @@ pub(crate) fn native_async_disposable_stack_prototype_dispose_async(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let promise = crate::promise::new_pending_promise(env);
-    let object = match async_disposable_stack_object(&this_value) {
+    let object = match stack_object(&this_value, true) {
         Ok(object) => object,
         Err(error) => {
             let reason = crate::error::runtime_error_to_value(error, env);
@@ -325,18 +258,7 @@ pub(crate) fn native_async_disposable_stack_prototype_move(
     this_value: Value,
     env: &crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let object = async_disposable_stack_object(&this_value)?;
-    ensure_async_pending(&object)?;
-    let moved_resources = take_pending_resources(&object, true).unwrap_or_default();
-
-    let prototype = env
-        .realm()
-        .constructor_prototype(crate::context::ConstructorIntrinsic::AsyncDisposableStack)
-        .map(crate::Prototype::Object);
-    let new_stack = ObjectRef::with_prototype_slot(HashMap::new(), prototype, env.realm().atoms());
-    new_stack.set_to_string_tag("AsyncDisposableStack");
-    new_stack.init_disposable_stack(true, moved_resources);
-    Ok(Value::object(new_stack))
+    stack_move(true, this_value, env)
 }
 
 pub(crate) fn native_async_disposable_stack_prototype_use(
@@ -344,159 +266,41 @@ pub(crate) fn native_async_disposable_stack_prototype_use(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let object = async_disposable_stack_object(&this_value)?;
-    ensure_async_pending(&object)?;
-    let value = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
-    if matches!(
-        value.view(),
-        crate::ValueView::Null | crate::ValueView::Undefined
-    ) {
-        push_resource(
-            &object,
-            true,
-            DisposableResourceKind::Use,
-            value.clone(),
-            Value::undefined(),
-        )?;
-        return Ok(value);
-    }
-    if !is_object_like(&value) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: AsyncDisposableStack.prototype.use value must be an object"
-                .to_owned(),
-        });
-    }
-
-    let Some(async_dispose_symbol) = symbol::async_dispose_symbol(env) else {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: Symbol.asyncDispose is not available".to_owned(),
-        });
-    };
-    let async_dispose_method = property_value_key(
-        value.clone(),
-        &PropertyKey::Symbol(async_dispose_symbol),
-        env,
-    )?;
-    let dispose_method = if matches!(
-        async_dispose_method.view(),
-        crate::ValueView::Null | crate::ValueView::Undefined
-    ) {
-        let Some(dispose_symbol) = symbol::dispose_symbol(env) else {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "TypeError: Symbol.dispose is not available".to_owned(),
-            });
-        };
-        property_value_key(value.clone(), &PropertyKey::Symbol(dispose_symbol), env)?
-    } else {
-        async_dispose_method
-    };
-    if matches!(
-        dispose_method.view(),
-        crate::ValueView::Null | crate::ValueView::Undefined
-    ) {
-        return Err(RuntimeError {
-            thrown: None,
-            message:
-                "TypeError: async disposable value is missing Symbol.asyncDispose or Symbol.dispose"
-                    .to_owned(),
-        });
-    }
-    if !is_callable(&dispose_method) {
-        return Err(not_callable_error("Symbol.asyncDispose or Symbol.dispose"));
-    }
-    push_resource(
-        &object,
-        true,
-        DisposableResourceKind::Use,
-        value.clone(),
-        dispose_method,
-    )?;
-    Ok(value)
+    stack_use(true, this_value, argument_values, env)
 }
 
 pub(crate) fn native_disposable_stack_prototype_adopt(
     this_value: Value,
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
-    let object = disposable_stack_object(&this_value)?;
-    ensure_pending(&object)?;
-    let value = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
-    let on_dispose = argument_values
-        .get(1)
-        .cloned()
-        .unwrap_or(Value::undefined());
-    if !is_callable(&on_dispose) {
-        return Err(not_callable_error(
-            "DisposableStack.prototype.adopt disposer",
-        ));
-    }
-    push_resource(
-        &object,
-        false,
-        DisposableResourceKind::Adopt,
-        value.clone(),
-        on_dispose,
-    )?;
-    Ok(value)
+    stack_adopt(false, this_value, argument_values)
 }
 
 pub(crate) fn native_disposable_stack_prototype_defer(
     this_value: Value,
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
-    let object = disposable_stack_object(&this_value)?;
-    ensure_pending(&object)?;
-    let on_dispose = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
-    if !is_callable(&on_dispose) {
-        return Err(not_callable_error(
-            "DisposableStack.prototype.defer disposer",
-        ));
-    }
-    push_resource(
-        &object,
-        false,
-        DisposableResourceKind::Defer,
-        Value::undefined(),
-        on_dispose,
-    )?;
-    Ok(Value::undefined())
+    stack_defer(false, this_value, argument_values)
 }
 
 pub(crate) fn native_disposable_stack_prototype_disposed(
     this_value: Value,
 ) -> Result<Value, RuntimeError> {
-    let object = disposable_stack_object(&this_value)?;
-    Ok(Value::boolean(is_disposed(&object)))
+    stack_disposed(false, this_value)
 }
 
 pub(crate) fn native_disposable_stack_prototype_dispose(
     this_value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let object = disposable_stack_object(&this_value)?;
+    let object = stack_object(&this_value, false)?;
     let Some(mut resources) = take_pending_resources(&object, false) else {
         return Ok(Value::undefined());
     };
     let mut completion: Option<RuntimeError> = None;
     while let Some(resource) = resources.pop() {
-        let error = dispose_resource(resource, env).err();
-        if let Some(error) = error {
-            completion = Some(match completion {
-                Some(suppressed) => suppressed_error(error, suppressed, env)?,
-                None => error,
-            });
+        if let Err(error) = dispose_resource(resource, env) {
+            record_suppressed(&mut completion, error, env)?;
         }
     }
     if let Some(error) = completion {
@@ -509,18 +313,7 @@ pub(crate) fn native_disposable_stack_prototype_move(
     this_value: Value,
     env: &crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let object = disposable_stack_object(&this_value)?;
-    ensure_pending(&object)?;
-    let moved_resources = take_pending_resources(&object, false).unwrap_or_default();
-
-    let prototype = env
-        .realm()
-        .constructor_prototype(crate::context::ConstructorIntrinsic::DisposableStack)
-        .map(crate::Prototype::Object);
-    let new_stack = ObjectRef::with_prototype_slot(HashMap::new(), prototype, env.realm().atoms());
-    new_stack.set_to_string_tag("DisposableStack");
-    new_stack.init_disposable_stack(false, moved_resources);
-    Ok(Value::object(new_stack))
+    stack_move(false, this_value, env)
 }
 
 pub(crate) fn native_disposable_stack_prototype_use(
@@ -528,47 +321,167 @@ pub(crate) fn native_disposable_stack_prototype_use(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let object = disposable_stack_object(&this_value)?;
-    ensure_pending(&object)?;
+    stack_use(false, this_value, argument_values, env)
+}
+
+fn stack_type_name(is_async: bool) -> &'static str {
+    if is_async {
+        "AsyncDisposableStack"
+    } else {
+        "DisposableStack"
+    }
+}
+
+fn construct_stack(
+    is_async: bool,
+    function: &Function,
+    is_construct: bool,
+    env: &mut crate::context::Context<'_>,
+) -> Result<Value, RuntimeError> {
+    let name = stack_type_name(is_async);
+    if !is_construct {
+        return Err(RuntimeError {
+            thrown: None,
+            message: format!("TypeError: Constructor {name} requires 'new'"),
+        });
+    }
+    let object = ObjectRef::with_prototype_slot(
+        HashMap::new(),
+        crate::native_construct_prototype_slot(function, env)?,
+        env.realm().atoms(),
+    );
+    object.set_to_string_tag(name);
+    object.init_disposable_stack(is_async, Vec::new());
+    Ok(Value::object(object))
+}
+
+fn stack_adopt(
+    is_async: bool,
+    this_value: Value,
+    argument_values: &[Value],
+) -> Result<Value, RuntimeError> {
+    let object = stack_object(&this_value, is_async)?;
+    ensure_pending(&object, is_async)?;
     let value = argument_values
         .first()
         .cloned()
         .unwrap_or(Value::undefined());
-    if matches!(
-        value.view(),
-        crate::ValueView::Null | crate::ValueView::Undefined
-    ) {
+    let on_dispose = argument_values
+        .get(1)
+        .cloned()
+        .unwrap_or(Value::undefined());
+    if !is_callable(&on_dispose) {
+        return Err(not_callable_error(if is_async {
+            "AsyncDisposableStack.prototype.adopt disposer"
+        } else {
+            "DisposableStack.prototype.adopt disposer"
+        }));
+    }
+    push_resource(
+        &object,
+        is_async,
+        DisposableResourceKind::Adopt,
+        value.clone(),
+        on_dispose,
+    )?;
+    Ok(value)
+}
+
+fn stack_defer(
+    is_async: bool,
+    this_value: Value,
+    argument_values: &[Value],
+) -> Result<Value, RuntimeError> {
+    let object = stack_object(&this_value, is_async)?;
+    ensure_pending(&object, is_async)?;
+    let on_dispose = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    if !is_callable(&on_dispose) {
+        return Err(not_callable_error(if is_async {
+            "AsyncDisposableStack.prototype.defer disposer"
+        } else {
+            "DisposableStack.prototype.defer disposer"
+        }));
+    }
+    push_resource(
+        &object,
+        is_async,
+        DisposableResourceKind::Defer,
+        Value::undefined(),
+        on_dispose,
+    )?;
+    Ok(Value::undefined())
+}
+
+fn stack_disposed(is_async: bool, this_value: Value) -> Result<Value, RuntimeError> {
+    let object = stack_object(&this_value, is_async)?;
+    Ok(Value::boolean(is_disposed(&object, is_async)))
+}
+
+fn stack_move(
+    is_async: bool,
+    this_value: Value,
+    env: &crate::context::Context<'_>,
+) -> Result<Value, RuntimeError> {
+    let object = stack_object(&this_value, is_async)?;
+    ensure_pending(&object, is_async)?;
+    let moved_resources = take_pending_resources(&object, is_async).unwrap_or_default();
+
+    let intrinsic = if is_async {
+        crate::context::ConstructorIntrinsic::AsyncDisposableStack
+    } else {
+        crate::context::ConstructorIntrinsic::DisposableStack
+    };
+    let prototype = env
+        .realm()
+        .constructor_prototype(intrinsic)
+        .map(crate::Prototype::Object);
+    let new_stack = ObjectRef::with_prototype_slot(HashMap::new(), prototype, env.realm().atoms());
+    new_stack.set_to_string_tag(stack_type_name(is_async));
+    new_stack.init_disposable_stack(is_async, moved_resources);
+    Ok(Value::object(new_stack))
+}
+
+fn stack_use(
+    is_async: bool,
+    this_value: Value,
+    argument_values: &[Value],
+    env: &mut crate::context::Context<'_>,
+) -> Result<Value, RuntimeError> {
+    let object = stack_object(&this_value, is_async)?;
+    ensure_pending(&object, is_async)?;
+    let value = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    if value.is_nullish() {
+        if is_async {
+            push_resource(
+                &object,
+                true,
+                DisposableResourceKind::Use,
+                value.clone(),
+                Value::undefined(),
+            )?;
+        }
         return Ok(value);
     }
     if !is_object_like(&value) {
         return Err(RuntimeError {
             thrown: None,
-            message: "TypeError: DisposableStack.prototype.use value must be an object".to_owned(),
+            message: format!(
+                "TypeError: {}.prototype.use value must be an object",
+                stack_type_name(is_async)
+            ),
         });
     }
-    let Some(dispose_symbol) = symbol::dispose_symbol(env) else {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: Symbol.dispose is not available".to_owned(),
-        });
-    };
-    let dispose_method =
-        property_value_key(value.clone(), &PropertyKey::Symbol(dispose_symbol), env)?;
-    if matches!(
-        dispose_method.view(),
-        crate::ValueView::Null | crate::ValueView::Undefined
-    ) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: disposable value is missing Symbol.dispose".to_owned(),
-        });
-    }
-    if !is_callable(&dispose_method) {
-        return Err(not_callable_error("Symbol.dispose"));
-    }
+
+    let dispose_method = lookup_dispose_method(&value, is_async, env)?;
     push_resource(
         &object,
-        false,
+        is_async,
         DisposableResourceKind::Use,
         value.clone(),
         dispose_method,
@@ -576,25 +489,64 @@ pub(crate) fn native_disposable_stack_prototype_use(
     Ok(value)
 }
 
-fn disposable_stack_object(value: &Value) -> Result<ObjectRef, RuntimeError> {
-    let crate::ValueView::Object(object) = value.view() else {
-        return Err(incompatible_receiver());
-    };
-    if object.with_disposable_stack(false, |_| ()).is_some() {
-        Ok(object.clone())
-    } else {
-        Err(incompatible_receiver())
+fn lookup_dispose_method(
+    value: &Value,
+    is_async: bool,
+    env: &mut crate::context::Context<'_>,
+) -> Result<Value, RuntimeError> {
+    let mut method = Value::undefined();
+    if is_async {
+        let Some(async_dispose_symbol) = symbol::async_dispose_symbol(env) else {
+            return Err(RuntimeError {
+                thrown: None,
+                message: "TypeError: Symbol.asyncDispose is not available".to_owned(),
+            });
+        };
+        method = property_value_key(
+            value.clone(),
+            &PropertyKey::Symbol(async_dispose_symbol),
+            env,
+        )?;
     }
+    if method.is_nullish() {
+        let Some(dispose_symbol) = symbol::dispose_symbol(env) else {
+            return Err(RuntimeError {
+                thrown: None,
+                message: "TypeError: Symbol.dispose is not available".to_owned(),
+            });
+        };
+        method = property_value_key(value.clone(), &PropertyKey::Symbol(dispose_symbol), env)?;
+    }
+
+    if method.is_nullish() {
+        return Err(RuntimeError {
+            thrown: None,
+            message: if is_async {
+                "TypeError: async disposable value is missing Symbol.asyncDispose or Symbol.dispose"
+                    .to_owned()
+            } else {
+                "TypeError: disposable value is missing Symbol.dispose".to_owned()
+            },
+        });
+    }
+    if !is_callable(&method) {
+        return Err(not_callable_error(if is_async {
+            "Symbol.asyncDispose or Symbol.dispose"
+        } else {
+            "Symbol.dispose"
+        }));
+    }
+    Ok(method)
 }
 
-fn async_disposable_stack_object(value: &Value) -> Result<ObjectRef, RuntimeError> {
-    let crate::ValueView::Object(object) = value.view() else {
-        return Err(incompatible_receiver());
-    };
-    if object.with_disposable_stack(true, |_| ()).is_some() {
-        Ok(object.clone())
-    } else {
-        Err(incompatible_receiver())
+fn stack_object(value: &Value, is_async: bool) -> Result<ObjectRef, RuntimeError> {
+    match value.view() {
+        crate::ValueView::Object(object)
+            if object.with_disposable_stack(is_async, |_| ()).is_some() =>
+        {
+            Ok(object.clone())
+        }
+        _ => Err(incompatible_receiver()),
     }
 }
 
@@ -617,37 +569,23 @@ fn define_prototype_method(
     );
 }
 
-fn ensure_pending(object: &ObjectRef) -> Result<(), RuntimeError> {
-    if is_disposed(object) {
+fn ensure_pending(object: &ObjectRef, is_async: bool) -> Result<(), RuntimeError> {
+    if is_disposed(object, is_async) {
         Err(RuntimeError {
             thrown: None,
-            message: "ReferenceError: DisposableStack is already disposed".to_owned(),
+            message: format!(
+                "ReferenceError: {} is already disposed",
+                stack_type_name(is_async)
+            ),
         })
     } else {
         Ok(())
     }
 }
 
-fn ensure_async_pending(object: &ObjectRef) -> Result<(), RuntimeError> {
-    if is_async_disposed(object) {
-        Err(RuntimeError {
-            thrown: None,
-            message: "ReferenceError: AsyncDisposableStack is already disposed".to_owned(),
-        })
-    } else {
-        Ok(())
-    }
-}
-
-fn is_disposed(object: &ObjectRef) -> bool {
+fn is_disposed(object: &ObjectRef, is_async: bool) -> bool {
     object
-        .with_disposable_stack(false, |slots| slots.disposed)
-        .unwrap_or(false)
-}
-
-fn is_async_disposed(object: &ObjectRef) -> bool {
-    object
-        .with_disposable_stack(true, |slots| slots.disposed)
+        .with_disposable_stack(is_async, |slots| slots.disposed)
         .unwrap_or(false)
 }
 
@@ -712,24 +650,27 @@ fn dispose_async_resources(
 ) -> Result<Option<RuntimeError>, RuntimeError> {
     let mut completion: Option<RuntimeError> = None;
     while let Some(resource) = resources.pop() {
-        match dispose_resource(resource, env) {
-            Ok(value) => {
-                if let Some(error) = async_dispose_rejection(value) {
-                    completion = Some(match completion {
-                        Some(suppressed) => suppressed_error(error, suppressed, env)?,
-                        None => error,
-                    });
-                }
-            }
-            Err(error) => {
-                completion = Some(match completion {
-                    Some(suppressed) => suppressed_error(error, suppressed, env)?,
-                    None => error,
-                });
-            }
+        let error = match dispose_resource(resource, env) {
+            Ok(value) => async_dispose_rejection(value),
+            Err(error) => Some(error),
+        };
+        if let Some(error) = error {
+            record_suppressed(&mut completion, error, env)?;
         }
     }
     Ok(completion)
+}
+
+fn record_suppressed(
+    completion: &mut Option<RuntimeError>,
+    error: RuntimeError,
+    env: &mut crate::context::Context<'_>,
+) -> Result<(), RuntimeError> {
+    *completion = Some(match completion.take() {
+        Some(suppressed) => suppressed_error(error, suppressed, env)?,
+        None => error,
+    });
+    Ok(())
 }
 
 fn async_dispose_rejection(value: Value) -> Option<RuntimeError> {

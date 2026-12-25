@@ -1,7 +1,6 @@
-use crate::function::NativeCaptures;
-use crate::function::PromiseElementCaptures;
 use std::collections::HashMap;
 
+use crate::function::{NativeCaptures, PromiseElementCaptures};
 use crate::{ArrayRef, Function, NativeFunction, ObjectRef, RuntimeError, Value, call_function};
 
 use super::{
@@ -16,15 +15,17 @@ pub(crate) fn native_promise_all(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let iterable = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
     let handler = AllHandler {
         values: ArrayRef::new(env.realm(), Vec::new()),
         remaining: perform::new_remaining(1, env.realm().atoms()),
     };
-    perform::run_combinator(this_value, iterable, "Promise.all", handler, env)
+    perform::run_combinator(
+        this_value,
+        arg0(argument_values),
+        "Promise.all",
+        handler,
+        env,
+    )
 }
 
 struct AllHandler {
@@ -37,29 +38,20 @@ impl ElementHandler for AllHandler {
         &mut self,
         index: usize,
         capability: &PromiseCapability,
-        _env: &mut crate::context::Context<'_>,
+        env: &mut crate::context::Context<'_>,
     ) -> Result<(Value, Value), RuntimeError> {
-        // Reserve the slot so out-of-order fulfilment writes the right index.
-        let _ = self.values.set(index, Value::undefined());
-        perform::increment_remaining(&self.remaining);
-
-        let already_called = ObjectRef::new(HashMap::new(), _env.realm().atoms());
-        let mut on_fulfilled = Function::new_native(
-            None,
-            1,
+        reserve_element(&self.values, &self.remaining, index);
+        let already_called = ObjectRef::new(HashMap::new(), env.realm().atoms());
+        let on_fulfilled = new_element_function(
+            env.realm(),
             NativeFunction::PromiseAllResolveElement,
-            false,
-            _env.realm(),
-        );
-        on_fulfilled.set_native_captures(NativeCaptures::PromiseElement(PromiseElementCaptures {
             index,
-            values: self.values.clone(),
-            remaining: self.remaining.clone(),
-            already_called,
-            settle: capability.resolve.clone(),
-            aggregate_error: None,
-        }));
-
+            &self.values,
+            &self.remaining,
+            &already_called,
+            &capability.resolve,
+            None,
+        );
         Ok((Value::function(on_fulfilled), capability.reject.clone()))
     }
 
@@ -69,7 +61,6 @@ impl ElementHandler for AllHandler {
         capability: &PromiseCapability,
         env: &mut crate::context::Context<'_>,
     ) -> Result<(), RuntimeError> {
-        // Final decrement: if every element already settled, resolve now.
         if perform::decrement_remaining(&self.remaining) == 0.0 {
             super::capability::capability_resolve(
                 capability,
@@ -90,6 +81,73 @@ pub(crate) fn native_promise_all_resolve_element(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
+    settle_combinator_element(
+        function,
+        "Promise.all",
+        argument_values,
+        env,
+        identity_entry,
+        array_result,
+    )
+}
+
+pub(super) fn arg0(argument_values: &[Value]) -> Value {
+    argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined())
+}
+
+pub(super) fn reserve_element(values: &ArrayRef, remaining: &ObjectRef, index: usize) {
+    let _ = values.set(index, Value::undefined());
+    perform::increment_remaining(remaining);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn new_element_function(
+    realm: &crate::function::Realm,
+    native: NativeFunction,
+    index: usize,
+    values: &ArrayRef,
+    remaining: &ObjectRef,
+    already_called: &ObjectRef,
+    settle: &Value,
+    aggregate_error: Option<Value>,
+) -> Function {
+    let mut function = Function::new_native(None, 1, native, false, realm);
+    function.set_native_captures(NativeCaptures::PromiseElement(PromiseElementCaptures {
+        index,
+        values: values.clone(),
+        remaining: remaining.clone(),
+        already_called: already_called.clone(),
+        settle: settle.clone(),
+        aggregate_error,
+    }));
+    function
+}
+
+pub(super) fn identity_entry(value: Value, _env: &mut crate::context::Context<'_>) -> Value {
+    value
+}
+
+pub(super) fn array_result(
+    values: &ArrayRef,
+    _aggregate_error: Option<Value>,
+    _env: &mut crate::context::Context<'_>,
+) -> Value {
+    Value::array(values.clone())
+}
+
+/// Non-generic shared settlement core for `Promise.all`, `Promise.allSettled`,
+/// and `Promise.any` element reaction functions.
+pub(super) fn settle_combinator_element(
+    function: &Function,
+    label: &str,
+    argument_values: &[Value],
+    env: &mut crate::context::Context<'_>,
+    make_entry: fn(Value, &mut crate::context::Context<'_>) -> Value,
+    build_final: fn(&ArrayRef, Option<Value>, &mut crate::context::Context<'_>) -> Value,
+) -> Result<Value, RuntimeError> {
     if already_called(function) {
         return Ok(Value::undefined());
     }
@@ -98,26 +156,19 @@ pub(crate) fn native_promise_all_resolve_element(
         .promise_element()
         .ok_or_else(|| RuntimeError {
             thrown: None,
-            message: "Promise.all element is missing its capture payload".into(),
+            message: format!("{label} element is missing its capture payload"),
         })?;
     let index = captures.index;
     let values = captures.values.clone();
     let remaining = captures.remaining.clone();
+    let settle = captures.settle.clone();
+    let aggregate_error = captures.aggregate_error.clone();
 
-    let value = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
-    let _ = values.set(index, value);
+    let entry = make_entry(arg0(argument_values), env);
+    let _ = values.set(index, entry);
     if perform::decrement_remaining(&remaining) == 0.0 {
-        let resolve = captures.settle.clone();
-        call_function(
-            resolve,
-            Value::undefined(),
-            vec![Value::array(values)],
-            env,
-            false,
-        )?;
+        let final_value = build_final(&values, aggregate_error, env);
+        call_function(settle, Value::undefined(), vec![final_value], env, false)?;
     }
     Ok(Value::undefined())
 }

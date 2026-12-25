@@ -1,14 +1,10 @@
-use crate::function::NativeCaptures;
-use crate::function::PromiseElementCaptures;
 use std::collections::HashMap;
 
-use crate::{
-    ArrayRef, Function, NativeFunction, ObjectRef, Property, RuntimeError, Value, call_function,
-};
+use crate::{ArrayRef, Function, NativeFunction, ObjectRef, Property, RuntimeError, Value};
 
 use super::{
     PROMISE_FULFILLED, PROMISE_REJECTED,
-    all::already_called,
+    all::{arg0, array_result, new_element_function, reserve_element, settle_combinator_element},
     capability::PromiseCapability,
     perform::{self, ElementHandler},
 };
@@ -20,15 +16,17 @@ pub(crate) fn native_promise_all_settled(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let iterable = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
     let handler = AllSettledHandler {
         values: ArrayRef::new(env.realm(), Vec::new()),
         remaining: perform::new_remaining(1, env.realm().atoms()),
     };
-    perform::run_combinator(this_value, iterable, "Promise.allSettled", handler, env)
+    perform::run_combinator(
+        this_value,
+        arg0(argument_values),
+        "Promise.allSettled",
+        handler,
+        env,
+    )
 }
 
 struct AllSettledHandler {
@@ -41,32 +39,33 @@ impl ElementHandler for AllSettledHandler {
         &mut self,
         index: usize,
         capability: &PromiseCapability,
-        _env: &mut crate::context::Context<'_>,
+        env: &mut crate::context::Context<'_>,
     ) -> Result<(Value, Value), RuntimeError> {
-        let _ = self.values.set(index, Value::undefined());
-        perform::increment_remaining(&self.remaining);
+        reserve_element(&self.values, &self.remaining, index);
 
         // A single alreadyCalled record is shared by the resolve and reject
         // element functions for this index, so only the first observed
         // settlement is recorded.
-        let already_called = ObjectRef::new(HashMap::new(), _env.realm().atoms());
-        let on_fulfilled = element_function(
-            _env.realm(),
+        let already_called = ObjectRef::new(HashMap::new(), env.realm().atoms());
+        let on_fulfilled = new_element_function(
+            env.realm(),
             NativeFunction::PromiseAllSettledResolveElement,
             index,
             &self.values,
             &self.remaining,
             &already_called,
-            capability,
+            &capability.resolve,
+            None,
         );
-        let on_rejected = element_function(
-            _env.realm(),
+        let on_rejected = new_element_function(
+            env.realm(),
             NativeFunction::PromiseAllSettledRejectElement,
             index,
             &self.values,
             &self.remaining,
             &already_called,
-            capability,
+            &capability.resolve,
+            None,
         );
         Ok((Value::function(on_fulfilled), Value::function(on_rejected)))
     }
@@ -93,7 +92,14 @@ pub(crate) fn native_promise_all_settled_resolve_element(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    settle_element(function, argument_values, env, PROMISE_FULFILLED)
+    settle_combinator_element(
+        function,
+        "Promise.allSettled",
+        argument_values,
+        env,
+        fulfilled_result_object,
+        array_result,
+    )
 }
 
 pub(crate) fn native_promise_all_settled_reject_element(
@@ -101,66 +107,22 @@ pub(crate) fn native_promise_all_settled_reject_element(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    settle_element(function, argument_values, env, PROMISE_REJECTED)
+    settle_combinator_element(
+        function,
+        "Promise.allSettled",
+        argument_values,
+        env,
+        rejected_result_object,
+        array_result,
+    )
 }
 
-fn element_function(
-    realm: &crate::function::Realm,
-    native: NativeFunction,
-    index: usize,
-    values: &ArrayRef,
-    remaining: &ObjectRef,
-    already_called: &ObjectRef,
-    capability: &PromiseCapability,
-) -> Function {
-    let mut function = Function::new_native(None, 1, native, false, realm);
-    function.set_native_captures(NativeCaptures::PromiseElement(PromiseElementCaptures {
-        index,
-        values: values.clone(),
-        remaining: remaining.clone(),
-        already_called: already_called.clone(),
-        settle: capability.resolve.clone(),
-        aggregate_error: None,
-    }));
-    function
+fn fulfilled_result_object(value: Value, env: &mut crate::context::Context<'_>) -> Value {
+    settled_result_object(PROMISE_FULFILLED, value, env)
 }
 
-fn settle_element(
-    function: &Function,
-    argument_values: &[Value],
-    env: &mut crate::context::Context<'_>,
-    state: &str,
-) -> Result<Value, RuntimeError> {
-    if already_called(function) {
-        return Ok(Value::undefined());
-    }
-    let captures = function
-        .native_captures()
-        .promise_element()
-        .ok_or_else(|| RuntimeError {
-            thrown: None,
-            message: "Promise.allSettled element is missing its capture payload".into(),
-        })?;
-    let index = captures.index;
-    let values = captures.values.clone();
-    let remaining = captures.remaining.clone();
-
-    let settled_value = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
-    let _ = values.set(index, settled_result_object(state, settled_value, env));
-    if perform::decrement_remaining(&remaining) == 0.0 {
-        let resolve = captures.settle.clone();
-        call_function(
-            resolve,
-            Value::undefined(),
-            vec![Value::array(values)],
-            env,
-            false,
-        )?;
-    }
-    Ok(Value::undefined())
+fn rejected_result_object(reason: Value, env: &mut crate::context::Context<'_>) -> Value {
+    settled_result_object(PROMISE_REJECTED, reason, env)
 }
 
 /// Builds an ordinary object `{ status, value }` or `{ status, reason }` with
@@ -176,11 +138,11 @@ fn settled_result_object(state: &str, value: Value, env: &crate::context::Contex
         "status".to_owned(),
         Property::data(Value::string(state.to_owned().into()), true, true, true),
     );
-    let (key, value_key) = if state == PROMISE_FULFILLED {
-        ("value", value)
+    let key = if state == PROMISE_FULFILLED {
+        "value"
     } else {
-        ("reason", value)
+        "reason"
     };
-    object.define_property(key.to_owned(), Property::data(value_key, true, true, true));
+    object.define_property(key.to_owned(), Property::data(value, true, true, true));
     Value::object(object)
 }

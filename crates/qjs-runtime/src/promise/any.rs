@@ -1,11 +1,9 @@
-use crate::function::NativeCaptures;
-use crate::function::PromiseElementCaptures;
 use std::collections::HashMap;
 
-use crate::{ArrayRef, Function, NativeFunction, ObjectRef, RuntimeError, Value, call_function};
+use crate::{ArrayRef, Function, NativeFunction, ObjectRef, RuntimeError, Value};
 
 use super::{
-    all::already_called,
+    all::{arg0, identity_entry, new_element_function, reserve_element, settle_combinator_element},
     capability::{self, PromiseCapability},
     perform::{self, ElementHandler},
 };
@@ -18,10 +16,6 @@ pub(crate) fn native_promise_any(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let iterable = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
     let aggregate_error = function
         .native_captures()
         .promise_prototypes()
@@ -31,7 +25,13 @@ pub(crate) fn native_promise_any(
         remaining: perform::new_remaining(1, env.realm().atoms()),
         aggregate_error,
     };
-    perform::run_combinator(this_value, iterable, "Promise.any", handler, env)
+    perform::run_combinator(
+        this_value,
+        arg0(argument_values),
+        "Promise.any",
+        handler,
+        env,
+    )
 }
 
 struct AnyHandler {
@@ -45,27 +45,21 @@ impl ElementHandler for AnyHandler {
         &mut self,
         index: usize,
         capability: &PromiseCapability,
-        _env: &mut crate::context::Context<'_>,
+        env: &mut crate::context::Context<'_>,
     ) -> Result<(Value, Value), RuntimeError> {
-        let _ = self.errors.set(index, Value::undefined());
-        perform::increment_remaining(&self.remaining);
+        reserve_element(&self.errors, &self.remaining, index);
 
-        let already_called = ObjectRef::new(HashMap::new(), _env.realm().atoms());
-        let mut on_rejected = Function::new_native(
-            None,
-            1,
+        let already_called = ObjectRef::new(HashMap::new(), env.realm().atoms());
+        let on_rejected = new_element_function(
+            env.realm(),
             NativeFunction::PromiseAnyRejectElement,
-            false,
-            _env.realm(),
-        );
-        on_rejected.set_native_captures(NativeCaptures::PromiseElement(PromiseElementCaptures {
             index,
-            values: self.errors.clone(),
-            remaining: self.remaining.clone(),
-            already_called,
-            settle: capability.reject.clone(),
-            aggregate_error: self.aggregate_error.clone(),
-        }));
+            &self.errors,
+            &self.remaining,
+            &already_called,
+            &capability.reject,
+            self.aggregate_error.clone(),
+        );
 
         // onFulfilled is the capability's resolve: the first fulfilment wins.
         Ok((capability.resolve.clone(), Value::function(on_rejected)))
@@ -78,7 +72,7 @@ impl ElementHandler for AnyHandler {
         env: &mut crate::context::Context<'_>,
     ) -> Result<(), RuntimeError> {
         if perform::decrement_remaining(&self.remaining) == 0.0 {
-            let error = build_aggregate_error(self.aggregate_error.clone(), &self.errors, env);
+            let error = build_aggregate_error(&self.errors, self.aggregate_error.clone(), env);
             capability::capability_reject(capability, error, env)?;
         }
         Ok(())
@@ -93,37 +87,19 @@ pub(crate) fn native_promise_any_reject_element(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    if already_called(function) {
-        return Ok(Value::undefined());
-    }
-    let captures = function
-        .native_captures()
-        .promise_element()
-        .ok_or_else(|| RuntimeError {
-            thrown: None,
-            message: "Promise.any element is missing its capture payload".into(),
-        })?;
-    let index = captures.index;
-    let errors = captures.values.clone();
-    let remaining = captures.remaining.clone();
-
-    let reason = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
-    let _ = errors.set(index, reason);
-    if perform::decrement_remaining(&remaining) == 0.0 {
-        let aggregate = captures.aggregate_error.clone();
-        let error = build_aggregate_error(aggregate, &errors, env);
-        let reject = captures.settle.clone();
-        call_function(reject, Value::undefined(), vec![error], env, false)?;
-    }
-    Ok(Value::undefined())
+    settle_combinator_element(
+        function,
+        "Promise.any",
+        argument_values,
+        env,
+        identity_entry,
+        build_aggregate_error,
+    )
 }
 
 fn build_aggregate_error(
-    constructor: Option<Value>,
     errors: &ArrayRef,
+    constructor: Option<Value>,
     env: &mut crate::context::Context<'_>,
 ) -> Value {
     let errors_value = Value::array(errors.clone());
@@ -133,15 +109,15 @@ fn build_aggregate_error(
             .error_constructor(crate::context::ErrorKind::AggregateError)
             .map(Value::function)
     });
-    if let Some(constructor) = constructor {
-        if let Ok(value) = crate::construct_function(
+    if let Some(constructor) = constructor
+        && let Ok(value) = crate::construct_function(
             constructor.clone(),
             constructor,
             vec![errors_value.clone(), message.clone()],
             env,
-        ) {
-            return value;
-        }
+        )
+    {
+        return value;
     }
 
     let object = ObjectRef::new_ordered(

@@ -7,17 +7,14 @@ mod legacy;
 mod mutation;
 mod value;
 
+use accessors::{DateGetter, fast_date_get};
 pub(crate) use accessors::{
-    fast_date_get_time, fast_date_get_timezone_offset, fast_date_get_utc_date,
-    fast_date_get_utc_day, fast_date_get_utc_full_year, fast_date_get_utc_hours,
-    fast_date_get_utc_milliseconds, fast_date_get_utc_minutes, fast_date_get_utc_month,
-    fast_date_get_utc_seconds, fast_date_get_year, native_date_prototype_get_time,
-    native_date_prototype_get_timezone_offset, native_date_prototype_get_utc_date,
-    native_date_prototype_get_utc_day, native_date_prototype_get_utc_full_year,
-    native_date_prototype_get_utc_hours, native_date_prototype_get_utc_milliseconds,
-    native_date_prototype_get_utc_minutes, native_date_prototype_get_utc_month,
-    native_date_prototype_get_utc_seconds, native_date_prototype_get_year,
-    native_date_prototype_value_of,
+    native_date_prototype_get_time, native_date_prototype_get_timezone_offset,
+    native_date_prototype_get_utc_date, native_date_prototype_get_utc_day,
+    native_date_prototype_get_utc_full_year, native_date_prototype_get_utc_hours,
+    native_date_prototype_get_utc_milliseconds, native_date_prototype_get_utc_minutes,
+    native_date_prototype_get_utc_month, native_date_prototype_get_utc_seconds,
+    native_date_prototype_get_year, native_date_prototype_value_of,
 };
 pub(crate) use constructor::{
     fast_construct_date_from_number, fast_date_utc, native_date, native_date_now,
@@ -31,10 +28,10 @@ pub(crate) use format::{
     native_date_prototype_to_time_string, native_date_prototype_to_utc_string,
 };
 pub(crate) use install::install_date;
+use mutation::{
+    fast_date_set_time, fast_date_set_year, fast_set_utc_date_fields, fast_set_utc_time_fields,
+};
 pub(crate) use mutation::{
-    fast_date_set_time, fast_date_set_utc_date, fast_date_set_utc_full_year,
-    fast_date_set_utc_hours, fast_date_set_utc_milliseconds, fast_date_set_utc_minutes,
-    fast_date_set_utc_month, fast_date_set_utc_seconds, fast_date_set_year,
     native_date_prototype_set_time, native_date_prototype_set_utc_date,
     native_date_prototype_set_utc_full_year, native_date_prototype_set_utc_hours,
     native_date_prototype_set_utc_milliseconds, native_date_prototype_set_utc_minutes,
@@ -59,31 +56,37 @@ pub(crate) fn try_fast_date_native(
         NativeFunction::DateNow => native_date_now().ok(),
         NativeFunction::DateUtc => fast_date_utc(argument_values),
         NativeFunction::DatePrototypeGetTime | NativeFunction::DatePrototypeValueOf => {
-            fast_date_get_time(this_value.as_object()?)
+            fast_date_get(this_value.as_object()?, DateGetter::Time)
         }
         NativeFunction::DatePrototypeGetTimezoneOffset => {
-            fast_date_get_timezone_offset(this_value.as_object()?)
+            fast_date_get(this_value.as_object()?, DateGetter::TimezoneOffset)
         }
-        NativeFunction::DatePrototypeGetYear => fast_date_get_year(this_value.as_object()?),
-        NativeFunction::DatePrototypeGetUtcDate => fast_date_get_utc_date(this_value.as_object()?),
-        NativeFunction::DatePrototypeGetUtcDay => fast_date_get_utc_day(this_value.as_object()?),
+        NativeFunction::DatePrototypeGetYear => {
+            fast_date_get(this_value.as_object()?, DateGetter::Year)
+        }
+        NativeFunction::DatePrototypeGetUtcDate => {
+            fast_date_get(this_value.as_object()?, DateGetter::UtcDate)
+        }
+        NativeFunction::DatePrototypeGetUtcDay => {
+            fast_date_get(this_value.as_object()?, DateGetter::UtcDay)
+        }
         NativeFunction::DatePrototypeGetUtcFullYear => {
-            fast_date_get_utc_full_year(this_value.as_object()?)
+            fast_date_get(this_value.as_object()?, DateGetter::UtcFullYear)
         }
         NativeFunction::DatePrototypeGetUtcHours => {
-            fast_date_get_utc_hours(this_value.as_object()?)
+            fast_date_get(this_value.as_object()?, DateGetter::UtcHours)
         }
         NativeFunction::DatePrototypeGetUtcMilliseconds => {
-            fast_date_get_utc_milliseconds(this_value.as_object()?)
+            fast_date_get(this_value.as_object()?, DateGetter::UtcMilliseconds)
         }
         NativeFunction::DatePrototypeGetUtcMinutes => {
-            fast_date_get_utc_minutes(this_value.as_object()?)
+            fast_date_get(this_value.as_object()?, DateGetter::UtcMinutes)
         }
         NativeFunction::DatePrototypeGetUtcMonth => {
-            fast_date_get_utc_month(this_value.as_object()?)
+            fast_date_get(this_value.as_object()?, DateGetter::UtcMonth)
         }
         NativeFunction::DatePrototypeGetUtcSeconds => {
-            fast_date_get_utc_seconds(this_value.as_object()?)
+            fast_date_get(this_value.as_object()?, DateGetter::UtcSeconds)
         }
         NativeFunction::DatePrototypeSetTime => {
             fast_date_set_time(this_value.as_object()?, argument_values)
@@ -92,25 +95,25 @@ pub(crate) fn try_fast_date_native(
             fast_date_set_year(this_value.as_object()?, argument_values)
         }
         NativeFunction::DatePrototypeSetUtcFullYear => {
-            fast_date_set_utc_full_year(this_value.as_object()?, argument_values)
+            fast_set_utc_date_fields(this_value.as_object()?, argument_values, 0)
         }
         NativeFunction::DatePrototypeSetUtcMonth => {
-            fast_date_set_utc_month(this_value.as_object()?, argument_values)
+            fast_set_utc_date_fields(this_value.as_object()?, argument_values, 1)
         }
         NativeFunction::DatePrototypeSetUtcDate => {
-            fast_date_set_utc_date(this_value.as_object()?, argument_values)
+            fast_set_utc_date_fields(this_value.as_object()?, argument_values, 2)
         }
         NativeFunction::DatePrototypeSetUtcHours => {
-            fast_date_set_utc_hours(this_value.as_object()?, argument_values)
+            fast_set_utc_time_fields(this_value.as_object()?, argument_values, 0)
         }
         NativeFunction::DatePrototypeSetUtcMinutes => {
-            fast_date_set_utc_minutes(this_value.as_object()?, argument_values)
+            fast_set_utc_time_fields(this_value.as_object()?, argument_values, 1)
         }
         NativeFunction::DatePrototypeSetUtcSeconds => {
-            fast_date_set_utc_seconds(this_value.as_object()?, argument_values)
+            fast_set_utc_time_fields(this_value.as_object()?, argument_values, 2)
         }
         NativeFunction::DatePrototypeSetUtcMilliseconds => {
-            fast_date_set_utc_milliseconds(this_value.as_object()?, argument_values)
+            fast_set_utc_time_fields(this_value.as_object()?, argument_values, 3)
         }
         NativeFunction::DatePrototypeToISOString => {
             fast_date_to_iso_string(this_value.as_object()?)
