@@ -1072,13 +1072,20 @@ impl ObjectRef {
     /// callers check for it first.
     #[inline]
     pub(crate) fn own_property_enumerable_js(&self, key: &crate::JsString) -> Option<bool> {
-        if self.0.flag(flags::LAZY_BUILTINS) {
-            self.ensure_lazy_builtin_js_key(key);
-        }
-        if self.0.flag(flags::STRING_INDICES) && self.virtual_index_property_js(key).is_some() {
+        const SPECIAL_MASK: u16 = flags::STRING_INDICES | flags::LAZY_BUILTINS;
+        if (self.0.flags.get() & SPECIAL_MASK) != 0 && self.check_special_enumerable_js(key) {
             return Some(true);
         }
         self.0.properties.borrow().is_enumerable_js_string(key)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn check_special_enumerable_js(&self, key: &crate::JsString) -> bool {
+        if self.0.flag(flags::LAZY_BUILTINS) {
+            self.ensure_lazy_builtin_js_key(key);
+        }
+        self.0.flag(flags::STRING_INDICES) && self.virtual_index_property_js(key).is_some()
     }
 
     pub(crate) fn set_module_namespace_bindings(&self, bindings: ModuleNamespaceBindings) {

@@ -191,6 +191,18 @@ impl ObjectRef {
         Some(result)
     }
     pub(crate) fn own_property(&self, key: &str) -> Option<Property> {
+        const SPECIAL_MASK: u16 = super::flags::MODULE_NAMESPACE
+            | super::flags::STRING_INDICES
+            | super::flags::LAZY_BUILTINS;
+        if (self.0.flags.get() & SPECIAL_MASK) != 0 {
+            return self.own_property_special(key);
+        }
+        self.0.properties.borrow().get_text(key)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn own_property_special(&self, key: &str) -> Option<Property> {
         if self.0.flag(super::flags::LAZY_BUILTINS) {
             self.ensure_lazy_builtin_key(key);
         }
@@ -211,7 +223,20 @@ impl ObjectRef {
         }
         Some(property)
     }
+
     pub(crate) fn own_property_js(&self, key: &crate::JsString) -> Option<Property> {
+        const SPECIAL_MASK: u16 = super::flags::MODULE_NAMESPACE
+            | super::flags::STRING_INDICES
+            | super::flags::LAZY_BUILTINS;
+        if (self.0.flags.get() & SPECIAL_MASK) != 0 {
+            return self.own_property_js_special(key);
+        }
+        self.0.properties.borrow().get_js_string(key)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn own_property_js_special(&self, key: &crate::JsString) -> Option<Property> {
         if self.0.flag(super::flags::LAZY_BUILTINS) {
             self.ensure_lazy_builtin_js_key(key);
         }
@@ -246,20 +271,55 @@ impl ObjectRef {
     ) -> OwnDataPropertyWrite {
         self.write_existing_own_data_property_js_if(key, value, |_| true)
     }
+    #[cold]
+    #[inline(never)]
+    fn check_special_existing_write(&self, key: &str) -> Option<OwnDataPropertyWrite> {
+        if self.0.flag(super::flags::LAZY_BUILTINS) {
+            self.ensure_lazy_builtin_key(key);
+        }
+        if self.0.flag(super::flags::MODULE_NAMESPACE) || self.is_array_prototype_exotic() {
+            return Some(OwnDataPropertyWrite::NeedsSlowPath);
+        }
+        if self.0.flag(super::flags::STRING_INDICES) && self.virtual_index_property(key).is_some() {
+            return Some(OwnDataPropertyWrite::ReadOnly);
+        }
+        None
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn check_special_existing_write_js(
+        &self,
+        key: &crate::JsString,
+    ) -> Option<OwnDataPropertyWrite> {
+        if self.0.flag(super::flags::LAZY_BUILTINS) {
+            self.ensure_lazy_builtin_js_key(key);
+        }
+        if self.0.flag(super::flags::MODULE_NAMESPACE) || self.is_array_prototype_exotic() {
+            return Some(OwnDataPropertyWrite::NeedsSlowPath);
+        }
+        if self.0.flag(super::flags::STRING_INDICES)
+            && self.virtual_index_property_js(key).is_some()
+        {
+            return Some(OwnDataPropertyWrite::ReadOnly);
+        }
+        None
+    }
+
     pub(crate) fn write_existing_own_data_property_if(
         &self,
         key: &str,
         value: &Value,
         guard: impl FnOnce(&Value) -> bool,
     ) -> OwnDataPropertyWrite {
-        if self.0.flag(super::flags::LAZY_BUILTINS) {
-            self.ensure_lazy_builtin_key(key);
-        }
-        if self.0.flag(super::flags::MODULE_NAMESPACE) || self.is_array_prototype_exotic() {
-            return OwnDataPropertyWrite::NeedsSlowPath;
-        }
-        if self.0.flag(super::flags::STRING_INDICES) && self.virtual_index_property(key).is_some() {
-            return OwnDataPropertyWrite::ReadOnly;
+        const SPECIAL_MASK: u16 = super::flags::LAZY_BUILTINS
+            | super::flags::MODULE_NAMESPACE
+            | super::flags::ARRAY_PROTOTYPE
+            | super::flags::STRING_INDICES;
+        if (self.0.flags.get() & SPECIAL_MASK) != 0
+            && let Some(early) = self.check_special_existing_write(key)
+        {
+            return early;
         }
         self.0
             .properties
@@ -272,16 +332,14 @@ impl ObjectRef {
         value: &Value,
         guard: impl FnOnce(&Value) -> bool,
     ) -> OwnDataPropertyWrite {
-        if self.0.flag(super::flags::LAZY_BUILTINS) {
-            self.ensure_lazy_builtin_js_key(key);
-        }
-        if self.0.flag(super::flags::MODULE_NAMESPACE) || self.is_array_prototype_exotic() {
-            return OwnDataPropertyWrite::NeedsSlowPath;
-        }
-        if self.0.flag(super::flags::STRING_INDICES)
-            && self.virtual_index_property_js(key).is_some()
+        const SPECIAL_MASK: u16 = super::flags::LAZY_BUILTINS
+            | super::flags::MODULE_NAMESPACE
+            | super::flags::ARRAY_PROTOTYPE
+            | super::flags::STRING_INDICES;
+        if (self.0.flags.get() & SPECIAL_MASK) != 0
+            && let Some(early) = self.check_special_existing_write_js(key)
         {
-            return OwnDataPropertyWrite::ReadOnly;
+            return early;
         }
         self.0
             .properties
@@ -309,10 +367,8 @@ impl ObjectRef {
         true
     }
     pub(crate) fn delete_own_property(&self, key: &str) -> bool {
-        if self.0.flag(super::flags::LAZY_BUILTINS) {
-            self.ensure_lazy_builtin_key(key);
-        }
-        if self.0.flag(super::flags::STRING_INDICES) && self.virtual_index_property(key).is_some() {
+        const SPECIAL_MASK: u16 = super::flags::LAZY_BUILTINS | super::flags::STRING_INDICES;
+        if (self.0.flags.get() & SPECIAL_MASK) != 0 && self.decline_special_delete(key) {
             return false;
         }
         let Some(lease) = self.domain().find(key) else {
@@ -320,19 +376,34 @@ impl ObjectRef {
         };
         self.delete_key(&lease)
     }
-    pub(crate) fn delete_own_property_js(&self, key: &crate::JsString) -> bool {
+
+    #[cold]
+    #[inline(never)]
+    fn decline_special_delete(&self, key: &str) -> bool {
         if self.0.flag(super::flags::LAZY_BUILTINS) {
-            self.ensure_lazy_builtin_js_key(key);
+            self.ensure_lazy_builtin_key(key);
         }
-        if self.0.flag(super::flags::STRING_INDICES)
-            && self.virtual_index_property_js(key).is_some()
-        {
+        self.0.flag(super::flags::STRING_INDICES) && self.virtual_index_property(key).is_some()
+    }
+
+    pub(crate) fn delete_own_property_js(&self, key: &crate::JsString) -> bool {
+        const SPECIAL_MASK: u16 = super::flags::LAZY_BUILTINS | super::flags::STRING_INDICES;
+        if (self.0.flags.get() & SPECIAL_MASK) != 0 && self.decline_special_delete_js(key) {
             return false;
         }
         let Some(lease) = key.property_key_lease(&self.domain()) else {
             return true;
         };
         self.delete_key(&lease)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn decline_special_delete_js(&self, key: &crate::JsString) -> bool {
+        if self.0.flag(super::flags::LAZY_BUILTINS) {
+            self.ensure_lazy_builtin_js_key(key);
+        }
+        self.0.flag(super::flags::STRING_INDICES) && self.virtual_index_property_js(key).is_some()
     }
     pub(crate) fn delete_own_symbol_property(&self, symbol: &ObjectRef) -> bool {
         let Some(lease) = self.domain().find_symbol(symbol) else {

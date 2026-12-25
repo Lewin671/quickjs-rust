@@ -24,19 +24,34 @@ pub(crate) enum PolySharedMatch {
 
 impl ObjectRef {
     pub(crate) fn own_data_property_read(&self, key: &str) -> OwnDataPropertyRead {
+        const SPECIAL_MASK: u16 = super::flags::MODULE_NAMESPACE
+            | super::flags::STRING_INDICES
+            | super::flags::LAZY_BUILTINS;
+        if (self.0.flags.get() & SPECIAL_MASK) != 0
+            && let Some(special) = self.check_special_own_data_read(key)
+        {
+            return special;
+        }
+        self.0.properties.borrow().own_data_read(key)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn check_special_own_data_read(&self, key: &str) -> Option<OwnDataPropertyRead> {
         if self.0.flag(super::flags::LAZY_BUILTINS) {
             self.ensure_lazy_builtin_key(key);
         }
         if self.0.flag(super::flags::MODULE_NAMESPACE) {
-            return OwnDataPropertyRead::NeedsSlowPath;
+            return Some(OwnDataPropertyRead::NeedsSlowPath);
         }
         if self.0.flag(super::flags::STRING_INDICES)
             && let Some(property) = self.virtual_index_property(key)
         {
-            return OwnDataPropertyRead::Data(property.value);
+            return Some(OwnDataPropertyRead::Data(property.value));
         }
-        self.0.properties.borrow().own_data_read(key)
+        None
     }
+
     #[inline]
     pub(crate) fn own_data_property_read_string(
         &self,
@@ -45,19 +60,10 @@ impl ObjectRef {
         const SPECIAL_MASK: u16 = super::flags::MODULE_NAMESPACE
             | super::flags::STRING_INDICES
             | super::flags::LAZY_BUILTINS;
-        let flags = self.0.flags.get();
-        if (flags & SPECIAL_MASK) != 0 {
-            if (flags & super::flags::LAZY_BUILTINS) != 0 {
-                self.ensure_lazy_builtin_js_key(key);
-            }
-            if (flags & super::flags::MODULE_NAMESPACE) != 0 {
-                return OwnDataPropertyRead::NeedsSlowPath;
-            }
-            if (flags & super::flags::STRING_INDICES) != 0
-                && let Some(property) = self.virtual_index_property_js(key)
-            {
-                return OwnDataPropertyRead::Data(property.value);
-            }
+        if (self.0.flags.get() & SPECIAL_MASK) != 0
+            && let Some(special) = self.check_special_own_data_read_string(key)
+        {
+            return special;
         }
         let store = self.0.properties.borrow();
         if store.is_empty() {
@@ -67,6 +73,26 @@ impl ObjectRef {
             return OwnDataPropertyRead::Missing;
         };
         store.read_data_slot_by_id(key_id).0
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn check_special_own_data_read_string(
+        &self,
+        key: &crate::JsString,
+    ) -> Option<OwnDataPropertyRead> {
+        if self.0.flag(super::flags::LAZY_BUILTINS) {
+            self.ensure_lazy_builtin_js_key(key);
+        }
+        if self.0.flag(super::flags::MODULE_NAMESPACE) {
+            return Some(OwnDataPropertyRead::NeedsSlowPath);
+        }
+        if self.0.flag(super::flags::STRING_INDICES)
+            && let Some(property) = self.virtual_index_property_js(key)
+        {
+            return Some(OwnDataPropertyRead::Data(property.value));
+        }
+        None
     }
 
     #[cold]
@@ -176,17 +202,25 @@ impl ObjectRef {
         true
     }
     pub(crate) fn own_data_slot(&self, key: &str) -> Option<usize> {
-        if self.0.flag(super::flags::LAZY_BUILTINS) {
-            self.ensure_lazy_builtin_key(key);
-        }
-        if self.0.flag(super::flags::MODULE_NAMESPACE) || self.virtual_index_property(key).is_some()
-        {
+        const SPECIAL_MASK: u16 = super::flags::MODULE_NAMESPACE
+            | super::flags::STRING_INDICES
+            | super::flags::LAZY_BUILTINS;
+        if (self.0.flags.get() & SPECIAL_MASK) != 0 && self.decline_special_own_data_slot(key) {
             return None;
         }
         let store = self.0.properties.borrow();
         store
             .data_slot(&store.domain().find(key)?)
             .expect("own domain")
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn decline_special_own_data_slot(&self, key: &str) -> bool {
+        if self.0.flag(super::flags::LAZY_BUILTINS) {
+            self.ensure_lazy_builtin_key(key);
+        }
+        self.0.flag(super::flags::MODULE_NAMESPACE) || self.virtual_index_property(key).is_some()
     }
     pub(crate) fn any_storage_data_slot(&self, key: &str) -> Option<usize> {
         self.own_data_slot(key)
