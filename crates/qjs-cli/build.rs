@@ -29,16 +29,23 @@ fn main() {
     let order = manifest_dir.join(filename);
     println!("cargo:rerun-if-changed={}", order.display());
     match env::var("CARGO_CFG_TARGET_OS").as_deref() {
-        Ok("macos") if order.is_file() => {
-            if env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64") {
-                // ld can move __text's start when the order changes. Page alignment
-                // makes the pin's starting offset independent of the previous link.
-                println!("cargo:rustc-link-arg-bin=qjs=-Wl,-sectalign,__TEXT,__text,1000");
+        Ok("macos") => {
+            // Reserve a 16 MiB main-thread stack in LC_MAIN so the CLI can run
+            // directly on the main thread without spawning a worker thread
+            // while still fitting the 12 MiB JS stack budget even under lower
+            // `ulimit -s` limits.
+            println!("cargo:rustc-link-arg-bin=qjs=-Wl,-stack_size,0x1000000");
+            if order.is_file() {
+                if env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64") {
+                    // ld can move __text's start when the order changes. Page alignment
+                    // makes the pin's starting offset independent of the previous link.
+                    println!("cargo:rustc-link-arg-bin=qjs=-Wl,-sectalign,__TEXT,__text,1000");
+                }
+                println!(
+                    "cargo:rustc-link-arg-bin=qjs=-Wl,-order_file,{}",
+                    order.display()
+                );
             }
-            println!(
-                "cargo:rustc-link-arg-bin=qjs=-Wl,-order_file,{}",
-                order.display()
-            );
         }
         Ok("linux") => {
             let elf_script = manifest_dir.join("hot-sections-elf.ld");

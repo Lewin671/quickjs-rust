@@ -18,6 +18,7 @@ use qjs_runtime::{
     module_specifier_code_units, module_specifier_to_utf8_lossy,
 };
 
+#[cfg(any(not(target_os = "macos"), test))]
 const CLI_THREAD_STACK_BYTES: usize = 16 * 1024 * 1024;
 
 const CLI_RUNTIME_OPTIONS: RuntimeOptions = RuntimeOptions {
@@ -62,21 +63,24 @@ Options:
     )
 }
 
+enum CliAction {
+    ExitOk,
+    Repl(HostOptions),
+    Module {
+        file: String,
+        prelude_path: Option<String>,
+        options: HostOptions,
+    },
+    Script {
+        source: String,
+        script_args: Vec<String>,
+        referrer: String,
+        options: HostOptions,
+    },
+}
+
 fn main() -> ExitCode {
-    let result = std::thread::Builder::new()
-        .name("qjs-main".into())
-        .stack_size(CLI_THREAD_STACK_BYTES)
-        .spawn(run)
-        .map_err(|error| CliError {
-            message: format!("failed to spawn qjs-main thread: {error}"),
-        })
-        .and_then(|handle| {
-            handle.join().unwrap_or_else(|_| {
-                Err(CliError {
-                    message: "qjs-main thread panicked".to_owned(),
-                })
-            })
-        });
+    let result = parse_cli_args().and_then(run_action);
     allocator::report_counters();
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -85,6 +89,87 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn run_action(action: CliAction) -> Result<(), CliError> {
+    if matches!(action, CliAction::ExitOk) {
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // `build.rs` links `qjs` with `-Wl,-stack_size,0x1000000` (16 MiB),
+        // so the main thread already satisfies `CLI_RUNTIME_OPTIONS`.
+        execute(action)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        std::thread::Builder::new()
+            .name("qjs-main".into())
+            .stack_size(CLI_THREAD_STACK_BYTES)
+            .spawn(move || execute(action))
+            .map_err(|error| CliError {
+                message: format!("failed to spawn qjs-main thread: {error}"),
+            })
+            .and_then(|handle| {
+                handle.join().unwrap_or_else(|_| {
+                    Err(CliError {
+                        message: "qjs-main thread panicked".to_owned(),
+                    })
+                })
+            })
+    }
+}
+
+fn execute(action: CliAction) -> Result<(), CliError> {
+    match action {
+        CliAction::ExitOk => Ok(()),
+        CliAction::Repl(options) => run_repl(options),
+        CliAction::Module {
+            file,
+            prelude_path,
+            options,
+        } => run_module_with_teardown(
+            &file,
+            prelude_path.as_deref(),
+            options,
+            !cfg!(feature = "alloc-counters"),
+        ),
+        CliAction::Script {
+            source,
+            script_args,
+            referrer,
+            options,
+        } => run_one_shot_script(&source, &script_args, &referrer, options),
+    }
+}
+
+fn run_one_shot_script(
+    source: &str,
+    script_args: &[String],
+    referrer: &str,
+    options: HostOptions,
+) -> Result<(), CliError> {
+    let (runtime, result) = eval_script_in_runtime(source, script_args, referrer, options);
+    let formatted = match result {
+        Ok(value) => Ok(format_value(&value, options.raw_output)),
+        Err(error) if options.test262_error_format => Err(format_test262_error(error)),
+        Err(error) => Err(CliError {
+            message: error.host_message(),
+        }),
+    };
+    if let Ok(line) = &formatted {
+        println!("{line}");
+        report_execution_counters();
+    }
+    let _ = io::stdout().flush();
+    if !cfg!(feature = "alloc-counters") {
+        // One-shot CLI process exits immediately: skip orphan Bacon-Rajan
+        // cycle-GC teardown over built-in realms and let the OS reclaim
+        // process memory. Library callers, unit tests, agent runs, and
+        // `alloc-counters` builds still run full `Runtime::drop`.
+        std::mem::forget(runtime);
+    }
+    formatted.map(|_| ())
 }
 
 #[derive(Debug)]
@@ -101,7 +186,7 @@ struct HostOptions {
     agent_cannot_block: bool,
 }
 
-fn run() -> Result<(), CliError> {
+fn parse_cli_args() -> Result<CliAction, CliError> {
     let command = command_name();
     let mut args = env::args().skip(1).collect::<Vec<_>>().into_iter();
     let mut options = HostOptions::default();
@@ -117,11 +202,11 @@ fn run() -> Result<(), CliError> {
             }
             Some("-h" | "--help") => {
                 print!("{}", help(&command));
-                return Ok(());
+                return Ok(CliAction::ExitOk);
             }
             Some("-V" | "--version") => {
                 println!("{command} {}", env!("CARGO_PKG_VERSION"));
-                return Ok(());
+                return Ok(CliAction::ExitOk);
             }
             Some("--error-format=test262") => {
                 options.test262_error_format = true;
@@ -176,7 +261,7 @@ fn run() -> Result<(), CliError> {
                 message: "--interactive does not accept a file or -e source".to_owned(),
             });
         }
-        return run_repl(options);
+        return Ok(CliAction::Repl(options));
     }
 
     let Some(first) = args.next() else {
@@ -185,11 +270,15 @@ fn run() -> Result<(), CliError> {
                 message: usage(&command),
             });
         }
-        return run_repl(options);
+        return Ok(CliAction::Repl(options));
     };
 
     if module_mode {
-        return run_module(&first, prelude_path.as_deref(), options);
+        return Ok(CliAction::Module {
+            file: first,
+            prelude_path,
+            options,
+        });
     }
 
     let (source, script_args, referrer) = if first == "-e" {
@@ -211,17 +300,12 @@ fn run() -> Result<(), CliError> {
         (source, script_args, referrer)
     };
 
-    let result = eval_script(&source, &script_args, &referrer, options);
-    let value = if options.test262_error_format {
-        result.map_err(format_test262_error)?
-    } else {
-        result.map_err(|error| CliError {
-            message: error.host_message(),
-        })?
-    };
-    println!("{}", format_value(&value, options.raw_output));
-    report_execution_counters();
-    Ok(())
+    Ok(CliAction::Script {
+        source,
+        script_args,
+        referrer,
+        options,
+    })
 }
 
 /// Prints the runtime's execution counters to stderr, so a diagnostic build can
@@ -248,29 +332,48 @@ fn command_name() -> String {
         .unwrap_or_else(|| "qjs".to_owned())
 }
 
+fn eval_script_in_runtime(
+    source: &str,
+    script_args: &[String],
+    referrer: &str,
+    options: HostOptions,
+) -> (Option<Runtime>, Result<Value, EvalError>) {
+    #[cfg(feature = "agents")]
+    if options.agent_mode {
+        return (
+            None,
+            qjs_runtime::eval_classified_with_resolver_in_agent(
+                source,
+                referrer,
+                Box::new(FsResolver),
+                !options.agent_cannot_block,
+            ),
+        );
+    }
+    let _ = (options.agent_mode, options.agent_cannot_block);
+    let runtime = match Runtime::with_options(CLI_RUNTIME_OPTIONS) {
+        Ok(runtime) => runtime,
+        Err(message) => return (None, Err(EvalError::runtime_message(message))),
+    };
+    let result = {
+        let realm = runtime.main_realm();
+        if options.test262_host {
+            realm.install_test262_host();
+        }
+        realm.set_script_args(script_args);
+        realm.eval_with_resolver(source, referrer, Box::new(FsResolver))
+    };
+    (Some(runtime), result)
+}
+
+#[cfg(test)]
 fn eval_script(
     source: &str,
     script_args: &[String],
     referrer: &str,
     options: HostOptions,
 ) -> Result<Value, EvalError> {
-    #[cfg(feature = "agents")]
-    if options.agent_mode {
-        return qjs_runtime::eval_classified_with_resolver_in_agent(
-            source,
-            referrer,
-            Box::new(FsResolver),
-            !options.agent_cannot_block,
-        );
-    }
-    let _ = (options.agent_mode, options.agent_cannot_block);
-    let runtime = Runtime::with_options(CLI_RUNTIME_OPTIONS).map_err(EvalError::runtime_message)?;
-    let realm = runtime.main_realm();
-    if options.test262_host {
-        realm.install_test262_host();
-    }
-    realm.set_script_args(script_args);
-    realm.eval_with_resolver(source, referrer, Box::new(FsResolver))
+    eval_script_in_runtime(source, script_args, referrer, options).1
 }
 
 fn run_repl(options: HostOptions) -> Result<(), CliError> {
@@ -346,10 +449,20 @@ fn io_error(error: io::Error) -> CliError {
     }
 }
 
+#[cfg(test)]
 fn run_module(
     file: &str,
     prelude_path: Option<&str>,
     options: HostOptions,
+) -> Result<(), CliError> {
+    run_module_with_teardown(file, prelude_path, options, false)
+}
+
+fn run_module_with_teardown(
+    file: &str,
+    prelude_path: Option<&str>,
+    options: HostOptions,
+    skip_teardown: bool,
 ) -> Result<(), CliError> {
     let source = fs::read_to_string(file).map_err(|error| CliError {
         message: format!("failed to read `{file}`: {error}"),
@@ -364,18 +477,25 @@ fn run_module(
         .map(|path| path.to_string_lossy().into_owned())
         .unwrap_or_else(|_| file.to_owned());
     let runtime = cli_runtime()?;
-    let realm = runtime.main_realm();
-    if options.test262_host {
-        realm.install_test262_host();
-    }
-    let result = realm.eval_module(prelude.as_deref(), &source, &root_key, Box::new(FsResolver));
-    match result {
+    let result = {
+        let realm = runtime.main_realm();
+        if options.test262_host {
+            realm.install_test262_host();
+        }
+        realm.eval_module(prelude.as_deref(), &source, &root_key, Box::new(FsResolver))
+    };
+    let outcome = match result {
         Ok(_) => Ok(()),
         Err(error) if options.test262_error_format => Err(format_test262_error(error)),
         Err(error) => Err(CliError {
             message: error.host_message(),
         }),
+    };
+    if skip_teardown {
+        let _ = io::stdout().flush();
+        std::mem::forget(runtime);
     }
+    outcome
 }
 
 struct FsResolver;
