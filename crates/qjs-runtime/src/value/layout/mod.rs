@@ -84,6 +84,14 @@ pub(crate) const MAX_LAYOUT_SLOT: u32 = 0x1fff_ffff;
 const _: () = assert!(DICTIONARY_WIDTH <= MAX_LAYOUT_SLOT as usize);
 const DICTIONARY_EDITS: u64 = 32;
 
+/// Sorts `(index_or_order, slot_position)` pairs in ascending key order.
+/// Shared across layout enumeration and order compaction so `core::slice::sort`
+/// is monomorphized once for `(u32, usize)` instead of per closure call site.
+#[inline(never)]
+pub(super) fn sort_order_positions(items: &mut [(u32, usize)]) {
+    items.sort_unstable();
+}
+
 /// Descriptor kind and flags live on the layout, never in data slots.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct Attributes(u16);
@@ -364,10 +372,10 @@ impl NamedStore {
             }
         }
         if indices.len() > 1 {
-            indices.sort_unstable_by_key(|(index, _)| *index);
+            sort_order_positions(&mut indices);
         }
         if self.layout.dictionary && strings.len() > 1 {
-            strings.sort_unstable_by_key(|(order, _)| *order);
+            sort_order_positions(&mut strings);
         }
         for (_, pos) in indices {
             let entry = entries[pos];
@@ -389,16 +397,37 @@ impl NamedStore {
     pub(crate) fn key_enumerability(&self) -> Vec<(KeyLease, bool)> {
         let keys = self.layout.keys();
         let fields = self.layout.entries();
-        let mut entries: Vec<_> = keys.iter().zip(fields.iter()).collect();
-        entries.sort_unstable_by_key(|(key, entry)| match key.array_index() {
-            Some(index) => (0, index),
-            None if key.symbol().is_none() => (1, entry.order),
-            None => (2, entry.order),
-        });
-        entries
-            .into_iter()
-            .map(|(key, entry)| (key.clone(), entry.attrs.has(Attributes::ENUMERABLE)))
-            .collect()
+        let mut indices: Vec<(u32, usize)> = Vec::new();
+        let mut strings: Vec<(u32, usize)> = Vec::new();
+        let mut symbols: Vec<(u32, usize)> = Vec::new();
+        for (pos, (key, entry)) in keys.iter().zip(fields.iter()).enumerate() {
+            if let Some(index) = key.array_index() {
+                indices.push((index, pos));
+            } else if key.symbol().is_none() {
+                strings.push((entry.order, pos));
+            } else {
+                symbols.push((entry.order, pos));
+            }
+        }
+        if indices.len() > 1 {
+            sort_order_positions(&mut indices);
+        }
+        if self.layout.dictionary {
+            if strings.len() > 1 {
+                sort_order_positions(&mut strings);
+            }
+            if symbols.len() > 1 {
+                sort_order_positions(&mut symbols);
+            }
+        }
+        let mut out = Vec::with_capacity(keys.len());
+        for (_, pos) in indices.into_iter().chain(strings).chain(symbols) {
+            out.push((
+                keys[pos].clone(),
+                fields[pos].attrs.has(Attributes::ENUMERABLE),
+            ));
+        }
+        out
     }
     fn verify_slot(&self, position: usize) {
         #[cfg(debug_assertions)]
@@ -424,29 +453,36 @@ impl NamedStore {
         let _ = position;
     }
     pub(crate) fn keys(&self) -> Vec<KeyLease> {
-        let mut indices = Vec::new();
-        let mut strings = Vec::new();
-        let mut symbols = Vec::new();
-        for (key, entry) in self.layout.keys().iter().zip(self.layout.entries().iter()) {
+        let keys = self.layout.keys();
+        let entries = self.layout.entries();
+        let mut indices: Vec<(u32, usize)> = Vec::new();
+        let mut strings: Vec<(u32, usize)> = Vec::new();
+        let mut symbols: Vec<(u32, usize)> = Vec::new();
+        for (pos, (key, entry)) in keys.iter().zip(entries.iter()).enumerate() {
             if let Some(index) = key.array_index() {
-                indices.push((index, key.clone()));
+                indices.push((index, pos));
             } else if key.symbol().is_some() {
-                symbols.push((entry.order, key.clone()));
+                symbols.push((entry.order, pos));
             } else {
-                strings.push((entry.order, key.clone()));
+                strings.push((entry.order, pos));
             }
         }
-        indices.sort_unstable_by_key(|(index, _)| *index);
-        if self.layout.dictionary {
-            strings.sort_unstable_by_key(|(order, _)| *order);
-            symbols.sort_unstable_by_key(|(order, _)| *order);
+        if indices.len() > 1 {
+            sort_order_positions(&mut indices);
         }
-        indices
-            .into_iter()
-            .chain(strings)
-            .chain(symbols)
-            .map(|(_, key)| key)
-            .collect()
+        if self.layout.dictionary {
+            if strings.len() > 1 {
+                sort_order_positions(&mut strings);
+            }
+            if symbols.len() > 1 {
+                sort_order_positions(&mut symbols);
+            }
+        }
+        let mut out = Vec::with_capacity(keys.len());
+        for (_, pos) in indices.into_iter().chain(strings).chain(symbols) {
+            out.push(keys[pos].clone());
+        }
+        out
     }
     pub(crate) fn layout(&self) -> &Rc<Layout> {
         self.guard_layout()

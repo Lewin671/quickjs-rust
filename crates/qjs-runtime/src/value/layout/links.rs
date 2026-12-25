@@ -126,10 +126,10 @@ impl Layout {
             }
         }
         if indices.len() > 1 {
-            indices.sort_unstable_by_key(|(index, _)| *index);
+            sort_order_positions(&mut indices);
         }
         if self.dictionary && strings.len() > 1 {
-            strings.sort_unstable_by_key(|(order, _)| *order);
+            sort_order_positions(&mut strings);
         }
         let mut out = Vec::with_capacity(indices.len() + strings.len());
         for (_, pos) in indices {

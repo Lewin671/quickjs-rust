@@ -32,13 +32,19 @@ impl Layout {
     }
 
     fn allocate_order(&mut self) -> u32 {
+        let len = self.len;
         if self.private_data().next_order == u32::MAX {
-            let mut positions: Vec<_> = (0..self.len).collect();
-            positions.sort_unstable_by_key(|&position| self.private_data().entries[position].order);
-            for (order, position) in positions.into_iter().enumerate() {
-                self.private_data().entries[position].order = order as u32;
+            let mut ordered: Vec<(u32, usize)> = self.private_data().entries[..len]
+                .iter()
+                .enumerate()
+                .map(|(position, entry)| (entry.order, position))
+                .collect();
+            sort_order_positions(&mut ordered);
+            let data = self.private_data();
+            for (order, (_, position)) in ordered.into_iter().enumerate() {
+                data.entries[position].order = order as u32;
             }
-            self.private_data().next_order = self.len as u32;
+            data.next_order = len as u32;
         }
         let order = self.private_data().next_order;
         self.private_data().next_order = order

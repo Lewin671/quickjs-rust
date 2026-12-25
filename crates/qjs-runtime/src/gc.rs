@@ -949,28 +949,28 @@ impl<'a> GcVisitor<'a> {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     fn record_id(&mut self, raw_id: (u8, usize), make_node: impl FnOnce() -> GcNode) {
         let id = pack_gc_id(raw_id);
+        if self.record_id_existing(id) {
+            let node = make_node();
+            self.insert_discovered_id(id, node);
+        }
+    }
+
+    #[inline(never)]
+    fn record_id_existing(&mut self, id: GcId) -> bool {
         match &mut self.action {
             VisitorAction::Discover {
                 nodes, index_map, ..
-            } => match index_map.entry(id) {
-                std::collections::hash_map::Entry::Vacant(entry) => {
-                    let idx = nodes.len();
-                    entry.insert(idx);
-                    nodes.push(SnapshotEntry {
-                        identity: id,
-                        node: make_node(),
-                        in_degree: 1,
-                        trial_count: 0,
-                        marked: false,
-                    });
+            } => {
+                if let Some(&idx) = index_map.get(&id) {
+                    nodes[idx].in_degree += 1;
+                    false
+                } else {
+                    true
                 }
-                std::collections::hash_map::Entry::Occupied(entry) => {
-                    nodes[*entry.get()].in_degree += 1;
-                }
-            },
+            }
             VisitorAction::TrialDelete { nodes, index_map } => {
                 if let Some(&target_idx) = index_map.get(&id) {
                     debug_assert!(
@@ -980,6 +980,7 @@ impl<'a> GcVisitor<'a> {
                     );
                     nodes[target_idx].trial_count = nodes[target_idx].trial_count.saturating_sub(1);
                 }
+                false
             }
             VisitorAction::MarkStrong {
                 nodes,
@@ -992,7 +993,26 @@ impl<'a> GcVisitor<'a> {
                     nodes[target_idx].marked = true;
                     mark_queue.push_back(target_idx);
                 }
+                false
             }
+        }
+    }
+
+    #[inline(never)]
+    fn insert_discovered_id(&mut self, id: GcId, node: GcNode) {
+        if let VisitorAction::Discover {
+            nodes, index_map, ..
+        } = &mut self.action
+        {
+            let idx = nodes.len();
+            index_map.insert(id, idx);
+            nodes.push(SnapshotEntry {
+                identity: id,
+                node,
+                in_degree: 1,
+                trial_count: 0,
+                marked: false,
+            });
         }
     }
 

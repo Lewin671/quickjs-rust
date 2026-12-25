@@ -121,11 +121,21 @@ pub(crate) fn for_each_iterable_value_with_env<F>(
     value: Value,
     context: &str,
     env: &mut crate::context::Context<'_>,
-    visit: F,
+    mut visit: F,
 ) -> Result<(), RuntimeError>
 where
     F: FnMut(Value, &mut crate::context::Context<'_>) -> Result<(), RuntimeError>,
 {
+    for_each_iterable_value_dyn(value, context, env, &mut visit)
+}
+
+#[inline(never)]
+fn for_each_iterable_value_dyn(
+    value: Value,
+    context: &str,
+    env: &mut crate::context::Context<'_>,
+    visit: &mut dyn FnMut(Value, &mut crate::context::Context<'_>) -> Result<(), RuntimeError>,
+) -> Result<(), RuntimeError> {
     let Some(iterator_symbol) = symbol::iterator_symbol(env) else {
         return Err(RuntimeError {
             thrown: None,
@@ -134,7 +144,7 @@ where
     };
     let iterator_method =
         property_value_key(value.clone(), &PropertyKey::Symbol(iterator_symbol), env)?;
-    for_each_iterable_value_from_method_with_env(value, iterator_method, context, env, visit)
+    for_each_iterable_value_from_method_dyn(value, iterator_method, context, env, visit)
 }
 
 fn for_each_iterable_value_from_method_with_env<F>(
@@ -147,6 +157,17 @@ fn for_each_iterable_value_from_method_with_env<F>(
 where
     F: FnMut(Value, &mut crate::context::Context<'_>) -> Result<(), RuntimeError>,
 {
+    for_each_iterable_value_from_method_dyn(value, iterator_method, context, env, &mut visit)
+}
+
+#[inline(never)]
+fn for_each_iterable_value_from_method_dyn(
+    value: Value,
+    iterator_method: Value,
+    context: &str,
+    env: &mut crate::context::Context<'_>,
+    visit: &mut dyn FnMut(Value, &mut crate::context::Context<'_>) -> Result<(), RuntimeError>,
+) -> Result<(), RuntimeError> {
     if !crate::function::is_callable_value(&iterator_method) {
         return Err(RuntimeError {
             thrown: None,
