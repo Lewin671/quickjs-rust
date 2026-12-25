@@ -8,6 +8,7 @@ mod assignment;
 mod binary;
 mod helpers;
 mod import;
+mod object;
 mod pattern;
 mod primary;
 mod unary;

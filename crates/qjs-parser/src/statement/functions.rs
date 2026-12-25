@@ -221,10 +221,6 @@ impl Parser {
         body
     }
 
-    pub(crate) fn function_parameters(&mut self) -> Result<FunctionParams, ParseError> {
-        self.function_parameters_with_context(false, false)
-    }
-
     /// Parses a formal parameter list. Generator parameters parse with the
     /// surrounding yield context disabled so a `yield` in a default initializer
     /// is an early error rather than a yield expression; async parameters

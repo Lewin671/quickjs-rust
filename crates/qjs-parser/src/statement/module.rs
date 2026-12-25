@@ -434,7 +434,7 @@ impl Parser {
             return Ok((ImportAttributes::default(), false));
         }
         self.advance(); // `with`
-        self.expect_kind(TokenKind::LeftBrace)?;
+        self.expect(&TokenKind::LeftBrace)?;
         if self.match_kind(&TokenKind::RightBrace) {
             return Ok((ImportAttributes::default(), true));
         }
@@ -449,7 +449,7 @@ impl Parser {
                     span,
                 });
             }
-            self.expect_kind(TokenKind::Colon)?;
+            self.expect(&TokenKind::Colon)?;
             let value = self.expect_string_literal()?;
             if key == "type" {
                 module_type = Some(value.value);
@@ -460,7 +460,7 @@ impl Parser {
                 }
                 continue;
             }
-            self.expect_kind(TokenKind::RightBrace)?;
+            self.expect(&TokenKind::RightBrace)?;
             break;
         }
         Ok((ImportAttributes { module_type }, true))
@@ -475,18 +475,6 @@ impl Parser {
                 message: "expected an import attribute key".to_owned(),
                 span: token.span,
             }),
-        }
-    }
-
-    fn expect_kind(&mut self, kind: TokenKind) -> Result<(), ParseError> {
-        if self.match_kind(&kind) {
-            Ok(())
-        } else {
-            let token = self.peek().expect("parser should always have eof token");
-            Err(ParseError {
-                message: format!("expected {kind:?}"),
-                span: token.span,
-            })
         }
     }
 

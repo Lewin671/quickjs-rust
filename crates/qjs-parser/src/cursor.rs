@@ -98,11 +98,17 @@ impl Parser {
         if self.match_kind(kind) {
             Ok(())
         } else {
-            let token = self.peek().expect("parser should always have eof token");
-            Err(ParseError {
-                message: format!("expected `{kind:?}`"),
-                span: token.span,
-            })
+            Err(self.expected_token_error(kind))
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn expected_token_error(&self, kind: &TokenKind) -> ParseError {
+        let token = self.peek().expect("parser should always have eof token");
+        ParseError {
+            message: ["expected `", kind.label(), "`"].concat(),
+            span: token.span,
         }
     }
 
@@ -123,14 +129,11 @@ impl Parser {
         token
     }
 
-    #[inline]
-    pub(crate) fn with_depth<T>(
-        &mut self,
-        f: impl FnOnce(&mut Self) -> Result<T, ParseError>,
-    ) -> Result<T, ParseError> {
+    #[cold]
+    #[inline(never)]
+    fn check_depth_slow(&mut self) -> Result<(), ParseError> {
         if self.depth >= crate::MAX_PARSE_DEPTH
             || (self.depth >= 64
-                && (self.depth & 7) == 0
                 && self.local_stack_anchor.abs_diff(current_stack_addr())
                     >= crate::MAX_PARSER_STACK_BYTES)
         {
@@ -144,7 +147,6 @@ impl Parser {
             });
         }
         if let Some(window) = self.external_stack_window
-            && (self.depth & 7) == 0
             && window.anchor.abs_diff(current_stack_addr()) >= window.max_bytes
         {
             self.depth_exceeded = true;
@@ -155,6 +157,19 @@ impl Parser {
                 message: crate::STACK_OVERFLOW_PARSE_MESSAGE.to_owned(),
                 span,
             });
+        }
+        Ok(())
+    }
+
+    #[inline]
+    pub(crate) fn with_depth<T>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Result<T, ParseError>,
+    ) -> Result<T, ParseError> {
+        if self.depth >= crate::MAX_PARSE_DEPTH
+            || ((self.depth & 7) == 0 && (self.depth >= 64 || self.external_stack_window.is_some()))
+        {
+            self.check_depth_slow()?;
         }
         self.depth += 1;
         let result = f(self);

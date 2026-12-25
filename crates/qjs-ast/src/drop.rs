@@ -52,48 +52,62 @@ fn is_leaf_stmt(stmt: &Stmt) -> bool {
     )
 }
 
-#[inline]
-fn target_is_compound(target: &AssignmentTarget) -> bool {
+#[inline(always)]
+fn c_expr(expr: &Expr) -> bool {
+    !is_leaf_expr(expr)
+}
+
+#[inline(always)]
+fn c_opt_expr(expr: Option<&Expr>) -> bool {
+    expr.is_some_and(c_expr)
+}
+
+#[inline(always)]
+fn c_exprs(exprs: &[Expr]) -> bool {
+    exprs.iter().any(c_expr)
+}
+
+#[inline(always)]
+fn c_stmt(stmt: &Stmt) -> bool {
+    !is_leaf_stmt(stmt)
+}
+
+#[inline(always)]
+fn c_opt_stmt(stmt: Option<&Stmt>) -> bool {
+    stmt.is_some_and(c_stmt)
+}
+
+#[inline(always)]
+fn c_stmts(stmts: &[Stmt]) -> bool {
+    stmts.iter().any(c_stmt)
+}
+
+#[inline(always)]
+fn c_target(target: &AssignmentTarget) -> bool {
     !matches!(target, AssignmentTarget::Identifier { .. })
 }
 
-#[inline]
-fn pattern_is_compound(pattern: &BindingPattern) -> bool {
+#[inline(always)]
+fn c_pattern(pattern: &BindingPattern) -> bool {
     !matches!(pattern, BindingPattern::Identifier { .. })
 }
 
-#[inline]
-fn member_property_has_compound_expr(property: &MemberProperty) -> bool {
-    matches!(property, MemberProperty::Computed(expr) if !is_leaf_expr(expr))
-}
-
-#[inline]
-fn call_args_have_compound_expr(arguments: &[CallArgument]) -> bool {
-    arguments.iter().any(|arg| match arg {
-        CallArgument::Expr(expr) | CallArgument::Spread(expr) => !is_leaf_expr(expr),
-    })
-}
-
-fn params_have_compound_child(params: &FunctionParams) -> bool {
+fn c_params(params: &FunctionParams) -> bool {
     params.rest.is_some()
-        || params.positional.iter().any(|element| {
-            pattern_is_compound(&element.binding)
-                || element
-                    .default
-                    .as_ref()
-                    .is_some_and(|default| !is_leaf_expr(default))
-        })
+        || params
+            .positional
+            .iter()
+            .any(|el| c_pattern(&el.binding) || c_opt_expr(el.default.as_ref()))
 }
 
-fn class_body_has_compound_child(body: &ClassBody) -> bool {
-    body.heritage.as_ref().is_some_and(|h| !is_leaf_expr(h)) || !body.elements.is_empty()
+fn c_class_body(body: &ClassBody) -> bool {
+    c_opt_expr(body.heritage.as_deref()) || !body.elements.is_empty()
 }
 
-fn var_declarators_have_compound_child(declarations: &[VarDeclarator]) -> bool {
-    declarations.iter().any(|decl| {
-        pattern_is_compound(&decl.binding)
-            || decl.init.as_ref().is_some_and(|init| !is_leaf_expr(init))
-    })
+fn c_var_decls(decls: &[VarDeclarator]) -> bool {
+    decls
+        .iter()
+        .any(|d| c_pattern(&d.binding) || c_opt_expr(d.init.as_ref()))
 }
 
 /// Returns `true` when `expr` contains at least one non-leaf child that could
@@ -108,24 +122,22 @@ fn expr_has_compound_child(expr: &Expr) -> bool {
         | Expr::Super { .. }
         | Expr::NewTarget { .. }
         | Expr::ImportMeta { .. } => false,
-        Expr::Unary { argument, .. } | Expr::Await { argument, .. } => !is_leaf_expr(argument),
-        Expr::Binary { left, right, .. } => !is_leaf_expr(left) || !is_leaf_expr(right),
+        Expr::Unary { argument, .. } | Expr::Await { argument, .. } => c_expr(argument),
+        Expr::Binary { left, right, .. } => c_expr(left) || c_expr(right),
         Expr::Conditional {
             test,
             consequent,
             alternate,
             ..
-        } => !is_leaf_expr(test) || !is_leaf_expr(consequent) || !is_leaf_expr(alternate),
-        Expr::Assignment { target, value, .. } => {
-            target_is_compound(target) || !is_leaf_expr(value)
-        }
-        Expr::Update { target, .. } => target_is_compound(target),
+        } => c_expr(test) || c_expr(consequent) || c_expr(alternate),
+        Expr::Assignment { target, value, .. } => c_target(target) || c_expr(value),
+        Expr::Update { target, .. } => c_target(target),
         Expr::Member {
             object, property, ..
         }
         | Expr::OptionalMember {
             object, property, ..
-        } => !is_leaf_expr(object) || member_property_has_compound_expr(property),
+        } => c_expr(object) || matches!(property, MemberProperty::Computed(expr) if c_expr(expr)),
         Expr::Call {
             callee, arguments, ..
         }
@@ -134,30 +146,32 @@ fn expr_has_compound_child(expr: &Expr) -> bool {
         }
         | Expr::OptionalCall {
             callee, arguments, ..
-        } => !is_leaf_expr(callee) || call_args_have_compound_expr(arguments),
-        Expr::PrivateIn { object, .. } => !is_leaf_expr(object),
-        Expr::Yield { argument, .. } => argument.as_deref().is_some_and(|arg| !is_leaf_expr(arg)),
+        } => {
+            c_expr(callee)
+                || arguments.iter().any(|arg| match arg {
+                    CallArgument::Expr(e) | CallArgument::Spread(e) => c_expr(e),
+                })
+        }
+        Expr::PrivateIn { object, .. } => c_expr(object),
+        Expr::Yield { argument, .. } => c_opt_expr(argument.as_deref()),
         Expr::ImportCall {
             specifier, options, ..
-        } => !is_leaf_expr(specifier) || options.as_deref().is_some_and(|opt| !is_leaf_expr(opt)),
+        } => c_expr(specifier) || c_opt_expr(options.as_deref()),
         Expr::Array { elements, .. } => elements.iter().any(|el| match el {
             ArrayElement::Elision => false,
-            ArrayElement::Expr(e) | ArrayElement::Spread(e) => !is_leaf_expr(e),
+            ArrayElement::Expr(e) | ArrayElement::Spread(e) => c_expr(e),
         }),
         Expr::Object { properties, .. } => properties.iter().any(|prop| {
-            matches!(&prop.key, ObjectPropertyKey::Computed(key) if !is_leaf_expr(key))
-                || !is_leaf_expr(&prop.value)
+            matches!(&prop.key, ObjectPropertyKey::Computed(k) if c_expr(k)) || c_expr(&prop.value)
         }),
         Expr::Sequence { expressions, .. } | Expr::Template { expressions, .. } => {
-            expressions.iter().any(|e| !is_leaf_expr(e))
+            c_exprs(expressions)
         }
         Expr::TaggedTemplate {
             tag, expressions, ..
-        } => !is_leaf_expr(tag) || expressions.iter().any(|e| !is_leaf_expr(e)),
-        Expr::Function { params, body, .. } => {
-            params_have_compound_child(params) || body.iter().any(|s| !is_leaf_stmt(s))
-        }
-        Expr::Class { body, .. } => class_body_has_compound_child(body),
+        } => c_expr(tag) || c_exprs(expressions),
+        Expr::Function { params, body, .. } => c_params(params) || c_stmts(body),
+        Expr::Class { body, .. } => c_class_body(body),
     }
 }
 
@@ -167,27 +181,23 @@ fn expr_has_compound_child(expr: &Expr) -> bool {
 fn stmt_has_compound_child(stmt: &Stmt) -> bool {
     match stmt {
         Stmt::Empty | Stmt::Debugger { .. } | Stmt::Break { .. } | Stmt::Continue { .. } => false,
-        Stmt::Expr(expr) => !is_leaf_expr(expr),
+        Stmt::Expr(expr) => c_expr(expr),
         Stmt::Return { argument, .. } | Stmt::Throw { argument, .. } => {
-            argument.as_ref().is_some_and(|arg| !is_leaf_expr(arg))
+            c_opt_expr(argument.as_ref())
         }
-        Stmt::VarDecl { declarations, .. } => var_declarators_have_compound_child(declarations),
-        Stmt::Block { body, .. } => body.iter().any(|s| !is_leaf_stmt(s)),
-        Stmt::Labelled { body, .. } => !is_leaf_stmt(body),
+        Stmt::VarDecl { declarations, .. } => c_var_decls(declarations),
+        Stmt::Block { body, .. } => c_stmts(body),
+        Stmt::Labelled { body, .. } => c_stmt(body),
         Stmt::If {
             test,
             consequent,
             alternate,
             ..
-        } => {
-            !is_leaf_expr(test)
-                || !is_leaf_stmt(consequent)
-                || alternate.as_deref().is_some_and(|alt| !is_leaf_stmt(alt))
-        }
+        } => c_expr(test) || c_stmt(consequent) || c_opt_stmt(alternate.as_deref()),
         Stmt::While { test, body, .. } | Stmt::DoWhile { body, test, .. } => {
-            !is_leaf_expr(test) || !is_leaf_stmt(body)
+            c_expr(test) || c_stmt(body)
         }
-        Stmt::With { object, body, .. } => !is_leaf_expr(object) || !is_leaf_stmt(body),
+        Stmt::With { object, body, .. } => c_expr(object) || c_stmt(body),
         Stmt::For {
             init,
             test,
@@ -196,13 +206,11 @@ fn stmt_has_compound_child(stmt: &Stmt) -> bool {
             ..
         } => {
             init.as_ref().is_some_and(|init| match init {
-                ForInit::VarDecl { declarations, .. } => {
-                    var_declarators_have_compound_child(declarations)
-                }
-                ForInit::Expr(expr) => !is_leaf_expr(expr),
-            }) || test.as_ref().is_some_and(|t| !is_leaf_expr(t))
-                || update.as_ref().is_some_and(|u| !is_leaf_expr(u))
-                || !is_leaf_stmt(body)
+                ForInit::VarDecl { declarations, .. } => c_var_decls(declarations),
+                ForInit::Expr(expr) => c_expr(expr),
+            }) || c_opt_expr(test.as_ref())
+                || c_opt_expr(update.as_ref())
+                || c_stmt(body)
         }
         Stmt::ForIn {
             left, right, body, ..
@@ -212,22 +220,21 @@ fn stmt_has_compound_child(stmt: &Stmt) -> bool {
         } => {
             let left_compound = match left {
                 ForInLeft::VarDecl { binding, init, .. } => {
-                    pattern_is_compound(binding) || init.as_ref().is_some_and(|i| !is_leaf_expr(i))
+                    c_pattern(binding) || c_opt_expr(init.as_ref())
                 }
-                ForInLeft::Target(target) => target_is_compound(target),
+                ForInLeft::Target(target) => c_target(target),
             };
-            left_compound || !is_leaf_expr(right) || !is_leaf_stmt(body)
+            left_compound || c_expr(right) || c_stmt(body)
         }
         Stmt::Switch {
             discriminant,
             cases,
             ..
         } => {
-            !is_leaf_expr(discriminant)
-                || cases.iter().any(|case| {
-                    case.test.as_ref().is_some_and(|t| !is_leaf_expr(t))
-                        || case.consequent.iter().any(|s| !is_leaf_stmt(s))
-                })
+            c_expr(discriminant)
+                || cases
+                    .iter()
+                    .any(|case| c_opt_expr(case.test.as_ref()) || c_stmts(&case.consequent))
         }
         Stmt::Try {
             block,
@@ -235,27 +242,20 @@ fn stmt_has_compound_child(stmt: &Stmt) -> bool {
             finalizer,
             ..
         } => {
-            block.iter().any(|s| !is_leaf_stmt(s))
-                || handler.as_ref().is_some_and(|h| {
-                    h.param.as_ref().is_some_and(pattern_is_compound)
-                        || h.body.iter().any(|s| !is_leaf_stmt(s))
-                })
-                || finalizer
+            c_stmts(block)
+                || handler
                     .as_ref()
-                    .is_some_and(|fin| fin.iter().any(|s| !is_leaf_stmt(s)))
+                    .is_some_and(|h| h.param.as_ref().is_some_and(c_pattern) || c_stmts(&h.body))
+                || finalizer.as_deref().is_some_and(c_stmts)
         }
-        Stmt::FunctionDecl { params, body, .. } => {
-            params_have_compound_child(params) || body.iter().any(|s| !is_leaf_stmt(s))
-        }
-        Stmt::ClassDecl { body, .. } => class_body_has_compound_child(body),
+        Stmt::FunctionDecl { params, body, .. } => c_params(params) || c_stmts(body),
+        Stmt::ClassDecl { body, .. } => c_class_body(body),
         Stmt::ModuleDecl(decl) => match decl {
             ModuleDecl::Export(ExportDecl::Default { declaration, .. }) => match declaration {
-                DefaultExport::Declaration(stmt) => !is_leaf_stmt(stmt),
-                DefaultExport::Expression(expr) => !is_leaf_expr(expr),
+                DefaultExport::Declaration(stmt) => c_stmt(stmt),
+                DefaultExport::Expression(expr) => c_expr(expr),
             },
-            ModuleDecl::Export(ExportDecl::Declaration { declaration, .. }) => {
-                !is_leaf_stmt(declaration)
-            }
+            ModuleDecl::Export(ExportDecl::Declaration { declaration, .. }) => c_stmt(declaration),
             ModuleDecl::Import(_)
             | ModuleDecl::Export(ExportDecl::Named { .. } | ExportDecl::All { .. }) => false,
         },
@@ -270,87 +270,124 @@ fn push_expr(work: &mut Vec<Work>, expr: &mut Expr) {
 }
 
 #[inline]
+fn push_opt_expr(work: &mut Vec<Work>, expr: Option<&mut Expr>) {
+    if let Some(expr) = expr {
+        push_expr(work, expr);
+    }
+}
+
+fn push_exprs(work: &mut Vec<Work>, exprs: &mut Vec<Expr>) {
+    for mut expr in std::mem::take(exprs) {
+        push_expr(work, &mut expr);
+    }
+}
+
+#[inline]
 fn push_stmt(work: &mut Vec<Work>, stmt: &mut Stmt) {
     if stmt_has_compound_child(stmt) {
         work.push(Work::Stmt(Box::new(std::mem::replace(stmt, Stmt::Empty))));
     }
 }
 
-fn push_member_property(work: &mut Vec<Work>, property: &mut MemberProperty) {
-    if let MemberProperty::Computed(expr) = property {
-        push_expr(work, expr);
+fn push_stmts(work: &mut Vec<Work>, stmts: &mut Vec<Stmt>) {
+    for mut stmt in std::mem::take(stmts) {
+        push_stmt(work, &mut stmt);
     }
 }
 
-fn push_call_arguments(work: &mut Vec<Work>, arguments: &mut Vec<CallArgument>) {
-    for mut arg in std::mem::take(arguments) {
-        match &mut arg {
-            CallArgument::Expr(expr) | CallArgument::Spread(expr) => push_expr(work, expr),
-        }
+fn push_target(work: &mut Vec<Work>, target: &mut AssignmentTarget) {
+    if c_target(target) {
+        let dummy = AssignmentTarget::Identifier {
+            name: String::new(),
+            span: Span::new(0, 0),
+            parenthesized: false,
+        };
+        work.push(Work::Target(std::mem::replace(target, dummy)));
+    }
+}
+
+fn push_pattern(work: &mut Vec<Work>, pattern: &mut BindingPattern) {
+    if c_pattern(pattern) {
+        let dummy = BindingPattern::Identifier {
+            name: String::new(),
+            span: Span::new(0, 0),
+        };
+        work.push(Work::Pattern(std::mem::replace(pattern, dummy)));
     }
 }
 
 fn push_params(work: &mut Vec<Work>, params: &mut FunctionParams) {
     for mut element in std::mem::take(&mut params.positional) {
         work.push(Work::Pattern(element.binding));
-        if let Some(default) = &mut element.default {
-            push_expr(work, default);
-        }
+        push_opt_expr(work, element.default.as_mut());
     }
     if let Some(rest) = params.rest.take() {
         work.push(Work::Pattern(*rest));
     }
 }
 
-fn push_class_key(work: &mut Vec<Work>, key: &mut ClassMemberKey) {
-    if let ClassMemberKey::Computed(expr) = key {
-        push_expr(work, expr);
-    }
-}
-
 fn push_class_body(work: &mut Vec<Work>, body: &mut ClassBody) {
-    if let Some(mut heritage) = body.heritage.take() {
-        push_expr(work, &mut heritage);
-    }
+    push_opt_expr(work, body.heritage.as_deref_mut());
     for mut element in std::mem::take(&mut body.elements) {
         match &mut element {
             ClassElement::Method(member) => {
-                push_class_key(work, &mut member.key);
+                if let ClassMemberKey::Computed(key) = &mut member.key {
+                    push_expr(work, key);
+                }
                 push_expr(work, &mut member.value);
             }
             ClassElement::Field(field) => {
-                push_class_key(work, &mut field.key);
-                if let Some(init) = &mut field.initializer {
-                    push_expr(work, init);
+                if let ClassMemberKey::Computed(key) = &mut field.key {
+                    push_expr(work, key);
                 }
+                push_opt_expr(work, field.initializer.as_mut());
             }
-            ClassElement::StaticBlock(block) => {
-                for mut stmt in std::mem::take(&mut block.body) {
-                    push_stmt(work, &mut stmt);
-                }
-            }
+            ClassElement::StaticBlock(block) => push_stmts(work, &mut block.body),
         }
     }
 }
 
-fn push_var_declarators(work: &mut Vec<Work>, declarations: &mut Vec<VarDeclarator>) {
+fn push_var_decls(work: &mut Vec<Work>, declarations: &mut Vec<VarDeclarator>) {
     for mut decl in std::mem::take(declarations) {
         work.push(Work::Pattern(decl.binding));
-        if let Some(init) = &mut decl.init {
-            push_expr(work, init);
-        }
+        push_opt_expr(work, decl.init.as_mut());
     }
 }
 
-fn push_target(work: &mut Vec<Work>, target: &mut AssignmentTarget) {
-    let dummy = AssignmentTarget::Identifier {
-        name: String::new(),
-        span: Span::new(0, 0),
-        parenthesized: false,
-    };
-    if !matches!(target, AssignmentTarget::Identifier { .. }) {
-        work.push(Work::Target(std::mem::replace(target, dummy)));
-    }
+macro_rules! push_all {
+    ($work:expr; $(expr($e:expr)),* $(,)?) => {{
+        $(push_expr($work, $e);)*
+    }};
+}
+
+macro_rules! drain_destructuring {
+    (
+        $work:expr, $variant:ident, $key_computed:path,
+        array($elements:expr, $rest:expr, $field:ident)
+    ) => {{
+        for mut element in $elements.into_iter().flatten() {
+            $work.push(Work::$variant(element.$field));
+            push_opt_expr($work, element.default.as_mut());
+        }
+        if let Some(rest) = $rest {
+            $work.push(Work::$variant(*rest));
+        }
+    }};
+    (
+        $work:expr, $variant:ident, $key_computed:path,
+        object($properties:expr, $rest:expr, $field:ident)
+    ) => {{
+        for mut prop in $properties {
+            if let $key_computed(key) = &mut prop.key {
+                push_expr($work, key);
+            }
+            $work.push(Work::$variant(prop.$field));
+            push_opt_expr($work, prop.default.as_mut());
+        }
+        if let Some(rest) = $rest {
+            $work.push(Work::$variant(*rest));
+        }
+    }};
 }
 
 fn drain_expr(expr: &mut Expr, work: &mut Vec<Work>) {
@@ -378,42 +415,27 @@ fn drain_expr(expr: &mut Expr, work: &mut Vec<Work>) {
             }
         }
         Expr::Sequence { expressions, .. } | Expr::Template { expressions, .. } => {
-            for mut e in std::mem::take(expressions) {
-                push_expr(work, &mut e);
-            }
+            push_exprs(work, expressions);
         }
         Expr::TaggedTemplate {
             tag, expressions, ..
         } => {
             push_expr(work, tag);
-            for mut e in std::mem::take(expressions) {
-                push_expr(work, &mut e);
-            }
+            push_exprs(work, expressions);
         }
-        Expr::Unary { argument, .. } | Expr::Await { argument, .. } => {
-            push_expr(work, argument);
-        }
-        Expr::Binary { left, right, .. } => {
-            push_expr(work, left);
-            push_expr(work, right);
-        }
+        Expr::Unary { argument, .. } | Expr::Await { argument, .. } => push_expr(work, argument),
+        Expr::Binary { left, right, .. } => push_all!(work; expr(left), expr(right)),
         Expr::Conditional {
             test,
             consequent,
             alternate,
             ..
-        } => {
-            push_expr(work, test);
-            push_expr(work, consequent);
-            push_expr(work, alternate);
-        }
+        } => push_all!(work; expr(test), expr(consequent), expr(alternate)),
         Expr::Assignment { target, value, .. } => {
             push_target(work, target);
             push_expr(work, value);
         }
-        Expr::Update { target, .. } => {
-            push_target(work, target);
-        }
+        Expr::Update { target, .. } => push_target(work, target),
         Expr::Call {
             callee, arguments, ..
         }
@@ -424,22 +446,18 @@ fn drain_expr(expr: &mut Expr, work: &mut Vec<Work>) {
             callee, arguments, ..
         } => {
             push_expr(work, callee);
-            push_call_arguments(work, arguments);
+            for mut arg in std::mem::take(arguments) {
+                match &mut arg {
+                    CallArgument::Expr(e) | CallArgument::Spread(e) => push_expr(work, e),
+                }
+            }
         }
         Expr::Function { params, body, .. } => {
             push_params(work, params);
-            for mut stmt in std::mem::take(body) {
-                push_stmt(work, &mut stmt);
-            }
+            push_stmts(work, body);
         }
-        Expr::Yield { argument, .. } => {
-            if let Some(argument) = argument {
-                push_expr(work, argument);
-            }
-        }
-        Expr::Class { body, .. } => {
-            push_class_body(work, body);
-        }
+        Expr::Yield { argument, .. } => push_opt_expr(work, argument.as_deref_mut()),
+        Expr::Class { body, .. } => push_class_body(work, body),
         Expr::Member {
             object, property, ..
         }
@@ -447,18 +465,16 @@ fn drain_expr(expr: &mut Expr, work: &mut Vec<Work>) {
             object, property, ..
         } => {
             push_expr(work, object);
-            push_member_property(work, property);
+            if let MemberProperty::Computed(expr) = property {
+                push_expr(work, expr);
+            }
         }
-        Expr::PrivateIn { object, .. } => {
-            push_expr(work, object);
-        }
+        Expr::PrivateIn { object, .. } => push_expr(work, object),
         Expr::ImportCall {
             specifier, options, ..
         } => {
             push_expr(work, specifier);
-            if let Some(options) = options {
-                push_expr(work, options);
-            }
+            push_opt_expr(work, options.as_deref_mut());
         }
     }
 }
@@ -467,11 +483,7 @@ fn drain_stmt(stmt: &mut Stmt, work: &mut Vec<Work>) {
     match stmt {
         Stmt::Empty | Stmt::Debugger { .. } | Stmt::Break { .. } | Stmt::Continue { .. } => {}
         Stmt::Expr(expr) => push_expr(work, expr),
-        Stmt::Block { body, .. } => {
-            for mut s in std::mem::take(body) {
-                push_stmt(work, &mut s);
-            }
-        }
+        Stmt::Block { body, .. } => push_stmts(work, body),
         Stmt::If {
             test,
             consequent,
@@ -497,18 +509,12 @@ fn drain_stmt(stmt: &mut Stmt, work: &mut Vec<Work>) {
         } => {
             if let Some(mut init) = init.take() {
                 match &mut init {
-                    ForInit::VarDecl { declarations, .. } => {
-                        push_var_declarators(work, declarations);
-                    }
+                    ForInit::VarDecl { declarations, .. } => push_var_decls(work, declarations),
                     ForInit::Expr(expr) => push_expr(work, expr),
                 }
             }
-            if let Some(test) = test {
-                push_expr(work, test);
-            }
-            if let Some(update) = update {
-                push_expr(work, update);
-            }
+            push_opt_expr(work, test.as_mut());
+            push_opt_expr(work, update.as_mut());
             push_stmt(work, body);
         }
         Stmt::ForIn {
@@ -519,14 +525,8 @@ fn drain_stmt(stmt: &mut Stmt, work: &mut Vec<Work>) {
         } => {
             match left {
                 ForInLeft::VarDecl { binding, init, .. } => {
-                    let dummy = BindingPattern::Identifier {
-                        name: String::new(),
-                        span: Span::new(0, 0),
-                    };
-                    work.push(Work::Pattern(std::mem::replace(binding, dummy)));
-                    if let Some(init) = init {
-                        push_expr(work, init);
-                    }
+                    push_pattern(work, binding);
+                    push_opt_expr(work, init.as_mut());
                 }
                 ForInLeft::Target(target) => push_target(work, target),
             }
@@ -540,12 +540,8 @@ fn drain_stmt(stmt: &mut Stmt, work: &mut Vec<Work>) {
         } => {
             push_expr(work, discriminant);
             for mut case in std::mem::take(cases) {
-                if let Some(test) = &mut case.test {
-                    push_expr(work, test);
-                }
-                for mut s in case.consequent {
-                    push_stmt(work, &mut s);
-                }
+                push_opt_expr(work, case.test.as_mut());
+                push_stmts(work, &mut case.consequent);
             }
         }
         Stmt::Try {
@@ -554,59 +550,40 @@ fn drain_stmt(stmt: &mut Stmt, work: &mut Vec<Work>) {
             finalizer,
             ..
         } => {
-            for mut s in std::mem::take(block) {
-                push_stmt(work, &mut s);
-            }
-            if let Some(handler) = handler.take() {
+            push_stmts(work, block);
+            if let Some(mut handler) = handler.take() {
                 if let Some(param) = handler.param {
                     work.push(Work::Pattern(param));
                 }
-                for mut s in handler.body {
-                    push_stmt(work, &mut s);
-                }
+                push_stmts(work, &mut handler.body);
             }
-            if let Some(finalizer) = finalizer.take() {
-                for mut s in finalizer {
-                    push_stmt(work, &mut s);
-                }
+            if let Some(mut finalizer) = finalizer.take() {
+                push_stmts(work, &mut finalizer);
             }
         }
         Stmt::FunctionDecl { params, body, .. } => {
             push_params(work, params);
-            for mut s in std::mem::take(body) {
-                push_stmt(work, &mut s);
-            }
+            push_stmts(work, body);
         }
-        Stmt::ClassDecl { body, .. } => {
-            push_class_body(work, body);
-        }
-        Stmt::Labelled { body, .. } => {
-            push_stmt(work, body);
-        }
+        Stmt::ClassDecl { body, .. } => push_class_body(work, body),
+        Stmt::Labelled { body, .. } => push_stmt(work, body),
         Stmt::Return { argument, .. } | Stmt::Throw { argument, .. } => {
-            if let Some(argument) = argument {
-                push_expr(work, argument);
-            }
+            push_opt_expr(work, argument.as_mut());
         }
-        Stmt::VarDecl { declarations, .. } => {
-            push_var_declarators(work, declarations);
-        }
+        Stmt::VarDecl { declarations, .. } => push_var_decls(work, declarations),
         Stmt::With { object, body, .. } => {
             push_expr(work, object);
             push_stmt(work, body);
         }
-        Stmt::ModuleDecl(decl) => {
-            if let ModuleDecl::Export(export) = decl {
-                match export {
-                    ExportDecl::Named { .. } | ExportDecl::All { .. } => {}
-                    ExportDecl::Default { declaration, .. } => match declaration {
-                        DefaultExport::Declaration(stmt) => push_stmt(work, stmt),
-                        DefaultExport::Expression(expr) => push_expr(work, expr),
-                    },
-                    ExportDecl::Declaration { declaration, .. } => push_stmt(work, declaration),
-                }
-            }
-        }
+        Stmt::ModuleDecl(ModuleDecl::Export(export)) => match export {
+            ExportDecl::Named { .. } | ExportDecl::All { .. } => {}
+            ExportDecl::Default { declaration, .. } => match declaration {
+                DefaultExport::Declaration(stmt) => push_stmt(work, stmt),
+                DefaultExport::Expression(expr) => push_expr(work, expr),
+            },
+            ExportDecl::Declaration { declaration, .. } => push_stmt(work, declaration),
+        },
+        Stmt::ModuleDecl(ModuleDecl::Import(_)) => {}
     }
 }
 
@@ -619,37 +596,28 @@ fn drain_target(target: AssignmentTarget, work: &mut Vec<Work>) {
             ..
         } => {
             push_expr(work, &mut object);
-            push_member_property(work, &mut property);
+            if let MemberProperty::Computed(expr) = &mut property {
+                push_expr(work, expr);
+            }
         }
-        AssignmentTarget::CallExpression { mut call, .. } => {
-            push_expr(work, &mut call);
-        }
+        AssignmentTarget::CallExpression { mut call, .. } => push_expr(work, &mut call),
         AssignmentTarget::ArrayPattern { elements, rest, .. } => {
-            for mut element in elements.into_iter().flatten() {
-                work.push(Work::Target(element.target));
-                if let Some(default) = &mut element.default {
-                    push_expr(work, default);
-                }
-            }
-            if let Some(rest) = rest {
-                work.push(Work::Target(*rest));
-            }
+            drain_destructuring!(
+                work,
+                Target,
+                AssignmentTargetPropertyKey::Computed,
+                array(elements, rest, target)
+            );
         }
         AssignmentTarget::ObjectPattern {
             properties, rest, ..
         } => {
-            for mut prop in properties {
-                if let AssignmentTargetPropertyKey::Computed(key) = &mut prop.key {
-                    push_expr(work, key);
-                }
-                work.push(Work::Target(prop.target));
-                if let Some(default) = &mut prop.default {
-                    push_expr(work, default);
-                }
-            }
-            if let Some(rest) = rest {
-                work.push(Work::Target(*rest));
-            }
+            drain_destructuring!(
+                work,
+                Target,
+                AssignmentTargetPropertyKey::Computed,
+                object(properties, rest, target)
+            );
         }
     }
 }
@@ -658,31 +626,22 @@ fn drain_pattern(pattern: BindingPattern, work: &mut Vec<Work>) {
     match pattern {
         BindingPattern::Identifier { .. } => {}
         BindingPattern::Array { elements, rest, .. } => {
-            for mut element in elements.into_iter().flatten() {
-                work.push(Work::Pattern(element.binding));
-                if let Some(default) = &mut element.default {
-                    push_expr(work, default);
-                }
-            }
-            if let Some(rest) = rest {
-                work.push(Work::Pattern(*rest));
-            }
+            drain_destructuring!(
+                work,
+                Pattern,
+                ObjectBindingPropertyKey::Computed,
+                array(elements, rest, binding)
+            );
         }
         BindingPattern::Object {
             properties, rest, ..
         } => {
-            for mut prop in properties {
-                if let ObjectBindingPropertyKey::Computed(key) = &mut prop.key {
-                    push_expr(work, key);
-                }
-                work.push(Work::Pattern(prop.binding));
-                if let Some(default) = &mut prop.default {
-                    push_expr(work, default);
-                }
-            }
-            if let Some(rest) = rest {
-                work.push(Work::Pattern(*rest));
-            }
+            drain_destructuring!(
+                work,
+                Pattern,
+                ObjectBindingPropertyKey::Computed,
+                object(properties, rest, binding)
+            );
         }
     }
 }
@@ -700,31 +659,25 @@ fn drain_worklist(mut work: Vec<Work>) {
     }
 }
 
-impl Drop for Expr {
-    fn drop(&mut self) {
-        if !expr_has_compound_child(self) {
-            return;
+macro_rules! impl_iterative_drop {
+    ($ty:ty, $has_compound:ident, $drain:ident) => {
+        impl Drop for $ty {
+            fn drop(&mut self) {
+                if !$has_compound(self) {
+                    return;
+                }
+                let mut work = Vec::new();
+                $drain(self, &mut work);
+                if !work.is_empty() {
+                    drain_worklist(work);
+                }
+            }
         }
-        let mut work = Vec::new();
-        drain_expr(self, &mut work);
-        if !work.is_empty() {
-            drain_worklist(work);
-        }
-    }
+    };
 }
 
-impl Drop for Stmt {
-    fn drop(&mut self) {
-        if !stmt_has_compound_child(self) {
-            return;
-        }
-        let mut work = Vec::new();
-        drain_stmt(self, &mut work);
-        if !work.is_empty() {
-            drain_worklist(work);
-        }
-    }
-}
+impl_iterative_drop!(Expr, expr_has_compound_child, drain_expr);
+impl_iterative_drop!(Stmt, stmt_has_compound_child, drain_stmt);
 
 #[cfg(test)]
 mod tests {

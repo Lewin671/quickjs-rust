@@ -9,6 +9,12 @@ use super::{
     push_js_code_unit, push_js_scalar, surrogate_escape_code_unit,
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EscapeMode {
+    String,
+    Template,
+}
+
 #[derive(Clone, Copy)]
 enum StringCharacter {
     Scalar(char),
@@ -327,7 +333,7 @@ impl Lexer<'_> {
                 return Ok(());
             }
             if ch == '\\' {
-                if let Some(escaped) = self.escape_sequence(start)? {
+                if let Some(escaped) = self.scan_escape_sequence(start, EscapeMode::String)? {
                     escaped.push_to(&mut value);
                 }
                 continue;
@@ -349,65 +355,14 @@ impl Lexer<'_> {
     }
 
     pub(super) fn template_literal(&mut self) -> Result<(), LexError> {
-        let start = self.cursor;
-        self.advance();
-        let mut value = Some(String::new());
-        let mut raw = String::new();
-        while let Some(ch) = self.peek() {
-            if ch == '`' {
-                self.advance();
-                self.tokens.push(Token {
-                    kind: TokenKind::TemplateNoSubstitution(TemplateSegment { cooked: value, raw }),
-                    span: Span::new(start, self.cursor),
-                    had_escape: false,
-                });
-                return Ok(());
-            }
-            if ch == '$' && self.peek_nth(1) == Some('{') {
-                self.advance();
-                self.advance();
-                self.tokens.push(Token {
-                    kind: TokenKind::TemplateHead(TemplateSegment { cooked: value, raw }),
-                    span: Span::new(start, self.cursor),
-                    had_escape: false,
-                });
-                self.template_stack.push(TemplateState { brace_depth: 0 });
-                return Ok(());
-            }
-            if ch == '\\' {
-                if self.template_line_continuation(&mut raw) {
-                    continue;
-                }
-                let escape_start = self.cursor;
-                match self.template_escape_sequence(start)? {
-                    Some(escaped) => {
-                        if let Some(value) = &mut value {
-                            escaped.push_to(value);
-                        }
-                    }
-                    None => value = None,
-                }
-                self.push_source_str(&mut raw, &self.source[escape_start..self.cursor]);
-                continue;
-            }
-            if Self::is_line_terminator(ch) {
-                self.template_line_terminator(&mut value, &mut raw);
-                continue;
-            }
-            self.push_source_character(&mut raw, ch);
-            if let Some(value) = &mut value {
-                self.push_source_character(value, ch);
-            }
-            self.advance();
-        }
-
-        Err(LexError {
-            message: "unterminated template literal".to_owned(),
-            span: Span::new(start, self.cursor),
-        })
+        self.scan_template_segment(true)
     }
 
     pub(super) fn template_after_substitution(&mut self) -> Result<(), LexError> {
+        self.scan_template_segment(false)
+    }
+
+    fn scan_template_segment(&mut self, is_head: bool) -> Result<(), LexError> {
         let start = self.cursor;
         self.advance();
         let mut value = Some(String::new());
@@ -415,9 +370,15 @@ impl Lexer<'_> {
         while let Some(ch) = self.peek() {
             if ch == '`' {
                 self.advance();
-                self.template_stack.pop();
+                let segment = TemplateSegment { cooked: value, raw };
+                let kind = if is_head {
+                    TokenKind::TemplateNoSubstitution(segment)
+                } else {
+                    self.template_stack.pop();
+                    TokenKind::TemplateTail(segment)
+                };
                 self.tokens.push(Token {
-                    kind: TokenKind::TemplateTail(TemplateSegment { cooked: value, raw }),
+                    kind,
                     span: Span::new(start, self.cursor),
                     had_escape: false,
                 });
@@ -426,8 +387,15 @@ impl Lexer<'_> {
             if ch == '$' && self.peek_nth(1) == Some('{') {
                 self.advance();
                 self.advance();
+                let segment = TemplateSegment { cooked: value, raw };
+                let kind = if is_head {
+                    self.template_stack.push(TemplateState { brace_depth: 0 });
+                    TokenKind::TemplateHead(segment)
+                } else {
+                    TokenKind::TemplateMiddle(segment)
+                };
                 self.tokens.push(Token {
-                    kind: TokenKind::TemplateMiddle(TemplateSegment { cooked: value, raw }),
+                    kind,
                     span: Span::new(start, self.cursor),
                     had_escape: false,
                 });
@@ -438,7 +406,7 @@ impl Lexer<'_> {
                     continue;
                 }
                 let escape_start = self.cursor;
-                match self.template_escape_sequence(start)? {
+                match self.scan_escape_sequence(start, EscapeMode::Template)? {
                     Some(escaped) => {
                         if let Some(value) = &mut value {
                             escaped.push_to(value);
@@ -505,57 +473,10 @@ impl Lexer<'_> {
         matches!(ch, '\n' | '\r' | '\u{2028}' | '\u{2029}')
     }
 
-    fn escape_sequence(
+    fn scan_escape_sequence(
         &mut self,
         literal_start: usize,
-    ) -> Result<Option<StringCharacter>, LexError> {
-        self.advance();
-        let Some(ch) = self.advance() else {
-            return Err(LexError {
-                message: "unterminated escape sequence".to_owned(),
-                span: Span::new(literal_start, self.cursor),
-            });
-        };
-
-        let escaped = match ch {
-            '\'' => Some(StringCharacter::Scalar('\'')),
-            '"' => Some(StringCharacter::Scalar('"')),
-            '`' => Some(StringCharacter::Scalar('`')),
-            '\\' => Some(StringCharacter::Scalar('\\')),
-            'b' => Some(StringCharacter::Scalar('\u{0008}')),
-            'f' => Some(StringCharacter::Scalar('\u{000c}')),
-            'n' => Some(StringCharacter::Scalar('\n')),
-            'r' => Some(StringCharacter::Scalar('\r')),
-            't' => Some(StringCharacter::Scalar('\t')),
-            'v' => Some(StringCharacter::Scalar('\u{000b}')),
-            '0' if !matches!(self.peek(), Some(next) if next.is_ascii_digit()) => {
-                Some(StringCharacter::Scalar('\0'))
-            }
-            '0'..='7' => Some(StringCharacter::Scalar(
-                self.legacy_octal_escape(ch, literal_start)?,
-            )),
-            // `\8` / `\9` (NonOctalDecimalEscapeSequence) cook to the literal
-            // digit in sloppy code; strict mode rejects them in the parser via
-            // has_legacy_octal_escape.
-            '8' | '9' => Some(StringCharacter::Scalar(ch)),
-            'x' => Some(self.fixed_hex_escape(literal_start, 2)?),
-            'u' => Some(self.unicode_escape(literal_start)?),
-            '\n' => None,
-            '\r' => {
-                if self.peek() == Some('\n') {
-                    self.advance();
-                }
-                None
-            }
-            '\u{2028}' | '\u{2029}' => None,
-            other => Some(self.string_character_from_source(other)),
-        };
-        Ok(escaped)
-    }
-
-    fn template_escape_sequence(
-        &mut self,
-        literal_start: usize,
+        mode: EscapeMode,
     ) -> Result<Option<StringCharacter>, LexError> {
         self.advance();
         let Some(ch) = self.advance() else {
@@ -580,31 +501,43 @@ impl Lexer<'_> {
                 Some(StringCharacter::Scalar('\0'))
             }
             '0'..='7' => {
-                self.consume_legacy_octal_escape_tail(ch);
-                None
+                let value = self.scan_legacy_octal_value(ch);
+                match mode {
+                    EscapeMode::String => {
+                        let ch = char::from_u32(value).ok_or_else(|| LexError {
+                            message: "invalid legacy octal escape sequence".to_owned(),
+                            span: Span::new(literal_start, self.cursor),
+                        })?;
+                        Some(StringCharacter::Scalar(ch))
+                    }
+                    EscapeMode::Template => None,
+                }
             }
-            '8' | '9' => None,
-            'x' => self.template_fixed_hex_escape(2),
-            'u' => self.template_unicode_escape(),
-            '\n' => None,
+            // `\8` / `\9` (NonOctalDecimalEscapeSequence) cook to the literal
+            // digit in sloppy string literals (strict mode rejects them in the
+            // parser via `has_legacy_octal_escape`), and are invalid in templates.
+            '8' | '9' => (mode == EscapeMode::String).then_some(StringCharacter::Scalar(ch)),
+            'x' => self.scan_fixed_hex_escape(literal_start, 2, mode)?,
+            'u' => self.scan_unicode_escape(literal_start, mode)?,
+            '\n' | '\u{2028}' | '\u{2029}' => None,
             '\r' => {
                 if self.peek() == Some('\n') {
                     self.advance();
                 }
                 None
             }
-            '\u{2028}' | '\u{2029}' => None,
             other => Some(self.string_character_from_source(other)),
         };
         Ok(escaped)
     }
 
-    fn consume_legacy_octal_escape_tail(&mut self, first_digit: char) {
+    fn scan_legacy_octal_value(&mut self, first_digit: char) -> u32 {
         let max_digits = if matches!(first_digit, '0'..='3') {
             3
         } else {
             2
         };
+        let mut value = (first_digit as u32) - ('0' as u32);
         let mut digits = 1;
         while digits < max_digits {
             let Some(next) = self.peek() else {
@@ -614,140 +547,105 @@ impl Lexer<'_> {
                 break;
             }
             self.advance();
+            value = value * 8 + ((next as u32) - ('0' as u32));
             digits += 1;
         }
+        value
     }
 
-    fn template_fixed_hex_escape(&mut self, digits: usize) -> Option<StringCharacter> {
+    fn scan_unicode_escape(
+        &mut self,
+        literal_start: usize,
+        mode: EscapeMode,
+    ) -> Result<Option<StringCharacter>, LexError> {
+        if self.peek() == Some('{') {
+            self.advance();
+            let digits_start = self.cursor;
+            while matches!(self.peek(), Some(ch) if ch.is_ascii_hexdigit()) {
+                self.advance();
+            }
+            match mode {
+                EscapeMode::String => {
+                    if self.cursor == digits_start || self.peek() != Some('}') {
+                        return Err(LexError {
+                            message: "invalid unicode escape sequence".to_owned(),
+                            span: Span::new(literal_start, self.cursor),
+                        });
+                    }
+                    let value = u32::from_str_radix(&self.source[digits_start..self.cursor], 16)
+                        .map_err(|_| LexError {
+                            message: "invalid unicode escape sequence".to_owned(),
+                            span: Span::new(literal_start, self.cursor),
+                        })?;
+                    self.advance();
+                    return StringCharacter::from_code_point(value)
+                        .map(Some)
+                        .ok_or_else(|| LexError {
+                            message: "invalid unicode escape sequence".to_owned(),
+                            span: Span::new(literal_start, self.cursor),
+                        });
+                }
+                EscapeMode::Template => {
+                    if self.peek() == Some('}') {
+                        let value =
+                            u32::from_str_radix(&self.source[digits_start..self.cursor], 16).ok();
+                        self.advance();
+                        return Ok(value.and_then(StringCharacter::from_code_point));
+                    }
+                    if matches!(self.peek(), Some(ch) if !Self::template_escape_boundary(ch)) {
+                        self.advance();
+                    }
+                    return Ok(None);
+                }
+            }
+        }
+
+        self.scan_fixed_hex_escape(literal_start, 4, mode)
+    }
+
+    fn scan_fixed_hex_escape(
+        &mut self,
+        literal_start: usize,
+        digits: usize,
+        mode: EscapeMode,
+    ) -> Result<Option<StringCharacter>, LexError> {
         let digits_start = self.cursor;
         for _ in 0..digits {
             match self.peek() {
                 Some(ch) if ch.is_ascii_hexdigit() => {
                     self.advance();
                 }
-                Some(ch) if !Self::template_escape_boundary(ch) => {
-                    self.advance();
-                    return None;
-                }
-                _ => return None,
+                other => match mode {
+                    EscapeMode::String => {
+                        return Err(LexError {
+                            message: "invalid escape sequence".to_owned(),
+                            span: Span::new(literal_start, self.cursor),
+                        });
+                    }
+                    EscapeMode::Template => {
+                        if matches!(other, Some(ch) if !Self::template_escape_boundary(ch)) {
+                            self.advance();
+                        }
+                        return Ok(None);
+                    }
+                },
             }
         }
-        let value = u32::from_str_radix(&self.source[digits_start..self.cursor], 16).ok()?;
-        StringCharacter::from_code_point(value)
-    }
-
-    fn template_unicode_escape(&mut self) -> Option<StringCharacter> {
-        if self.peek() == Some('{') {
-            self.advance();
-            let digits_start = self.cursor;
-            while matches!(self.peek(), Some(ch) if ch.is_ascii_hexdigit()) {
-                self.advance();
-            }
-            if self.peek() == Some('}') {
-                let value = u32::from_str_radix(&self.source[digits_start..self.cursor], 16).ok();
-                self.advance();
-                return value.and_then(StringCharacter::from_code_point);
-            }
-            if matches!(self.peek(), Some(ch) if !Self::template_escape_boundary(ch)) {
-                self.advance();
-            }
-            return None;
+        let parsed = u32::from_str_radix(&self.source[digits_start..self.cursor], 16)
+            .ok()
+            .and_then(StringCharacter::from_code_point);
+        match (mode, parsed) {
+            (_, Some(ch)) => Ok(Some(ch)),
+            (EscapeMode::Template, None) => Ok(None),
+            (EscapeMode::String, None) => Err(LexError {
+                message: "invalid escape sequence".to_owned(),
+                span: Span::new(literal_start, self.cursor),
+            }),
         }
-
-        self.template_fixed_hex_escape(4)
     }
 
     fn template_escape_boundary(ch: char) -> bool {
         matches!(ch, '`' | '$' | '\n' | '\r' | '\u{2028}' | '\u{2029}')
-    }
-
-    fn legacy_octal_escape(
-        &mut self,
-        first_digit: char,
-        literal_start: usize,
-    ) -> Result<char, LexError> {
-        let mut digits = String::from(first_digit);
-        let max_digits = if matches!(first_digit, '0'..='3') {
-            3
-        } else {
-            2
-        };
-        while digits.len() < max_digits {
-            let Some(next) = self.peek() else {
-                break;
-            };
-            if !matches!(next, '0'..='7') {
-                break;
-            }
-            digits.push(next);
-            self.advance();
-        }
-        let value = u32::from_str_radix(&digits, 8).map_err(|_| LexError {
-            message: "invalid legacy octal escape sequence".to_owned(),
-            span: Span::new(literal_start, self.cursor),
-        })?;
-        char::from_u32(value).ok_or_else(|| LexError {
-            message: "invalid legacy octal escape sequence".to_owned(),
-            span: Span::new(literal_start, self.cursor),
-        })
-    }
-
-    fn unicode_escape(&mut self, literal_start: usize) -> Result<StringCharacter, LexError> {
-        if self.peek() == Some('{') {
-            self.advance();
-            let digits_start = self.cursor;
-            while matches!(self.peek(), Some(ch) if ch.is_ascii_hexdigit()) {
-                self.advance();
-            }
-            if self.cursor == digits_start || self.peek() != Some('}') {
-                return Err(LexError {
-                    message: "invalid unicode escape sequence".to_owned(),
-                    span: Span::new(literal_start, self.cursor),
-                });
-            }
-            let value =
-                u32::from_str_radix(&self.source[digits_start..self.cursor], 16).map_err(|_| {
-                    LexError {
-                        message: "invalid unicode escape sequence".to_owned(),
-                        span: Span::new(literal_start, self.cursor),
-                    }
-                })?;
-            self.advance();
-            return StringCharacter::from_code_point(value).ok_or_else(|| LexError {
-                message: "invalid unicode escape sequence".to_owned(),
-                span: Span::new(literal_start, self.cursor),
-            });
-        }
-
-        self.fixed_hex_escape(literal_start, 4)
-    }
-
-    fn fixed_hex_escape(
-        &mut self,
-        literal_start: usize,
-        digits: usize,
-    ) -> Result<StringCharacter, LexError> {
-        let digits_start = self.cursor;
-        for _ in 0..digits {
-            if !matches!(self.peek(), Some(ch) if ch.is_ascii_hexdigit()) {
-                return Err(LexError {
-                    message: "invalid escape sequence".to_owned(),
-                    span: Span::new(literal_start, self.cursor),
-                });
-            }
-            self.advance();
-        }
-        let value =
-            u32::from_str_radix(&self.source[digits_start..self.cursor], 16).map_err(|_| {
-                LexError {
-                    message: "invalid escape sequence".to_owned(),
-                    span: Span::new(literal_start, self.cursor),
-                }
-            })?;
-        StringCharacter::from_code_point(value).ok_or_else(|| LexError {
-            message: "invalid escape sequence".to_owned(),
-            span: Span::new(literal_start, self.cursor),
-        })
     }
 }
 
