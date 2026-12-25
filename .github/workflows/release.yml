@@ -95,6 +95,7 @@ jobs:
           mkdir -p "dist/$package"
           cp "target/${{ matrix.target }}/release/qjs" "dist/$package/qjs-rust"
           chmod +x "dist/$package/qjs-rust"
+          strip "dist/$package/qjs-rust"
           cp README.md LICENSE "dist/$package/"
           tar -C dist -czf "dist/$package.tar.gz" "$package"
 
