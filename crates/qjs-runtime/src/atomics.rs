@@ -1,8 +1,6 @@
 use std::collections::HashMap;
 
-use num_bigint::BigInt;
-use num_traits::ToPrimitive;
-
+use crate::typed_array::codec::{self, ElementCodec};
 use crate::{
     Function, NativeFunction, ObjectRef, RuntimeError, Value, symbol, to_number_with_env,
     typed_array,
@@ -99,7 +97,7 @@ pub(crate) fn native_atomics_store(
         env,
     )?;
     let stored = coerce_atomic_value(access.kind, value.clone(), env)?;
-    typed_array::set_view_elements(&access.object, access.index, [stored]);
+    typed_array::set_view_element(&access.object, access.index, &stored);
     Ok(value)
 }
 
@@ -121,31 +119,8 @@ pub(crate) fn native_atomics_notify(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let target = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
-    let (object, length) = typed_array::validate_typed_array(&target)?;
-    let kind = typed_array::typed_array_kind(&object);
-    if !is_waitable_kind(kind) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: Atomics.notify requires an Int32Array or BigInt64Array".to_owned(),
-        });
-    }
-    let index = to_atomic_index(
-        argument_values
-            .get(1)
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
-    if index >= length {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "RangeError: Atomics index is out of range".to_owned(),
-        });
-    }
+    let (object, kind, length) = validate_waitable_target(argument_values, "notify")?;
+    let index = validate_atomic_index(argument_values, length, env)?;
     // ToIntegerOrInfinity(count) clamped to [0, +∞]; `None` means "wake all".
     let count = match argument_values.get(2).as_ref().map(|v| v.view()) {
         None | Some(crate::ValueView::Undefined) => None,
@@ -172,7 +147,7 @@ pub(crate) fn native_atomics_notify(
         let byte_offset = typed_array::typed_array_byte_offset(&object) + index * width;
         return Ok(Value::number(backing.notify(byte_offset, count) as f64));
     }
-    let _ = count;
+    let _ = (kind, index, count);
     Ok(Value::number(0.0))
 }
 
@@ -180,43 +155,16 @@ pub(crate) fn native_atomics_wait(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let target = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
-    let (object, length) = typed_array::validate_typed_array(&target)?;
-    let kind = typed_array::typed_array_kind(&object);
-    if !is_waitable_kind(kind) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: Atomics.wait requires an Int32Array or BigInt64Array".to_owned(),
-        });
-    }
-    let Some(buffer) = typed_array::typed_array_buffer(&object) else {
+    let (object, kind, length) = validate_waitable_target(argument_values, "wait")?;
+    let Some(buffer) = typed_array::typed_array_buffer(&object)
+        .filter(crate::array_buffer::is_shared_array_buffer_object)
+    else {
         return Err(RuntimeError {
             thrown: None,
             message: "TypeError: Atomics.wait requires a shared buffer".to_owned(),
         });
     };
-    if !crate::array_buffer::is_shared_array_buffer_object(&buffer) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: Atomics.wait requires a shared buffer".to_owned(),
-        });
-    }
-    let index = to_atomic_index(
-        argument_values
-            .get(1)
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
-    if index >= length {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "RangeError: Atomics index is out of range".to_owned(),
-        });
-    }
+    let index = validate_atomic_index(argument_values, length, env)?;
     let value = coerce_atomic_value(
         kind,
         argument_values
@@ -279,7 +227,7 @@ pub(crate) fn native_atomics_wait(
     }
     // Single-agent fallback (no worker threads can notify a waiter): if the value
     // matches, the wait reaches its timeout — "timed-out"; otherwise "not-equal".
-    let _ = timeout;
+    let _ = (&buffer, timeout);
     let current = typed_array::get_view_element(&object, index);
     let equal = atomic_values_equal(&current, &value);
     let result = if equal { "timed-out" } else { "not-equal" };
@@ -313,7 +261,7 @@ pub(crate) fn native_atomics_read_modify_write(
     }
     let old = typed_array::get_view_element(&access.object, access.index);
     let new_value = apply_atomic_op(access.kind, &old, &value, op);
-    typed_array::set_view_elements(&access.object, access.index, [new_value]);
+    typed_array::set_view_element(&access.object, access.index, &new_value);
     Ok(old)
 }
 
@@ -366,7 +314,7 @@ pub(crate) fn native_atomics_compare_exchange(
     }
     let old = typed_array::get_view_element(&access.object, access.index);
     if atomic_values_equal(&old, &expected) {
-        typed_array::set_view_elements(&access.object, access.index, [replacement]);
+        typed_array::set_view_element(&access.object, access.index, &replacement);
     }
     Ok(old)
 }
@@ -403,6 +351,38 @@ fn validate_atomic_access(
             message: "TypeError: Atomics operation requires an integer TypedArray".to_owned(),
         });
     }
+    let index = validate_atomic_index(argument_values, length, env)?;
+    Ok(AtomicAccess {
+        object,
+        kind,
+        index,
+    })
+}
+
+fn validate_waitable_target(
+    argument_values: &[Value],
+    method: &str,
+) -> Result<(ObjectRef, NativeFunction, usize), RuntimeError> {
+    let target = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    let (object, length) = typed_array::validate_typed_array(&target)?;
+    let kind = typed_array::typed_array_kind(&object);
+    if !is_waitable_kind(kind) {
+        return Err(RuntimeError {
+            thrown: None,
+            message: format!("TypeError: Atomics.{method} requires an Int32Array or BigInt64Array"),
+        });
+    }
+    Ok((object, kind, length))
+}
+
+fn validate_atomic_index(
+    argument_values: &[Value],
+    length: usize,
+    env: &mut crate::context::Context<'_>,
+) -> Result<usize, RuntimeError> {
     let index = to_atomic_index(
         argument_values
             .get(1)
@@ -416,11 +396,7 @@ fn validate_atomic_access(
             message: "RangeError: Atomics index is out of range".to_owned(),
         });
     }
-    Ok(AtomicAccess {
-        object,
-        kind,
-        index,
-    })
+    Ok(index)
 }
 
 fn to_atomic_index(
@@ -486,52 +462,20 @@ fn to_atomic_store_value(
 }
 
 fn apply_atomic_op(kind: NativeFunction, old: &Value, value: &Value, op: AtomicOp) -> Value {
-    if typed_array::is_big_int_kind(kind) {
-        return apply_big_int_atomic_op(kind, old, value, op);
-    }
-
-    let old = number_to_i64(old);
-    let value = number_to_i64(value);
-    let result = match op {
-        AtomicOp::Add => old.wrapping_add(value),
-        AtomicOp::And => old & value,
-        AtomicOp::Exchange => value,
-        AtomicOp::Or => old | value,
-        AtomicOp::Sub => old.wrapping_sub(value),
-        AtomicOp::Xor => old ^ value,
+    let Some(codec) = ElementCodec::from_typed_array_native(kind) else {
+        return Value::number(0.0);
     };
-    match kind {
-        NativeFunction::Uint8Array => Value::number((result as u8) as f64),
-        NativeFunction::Int8Array => Value::number((result as i8) as f64),
-        NativeFunction::Uint16Array => Value::number((result as u16) as f64),
-        NativeFunction::Int16Array => Value::number((result as i16) as f64),
-        NativeFunction::Uint32Array => Value::number((result as u32) as f64),
-        NativeFunction::Int32Array => Value::number((result as i32) as f64),
-        _ => Value::number(result as f64),
-    }
-}
-
-fn apply_big_int_atomic_op(
-    kind: NativeFunction,
-    old: &Value,
-    value: &Value,
-    op: AtomicOp,
-) -> Value {
-    let old = big_int_to_i64(old);
-    let value = big_int_to_i64(value);
+    let old_bits = u64::from_le_bytes(codec::encode_value_le(codec, old));
+    let val_bits = u64::from_le_bytes(codec::encode_value_le(codec, value));
     let result = match op {
-        AtomicOp::Add => old.wrapping_add(value),
-        AtomicOp::And => old & value,
-        AtomicOp::Exchange => value,
-        AtomicOp::Or => old | value,
-        AtomicOp::Sub => old.wrapping_sub(value),
-        AtomicOp::Xor => old ^ value,
+        AtomicOp::Add => old_bits.wrapping_add(val_bits),
+        AtomicOp::And => old_bits & val_bits,
+        AtomicOp::Exchange => val_bits,
+        AtomicOp::Or => old_bits | val_bits,
+        AtomicOp::Sub => old_bits.wrapping_sub(val_bits),
+        AtomicOp::Xor => old_bits ^ val_bits,
     };
-    if matches!(kind, NativeFunction::BigUint64Array) {
-        Value::bigint(BigInt::from(result as u64))
-    } else {
-        Value::bigint(BigInt::from(result))
-    }
+    codec::decode_le(codec, result.to_le_bytes())
 }
 
 fn atomic_values_equal(left: &Value, right: &Value) -> bool {
@@ -539,24 +483,6 @@ fn atomic_values_equal(left: &Value, right: &Value) -> bool {
         (crate::ValueView::BigInt(left), crate::ValueView::BigInt(right)) => left == right,
         (crate::ValueView::Number(left), crate::ValueView::Number(right)) => left == right,
         _ => false,
-    }
-}
-
-fn number_to_i64(value: &Value) -> i64 {
-    match value.view() {
-        crate::ValueView::Number(number) => number as i64,
-        _ => 0,
-    }
-}
-
-fn big_int_to_i64(value: &Value) -> i64 {
-    match value.view() {
-        crate::ValueView::BigInt(value) => {
-            let modulo = BigInt::from(1u128 << 64);
-            let wrapped = ((value.as_ref() % &modulo) + &modulo) % &modulo;
-            wrapped.to_u64().map(|value| value as i64).unwrap_or(0)
-        }
-        _ => 0,
     }
 }
 

@@ -1,43 +1,11 @@
 use std::collections::HashMap;
 
-use num_bigint::BigInt;
-use num_traits::ToPrimitive;
-
+use crate::typed_array::codec::{self, ElementCodec};
+use crate::value::{DataViewSlots, FIXED_BACKING_HEADER_LEN};
 use crate::{
     Function, NativeFunction, ObjectRef, Property, RuntimeError, Value, array_buffer, symbol,
-    to_number_with_env, value::DataViewSlots,
+    to_number_with_env,
 };
-
-/// The element types accessible through `DataView` get/set methods.
-#[derive(Clone, Copy)]
-enum ElementType {
-    Int8,
-    Uint8,
-    Int16,
-    Uint16,
-    Int32,
-    Uint32,
-    Float16,
-    Float32,
-    Float64,
-    BigInt64,
-    BigUint64,
-}
-
-impl ElementType {
-    fn size(self) -> usize {
-        match self {
-            ElementType::Int8 | ElementType::Uint8 => 1,
-            ElementType::Int16 | ElementType::Uint16 | ElementType::Float16 => 2,
-            ElementType::Int32 | ElementType::Uint32 | ElementType::Float32 => 4,
-            ElementType::Float64 | ElementType::BigInt64 | ElementType::BigUint64 => 8,
-        }
-    }
-
-    fn is_big_int(self) -> bool {
-        matches!(self, ElementType::BigInt64 | ElementType::BigUint64)
-    }
-}
 
 pub(crate) fn install_data_view(
     env: &mut crate::context::Context<'_>,
@@ -283,16 +251,7 @@ pub(crate) fn native_data_view_prototype_buffer(this_value: Value) -> Result<Val
 pub(crate) fn native_data_view_prototype_byte_length(
     this_value: Value,
 ) -> Result<Value, RuntimeError> {
-    let object = data_view_receiver(&this_value)?;
-    if data_view_buffer_detached(&object) {
-        return Err(array_buffer::detached_error());
-    }
-    let Some(buffer) = data_view_buffer(&object) else {
-        return Err(array_buffer::detached_error());
-    };
-    if data_view_out_of_bounds(&object, &buffer) {
-        return Err(type_error("DataView is out of bounds"));
-    }
+    let (object, buffer) = validate_data_view_receiver(&this_value)?;
     Ok(Value::number(data_view_byte_length(&object, &buffer) as f64))
 }
 
@@ -300,16 +259,7 @@ pub(crate) fn native_data_view_prototype_byte_length(
 pub(crate) fn native_data_view_prototype_byte_offset(
     this_value: Value,
 ) -> Result<Value, RuntimeError> {
-    let object = data_view_receiver(&this_value)?;
-    if data_view_buffer_detached(&object) {
-        return Err(array_buffer::detached_error());
-    }
-    let Some(buffer) = data_view_buffer(&object) else {
-        return Err(array_buffer::detached_error());
-    };
-    if data_view_out_of_bounds(&object, &buffer) {
-        return Err(type_error("DataView is out of bounds"));
-    }
+    let (object, _buffer) = validate_data_view_receiver(&this_value)?;
     Ok(Value::number(data_view_byte_offset(&object) as f64))
 }
 
@@ -321,7 +271,6 @@ pub(crate) fn native_data_view_prototype_get(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let element = element_type_for(native);
     get_view_value(
         this_value,
         argument_values
@@ -332,7 +281,7 @@ pub(crate) fn native_data_view_prototype_get(
             .get(1)
             .cloned()
             .unwrap_or(Value::undefined()),
-        element,
+        ElementCodec::from_data_view_native(native),
         env,
     )
 }
@@ -343,7 +292,6 @@ pub(crate) fn native_data_view_prototype_set(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let element = element_type_for(native);
     set_view_value(
         this_value,
         argument_values
@@ -358,7 +306,7 @@ pub(crate) fn native_data_view_prototype_set(
             .get(2)
             .cloned()
             .unwrap_or(Value::undefined()),
-        element,
+        ElementCodec::from_data_view_native(native),
         env,
     )
 }
@@ -368,7 +316,7 @@ fn get_view_value(
     this_value: Value,
     request_index: Value,
     is_little_endian: Value,
-    element: ElementType,
+    element: ElementCodec,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     // Step 1-2: RequireInternalSlot.
@@ -377,30 +325,27 @@ fn get_view_value(
     let get_index = to_index(request_index, env)?;
     // Step 4: isLittleEndian = ToBoolean.
     let little_endian = crate::is_truthy(&is_little_endian);
-    // Step 5-6: detached buffer.
-    if data_view_buffer_detached(&object) {
-        return Err(array_buffer::detached_error());
-    }
-    let Some(buffer) = data_view_buffer(&object) else {
-        return Err(array_buffer::detached_error());
-    };
-    if data_view_out_of_bounds(&object, &buffer) {
-        return Err(type_error("DataView is out of bounds"));
-    }
-    let view_offset = data_view_byte_offset(&object);
-    let view_size = data_view_byte_length(&object, &buffer);
+    // Step 5-6: detached / out-of-bounds buffer.
+    let buffer = validate_attached_in_bounds(&object)?;
     let element_size = element.size();
-    // Step 11: bounds check.
-    if get_index + element_size > view_size {
-        return Err(range_error("offset is outside the bounds of the DataView"));
-    }
-    let buffer_index = get_index + view_offset;
-    let bytes = array_buffer::buffer_bytes(&buffer);
-    let slice = match bytes.get(buffer_index..buffer_index + element_size) {
-        Some(slice) => slice,
-        None => return Err(range_error("offset is outside the bounds of the DataView")),
+    let buffer_index = checked_buffer_index(&object, &buffer, get_index, element_size)?;
+    let raw = if let Some(backing) = buffer.fixed_ordinary_buffer_backing() {
+        codec::read_raw_cells(
+            &backing,
+            FIXED_BACKING_HEADER_LEN + buffer_index,
+            element_size,
+        )
+    } else {
+        buffer
+            .with_attached_buffer_bytes(|bytes| {
+                codec::read_raw_slice(bytes, buffer_index, element_size)
+            })
+            .flatten()
     };
-    Ok(decode(element, slice, little_endian))
+    let Some(raw) = raw else {
+        return Err(range_error("offset is outside the bounds of the DataView"));
+    };
+    Ok(codec::decode_endian(element, raw, little_endian))
 }
 
 /// SetViewValue (ES2023 25.3.1.2).
@@ -409,7 +354,7 @@ fn set_view_value(
     request_index: Value,
     value: Value,
     is_little_endian: Value,
-    element: ElementType,
+    element: ElementCodec,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     // Step 1-2: RequireInternalSlot.
@@ -424,265 +369,80 @@ fn set_view_value(
     let get_index = to_index(request_index, env)?;
     // Step 5-6: coerce the value BEFORE the detach / bounds checks (per spec the
     // numeric conversion observably runs first).
-    let encoded = if element.is_big_int() {
+    let encoded_le = if element.is_big_int() {
         let big = crate::bigint::to_bigint(value, env)?;
-        encode_big_int(element, &big)
+        codec::encode_bigint_le(&big)
     } else {
         let number = to_number_with_env(value, env)?;
-        encode_number(element, number)
+        codec::encode_number_le(element, number)
     };
     // Step 7: isLittleEndian = ToBoolean.
     let little_endian = crate::is_truthy(&is_little_endian);
-    // Step 8-9: detached buffer.
-    if data_view_buffer_detached(&object) {
-        return Err(array_buffer::detached_error());
-    }
-    if data_view_out_of_bounds(&object, &buffer) {
-        return Err(type_error("DataView is out of bounds"));
-    }
-    let view_offset = data_view_byte_offset(&object);
-    let view_size = data_view_byte_length(&object, &buffer);
+    // Step 8-9: detached / out-of-bounds buffer.
+    let buffer = validate_attached_in_bounds(&object)?;
     let element_size = element.size();
-    // Step 14: bounds check.
-    if get_index + element_size > view_size {
-        return Err(range_error("offset is outside the bounds of the DataView"));
+    let buffer_index = checked_buffer_index(&object, &buffer, get_index, element_size)?;
+    let mut ordered = encoded_le;
+    codec::apply_endianness(&mut ordered, element_size, little_endian);
+    if let Some(backing) = buffer.fixed_ordinary_buffer_backing() {
+        let off = FIXED_BACKING_HEADER_LEN + buffer_index;
+        if off
+            .checked_add(element_size)
+            .is_none_or(|end| end > backing.len())
+        {
+            return Err(range_error("offset is outside the bounds of the DataView"));
+        }
+        codec::write_raw_cells(&backing, off, &ordered, element_size);
+    } else {
+        let mut bytes = array_buffer::buffer_bytes(&buffer);
+        if buffer_index
+            .checked_add(element_size)
+            .is_none_or(|end| end > bytes.len())
+        {
+            return Err(range_error("offset is outside the bounds of the DataView"));
+        }
+        codec::write_raw_slice(&mut bytes, buffer_index, &ordered, element_size);
+        array_buffer::set_buffer_bytes(&buffer, bytes);
     }
-    let buffer_index = get_index + view_offset;
-    let mut bytes = array_buffer::buffer_bytes(&buffer);
-    if buffer_index + element_size > bytes.len() {
-        return Err(range_error("offset is outside the bounds of the DataView"));
-    }
-    let ordered = order_bytes(encoded, little_endian);
-    bytes[buffer_index..buffer_index + element_size].copy_from_slice(&ordered);
-    array_buffer::set_buffer_bytes(&buffer, bytes);
     Ok(Value::undefined())
-}
-
-// --- byte encode/decode ------------------------------------------------------
-
-/// Encodes a numeric (non-BigInt) element as big-endian bytes; endianness is
-/// applied later by [`order_bytes`].
-fn encode_number(element: ElementType, number: f64) -> Vec<u8> {
-    match element {
-        ElementType::Int8 => vec![to_int(number, 8) as u8],
-        ElementType::Uint8 => vec![to_uint(number, 8) as u8],
-        ElementType::Int16 => (to_int(number, 16) as i16).to_be_bytes().to_vec(),
-        ElementType::Uint16 => (to_uint(number, 16) as u16).to_be_bytes().to_vec(),
-        ElementType::Int32 => (to_int(number, 32) as i32).to_be_bytes().to_vec(),
-        ElementType::Uint32 => (to_uint(number, 32) as u32).to_be_bytes().to_vec(),
-        ElementType::Float16 => f64_to_f16_bits(number).to_be_bytes().to_vec(),
-        ElementType::Float32 => (number as f32).to_be_bytes().to_vec(),
-        ElementType::Float64 => number.to_be_bytes().to_vec(),
-        ElementType::BigInt64 | ElementType::BigUint64 => unreachable!("bigint handled separately"),
-    }
-}
-
-fn encode_big_int(element: ElementType, value: &BigInt) -> Vec<u8> {
-    // Take the low 64 bits (modulo 2^64), as ToBigInt64/ToBigUint64 require.
-    let modulo = BigInt::from(1u128 << 64);
-    let wrapped = ((value % &modulo) + &modulo) % &modulo;
-    let low = wrapped.to_u64().unwrap_or(0);
-    match element {
-        ElementType::BigUint64 => low.to_be_bytes().to_vec(),
-        ElementType::BigInt64 => (low as i64).to_be_bytes().to_vec(),
-        _ => unreachable!("non-bigint handled separately"),
-    }
-}
-
-/// Decodes big-endian-or-little-endian `slice` to the element's JS value.
-fn decode(element: ElementType, slice: &[u8], little_endian: bool) -> Value {
-    let ordered = order_bytes(slice.to_vec(), little_endian);
-    match element {
-        ElementType::Int8 => Value::number(f64::from(ordered[0] as i8)),
-        ElementType::Uint8 => Value::number(f64::from(ordered[0])),
-        ElementType::Int16 => {
-            Value::number(f64::from(i16::from_be_bytes([ordered[0], ordered[1]])))
-        }
-        ElementType::Uint16 => {
-            Value::number(f64::from(u16::from_be_bytes([ordered[0], ordered[1]])))
-        }
-        ElementType::Int32 => Value::number(f64::from(i32::from_be_bytes([
-            ordered[0], ordered[1], ordered[2], ordered[3],
-        ]))),
-        ElementType::Uint32 => Value::number(f64::from(u32::from_be_bytes([
-            ordered[0], ordered[1], ordered[2], ordered[3],
-        ]))),
-        ElementType::Float16 => Value::number(f16_bits_to_f64(u16::from_be_bytes([
-            ordered[0], ordered[1],
-        ]))),
-        ElementType::Float32 => Value::number(f64::from(f32::from_be_bytes([
-            ordered[0], ordered[1], ordered[2], ordered[3],
-        ]))),
-        ElementType::Float64 => {
-            let mut buf = [0u8; 8];
-            buf.copy_from_slice(&ordered);
-            Value::number(f64::from_be_bytes(buf))
-        }
-        ElementType::BigInt64 => {
-            let mut buf = [0u8; 8];
-            buf.copy_from_slice(&ordered);
-            Value::bigint(BigInt::from(i64::from_be_bytes(buf)))
-        }
-        ElementType::BigUint64 => {
-            let mut buf = [0u8; 8];
-            buf.copy_from_slice(&ordered);
-            Value::bigint(BigInt::from(u64::from_be_bytes(buf)))
-        }
-    }
-}
-
-/// `encode_*` produces big-endian bytes; if `little_endian` is set, reverse to
-/// little-endian. `decode` reuses the same transform symmetrically.
-fn order_bytes(mut bytes: Vec<u8>, little_endian: bool) -> Vec<u8> {
-    if little_endian {
-        bytes.reverse();
-    }
-    bytes
-}
-
-fn f16_bits_to_f64(bits: u16) -> f64 {
-    let sign = if bits & 0x8000 == 0 { 1.0 } else { -1.0 };
-    let exponent = (bits >> 10) & 0x1f;
-    let fraction = bits & 0x03ff;
-    match exponent {
-        0 => {
-            if fraction == 0 {
-                sign * 0.0
-            } else {
-                sign * f64::from(fraction) * 2f64.powi(-24)
-            }
-        }
-        0x1f => {
-            if fraction == 0 {
-                sign * f64::INFINITY
-            } else {
-                f64::NAN
-            }
-        }
-        _ => sign * (1.0 + f64::from(fraction) / 1024.0) * 2f64.powi(i32::from(exponent) - 15),
-    }
-}
-
-fn f64_to_f16_bits(number: f64) -> u16 {
-    let sign = if number.is_sign_negative() { 0x8000 } else { 0 };
-    let magnitude = number.abs();
-    if magnitude.is_nan() {
-        return sign | 0x7e00;
-    }
-    if magnitude.is_infinite() {
-        return sign | 0x7c00;
-    }
-    if magnitude == 0.0 {
-        return sign;
-    }
-
-    // Largest finite f16 value is 65504. The next representable value is
-    // infinity, so ties at 65520 round to infinity under roundTiesToEven.
-    if magnitude >= 65520.0 {
-        return sign | 0x7c00;
-    }
-
-    if magnitude < 2f64.powi(-14) {
-        let significand = round_ties_to_even(magnitude * 2f64.powi(24));
-        if significand == 0 {
-            return sign;
-        }
-        if significand == 1024 {
-            return sign | 0x0400;
-        }
-        return sign | significand as u16;
-    }
-
-    let exponent = magnitude.log2().floor() as i32;
-    let scaled = magnitude / 2f64.powi(exponent - 10);
-    let mut significand = round_ties_to_even(scaled);
-    let mut biased_exponent = exponent + 15;
-    if significand == 2048 {
-        significand = 1024;
-        biased_exponent += 1;
-    }
-    if biased_exponent >= 31 {
-        return sign | 0x7c00;
-    }
-
-    sign | ((biased_exponent as u16) << 10) | ((significand as u16) & 0x03ff)
-}
-
-fn round_ties_to_even(value: f64) -> u64 {
-    let floor = value.floor();
-    let fraction = value - floor;
-    let rounded = if fraction > 0.5 {
-        floor + 1.0
-    } else if fraction < 0.5 || (floor as u64) & 1 == 0 {
-        floor
-    } else {
-        floor + 1.0
-    };
-    rounded as u64
-}
-
-/// Truncates `number` (already ToNumber'd) to a signed integer of `bits` width
-/// using modulo-2^bits wrapping (matching ToInt16/ToInt32 semantics).
-fn to_int(number: f64, bits: u32) -> i64 {
-    let modulo = 2f64.powi(bits as i32);
-    let wrapped = modulo_integer(number, modulo);
-    let sign = 2f64.powi(bits as i32 - 1);
-    let signed = if wrapped >= sign {
-        wrapped - modulo
-    } else {
-        wrapped
-    };
-    signed as i64
-}
-
-/// Truncates `number` to an unsigned integer of `bits` width (ToUint8/16/32).
-fn to_uint(number: f64, bits: u32) -> u64 {
-    let modulo = 2f64.powi(bits as i32);
-    modulo_integer(number, modulo) as u64
-}
-
-fn modulo_integer(number: f64, modulo: f64) -> f64 {
-    if !number.is_finite() || number == 0.0 {
-        return 0.0;
-    }
-    let integer = number.trunc();
-    ((integer % modulo) + modulo) % modulo
 }
 
 // --- internal-slot helpers ---------------------------------------------------
 
-fn element_type_for(native: NativeFunction) -> ElementType {
-    match native {
-        NativeFunction::DataViewPrototypeGetInt8 | NativeFunction::DataViewPrototypeSetInt8 => {
-            ElementType::Int8
-        }
-        NativeFunction::DataViewPrototypeGetUint8 | NativeFunction::DataViewPrototypeSetUint8 => {
-            ElementType::Uint8
-        }
-        NativeFunction::DataViewPrototypeGetInt16 | NativeFunction::DataViewPrototypeSetInt16 => {
-            ElementType::Int16
-        }
-        NativeFunction::DataViewPrototypeGetUint16 | NativeFunction::DataViewPrototypeSetUint16 => {
-            ElementType::Uint16
-        }
-        NativeFunction::DataViewPrototypeGetInt32 | NativeFunction::DataViewPrototypeSetInt32 => {
-            ElementType::Int32
-        }
-        NativeFunction::DataViewPrototypeGetUint32 | NativeFunction::DataViewPrototypeSetUint32 => {
-            ElementType::Uint32
-        }
-        NativeFunction::DataViewPrototypeGetFloat16
-        | NativeFunction::DataViewPrototypeSetFloat16 => ElementType::Float16,
-        NativeFunction::DataViewPrototypeGetFloat32
-        | NativeFunction::DataViewPrototypeSetFloat32 => ElementType::Float32,
-        NativeFunction::DataViewPrototypeGetFloat64
-        | NativeFunction::DataViewPrototypeSetFloat64 => ElementType::Float64,
-        NativeFunction::DataViewPrototypeGetBigInt64
-        | NativeFunction::DataViewPrototypeSetBigInt64 => ElementType::BigInt64,
-        NativeFunction::DataViewPrototypeGetBigUint64
-        | NativeFunction::DataViewPrototypeSetBigUint64 => ElementType::BigUint64,
-        _ => unreachable!("data view get/set native expected"),
+fn validate_data_view_receiver(value: &Value) -> Result<(ObjectRef, ObjectRef), RuntimeError> {
+    let object = data_view_receiver(value)?;
+    let buffer = validate_attached_in_bounds(&object)?;
+    Ok((object, buffer))
+}
+
+fn validate_attached_in_bounds(object: &ObjectRef) -> Result<ObjectRef, RuntimeError> {
+    if data_view_buffer_detached(object) {
+        return Err(array_buffer::detached_error());
     }
+    let Some(buffer) = data_view_buffer(object) else {
+        return Err(array_buffer::detached_error());
+    };
+    if data_view_out_of_bounds(object, &buffer) {
+        return Err(type_error("DataView is out of bounds"));
+    }
+    Ok(buffer)
+}
+
+fn checked_buffer_index(
+    object: &ObjectRef,
+    buffer: &ObjectRef,
+    get_index: usize,
+    element_size: usize,
+) -> Result<usize, RuntimeError> {
+    let view_offset = data_view_byte_offset(object);
+    let view_size = data_view_byte_length(object, buffer);
+    if get_index
+        .checked_add(element_size)
+        .is_none_or(|end| end > view_size)
+    {
+        return Err(range_error("offset is outside the bounds of the DataView"));
+    }
+    Ok(get_index + view_offset)
 }
 
 /// Whether `object` carries the `DataView` brand.

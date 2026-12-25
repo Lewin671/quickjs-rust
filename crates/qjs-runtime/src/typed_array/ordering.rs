@@ -9,18 +9,20 @@
 //! notes).
 
 use std::cmp::Ordering;
-use std::collections::HashMap;
 
 use crate::{
-    NativeFunction, ObjectRef, Property, RuntimeError, Value, array, array_buffer,
-    object_prototype, to_number_with_env,
+    NativeFunction, ObjectRef, RuntimeError, Value, array, array_buffer, to_number_with_env,
 };
 
-use super::element::{get_view_element, read_view_elements, set_view_elements};
+use super::element::{
+    fill_view_elements, get_view_element, read_uint8_view_bytes, read_view_elements,
+    set_view_element, set_view_elements, write_uint8_view_bytes,
+};
 use super::{
     MAX_TYPED_ARRAY_LENGTH, coerce_element, construct, is_big_int_kind, is_typed_array_object,
-    typed_array_is_out_of_bounds, typed_array_kind, typed_array_length, validate_typed_array,
-    validate_typed_array_write,
+    relative_index, relative_index_from_integer, relative_integer, set_from_encoding_result,
+    string_argument, syntax_error, typed_array_is_out_of_bounds, typed_array_kind,
+    typed_array_length, validate_typed_array, validate_typed_array_write,
 };
 
 // --- set --------------------------------------------------------------------
@@ -97,7 +99,7 @@ fn set_from_typed_array(
     for value in values {
         coerced.push(coerce_element(native, value, env)?);
     }
-    set_view_elements(object, offset, coerced);
+    set_view_elements(object, offset, &coerced);
     Ok(())
 }
 
@@ -120,7 +122,7 @@ fn set_from_array_like(
         for value in values {
             coerced.push(coerce_element(native, value, env)?);
         }
-        set_view_elements(object, offset, coerced);
+        set_view_elements(object, offset, &coerced);
         return Ok(());
     }
 
@@ -134,7 +136,7 @@ fn set_from_array_like(
     for index in 0..source.length {
         let value = crate::property::property_index_value(source.receiver.clone(), index, env)?;
         let coerced = coerce_element(native, value, env)?;
-        set_view_elements(object, offset + index, [coerced]);
+        set_view_element(object, offset + index, &coerced);
     }
     Ok(())
 }
@@ -200,7 +202,7 @@ pub(crate) fn native_typed_array_prototype_fill(
     )?;
     validate_typed_array(&this_value)?;
     if start < end {
-        set_view_elements(&object, start, std::iter::repeat_n(value, end - start));
+        fill_view_elements(&object, start, end - start, &value);
     }
     Ok(this_value)
 }
@@ -251,7 +253,7 @@ pub(crate) fn native_typed_array_prototype_copy_within(
         .min(current_length.saturating_sub(target.max(start)));
     // Snapshot the source range to handle overlap correctly.
     let snapshot = read_view_elements(&object, start, count);
-    set_view_elements(&object, target, snapshot);
+    set_view_elements(&object, target, &snapshot);
     Ok(this_value)
 }
 
@@ -265,7 +267,7 @@ pub(crate) fn native_typed_array_prototype_reverse(
     let (object, length) = validate_typed_array_write(&this_value)?;
     let mut values: Vec<Value> = read_view_elements(&object, 0, length);
     values.reverse();
-    set_view_elements(&object, 0, values);
+    set_view_elements(&object, 0, &values);
     Ok(this_value)
 }
 
@@ -294,7 +296,7 @@ pub(crate) fn native_typed_array_prototype_sort(
     let comparator = sort_comparator(argument_values, "sort")?;
     let mut values: Vec<Value> = read_view_elements(&object, 0, length);
     sort_values(&mut values, comparator.as_ref(), env)?;
-    set_view_elements(&object, 0, values);
+    set_view_elements(&object, 0, &values);
     Ok(this_value)
 }
 
@@ -443,13 +445,10 @@ pub(crate) fn native_uint8_array_from_hex(
     argument_values: &[Value],
     env: &crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let source = hex_source(argument_values.first(), "Uint8Array.fromHex")?;
+    let source = string_argument(argument_values.first(), "Uint8Array.fromHex")?;
     let bytes = decode_hex_string(&source, MAX_TYPED_ARRAY_LENGTH)?;
-    let values = bytes.into_iter().map(number_byte).collect();
-    Ok(Value::object(construct::create_with_values(
-        NativeFunction::Uint8Array,
-        values,
-        env,
+    Ok(Value::object(construct::create_uint8_from_bytes(
+        &bytes, env,
     )))
 }
 
@@ -464,13 +463,7 @@ pub(crate) fn native_uint8_array_prototype_to_hex(
                 .to_owned(),
         });
     }
-    let bytes: Vec<u8> = read_view_elements(&object, 0, length)
-        .into_iter()
-        .map(|value| match value.into_owned() {
-            crate::ValueOwned::Number(number) => number as u8,
-            _ => 0,
-        })
-        .collect();
+    let bytes = read_uint8_view_bytes(&object, length);
     Ok(Value::string(encode_hex_string(&bytes).into()))
 }
 
@@ -487,7 +480,7 @@ pub(crate) fn native_uint8_array_prototype_set_from_hex(
                 .to_owned(),
         });
     }
-    let source = hex_source(argument_values.first(), "Uint8Array.prototype.setFromHex")?;
+    let source = string_argument(argument_values.first(), "Uint8Array.prototype.setFromHex")?;
 
     let chars: Vec<char> = source.chars().collect();
     if chars.len() % 2 != 0 {
@@ -502,14 +495,14 @@ pub(crate) fn native_uint8_array_prototype_set_from_hex(
         let high = match hex_value(chars[read]) {
             Some(value) => value,
             None => {
-                set_view_elements(&object, 0, values.into_iter().map(number_byte));
+                write_uint8_view_bytes(&object, &values);
                 return Err(syntax_error("invalid hex digit"));
             }
         };
         let low = match hex_value(chars[read + 1]) {
             Some(value) => value,
             None => {
-                set_view_elements(&object, 0, values.into_iter().map(number_byte));
+                write_uint8_view_bytes(&object, &values);
                 return Err(syntax_error("invalid hex digit"));
             }
         };
@@ -518,18 +511,8 @@ pub(crate) fn native_uint8_array_prototype_set_from_hex(
     }
 
     let written = values.len();
-    set_view_elements(&object, 0, values.into_iter().map(number_byte));
-    Ok(set_from_hex_result(read, written, env))
-}
-
-fn hex_source(value: Option<&Value>, method: &str) -> Result<String, RuntimeError> {
-    match value.as_ref().map(|v| v.view()) {
-        Some(crate::ValueView::String(source)) => Ok(source.clone().to_string()),
-        _ => Err(RuntimeError {
-            thrown: None,
-            message: format!("TypeError: {method} requires a string"),
-        }),
-    }
+    write_uint8_view_bytes(&object, &values);
+    Ok(set_from_encoding_result(read, written, env))
 }
 
 fn decode_hex_string(source: &str, max_length: usize) -> Result<Vec<u8>, RuntimeError> {
@@ -574,67 +557,6 @@ fn hex_value(ch: char) -> Option<u8> {
         'A'..='F' => Some(ch as u8 - b'A' + 10),
         _ => None,
     }
-}
-
-fn number_byte(value: u8) -> Value {
-    Value::number(value as f64)
-}
-
-fn set_from_hex_result(read: usize, written: usize, env: &crate::context::Context<'_>) -> Value {
-    let result =
-        ObjectRef::with_prototype(HashMap::new(), object_prototype(env), env.realm().atoms());
-    result.define_property(
-        "read".to_owned(),
-        Property::enumerable(Value::number(read as f64)),
-    );
-    result.define_property(
-        "written".to_owned(),
-        Property::enumerable(Value::number(written as f64)),
-    );
-    Value::object(result)
-}
-
-fn syntax_error(message: &str) -> RuntimeError {
-    RuntimeError {
-        thrown: None,
-        message: format!("SyntaxError: {message}"),
-    }
-}
-
-// --- shared helpers ---------------------------------------------------------
-
-fn relative_index(
-    value: Value,
-    length: usize,
-    default: i64,
-    env: &mut crate::context::Context<'_>,
-) -> Result<usize, RuntimeError> {
-    let relative = relative_integer(value, default as f64, env)?;
-    Ok(relative_index_from_integer(relative, length))
-}
-
-fn relative_integer(
-    value: Value,
-    default: f64,
-    env: &mut crate::context::Context<'_>,
-) -> Result<f64, RuntimeError> {
-    Ok(match value.into_owned() {
-        crate::ValueOwned::Undefined => default,
-        other => {
-            let other = other.into_value();
-            let number = to_number_with_env(other, env)?;
-            if number.is_nan() { 0.0 } else { number.trunc() }
-        }
-    })
-}
-
-fn relative_index_from_integer(relative: f64, length: usize) -> usize {
-    let resolved = if relative < 0.0 {
-        (length as f64 + relative).max(0.0)
-    } else {
-        relative.min(length as f64)
-    };
-    resolved as usize
 }
 
 fn range_error(message: &str) -> RuntimeError {

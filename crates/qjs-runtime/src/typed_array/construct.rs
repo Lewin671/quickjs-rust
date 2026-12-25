@@ -5,7 +5,7 @@ use crate::{
     to_number_with_env,
 };
 
-use super::element::write_element;
+use super::element::{set_view_elements, write_uint8_view_bytes};
 use super::{
     MAX_TYPED_ARRAY_LENGTH, TypedArraySlots, bytes_per_element, coerce_element, is_big_int_kind,
     is_typed_array_object, to_typed_array_length, typed_array_kind, typed_array_name,
@@ -295,6 +295,27 @@ pub(crate) fn create_with_values(
     object
 }
 
+/// Creates a fresh `Uint8Array` backed by a new buffer containing raw `bytes`
+/// without boxing each byte into a `Value`.
+pub(crate) fn create_uint8_from_bytes(
+    bytes: &[u8],
+    env: &crate::context::Context<'_>,
+) -> ObjectRef {
+    let prototype = concrete_prototype(NativeFunction::Uint8Array, env);
+    let object = ObjectRef::with_prototype(HashMap::new(), prototype, env.realm().atoms());
+    let buffer = array_buffer_for(bytes.len(), env);
+    install_view_slots(
+        &object,
+        NativeFunction::Uint8Array,
+        buffer,
+        0,
+        bytes.len(),
+        false,
+    );
+    write_uint8_view_bytes(&object, bytes);
+    object
+}
+
 /// The `%TA.prototype%` object for `native`, looked up from the realm's
 /// intrinsic constructor prototypes.
 fn concrete_prototype(
@@ -317,21 +338,8 @@ fn install_view(
     length_tracking: bool,
     values: Vec<Value>,
 ) {
-    install_view_slots(
-        object,
-        native,
-        buffer.clone(),
-        byte_offset,
-        length,
-        length_tracking,
-    );
-    // Persist element bytes into the buffer.
-    let element = bytes_per_element(native);
-    let mut bytes = array_buffer::array_buffer_bytes(&buffer);
-    for (index, value) in values.into_iter().enumerate() {
-        write_element(native, &mut bytes, byte_offset + index * element, &value);
-    }
-    array_buffer::set_array_buffer_bytes(&buffer, bytes);
+    install_view_slots(object, native, buffer, byte_offset, length, length_tracking);
+    set_view_elements(object, 0, &values);
 }
 
 /// Writes the internal slots for a typed-array view over an existing backing

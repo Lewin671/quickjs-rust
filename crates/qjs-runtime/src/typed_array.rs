@@ -9,6 +9,7 @@ use crate::{
 };
 
 mod base64;
+pub(crate) mod codec;
 mod construct;
 mod element;
 mod iteration;
@@ -22,7 +23,7 @@ pub(crate) use element::{
     define_integer_indexed_element_value, define_integer_indexed_property_descriptor,
     delete_indexed_element, delete_integer_indexed_element, get_view_element,
     indexed_element_value, integer_indexed_value, is_valid_integer_index, read_view_elements,
-    set_indexed_element, set_integer_indexed_element, set_view_elements, try_read_index_value_fast,
+    set_indexed_element, set_integer_indexed_element, set_view_element, try_read_index_value_fast,
     try_set_integer_indexed_primitive_element, try_set_integer_indexed_primitive_element_fast,
 };
 #[cfg(feature = "agents")]
@@ -663,11 +664,7 @@ pub(crate) fn create_immutable_uint8_array(
     bytes: &[u8],
     env: &crate::context::Context<'_>,
 ) -> ObjectRef {
-    let values = bytes
-        .iter()
-        .map(|byte| Value::number(f64::from(*byte)))
-        .collect();
-    let object = construct::create_with_values(NativeFunction::Uint8Array, values, env);
+    let object = construct::create_uint8_from_bytes(bytes, env);
     if let Some(buffer) = typed_array_buffer(&object) {
         array_buffer::mark_immutable(&buffer);
     }
@@ -809,15 +806,6 @@ fn typed_array_length_slow(slots: &TypedArraySlots) -> usize {
         .buffer
         .attached_buffer_byte_length()
         .map_or(0, |byte_len| slots.effective_length(byte_len, shift))
-}
-
-pub(super) fn typed_array_length_for_buffer_byte_length(
-    object: &ObjectRef,
-    buffer_byte_length: usize,
-) -> usize {
-    object.typed_array_slots().map_or(0, |slots| {
-        slots.effective_length(buffer_byte_length, slots.kind.shift())
-    })
 }
 
 pub(crate) fn typed_array_is_length_tracking(object: &ObjectRef) -> bool {
@@ -975,24 +963,9 @@ fn array_index_property_key(key: &str) -> Option<u32> {
     key.parse::<u32>().ok().filter(|index| *index < u32::MAX)
 }
 
-// --- Element coercion --------------------------------------------------------
+// --- Element coercion & shared helpers ---------------------------------------
 
 pub(crate) use element::coerce_element;
-
-pub(crate) fn modulo_integer(number: f64, modulo: f64) -> f64 {
-    if !number.is_finite() || number == 0.0 {
-        return 0.0;
-    }
-    let integer = number.trunc();
-    ((integer % modulo) + modulo) % modulo
-}
-
-pub(crate) fn signed_integer(number: f64, bits: u32) -> f64 {
-    let modulo = 2_f64.powi(bits as i32);
-    let value = modulo_integer(number, modulo);
-    let sign = 2_f64.powi(bits as i32 - 1);
-    if value >= sign { value - modulo } else { value }
-}
 
 #[inline(always)]
 pub(crate) fn clamp_uint8_u8(number: f64) -> u8 {
@@ -1005,8 +978,76 @@ pub(crate) fn clamp_uint8_u8(number: f64) -> u8 {
     }
 }
 
-pub(crate) fn clamp_uint8(number: f64) -> f64 {
-    f64::from(clamp_uint8_u8(number))
+pub(super) fn relative_index(
+    value: Value,
+    length: usize,
+    default: i64,
+    env: &mut crate::context::Context<'_>,
+) -> Result<usize, RuntimeError> {
+    let relative = relative_integer(value, default as f64, env)?;
+    Ok(relative_index_from_integer(relative, length))
+}
+
+pub(super) fn relative_integer(
+    value: Value,
+    default: f64,
+    env: &mut crate::context::Context<'_>,
+) -> Result<f64, RuntimeError> {
+    Ok(match value.into_owned() {
+        crate::ValueOwned::Undefined => default,
+        other => {
+            let other = other.into_value();
+            let number = to_number_with_env(other, env)?;
+            if number.is_nan() { 0.0 } else { number.trunc() }
+        }
+    })
+}
+
+pub(super) fn relative_index_from_integer(relative: f64, length: usize) -> usize {
+    let resolved = if relative < 0.0 {
+        (length as f64 + relative).max(0.0)
+    } else {
+        relative.min(length as f64)
+    };
+    resolved as usize
+}
+
+pub(super) fn string_argument(value: Option<&Value>, method: &str) -> Result<String, RuntimeError> {
+    match value.as_ref().map(|v| v.view()) {
+        Some(crate::ValueView::String(source)) => Ok(source.clone().to_string()),
+        _ => Err(RuntimeError {
+            thrown: None,
+            message: format!("TypeError: {method} requires a string"),
+        }),
+    }
+}
+
+pub(super) fn set_from_encoding_result(
+    read: usize,
+    written: usize,
+    env: &crate::context::Context<'_>,
+) -> Value {
+    let result = ObjectRef::with_prototype(
+        HashMap::new(),
+        crate::object_prototype(env),
+        env.realm().atoms(),
+    );
+    result.define_property(
+        "read".to_owned(),
+        Property::enumerable(Value::number(read as f64)),
+    );
+    result.define_property(
+        "written".to_owned(),
+        Property::enumerable(Value::number(written as f64)),
+    );
+    Value::object(result)
+}
+
+pub(super) fn syntax_error(message: &str) -> RuntimeError {
+    RuntimeError {
+        thrown: None,
+        message: format!("SyntaxError: {message}"),
+    }
 }
 
 pub(crate) fn is_big_int_kind(native: NativeFunction) -> bool {

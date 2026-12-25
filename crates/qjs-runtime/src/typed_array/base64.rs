@@ -1,21 +1,19 @@
-use std::collections::HashMap;
-
 use crate::{
-    NativeFunction, ObjectRef, Property, RuntimeError, Value, array_buffer, is_truthy,
-    object_prototype, property_value,
+    NativeFunction, ObjectRef, RuntimeError, Value, array_buffer, is_truthy, property_value,
 };
 
-use super::element::{read_view_elements, set_view_elements};
+use super::element::{read_uint8_view_bytes, write_uint8_view_bytes};
 use super::{
-    MAX_TYPED_ARRAY_LENGTH, construct, typed_array_buffer, typed_array_is_out_of_bounds,
-    typed_array_kind, typed_array_length, typed_array_receiver,
+    MAX_TYPED_ARRAY_LENGTH, construct, set_from_encoding_result, string_argument, syntax_error,
+    typed_array_buffer, typed_array_is_out_of_bounds, typed_array_kind, typed_array_length,
+    typed_array_receiver,
 };
 
 pub(crate) fn native_uint8_array_from_base64(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let source = base64_source(argument_values.first(), "Uint8Array.fromBase64")?;
+    let source = string_argument(argument_values.first(), "Uint8Array.fromBase64")?;
     let options = from_base64_options(argument_values.get(1).cloned(), env)?;
     let decoded = decode_base64(
         &source,
@@ -26,10 +24,8 @@ pub(crate) fn native_uint8_array_from_base64(
     if let Some(error) = decoded.error {
         return Err(error);
     }
-    let values = decoded.bytes.into_iter().map(number_byte).collect();
-    Ok(Value::object(construct::create_with_values(
-        NativeFunction::Uint8Array,
-        values,
+    Ok(Value::object(construct::create_uint8_from_bytes(
+        &decoded.bytes,
         env,
     )))
 }
@@ -51,13 +47,7 @@ pub(crate) fn native_uint8_array_prototype_to_base64(
         });
     }
     let length = typed_array_length(&object);
-    let bytes: Vec<u8> = read_view_elements(&object, 0, length)
-        .into_iter()
-        .map(|value| match value.into_owned() {
-            crate::ValueOwned::Number(number) => number as u8,
-            _ => 0,
-        })
-        .collect();
+    let bytes = read_uint8_view_bytes(&object, length);
     Ok(Value::string(
         encode_base64(&bytes, options.alphabet, options.omit_padding).into(),
     ))
@@ -78,7 +68,7 @@ pub(crate) fn native_uint8_array_prototype_set_from_base64(
             message: "TypeError: ArrayBuffer is immutable".to_owned(),
         });
     }
-    let source = base64_source(
+    let source = string_argument(
         argument_values.first(),
         "Uint8Array.prototype.setFromBase64",
     )?;
@@ -98,24 +88,14 @@ pub(crate) fn native_uint8_array_prototype_set_from_base64(
         options.last_chunk_handling,
         typed_array_length(&object),
     );
-    set_view_elements(&object, 0, decoded.bytes.iter().copied().map(number_byte));
+    write_uint8_view_bytes(&object, &decoded.bytes);
     match decoded.error {
         Some(error) => Err(error),
-        None => Ok(set_from_base64_result(
+        None => Ok(set_from_encoding_result(
             decoded.read,
             decoded.bytes.len(),
             env,
         )),
-    }
-}
-
-fn base64_source(value: Option<&Value>, method: &str) -> Result<String, RuntimeError> {
-    match value.as_ref().map(|v| v.view()) {
-        Some(crate::ValueView::String(source)) => Ok(source.clone().to_string()),
-        _ => Err(RuntimeError {
-            thrown: None,
-            message: format!("TypeError: {method} requires a string"),
-        }),
     }
 }
 
@@ -563,29 +543,4 @@ fn base64_value(ch: char, alphabet: Base64Alphabet) -> Option<u8> {
 
 fn is_base64_ascii_whitespace(ch: char) -> bool {
     matches!(ch, '\t' | '\n' | '\x0C' | '\r' | ' ')
-}
-
-fn number_byte(value: u8) -> Value {
-    Value::number(value as f64)
-}
-
-fn set_from_base64_result(read: usize, written: usize, env: &crate::context::Context<'_>) -> Value {
-    let result =
-        ObjectRef::with_prototype(HashMap::new(), object_prototype(env), env.realm().atoms());
-    result.define_property(
-        "read".to_owned(),
-        Property::enumerable(Value::number(read as f64)),
-    );
-    result.define_property(
-        "written".to_owned(),
-        Property::enumerable(Value::number(written as f64)),
-    );
-    Value::object(result)
-}
-
-fn syntax_error(message: &str) -> RuntimeError {
-    RuntimeError {
-        thrown: None,
-        message: format!("SyntaxError: {message}"),
-    }
 }

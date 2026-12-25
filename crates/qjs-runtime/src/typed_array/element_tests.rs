@@ -544,7 +544,7 @@ fn set_view_elements_does_not_mutate_immutable_fixed_backing() {
     set_view_elements(
         ta_obj,
         0,
-        [
+        &[
             Value::number(99.0),
             Value::number(88.0),
             Value::number(77.0),

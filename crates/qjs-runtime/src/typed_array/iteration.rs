@@ -15,13 +15,13 @@ use crate::array::element_loop::{
 };
 
 use super::element::{
-    get_view_element, read_view_elements, set_view_elements,
+    get_view_element, read_view_elements, set_view_element,
     try_set_integer_indexed_primitive_element_fast,
 };
 use super::{
-    bytes_per_element, typed_array_buffer, typed_array_buffer_detached, typed_array_byte_offset,
-    typed_array_is_length_tracking, typed_array_is_out_of_bounds, typed_array_kind,
-    typed_array_length, typed_array_receiver, typed_array_species_create,
+    bytes_per_element, relative_index, typed_array_buffer, typed_array_buffer_detached,
+    typed_array_byte_offset, typed_array_is_length_tracking, typed_array_is_out_of_bounds,
+    typed_array_kind, typed_array_length, typed_array_receiver, typed_array_species_create,
     typed_array_species_create_read, typed_array_species_create_with_args, validate_typed_array,
 };
 
@@ -80,30 +80,6 @@ fn visit<S: ElementSink>(
         sink,
         env,
     )
-}
-
-/// A relative index argument (`at`, `slice`, `subarray`, …) resolved against
-/// `length`: negative values count from the end, clamped to `[0, length]`.
-fn relative_index(
-    value: Value,
-    length: usize,
-    default: i64,
-    env: &mut crate::context::Context<'_>,
-) -> Result<usize, RuntimeError> {
-    let relative = match value.into_owned() {
-        crate::ValueOwned::Undefined => default as f64,
-        other => {
-            let other = other.into_value();
-            let number = to_number_with_env(other, env)?;
-            if number.is_nan() { 0.0 } else { number.trunc() }
-        }
-    };
-    let resolved = if relative < 0.0 {
-        (length as f64 + relative).max(0.0)
-    } else {
-        relative.min(length as f64)
-    };
-    Ok(resolved as usize)
 }
 
 // --- at / indexOf / lastIndexOf / includes ----------------------------------
@@ -669,7 +645,7 @@ pub(crate) fn native_typed_array_prototype_slice(
         if overlaps_same_type {
             for index in 0..count {
                 let value = get_view_element(&object, start + index);
-                set_view_elements(&result_object, index, [value]);
+                set_view_element(&result_object, index, &value);
             }
         } else {
             for (index, value) in read_view_elements(&object, start, count)
