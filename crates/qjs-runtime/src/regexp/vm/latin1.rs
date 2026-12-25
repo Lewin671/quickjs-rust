@@ -1,23 +1,169 @@
-//! Monomorphized Latin-1 (`&[u8]`) bytecode interpreter for compiled RegExps.
+//! Generic RegExp bytecode interpreter (`exec_at`) parameterized over a
+//! zero-cost [`RegexpInput`] trait, plus the hot Latin-1 (`&[u8]`)
+//! specialization.
 //!
-//! Operates directly on single-byte slices with zero UTF-16 decoding overhead.
+//! Cold / input-independent operations (lookaround resolution, capture reset,
+//! capture-pair recording, undo unwinding, and backreferences) are outlined
+//! behind `#[inline(never)]` helpers so they are not duplicated across input
+//! instantiations or bloated into the hot dispatch loop.
 
 use qjs_unicode::regexp_canonicalize;
 
 use super::super::bytecode::{
-    CompiledClass, CompiledRegexp, NonAsciiSet, SimpleRepeatAtom, read_i32, read_u16, read_u32,
+    CompiledClass, CompiledRegexp, NonAsciiSet, SimpleRepeatAtom, is_line_terminator, is_word_char,
+    read_i32, read_u16, read_u32,
 };
 use super::{BacktrackFrame, FrameKind, RegexpScratch, UNSET, poll_interrupt};
 use crate::RuntimeError;
 use crate::stack_policy::StackPolicy;
 
 // ---------------------------------------------------------------------------
-// Monomorphized Latin-1 (1 byte/char) hot interpreter
+// Zero-cost input abstraction
 // ---------------------------------------------------------------------------
 
-pub(super) fn exec_at_latin1(
+pub(super) trait RegexpInput: Copy {
+    fn len(self) -> usize;
+    fn step_at(self, pos: usize) -> Option<(u32, usize)>;
+    fn step_before(self, pos: usize) -> Option<(u32, usize)>;
+    fn match_char8(self, pos: usize, expected: u8) -> Option<usize>;
+    fn match_char8_icase(self, pos: usize, expected_lower: u8) -> Option<usize>;
+    fn match_literal_ascii(self, pos: usize, lit: &[u8], icase: bool) -> Option<usize>;
+    fn match_backref(
+        self,
+        pos: usize,
+        cap_s: usize,
+        cap_e: usize,
+        ignore_case: bool,
+        unicode: bool,
+        backward: bool,
+    ) -> Option<usize>;
+    /// Scans an atom run (greedy if `greedy`, lazy otherwise), requiring at
+    /// least `min` matches out of `max_raw` (`u32::MAX` = unbounded). Returns
+    /// `(new_pos, last_atom_start, count, bt_aux)`.
+    #[allow(clippy::too_many_arguments)]
+    fn scan_atom(
+        self,
+        pos: usize,
+        min: usize,
+        max_raw: u32,
+        greedy: bool,
+        atom: SimpleRepeatAtom,
+        arg: u16,
+        classes: &[CompiledClass],
+    ) -> Option<(usize, usize, usize, u32)>;
+    fn dec_lazy_rem(rem: u32) -> u32;
+}
+
+#[inline(always)]
+pub(super) fn match_simple_atom_cp(
+    cp: u32,
+    atom: SimpleRepeatAtom,
+    arg: u16,
+    classes: &[CompiledClass],
+) -> bool {
+    match atom {
+        SimpleRepeatAtom::Char8 => cp == u32::from(arg),
+        SimpleRepeatAtom::Char8ICase => cp < 128 && (cp as u8).to_ascii_lowercase() == arg as u8,
+        SimpleRepeatAtom::Dot => !is_line_terminator(cp),
+        SimpleRepeatAtom::Any => true,
+        SimpleRepeatAtom::Class => classes[usize::from(arg)].matches(cp),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Shared outlined cold helpers (non-generic — emitted once in `.text`)
+// ---------------------------------------------------------------------------
+
+enum LookaroundResolve {
+    Resume { pc: usize, pos: usize },
+    OuterFail,
+}
+
+#[cold]
+#[inline(never)]
+fn resolve_lookaround_match(
+    scratch: &mut RegexpScratch,
+    lookaround_depth: &mut u32,
+) -> LookaroundResolve {
+    *lookaround_depth -= 1;
+    while let Some(frame) = scratch.pop_bt() {
+        match frame.kind() {
+            FrameKind::LookaroundPos => {
+                return LookaroundResolve::Resume {
+                    pc: frame.pc(),
+                    pos: frame.pos as usize,
+                };
+            }
+            FrameKind::LookaroundNeg => {
+                scratch.unwind_undo(frame.undo_len as usize);
+                return LookaroundResolve::OuterFail;
+            }
+            FrameKind::Split
+            | FrameKind::GreedyAtom
+            | FrameKind::LazyAtom
+            | FrameKind::GreedyCaptureAtom
+            | FrameKind::LazyCaptureAtom => {}
+        }
+    }
+    unreachable!("lookaround_depth > 0 requires matching lookaround frame")
+}
+
+#[cold]
+#[inline(never)]
+fn reset_captures(
+    scratch: &mut RegexpScratch,
+    first: usize,
+    last: usize,
+) -> Result<(), RuntimeError> {
+    let log = !scratch.bt_stack.is_empty();
+    for group in first..=last {
+        for slot in [group * 2, group * 2 + 1] {
+            let old = scratch.captures[slot];
+            if old != UNSET {
+                if log {
+                    scratch.push_undo_capture(slot, old)?;
+                }
+                scratch.captures[slot] = UNSET;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[inline(never)]
+fn record_capture_pair(
+    scratch: &mut RegexpScratch,
+    group: usize,
+    new_s: u32,
+    new_e: u32,
+) -> Result<(), RuntimeError> {
+    let s = group * 2;
+    let old_s = scratch.captures[s];
+    let old_e = scratch.captures[s + 1];
+    if old_s != new_s {
+        scratch.push_undo_capture(s, old_s)?;
+        scratch.captures[s] = new_s;
+    }
+    if old_e != new_e {
+        scratch.push_undo_capture(s + 1, old_e)?;
+        scratch.captures[s + 1] = new_e;
+    }
+    Ok(())
+}
+
+#[inline(never)]
+fn unwind_undo_slow(scratch: &mut RegexpScratch, target_len: usize) {
+    scratch.unwind_undo(target_len);
+}
+
+// ---------------------------------------------------------------------------
+// Unified bytecode dispatch loop
+// ---------------------------------------------------------------------------
+
+#[inline(always)]
+pub(super) fn exec_at<I: RegexpInput>(
     program: &CompiledRegexp,
-    bytes: &[u8],
+    input: I,
     start_pos: usize,
     scratch: &mut RegexpScratch,
     stack_policy: Option<&StackPolicy>,
@@ -28,7 +174,7 @@ pub(super) fn exec_at_latin1(
     let ascii_literals = &program.ascii_literals;
     let ignore_case = program.flags.ignore_case();
     let unicode = program.flags.unicode_mode();
-    let len = bytes.len();
+    let len = input.len();
 
     let mut pc = 0usize;
     let mut pos = start_pos;
@@ -43,31 +189,17 @@ pub(super) fn exec_at_latin1(
                 if lookaround_depth == 0 {
                     return Ok(Some(pos));
                 }
-                lookaround_depth -= 1;
-                let mut resolved_outer_fail = false;
-                while let Some(frame) = scratch.pop_bt() {
-                    match frame.kind() {
-                        FrameKind::LookaroundPos => {
-                            pos = frame.pos as usize;
-                            pc = frame.pc();
-                            break;
-                        }
-                        FrameKind::LookaroundNeg => {
-                            scratch.unwind_undo(frame.undo_len as usize);
-                            resolved_outer_fail = true;
-                            break;
-                        }
-                        FrameKind::Split
-                        | FrameKind::GreedyAtom
-                        | FrameKind::LazyAtom
-                        | FrameKind::GreedyCaptureAtom
-                        | FrameKind::LazyCaptureAtom => {}
+                match resolve_lookaround_match(scratch, &mut lookaround_depth) {
+                    LookaroundResolve::Resume {
+                        pc: next_pc,
+                        pos: next_pos,
+                    } => {
+                        pc = next_pc;
+                        pos = next_pos;
+                        continue;
                     }
+                    LookaroundResolve::OuterFail => true,
                 }
-                if !resolved_outer_fail {
-                    continue;
-                }
-                true
             }
             // Jump = 1
             1 => {
@@ -78,197 +210,151 @@ pub(super) fn exec_at_latin1(
                 }
                 false
             }
-            // SplitNextFirst = 2
-            2 => {
+            // SplitNextFirst = 2 | SplitJumpFirst = 3
+            2 | 3 => {
                 let rel = read_i32(code, pc);
                 let next_pc = pc + 4;
                 let target = next_pc.wrapping_add_signed(rel as isize);
+                let (push_pc, go_pc) = if op == 2 {
+                    (target, next_pc)
+                } else {
+                    (next_pc, target)
+                };
                 scratch.push_bt(BacktrackFrame::new(
                     FrameKind::Split,
-                    target,
+                    push_pc,
                     pos,
                     scratch.undo_stack.len(),
                 ))?;
-                pc = next_pc;
-                false
-            }
-            // SplitJumpFirst = 3
-            3 => {
-                let rel = read_i32(code, pc);
-                let next_pc = pc + 4;
-                let target = next_pc.wrapping_add_signed(rel as isize);
-                scratch.push_bt(BacktrackFrame::new(
-                    FrameKind::Split,
-                    next_pc,
-                    pos,
-                    scratch.undo_stack.len(),
-                ))?;
-                pc = target;
+                pc = go_pc;
                 false
             }
             // Char8 = 4
             4 => {
                 let expected = code[pc];
                 pc += 1;
-                if pos < len && bytes[pos] == expected {
-                    pos += 1;
-                    false
-                } else {
-                    true
+                match input.match_char8(pos, expected) {
+                    Some(next) => {
+                        pos = next;
+                        false
+                    }
+                    None => true,
                 }
             }
             // Char8ICase = 5
             5 => {
                 let expected_lower = code[pc];
                 pc += 1;
-                if pos < len && bytes[pos].to_ascii_lowercase() == expected_lower {
-                    pos += 1;
-                    false
-                } else {
-                    true
+                match input.match_char8_icase(pos, expected_lower) {
+                    Some(next) => {
+                        pos = next;
+                        false
+                    }
+                    None => true,
                 }
             }
             // Char32 = 6
             6 => {
                 let expected = read_u32(code, pc);
                 pc += 4;
-                if pos < len {
-                    let b = u32::from(bytes[pos]);
-                    let c = if ignore_case {
-                        regexp_canonicalize(b, unicode)
+                if let Some((cp, next)) = input.step_at(pos)
+                    && (if ignore_case {
+                        regexp_canonicalize(cp, unicode)
                     } else {
-                        b
-                    };
-                    if c == expected {
-                        pos += 1;
-                        false
-                    } else {
-                        true
-                    }
-                } else {
-                    true
-                }
-            }
-            // LiteralAscii = 7
-            7 => {
-                let off = usize::from(read_u16(code, pc));
-                let l = usize::from(read_u16(code, pc + 2));
-                pc += 4;
-                let lit = &ascii_literals[off..off + l];
-                if bytes.get(pos..pos + l) == Some(lit) {
-                    pos += l;
-                    false
-                } else {
-                    true
-                }
-            }
-            // LiteralAsciiICase = 8
-            8 => {
-                let off = usize::from(read_u16(code, pc));
-                let l = usize::from(read_u16(code, pc + 2));
-                pc += 4;
-                let lit = &ascii_literals[off..off + l];
-                if let Some(slice) = bytes.get(pos..pos + l)
-                    && slice
-                        .iter()
-                        .zip(lit.iter())
-                        .all(|(&a, &b)| a.to_ascii_lowercase() == b)
+                        cp
+                    }) == expected
                 {
-                    pos += l;
+                    pos = next;
                     false
                 } else {
                     true
+                }
+            }
+            // LiteralAscii = 7 | LiteralAsciiICase = 8
+            7 | 8 => {
+                let off = usize::from(read_u16(code, pc));
+                let l = usize::from(read_u16(code, pc + 2));
+                pc += 4;
+                match input.match_literal_ascii(pos, &ascii_literals[off..off + l], op == 8) {
+                    Some(next) => {
+                        pos = next;
+                        false
+                    }
+                    None => true,
                 }
             }
             // Dot = 9
             9 => {
-                if pos < len {
-                    let b = bytes[pos];
-                    if b != b'\n' && b != b'\r' {
-                        pos += 1;
-                        false
-                    } else {
-                        true
-                    }
+                if let Some((cp, next)) = input.step_at(pos)
+                    && !is_line_terminator(cp)
+                {
+                    pos = next;
+                    false
                 } else {
                     true
                 }
             }
             // Any = 10
-            10 => {
-                if pos < len {
-                    pos += 1;
+            10 => match input.step_at(pos) {
+                Some((_, next)) => {
+                    pos = next;
                     false
-                } else {
-                    true
                 }
-            }
-            // Class = 11
-            11 => {
-                let idx = usize::from(read_u16(code, pc));
-                pc += 2;
-                if pos < len {
-                    let b = bytes[pos];
-                    let cls = &classes[idx];
-                    let ok = if b < 128 {
-                        ((cls.ascii_mask >> b) & 1) != 0
-                    } else {
-                        cls.non_ascii.contains(u32::from(b))
-                    };
-                    if ok {
-                        pos += 1;
-                        false
-                    } else {
-                        true
-                    }
+                None => true,
+            },
+            // Class = 11 | Class32 = 33
+            11 | 33 => {
+                let idx = if op == 11 {
+                    let i = usize::from(read_u16(code, pc));
+                    pc += 2;
+                    i
+                } else {
+                    let i = read_u32(code, pc) as usize;
+                    pc += 4;
+                    i
+                };
+                if let Some((cp, next)) = input.step_at(pos)
+                    && classes[idx].matches(cp)
+                {
+                    pos = next;
+                    false
                 } else {
                     true
                 }
             }
             // Prev = 12
-            12 => {
-                if pos > 0 {
-                    pos -= 1;
+            12 => match input.step_before(pos) {
+                Some((_, prev)) => {
+                    pos = prev;
                     false
-                } else {
-                    true
                 }
-            }
+                None => true,
+            },
             // LineStart = 13
             13 => pos != 0,
             // LineStartM = 14
-            14 => !(pos == 0 || matches!(bytes[pos - 1], b'\n' | b'\r')),
+            14 => !input
+                .step_before(pos)
+                .is_none_or(|(cp, _)| is_line_terminator(cp)),
             // LineEnd = 15
             15 => pos != len,
             // LineEndM = 16
-            16 => !(pos == len || matches!(bytes[pos], b'\n' | b'\r')),
-            // WordBoundary = 17
-            17 => {
-                let before = pos > 0 && is_word_byte_latin1(bytes[pos - 1]);
-                let after = pos < len && is_word_byte_latin1(bytes[pos]);
-                before == after
+            16 => !input
+                .step_at(pos)
+                .is_none_or(|(cp, _)| is_line_terminator(cp)),
+            // WordBoundary = 17 | NotWordBoundary = 18
+            17 | 18 => {
+                let before = input
+                    .step_before(pos)
+                    .is_some_and(|(cp, _)| is_word_char(cp, ignore_case, unicode));
+                let after = input
+                    .step_at(pos)
+                    .is_some_and(|(cp, _)| is_word_char(cp, ignore_case, unicode));
+                (before != after) == (op == 18)
             }
-            // NotWordBoundary = 18
-            18 => {
-                let before = pos > 0 && is_word_byte_latin1(bytes[pos - 1]);
-                let after = pos < len && is_word_byte_latin1(bytes[pos]);
-                before != after
-            }
-            // SaveStart = 19
-            19 => {
-                let slot = usize::from(read_u16(code, pc)) * 2;
-                pc += 2;
-                let new_val = pos as u32;
-                let old = scratch.captures[slot];
-                if old != new_val {
-                    scratch.push_undo_capture(slot, old)?;
-                    scratch.captures[slot] = new_val;
-                }
-                false
-            }
-            // SaveEnd = 20
-            20 => {
-                let slot = usize::from(read_u16(code, pc)) * 2 + 1;
+            // SaveStart = 19 | SaveEnd = 20
+            19 | 20 => {
+                let slot = usize::from(read_u16(code, pc)) * 2 + usize::from(op == 20);
                 pc += 2;
                 let new_val = pos as u32;
                 let old = scratch.captures[slot];
@@ -283,100 +369,29 @@ pub(super) fn exec_at_latin1(
                 let first = usize::from(read_u16(code, pc));
                 let last = usize::from(read_u16(code, pc + 2));
                 pc += 4;
-                let log = !scratch.bt_stack.is_empty();
-                for group in first..=last {
-                    let s = group * 2;
-                    let old_s = scratch.captures[s];
-                    if old_s != UNSET {
-                        if log {
-                            scratch.push_undo_capture(s, old_s)?;
-                        }
-                        scratch.captures[s] = UNSET;
-                    }
-                    let e = s + 1;
-                    let old_e = scratch.captures[e];
-                    if old_e != UNSET {
-                        if log {
-                            scratch.push_undo_capture(e, old_e)?;
-                        }
-                        scratch.captures[e] = UNSET;
-                    }
-                }
+                reset_captures(scratch, first, last)?;
                 false
             }
-            // Backref = 22
-            22 => {
+            // Backref = 22 | BackrefBack = 23
+            22 | 23 => {
                 let slot = usize::from(read_u16(code, pc)) * 2;
                 pc += 2;
                 let cap_s = scratch.captures[slot];
                 let cap_e = scratch.captures[slot + 1];
                 if cap_s == UNSET || cap_e == UNSET {
                     false
-                } else {
-                    let cs = cap_s as usize;
-                    let ce = cap_e as usize;
-                    let clen = ce - cs;
-                    if pos + clen > len {
-                        true
-                    } else if !ignore_case {
-                        if bytes[pos..pos + clen] == bytes[cs..ce] {
-                            pos += clen;
-                            false
-                        } else {
-                            true
-                        }
-                    } else {
-                        let ok = bytes[pos..pos + clen].iter().zip(bytes[cs..ce].iter()).all(
-                            |(&a, &b)| {
-                                a == b
-                                    || regexp_canonicalize(u32::from(a), unicode)
-                                        == regexp_canonicalize(u32::from(b), unicode)
-                            },
-                        );
-                        if ok {
-                            pos += clen;
-                            false
-                        } else {
-                            true
-                        }
-                    }
-                }
-            }
-            // BackrefBack = 23
-            23 => {
-                let slot = usize::from(read_u16(code, pc)) * 2;
-                pc += 2;
-                let cap_s = scratch.captures[slot];
-                let cap_e = scratch.captures[slot + 1];
-                if cap_s == UNSET || cap_e == UNSET {
+                } else if let Some(next) = input.match_backref(
+                    pos,
+                    cap_s as usize,
+                    cap_e as usize,
+                    ignore_case,
+                    unicode,
+                    op == 23,
+                ) {
+                    pos = next;
                     false
                 } else {
-                    let cs = cap_s as usize;
-                    let ce = cap_e as usize;
-                    let clen = ce - cs;
-                    if pos < clen {
-                        true
-                    } else {
-                        let begin = pos - clen;
-                        let ok = if !ignore_case {
-                            bytes[begin..pos] == bytes[cs..ce]
-                        } else {
-                            bytes[begin..pos]
-                                .iter()
-                                .zip(bytes[cs..ce].iter())
-                                .all(|(&a, &b)| {
-                                    a == b
-                                        || regexp_canonicalize(u32::from(a), unicode)
-                                            == regexp_canonicalize(u32::from(b), unicode)
-                                })
-                        };
-                        if ok {
-                            pos = begin;
-                            false
-                        } else {
-                            true
-                        }
-                    }
+                    true
                 }
             }
             // PushCounter = 24
@@ -422,82 +437,37 @@ pub(super) fn exec_at_latin1(
                 scratch.push_undo_reg_pop(saved)?;
                 saved == pos as u32
             }
-            // RepeatAtomGreedy = 29
-            29 => {
+            // RepeatAtomGreedy = 29 | RepeatAtomLazy = 30
+            29 | 30 => {
+                let greedy = op == 29;
                 let op_pc = pc - 1;
                 let atom = SimpleRepeatAtom::from_byte(code[pc]);
                 let arg = read_u16(code, pc + 1);
                 let min = read_u32(code, pc + 3) as usize;
                 let max_raw = read_u32(code, pc + 7);
                 pc += 11;
-                let max = if max_raw == u32::MAX {
-                    len - pos
-                } else {
-                    (max_raw as usize).min(len - pos)
-                };
-                if max < min {
-                    true
-                } else {
-                    let matched = scan_simple_atom_latin1(bytes, pos, max, atom, arg, classes);
-                    if matched < min {
-                        true
-                    } else {
-                        pos += matched;
-                        let extra = matched - min;
-                        if extra > 0 {
-                            scratch.push_bt_atom(
-                                BacktrackFrame::new(
-                                    FrameKind::GreedyAtom,
-                                    op_pc,
-                                    pos,
-                                    scratch.undo_stack.len(),
-                                ),
-                                extra as u32,
-                            )?;
-                        }
-                        false
+                if let Some((new_pos, _, _, aux)) =
+                    input.scan_atom(pos, min, max_raw, greedy, atom, arg, classes)
+                {
+                    pos = new_pos;
+                    if aux > 0 {
+                        scratch.push_bt_atom(
+                            BacktrackFrame::new(
+                                if greedy {
+                                    FrameKind::GreedyAtom
+                                } else {
+                                    FrameKind::LazyAtom
+                                },
+                                op_pc,
+                                pos,
+                                scratch.undo_stack.len(),
+                            ),
+                            aux,
+                        )?;
                     }
-                }
-            }
-            // RepeatAtomLazy = 30
-            30 => {
-                let op_pc = pc - 1;
-                let atom = SimpleRepeatAtom::from_byte(code[pc]);
-                let arg = read_u16(code, pc + 1);
-                let min = read_u32(code, pc + 3) as usize;
-                let max_raw = read_u32(code, pc + 7);
-                pc += 11;
-                let max = if max_raw == u32::MAX {
-                    len - pos
+                    false
                 } else {
-                    (max_raw as usize).min(len - pos)
-                };
-                if max < min {
                     true
-                } else {
-                    let matched = if min == 0 {
-                        0
-                    } else {
-                        scan_simple_atom_latin1(bytes, pos, min, atom, arg, classes)
-                    };
-                    if matched < min {
-                        true
-                    } else {
-                        pos += matched;
-                        let remaining = max - min;
-                        if remaining > 0 {
-                            scratch.push_bt_atom(
-                                BacktrackFrame::new(
-                                    FrameKind::LazyAtom,
-                                    op_pc,
-                                    pos,
-                                    scratch.undo_stack.len(),
-                                ),
-                                remaining as u32,
-                            )?;
-                        }
-                        false
-                    }
                 }
             }
             // LookaheadPos = 31 | LookaheadNeg = 32
@@ -519,28 +489,6 @@ pub(super) fn exec_at_latin1(
                 pc = next_pc;
                 false
             }
-            // Class32 = 33
-            33 => {
-                let idx = read_u32(code, pc) as usize;
-                pc += 4;
-                if pos < len {
-                    let b = bytes[pos];
-                    let cls = &classes[idx];
-                    let matched = if b < 128 {
-                        ((cls.ascii_mask >> b) & 1) != 0
-                    } else {
-                        cls.non_ascii.contains(u32::from(b))
-                    };
-                    if matched {
-                        pos += 1;
-                        false
-                    } else {
-                        true
-                    }
-                } else {
-                    true
-                }
-            }
             // RepeatHeadGreedy = 34 | RepeatHeadLazy = 35
             34 | 35 => {
                 let min = read_u32(code, pc);
@@ -553,22 +501,19 @@ pub(super) fn exec_at_latin1(
                     pc = next_pc;
                 } else if max != u32::MAX && r >= max {
                     pc = after;
-                } else if op == 34 {
-                    scratch.push_bt(BacktrackFrame::new(
-                        FrameKind::Split,
-                        after,
-                        pos,
-                        scratch.undo_stack.len(),
-                    ))?;
-                    pc = next_pc;
                 } else {
+                    let (push_pc, go_pc) = if op == 34 {
+                        (after, next_pc)
+                    } else {
+                        (next_pc, after)
+                    };
                     scratch.push_bt(BacktrackFrame::new(
                         FrameKind::Split,
-                        next_pc,
+                        push_pc,
                         pos,
                         scratch.undo_stack.len(),
                     ))?;
-                    pc = after;
+                    pc = go_pc;
                 }
                 false
             }
@@ -597,8 +542,9 @@ pub(super) fn exec_at_latin1(
                 let r = *scratch.reg_stack.last().expect("reg_stack non-empty");
                 r >= min && saved == pos as u32
             }
-            // RepeatCaptureAtomGreedy = 38
-            38 => {
+            // RepeatCaptureAtomGreedy = 38 | RepeatCaptureAtomLazy = 39
+            38 | 39 => {
+                let greedy = op == 38;
                 let op_pc = pc - 1;
                 let group = usize::from(read_u16(code, pc));
                 let atom = SimpleRepeatAtom::from_byte(code[pc + 2]);
@@ -606,22 +552,13 @@ pub(super) fn exec_at_latin1(
                 let min = read_u32(code, pc + 5) as usize;
                 let max_raw = read_u32(code, pc + 9);
                 pc += 13;
-                let max = if max_raw == u32::MAX {
-                    len - pos
-                } else {
-                    (max_raw as usize).min(len - pos)
-                };
-                if max < min {
-                    true
-                } else {
-                    let matched = scan_simple_atom_latin1(bytes, pos, max, atom, arg, classes);
-                    if matched < min {
-                        true
-                    } else {
-                        pos += matched;
-                        let extra = matched - min;
+                if let Some((new_pos, last_start, count, aux)) =
+                    input.scan_atom(pos, min, max_raw, greedy, atom, arg, classes)
+                {
+                    pos = new_pos;
+                    if greedy {
                         let undo_before = scratch.undo_stack.len();
-                        if extra > 0 {
+                        if aux > 0 {
                             scratch.push_bt_atom(
                                 BacktrackFrame::new(
                                     FrameKind::GreedyCaptureAtom,
@@ -629,71 +566,17 @@ pub(super) fn exec_at_latin1(
                                     pos,
                                     undo_before,
                                 ),
-                                extra as u32,
+                                aux,
                             )?;
                         }
-                        if matched > 0 {
-                            let s = group * 2;
-                            let old_s = scratch.captures[s];
-                            let old_e = scratch.captures[s + 1];
-                            let new_s = (pos - 1) as u32;
-                            let new_e = pos as u32;
-                            if old_s != new_s {
-                                scratch.push_undo_capture(s, old_s)?;
-                                scratch.captures[s] = new_s;
-                            }
-                            if old_e != new_e {
-                                scratch.push_undo_capture(s + 1, old_e)?;
-                                scratch.captures[s + 1] = new_e;
-                            }
+                        if count > 0 {
+                            record_capture_pair(scratch, group, last_start as u32, pos as u32)?;
                         }
-                        false
-                    }
-                }
-            }
-            // RepeatCaptureAtomLazy = 39
-            39 => {
-                let op_pc = pc - 1;
-                let group = usize::from(read_u16(code, pc));
-                let atom = SimpleRepeatAtom::from_byte(code[pc + 2]);
-                let arg = read_u16(code, pc + 3);
-                let min = read_u32(code, pc + 5) as usize;
-                let max_raw = read_u32(code, pc + 9);
-                pc += 13;
-                let max = if max_raw == u32::MAX {
-                    len - pos
-                } else {
-                    (max_raw as usize).min(len - pos)
-                };
-                if max < min {
-                    true
-                } else {
-                    let matched = if min == 0 {
-                        0
                     } else {
-                        scan_simple_atom_latin1(bytes, pos, min, atom, arg, classes)
-                    };
-                    if matched < min {
-                        true
-                    } else {
-                        pos += matched;
-                        if matched > 0 {
-                            let s = group * 2;
-                            let old_s = scratch.captures[s];
-                            let old_e = scratch.captures[s + 1];
-                            let new_s = (pos - 1) as u32;
-                            let new_e = pos as u32;
-                            if old_s != new_s {
-                                scratch.push_undo_capture(s, old_s)?;
-                                scratch.captures[s] = new_s;
-                            }
-                            if old_e != new_e {
-                                scratch.push_undo_capture(s + 1, old_e)?;
-                                scratch.captures[s + 1] = new_e;
-                            }
+                        if count > 0 {
+                            record_capture_pair(scratch, group, last_start as u32, pos as u32)?;
                         }
-                        let remaining = max - min;
-                        if remaining > 0 {
+                        if aux > 0 {
                             scratch.push_bt_atom(
                                 BacktrackFrame::new(
                                     FrameKind::LazyCaptureAtom,
@@ -701,140 +584,96 @@ pub(super) fn exec_at_latin1(
                                     pos,
                                     scratch.undo_stack.len(),
                                 ),
-                                remaining as u32,
+                                aux,
                             )?;
                         }
-                        false
                     }
+                    false
+                } else {
+                    true
                 }
             }
             _ => unreachable!("invalid regexp opcode"),
         };
 
         if failed {
-            // Backtrack loop
             loop {
                 poll_interrupt(stack_policy, poll_countdown)?;
                 let Some(top_idx) = scratch.bt_stack.len().checked_sub(1) else {
                     return Ok(None);
                 };
                 let frame = scratch.bt_stack[top_idx];
+                let undo_target = frame.undo_len as usize;
+                if scratch.undo_stack.len() > undo_target {
+                    unwind_undo_slow(scratch, undo_target);
+                }
                 match frame.kind() {
                     FrameKind::Split => {
                         scratch.pop_bt();
-                        scratch.unwind_undo(frame.undo_len as usize);
                         pc = frame.pc();
                         pos = frame.pos as usize;
                         break;
                     }
-                    FrameKind::GreedyAtom => {
-                        scratch.unwind_undo(frame.undo_len as usize);
-                        let new_pos = (frame.pos as usize) - 1;
+                    FrameKind::GreedyAtom | FrameKind::GreedyCaptureAtom => {
+                        let is_capture = frame.kind() == FrameKind::GreedyCaptureAtom;
+                        let op_pc = frame.pc();
+                        let (_, new_pos) = input
+                            .step_before(frame.pos as usize)
+                            .expect("greedy backtrack pos > 0");
                         let new_rem = scratch.top_atom_aux() - 1;
-                        let resume_pc = frame.pc() + 12;
                         if new_rem == 0 {
                             scratch.pop_bt();
                         } else {
                             scratch.bt_stack[top_idx].pos = new_pos as u32;
                             scratch.set_top_atom_aux(new_rem);
                         }
+                        if is_capture {
+                            let group = usize::from(read_u16(code, op_pc + 1));
+                            let min = read_u32(code, op_pc + 6);
+                            if min + new_rem > 0 {
+                                let (_, cap_start) = input
+                                    .step_before(new_pos)
+                                    .expect("capture count > 0 implies new_pos > 0");
+                                record_capture_pair(
+                                    scratch,
+                                    group,
+                                    cap_start as u32,
+                                    new_pos as u32,
+                                )?;
+                            }
+                        }
                         pos = new_pos;
-                        pc = resume_pc;
+                        pc = op_pc + if is_capture { 14 } else { 12 };
                         break;
                     }
-                    FrameKind::LazyAtom => {
-                        scratch.unwind_undo(frame.undo_len as usize);
+                    FrameKind::LazyAtom | FrameKind::LazyCaptureAtom => {
+                        let is_capture = frame.kind() == FrameKind::LazyCaptureAtom;
                         let op_pc = frame.pc();
                         let cur_pos = frame.pos as usize;
-                        let atom = SimpleRepeatAtom::from_byte(code[op_pc + 1]);
-                        let arg = read_u16(code, op_pc + 2);
-                        if cur_pos < len
-                            && match_simple_atom_byte_latin1(bytes[cur_pos], atom, arg, classes)
+                        let atom_off = if is_capture { 3 } else { 1 };
+                        let atom = SimpleRepeatAtom::from_byte(code[op_pc + atom_off]);
+                        let arg = read_u16(code, op_pc + atom_off + 1);
+                        if let Some((cp, new_pos)) = input.step_at(cur_pos)
+                            && match_simple_atom_cp(cp, atom, arg, classes)
                         {
-                            let new_pos = cur_pos + 1;
-                            let new_rem = scratch.top_atom_aux() - 1;
-                            let resume_pc = op_pc + 12;
+                            let new_rem = I::dec_lazy_rem(scratch.top_atom_aux());
                             if new_rem == 0 {
                                 scratch.pop_bt();
                             } else {
                                 scratch.bt_stack[top_idx].pos = new_pos as u32;
                                 scratch.set_top_atom_aux(new_rem);
                             }
-                            pos = new_pos;
-                            pc = resume_pc;
-                            break;
-                        } else {
-                            scratch.pop_bt();
-                        }
-                    }
-                    FrameKind::GreedyCaptureAtom => {
-                        scratch.unwind_undo(frame.undo_len as usize);
-                        let op_pc = frame.pc();
-                        let new_pos = (frame.pos as usize) - 1;
-                        let new_rem = scratch.top_atom_aux() - 1;
-                        let group = usize::from(read_u16(code, op_pc + 1));
-                        let min = read_u32(code, op_pc + 6);
-                        let new_count = min + new_rem;
-                        let resume_pc = op_pc + 14;
-                        if new_rem == 0 {
-                            scratch.pop_bt();
-                        } else {
-                            scratch.bt_stack[top_idx].pos = new_pos as u32;
-                            scratch.set_top_atom_aux(new_rem);
-                        }
-                        if new_count > 0 {
-                            let s = group * 2;
-                            let old_s = scratch.captures[s];
-                            let old_e = scratch.captures[s + 1];
-                            let new_s = (new_pos - 1) as u32;
-                            let new_e = new_pos as u32;
-                            if old_s != new_s {
-                                scratch.push_undo_capture(s, old_s)?;
-                                scratch.captures[s] = new_s;
-                            }
-                            if old_e != new_e {
-                                scratch.push_undo_capture(s + 1, old_e)?;
-                                scratch.captures[s + 1] = new_e;
-                            }
-                        }
-                        pos = new_pos;
-                        pc = resume_pc;
-                        break;
-                    }
-                    FrameKind::LazyCaptureAtom => {
-                        scratch.unwind_undo(frame.undo_len as usize);
-                        let op_pc = frame.pc();
-                        let cur_pos = frame.pos as usize;
-                        let group = usize::from(read_u16(code, op_pc + 1));
-                        let atom = SimpleRepeatAtom::from_byte(code[op_pc + 3]);
-                        let arg = read_u16(code, op_pc + 4);
-                        if cur_pos < len
-                            && match_simple_atom_byte_latin1(bytes[cur_pos], atom, arg, classes)
-                        {
-                            let new_pos = cur_pos + 1;
-                            let new_rem = scratch.top_atom_aux() - 1;
-                            let resume_pc = op_pc + 14;
-                            if new_rem == 0 {
-                                scratch.pop_bt();
-                            } else {
-                                scratch.bt_stack[top_idx].pos = new_pos as u32;
-                                scratch.set_top_atom_aux(new_rem);
-                            }
-                            let s = group * 2;
-                            let old_s = scratch.captures[s];
-                            let old_e = scratch.captures[s + 1];
-                            let new_s = cur_pos as u32;
-                            let new_e = new_pos as u32;
-                            if old_s != new_s {
-                                scratch.push_undo_capture(s, old_s)?;
-                                scratch.captures[s] = new_s;
-                            }
-                            if old_e != new_e {
-                                scratch.push_undo_capture(s + 1, old_e)?;
-                                scratch.captures[s + 1] = new_e;
+                            if is_capture {
+                                let group = usize::from(read_u16(code, op_pc + 1));
+                                record_capture_pair(
+                                    scratch,
+                                    group,
+                                    cur_pos as u32,
+                                    new_pos as u32,
+                                )?;
                             }
                             pos = new_pos;
-                            pc = resume_pc;
+                            pc = op_pc + if is_capture { 14 } else { 12 };
                             break;
                         } else {
                             scratch.pop_bt();
@@ -842,15 +681,11 @@ pub(super) fn exec_at_latin1(
                     }
                     FrameKind::LookaroundPos => {
                         scratch.pop_bt();
-                        scratch.unwind_undo(frame.undo_len as usize);
                         lookaround_depth -= 1;
-                        // Positive lookaround failed -> continue backtracking outer!
                     }
                     FrameKind::LookaroundNeg => {
                         scratch.pop_bt();
-                        scratch.unwind_undo(frame.undo_len as usize);
                         lookaround_depth -= 1;
-                        // Negative lookaround body failed -> lookaround SUCCEEDS!
                         pc = frame.pc();
                         pos = frame.pos as usize;
                         break;
@@ -861,32 +696,146 @@ pub(super) fn exec_at_latin1(
     }
 }
 
-#[inline(always)]
-fn is_word_byte_latin1(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_'
+// ---------------------------------------------------------------------------
+// Monomorphized Latin-1 (1 byte/char) hot interpreter
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy)]
+struct Latin1Input<'a>(&'a [u8]);
+
+impl RegexpInput for Latin1Input<'_> {
+    #[inline(always)]
+    fn len(self) -> usize {
+        self.0.len()
+    }
+
+    #[inline(always)]
+    fn step_at(self, pos: usize) -> Option<(u32, usize)> {
+        self.0.get(pos).map(|&b| (u32::from(b), pos + 1))
+    }
+
+    #[inline(always)]
+    fn step_before(self, pos: usize) -> Option<(u32, usize)> {
+        let prev = pos.checked_sub(1)?;
+        Some((u32::from(self.0[prev]), prev))
+    }
+
+    #[inline(always)]
+    fn match_char8(self, pos: usize, expected: u8) -> Option<usize> {
+        (pos < self.0.len() && self.0[pos] == expected).then_some(pos + 1)
+    }
+
+    #[inline(always)]
+    fn match_char8_icase(self, pos: usize, expected_lower: u8) -> Option<usize> {
+        (pos < self.0.len() && self.0[pos].to_ascii_lowercase() == expected_lower)
+            .then_some(pos + 1)
+    }
+
+    #[inline(always)]
+    fn match_literal_ascii(self, pos: usize, lit: &[u8], icase: bool) -> Option<usize> {
+        let slice = self.0.get(pos..pos + lit.len())?;
+        let ok = if icase {
+            slice
+                .iter()
+                .zip(lit.iter())
+                .all(|(&a, &b)| a.to_ascii_lowercase() == b)
+        } else {
+            slice == lit
+        };
+        ok.then_some(pos + lit.len())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn match_backref(
+        self,
+        pos: usize,
+        cap_s: usize,
+        cap_e: usize,
+        ignore_case: bool,
+        unicode: bool,
+        backward: bool,
+    ) -> Option<usize> {
+        let clen = cap_e - cap_s;
+        let (target, next_pos) = if backward {
+            let begin = pos.checked_sub(clen)?;
+            (&self.0[begin..pos], begin)
+        } else {
+            if pos + clen > self.0.len() {
+                return None;
+            }
+            (&self.0[pos..pos + clen], pos + clen)
+        };
+        let cap = &self.0[cap_s..cap_e];
+        let ok = if !ignore_case {
+            target == cap
+        } else {
+            target.iter().zip(cap.iter()).all(|(&a, &b)| {
+                a == b
+                    || regexp_canonicalize(u32::from(a), unicode)
+                        == regexp_canonicalize(u32::from(b), unicode)
+            })
+        };
+        ok.then_some(next_pos)
+    }
+
+    #[inline(always)]
+    fn scan_atom(
+        self,
+        pos: usize,
+        min: usize,
+        max_raw: u32,
+        greedy: bool,
+        atom: SimpleRepeatAtom,
+        arg: u16,
+        classes: &[CompiledClass],
+    ) -> Option<(usize, usize, usize, u32)> {
+        let avail = self.0.len() - pos;
+        let max = if max_raw == u32::MAX {
+            avail
+        } else {
+            (max_raw as usize).min(avail)
+        };
+        if max < min {
+            return None;
+        }
+        let limit = if greedy { max } else { min };
+        let matched = if limit == 0 {
+            0
+        } else {
+            scan_simple_atom_latin1(self.0, pos, limit, atom, arg, classes)
+        };
+        if matched < min {
+            return None;
+        }
+        let new_pos = pos + matched;
+        let aux = if greedy { matched - min } else { max - min } as u32;
+        Some((new_pos, new_pos.wrapping_sub(1), matched, aux))
+    }
+
+    #[inline(always)]
+    fn dec_lazy_rem(rem: u32) -> u32 {
+        rem - 1
+    }
 }
 
-#[inline(always)]
-fn match_simple_atom_byte_latin1(
-    b: u8,
-    atom: SimpleRepeatAtom,
-    arg: u16,
-    classes: &[CompiledClass],
-) -> bool {
-    match atom {
-        SimpleRepeatAtom::Char8 => b == arg as u8,
-        SimpleRepeatAtom::Char8ICase => b.to_ascii_lowercase() == arg as u8,
-        SimpleRepeatAtom::Dot => b != b'\n' && b != b'\r',
-        SimpleRepeatAtom::Any => true,
-        SimpleRepeatAtom::Class => {
-            let cls = &classes[usize::from(arg)];
-            if b < 128 {
-                ((cls.ascii_mask >> b) & 1) != 0
-            } else {
-                cls.non_ascii.contains(u32::from(b))
-            }
-        }
-    }
+#[inline(never)]
+pub(super) fn exec_at_latin1(
+    program: &CompiledRegexp,
+    bytes: &[u8],
+    start_pos: usize,
+    scratch: &mut RegexpScratch,
+    stack_policy: Option<&StackPolicy>,
+    poll_countdown: &mut u16,
+) -> Result<Option<usize>, RuntimeError> {
+    exec_at(
+        program,
+        Latin1Input(bytes),
+        start_pos,
+        scratch,
+        stack_policy,
+        poll_countdown,
+    )
 }
 
 #[inline]
@@ -957,13 +906,7 @@ fn scan_simple_atom_latin1(
                 _ => {
                     let mut n = 0;
                     while n < max {
-                        let b = slice[n];
-                        let ok = if b < 128 {
-                            ((mask >> b) & 1) != 0
-                        } else {
-                            cls.non_ascii.contains(u32::from(b))
-                        };
-                        if !ok {
+                        if !cls.matches(u32::from(slice[n])) {
                             break;
                         }
                         n += 1;
