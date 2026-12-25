@@ -1207,6 +1207,7 @@ impl Bytecode {
         self.cached_authoritative_mask_clean
     }
 
+    #[inline(never)]
     fn compute_authoritative_mask_clean(&self) -> u128 {
         let mut clean = 0_u128;
         for (slot, local) in self.locals.iter().enumerate().take(u128::BITS as usize) {
@@ -1294,6 +1295,7 @@ impl Bytecode {
     }
 }
 
+#[inline(never)]
 fn collect_local_slots(locals: &[Local]) -> crate::value::name_hash::NameMap<String, usize> {
     let mut slots = crate::value::name_hash::NameMap::default();
     for (slot, local) in locals.iter().enumerate() {
@@ -1363,6 +1365,7 @@ fn finish_sorted_unique(mut raw: Vec<&str>) -> Vec<String> {
     raw.into_iter().map(str::to_owned).collect()
 }
 
+#[inline(never)]
 fn analyze_ops_single_pass(
     code: &[Op],
     locals: &[Local],

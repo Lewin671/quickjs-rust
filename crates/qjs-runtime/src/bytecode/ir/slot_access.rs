@@ -72,6 +72,7 @@ pub(super) fn is_reg_code_global_isolated(insts: &[crate::bytecode::reg_code::Re
     })
 }
 
+#[inline(never)]
 pub(in crate::bytecode) fn backward_branch_loop_span(
     insts: &[crate::bytecode::reg_code::RegInst],
 ) -> Option<(usize, usize)> {
@@ -287,10 +288,16 @@ impl Op {
     /// Visits every frame-local slot directly read, written, initialized, or
     /// cleared by this stack-IR instruction (excluding nested function/class
     /// capture metadata).
+    #[inline(always)]
     pub(in crate::bytecode) fn for_each_local_slot_access(
         &self,
         mut visit: impl FnMut(usize, LocalSlotAccess),
     ) {
+        self.for_each_local_slot_access_dyn(&mut visit);
+    }
+
+    #[inline(never)]
+    fn for_each_local_slot_access_dyn(&self, visit: &mut dyn FnMut(usize, LocalSlotAccess)) {
         use LocalSlotAccess::{Clear, InitStore, ObserveRead, ObserveWrite};
         match self {
             Self::LoadLocal(slot) | Self::LoadLocalOrUndefined(slot) => visit(*slot, ObserveRead),

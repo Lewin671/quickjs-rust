@@ -172,6 +172,7 @@ pub(super) struct LoopIterator {
 }
 
 impl Default for Compiler {
+    #[inline(never)]
     fn default() -> Self {
         Self {
             highest_jump_target: 0,
@@ -324,22 +325,29 @@ impl Compiler {
         }
     }
 
-    #[inline]
-    pub(super) fn with_compile_depth<T>(
-        &mut self,
-        f: impl FnOnce(&mut Self) -> Result<T, RuntimeError>,
-    ) -> Result<T, RuntimeError> {
+    #[cold]
+    #[inline(never)]
+    fn compile_stack_overflow(&mut self) -> RuntimeError {
+        self.stack_overflow_error = true;
+        let mut message = String::from("RangeError: ");
+        message.push_str(crate::stack_policy::STACK_OVERFLOW_MESSAGE);
+        RuntimeError {
+            thrown: None,
+            message,
+        }
+    }
+
+    #[inline(never)]
+    fn check_compile_stack(&mut self) -> Result<(), RuntimeError> {
         let exceeded = match self.stack_window {
             Some(window) => {
-                (self.compile_depth & 7) == 0
-                    && window
-                        .anchor
-                        .abs_diff(crate::stack_policy::current_stack_addr())
-                        >= window.max_bytes
+                window
+                    .anchor
+                    .abs_diff(crate::stack_policy::current_stack_addr())
+                    >= window.max_bytes
             }
             None => {
                 self.compile_depth >= 64
-                    && (self.compile_depth & 7) == 0
                     && self
                         .compile_anchor
                         .abs_diff(crate::stack_policy::current_stack_addr())
@@ -347,14 +355,18 @@ impl Compiler {
             }
         };
         if exceeded {
-            self.stack_overflow_error = true;
-            return Err(RuntimeError {
-                thrown: None,
-                message: format!(
-                    "RangeError: {}",
-                    crate::stack_policy::STACK_OVERFLOW_MESSAGE
-                ),
-            });
+            return Err(self.compile_stack_overflow());
+        }
+        Ok(())
+    }
+
+    #[inline(always)]
+    pub(super) fn with_compile_depth<T>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Result<T, RuntimeError>,
+    ) -> Result<T, RuntimeError> {
+        if (self.compile_depth & 7) == 0 {
+            self.check_compile_stack()?;
         }
         self.compile_depth = self.compile_depth.saturating_add(1);
         let result = f(self);
@@ -837,19 +849,33 @@ impl Compiler {
         slot
     }
 
+    #[inline(never)]
+    fn push_annex_b_blocked(&mut self, names: &[String]) -> bool {
+        if names.is_empty() {
+            return false;
+        }
+        self.annex_b_blocked_function_names.push(names.to_vec());
+        true
+    }
+
+    #[inline(never)]
+    fn pop_annex_b_blocked(&mut self) {
+        self.annex_b_blocked_function_names
+            .pop()
+            .expect("Annex B function blocklist stack should be balanced");
+    }
+
+    #[inline(always)]
     pub(super) fn with_annex_b_blocked_function_names<T>(
         &mut self,
         names: &[String],
         compile: impl FnOnce(&mut Self) -> Result<T, RuntimeError>,
     ) -> Result<T, RuntimeError> {
-        if names.is_empty() {
-            return compile(self);
-        }
-        self.annex_b_blocked_function_names.push(names.to_vec());
+        let pushed = self.push_annex_b_blocked(names);
         let result = compile(self);
-        self.annex_b_blocked_function_names
-            .pop()
-            .expect("Annex B function blocklist stack should be balanced");
+        if pushed {
+            self.pop_annex_b_blocked();
+        }
         result
     }
 
@@ -872,6 +898,7 @@ impl Compiler {
         name == "arguments" && self.annex_b_function_name_blocked(name)
     }
 
+    #[inline(never)]
     pub(super) fn const_slot(&mut self, value: Value) -> usize {
         self.constants.push(value);
         self.constants.len() - 1
@@ -1008,44 +1035,46 @@ impl Compiler {
         result
     }
 
-    pub(super) fn compile_break(&mut self, label: Option<&str>) -> Result<(), RuntimeError> {
-        let Some(index) = self.break_context_index(label) else {
+    #[inline(never)]
+    fn compile_loop_jump(
+        &mut self,
+        label: Option<&str>,
+        is_continue: bool,
+    ) -> Result<(), RuntimeError> {
+        let index = if is_continue {
+            self.continue_context_index(label)
+        } else {
+            self.break_context_index(label)
+        };
+        let Some(index) = index else {
+            let kw = if is_continue { "continue" } else { "break" };
+            let message = match label {
+                Some(label) => format!("SyntaxError: undefined {kw} label: {label}"),
+                None => format!("SyntaxError: Illegal {kw} statement"),
+            };
             return Err(RuntimeError {
                 thrown: None,
-                message: label.map_or_else(
-                    || "SyntaxError: Illegal break statement".to_owned(),
-                    |label| format!("SyntaxError: undefined break label: {label}"),
-                ),
+                message,
             });
         };
         let jump = self.emit(Op::AbruptJump(usize::MAX));
         let carried = self.carried_completion(index);
         let context = &mut self.loop_stack[index];
-        match carried {
-            Some(source) => context.carried_breaks.push((source, jump)),
-            None => context.breaks.push(jump),
+        match (is_continue, carried) {
+            (true, Some(source)) => context.carried_continues.push((source, jump)),
+            (true, None) => context.continues.push(jump),
+            (false, Some(source)) => context.carried_breaks.push((source, jump)),
+            (false, None) => context.breaks.push(jump),
         }
         Ok(())
     }
 
+    pub(super) fn compile_break(&mut self, label: Option<&str>) -> Result<(), RuntimeError> {
+        self.compile_loop_jump(label, false)
+    }
+
     pub(super) fn compile_continue(&mut self, label: Option<&str>) -> Result<(), RuntimeError> {
-        let Some(index) = self.continue_context_index(label) else {
-            return Err(RuntimeError {
-                thrown: None,
-                message: label.map_or_else(
-                    || "SyntaxError: Illegal continue statement".to_owned(),
-                    |label| format!("SyntaxError: undefined continue label: {label}"),
-                ),
-            });
-        };
-        let jump = self.emit(Op::AbruptJump(usize::MAX));
-        let carried = self.carried_completion(index);
-        let context = &mut self.loop_stack[index];
-        match carried {
-            Some(source) => context.carried_continues.push((source, jump)),
-            None => context.continues.push(jump),
-        }
-        Ok(())
+        self.compile_loop_jump(label, true)
     }
 
     /// The register a jump to `loop_stack[index]` must carry its value from,
