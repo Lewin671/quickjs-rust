@@ -85,10 +85,9 @@ pub(crate) fn delete_property_key(
             }
             PropertyKey::Symbol(_) => Ok(true),
         },
-        crate::ValueOwned::Null | crate::ValueOwned::Undefined => Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: cannot delete property of null or undefined".to_owned(),
-        }),
+        crate::ValueOwned::Null | crate::ValueOwned::Undefined => Err(RuntimeError::type_error(
+            "cannot delete property of null or undefined",
+        )),
         crate::ValueOwned::Boolean(_)
         | crate::ValueOwned::Number(_)
         | crate::ValueOwned::BigInt(_) => Ok(true),

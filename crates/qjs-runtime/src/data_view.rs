@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use crate::builtins::install::{BuiltinMethod, install_global_binding};
+use crate::conversion::arg;
 use crate::typed_array::codec::{self, ElementCodec};
 use crate::value::{DataViewSlots, FIXED_BACKING_HEADER_LEN};
 use crate::{
@@ -143,7 +144,9 @@ pub(crate) fn native_data_view(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     if !is_construct {
-        return Err(type_error("Constructor DataView requires 'new'"));
+        return Err(RuntimeError::type_error(
+            "Constructor DataView requires 'new'",
+        ));
     }
 
     // Step 2: buffer must be an ArrayBuffer or SharedArrayBuffer (brand check).
@@ -153,17 +156,15 @@ pub(crate) fn native_data_view(
         {
             object.clone()
         }
-        _ => return Err(type_error("DataView buffer must be an ArrayBuffer")),
+        _ => {
+            return Err(RuntimeError::type_error(
+                "DataView buffer must be an ArrayBuffer",
+            ));
+        }
     };
 
     // Step 4: offset = ToIndex(byteOffset).
-    let offset = to_index(
-        argument_values
-            .get(1)
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
+    let offset = to_index(arg(argument_values, 1), env)?;
 
     // Step 6: re-check detach after the (user-observable) ToIndex coercion.
     if data_block_detached(&buffer) {
@@ -175,16 +176,13 @@ pub(crate) fn native_data_view(
 
     // Step 8: a present offset beyond the buffer is a RangeError.
     if offset > buffer_byte_length {
-        return Err(range_error(
+        return Err(RuntimeError::range_error(
             "byteOffset is outside the bounds of the buffer",
         ));
     }
 
     // Steps 9-12: resolve the view byte length before prototype access.
-    let length_arg = argument_values
-        .get(2)
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let length_arg = arg(argument_values, 2);
     let byte_length_tracking = matches!(length_arg.view(), crate::ValueView::Undefined)
         && array_buffer::is_resizable_or_growable(&buffer);
     let fixed_byte_length = if matches!(length_arg.view(), crate::ValueView::Undefined) {
@@ -199,7 +197,9 @@ pub(crate) fn native_data_view(
             .checked_add(length)
             .is_none_or(|end| end > array_buffer::buffer_byte_length(&buffer))
         {
-            return Err(range_error("byteOffset + byteLength exceeds the buffer"));
+            return Err(RuntimeError::range_error(
+                "byteOffset + byteLength exceeds the buffer",
+            ));
         }
         Some(length)
     };
@@ -222,7 +222,7 @@ pub(crate) fn native_data_view(
     }
     let buffer_byte_length = array_buffer::buffer_byte_length(&buffer);
     if offset > buffer_byte_length {
-        return Err(range_error(
+        return Err(RuntimeError::range_error(
             "byteOffset is outside the bounds of the buffer",
         ));
     }
@@ -232,7 +232,9 @@ pub(crate) fn native_data_view(
                 .checked_add(length)
                 .is_none_or(|end| end > buffer_byte_length)
             {
-                return Err(range_error("byteOffset + byteLength exceeds the buffer"));
+                return Err(RuntimeError::range_error(
+                    "byteOffset + byteLength exceeds the buffer",
+                ));
             }
             length
         }
@@ -283,14 +285,8 @@ pub(crate) fn native_data_view_prototype_get(
 ) -> Result<Value, RuntimeError> {
     get_view_value(
         this_value,
-        argument_values
-            .first()
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        argument_values
-            .get(1)
-            .cloned()
-            .unwrap_or(Value::undefined()),
+        arg(argument_values, 0),
+        arg(argument_values, 1),
         ElementCodec::from_data_view_native(native),
         env,
     )
@@ -304,18 +300,9 @@ pub(crate) fn native_data_view_prototype_set(
 ) -> Result<Value, RuntimeError> {
     set_view_value(
         this_value,
-        argument_values
-            .first()
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        argument_values
-            .get(1)
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        argument_values
-            .get(2)
-            .cloned()
-            .unwrap_or(Value::undefined()),
+        arg(argument_values, 0),
+        arg(argument_values, 1),
+        arg(argument_values, 2),
         ElementCodec::from_data_view_native(native),
         env,
     )
@@ -353,7 +340,9 @@ fn get_view_value(
             .flatten()
     };
     let Some(raw) = raw else {
-        return Err(range_error("offset is outside the bounds of the DataView"));
+        return Err(RuntimeError::range_error(
+            "offset is outside the bounds of the DataView",
+        ));
     };
     Ok(codec::decode_endian(element, raw, little_endian))
 }
@@ -373,7 +362,7 @@ fn set_view_value(
         return Err(array_buffer::detached_error());
     };
     if array_buffer::is_immutable(&buffer) {
-        return Err(type_error("DataView buffer is immutable"));
+        return Err(RuntimeError::type_error("DataView buffer is immutable"));
     }
     // Step 4: getIndex = ToIndex(requestIndex).
     let get_index = to_index(request_index, env)?;
@@ -400,7 +389,9 @@ fn set_view_value(
             .checked_add(element_size)
             .is_none_or(|end| end > backing.len())
         {
-            return Err(range_error("offset is outside the bounds of the DataView"));
+            return Err(RuntimeError::range_error(
+                "offset is outside the bounds of the DataView",
+            ));
         }
         codec::write_raw_cells(&backing, off, &ordered, element_size);
     } else {
@@ -409,7 +400,9 @@ fn set_view_value(
             .checked_add(element_size)
             .is_none_or(|end| end > bytes.len())
         {
-            return Err(range_error("offset is outside the bounds of the DataView"));
+            return Err(RuntimeError::range_error(
+                "offset is outside the bounds of the DataView",
+            ));
         }
         codec::write_raw_slice(&mut bytes, buffer_index, &ordered, element_size);
         array_buffer::set_buffer_bytes(&buffer, bytes);
@@ -433,7 +426,7 @@ fn validate_attached_in_bounds(object: &ObjectRef) -> Result<ObjectRef, RuntimeE
         return Err(array_buffer::detached_error());
     };
     if data_view_out_of_bounds(object, &buffer) {
-        return Err(type_error("DataView is out of bounds"));
+        return Err(RuntimeError::type_error("DataView is out of bounds"));
     }
     Ok(buffer)
 }
@@ -450,7 +443,9 @@ fn checked_buffer_index(
         .checked_add(element_size)
         .is_none_or(|end| end > view_size)
     {
-        return Err(range_error("offset is outside the bounds of the DataView"));
+        return Err(RuntimeError::range_error(
+            "offset is outside the bounds of the DataView",
+        ));
     }
     Ok(get_index + view_offset)
 }
@@ -462,10 +457,10 @@ pub(crate) fn is_data_view_object(object: &ObjectRef) -> bool {
 
 fn data_view_slots(value: &Value) -> Result<DataViewSlots, RuntimeError> {
     match value.view() {
-        crate::ValueView::Object(object) => object
-            .data_view_slots()
-            .ok_or_else(|| type_error("DataView method called on incompatible receiver")),
-        _ => Err(type_error(
+        crate::ValueView::Object(object) => object.data_view_slots().ok_or_else(|| {
+            RuntimeError::type_error("DataView method called on incompatible receiver")
+        }),
+        _ => Err(RuntimeError::type_error(
             "DataView method called on incompatible receiver",
         )),
     }
@@ -474,7 +469,7 @@ fn data_view_slots(value: &Value) -> Result<DataViewSlots, RuntimeError> {
 fn data_view_receiver(value: &Value) -> Result<ObjectRef, RuntimeError> {
     match value.view() {
         crate::ValueView::Object(object) if is_data_view_object(object) => Ok(object.clone()),
-        _ => Err(type_error(
+        _ => Err(RuntimeError::type_error(
             "DataView method called on incompatible receiver",
         )),
     }
@@ -528,23 +523,9 @@ fn to_index(value: Value, env: &mut crate::context::Context<'_>) -> Result<usize
     let number = to_number_with_env(value, env)?;
     let integer = if number.is_nan() { 0.0 } else { number.trunc() };
     if integer < 0.0 || !integer.is_finite() || integer > 9_007_199_254_740_991.0 {
-        return Err(range_error("invalid index"));
+        return Err(RuntimeError::range_error("invalid index"));
     }
     Ok(integer as usize)
-}
-
-fn type_error(message: &str) -> RuntimeError {
-    RuntimeError {
-        thrown: None,
-        message: format!("TypeError: {message}"),
-    }
-}
-
-fn range_error(message: &str) -> RuntimeError {
-    RuntimeError {
-        thrown: None,
-        message: format!("RangeError: {message}"),
-    }
 }
 
 #[cfg(test)]

@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use crate::conversion::arg;
 use crate::{
     ArrayRef, ObjectRef, Property, PropertyKey, RuntimeError, Value,
     array::iterable_values_with_env, to_property_key_value,
@@ -9,19 +10,12 @@ pub(crate) fn native_object_group_by(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let items = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
-    let callback = argument_values
-        .get(1)
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let items = arg(argument_values, 0);
+    let callback = arg(argument_values, 1);
     if !crate::function::is_callable_value(&callback) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: Object.groupBy callback must be callable".to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "Object.groupBy callback must be callable",
+        ));
     }
 
     let result = ObjectRef::with_prototype(HashMap::new(), None, env.realm().atoms());

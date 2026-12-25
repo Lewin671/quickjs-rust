@@ -582,10 +582,7 @@ pub(crate) fn typed_array_receiver(value: &Value) -> Result<ObjectRef, RuntimeEr
 }
 
 pub(crate) fn typed_array_receiver_error() -> RuntimeError {
-    RuntimeError {
-        thrown: None,
-        message: "TypeError: TypedArray method called on incompatible receiver".to_owned(),
-    }
+    RuntimeError::type_error("TypedArray method called on incompatible receiver")
 }
 
 /// Brand-checks `value` as a typed array and validates its buffer is attached,
@@ -596,10 +593,7 @@ pub(crate) fn validate_typed_array(value: &Value) -> Result<(ObjectRef, usize), 
         return Err(array_buffer::detached_error());
     }
     if typed_array_is_out_of_bounds(&object) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: TypedArray is out of bounds".to_owned(),
-        });
+        return Err(RuntimeError::type_error("TypedArray is out of bounds"));
     }
     Ok((object.clone(), typed_array_length(&object)))
 }
@@ -611,10 +605,7 @@ pub(crate) fn validate_typed_array_write(
 ) -> Result<(ObjectRef, usize), RuntimeError> {
     let (object, length) = validate_typed_array(value)?;
     if typed_array_buffer(&object).is_some_and(|buffer| array_buffer::is_immutable(&buffer)) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: ArrayBuffer is immutable".to_owned(),
-        });
+        return Err(RuntimeError::type_error("ArrayBuffer is immutable"));
     }
     Ok((object, length))
 }
@@ -654,10 +645,7 @@ pub(crate) fn typed_array_species_create(
 ) -> Result<(Value, ObjectRef), RuntimeError> {
     let (result, object) = typed_array_species_create_read(exemplar, length, env)?;
     if typed_array_buffer(&object).is_some_and(|buffer| array_buffer::is_immutable(&buffer)) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: ArrayBuffer is immutable".to_owned(),
-        });
+        return Err(RuntimeError::type_error("ArrayBuffer is immutable"));
     }
     Ok((result, object))
 }
@@ -670,10 +658,9 @@ pub(crate) fn typed_array_species_create_read(
     let (result, object) =
         typed_array_species_create_with_args(exemplar, vec![Value::number(length as f64)], env)?;
     if typed_array_length(&object) < length {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: typed array species result is too short".to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "typed array species result is too short",
+        ));
     }
     Ok((result, object))
 }
@@ -692,10 +679,8 @@ pub(crate) fn typed_array_species_create_with_args(
             .map(Value::function)
             .unwrap_or(Value::undefined());
     let constructor = typed_array_species_constructor(exemplar, default_constructor, env)?;
-    ensure_constructor(&constructor).map_err(|_| RuntimeError {
-        thrown: None,
-        message: "TypeError: TypedArray species is not a constructor".to_owned(),
-    })?;
+    ensure_constructor(&constructor)
+        .map_err(|_| RuntimeError::type_error("TypedArray species is not a constructor"))?;
     let result = construct_function(constructor.clone(), constructor, args, env)?;
     let (object, _actual_length) = validate_typed_array(&result)?;
     Ok((result, object))
@@ -710,11 +695,10 @@ fn typed_array_species_constructor(
     if matches!(constructor.view(), crate::ValueView::Undefined) {
         return Ok(default_constructor);
     }
-    if !is_object_like(&constructor) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: TypedArray constructor property is not an object".to_owned(),
-        });
+    if !crate::property::is_object_value(&constructor) {
+        return Err(RuntimeError::type_error(
+            "TypedArray constructor property is not an object",
+        ));
     }
     let species = match symbol::species_symbol(env) {
         Some(symbol) => property_value_key(constructor, &PropertyKey::Symbol(symbol), env)?,
@@ -727,21 +711,6 @@ fn typed_array_species_constructor(
         return Ok(default_constructor);
     }
     Ok(species)
-}
-
-fn is_object_like(value: &Value) -> bool {
-    if matches!(value.view(), crate::ValueView::Object(object) if symbol::is_symbol_primitive(object))
-    {
-        return false;
-    }
-    matches!(
-        value.view(),
-        crate::ValueView::Object(_)
-            | crate::ValueView::Function(_)
-            | crate::ValueView::Array(_)
-            | crate::ValueView::Map(_)
-            | crate::ValueView::Set(_)
-    ) || matches!(value.view(), crate::ValueView::Proxy(_))
 }
 
 // --- Internal-slot helpers ---------------------------------------------------
@@ -987,10 +956,9 @@ pub(super) fn relative_index_from_integer(relative: f64, length: usize) -> usize
 pub(super) fn string_argument(value: Option<&Value>, method: &str) -> Result<String, RuntimeError> {
     match value.as_ref().map(|v| v.view()) {
         Some(crate::ValueView::String(source)) => Ok(source.clone().to_string()),
-        _ => Err(RuntimeError {
-            thrown: None,
-            message: format!("TypeError: {method} requires a string"),
-        }),
+        _ => Err(RuntimeError::type_error_fmt(format_args!(
+            "{method} requires a string"
+        ))),
     }
 }
 
@@ -1013,13 +981,6 @@ pub(super) fn set_from_encoding_result(
         Property::enumerable(Value::number(written as f64)),
     );
     Value::object(result)
-}
-
-pub(super) fn syntax_error(message: &str) -> RuntimeError {
-    RuntimeError {
-        thrown: None,
-        message: format!("SyntaxError: {message}"),
-    }
 }
 
 pub(crate) fn is_big_int_kind(native: NativeFunction) -> bool {
@@ -1058,17 +1019,11 @@ pub(crate) fn to_typed_array_length(
     let number = to_number_with_env(value, env)?;
     let integer = if number.is_nan() { 0.0 } else { number.trunc() };
     if integer < 0.0 || !integer.is_finite() {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "RangeError: invalid typed array length".to_owned(),
-        });
+        return Err(RuntimeError::range_error("invalid typed array length"));
     }
     let length = integer as usize;
     if length > MAX_TYPED_ARRAY_LENGTH {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "RangeError: invalid typed array length".to_owned(),
-        });
+        return Err(RuntimeError::range_error("invalid typed array length"));
     }
     Ok(length)
 }

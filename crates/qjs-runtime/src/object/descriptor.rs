@@ -1,4 +1,5 @@
 //! Own-property descriptor semantics, including mapped-arguments alias transitions.
+use crate::conversion::arg;
 use crate::{
     JsString, NativeFunction, ObjectRef, Property, PropertyKey, RuntimeError, Value, call_function,
     function_own_js_property_descriptor, function_own_symbol_property_descriptor,
@@ -17,29 +18,11 @@ pub(crate) fn native_object_define_property(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let target = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
-    let key = to_property_key_value(
-        argument_values
-            .get(1)
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
-    let descriptor = to_property_descriptor_record(
-        argument_values
-            .get(2)
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
+    let target = arg(argument_values, 0);
+    let key = to_property_key_value(arg(argument_values, 1), env)?;
+    let descriptor = to_property_descriptor_record(arg(argument_values, 2), env)?;
     if !define_property_descriptor_on_value_key(target.clone(), key, descriptor, env)? {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "Object.defineProperty failed".to_owned(),
-        });
+        return Err(RuntimeError::msg("Object.defineProperty failed"));
     }
     Ok(target)
 }
@@ -48,28 +31,16 @@ pub(crate) fn native_object_define_properties(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let target = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let target = arg(argument_values, 0);
     ensure_define_property_target(&target)?;
-    let descriptors = to_object_for_define_properties(
-        argument_values
-            .get(1)
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
+    let descriptors = to_object_for_define_properties(arg(argument_values, 1), env)?;
     // ObjectDefineProperties walks props.[[OwnPropertyKeys]] (string and symbol)
     // in order, reading each enumerable descriptor through [[GetOwnProperty]];
     // for a Proxy source that runs its ownKeys/getOwnPropertyDescriptor traps.
     for (key, descriptor_value) in enumerable_property_entries_with_symbols(descriptors, env)? {
         let descriptor = to_property_descriptor_record(descriptor_value, env)?;
         if !define_property_descriptor_on_value_key(target.clone(), key, descriptor, env)? {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "Object.defineProperties failed".to_owned(),
-            });
+            return Err(RuntimeError::msg("Object.defineProperties failed"));
         }
     }
     Ok(target)
@@ -96,10 +67,9 @@ fn to_object_for_define_properties(
             let value = value.into_value();
             Ok(boxed_primitive(value, env).expect("primitive value should box"))
         }
-        crate::ValueOwned::Null | crate::ValueOwned::Undefined => Err(RuntimeError {
-            thrown: None,
-            message: "property descriptors must be an object".to_owned(),
-        }),
+        crate::ValueOwned::Null | crate::ValueOwned::Undefined => {
+            Err(RuntimeError::msg("property descriptors must be an object"))
+        }
     }
 }
 
@@ -604,10 +574,7 @@ pub(super) fn freeze_mapped_argument_properties(
             PropertyDescriptor::integrity_frozen_data(),
             env,
         )? {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "TypeError: Cannot freeze mapped argument".into(),
-            });
+            return Err(RuntimeError::type_error("Cannot freeze mapped argument"));
         }
     }
     Ok(())
@@ -767,10 +734,7 @@ pub(super) fn array_length_from_array_set_length_value(
     let length = crate::to_uint32_number(crate::to_number_with_env(value.clone(), env)?);
     let number = crate::to_number_with_env(value, env)?;
     if f64::from(length) != number {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "RangeError: invalid array length".to_owned(),
-        });
+        return Err(RuntimeError::range_error("invalid array length"));
     }
     Ok(length as usize)
 }
@@ -782,10 +746,7 @@ pub(crate) fn array_length_from_descriptor_value(
     let number = crate::to_number_with_env(value, env)?;
     let length = crate::to_uint32_number(number);
     if f64::from(length) != number {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "RangeError: invalid array length".to_owned(),
-        });
+        return Err(RuntimeError::range_error("invalid array length"));
     }
     Ok(length as usize)
 }
@@ -861,14 +822,12 @@ fn ensure_define_property_target(target: &Value) -> Result<(), RuntimeError> {
         crate::ValueView::String(_)
         | crate::ValueView::Number(_)
         | crate::ValueView::BigInt(_)
-        | crate::ValueView::Boolean(_) => Err(RuntimeError {
-            thrown: None,
-            message: "Object.defineProperty primitive targets are not implemented".to_owned(),
-        }),
-        crate::ValueView::Null | crate::ValueView::Undefined => Err(RuntimeError {
-            thrown: None,
-            message: "Object.defineProperty target must be an object".to_owned(),
-        }),
+        | crate::ValueView::Boolean(_) => Err(RuntimeError::msg(
+            "Object.defineProperty primitive targets are not implemented",
+        )),
+        crate::ValueView::Null | crate::ValueView::Undefined => Err(RuntimeError::msg(
+            "Object.defineProperty target must be an object",
+        )),
     }
 }
 

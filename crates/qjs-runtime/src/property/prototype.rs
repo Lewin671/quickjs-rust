@@ -106,9 +106,10 @@ pub(crate) fn prototype_slot_from_value(
     }
     prototype_value_to_slot(prototype, env)
         .map(Some)
-        .ok_or_else(|| RuntimeError {
-            thrown: None,
-            message: format!("{operation} prototype must be an object or null"),
+        .ok_or_else(|| {
+            RuntimeError::msg_fmt(format_args!(
+                "{operation} prototype must be an object or null"
+            ))
         })
 }
 
@@ -144,10 +145,9 @@ pub(crate) fn get_prototype_of_coerced(
         crate::ValueView::Number(_) => "Number",
         crate::ValueView::String(_) => "String",
         _ => {
-            return Err(RuntimeError {
-                thrown: None,
-                message: format!("{operation} target must be an object"),
-            });
+            return Err(RuntimeError::msg_fmt(format_args!(
+                "{operation} target must be an object"
+            )));
         }
     };
     Ok(env
@@ -208,10 +208,9 @@ pub(crate) fn set_prototype_of(
     env: &mut crate::context::Context<'_>,
 ) -> Result<bool, RuntimeError> {
     if !matches!(prototype.view(), crate::ValueView::Null) && !is_object_value(&prototype) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: format!("{operation} prototype must be an object or null"),
-        });
+        return Err(RuntimeError::msg_fmt(format_args!(
+            "{operation} prototype must be an object or null"
+        )));
     }
     if let crate::ValueView::Proxy(proxy) = target.view() {
         return crate::proxy::proxy_set_prototype_of(proxy.clone(), prototype, env);

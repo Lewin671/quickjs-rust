@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 
+use crate::conversion::arg;
+use crate::property::is_object_value;
 use crate::{
     ObjectRef, Property, PropertyKey, RuntimeError, Value, object_prototype, property_value_key,
     symbol, to_property_key_value,
@@ -15,24 +17,19 @@ pub(crate) fn native_object_from_entries(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let iterable = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let iterable = arg(argument_values, 0);
 
     let Some(iterator_symbol) = symbol::iterator_symbol(env) else {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "Object.fromEntries iterator symbol is unavailable".to_owned(),
-        });
+        return Err(RuntimeError::msg(
+            "Object.fromEntries iterator symbol is unavailable",
+        ));
     };
     let iterator_method =
         property_value_key(iterable.clone(), &PropertyKey::Symbol(iterator_symbol), env)?;
     if !crate::function::is_callable_value(&iterator_method) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: Object.fromEntries requires an iterable argument".to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "Object.fromEntries requires an iterable argument",
+        ));
     }
 
     let result =
@@ -43,11 +40,10 @@ pub(crate) fn native_object_from_entries(
         iterator_method,
         env,
         |_index, entry, env| {
-            if !is_object_like(&entry) {
-                return Err(RuntimeError {
-                    thrown: None,
-                    message: "TypeError: Object.fromEntries entry must be an object".to_owned(),
-                });
+            if !is_object_value(&entry) {
+                return Err(RuntimeError::type_error(
+                    "Object.fromEntries entry must be an object",
+                ));
             }
             let raw_key = crate::property::property_index_value(entry.clone(), 0, env)?;
             let value = crate::property::property_index_value(entry, 1, env)?;
@@ -67,19 +63,4 @@ pub(crate) fn native_object_from_entries(
     )?;
 
     Ok(Value::object(result))
-}
-
-/// Returns `true` when the value is an ECMAScript Object type (Object, Array,
-/// Function, Map, Set, or Proxy). Null, undefined, strings, numbers, booleans,
-/// bigints, and symbols are *not* objects.
-fn is_object_like(value: &Value) -> bool {
-    matches!(
-        value.view(),
-        crate::ValueView::Object(_)
-            | crate::ValueView::Array(_)
-            | crate::ValueView::Function(_)
-            | crate::ValueView::Map(_)
-            | crate::ValueView::Set(_)
-            | crate::ValueView::Proxy(_)
-    )
 }

@@ -8,8 +8,7 @@ pub(super) fn ensure_reflect_object_target(
     if is_object_value(target) {
         return Ok(());
     }
-    Err(RuntimeError {
-        thrown: None,
-        message: format!("{method} target must be an object"),
-    })
+    Err(RuntimeError::msg_fmt(format_args!(
+        "{method} target must be an object"
+    )))
 }

@@ -71,20 +71,8 @@ pub(crate) fn to_property_descriptor_record(
 ) -> Result<PropertyDescriptor, RuntimeError> {
     // Symbols are represented as `Value::Object` wrappers, but a Symbol is a
     // primitive and is not a valid property descriptor object.
-    let is_object = match (value).view() {
-        crate::ValueView::Object(object) => !crate::symbol::is_symbol_primitive(object),
-        crate::ValueView::Function(_)
-        | crate::ValueView::Array(_)
-        | crate::ValueView::Map(_)
-        | crate::ValueView::Set(_)
-        | crate::ValueView::Proxy(_) => true,
-        _ => false,
-    };
-    if !is_object {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "property descriptor must be an object".to_owned(),
-        });
+    if !crate::property::is_object_value(&value) {
+        return Err(RuntimeError::msg("property descriptor must be an object"));
     }
 
     let has_enumerable = has_property(value.clone(), env, "enumerable")?;
@@ -139,10 +127,9 @@ pub(crate) fn to_property_descriptor_record(
     };
 
     if (has_get || has_set) && (has_value || has_writable) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "property descriptor cannot mix accessor and data fields".to_owned(),
-        });
+        return Err(RuntimeError::msg(
+            "property descriptor cannot mix accessor and data fields",
+        ));
     }
     Ok(PropertyDescriptor {
         value: descriptor_value,
@@ -436,10 +423,9 @@ fn accessor_function(value: Value, name: &str) -> Result<Option<Value>, RuntimeE
     if crate::function::is_callable_value(&value) {
         return Ok(Some(value));
     }
-    Err(RuntimeError {
-        thrown: None,
-        message: format!("property descriptor {name} must be callable or undefined"),
-    })
+    Err(RuntimeError::msg_fmt(format_args!(
+        "property descriptor {name} must be callable or undefined"
+    )))
 }
 
 pub(crate) fn property_descriptor_object(

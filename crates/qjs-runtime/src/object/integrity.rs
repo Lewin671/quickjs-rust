@@ -1,4 +1,5 @@
 //! Object integrity levels; mapped arguments use descriptor semantics before bulk freezing.
+use crate::conversion::arg;
 use crate::property::{
     observable_own_property_descriptor, prevent_extensions, prevent_extensions_typed_array_object,
     value_is_extensible,
@@ -19,15 +20,9 @@ pub(crate) fn native_object_prevent_extensions(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let target = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let target = arg(argument_values, 0);
     if !prevent_extensions(&target, env)? {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "Object.preventExtensions failed".to_owned(),
-        });
+        return Err(RuntimeError::msg("Object.preventExtensions failed"));
     }
     Ok(target)
 }
@@ -112,10 +107,7 @@ pub(crate) fn native_object_seal(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let target = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let target = arg(argument_values, 0);
     if let crate::ValueView::Proxy(proxy) = (target).view() {
         if !set_integrity_level_on_proxy(proxy.clone(), &target, IntegrityLevel::Sealed, env)? {
             return Err(integrity_failed_error("Object.seal"));
@@ -140,10 +132,7 @@ pub(crate) fn native_object_freeze(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let target = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let target = arg(argument_values, 0);
     if let crate::ValueView::Proxy(proxy) = (target).view() {
         if !set_integrity_level_on_proxy(proxy.clone(), &target, IntegrityLevel::Frozen, env)? {
             return Err(integrity_failed_error("Object.freeze"));
@@ -244,11 +233,9 @@ fn set_integrity_level_on_proxy(
             }
         };
         if !define_property_descriptor_on_value_key(proxy_value.clone(), key, descriptor, env)? {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "TypeError: Cannot redefine property during integrity level change"
-                    .to_owned(),
-            });
+            return Err(RuntimeError::type_error(
+                "Cannot redefine property during integrity level change",
+            ));
         }
     }
     Ok(true)
@@ -319,18 +306,16 @@ fn freeze_typed_array_object(
             PropertyDescriptor::integrity_frozen_data()
         };
         if !define_property_descriptor_on_value_key(target.clone(), key, descriptor, env)? {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "TypeError: Cannot freeze typed array property".to_owned(),
-            });
+            return Err(RuntimeError::type_error(
+                "Cannot freeze typed array property",
+            ));
         }
     }
     Ok(())
 }
 
 fn integrity_failed_error(method: &str) -> RuntimeError {
-    RuntimeError {
-        thrown: None,
-        message: format!("TypeError: {method} could not prevent extensions on the object"),
-    }
+    RuntimeError::type_error_fmt(format_args!(
+        "{method} could not prevent extensions on the object"
+    ))
 }

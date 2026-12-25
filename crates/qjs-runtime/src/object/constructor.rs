@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use crate::conversion::arg;
 use crate::{
     Function, ObjectRef, PropertyKey, RuntimeError, Value, function_prototype, string, symbol,
 };
@@ -11,12 +12,7 @@ pub(crate) fn native_object_assign(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let target = match argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined())
-        .into_owned()
-    {
+    let target = match arg(argument_values, 0).into_owned() {
         crate::ValueOwned::Object(object) if symbol::is_symbol_primitive(&object) => {
             symbol::boxed_symbol(&object, env)
         }
@@ -27,10 +23,9 @@ pub(crate) fn native_object_assign(
         | crate::ValueOwned::Set(_)
         | crate::ValueOwned::Proxy(_)) => value.into_value(),
         crate::ValueOwned::Null | crate::ValueOwned::Undefined => {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "Object.assign target must not be null or undefined".to_owned(),
-            });
+            return Err(RuntimeError::msg(
+                "Object.assign target must not be null or undefined",
+            ));
         }
         value @ (crate::ValueOwned::String(_)
         | crate::ValueOwned::Number(_)
@@ -165,10 +160,7 @@ pub(crate) fn native_object_create(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let prototype = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let prototype = arg(argument_values, 0);
     let slot = crate::property::prototype_slot_from_value(prototype, "Object.create", env)?;
     let object = Value::object(ObjectRef::with_prototype_slot(
         HashMap::new(),
@@ -180,29 +172,14 @@ pub(crate) fn native_object_create(
         argument_values.get(1).as_ref().map(|v| v.view()),
         None | Some(crate::ValueView::Undefined)
     ) {
-        native_object_define_properties(
-            &[
-                object.clone(),
-                argument_values
-                    .get(1)
-                    .cloned()
-                    .unwrap_or(Value::undefined()),
-            ],
-            env,
-        )?;
+        native_object_define_properties(&[object.clone(), arg(argument_values, 1)], env)?;
     }
     Ok(object)
 }
 
 pub(crate) fn native_object_is(argument_values: &[Value]) -> Result<Value, RuntimeError> {
-    let left = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
-    let right = argument_values
-        .get(1)
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let left = arg(argument_values, 0);
+    let right = arg(argument_values, 1);
     Ok(Value::boolean(left.same_value(&right)))
 }
 
@@ -220,8 +197,7 @@ fn assign_property(
         PropertyKey::String(key) => key.to_utf8_lossy(),
         PropertyKey::Symbol(_) => "[symbol]".to_owned(),
     };
-    Err(RuntimeError {
-        thrown: None,
-        message: format!("Object.assign could not set property `{key}`"),
-    })
+    Err(RuntimeError::msg_fmt(format_args!(
+        "Object.assign could not set property `{key}`"
+    )))
 }

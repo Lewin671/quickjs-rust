@@ -1,3 +1,4 @@
+use crate::conversion::arg;
 use crate::property::{
     observable_own_property_descriptor, own_property_keys_for_enumeration, own_property_names,
     own_property_symbols,
@@ -11,18 +12,14 @@ pub(super) fn require_object_coercible_arg(
     argument_values: &[Value],
     method: &str,
 ) -> Result<Value, RuntimeError> {
-    let target = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let target = arg(argument_values, 0);
     if matches!(
         target.view(),
         crate::ValueView::Null | crate::ValueView::Undefined
     ) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: format!("{method} target must not be null or undefined"),
-        });
+        return Err(RuntimeError::msg_fmt(format_args!(
+            "{method} target must not be null or undefined"
+        )));
     }
     Ok(target)
 }
@@ -122,13 +119,7 @@ pub(crate) fn native_object_has_own(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let target = require_object_coercible_arg(argument_values, "Object.hasOwn")?;
-    let key = to_property_key_value(
-        argument_values
-            .get(1)
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
+    let key = to_property_key_value(arg(argument_values, 1), env)?;
     Ok(Value::boolean(
         observable_own_property_descriptor(target, &key, env)?.is_some(),
     ))

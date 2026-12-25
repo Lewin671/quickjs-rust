@@ -128,10 +128,7 @@ pub(crate) fn has_property_key(
             | crate::ValueOwned::Boolean(_)
             | crate::ValueOwned::Null
             | crate::ValueOwned::Undefined => {
-                return Err(RuntimeError {
-                    thrown: None,
-                    message: "property target must be an object".to_owned(),
-                });
+                return Err(RuntimeError::msg("property target must be an object"));
             }
         };
         let Some(prototype) = next_prototype else {

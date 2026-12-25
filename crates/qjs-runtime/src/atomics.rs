@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use crate::builtins::install::{BuiltinMethod, install_global_binding, install_object_methods};
+use crate::conversion::arg;
 use crate::typed_array::codec::{self, ElementCodec};
 use crate::{
     NativeFunction, ObjectRef, RuntimeError, Value, symbol, to_number_with_env, typed_array,
@@ -51,13 +52,7 @@ pub(crate) fn native_atomics_is_lock_free(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let size = to_number_with_env(
-        argument_values
-            .first()
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
+    let size = to_number_with_env(arg(argument_values, 0), env)?;
     Ok(Value::boolean(
         size.fract() == 0.0 && matches!(size as usize, 1 | 2 | 4 | 8),
     ))
@@ -76,14 +71,7 @@ pub(crate) fn native_atomics_store(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let access = validate_atomic_access(argument_values, AccessMode::Write, env)?;
-    let value = to_atomic_store_value(
-        access.kind,
-        argument_values
-            .get(2)
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
+    let value = to_atomic_store_value(access.kind, arg(argument_values, 2), env)?;
     let stored = coerce_atomic_value(access.kind, value.clone(), env)?;
     typed_array::set_view_element(&access.object, access.index, &stored);
     Ok(value)
@@ -95,11 +83,9 @@ pub(crate) fn native_atomics_pause(argument_values: &[Value]) -> Result<Value, R
         Some(crate::ValueView::Number(number)) if number.is_finite() && number.fract() == 0.0 => {
             Ok(Value::undefined())
         }
-        _ => Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: Atomics.pause iterationNumber must be an integral Number"
-                .to_owned(),
-        }),
+        _ => Err(RuntimeError::type_error(
+            "Atomics.pause iterationNumber must be an integral Number",
+        )),
     }
 }
 
@@ -147,20 +133,12 @@ pub(crate) fn native_atomics_wait(
     let Some(buffer) = typed_array::typed_array_buffer(&object)
         .filter(crate::array_buffer::is_shared_array_buffer_object)
     else {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: Atomics.wait requires a shared buffer".to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "Atomics.wait requires a shared buffer",
+        ));
     };
     let index = validate_atomic_index(argument_values, length, env)?;
-    let value = coerce_atomic_value(
-        kind,
-        argument_values
-            .get(2)
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
+    let value = coerce_atomic_value(kind, arg(argument_values, 2), env)?;
     let timeout = match argument_values.get(3).as_ref().map(|v| v.view()) {
         None | Some(crate::ValueView::Undefined) => f64::INFINITY,
         Some(value) => {
@@ -181,11 +159,9 @@ pub(crate) fn native_atomics_wait(
         .agent_context()
         .is_some_and(|context| !context.can_block)
     {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: Atomics.wait cannot be used in an agent that cannot be suspended"
-                .to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "Atomics.wait cannot be used in an agent that cannot be suspended",
+        ));
     }
     // With a real cross-thread backing (agents harness), block on it: compare
     // the value and park atomically, returning when another agent notifies this
@@ -228,14 +204,7 @@ pub(crate) fn native_atomics_read_modify_write(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let access = validate_atomic_access(argument_values, AccessMode::Write, env)?;
-    let value = coerce_atomic_value(
-        access.kind,
-        argument_values
-            .get(2)
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
+    let value = coerce_atomic_value(access.kind, arg(argument_values, 2), env)?;
     // On a shared buffer the read-modify-write must be atomic: do it under one
     // backing lock so a concurrent agent cannot interleave and lose the update.
     #[cfg(feature = "agents")]
@@ -272,22 +241,8 @@ pub(crate) fn native_atomics_compare_exchange(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let access = validate_atomic_access(argument_values, AccessMode::Write, env)?;
-    let expected = coerce_atomic_value(
-        access.kind,
-        argument_values
-            .get(2)
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
-    let replacement = coerce_atomic_value(
-        access.kind,
-        argument_values
-            .get(3)
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
+    let expected = coerce_atomic_value(access.kind, arg(argument_values, 2), env)?;
+    let replacement = coerce_atomic_value(access.kind, arg(argument_values, 3), env)?;
     // Atomic compare-exchange on a shared buffer: read, compare, and conditional
     // write under one backing lock so the value cannot change in between.
     #[cfg(feature = "agents")]
@@ -324,20 +279,16 @@ fn validate_atomic_access(
     access_mode: AccessMode,
     env: &mut crate::context::Context<'_>,
 ) -> Result<AtomicAccess, RuntimeError> {
-    let target = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let target = arg(argument_values, 0);
     let (object, length) = match access_mode {
         AccessMode::Read => typed_array::validate_typed_array(&target)?,
         AccessMode::Write => typed_array::validate_typed_array_write(&target)?,
     };
     let kind = typed_array::typed_array_kind(&object);
     if !is_atomic_integer_kind(kind) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: Atomics operation requires an integer TypedArray".to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "Atomics operation requires an integer TypedArray",
+        ));
     }
     let index = validate_atomic_index(argument_values, length, env)?;
     Ok(AtomicAccess {
@@ -351,17 +302,13 @@ fn validate_waitable_target(
     argument_values: &[Value],
     method: &str,
 ) -> Result<(ObjectRef, NativeFunction, usize), RuntimeError> {
-    let target = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let target = arg(argument_values, 0);
     let (object, length) = typed_array::validate_typed_array(&target)?;
     let kind = typed_array::typed_array_kind(&object);
     if !is_waitable_kind(kind) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: format!("TypeError: Atomics.{method} requires an Int32Array or BigInt64Array"),
-        });
+        return Err(RuntimeError::type_error_fmt(format_args!(
+            "Atomics.{method} requires an Int32Array or BigInt64Array"
+        )));
     }
     Ok((object, kind, length))
 }
@@ -371,18 +318,9 @@ fn validate_atomic_index(
     length: usize,
     env: &mut crate::context::Context<'_>,
 ) -> Result<usize, RuntimeError> {
-    let index = to_atomic_index(
-        argument_values
-            .get(1)
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
+    let index = to_atomic_index(arg(argument_values, 1), env)?;
     if index >= length {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "RangeError: Atomics index is out of range".to_owned(),
-        });
+        return Err(RuntimeError::range_error("Atomics index is out of range"));
     }
     Ok(index)
 }
@@ -394,10 +332,7 @@ fn to_atomic_index(
     let number = to_number_with_env(value, env)?;
     let integer = if number.is_nan() { 0.0 } else { number.trunc() };
     if integer < 0.0 || !integer.is_finite() || integer > usize::MAX as f64 {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "RangeError: invalid Atomics index".to_owned(),
-        });
+        return Err(RuntimeError::range_error("invalid Atomics index"));
     }
     Ok(integer as usize)
 }

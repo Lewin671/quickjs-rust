@@ -1,3 +1,4 @@
+use crate::conversion::arg;
 use crate::property::is_object_value;
 use crate::{
     PropertyKey, RuntimeError, Value,
@@ -9,30 +10,18 @@ pub(crate) fn native_reflect_apply(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let target = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let target = arg(argument_values, 0);
     let callable = match (target).view() {
         crate::ValueView::Function(_) => true,
         crate::ValueView::Proxy(proxy) => crate::proxy::proxy_is_callable(proxy),
         _ => false,
     };
     if !callable {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "Reflect.apply target is not callable".to_owned(),
-        });
+        return Err(RuntimeError::msg("Reflect.apply target is not callable"));
     }
 
-    let this_value = argument_values
-        .get(1)
-        .cloned()
-        .unwrap_or(Value::undefined());
-    let arguments_list = argument_values
-        .get(2)
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let this_value = arg(argument_values, 1);
+    let arguments_list = arg(argument_values, 2);
     let arguments = reflect_argument_list(arguments_list, "Reflect.apply", env)?;
 
     crate::call_function(target, this_value, arguments, env, false)
@@ -42,10 +31,7 @@ pub(crate) fn native_reflect_construct(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let target = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let target = arg(argument_values, 0);
     ensure_reflect_constructor(&target, "target")?;
 
     let new_target = argument_values
@@ -54,19 +40,17 @@ pub(crate) fn native_reflect_construct(
         .unwrap_or_else(|| target.clone());
     ensure_reflect_constructor(&new_target, "newTarget")?;
 
-    let arguments_list = argument_values
-        .get(1)
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let arguments_list = arg(argument_values, 1);
     let arguments = reflect_argument_list(arguments_list, "Reflect.construct", env)?;
 
     construct_function(target, new_target, arguments, env)
 }
 
 pub(crate) fn ensure_reflect_constructor(value: &Value, name: &str) -> Result<(), RuntimeError> {
-    ensure_constructor(value).map_err(|_| RuntimeError {
-        thrown: None,
-        message: format!("Reflect.construct {name} is not a constructor"),
+    ensure_constructor(value).map_err(|_| {
+        RuntimeError::msg_fmt(format_args!(
+            "Reflect.construct {name} is not a constructor"
+        ))
     })
 }
 
@@ -74,10 +58,9 @@ fn ensure_reflect_object_argument_list(value: &Value, name: &str) -> Result<(), 
     if is_object_value(value) {
         return Ok(());
     }
-    Err(RuntimeError {
-        thrown: None,
-        message: format!("{name} argument list must be an object"),
-    })
+    Err(RuntimeError::msg_fmt(format_args!(
+        "{name} argument list must be an object"
+    )))
 }
 
 pub(crate) fn reflect_argument_list(

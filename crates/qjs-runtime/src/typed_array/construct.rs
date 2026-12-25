@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use crate::conversion::arg;
 use crate::{
     Function, NativeFunction, ObjectRef, RuntimeError, Value, array, array_buffer, symbol,
     to_number_with_env,
@@ -21,20 +22,16 @@ pub(crate) fn native_typed_array(
 ) -> Result<Value, RuntimeError> {
     // %TypedArray% itself is abstract: never callable or constructable.
     if matches!(native, NativeFunction::TypedArray) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: %TypedArray% is not directly constructable".to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "%TypedArray% is not directly constructable",
+        ));
     }
 
     if !is_construct {
-        return Err(RuntimeError {
-            thrown: None,
-            message: format!(
-                "TypeError: Constructor {} requires 'new'",
-                typed_array_name(native)
-            ),
-        });
+        return Err(RuntimeError::type_error_fmt(format_args!(
+            "Constructor {} requires 'new'",
+            typed_array_name(native)
+        )));
     }
 
     match argument_values
@@ -133,10 +130,9 @@ fn initialize_from_typed_array(
     let source_kind = typed_array_kind(source);
     // Cross-kind BigInt/Number conversion is forbidden by ToBigInt/ToNumber.
     if is_big_int_kind(native) != is_big_int_kind(source_kind) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: cannot mix BigInt and Number typed arrays".to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "cannot mix BigInt and Number typed arrays",
+        ));
     }
     let mut values = Vec::with_capacity(length);
     for index in 0..length {
@@ -158,21 +154,14 @@ fn initialize_from_buffer(
     env: &mut crate::context::Context<'_>,
 ) -> Result<(), RuntimeError> {
     let element = bytes_per_element(native);
-    let offset = to_index(
-        argument_values
-            .get(1)
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
+    let offset = to_index(arg(argument_values, 1), env)?;
     if offset % element != 0 {
-        return Err(range_error("start offset is not aligned to element size"));
+        return Err(RuntimeError::range_error(
+            "start offset is not aligned to element size",
+        ));
     }
 
-    let length_arg = argument_values
-        .get(2)
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let length_arg = arg(argument_values, 2);
     let explicit_length = if matches!(length_arg.view(), crate::ValueView::Undefined) {
         None
     } else {
@@ -196,16 +185,20 @@ fn initialize_from_buffer(
                 .ok_or_else(invalid_length_error)?
                 > buffer_byte_length
             {
-                return Err(range_error("invalid typed array length"));
+                return Err(RuntimeError::range_error("invalid typed array length"));
             }
             (length, byte_length)
         }
         None => {
             if !variable_length_buffer && buffer_byte_length % element != 0 {
-                return Err(range_error("buffer length is not aligned to element size"));
+                return Err(RuntimeError::range_error(
+                    "buffer length is not aligned to element size",
+                ));
             }
             if offset > buffer_byte_length {
-                return Err(range_error("start offset is outside the buffer bounds"));
+                return Err(RuntimeError::range_error(
+                    "start offset is outside the buffer bounds",
+                ));
             }
             let byte_length = buffer_byte_length - offset;
             (byte_length / element, byte_length)
@@ -255,10 +248,9 @@ fn initialize_from_object(
             array::iterable_values_with_env(source, "TypedArray", env)?
         }
         _ => {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "TypeError: TypedArray @@iterator method is not callable".to_owned(),
-            });
+            return Err(RuntimeError::type_error(
+                "TypedArray @@iterator method is not callable",
+            ));
         }
     };
 
@@ -392,27 +384,17 @@ pub(crate) fn native_typed_array_from(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     crate::ensure_constructor(&this_value)?;
-    let source = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
-    let map_fn = argument_values
-        .get(1)
-        .cloned()
-        .unwrap_or(Value::undefined());
-    let this_arg = argument_values
-        .get(2)
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let source = arg(argument_values, 0);
+    let map_fn = arg(argument_values, 1);
+    let this_arg = arg(argument_values, 2);
 
     let mapping = match (map_fn).view() {
         crate::ValueView::Undefined => false,
         _ if crate::function::is_callable_value(&map_fn) => true,
         _ => {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "TypeError: TypedArray.from mapfn is not callable".to_owned(),
-            });
+            return Err(RuntimeError::type_error(
+                "TypedArray.from mapfn is not callable",
+            ));
         }
     };
 
@@ -491,16 +473,12 @@ fn typed_array_create(
         && super::typed_array_buffer(&object)
             .is_some_and(|buffer| array_buffer::is_immutable(&buffer))
     {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: ArrayBuffer is immutable".to_owned(),
-        });
+        return Err(RuntimeError::type_error("ArrayBuffer is immutable"));
     }
     if actual_length < length {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: typed array constructor returned too few elements".to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "typed array constructor returned too few elements",
+        ));
     }
     Ok(result)
 }
@@ -515,10 +493,9 @@ fn set_result_element(
     env: &mut crate::context::Context<'_>,
 ) -> Result<(), RuntimeError> {
     if !crate::property::set_index_property(result.clone(), index, value, env)? {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: cannot assign typed array element".to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "cannot assign typed array element",
+        ));
     }
     Ok(())
 }
@@ -530,18 +507,11 @@ fn to_index(value: Value, env: &mut crate::context::Context<'_>) -> Result<usize
     let number = to_number_with_env(value, env)?;
     let integer = if number.is_nan() { 0.0 } else { number.trunc() };
     if integer < 0.0 || !integer.is_finite() {
-        return Err(range_error("invalid index"));
+        return Err(RuntimeError::range_error("invalid index"));
     }
     Ok(integer as usize)
 }
 
-fn range_error(message: &str) -> RuntimeError {
-    RuntimeError {
-        thrown: None,
-        message: format!("RangeError: {message}"),
-    }
-}
-
 fn invalid_length_error() -> RuntimeError {
-    range_error("invalid typed array length")
+    RuntimeError::range_error("invalid typed array length")
 }

@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use crate::conversion::arg;
 use crate::property::{observable_own_property_descriptor, own_property_keys_all};
 use crate::{
     ObjectRef, Property, PropertyKey, RuntimeError, Value, object_prototype, to_property_key_value,
@@ -14,13 +15,7 @@ pub(crate) fn native_object_get_own_property_descriptor(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let target = require_object_coercible_arg(argument_values, "Object.getOwnPropertyDescriptor")?;
-    let key = to_property_key_value(
-        argument_values
-            .get(1)
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
+    let key = to_property_key_value(arg(argument_values, 1), env)?;
     let Some(property) = observable_own_property_descriptor(target, &key, env)? else {
         return Ok(Value::undefined());
     };

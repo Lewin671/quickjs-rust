@@ -1,3 +1,4 @@
+use crate::conversion::arg;
 use crate::{
     ObjectRef, RuntimeError, Value,
     date::{
@@ -139,13 +140,7 @@ pub(crate) fn native_date_prototype_set_time(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let object = date_object(this_value)?;
-    let time = to_number_with_env(
-        argument_values
-            .first()
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
+    let time = to_number_with_env(arg(argument_values, 0), env)?;
     let clipped = time_clip(time);
     define_date_value(&object, clipped);
     Ok(Value::number(clipped))
@@ -158,13 +153,7 @@ pub(crate) fn native_date_prototype_set_year(
 ) -> Result<Value, RuntimeError> {
     let object = date_object(this_value)?;
     let millis = date_value_from_object(&object)?;
-    let year = to_number_with_env(
-        argument_values
-            .first()
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
+    let year = to_number_with_env(arg(argument_values, 0), env)?;
     Ok(Value::number(apply_set_year(&object, millis, year)))
 }
 
@@ -239,13 +228,7 @@ fn set_utc_date_fields(
         f64::from(components.month),
         f64::from(components.date),
     ];
-    fields[first_field] = to_number_with_env(
-        argument_values
-            .first()
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
+    fields[first_field] = to_number_with_env(arg(argument_values, 0), env)?;
     for offset in 1..(3 - first_field) {
         if let Some(argument) = argument_values.get(offset) {
             fields[first_field + offset] = to_number_with_env(argument.clone(), env)?;

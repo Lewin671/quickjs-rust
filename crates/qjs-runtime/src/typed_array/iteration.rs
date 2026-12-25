@@ -4,6 +4,7 @@
 //! attached, then reads elements straight from the buffer (the source of truth)
 //! so values stay correct even if index properties drift.
 
+use crate::conversion::arg;
 use crate::{
     ObjectRef, RuntimeError, Value, array_buffer, call_function, is_truthy, property_value,
     to_js_string_with_env, to_number_with_env,
@@ -41,24 +42,17 @@ fn prepare_iteration(
     argument_values: &[Value],
 ) -> Result<Iteration, RuntimeError> {
     let (object, length) = validate_typed_array(&this_value)?;
-    let callback = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let callback = arg(argument_values, 0);
     if !crate::function::is_callable_value(&callback) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: format!("TypeError: %TypedArray%.prototype.{method} callback is not callable"),
-        });
+        return Err(RuntimeError::type_error_fmt(format_args!(
+            "%TypedArray%.prototype.{method} callback is not callable"
+        )));
     }
     Ok(Iteration {
         receiver: this_value,
         object,
         callback,
-        callback_this: argument_values
-            .get(1)
-            .cloned()
-            .unwrap_or(Value::undefined()),
+        callback_this: arg(argument_values, 1),
         length,
     })
 }
@@ -90,10 +84,7 @@ pub(crate) fn native_typed_array_prototype_at(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let (object, length) = validate_typed_array(&this_value)?;
-    let argument = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let argument = arg(argument_values, 0);
     let number = to_number_with_env(argument, env)?;
     let relative = if number.is_nan() { 0.0 } else { number.trunc() };
     let index = if relative < 0.0 {
@@ -116,18 +107,8 @@ pub(crate) fn native_typed_array_prototype_index_of(
     if original_length == 0 {
         return Ok(Value::number(-1.0));
     }
-    let search = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
-    let start = search_start_index(
-        argument_values
-            .get(1)
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        original_length,
-        env,
-    )?;
+    let search = arg(argument_values, 0);
+    let start = search_start_index(arg(argument_values, 1), original_length, env)?;
     if typed_array_buffer_detached(&object) || typed_array_is_out_of_bounds(&object) {
         return Ok(Value::number(-1.0));
     }
@@ -152,10 +133,7 @@ pub(crate) fn native_typed_array_prototype_last_index_of(
     if original_length == 0 {
         return Ok(Value::number(-1.0));
     }
-    let search = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let search = arg(argument_values, 0);
     let from_index = argument_values
         .get(1)
         .cloned()
@@ -195,18 +173,8 @@ pub(crate) fn native_typed_array_prototype_includes(
     if original_length == 0 {
         return Ok(Value::boolean(false));
     }
-    let search = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
-    let start = search_start_index(
-        argument_values
-            .get(1)
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        original_length,
-        env,
-    )?;
+    let search = arg(argument_values, 0);
+    let start = search_start_index(arg(argument_values, 1), original_length, env)?;
     for index in start..original_length {
         if same_value_zero(&get_view_element(&object, index), &search) {
             return Ok(Value::boolean(true));
@@ -250,12 +218,7 @@ pub(crate) fn native_typed_array_prototype_join(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let (object, length) = validate_typed_array(&this_value)?;
-    let separator = match argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined())
-        .into_owned()
-    {
+    let separator = match arg(argument_values, 0).into_owned() {
         crate::ValueOwned::Undefined => crate::JsString::from(","),
         value => {
             let value = value.into_value();
@@ -495,10 +458,9 @@ fn set_element_or_throw(
     if crate::property::set_index_property(target.clone(), index, value, env)? {
         return Ok(());
     }
-    Err(RuntimeError {
-        thrown: None,
-        message: "TypeError: cannot assign typed array element".to_owned(),
-    })
+    Err(RuntimeError::type_error(
+        "cannot assign typed array element",
+    ))
 }
 
 pub(crate) fn native_typed_array_prototype_map(
@@ -579,25 +541,18 @@ fn reduce_elements(
 }
 
 fn require_callback(method: &str, argument_values: &[Value]) -> Result<Value, RuntimeError> {
-    let callback = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let callback = arg(argument_values, 0);
     if crate::function::is_callable_value(&callback) {
         Ok(callback)
     } else {
-        Err(RuntimeError {
-            thrown: None,
-            message: format!("TypeError: %TypedArray%.prototype.{method} callback is not callable"),
-        })
+        Err(RuntimeError::type_error_fmt(format_args!(
+            "%TypedArray%.prototype.{method} callback is not callable"
+        )))
     }
 }
 
 fn reduce_empty_error() -> RuntimeError {
-    RuntimeError {
-        thrown: None,
-        message: "TypeError: Reduce of empty array with no initial value".to_owned(),
-    }
+    RuntimeError::type_error("Reduce of empty array with no initial value")
 }
 
 // --- slice / subarray --------------------------------------------------------
@@ -608,24 +563,8 @@ pub(crate) fn native_typed_array_prototype_slice(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let (object, length) = validate_typed_array(&this_value)?;
-    let start = relative_index(
-        argument_values
-            .first()
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        length,
-        0,
-        env,
-    )?;
-    let end = relative_index(
-        argument_values
-            .get(1)
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        length,
-        length as i64,
-        env,
-    )?;
+    let start = relative_index(arg(argument_values, 0), length, 0, env)?;
+    let end = relative_index(arg(argument_values, 1), length, length as i64, env)?;
     let count = end.saturating_sub(start);
     let (result, result_object) = typed_array_species_create_read(&object, count, env)?;
     let overlaps_same_type = slice_uses_overlapping_same_type_buffer(&object, &result_object);
@@ -633,10 +572,7 @@ pub(crate) fn native_typed_array_prototype_slice(
         && typed_array_buffer(&result_object)
             .is_some_and(|buffer| array_buffer::is_immutable(&buffer))
     {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: ArrayBuffer is immutable".to_owned(),
-        });
+        return Err(RuntimeError::type_error("ArrayBuffer is immutable"));
     }
     if count > 0 {
         if super::typed_array_buffer_detached(&object) || typed_array_is_out_of_bounds(&object) {
@@ -653,12 +589,9 @@ pub(crate) fn native_typed_array_prototype_slice(
                 .enumerate()
             {
                 if !crate::property::set_index_property(result.clone(), index, value, env)? {
-                    return Err(RuntimeError {
-                        thrown: None,
-                        message: format!(
-                            "TypeError: cannot set read-only or non-extensible property `{index}`"
-                        ),
-                    });
+                    return Err(RuntimeError::type_error_fmt(format_args!(
+                        "cannot set read-only or non-extensible property `{index}`"
+                    )));
                 }
             }
         }
@@ -693,19 +626,8 @@ pub(crate) fn native_typed_array_prototype_subarray(
         typed_array_length(&object)
     };
     let native = typed_array_kind(&object);
-    let start = relative_index(
-        argument_values
-            .first()
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        length,
-        0,
-        env,
-    )?;
-    let end_argument = argument_values
-        .get(1)
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let start = relative_index(arg(argument_values, 0), length, 0, env)?;
+    let end_argument = arg(argument_values, 1);
     let end_is_undefined = matches!(end_argument.view(), crate::ValueView::Undefined);
     let end = relative_index(end_argument, length, length as i64, env)?;
     // newLength = max(end - start, 0). subarray itself never range-checks the
@@ -714,10 +636,8 @@ pub(crate) fn native_typed_array_prototype_subarray(
     // so a buffer detached by a coercion side effect is the species' concern.
     let count = end.saturating_sub(start);
     let byte_offset = typed_array_byte_offset(&object) + start * bytes_per_element(native);
-    let buffer = typed_array_buffer(&object).ok_or_else(|| RuntimeError {
-        thrown: None,
-        message: "TypeError: TypedArray has no backing buffer".to_owned(),
-    })?;
+    let buffer = typed_array_buffer(&object)
+        .ok_or_else(|| RuntimeError::type_error("TypedArray has no backing buffer"))?;
     // TypedArraySpeciesCreate allocates through @@species over O's buffer.
     // Auto-length receivers with an undefined end omit the length argument so
     // the result also tracks the resizable backing buffer.

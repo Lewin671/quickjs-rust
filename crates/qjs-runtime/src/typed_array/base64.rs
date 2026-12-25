@@ -4,7 +4,7 @@ use crate::{
 
 use super::element::{read_uint8_view_bytes, write_uint8_view_bytes};
 use super::{
-    MAX_TYPED_ARRAY_LENGTH, construct, set_from_encoding_result, string_argument, syntax_error,
+    MAX_TYPED_ARRAY_LENGTH, construct, set_from_encoding_result, string_argument,
     typed_array_buffer, typed_array_is_out_of_bounds, typed_array_kind, typed_array_length,
     typed_array_receiver,
 };
@@ -41,10 +41,7 @@ pub(crate) fn native_uint8_array_prototype_to_base64(
         return Err(array_buffer::detached_error());
     }
     if typed_array_is_out_of_bounds(&object) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: TypedArray is out of bounds".to_owned(),
-        });
+        return Err(RuntimeError::type_error("TypedArray is out of bounds"));
     }
     let length = typed_array_length(&object);
     let bytes = read_uint8_view_bytes(&object, length);
@@ -63,10 +60,7 @@ pub(crate) fn native_uint8_array_prototype_set_from_base64(
         return Err(array_buffer::detached_error());
     }
     if typed_array_buffer(&object).is_some_and(|buffer| array_buffer::is_immutable(&buffer)) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: ArrayBuffer is immutable".to_owned(),
-        });
+        return Err(RuntimeError::type_error("ArrayBuffer is immutable"));
     }
     let source = string_argument(
         argument_values.first(),
@@ -77,10 +71,7 @@ pub(crate) fn native_uint8_array_prototype_set_from_base64(
         return Err(array_buffer::detached_error());
     }
     if typed_array_is_out_of_bounds(&object) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: TypedArray is out of bounds".to_owned(),
-        });
+        return Err(RuntimeError::type_error("TypedArray is out of bounds"));
     }
     let decoded = decode_base64(
         &source,
@@ -102,12 +93,9 @@ pub(crate) fn native_uint8_array_prototype_set_from_base64(
 fn uint8_array_receiver(value: &Value, method: &str) -> Result<ObjectRef, RuntimeError> {
     let object = typed_array_receiver(value)?;
     if typed_array_kind(&object) != NativeFunction::Uint8Array {
-        return Err(RuntimeError {
-            thrown: None,
-            message: format!(
-                "TypeError: Uint8Array.prototype.{method} requires a Uint8Array receiver"
-            ),
-        });
+        return Err(RuntimeError::type_error_fmt(format_args!(
+            "Uint8Array.prototype.{method} requires a Uint8Array receiver"
+        )));
     }
     Ok(object)
 }
@@ -137,26 +125,15 @@ fn to_base64_options(
     if matches!(value.view(), crate::ValueView::Undefined) {
         return Ok(options);
     }
-    match value.into_owned() {
-        value @ (crate::ValueOwned::Object(_)
-        | crate::ValueOwned::Array(_)
-        | crate::ValueOwned::Function(_)
-        | crate::ValueOwned::Map(_)
-        | crate::ValueOwned::Proxy(_)
-        | crate::ValueOwned::Set(_)) => {
-            let value = value.into_value();
-            options.alphabet =
-                base64_alphabet_option(property_value(value.clone(), "alphabet", env)?)?;
-            let omit_padding = property_value(value, "omitPadding", env)?;
-            options.omit_padding = is_truthy(&omit_padding);
-            Ok(options)
-        }
-        _ => Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: Uint8Array.prototype.toBase64 options must be an object"
-                .to_owned(),
-        }),
+    if !crate::property::is_object_value(&value) {
+        return Err(RuntimeError::type_error(
+            "Uint8Array.prototype.toBase64 options must be an object",
+        ));
     }
+    options.alphabet = base64_alphabet_option(property_value(value.clone(), "alphabet", env)?)?;
+    let omit_padding = property_value(value, "omitPadding", env)?;
+    options.omit_padding = is_truthy(&omit_padding);
+    Ok(options)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -200,42 +177,29 @@ fn base64_decode_options(
     if matches!(value.view(), crate::ValueView::Undefined) {
         return Ok(options);
     }
-    match value.into_owned() {
-        value @ (crate::ValueOwned::Object(_)
-        | crate::ValueOwned::Array(_)
-        | crate::ValueOwned::Function(_)
-        | crate::ValueOwned::Map(_)
-        | crate::ValueOwned::Proxy(_)
-        | crate::ValueOwned::Set(_)) => {
-            let value = value.into_value();
-            options.alphabet =
-                base64_alphabet_option(property_value(value.clone(), "alphabet", env)?)?;
-            let last_chunk_handling = property_value(value, "lastChunkHandling", env)?;
-            match last_chunk_handling.into_owned() {
-                crate::ValueOwned::Undefined => {}
-                crate::ValueOwned::String(name) if name.eq_str("loose") => {
-                    options.last_chunk_handling = LastChunkHandling::Loose;
-                }
-                crate::ValueOwned::String(name) if name.eq_str("strict") => {
-                    options.last_chunk_handling = LastChunkHandling::Strict;
-                }
-                crate::ValueOwned::String(name) if name.eq_str("stop-before-partial") => {
-                    options.last_chunk_handling = LastChunkHandling::StopBeforePartial;
-                }
-                _ => {
-                    return Err(RuntimeError {
-                        thrown: None,
-                        message: "TypeError: invalid lastChunkHandling".to_owned(),
-                    });
-                }
-            }
-            Ok(options)
-        }
-        _ => Err(RuntimeError {
-            thrown: None,
-            message: format!("TypeError: {method} options must be an object"),
-        }),
+    if !crate::property::is_object_value(&value) {
+        return Err(RuntimeError::type_error_fmt(format_args!(
+            "{method} options must be an object"
+        )));
     }
+    options.alphabet = base64_alphabet_option(property_value(value.clone(), "alphabet", env)?)?;
+    let last_chunk_handling = property_value(value, "lastChunkHandling", env)?;
+    match last_chunk_handling.into_owned() {
+        crate::ValueOwned::Undefined => {}
+        crate::ValueOwned::String(name) if name.eq_str("loose") => {
+            options.last_chunk_handling = LastChunkHandling::Loose;
+        }
+        crate::ValueOwned::String(name) if name.eq_str("strict") => {
+            options.last_chunk_handling = LastChunkHandling::Strict;
+        }
+        crate::ValueOwned::String(name) if name.eq_str("stop-before-partial") => {
+            options.last_chunk_handling = LastChunkHandling::StopBeforePartial;
+        }
+        _ => {
+            return Err(RuntimeError::type_error("invalid lastChunkHandling"));
+        }
+    }
+    Ok(options)
 }
 
 fn base64_alphabet_option(value: Value) -> Result<Base64Alphabet, RuntimeError> {
@@ -245,10 +209,7 @@ fn base64_alphabet_option(value: Value) -> Result<Base64Alphabet, RuntimeError> 
         crate::ValueOwned::String(name) if name.eq_str("base64url") => {
             Ok(Base64Alphabet::Base64Url)
         }
-        _ => Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: invalid base64 alphabet".to_owned(),
-        }),
+        _ => Err(RuntimeError::type_error("invalid base64 alphabet")),
     }
 }
 
@@ -381,7 +342,9 @@ fn decode_base64(
             return DecodedBase64 {
                 read,
                 bytes,
-                error: Some(syntax_error("unexpected base64 data after padding")),
+                error: Some(RuntimeError::syntax_error(
+                    "unexpected base64 data after padding",
+                )),
             };
         }
         if bytes.len() + decoded.bytes.len() > max_len {
@@ -426,7 +389,7 @@ fn validate_stop_before_partial_tail(
     {
         return Ok(());
     }
-    Err(syntax_error("invalid base64 final chunk"))
+    Err(RuntimeError::syntax_error("invalid base64 final chunk"))
 }
 
 struct DecodedBase64Quad {
@@ -440,25 +403,25 @@ fn decode_base64_quad(
     last_chunk_handling: LastChunkHandling,
 ) -> Result<DecodedBase64Quad, RuntimeError> {
     let first = base64_value(quad[0].ch, alphabet)
-        .ok_or_else(|| syntax_error("invalid base64 character"))?;
+        .ok_or_else(|| RuntimeError::syntax_error("invalid base64 character"))?;
     let second = base64_value(quad[1].ch, alphabet)
-        .ok_or_else(|| syntax_error("invalid base64 character"))?;
+        .ok_or_else(|| RuntimeError::syntax_error("invalid base64 character"))?;
     match (quad[2].ch, quad[3].ch) {
         ('=', '=') => {
             if last_chunk_handling == LastChunkHandling::Strict && (second & 0b0000_1111) != 0 {
-                return Err(syntax_error("non-zero base64 padding bits"));
+                return Err(RuntimeError::syntax_error("non-zero base64 padding bits"));
             }
             Ok(DecodedBase64Quad {
                 bytes: vec![(first << 2) | (second >> 4)],
                 padding: true,
             })
         }
-        ('=', _) => Err(syntax_error("invalid base64 padding")),
+        ('=', _) => Err(RuntimeError::syntax_error("invalid base64 padding")),
         (_, '=') => {
             let third = base64_value(quad[2].ch, alphabet)
-                .ok_or_else(|| syntax_error("invalid base64 character"))?;
+                .ok_or_else(|| RuntimeError::syntax_error("invalid base64 character"))?;
             if last_chunk_handling == LastChunkHandling::Strict && (third & 0b0000_0011) != 0 {
-                return Err(syntax_error("non-zero base64 padding bits"));
+                return Err(RuntimeError::syntax_error("non-zero base64 padding bits"));
             }
             Ok(DecodedBase64Quad {
                 bytes: vec![
@@ -470,9 +433,9 @@ fn decode_base64_quad(
         }
         (_, _) => {
             let third = base64_value(quad[2].ch, alphabet)
-                .ok_or_else(|| syntax_error("invalid base64 character"))?;
+                .ok_or_else(|| RuntimeError::syntax_error("invalid base64 character"))?;
             let fourth = base64_value(quad[3].ch, alphabet)
-                .ok_or_else(|| syntax_error("invalid base64 character"))?;
+                .ok_or_else(|| RuntimeError::syntax_error("invalid base64 character"))?;
             Ok(DecodedBase64Quad {
                 bytes: vec![
                     (first << 2) | (second >> 4),
@@ -492,15 +455,15 @@ fn decode_base64_partial(
     capacity: usize,
 ) -> Result<(Vec<u8>, usize), RuntimeError> {
     if last_chunk_handling == LastChunkHandling::Strict {
-        return Err(syntax_error("base64 padding required"));
+        return Err(RuntimeError::syntax_error("base64 padding required"));
     }
     match tokens.len() {
-        1 => Err(syntax_error("invalid base64 final chunk")),
+        1 => Err(RuntimeError::syntax_error("invalid base64 final chunk")),
         2 => {
             let first = base64_value(tokens[0].ch, alphabet)
-                .ok_or_else(|| syntax_error("invalid base64 character"))?;
+                .ok_or_else(|| RuntimeError::syntax_error("invalid base64 character"))?;
             let second = base64_value(tokens[1].ch, alphabet)
-                .ok_or_else(|| syntax_error("invalid base64 character"))?;
+                .ok_or_else(|| RuntimeError::syntax_error("invalid base64 character"))?;
             if capacity < 1 {
                 return Ok((Vec::new(), 0));
             }
@@ -508,11 +471,11 @@ fn decode_base64_partial(
         }
         3 => {
             let first = base64_value(tokens[0].ch, alphabet)
-                .ok_or_else(|| syntax_error("invalid base64 character"))?;
+                .ok_or_else(|| RuntimeError::syntax_error("invalid base64 character"))?;
             let second = base64_value(tokens[1].ch, alphabet)
-                .ok_or_else(|| syntax_error("invalid base64 character"))?;
+                .ok_or_else(|| RuntimeError::syntax_error("invalid base64 character"))?;
             let third = base64_value(tokens[2].ch, alphabet)
-                .ok_or_else(|| syntax_error("invalid base64 character"))?;
+                .ok_or_else(|| RuntimeError::syntax_error("invalid base64 character"))?;
             if capacity < 2 {
                 return Ok((Vec::new(), 0));
             }

@@ -129,10 +129,8 @@ pub(crate) fn to_property_key_value(
         value => value.into_value(),
     };
 
-    try_to_property_key_without_coercion(primitive).map_err(|_| RuntimeError {
-        thrown: None,
-        message: "unsupported property key".to_owned(),
-    })
+    try_to_property_key_without_coercion(primitive)
+        .map_err(|_| RuntimeError::msg("unsupported property key"))
 }
 
 /// Converts values whose property-key conversion cannot execute JavaScript.

@@ -1,3 +1,4 @@
+use crate::conversion::arg;
 use crate::object::PropertyDescriptor;
 use crate::property::{
     get_prototype_of_coerced, get_prototype_of_object, is_object_value,
@@ -13,10 +14,7 @@ pub(crate) fn native_object_get_prototype_of(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let target = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let target = arg(argument_values, 0);
     get_prototype_of_coerced(&target, "Object.getPrototypeOf", env)
 }
 
@@ -24,28 +22,18 @@ pub(crate) fn native_object_set_prototype_of(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let target = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
-    let prototype_value = argument_values
-        .get(1)
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let target = arg(argument_values, 0);
+    let prototype_value = arg(argument_values, 1);
     if matches!(
         target.view(),
         crate::ValueView::Null | crate::ValueView::Undefined
     ) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "Object.setPrototypeOf target must not be null or undefined".to_owned(),
-        });
+        return Err(RuntimeError::msg(
+            "Object.setPrototypeOf target must not be null or undefined",
+        ));
     }
     if !set_prototype_of(&target, prototype_value, "Object.setPrototypeOf", env)? {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "Object.setPrototypeOf failed".to_owned(),
-        });
+        return Err(RuntimeError::msg("Object.setPrototypeOf failed"));
     }
     Ok(target)
 }
@@ -61,10 +49,9 @@ pub(crate) fn native_object_prototype_get_proto(
         this_value.view(),
         crate::ValueView::Null | crate::ValueView::Undefined
     ) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "Object.prototype.__proto__ called on null or undefined".to_owned(),
-        });
+        return Err(RuntimeError::msg(
+            "Object.prototype.__proto__ called on null or undefined",
+        ));
     }
     get_prototype_of_coerced(&this_value, "Object.getPrototypeOf", env)
 }
@@ -83,15 +70,11 @@ pub(crate) fn native_object_prototype_set_proto(
         this_value.view(),
         crate::ValueView::Null | crate::ValueView::Undefined
     ) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "Object.prototype.__proto__ called on null or undefined".to_owned(),
-        });
+        return Err(RuntimeError::msg(
+            "Object.prototype.__proto__ called on null or undefined",
+        ));
     }
-    let proto = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let proto = arg(argument_values, 0);
     // Only Object or Null proto values are honored; anything else is ignored.
     if !matches!(proto.view(), crate::ValueView::Null) && !is_object_value(&proto) {
         return Ok(Value::undefined());
@@ -101,10 +84,7 @@ pub(crate) fn native_object_prototype_set_proto(
         return Ok(Value::undefined());
     }
     if !set_prototype_of(&this_value, proto, "Object.setPrototypeOf", env)? {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "Object.setPrototypeOf failed".to_owned(),
-        });
+        return Err(RuntimeError::msg("Object.setPrototypeOf failed"));
     }
     Ok(Value::undefined())
 }
@@ -114,13 +94,7 @@ pub(crate) fn native_object_prototype_has_own_property(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let key = to_property_key_value(
-        argument_values
-            .first()
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
+    let key = to_property_key_value(arg(argument_values, 0), env)?;
     match (this_value.into_owned(), key) {
         (crate::ValueOwned::Object(object), key) if object.is_module_namespace_exotic() => {
             Ok(Value::boolean(
@@ -205,10 +179,9 @@ pub(crate) fn native_object_prototype_has_own_property(
             crate::string::string_has_own_js_property(&value, &key),
         )),
         (crate::ValueOwned::String(_), crate::PropertyKey::Symbol(_)) => Ok(Value::boolean(false)),
-        (crate::ValueOwned::Null, _) | (crate::ValueOwned::Undefined, _) => Err(RuntimeError {
-            thrown: None,
-            message: "hasOwnProperty called on null or undefined".to_owned(),
-        }),
+        (crate::ValueOwned::Null, _) | (crate::ValueOwned::Undefined, _) => Err(RuntimeError::msg(
+            "hasOwnProperty called on null or undefined",
+        )),
         (crate::ValueOwned::Number(_), _)
         | (crate::ValueOwned::BigInt(_), _)
         | (crate::ValueOwned::Boolean(_), _) => Ok(Value::boolean(false)),
@@ -220,18 +193,11 @@ pub(crate) fn native_object_prototype_property_is_enumerable(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let key = to_property_key_value(
-        argument_values
-            .first()
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
+    let key = to_property_key_value(arg(argument_values, 0), env)?;
     match this_value.into_owned() {
-        crate::ValueOwned::Null | crate::ValueOwned::Undefined => Err(RuntimeError {
-            thrown: None,
-            message: "propertyIsEnumerable called on null or undefined".to_owned(),
-        }),
+        crate::ValueOwned::Null | crate::ValueOwned::Undefined => Err(RuntimeError::msg(
+            "propertyIsEnumerable called on null or undefined",
+        )),
         value => {
             let value = value.into_value();
             Ok(Value::boolean(
@@ -290,38 +256,24 @@ fn object_prototype_define_accessor(
         this_value.view(),
         crate::ValueView::Null | crate::ValueView::Undefined
     ) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "Object.prototype define accessor called on null or undefined".to_owned(),
-        });
+        return Err(RuntimeError::msg(
+            "Object.prototype define accessor called on null or undefined",
+        ));
     }
-    let function = argument_values
-        .get(1)
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let function = arg(argument_values, 1);
     if !is_callable_accessor(&function) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: Object.prototype define accessor requires a callable".to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "Object.prototype define accessor requires a callable",
+        ));
     }
-    let key = to_property_key_value(
-        argument_values
-            .first()
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
+    let key = to_property_key_value(arg(argument_values, 0), env)?;
     let target = super::boxed_primitive(this_value.clone(), env).unwrap_or(this_value);
     let descriptor = match half {
         AccessorHalf::Getter => PropertyDescriptor::accessor_get(function, true, true),
         AccessorHalf::Setter => PropertyDescriptor::accessor_set(function, true, true),
     };
     if !object::define_property_descriptor_on_value_key(target, key, descriptor, env)? {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "Object.prototype define accessor failed".to_owned(),
-        });
+        return Err(RuntimeError::msg("Object.prototype define accessor failed"));
     }
     Ok(Value::undefined())
 }
@@ -344,18 +296,11 @@ fn object_prototype_lookup_accessor(
         this_value.view(),
         crate::ValueView::Null | crate::ValueView::Undefined
     ) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "Object.prototype lookup accessor called on null or undefined".to_owned(),
-        });
+        return Err(RuntimeError::msg(
+            "Object.prototype lookup accessor called on null or undefined",
+        ));
     }
-    let key = to_property_key_value(
-        argument_values
-            .first()
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
+    let key = to_property_key_value(arg(argument_values, 0), env)?;
     let mut value = super::boxed_primitive(this_value.clone(), env).unwrap_or(this_value);
     loop {
         if let Some(property) = observable_own_property_descriptor(value.clone(), &key, env)? {
@@ -381,10 +326,7 @@ pub(crate) fn native_object_prototype_is_prototype_of(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let mut target = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let mut target = arg(argument_values, 0);
     if !is_object_value(&target) {
         return Ok(Value::boolean(false));
     }
@@ -392,10 +334,7 @@ pub(crate) fn native_object_prototype_is_prototype_of(
         this_value.view(),
         crate::ValueView::Null | crate::ValueView::Undefined
     ) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "isPrototypeOf called on non-object".to_owned(),
-        });
+        return Err(RuntimeError::msg("isPrototypeOf called on non-object"));
     }
     let mut hops: u32 = 0;
     loop {
@@ -495,10 +434,9 @@ pub(crate) fn native_object_prototype_to_locale_string(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     match this_value.into_owned() {
-        crate::ValueOwned::Null | crate::ValueOwned::Undefined => Err(RuntimeError {
-            thrown: None,
-            message: "toLocaleString called on null or undefined".to_owned(),
-        }),
+        crate::ValueOwned::Null | crate::ValueOwned::Undefined => Err(RuntimeError::msg(
+            "toLocaleString called on null or undefined",
+        )),
         value => {
             let value = value.into_value();
             let to_string = property_value(value.clone(), "toString", env)?;
@@ -512,10 +450,9 @@ pub(crate) fn native_object_prototype_value_of(
     env: &crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     match this_value.into_owned() {
-        crate::ValueOwned::Null | crate::ValueOwned::Undefined => Err(RuntimeError {
-            thrown: None,
-            message: "valueOf called on null or undefined".to_owned(),
-        }),
+        crate::ValueOwned::Null | crate::ValueOwned::Undefined => {
+            Err(RuntimeError::msg("valueOf called on null or undefined"))
+        }
         value @ (crate::ValueOwned::Boolean(_)
         | crate::ValueOwned::Number(_)
         | crate::ValueOwned::String(_)) => Ok(

@@ -1,3 +1,4 @@
+use crate::conversion::arg;
 use crate::reflect::target::ensure_reflect_object_target;
 use crate::{RuntimeError, Value, has_property_key, property_value_key_with_receiver};
 
@@ -5,18 +6,9 @@ pub(crate) fn native_reflect_get(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let target = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let target = arg(argument_values, 0);
     ensure_reflect_object_target(&target, "Reflect.get")?;
-    let key = crate::to_property_key_value(
-        argument_values
-            .get(1)
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
+    let key = crate::to_property_key_value(arg(argument_values, 1), env)?;
 
     let receiver = argument_values
         .get(2)
@@ -45,18 +37,9 @@ pub(crate) fn native_reflect_has(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let target = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let target = arg(argument_values, 0);
     ensure_reflect_object_target(&target, "Reflect.has")?;
-    let key = crate::to_property_key_value(
-        argument_values
-            .get(1)
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
+    let key = crate::to_property_key_value(arg(argument_values, 1), env)?;
     match target.into_owned() {
         target @ (crate::ValueOwned::Object(_)
         | crate::ValueOwned::Array(_)

@@ -4,6 +4,8 @@ use std::collections::HashMap;
 use crate::builtins::install::{
     BuiltinMethod, install_function_methods_with_extras, install_global_binding,
 };
+use crate::conversion::arg;
+use crate::property::is_object_value;
 use crate::{
     Function, NativeFunction, ObjectRef, Property, PropertyKey, RuntimeError, Value,
     construct_function, ensure_constructor, property_value, property_value_key, symbol,
@@ -183,24 +185,16 @@ pub(crate) fn native_array_buffer(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     if !is_construct {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: Constructor ArrayBuffer requires 'new'".to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "Constructor ArrayBuffer requires 'new'",
+        ));
     }
-    let length = to_index_unbounded(
-        argument_values
-            .first()
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
+    let length = to_index_unbounded(arg(argument_values, 0), env)?;
     let max_byte_length = resizable_max_byte_length(argument_values.get(1).cloned(), env)?;
     if max_byte_length.is_some_and(|max| max < length) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "RangeError: maxByteLength is smaller than ArrayBuffer length".to_owned(),
-        });
+        return Err(RuntimeError::range_error(
+            "maxByteLength is smaller than ArrayBuffer length",
+        ));
     }
     let object = match this_value.into_owned() {
         crate::ValueOwned::Object(object) => object,
@@ -285,32 +279,19 @@ pub(crate) fn native_array_buffer_prototype_resize(
 ) -> Result<Value, RuntimeError> {
     let object = array_buffer_object(&this_value)?;
     if is_immutable(&object) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: ArrayBuffer is immutable".to_owned(),
-        });
+        return Err(RuntimeError::type_error("ArrayBuffer is immutable"));
     }
     let Some(max_byte_length) = array_buffer_max_byte_length(&object) else {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: ArrayBuffer is not resizable".to_owned(),
-        });
+        return Err(RuntimeError::type_error("ArrayBuffer is not resizable"));
     };
-    let new_length = to_index(
-        argument_values
-            .first()
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
+    let new_length = to_index(arg(argument_values, 0), env)?;
     if is_detached(&object) {
         return Err(detached_error());
     }
     if new_length > max_byte_length {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "RangeError: ArrayBuffer resize length exceeds maxByteLength".to_owned(),
-        });
+        return Err(RuntimeError::range_error(
+            "ArrayBuffer resize length exceeds maxByteLength",
+        ));
     }
     let mut bytes = array_buffer_bytes(&object);
     bytes.resize(new_length, 0);
@@ -328,24 +309,8 @@ pub(crate) fn native_array_buffer_prototype_slice(
         return Err(detached_error());
     }
     let length = array_buffer_bytes(&object).len();
-    let start = slice_index(
-        argument_values
-            .first()
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        length,
-        0,
-        env,
-    )?;
-    let end = slice_index(
-        argument_values
-            .get(1)
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        length,
-        length,
-        env,
-    )?;
+    let start = slice_index(arg(argument_values, 0), length, 0, env)?;
+    let end = slice_index(arg(argument_values, 1), length, length, env)?;
     let new_length = end.saturating_sub(start);
     let default_constructor = env
         .realm()
@@ -360,23 +325,20 @@ pub(crate) fn native_array_buffer_prototype_slice(
         env,
     )?;
     if result_value.same_value(&this_value) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: ArrayBuffer species returned the receiver".to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "ArrayBuffer species returned the receiver",
+        ));
     }
     let result = array_buffer_object(&result_value)?;
     if array_buffer_bytes(&result).len() < new_length {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: ArrayBuffer species result is too small".to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "ArrayBuffer species result is too small",
+        ));
     }
     if is_immutable(&result) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: ArrayBuffer species result is immutable".to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "ArrayBuffer species result is immutable",
+        ));
     }
     // Re-read the source after the user-observable index coercion above, which
     // could have detached it.
@@ -404,34 +366,17 @@ pub(crate) fn native_array_buffer_prototype_slice_to_immutable(
         return Err(detached_error());
     }
     let length = array_buffer_bytes(&object).len();
-    let start = slice_index(
-        argument_values
-            .first()
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        length,
-        0,
-        env,
-    )?;
-    let end = slice_index(
-        argument_values
-            .get(1)
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        length,
-        length,
-        env,
-    )?;
+    let start = slice_index(arg(argument_values, 0), length, 0, env)?;
+    let end = slice_index(arg(argument_values, 1), length, length, env)?;
     let new_length = end.saturating_sub(start);
     if is_detached(&object) {
         return Err(detached_error());
     }
     let source = array_buffer_bytes(&object);
     if source.len() < end {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "RangeError: ArrayBuffer slice bounds exceed current length".to_owned(),
-        });
+        return Err(RuntimeError::range_error(
+            "ArrayBuffer slice bounds exceed current length",
+        ));
     }
     let slice = source
         .get(start..start + new_length)
@@ -498,10 +443,7 @@ fn array_buffer_copy_and_detach(
         return Err(detached_error());
     }
     if is_immutable(&object) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: ArrayBuffer is immutable".to_owned(),
-        });
+        return Err(RuntimeError::type_error("ArrayBuffer is immutable"));
     }
     let source = array_buffer_bytes(&object);
     let copy_length = new_length.min(source.len());
@@ -518,11 +460,9 @@ fn array_buffer_copy_and_detach(
         TransferKind::PreserveResizable => {
             if let Some(max_byte_length) = array_buffer_max_byte_length(&object) {
                 if new_length > max_byte_length {
-                    return Err(RuntimeError {
-                        thrown: None,
-                        message: "RangeError: ArrayBuffer transfer length exceeds maxByteLength"
-                            .to_owned(),
-                    });
+                    return Err(RuntimeError::range_error(
+                        "ArrayBuffer transfer length exceeds maxByteLength",
+                    ));
                 }
                 define_array_buffer_max_byte_length(&result, max_byte_length);
             }
@@ -581,24 +521,7 @@ pub(super) fn species_constructor(
 }
 
 fn array_buffer_species_constructor_error() -> RuntimeError {
-    RuntimeError {
-        thrown: None,
-        message: "TypeError: ArrayBuffer species constructor must be an object".to_owned(),
-    }
-}
-
-fn is_object_value(value: &Value) -> bool {
-    matches!(
-        value.view(),
-        crate::ValueView::Object(object) if !symbol::is_symbol_primitive(object)
-    ) || matches!(
-        value.view(),
-        crate::ValueView::Array(_)
-            | crate::ValueView::Function(_)
-            | crate::ValueView::Map(_)
-            | crate::ValueView::Set(_)
-            | crate::ValueView::Proxy(_)
-    )
+    RuntimeError::type_error("ArrayBuffer species constructor must be an object")
 }
 
 fn define_array_buffer_data(object: &ObjectRef, bytes: Vec<u8>) {
@@ -757,10 +680,9 @@ pub(crate) fn detach(object: &ObjectRef) -> Result<(), RuntimeError> {
         return Ok(());
     }
     if is_immutable(object) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: immutable ArrayBuffer cannot be detached".to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "immutable ArrayBuffer cannot be detached",
+        ));
     }
     object.clear_internal_bytes();
     object.mark_array_buffer_detached();
@@ -782,17 +704,11 @@ pub(crate) fn native_detach_array_buffer(argument_values: &[Value]) -> Result<Va
 }
 
 pub(crate) fn detached_error() -> RuntimeError {
-    RuntimeError {
-        thrown: None,
-        message: "TypeError: ArrayBuffer is detached".to_owned(),
-    }
+    RuntimeError::type_error("ArrayBuffer is detached")
 }
 
 fn array_buffer_receiver_error() -> RuntimeError {
-    RuntimeError {
-        thrown: None,
-        message: "TypeError: ArrayBuffer method called on incompatible receiver".to_owned(),
-    }
+    RuntimeError::type_error("ArrayBuffer method called on incompatible receiver")
 }
 
 pub(super) fn to_index(
@@ -811,20 +727,14 @@ pub(super) fn to_index_unbounded(
     let number = to_number_with_env(value, env)?;
     let integer = if number.is_nan() { 0.0 } else { number.trunc() };
     if integer < 0.0 || !integer.is_finite() || integer > MAX_SAFE_INTEGER_LENGTH as f64 {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "RangeError: invalid ArrayBuffer length".to_owned(),
-        });
+        return Err(RuntimeError::range_error("invalid ArrayBuffer length"));
     }
     Ok(integer as usize)
 }
 
 pub(super) fn ensure_array_buffer_allocation_length(length: usize) -> Result<(), RuntimeError> {
     if length > MAX_ARRAY_BUFFER_LENGTH {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "RangeError: invalid ArrayBuffer length".to_owned(),
-        });
+        return Err(RuntimeError::range_error("invalid ArrayBuffer length"));
     }
     Ok(())
 }

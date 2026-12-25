@@ -10,6 +10,7 @@
 
 use std::cmp::Ordering;
 
+use crate::conversion::arg;
 use crate::{
     NativeFunction, ObjectRef, RuntimeError, Value, array, array_buffer, to_number_with_env,
 };
@@ -21,8 +22,8 @@ use super::element::{
 use super::{
     MAX_TYPED_ARRAY_LENGTH, coerce_element, construct, is_big_int_kind, is_typed_array_object,
     relative_index, relative_index_from_integer, relative_integer, set_from_encoding_result,
-    string_argument, syntax_error, typed_array_is_out_of_bounds, typed_array_kind,
-    typed_array_length, validate_typed_array, validate_typed_array_write,
+    string_argument, typed_array_is_out_of_bounds, typed_array_kind, typed_array_length,
+    validate_typed_array, validate_typed_array_write,
 };
 
 // --- set --------------------------------------------------------------------
@@ -34,10 +35,7 @@ pub(crate) fn native_typed_array_prototype_set(
 ) -> Result<Value, RuntimeError> {
     let (object, _) = validate_typed_array_write(&this_value)?;
     let native = typed_array_kind(&object);
-    let source = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let source = arg(argument_values, 0);
     let offset = set_offset(argument_values.get(1).cloned(), env)?;
     let (object, length) = validate_typed_array(&this_value)?;
 
@@ -57,7 +55,7 @@ fn set_offset(
     let number = to_number_with_env(value.unwrap_or(Value::undefined()), env)?;
     let integer = if number.is_nan() { 0.0 } else { number.trunc() };
     if integer < 0.0 {
-        return Err(range_error("offset is out of bounds"));
+        return Err(RuntimeError::range_error("offset is out of bounds"));
     }
     Ok(integer as usize)
 }
@@ -74,24 +72,20 @@ fn set_from_typed_array(
         return Err(array_buffer::detached_error());
     }
     if typed_array_is_out_of_bounds(source) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: TypedArray is out of bounds".to_owned(),
-        });
+        return Err(RuntimeError::type_error("TypedArray is out of bounds"));
     }
     let source_native = typed_array_kind(source);
     if is_big_int_kind(native) != is_big_int_kind(source_native) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: cannot mix BigInt and Number typed arrays".to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "cannot mix BigInt and Number typed arrays",
+        ));
     }
     let source_length = typed_array_length(source);
     if offset
         .checked_add(source_length)
         .is_none_or(|end| end > length)
     {
-        return Err(range_error("source is too large"));
+        return Err(RuntimeError::range_error("source is too large"));
     }
     // Snapshot the source first so overlapping buffers behave per spec.
     let values = read_view_elements(source, 0, source_length);
@@ -116,7 +110,7 @@ fn set_from_array_like(
             .checked_add(values.len())
             .is_none_or(|end| end > length)
         {
-            return Err(range_error("source is too large"));
+            return Err(RuntimeError::range_error("source is too large"));
         }
         let mut coerced = Vec::with_capacity(values.len());
         for value in values {
@@ -131,7 +125,7 @@ fn set_from_array_like(
         .checked_add(source.length)
         .is_none_or(|end| end > length)
     {
-        return Err(range_error("source is too large"));
+        return Err(RuntimeError::range_error("source is too large"));
     }
     for index in 0..source.length {
         let value = crate::property::property_index_value(source.receiver.clone(), index, env)?;
@@ -174,32 +168,9 @@ pub(crate) fn native_typed_array_prototype_fill(
 ) -> Result<Value, RuntimeError> {
     let (object, length) = validate_typed_array_write(&this_value)?;
     let native = typed_array_kind(&object);
-    let value = coerce_element(
-        native,
-        argument_values
-            .first()
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
-    let start = relative_index(
-        argument_values
-            .get(1)
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        length,
-        0,
-        env,
-    )?;
-    let end = relative_index(
-        argument_values
-            .get(2)
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        length,
-        length as i64,
-        env,
-    )?;
+    let value = coerce_element(native, arg(argument_values, 0), env)?;
+    let start = relative_index(arg(argument_values, 1), length, 0, env)?;
+    let end = relative_index(arg(argument_values, 2), length, length as i64, env)?;
     validate_typed_array(&this_value)?;
     if start < end {
         fill_view_elements(&object, start, end - start, &value);
@@ -215,28 +186,9 @@ pub(crate) fn native_typed_array_prototype_copy_within(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let (object, initial_length) = validate_typed_array_write(&this_value)?;
-    let target = relative_integer(
-        argument_values
-            .first()
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        0.0,
-        env,
-    )?;
-    let start = relative_integer(
-        argument_values
-            .get(1)
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        0.0,
-        env,
-    )?;
-    let end = match argument_values
-        .get(2)
-        .cloned()
-        .unwrap_or(Value::undefined())
-        .into_owned()
-    {
+    let target = relative_integer(arg(argument_values, 0), 0.0, env)?;
+    let start = relative_integer(arg(argument_values, 1), 0.0, env)?;
+    let end = match arg(argument_values, 2).into_owned() {
         crate::ValueOwned::Undefined => None,
         value => {
             let value = value.into_value();
@@ -323,12 +275,9 @@ fn sort_comparator(
         None => Ok(None),
         Some(value) if matches!(value.view(), crate::ValueView::Undefined) => Ok(None),
         Some(value) if crate::function::is_callable_value(value) => Ok(Some(value.clone())),
-        _ => Err(RuntimeError {
-            thrown: None,
-            message: format!(
-                "TypeError: %TypedArray%.prototype.{context} comparator must be callable"
-            ),
-        }),
+        _ => Err(RuntimeError::type_error_fmt(format_args!(
+            "%TypedArray%.prototype.{context} comparator must be callable"
+        ))),
     }
 }
 
@@ -393,13 +342,7 @@ pub(crate) fn native_typed_array_prototype_with(
     let (object, length) = validate_typed_array(&this_value)?;
     let native = typed_array_kind(&object);
     let relative = {
-        let number = to_number_with_env(
-            argument_values
-                .first()
-                .cloned()
-                .unwrap_or(Value::undefined()),
-            env,
-        )?;
+        let number = to_number_with_env(arg(argument_values, 0), env)?;
         if number.is_nan() { 0.0 } else { number.trunc() }
     };
     let actual = if relative < 0.0 {
@@ -410,20 +353,13 @@ pub(crate) fn native_typed_array_prototype_with(
     // Coerce the replacement value up front so type errors surface before the
     // current-index validation (BigInt arrays reject Number values, and vice
     // versa).
-    let replacement = coerce_element(
-        native,
-        argument_values
-            .get(1)
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
+    let replacement = coerce_element(native, arg(argument_values, 1), env)?;
     if actual < 0.0 {
-        return Err(range_error("invalid index"));
+        return Err(RuntimeError::range_error("invalid index"));
     }
     let actual = actual as usize;
     if actual >= typed_array_length(&object) || typed_array_is_out_of_bounds(&object) {
-        return Err(range_error("invalid index"));
+        return Err(RuntimeError::range_error("invalid index"));
     }
     let mut values = Vec::with_capacity(length);
     for index in 0..length {
@@ -457,11 +393,9 @@ pub(crate) fn native_uint8_array_prototype_to_hex(
 ) -> Result<Value, RuntimeError> {
     let (object, length) = validate_typed_array(&this_value)?;
     if typed_array_kind(&object) != NativeFunction::Uint8Array {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: Uint8Array.prototype.toHex requires a Uint8Array receiver"
-                .to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "Uint8Array.prototype.toHex requires a Uint8Array receiver",
+        ));
     }
     let bytes = read_uint8_view_bytes(&object, length);
     Ok(Value::string(encode_hex_string(&bytes).into()))
@@ -474,17 +408,15 @@ pub(crate) fn native_uint8_array_prototype_set_from_hex(
 ) -> Result<Value, RuntimeError> {
     let (object, length) = validate_typed_array_write(&this_value)?;
     if typed_array_kind(&object) != NativeFunction::Uint8Array {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: Uint8Array.prototype.setFromHex requires a Uint8Array receiver"
-                .to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "Uint8Array.prototype.setFromHex requires a Uint8Array receiver",
+        ));
     }
     let source = string_argument(argument_values.first(), "Uint8Array.prototype.setFromHex")?;
 
     let chars: Vec<char> = source.chars().collect();
     if chars.len() % 2 != 0 {
-        return Err(syntax_error(
+        return Err(RuntimeError::syntax_error(
             "hex string must contain an even number of digits",
         ));
     }
@@ -496,14 +428,14 @@ pub(crate) fn native_uint8_array_prototype_set_from_hex(
             Some(value) => value,
             None => {
                 write_uint8_view_bytes(&object, &values);
-                return Err(syntax_error("invalid hex digit"));
+                return Err(RuntimeError::syntax_error("invalid hex digit"));
             }
         };
         let low = match hex_value(chars[read + 1]) {
             Some(value) => value,
             None => {
                 write_uint8_view_bytes(&object, &values);
-                return Err(syntax_error("invalid hex digit"));
+                return Err(RuntimeError::syntax_error("invalid hex digit"));
             }
         };
         values.push((high << 4) | low);
@@ -518,22 +450,21 @@ pub(crate) fn native_uint8_array_prototype_set_from_hex(
 fn decode_hex_string(source: &str, max_length: usize) -> Result<Vec<u8>, RuntimeError> {
     let chars: Vec<char> = source.chars().collect();
     if chars.len() % 2 != 0 {
-        return Err(syntax_error(
+        return Err(RuntimeError::syntax_error(
             "hex string must contain an even number of digits",
         ));
     }
     let byte_length = chars.len() / 2;
     if byte_length > max_length {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "RangeError: invalid typed array length".to_owned(),
-        });
+        return Err(RuntimeError::range_error("invalid typed array length"));
     }
     let mut values = Vec::with_capacity(byte_length);
     let mut read = 0usize;
     while read < chars.len() {
-        let high = hex_value(chars[read]).ok_or_else(|| syntax_error("invalid hex digit"))?;
-        let low = hex_value(chars[read + 1]).ok_or_else(|| syntax_error("invalid hex digit"))?;
+        let high = hex_value(chars[read])
+            .ok_or_else(|| RuntimeError::syntax_error("invalid hex digit"))?;
+        let low = hex_value(chars[read + 1])
+            .ok_or_else(|| RuntimeError::syntax_error("invalid hex digit"))?;
         values.push((high << 4) | low);
         read += 2;
     }
@@ -556,12 +487,5 @@ fn hex_value(ch: char) -> Option<u8> {
         'a'..='f' => Some(ch as u8 - b'a' + 10),
         'A'..='F' => Some(ch as u8 - b'A' + 10),
         _ => None,
-    }
-}
-
-fn range_error(message: &str) -> RuntimeError {
-    RuntimeError {
-        thrown: None,
-        message: format!("RangeError: {message}"),
     }
 }
