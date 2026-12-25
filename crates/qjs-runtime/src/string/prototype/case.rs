@@ -1,5 +1,5 @@
 use crate::{JsString, RuntimeError, Value, to_js_string_with_env, value::JsStringBuilder};
-use unicode_normalization::UnicodeNormalization;
+use qjs_unicode::normalize::{nfc, nfd, nfkc, nfkd};
 
 use super::super::indexing::this_js_string_value;
 
@@ -74,8 +74,8 @@ pub(crate) fn native_string_prototype_locale_compare(
         return Ok(Value::number(result));
     }
 
-    let left = normalize_js_string(&value, |s| s.nfc().collect());
-    let right = normalize_js_string(&that, |s| s.nfc().collect());
+    let left = normalize_js_string(&value, nfc);
+    let right = normalize_js_string(&that, nfc);
     // Compare by Unicode scalar / code point order on NFC-normalized sequences
     // (preserving lone surrogates distinctly).
     let ordering = iter_code_points(&left).cmp(iter_code_points(&right));
@@ -98,10 +98,10 @@ pub(crate) fn native_string_prototype_normalize(
         Some(value) => to_js_string_with_env(value.to_value(), env)?,
     };
     let normalized = match form.as_ascii() {
-        Some("NFC") => normalize_js_string(&value, |s| s.nfc().collect()),
-        Some("NFD") => normalize_js_string(&value, |s| s.nfd().collect()),
-        Some("NFKC") => normalize_js_string(&value, |s| s.nfkc().collect()),
-        Some("NFKD") => normalize_js_string(&value, |s| s.nfkd().collect()),
+        Some("NFC") => normalize_js_string(&value, nfc),
+        Some("NFD") => normalize_js_string(&value, nfd),
+        Some("NFKC") => normalize_js_string(&value, nfkc),
+        Some("NFKD") => normalize_js_string(&value, nfkd),
         _ => {
             return Err(RuntimeError::range_error("invalid normalization form"));
         }
