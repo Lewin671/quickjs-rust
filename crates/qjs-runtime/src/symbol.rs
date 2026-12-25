@@ -1,8 +1,16 @@
 use std::collections::HashMap;
 
+use crate::builtins::install::{
+    BuiltinMethod, install_function_methods_with_extras, install_global_binding,
+};
 use crate::{
     Function, NativeFunction, ObjectRef, Property, RuntimeError, Value, to_js_string_with_env,
 };
+
+const SYMBOL_STATIC_METHODS: &[BuiltinMethod] = &[
+    BuiltinMethod::new("for", 1, NativeFunction::SymbolFor),
+    BuiltinMethod::new("keyFor", 1, NativeFunction::SymbolKeyFor),
+];
 
 const WELL_KNOWN_SYMBOL_NAMES: &[&str] = &[
     "asyncDispose",
@@ -22,6 +30,8 @@ const WELL_KNOWN_SYMBOL_NAMES: &[&str] = &[
     "unscopables",
 ];
 
+#[cold]
+#[inline(never)]
 pub(crate) fn install_symbol(
     env: &mut crate::context::Context<'_>,
     global_this: &Value,
@@ -35,19 +45,41 @@ pub(crate) fn install_symbol(
     );
     symbol_prototype.set_to_string_tag("Symbol");
 
-    let symbol_function =
-        Function::new_native(Some("Symbol"), 0, NativeFunction::Symbol, true, env.realm());
-    let symbols = install_well_known_symbols(&symbol_function, env.realm().atoms());
-    env.realm().initialize_well_known_symbols(symbols);
-    install_function_has_instance(env, &symbol_function);
-    if let Some(to_string_tag) = well_known_symbol_from_function(&symbol_function, "toStringTag") {
+    let symbol_function = Function::new_native_constructor_with_prototype(
+        "Symbol",
+        0,
+        NativeFunction::Symbol,
+        Property::fixed_non_enumerable(Value::object(symbol_prototype.clone())),
+        env.realm(),
+    );
+    let symbols = shared_well_known_symbols(env.realm().atoms());
+    let well_known_entries = WELL_KNOWN_SYMBOL_NAMES
+        .iter()
+        .zip(&symbols)
+        .map(|(&name, symbol)| {
+            (
+                name,
+                Property::data(Value::object(symbol.clone()), false, false, false),
+            )
+        })
+        .collect();
+    install_function_methods_with_extras(
+        &symbol_function,
+        well_known_entries,
+        SYMBOL_STATIC_METHODS,
+        Vec::new(),
+        env.realm(),
+    );
+    env.realm().initialize_well_known_symbols(symbols.clone());
+    install_function_has_instance(env, symbols[HAS_INSTANCE_SYMBOL_INDEX].clone());
+    if let Some(to_string_tag) = well_known_symbol_by_name(&symbols, "toStringTag") {
         define_to_string_tag_property(&symbol_prototype, to_string_tag, "Symbol");
     }
-    if let Some(to_primitive) = well_known_symbol_from_function(&symbol_function, "toPrimitive") {
+    if let Some(to_primitive) = well_known_symbol_by_name(&symbols, "toPrimitive") {
         symbol_prototype.define_symbol_property(
             to_primitive,
             Property::data(
-                Value::function(Function::new_native(
+                Value::function(Function::new_native_static(
                     Some("[Symbol.toPrimitive]"),
                     1,
                     NativeFunction::SymbolPrototypeToPrimitive,
@@ -60,82 +92,53 @@ pub(crate) fn install_symbol(
             ),
         );
     }
-    symbol_function.define_property(
-        "for".to_owned(),
-        Property::non_enumerable(Value::function(Function::new_native(
-            Some("for"),
-            1,
-            NativeFunction::SymbolFor,
-            false,
-            env.realm(),
-        ))),
-    );
-    symbol_function.define_property(
-        "keyFor".to_owned(),
-        Property::non_enumerable(Value::function(Function::new_native(
-            Some("keyFor"),
-            1,
-            NativeFunction::SymbolKeyFor,
-            false,
-            env.realm(),
-        ))),
-    );
-    symbol_prototype.define_non_enumerable(
-        "constructor".to_owned(),
-        Value::function(symbol_function.clone()),
-    );
-    symbol_prototype.define_non_enumerable(
-        "toString".to_owned(),
-        Value::function(Function::new_native(
-            Some("toString"),
-            0,
-            NativeFunction::SymbolPrototypeToString,
-            false,
-            env.realm(),
-        )),
-    );
-    symbol_prototype.define_non_enumerable(
-        "valueOf".to_owned(),
-        Value::function(Function::new_native(
-            Some("valueOf"),
-            0,
-            NativeFunction::SymbolPrototypeValueOf,
-            false,
-            env.realm(),
-        )),
-    );
-    symbol_prototype.define_property(
-        "description".to_owned(),
-        Property::accessor(
-            Some(Value::function(Function::new_native(
-                Some("get description"),
+    symbol_prototype.define_builtin_properties(vec![
+        (
+            "constructor",
+            Property::non_enumerable(Value::function(symbol_function.clone())),
+        ),
+        (
+            "toString",
+            Property::non_enumerable(Value::function(Function::new_native_static(
+                Some("toString"),
                 0,
-                NativeFunction::SymbolPrototypeDescription,
+                NativeFunction::SymbolPrototypeToString,
                 false,
                 env.realm(),
             ))),
-            None,
-            false,
-            true,
         ),
-    );
-    symbol_function.define_property(
-        "prototype".to_owned(),
-        Property::fixed_non_enumerable(Value::object(symbol_prototype)),
-    );
+        (
+            "valueOf",
+            Property::non_enumerable(Value::function(Function::new_native_static(
+                Some("valueOf"),
+                0,
+                NativeFunction::SymbolPrototypeValueOf,
+                false,
+                env.realm(),
+            ))),
+        ),
+        (
+            "description",
+            Property::accessor(
+                Some(Value::function(Function::new_native_static(
+                    Some("get description"),
+                    0,
+                    NativeFunction::SymbolPrototypeDescription,
+                    false,
+                    env.realm(),
+                ))),
+                None,
+                false,
+                true,
+            ),
+        ),
+    ]);
 
-    let symbol_value = Value::function(symbol_function);
-    env.insert_realm("Symbol".to_owned(), symbol_value.clone());
-    if let crate::ValueView::Object(global_object) = global_this.view() {
-        global_object.define_non_enumerable("Symbol".to_owned(), symbol_value);
-    }
+    install_global_binding(env, global_this, "Symbol", Value::function(symbol_function));
 }
 
-fn install_well_known_symbols(
-    symbol_function: &Function,
-    domain: &crate::property::atom::AtomDomain,
-) -> Vec<ObjectRef> {
-    let symbols = domain
+fn shared_well_known_symbols(domain: &crate::property::atom::AtomDomain) -> Vec<ObjectRef> {
+    domain
         .shared_well_known_symbols(WELL_KNOWN_SYMBOL_NAMES.len())
         .unwrap_or_else(|| {
             let fresh: Vec<ObjectRef> = WELL_KNOWN_SYMBOL_NAMES
@@ -144,14 +147,14 @@ fn install_well_known_symbols(
                 .collect();
             domain.set_shared_well_known_symbols(&fresh);
             fresh
-        });
-    for (name, symbol) in WELL_KNOWN_SYMBOL_NAMES.iter().zip(&symbols) {
-        symbol_function.define_property(
-            (*name).to_owned(),
-            Property::data(Value::object(symbol.clone()), false, false, false),
-        );
-    }
-    symbols
+        })
+}
+
+fn well_known_symbol_by_name(symbols: &[ObjectRef], name: &str) -> Option<ObjectRef> {
+    let index = WELL_KNOWN_SYMBOL_NAMES
+        .iter()
+        .position(|candidate| *candidate == name)?;
+    symbols.get(index).cloned()
 }
 
 pub(crate) fn native_symbol(
@@ -369,21 +372,12 @@ fn well_known_symbol(env: &crate::context::Context<'_>, name: &str) -> Option<Ob
     env.realm().well_known_symbol(index)
 }
 
-fn well_known_symbol_from_function(symbol_function: &Function, name: &str) -> Option<ObjectRef> {
-    symbol_function
-        .own_property(name)
-        .and_then(|property| property.value.into_object())
-}
-
-fn install_function_has_instance(env: &crate::context::Context<'_>, symbol_function: &Function) {
-    let Some(symbol) = well_known_symbol_from_function(symbol_function, "hasInstance") else {
-        return;
-    };
+fn install_function_has_instance(env: &crate::context::Context<'_>, symbol: ObjectRef) {
     let Some(prototype) = crate::function_intrinsic_prototype_slot(env) else {
         return;
     };
     let property = Property::data(
-        Value::function(Function::new_native(
+        Value::function(Function::new_native_static(
             Some("[Symbol.hasInstance]"),
             1,
             NativeFunction::FunctionPrototypeHasInstance,
@@ -437,7 +431,7 @@ pub(crate) fn define_species_accessor(env: &crate::context::Context<'_>, functio
     function.define_symbol_property(
         symbol,
         Property::accessor(
-            Some(Value::function(Function::new_native(
+            Some(Value::function(Function::new_native_static(
                 Some("get [Symbol.species]"),
                 0,
                 NativeFunction::SpeciesGetter,

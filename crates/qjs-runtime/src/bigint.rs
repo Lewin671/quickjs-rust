@@ -3,11 +3,31 @@ use std::collections::HashMap;
 use num_bigint::BigInt;
 use num_traits::{One, Signed, Zero};
 
+use crate::builtins::install::{
+    BuiltinMethod, install_function_methods_with_extras, install_global_binding,
+};
 use crate::{
     Function, NativeFunction, ObjectRef, PreferredType, Property, RuntimeError, Value,
     conversion::arg, symbol, to_js_string_with_env, to_number_with_env, to_primitive_with_hint,
 };
 
+const BIGINT_PROTOTYPE_METHODS: &[BuiltinMethod] = &[
+    BuiltinMethod::new(
+        "toLocaleString",
+        0,
+        NativeFunction::BigIntPrototypeToLocaleString,
+    ),
+    BuiltinMethod::new("toString", 0, NativeFunction::BigIntPrototypeToString),
+    BuiltinMethod::new("valueOf", 0, NativeFunction::BigIntPrototypeValueOf),
+];
+
+const BIGINT_STATIC_METHODS: &[BuiltinMethod] = &[
+    BuiltinMethod::new("asIntN", 2, NativeFunction::BigIntAsIntN),
+    BuiltinMethod::new("asUintN", 2, NativeFunction::BigIntAsUintN),
+];
+
+#[cold]
+#[inline(never)]
 pub(crate) fn install_bigint(
     env: &mut crate::context::Context<'_>,
     global_this: &Value,
@@ -19,89 +39,49 @@ pub(crate) fn install_bigint(
         crate::context::PrimitiveIntrinsic::BigInt,
         bigint_prototype.clone(),
     );
-    let bigint_function =
-        Function::new_native(Some("BigInt"), 1, NativeFunction::BigInt, true, env.realm());
     bigint_prototype.set_to_string_tag("BigInt");
-    bigint_prototype.define_non_enumerable(
-        "constructor".to_owned(),
-        Value::function(bigint_function.clone()),
-    );
-    define_prototype_native(
+    let bigint_function = Function::new_native_constructor_with_prototype(
+        "BigInt",
+        1,
+        NativeFunction::BigInt,
+        Property::fixed_non_enumerable(Value::object(bigint_prototype.clone())),
         env.realm(),
-        &bigint_prototype,
-        "toLocaleString",
-        0,
-        NativeFunction::BigIntPrototypeToLocaleString,
     );
-    define_prototype_native(
-        env.realm(),
-        &bigint_prototype,
-        "toString",
-        0,
-        NativeFunction::BigIntPrototypeToString,
-    );
-    define_prototype_native(
-        env.realm(),
-        &bigint_prototype,
-        "valueOf",
-        0,
-        NativeFunction::BigIntPrototypeValueOf,
-    );
-    define_static_native(&bigint_function, "asIntN", 2, NativeFunction::BigIntAsIntN);
-    define_static_native(
+    let mut proto_entries = Vec::with_capacity(1 + BIGINT_PROTOTYPE_METHODS.len());
+    proto_entries.push((
+        "constructor",
+        Property::non_enumerable(Value::function(bigint_function.clone())),
+    ));
+    for method in BIGINT_PROTOTYPE_METHODS {
+        proto_entries.push((
+            method.name,
+            Property::non_enumerable(Value::function(Function::new_native_static(
+                Some(method.name),
+                usize::from(method.length),
+                method.native,
+                false,
+                env.realm(),
+            ))),
+        ));
+    }
+    bigint_prototype.define_builtin_properties(proto_entries);
+    install_function_methods_with_extras(
         &bigint_function,
-        "asUintN",
-        2,
-        NativeFunction::BigIntAsUintN,
-    );
-    bigint_function.define_property(
-        "prototype".to_owned(),
-        Property::fixed_non_enumerable(Value::object(bigint_prototype)),
+        Vec::new(),
+        BIGINT_STATIC_METHODS,
+        Vec::new(),
+        env.realm(),
     );
 
-    let bigint_value = Value::function(bigint_function);
-    env.insert_realm("BigInt".to_owned(), bigint_value.clone());
-    if let crate::ValueView::Object(global_object) = global_this.view() {
-        global_object.define_non_enumerable("BigInt".to_owned(), bigint_value);
-    }
+    install_global_binding(env, global_this, "BigInt", Value::function(bigint_function));
 }
 
+#[cold]
+#[inline(never)]
 pub(crate) fn install_bigint_well_known_symbols(env: &crate::context::Context<'_>) {
     if let Some(prototype) = bigint_prototype(env) {
         symbol::define_well_known_to_string_tag(env, &prototype, "BigInt");
     }
-}
-
-fn define_prototype_native(
-    realm: &crate::function::Realm,
-    prototype: &ObjectRef,
-    key: &str,
-    length: usize,
-    native: NativeFunction,
-) {
-    prototype.define_non_enumerable(
-        key.to_owned(),
-        Value::function(Function::new_native(
-            Some(key),
-            length,
-            native,
-            false,
-            realm,
-        )),
-    );
-}
-
-fn define_static_native(function: &Function, key: &str, length: usize, native: NativeFunction) {
-    function.define_property(
-        key.to_owned(),
-        Property::non_enumerable(Value::function(Function::new_native(
-            Some(key),
-            length,
-            native,
-            false,
-            function.creation_realm(),
-        ))),
-    );
 }
 
 pub(crate) fn native_bigint(

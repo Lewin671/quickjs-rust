@@ -1,7 +1,10 @@
 use std::collections::HashMap;
 
+use crate::builtins::install::install_global_binding;
 use crate::{Function, NativeFunction, ObjectRef, Property, RuntimeError, Value, is_truthy};
 
+#[cold]
+#[inline(never)]
 pub(super) fn install_boolean(
     env: &mut crate::context::Context<'_>,
     global_this: &Value,
@@ -13,47 +16,46 @@ pub(super) fn install_boolean(
         crate::context::PrimitiveIntrinsic::Boolean,
         boolean_prototype.clone(),
     );
-    let boolean_function = Function::new_native(
-        Some("Boolean"),
+    boolean_prototype.set_boolean_data(false);
+    let boolean_function = Function::new_native_constructor_with_prototype(
+        "Boolean",
         1,
         NativeFunction::Boolean,
-        true,
+        Property::fixed_non_enumerable(Value::object(boolean_prototype.clone())),
         env.realm(),
     );
-    boolean_prototype.set_boolean_data(false);
-    boolean_prototype.define_non_enumerable(
-        "constructor".to_owned(),
-        Value::function(boolean_function.clone()),
+    boolean_prototype.define_builtin_properties(vec![
+        (
+            "constructor",
+            Property::non_enumerable(Value::function(boolean_function.clone())),
+        ),
+        (
+            "toString",
+            Property::non_enumerable(Value::function(Function::new_native_static(
+                Some("toString"),
+                0,
+                NativeFunction::BooleanPrototypeToString,
+                false,
+                env.realm(),
+            ))),
+        ),
+        (
+            "valueOf",
+            Property::non_enumerable(Value::function(Function::new_native_static(
+                Some("valueOf"),
+                0,
+                NativeFunction::BooleanPrototypeValueOf,
+                false,
+                env.realm(),
+            ))),
+        ),
+    ]);
+    install_global_binding(
+        env,
+        global_this,
+        "Boolean",
+        Value::function(boolean_function),
     );
-    boolean_prototype.define_non_enumerable(
-        "toString".to_owned(),
-        Value::function(Function::new_native(
-            Some("toString"),
-            0,
-            NativeFunction::BooleanPrototypeToString,
-            false,
-            env.realm(),
-        )),
-    );
-    boolean_prototype.define_non_enumerable(
-        "valueOf".to_owned(),
-        Value::function(Function::new_native(
-            Some("valueOf"),
-            0,
-            NativeFunction::BooleanPrototypeValueOf,
-            false,
-            env.realm(),
-        )),
-    );
-    boolean_function.define_property(
-        "prototype".to_owned(),
-        Property::fixed_non_enumerable(Value::object(boolean_prototype)),
-    );
-    let boolean_value = Value::function(boolean_function);
-    env.insert_realm("Boolean".to_owned(), boolean_value.clone());
-    if let crate::ValueView::Object(global_object) = global_this.view() {
-        global_object.define_non_enumerable("Boolean".to_owned(), boolean_value);
-    }
 }
 
 pub(super) fn native_boolean(

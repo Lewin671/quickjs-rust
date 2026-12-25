@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use crate::builtins::install::install_global_binding;
 use crate::{
     Function, NativeFunction, ObjectRef, Property, RuntimeError, Value,
     conversion::{arg, is_object_like},
@@ -112,6 +113,13 @@ const NATIVE_ERRORS: &[(&str, NativeFunction)] = &[
     ("URIError", NativeFunction::UriError),
 ];
 
+const EXTRA_NATIVE_ERRORS: &[(&str, u8, NativeFunction)] = &[
+    ("AggregateError", 2, NativeFunction::AggregateError),
+    ("SuppressedError", 3, NativeFunction::SuppressedError),
+];
+
+#[cold]
+#[inline(never)]
 pub(crate) fn install_error(
     env: &mut crate::context::Context<'_>,
     global_this: &Value,
@@ -119,93 +127,82 @@ pub(crate) fn install_error(
 ) {
     let error_prototype =
         ObjectRef::with_prototype(HashMap::new(), Some(object_prototype), env.realm().atoms());
-    let error_function =
-        Function::new_native(Some("Error"), 1, NativeFunction::Error, true, env.realm());
-    error_prototype.define_non_enumerable(
-        "constructor".to_owned(),
-        Value::function(error_function.clone()),
-    );
-    error_prototype
-        .define_non_enumerable("name".to_owned(), Value::string("Error".to_owned().into()));
-    error_prototype.define_non_enumerable(
-        "message".to_owned(),
-        Value::string(crate::JsString::default()),
-    );
-    error_prototype.define_non_enumerable(
-        "toString".to_owned(),
-        Value::function(Function::new_native(
-            Some("toString"),
-            0,
-            NativeFunction::ErrorPrototypeToString,
-            false,
-            env.realm(),
-        )),
-    );
-    let is_error_function = Function::new_native(
-        Some("isError"),
+    let error_function = Function::new_native_constructor_with_prototype(
+        "Error",
         1,
-        NativeFunction::ErrorIsError,
-        false,
+        NativeFunction::Error,
+        Property::fixed_non_enumerable(Value::object(error_prototype.clone())),
         env.realm(),
     );
-    define_function_name(&is_error_function, "isError");
-    error_function.define_property(
-        "isError".to_owned(),
-        Property::non_enumerable(Value::function(is_error_function)),
+    error_prototype.define_builtin_properties(vec![
+        (
+            "constructor",
+            Property::non_enumerable(Value::function(error_function.clone())),
+        ),
+        (
+            "name",
+            Property::non_enumerable(Value::string("Error".to_owned().into())),
+        ),
+        (
+            "message",
+            Property::non_enumerable(Value::string(crate::JsString::default())),
+        ),
+        (
+            "toString",
+            Property::non_enumerable(Value::function(Function::new_native_static(
+                Some("toString"),
+                0,
+                NativeFunction::ErrorPrototypeToString,
+                false,
+                env.realm(),
+            ))),
+        ),
+    ]);
+    error_function.define_property_str(
+        "isError",
+        Property::non_enumerable(Value::function(Function::new_native_static(
+            Some("isError"),
+            1,
+            NativeFunction::ErrorIsError,
+            false,
+            env.realm(),
+        ))),
     );
-    error_function.define_property(
-        "prototype".to_owned(),
-        Property::fixed_non_enumerable(Value::object(error_prototype.clone())),
-    );
-    define_function_name(&error_function, "Error");
 
     env.realm().initialize_error_intrinsic(
         crate::context::ErrorKind::Error,
         error_function.clone(),
-        error_prototype,
+        error_prototype.clone(),
     );
-    let error_value = Value::function(error_function);
-    env.insert_realm("Error".to_owned(), error_value.clone());
-    if let crate::ValueView::Object(global_object) = global_this.view() {
-        global_object.define_non_enumerable("Error".to_owned(), error_value.clone());
-    }
+    install_global_binding(
+        env,
+        global_this,
+        "Error",
+        Value::function(error_function.clone()),
+    );
 
-    let crate::ValueOwned::Function(error_function) = error_value.into_owned() else {
-        unreachable!("Error constructor must be a function");
-    };
-    let Some(crate::ValueOwned::Object(error_prototype)) = (error_function
-        .own_property("prototype")
-        .map(|property| property.value.clone()))
-    .map(crate::Value::into_owned) else {
-        unreachable!("Error constructor must have a prototype");
-    };
-
-    for (name, native) in NATIVE_ERRORS {
+    for &(name, native) in NATIVE_ERRORS {
         install_native_error(
             env,
             global_this,
             &error_function,
             &error_prototype,
             name,
-            *native,
+            1,
+            native,
         );
     }
-    install_native_error(
-        env,
-        global_this,
-        &error_function,
-        &error_prototype,
-        "AggregateError",
-        NativeFunction::AggregateError,
-    );
-    install_native_error(
-        env,
-        global_this,
-        &error_function,
-        &error_prototype,
-        "SuppressedError",
-        NativeFunction::SuppressedError,
-    );
+    for &(name, length, native) in EXTRA_NATIVE_ERRORS {
+        install_native_error(
+            env,
+            global_this,
+            &error_function,
+            &error_prototype,
+            name,
+            usize::from(length),
+            native,
+        );
+    }
 }
 
 fn init_error_object(
@@ -604,12 +601,15 @@ fn define_error_data(object: &ObjectRef) {
     object.mark_error_object();
 }
 
+#[cold]
+#[inline(never)]
 fn install_native_error(
     env: &mut crate::context::Context<'_>,
     global_this: &Value,
     error_function: &Function,
     error_prototype: &ObjectRef,
-    name: &str,
+    name: &'static str,
+    length: usize,
     native: NativeFunction,
 ) {
     let prototype = ObjectRef::with_prototype(
@@ -617,37 +617,37 @@ fn install_native_error(
         Some(error_prototype.clone()),
         env.realm().atoms(),
     );
-    let length = match name {
-        "AggregateError" => 2,
-        "SuppressedError" => 3,
-        _ => 1,
-    };
-    let function = Function::new_native(Some(name), length, native, true, env.realm());
+    let function = Function::new_native_constructor_with_prototype(
+        name,
+        length,
+        native,
+        Property::fixed_non_enumerable(Value::object(prototype.clone())),
+        env.realm(),
+    );
     // Native error constructors have the creating realm's `%Error%` as their
     // real [[Prototype]]; global rebinding must not replace that fixed identity.
     function
         .set_internal_prototype_slot(Some(crate::Prototype::Function(error_function.clone())))
         .expect("native Error constructor prototype initialized once");
-    prototype.define_non_enumerable("constructor".to_owned(), Value::function(function.clone()));
-    prototype.define_non_enumerable("name".to_owned(), Value::string(name.to_owned().into()));
-    prototype.define_non_enumerable(
-        "message".to_owned(),
-        Value::string(crate::JsString::default()),
-    );
-    function.define_property(
-        "prototype".to_owned(),
-        Property::fixed_non_enumerable(Value::object(prototype.clone())),
-    );
-    define_function_name(&function, name);
+    prototype.define_builtin_properties(vec![
+        (
+            "constructor",
+            Property::non_enumerable(Value::function(function.clone())),
+        ),
+        (
+            "name",
+            Property::non_enumerable(Value::string(name.to_owned().into())),
+        ),
+        (
+            "message",
+            Property::non_enumerable(Value::string(crate::JsString::default())),
+        ),
+    ]);
 
     let kind = crate::context::ErrorKind::from_name(name).expect("installed native error kind");
     env.realm()
         .initialize_error_intrinsic(kind, function.clone(), prototype);
-    let value = Value::function(function);
-    env.insert_realm(name.to_owned(), value.clone());
-    if let crate::ValueView::Object(global_object) = global_this.view() {
-        global_object.define_non_enumerable(name.to_owned(), value);
-    }
+    install_global_binding(env, global_this, name, Value::function(function));
 }
 
 fn native_error_name(native: NativeFunction) -> Option<&'static str> {
@@ -662,13 +662,6 @@ fn native_error_name(native: NativeFunction) -> Option<&'static str> {
         NativeFunction::SuppressedError => Some("SuppressedError"),
         _ => None,
     }
-}
-
-fn define_function_name(function: &Function, name: &str) {
-    function.define_property(
-        "name".to_owned(),
-        Property::data(Value::string(name.to_owned().into()), false, false, true),
-    );
 }
 
 fn object_message(object: &ObjectRef) -> Option<String> {

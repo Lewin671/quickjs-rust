@@ -2,6 +2,7 @@ use crate::function::NativeCaptures;
 use crate::function::PromisePrototypeCaptures;
 use std::collections::HashMap;
 
+use crate::builtins::install::{BuiltinMethod, install_global_binding};
 use crate::{
     Function, NativeFunction, ObjectRef, Property, PropertyKey, RuntimeError, Value, call_function,
     ensure_constructor, property_value, property_value_key, symbol,
@@ -30,6 +31,25 @@ pub(crate) use race::native_promise_race;
 const PROMISE_FULFILLED: &str = "fulfilled";
 const PROMISE_REJECTED: &str = "rejected";
 
+const PROMISE_PROTOTYPE_METHODS: &[BuiltinMethod] = &[
+    BuiltinMethod::new("catch", 1, NativeFunction::PromisePrototypeCatch),
+    BuiltinMethod::new("finally", 1, NativeFunction::PromisePrototypeFinally),
+    BuiltinMethod::new("then", 2, NativeFunction::PromisePrototypeThen),
+];
+
+const PROMISE_STATIC_METHODS: &[BuiltinMethod] = &[
+    BuiltinMethod::new("all", 1, NativeFunction::PromiseAll),
+    BuiltinMethod::new("any", 1, NativeFunction::PromiseAny),
+    BuiltinMethod::new("allSettled", 1, NativeFunction::PromiseAllSettled),
+    BuiltinMethod::new("race", 1, NativeFunction::PromiseRace),
+    BuiltinMethod::new("try", 1, NativeFunction::PromiseTry),
+    BuiltinMethod::new("withResolvers", 0, NativeFunction::PromiseWithResolvers),
+    BuiltinMethod::new("resolve", 1, NativeFunction::PromiseResolve),
+    BuiltinMethod::new("reject", 1, NativeFunction::PromiseReject),
+];
+
+#[cold]
+#[inline(never)]
 pub(crate) fn install_promise(
     env: &mut crate::context::Context<'_>,
     global_this: &Value,
@@ -42,111 +62,60 @@ pub(crate) fn install_promise(
     );
     promise_prototype.set_to_string_tag("Promise");
     symbol::define_well_known_to_string_tag(env, &promise_prototype, "Promise");
-    let promise_function = Function::new_native(
-        Some("Promise"),
+    let promise_function = Function::new_native_constructor_with_prototype(
+        "Promise",
         1,
         NativeFunction::Promise,
-        true,
-        env.realm(),
-    );
-    let mut promise_then = Function::new_native(
-        Some("then"),
-        2,
-        NativeFunction::PromisePrototypeThen,
-        false,
-        env.realm(),
-    );
-    promise_then.set_native_captures(NativeCaptures::PromisePrototypes(
-        PromisePrototypeCaptures {
-            promise: promise_prototype.clone(),
-            object: None,
-            aggregate_error: None,
-        },
-    ));
-    let mut promise_catch = Function::new_native(
-        Some("catch"),
-        1,
-        NativeFunction::PromisePrototypeCatch,
-        false,
-        env.realm(),
-    );
-    promise_catch.set_native_captures(NativeCaptures::PromisePrototypes(
-        PromisePrototypeCaptures {
-            promise: promise_prototype.clone(),
-            object: None,
-            aggregate_error: None,
-        },
-    ));
-    let mut promise_finally = Function::new_native(
-        Some("finally"),
-        1,
-        NativeFunction::PromisePrototypeFinally,
-        false,
-        env.realm(),
-    );
-    promise_finally.set_native_captures(NativeCaptures::PromisePrototypes(
-        PromisePrototypeCaptures {
-            promise: promise_prototype.clone(),
-            object: None,
-            aggregate_error: None,
-        },
-    ));
-    promise_prototype.define_non_enumerable(
-        "constructor".to_owned(),
-        Value::function(promise_function.clone()),
-    );
-    promise_prototype.define_non_enumerable("catch".to_owned(), Value::function(promise_catch));
-    promise_prototype.define_non_enumerable("finally".to_owned(), Value::function(promise_finally));
-    promise_prototype.define_non_enumerable("then".to_owned(), Value::function(promise_then));
-    promise_function.define_property(
-        "prototype".to_owned(),
         Property::fixed_non_enumerable(Value::object(promise_prototype.clone())),
+        env.realm(),
     );
+
+    let mut proto_entries = Vec::with_capacity(1 + PROMISE_PROTOTYPE_METHODS.len());
+    proto_entries.push((
+        "constructor",
+        Property::non_enumerable(Value::function(promise_function.clone())),
+    ));
+    for method in PROMISE_PROTOTYPE_METHODS {
+        let mut function = Function::new_native_static(
+            Some(method.name),
+            usize::from(method.length),
+            method.native,
+            false,
+            env.realm(),
+        );
+        function.set_native_captures(NativeCaptures::PromisePrototypes(
+            PromisePrototypeCaptures {
+                promise: promise_prototype.clone(),
+                object: None,
+                aggregate_error: None,
+            },
+        ));
+        proto_entries.push((
+            method.name,
+            Property::non_enumerable(Value::function(function)),
+        ));
+    }
+    promise_prototype.define_builtin_properties(proto_entries);
+
     symbol::define_species_accessor(env, &promise_function);
-    let promise_all = promise_static_function(
-        env.realm(),
-        "all",
-        1,
-        NativeFunction::PromiseAll,
-        &promise_prototype,
-        &object_prototype,
-    );
-    promise_function.define_property(
-        "all".to_owned(),
-        Property::non_enumerable(Value::function(promise_all)),
-    );
-
-    let promise_any = promise_static_function(
-        env.realm(),
-        "any",
-        1,
-        NativeFunction::PromiseAny,
-        &promise_prototype,
-        &object_prototype,
-    );
-    define_promise_static(&promise_function, "any", promise_any);
-
-    for (name, length, native) in [
-        ("allSettled", 1, NativeFunction::PromiseAllSettled),
-        ("race", 1, NativeFunction::PromiseRace),
-        ("try", 1, NativeFunction::PromiseTry),
-        ("withResolvers", 0, NativeFunction::PromiseWithResolvers),
-        ("resolve", 1, NativeFunction::PromiseResolve),
-        ("reject", 1, NativeFunction::PromiseReject),
-    ] {
-        define_promise_static(
-            &promise_function,
-            name,
-            promise_static_function(
+    let static_entries = PROMISE_STATIC_METHODS
+        .iter()
+        .map(|method| {
+            let function = promise_static_function(
                 env.realm(),
-                name,
-                length,
-                native,
+                method.name,
+                usize::from(method.length),
+                method.native,
                 &promise_prototype,
                 &object_prototype,
-            ),
-        );
-    }
+            );
+            (
+                method.name,
+                Property::non_enumerable(Value::function(function)),
+            )
+        })
+        .collect();
+    promise_function.define_builtin_properties(static_entries);
 
     // Record `%Promise.prototype%` and `%Promise%` on the realm so internal
     // promises (e.g. `await`, `import(...)`, `SpeciesConstructor`) keep using
@@ -154,28 +123,29 @@ pub(crate) fn install_promise(
     // deleted.
     env.realm().initialize_constructor_prototype(
         crate::context::ConstructorIntrinsic::Promise,
-        promise_prototype.clone(),
+        promise_prototype,
     );
     env.realm().initialize_intrinsic_constructor(
         crate::context::IntrinsicConstructor::Promise,
         promise_function.clone(),
     );
-    let value = Value::function(promise_function);
-    env.insert_realm("Promise".to_owned(), value.clone());
-    if let crate::ValueView::Object(global_object) = global_this.view() {
-        global_object.define_non_enumerable("Promise".to_owned(), value);
-    }
+    install_global_binding(
+        env,
+        global_this,
+        "Promise",
+        Value::function(promise_function),
+    );
 }
 
 fn promise_static_function(
     realm: &crate::function::Realm,
-    name: &str,
+    name: &'static str,
     length: usize,
     native: NativeFunction,
     promise_prototype: &ObjectRef,
     object_prototype: &ObjectRef,
 ) -> Function {
-    let mut function = Function::new_native(Some(name), length, native, false, realm);
+    let mut function = Function::new_native_static(Some(name), length, native, false, realm);
     function.set_native_captures(NativeCaptures::PromisePrototypes(
         PromisePrototypeCaptures {
             promise: promise_prototype.clone(),
@@ -190,13 +160,6 @@ fn promise_static_function(
         },
     ));
     function
-}
-
-fn define_promise_static(promise_function: &Function, name: &str, function: Function) {
-    promise_function.define_property(
-        name.to_owned(),
-        Property::non_enumerable(Value::function(function)),
-    );
 }
 
 pub(crate) fn native_promise(
