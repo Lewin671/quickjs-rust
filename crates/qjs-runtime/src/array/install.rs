@@ -167,20 +167,28 @@ pub(crate) fn install_array(
     install_global_binding(env, global_this, "Array", Value::function(array_function));
 }
 
+#[cold]
+#[inline(never)]
 fn define_array_unscopables(env: &crate::context::Context<'_>, prototype: &ObjectRef) {
     let Some(symbol) = symbol::unscopables_symbol(env) else {
         return;
     };
 
     let unscopables = ObjectRef::new(HashMap::new(), env.realm().atoms());
-    let entries = ARRAY_UNSCOPABLES
-        .iter()
-        .map(|&key| (key, Property::enumerable(Value::boolean(true))))
-        .collect();
+    let entries = build_unscopables_entries(ARRAY_UNSCOPABLES);
     unscopables.define_builtin_properties(entries);
 
     prototype.define_symbol_property(
         symbol,
         Property::data(Value::object(unscopables), false, false, true),
     );
+}
+
+#[cold]
+#[inline(never)]
+fn build_unscopables_entries(names: &[&'static str]) -> Vec<(&'static str, Property)> {
+    names
+        .iter()
+        .map(|&key| (key, Property::enumerable(Value::boolean(true))))
+        .collect()
 }

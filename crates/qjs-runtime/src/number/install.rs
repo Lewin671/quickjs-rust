@@ -66,18 +66,7 @@ pub(crate) fn install_number(
         "constructor",
         Property::non_enumerable(Value::function(number_function.clone())),
     ));
-    for method in NUMBER_PROTOTYPE_METHODS {
-        proto_entries.push((
-            method.name,
-            Property::non_enumerable(Value::function(Function::new_native_static(
-                Some(method.name),
-                usize::from(method.length),
-                method.native,
-                false,
-                env.realm(),
-            ))),
-        ));
-    }
+    append_builtin_methods(&mut proto_entries, NUMBER_PROTOTYPE_METHODS, env.realm());
     number_prototype.define_builtin_properties(proto_entries);
 
     let parse_float_value = Value::function(Function::new_native_static(
@@ -94,15 +83,7 @@ pub(crate) fn install_number(
         false,
         env.realm(),
     ));
-    let constants = NUMBER_CONSTANTS
-        .iter()
-        .map(|&(name, value)| {
-            (
-                name,
-                Property::data(Value::number(value), false, false, false),
-            )
-        })
-        .collect();
+    let constants = build_number_constants(NUMBER_CONSTANTS);
     install_function_methods_with_extras(
         &number_function,
         constants,
@@ -123,6 +104,41 @@ pub(crate) fn install_number(
     install_global_binding(env, global_this, "Number", Value::function(number_function));
     install_global_binding(env, global_this, "parseFloat", parse_float_value);
     install_global_binding(env, global_this, "parseInt", parse_int_value);
+}
+
+#[cold]
+#[inline(never)]
+fn append_builtin_methods(
+    entries: &mut Vec<(&'static str, Property)>,
+    methods: &[BuiltinMethod],
+    realm: &crate::function::Realm,
+) {
+    for method in methods {
+        entries.push((
+            method.name,
+            Property::non_enumerable(Value::function(Function::new_native_static(
+                Some(method.name),
+                usize::from(method.length),
+                method.native,
+                false,
+                realm,
+            ))),
+        ));
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn build_number_constants(specs: &[(&'static str, f64)]) -> Vec<(&'static str, Property)> {
+    specs
+        .iter()
+        .map(|&(name, value)| {
+            (
+                name,
+                Property::data(Value::number(value), false, false, false),
+            )
+        })
+        .collect()
 }
 
 pub(crate) fn is_number_object(object: &ObjectRef) -> bool {

@@ -12,23 +12,39 @@ const SYMBOL_STATIC_METHODS: &[BuiltinMethod] = &[
     BuiltinMethod::new("keyFor", 1, NativeFunction::SymbolKeyFor),
 ];
 
-const WELL_KNOWN_SYMBOL_NAMES: &[&str] = &[
-    "asyncDispose",
-    "asyncIterator",
-    "dispose",
-    "hasInstance",
-    "isConcatSpreadable",
-    "iterator",
-    "match",
-    "matchAll",
-    "replace",
-    "search",
-    "species",
-    "split",
-    "toPrimitive",
-    "toStringTag",
-    "unscopables",
+const WELL_KNOWN_SYMBOLS: &[(&str, &str)] = &[
+    ("asyncDispose", "Symbol.asyncDispose"),
+    ("asyncIterator", "Symbol.asyncIterator"),
+    ("dispose", "Symbol.dispose"),
+    ("hasInstance", "Symbol.hasInstance"),
+    ("isConcatSpreadable", "Symbol.isConcatSpreadable"),
+    ("iterator", "Symbol.iterator"),
+    ("match", "Symbol.match"),
+    ("matchAll", "Symbol.matchAll"),
+    ("replace", "Symbol.replace"),
+    ("search", "Symbol.search"),
+    ("species", "Symbol.species"),
+    ("split", "Symbol.split"),
+    ("toPrimitive", "Symbol.toPrimitive"),
+    ("toStringTag", "Symbol.toStringTag"),
+    ("unscopables", "Symbol.unscopables"),
 ];
+
+const ASYNC_DISPOSE_SYMBOL_INDEX: usize = 0;
+const ASYNC_ITERATOR_SYMBOL_INDEX: usize = 1;
+const DISPOSE_SYMBOL_INDEX: usize = 2;
+pub(crate) const HAS_INSTANCE_SYMBOL_INDEX: usize = 3;
+const IS_CONCAT_SPREADABLE_SYMBOL_INDEX: usize = 4;
+pub(crate) const ITERATOR_SYMBOL_INDEX: usize = 5;
+const MATCH_SYMBOL_INDEX: usize = 6;
+const MATCH_ALL_SYMBOL_INDEX: usize = 7;
+const REPLACE_SYMBOL_INDEX: usize = 8;
+const SEARCH_SYMBOL_INDEX: usize = 9;
+const SPECIES_SYMBOL_INDEX: usize = 10;
+const SPLIT_SYMBOL_INDEX: usize = 11;
+const TO_PRIMITIVE_SYMBOL_INDEX: usize = 12;
+const TO_STRING_TAG_SYMBOL_INDEX: usize = 13;
+const UNSCOPABLES_SYMBOL_INDEX: usize = 14;
 
 #[cold]
 #[inline(never)]
@@ -53,16 +69,7 @@ pub(crate) fn install_symbol(
         env.realm(),
     );
     let symbols = shared_well_known_symbols(env.realm().atoms());
-    let well_known_entries = WELL_KNOWN_SYMBOL_NAMES
-        .iter()
-        .zip(&symbols)
-        .map(|(&name, symbol)| {
-            (
-                name,
-                Property::data(Value::object(symbol.clone()), false, false, false),
-            )
-        })
-        .collect();
+    let well_known_entries = build_well_known_entries(WELL_KNOWN_SYMBOLS, &symbols);
     install_function_methods_with_extras(
         &symbol_function,
         well_known_entries,
@@ -72,26 +79,26 @@ pub(crate) fn install_symbol(
     );
     env.realm().initialize_well_known_symbols(symbols.clone());
     install_function_has_instance(env, symbols[HAS_INSTANCE_SYMBOL_INDEX].clone());
-    if let Some(to_string_tag) = well_known_symbol_by_name(&symbols, "toStringTag") {
-        define_to_string_tag_property(&symbol_prototype, to_string_tag, "Symbol");
-    }
-    if let Some(to_primitive) = well_known_symbol_by_name(&symbols, "toPrimitive") {
-        symbol_prototype.define_symbol_property(
-            to_primitive,
-            Property::data(
-                Value::function(Function::new_native_static(
-                    Some("[Symbol.toPrimitive]"),
-                    1,
-                    NativeFunction::SymbolPrototypeToPrimitive,
-                    false,
-                    env.realm(),
-                )),
+    define_to_string_tag_property(
+        &symbol_prototype,
+        symbols[TO_STRING_TAG_SYMBOL_INDEX].clone(),
+        "Symbol",
+    );
+    symbol_prototype.define_symbol_property(
+        symbols[TO_PRIMITIVE_SYMBOL_INDEX].clone(),
+        Property::data(
+            Value::function(Function::new_native_static(
+                Some("[Symbol.toPrimitive]"),
+                1,
+                NativeFunction::SymbolPrototypeToPrimitive,
                 false,
-                false,
-                true,
-            ),
-        );
-    }
+                env.realm(),
+            )),
+            false,
+            false,
+            true,
+        ),
+    );
     symbol_prototype.define_builtin_properties(vec![
         (
             "constructor",
@@ -137,24 +144,37 @@ pub(crate) fn install_symbol(
     install_global_binding(env, global_this, "Symbol", Value::function(symbol_function));
 }
 
+#[cold]
+#[inline(never)]
+fn build_well_known_entries(
+    specs: &[(&'static str, &'static str)],
+    symbols: &[ObjectRef],
+) -> Vec<(&'static str, Property)> {
+    specs
+        .iter()
+        .zip(symbols)
+        .map(|(&(name, _), symbol)| {
+            (
+                name,
+                Property::data(Value::object(symbol.clone()), false, false, false),
+            )
+        })
+        .collect()
+}
+
+#[cold]
+#[inline(never)]
 fn shared_well_known_symbols(domain: &crate::property::atom::AtomDomain) -> Vec<ObjectRef> {
     domain
-        .shared_well_known_symbols(WELL_KNOWN_SYMBOL_NAMES.len())
+        .shared_well_known_symbols(WELL_KNOWN_SYMBOLS.len())
         .unwrap_or_else(|| {
-            let fresh: Vec<ObjectRef> = WELL_KNOWN_SYMBOL_NAMES
+            let fresh: Vec<ObjectRef> = WELL_KNOWN_SYMBOLS
                 .iter()
-                .map(|name| symbol_object(None, Some(format!("Symbol.{name}").into()), domain))
+                .map(|&(_, desc)| symbol_object(None, Some(desc.into()), domain))
                 .collect();
             domain.set_shared_well_known_symbols(&fresh);
             fresh
         })
-}
-
-fn well_known_symbol_by_name(symbols: &[ObjectRef], name: &str) -> Option<ObjectRef> {
-    let index = WELL_KNOWN_SYMBOL_NAMES
-        .iter()
-        .position(|candidate| *candidate == name)?;
-    symbols.get(index).cloned()
 }
 
 pub(crate) fn native_symbol(
@@ -265,17 +285,8 @@ pub(crate) fn symbol_function_name_description(object: &ObjectRef) -> Option<cra
 }
 
 pub(crate) fn realm_to_string_tag_symbol(realm: &crate::function::Realm) -> Option<ObjectRef> {
-    let index = WELL_KNOWN_SYMBOL_NAMES
-        .iter()
-        .position(|name| *name == "toStringTag")?;
-    realm.well_known_symbol(index)
+    realm.well_known_symbol(TO_STRING_TAG_SYMBOL_INDEX)
 }
-
-pub(crate) const HAS_INSTANCE_SYMBOL_INDEX: usize = 3;
-const _: () = {
-    let name = WELL_KNOWN_SYMBOL_NAMES[HAS_INSTANCE_SYMBOL_INDEX].as_bytes();
-    assert!(name.len() == 11 && name[0] == b'h' && name[10] == b'e');
-};
 
 pub(crate) fn realm_has_instance_symbol(realm: &crate::function::Realm) -> Option<ObjectRef> {
     realm.well_known_symbol(HAS_INSTANCE_SYMBOL_INDEX)
@@ -289,89 +300,73 @@ pub(crate) fn realm_has_instance_symbol_ref(
 }
 
 pub(crate) fn to_string_tag_symbol(env: &crate::context::Context<'_>) -> Option<ObjectRef> {
-    well_known_symbol(env, "toStringTag")
+    env.realm().well_known_symbol(TO_STRING_TAG_SYMBOL_INDEX)
 }
 
 pub(crate) fn iterator_symbol(env: &crate::context::Context<'_>) -> Option<ObjectRef> {
-    well_known_symbol(env, "iterator")
+    env.realm().well_known_symbol(ITERATOR_SYMBOL_INDEX)
 }
 
-pub(crate) const ITERATOR_SYMBOL_INDEX: usize = 5;
-const _: () = {
-    let name = WELL_KNOWN_SYMBOL_NAMES[ITERATOR_SYMBOL_INDEX].as_bytes();
-    assert!(name.len() == 8 && name[0] == b'i' && name[7] == b'r');
-};
-
 pub(crate) fn async_iterator_symbol(env: &crate::context::Context<'_>) -> Option<ObjectRef> {
-    well_known_symbol(env, "asyncIterator")
+    env.realm().well_known_symbol(ASYNC_ITERATOR_SYMBOL_INDEX)
 }
 
 pub(crate) fn dispose_symbol(env: &crate::context::Context<'_>) -> Option<ObjectRef> {
-    well_known_symbol(env, "dispose")
+    env.realm().well_known_symbol(DISPOSE_SYMBOL_INDEX)
 }
 
 pub(crate) fn async_dispose_symbol(env: &crate::context::Context<'_>) -> Option<ObjectRef> {
-    well_known_symbol(env, "asyncDispose")
+    env.realm().well_known_symbol(ASYNC_DISPOSE_SYMBOL_INDEX)
 }
 
 pub(crate) fn to_primitive_symbol(env: &crate::context::Context<'_>) -> Option<ObjectRef> {
-    well_known_symbol(env, "toPrimitive")
+    env.realm().well_known_symbol(TO_PRIMITIVE_SYMBOL_INDEX)
 }
 
 pub(crate) fn has_instance_symbol(env: &crate::context::Context<'_>) -> Option<ObjectRef> {
-    well_known_symbol(env, "hasInstance")
+    env.realm().well_known_symbol(HAS_INSTANCE_SYMBOL_INDEX)
 }
 
 pub(crate) fn is_concat_spreadable_symbol(env: &crate::context::Context<'_>) -> Option<ObjectRef> {
-    well_known_symbol(env, "isConcatSpreadable")
+    env.realm()
+        .well_known_symbol(IS_CONCAT_SPREADABLE_SYMBOL_INDEX)
 }
 
 pub(crate) fn match_symbol(env: &crate::context::Context<'_>) -> Option<ObjectRef> {
-    well_known_symbol(env, "match")
+    env.realm().well_known_symbol(MATCH_SYMBOL_INDEX)
 }
 
 pub(crate) fn match_all_symbol(env: &crate::context::Context<'_>) -> Option<ObjectRef> {
-    well_known_symbol(env, "matchAll")
+    env.realm().well_known_symbol(MATCH_ALL_SYMBOL_INDEX)
 }
 
 pub(crate) fn replace_symbol(env: &crate::context::Context<'_>) -> Option<ObjectRef> {
-    well_known_symbol(env, "replace")
+    env.realm().well_known_symbol(REPLACE_SYMBOL_INDEX)
 }
 
 pub(crate) fn search_symbol(env: &crate::context::Context<'_>) -> Option<ObjectRef> {
-    well_known_symbol(env, "search")
+    env.realm().well_known_symbol(SEARCH_SYMBOL_INDEX)
 }
 
 pub(crate) fn species_symbol(env: &crate::context::Context<'_>) -> Option<ObjectRef> {
-    well_known_symbol(env, "species")
+    env.realm().well_known_symbol(SPECIES_SYMBOL_INDEX)
 }
 
 #[inline]
 pub(crate) fn species_symbol_in_realm(realm: &crate::function::Realm) -> Option<ObjectRef> {
-    let index = WELL_KNOWN_SYMBOL_NAMES
-        .iter()
-        .position(|candidate| *candidate == "species")?;
-    realm.well_known_symbol(index)
+    realm.well_known_symbol(SPECIES_SYMBOL_INDEX)
 }
 
 pub(crate) fn split_symbol(env: &crate::context::Context<'_>) -> Option<ObjectRef> {
-    well_known_symbol(env, "split")
+    env.realm().well_known_symbol(SPLIT_SYMBOL_INDEX)
 }
 
 pub(crate) fn unscopables_symbol(env: &crate::context::Context<'_>) -> Option<ObjectRef> {
-    well_known_symbol(env, "unscopables")
+    env.realm().well_known_symbol(UNSCOPABLES_SYMBOL_INDEX)
 }
 
-/// A well-known symbol is a realm intrinsic, fixed when the realm installs
-/// `Symbol`: it is read from the realm's table rather than through the
-/// current `Symbol` binding, which user code may rebind.
-fn well_known_symbol(env: &crate::context::Context<'_>, name: &str) -> Option<ObjectRef> {
-    let index = WELL_KNOWN_SYMBOL_NAMES
-        .iter()
-        .position(|candidate| *candidate == name)?;
-    env.realm().well_known_symbol(index)
-}
-
+#[cold]
+#[inline(never)]
 fn install_function_has_instance(env: &crate::context::Context<'_>, symbol: ObjectRef) {
     let Some(prototype) = crate::function_intrinsic_prototype_slot(env) else {
         return;
@@ -410,6 +405,8 @@ fn install_function_has_instance(env: &crate::context::Context<'_>, symbol: Obje
     }
 }
 
+#[cold]
+#[inline(never)]
 pub(crate) fn define_well_known_iterator_alias(
     env: &crate::context::Context<'_>,
     object: &ObjectRef,
@@ -424,6 +421,8 @@ pub(crate) fn define_well_known_iterator_alias(
     object.define_symbol_property(symbol, Property::non_enumerable(property.value));
 }
 
+#[cold]
+#[inline(never)]
 pub(crate) fn define_species_accessor(env: &crate::context::Context<'_>, function: &Function) {
     let Some(symbol) = species_symbol(env) else {
         return;
@@ -445,6 +444,8 @@ pub(crate) fn define_species_accessor(env: &crate::context::Context<'_>, functio
     );
 }
 
+#[cold]
+#[inline(never)]
 pub(crate) fn define_well_known_to_string_tag(
     env: &crate::context::Context<'_>,
     object: &ObjectRef,

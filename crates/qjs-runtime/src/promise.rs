@@ -75,46 +75,24 @@ pub(crate) fn install_promise(
         "constructor",
         Property::non_enumerable(Value::function(promise_function.clone())),
     ));
-    for method in PROMISE_PROTOTYPE_METHODS {
-        let mut function = Function::new_native_static(
-            Some(method.name),
-            usize::from(method.length),
-            method.native,
-            false,
-            env.realm(),
-        );
-        function.set_native_captures(NativeCaptures::PromisePrototypes(
-            PromisePrototypeCaptures {
-                promise: promise_prototype.clone(),
-                object: None,
-                aggregate_error: None,
-            },
-        ));
-        proto_entries.push((
-            method.name,
-            Property::non_enumerable(Value::function(function)),
-        ));
-    }
+    append_promise_methods(
+        &mut proto_entries,
+        env.realm(),
+        PROMISE_PROTOTYPE_METHODS,
+        &promise_prototype,
+        None,
+    );
     promise_prototype.define_builtin_properties(proto_entries);
 
     symbol::define_species_accessor(env, &promise_function);
-    let static_entries = PROMISE_STATIC_METHODS
-        .iter()
-        .map(|method| {
-            let function = promise_static_function(
-                env.realm(),
-                method.name,
-                usize::from(method.length),
-                method.native,
-                &promise_prototype,
-                &object_prototype,
-            );
-            (
-                method.name,
-                Property::non_enumerable(Value::function(function)),
-            )
-        })
-        .collect();
+    let mut static_entries = Vec::with_capacity(PROMISE_STATIC_METHODS.len());
+    append_promise_methods(
+        &mut static_entries,
+        env.realm(),
+        PROMISE_STATIC_METHODS,
+        &promise_prototype,
+        Some(&object_prototype),
+    );
     promise_function.define_builtin_properties(static_entries);
 
     // Record `%Promise.prototype%` and `%Promise%` on the realm so internal
@@ -137,29 +115,42 @@ pub(crate) fn install_promise(
     );
 }
 
-fn promise_static_function(
+#[cold]
+#[inline(never)]
+fn append_promise_methods(
+    entries: &mut Vec<(&'static str, Property)>,
     realm: &crate::function::Realm,
-    name: &'static str,
-    length: usize,
-    native: NativeFunction,
+    methods: &[BuiltinMethod],
     promise_prototype: &ObjectRef,
-    object_prototype: &ObjectRef,
-) -> Function {
-    let mut function = Function::new_native_static(Some(name), length, native, false, realm);
-    function.set_native_captures(NativeCaptures::PromisePrototypes(
-        PromisePrototypeCaptures {
-            promise: promise_prototype.clone(),
-            object: Some(object_prototype.clone()),
-            aggregate_error: matches!(native, NativeFunction::PromiseAny)
+    object_prototype: Option<&ObjectRef>,
+) {
+    for method in methods {
+        let mut function = Function::new_native_static(
+            Some(method.name),
+            usize::from(method.length),
+            method.native,
+            false,
+            realm,
+        );
+        function.set_native_captures(NativeCaptures::PromisePrototypes(
+            PromisePrototypeCaptures {
+                promise: promise_prototype.clone(),
+                object: object_prototype.cloned(),
+                aggregate_error: (object_prototype.is_some()
+                    && matches!(method.native, NativeFunction::PromiseAny))
                 .then(|| {
                     realm
                         .error_constructor(crate::context::ErrorKind::AggregateError)
                         .map(Value::function)
                 })
                 .flatten(),
-        },
-    ));
-    function
+            },
+        ));
+        entries.push((
+            method.name,
+            Property::non_enumerable(Value::function(function)),
+        ));
+    }
 }
 
 pub(crate) fn native_promise(
