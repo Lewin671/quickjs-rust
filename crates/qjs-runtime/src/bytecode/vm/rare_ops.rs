@@ -409,9 +409,16 @@ impl Vm<'_, '_> {
                 self.write_reg(inst.a, Value::object(import_meta));
             }
             other => {
+                #[cfg(debug_assertions)]
+                let message = format!("bytecode opcode is not routed to the rare path: {other:?}");
+                #[cfg(not(debug_assertions))]
+                let message = format!(
+                    "bytecode opcode is not routed to the rare path: op={}",
+                    other as u8
+                );
                 return Err(RuntimeError {
                     thrown: None,
-                    message: format!("bytecode opcode is not routed to the rare path: {other:?}"),
+                    message,
                 });
             }
         }

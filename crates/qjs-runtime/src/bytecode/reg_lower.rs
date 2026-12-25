@@ -261,9 +261,16 @@ fn verify_stack_depths(
         let op = &code[pc];
         validate_operands(op, num_locals, num_constants, len);
         let effect = stack_effect(op);
+        #[cfg(debug_assertions)]
         assert!(
             depth >= effect.peek,
             "bytecode stack underflow at pc {pc} ({op:?}): depth {depth} < required {}",
+            effect.peek
+        );
+        #[cfg(not(debug_assertions))]
+        assert!(
+            depth >= effect.peek,
+            "bytecode stack underflow at pc {pc}: depth {depth} < required {}",
             effect.peek
         );
         let after = depth - effect.pops + effect.pushes;

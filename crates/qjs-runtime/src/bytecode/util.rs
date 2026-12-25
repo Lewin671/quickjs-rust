@@ -132,10 +132,19 @@ pub(super) fn stack_underflow() -> RuntimeError {
     }
 }
 
+#[cold]
+#[inline(never)]
 pub(super) fn unsupported_stmt(stmt: &Stmt) -> RuntimeError {
+    #[cfg(debug_assertions)]
+    let message = format!("unsupported bytecode statement: {stmt:?}");
+    #[cfg(not(debug_assertions))]
+    let message = {
+        let _ = stmt;
+        "unsupported bytecode statement".to_owned()
+    };
     RuntimeError {
         thrown: None,
-        message: format!("unsupported bytecode statement: {stmt:?}"),
+        message,
     }
 }
 
@@ -257,9 +266,18 @@ pub(super) fn stmt_accepts_pending_label(stmt: &Stmt) -> bool {
     )
 }
 
+#[cold]
+#[inline(never)]
 pub(super) fn unsupported_target(target: &AssignmentTarget) -> RuntimeError {
+    #[cfg(debug_assertions)]
+    let message = format!("unsupported bytecode assignment target: {target:?}");
+    #[cfg(not(debug_assertions))]
+    let message = {
+        let _ = target;
+        "unsupported bytecode assignment target".to_owned()
+    };
     RuntimeError {
         thrown: None,
-        message: format!("unsupported bytecode assignment target: {target:?}"),
+        message,
     }
 }

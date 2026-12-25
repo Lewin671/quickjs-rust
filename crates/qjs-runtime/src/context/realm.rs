@@ -242,9 +242,16 @@ impl RealmState {
         kind: super::ConstructorIntrinsic,
         prototype: ObjectRef,
     ) {
+        #[cfg(debug_assertions)]
         assert!(
             self.constructors[kind.index()].set(prototype).is_ok(),
             "constructor intrinsic {kind:?} initialized twice"
+        );
+        #[cfg(not(debug_assertions))]
+        assert!(
+            self.constructors[kind.index()].set(prototype).is_ok(),
+            "constructor intrinsic {} initialized twice",
+            kind.index()
         );
     }
 
@@ -268,9 +275,16 @@ impl RealmState {
         kind: super::RealmPrototypeIntrinsic,
         prototype: ObjectRef,
     ) {
+        #[cfg(debug_assertions)]
         assert!(
             self.realm_prototypes[kind.index()].set(prototype).is_ok(),
             "realm prototype intrinsic {kind:?} initialized twice"
+        );
+        #[cfg(not(debug_assertions))]
+        assert!(
+            self.realm_prototypes[kind.index()].set(prototype).is_ok(),
+            "realm prototype intrinsic {} initialized twice",
+            kind.index()
         );
     }
 
@@ -295,11 +309,20 @@ impl RealmState {
         constructor: Function,
     ) {
         let mut intrinsics = self.function_intrinsics.borrow_mut();
+        #[cfg(debug_assertions)]
         assert!(
             intrinsics.intrinsic_constructors[kind.index()]
                 .replace(constructor)
                 .is_none(),
             "intrinsic constructor {kind:?} initialized twice"
+        );
+        #[cfg(not(debug_assertions))]
+        assert!(
+            intrinsics.intrinsic_constructors[kind.index()]
+                .replace(constructor)
+                .is_none(),
+            "intrinsic constructor {} initialized twice",
+            kind.index()
         );
     }
 
