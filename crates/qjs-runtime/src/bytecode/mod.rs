@@ -1,59 +1,45 @@
-//! The bytecode subsystem: compiler, register bytecode, and single-VM interpreter.
+//! The bytecode subsystem: a 5-layer pipeline from AST to register execution.
 //!
-//! - Compiler (`compiler*.rs`): AST to ephemeral stack `Op`s, then verified and
-//!   lowered into compact register bytecode (`RegCode`) at `Bytecode`
-//!   construction. `upvalue_resolver.rs` decides which locals a frame boxes
-//!   into shared cells. `binding_plan.rs` caches immutable parameter, cell, and
-//!   context requirements consumed by frame construction.
-//! - IR & Register Code (`ir*.rs`, `reg_code.rs`, `reg_lower.rs`): `Bytecode`
-//!   and its verified `RegCode` stream. `linked_code.rs` owns a body's
-//!   property-name pool and cached per-domain atom links.
-//! - Interpreter (`vm.rs`, `vm/`, `frame_bank.rs`, `frame_stack.rs`): single
-//!   concrete `Vm`, contiguous `FrameStorage` with 64-byte `FrameHeader`s, and
-//!   the single register dispatch loop.
+//! 1. **Compiler (`compiler/`)**: AST to ephemeral stack `Op`s, plus scope,
+//!    binding, reference, upvalue, and protected-region analysis (`binding_plan`,
+//!    `binding_boundaries`, `upvalue_resolver`, `reference_plan`, `try_regions`).
+//! 2. **IR (`ir/`)**: `Bytecode`, stack `Op`s, `FrameTemplate`, compact 12-byte
+//!    `RegCode`, and per-domain property-name linking (`linked_code`).
+//! 3. **Lowerer (`lower/`)**: worklist abstract-interpretation stack verifier
+//!    and basic-block operand-resolving register bytecode lowerer (`reg_lower`).
+//! 4. **Inline Caches (`ic/`)**: monomorphic/polymorphic property caches
+//!    (`named_property_cache`), global binding caches (`global_binding_cache`),
+//!    and `for..in` key-enumeration caches (`enumerate_keys_cache`).
+//! 5. **VM (`vm.rs`, `vm/`, `frame_bank.rs`, `frame_stack.rs`, `vm_support/`)**:
+//!    the single concrete `Vm` with contiguous `FrameStorage`, pinned hot
+//!    dispatch loops in `vm/` + `frame_stack.rs`, and non-hot execution helpers
+//!    in `vm_support/`.
 
-mod binding_boundaries;
-#[cfg(test)]
-mod binding_boundaries_tests;
-mod binding_captures;
-mod binding_metadata;
-mod binding_plan;
-mod binding_writes;
-#[cfg(test)]
-mod binding_writes_tests;
-mod call_context;
+// Layer 1: AST-to-IR compiler and semantic scope/binding/region analysis.
 mod compiler;
-mod compiler_arguments;
-mod compiler_assign;
-mod compiler_binding;
-mod compiler_class;
-mod compiler_control;
-mod compiler_expr;
-mod compiler_function;
-mod compiler_lexical;
-mod compiler_params;
-mod compiler_pattern;
-mod compiler_references;
-mod compiler_regions;
-mod compiler_try;
-mod compiler_values;
-mod enumerate_keys_cache;
-pub(crate) mod frame_bank;
-mod frame_pool;
-mod frame_program;
-mod frame_stack;
-mod global_binding_cache;
+use compiler::{
+    binding as compiler_binding, binding_boundaries, binding_captures, binding_plan,
+    binding_writes, lexical as compiler_lexical, params as compiler_params, reference_admission,
+    reference_plan, regions as compiler_regions, try_regions, try_stmt as compiler_try,
+    upvalue_resolver, util, values as compiler_values,
+};
+
+// Layer 2: Stack IR, Bytecode, RegCode, and per-domain property-name linking.
 mod ir;
-mod ir_class;
-mod ir_names;
-mod linked_code;
-pub(crate) mod named_property_cache;
-mod reference_admission;
-mod reference_plan;
-mod reg_code;
-mod reg_lower;
-mod upvalue_resolver;
-mod util;
+use ir::{class as ir_class, linked_code, names as ir_names, reg_code};
+
+// Layer 3: Stack verifier and register bytecode lowerer.
+mod lower;
+use lower as reg_lower;
+
+// Layer 4: Inline caches.
+mod ic;
+pub(crate) use ic::named_property_cache;
+use ic::{enumerate_keys_cache, global_binding_cache};
+
+// Layer 5: Hot VM core (canonical module paths preserved) + runtime support.
+pub(crate) mod frame_bank;
+mod frame_stack;
 mod vm;
 pub(crate) use vm::ActiveFrameCache;
 pub(crate) use vm::callback_session::{
@@ -61,42 +47,18 @@ pub(crate) use vm::callback_session::{
 };
 pub(crate) use vm::promoted_globals::PromotedExtraSlot;
 pub(crate) use vm::to_int32_fast;
-mod try_regions;
-mod vm_binding_debug;
-mod vm_bindings;
-mod vm_call;
-mod vm_call_fast;
-mod vm_call_indirect;
-mod vm_call_lazy_args;
-mod vm_capture;
-mod vm_class;
-mod vm_class_region;
-mod vm_context;
-mod vm_direct_upvalues;
-mod vm_dispose;
-mod vm_errors;
-mod vm_fast_native;
-mod vm_frame_bindings;
-mod vm_frame_init;
-mod vm_generator;
-mod vm_import;
-mod vm_iter;
-pub(crate) mod vm_iter_fast;
-#[cfg(test)]
-mod vm_iter_fast_tests;
-mod vm_jobs;
-mod vm_literals;
-mod vm_module;
-mod vm_ops;
-mod vm_private;
-mod vm_props;
-mod vm_references;
-mod vm_result;
-mod vm_scopes;
-mod vm_set;
-mod vm_string_append;
-mod vm_try;
-mod vm_with;
+
+mod vm_support;
+pub(crate) use vm_support::iter_fast as vm_iter_fast;
+use vm_support::{
+    bindings as vm_bindings, call as vm_call, call_fast as vm_call_fast, class as vm_class,
+    class_region as vm_class_region, dispose as vm_dispose, fast_native as vm_fast_native,
+    frame_bindings as vm_frame_bindings, frame_pool, frame_program, generator as vm_generator,
+    import as vm_import, iter as vm_iter, jobs as vm_jobs, literals as vm_literals,
+    module as vm_module, ops as vm_ops, private as vm_private, props as vm_props,
+    result as vm_result, scopes as vm_scopes, set as vm_set, string_append as vm_string_append,
+    try_ops as vm_try,
+};
 
 use qjs_ast::{FunctionParams, Script};
 use qjs_parser::parse_script;
