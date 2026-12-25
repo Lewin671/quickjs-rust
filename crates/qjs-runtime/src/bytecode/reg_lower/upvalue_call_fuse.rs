@@ -34,168 +34,35 @@ use crate::bytecode::vm::unchecked::{
 };
 
 use super::static_locals::StaticLocalProof;
+use super::static_locals::op_meta::{LocalWriteKind, TempTouchKind, reg_op_meta};
 
 /// Exhaustive classification of whether a lowered `RegInst` writes a frame
-/// local slot or introduces a dynamic scope hazard.
+/// local slot or introduces a dynamic scope hazard, driven by [`reg_op_meta`].
 ///
 /// Returns `None` if `inst` is a dynamic-scope operation (`eval` / `with`),
 /// `Some(Some(slot))` if `inst` writes local `slot`, or `Some(None)` if `inst`
 /// cannot write any frame local slot.
 fn reg_inst_written_local_slot(inst: RegInst) -> Option<Option<usize>> {
-    match inst.op {
-        RegOp::CallDirectEval
-        | RegOp::CallDirectEvalSpread
-        | RegOp::EnterWith
-        | RegOp::StoreIdentWith
-        | RegOp::StoreResolvedIdentWith
-        | RegOp::DeleteIdentWith => None,
-
-        RegOp::StoreLocal
-        | RegOp::AssignLocal
-        | RegOp::StoreConstLocal
-        | RegOp::ClearLocal
-        | RegOp::UpdateLocal => Some(Some(usize::from(inst.a))),
-
-        RegOp::StoreGlobalSloppy
-        | RegOp::StoreLocalOrGlobalSloppy
-        | RegOp::AppendStringLiteralLocal => Some(Some(usize::from(inst.b))),
-
-        RegOp::UpdateGlobal => Some(((inst.flags >> 2) != 0).then_some(usize::from(inst.b))),
-
-        RegOp::BinaryGlobal => {
+    match reg_op_meta(inst.op).local_write {
+        LocalWriteKind::None => Some(None),
+        LocalWriteKind::DynamicHazard => None,
+        LocalWriteKind::SlotA => Some(Some(usize::from(inst.a))),
+        LocalWriteKind::SlotB => Some(Some(usize::from(inst.b))),
+        LocalWriteKind::UpdateGlobal => {
+            Some(((inst.flags >> 2) != 0).then_some(usize::from(inst.b)))
+        }
+        LocalWriteKind::BinaryGlobal => {
             Some((inst.imm != 0 && inst.imm != 2).then_some(usize::from(inst.a)))
         }
-
-        RegOp::Binary
-        | RegOp::Add
-        | RegOp::Sub
-        | RegOp::Mul
-        | RegOp::BinaryConst
-        | RegOp::AddConst
-        | RegOp::StrictEqConst => {
+        LocalWriteKind::AssignDstBin => {
             Some(((inst.flags & FLAG_BIN_ASSIGN_DST) != 0).then_some(usize::from(inst.a)))
         }
-
-        RegOp::GetPropNamed
-        | RegOp::GetThisPropNamed
-        | RegOp::GetPropIndex
-        | RegOp::Unary
-        | RegOp::ToPropertyKeyForAccess => {
+        LocalWriteKind::AssignDstLocal => {
             Some(((inst.flags & FLAG_DST_ASSIGN_LOCAL) != 0).then_some(usize::from(inst.a)))
         }
-
-        RegOp::GetProp => {
+        LocalWriteKind::AssignDstGetProp => {
             Some(((inst.flags & FLAG_GET_ASSIGN_DST) != 0).then_some(usize::from(inst.a)))
         }
-
-        RegOp::LoadConst
-        | RegOp::Dup
-        | RegOp::ClearReg
-        | RegOp::LoadLocal
-        | RegOp::LoadLocalOrUndefined
-        | RegOp::LoadThis
-        | RegOp::GetThisMethodNamed
-        | RegOp::LoadNewTarget
-        | RegOp::LoadRestArguments
-        | RegOp::AppendStringLiteralGlobal
-        | RegOp::DefineGlobalVar
-        | RegOp::LoadGlobal
-        | RegOp::StoreGlobalStrict
-        | RegOp::TypeofGlobal
-        | RegOp::DeleteIdent
-        | RegOp::ExitWith
-        | RegOp::LoadIdentWith
-        | RegOp::ResolveIdentWith
-        | RegOp::LoadResolvedIdentWith
-        | RegOp::TypeofIdentWith
-        | RegOp::NewArray
-        | RegOp::NewConstArray
-        | RegOp::ExtendArray
-        | RegOp::NewTemplateObject
-        | RegOp::NewRegExp
-        | RegOp::NewObjectLiteral
-        | RegOp::NewObjectDataLiteral
-        | RegOp::EnterDisposableScope
-        | RegOp::RegisterDisposable
-        | RegOp::RegisterAsyncDisposable
-        | RegOp::DisposeScope
-        | RegOp::DisposeAsyncStep
-        | RegOp::DisposeAsyncRejected
-        | RegOp::SetComputedFunctionName
-        | RegOp::DefineObjectProperty
-        | RegOp::CopyObjectSpread
-        | RegOp::EnumerateKeys
-        | RegOp::ForInKeyIsEnumerable
-        | RegOp::BindingBoundary
-        | RegOp::Typeof
-        | RegOp::GetMethodNamed
-        | RegOp::SetProp
-        | RegOp::SetPropNamed
-        | RegOp::SetPropIndex
-        | RegOp::GetPrivate
-        | RegOp::SetPrivate
-        | RegOp::PrivateIn
-        | RegOp::DeleteProp
-        | RegOp::GetIterator
-        | RegOp::GetAsyncIterator
-        | RegOp::AsyncIteratorComplete
-        | RegOp::IteratorStep
-        | RegOp::IteratorRest
-        | RegOp::IteratorClose
-        | RegOp::ObjectRestExcluding
-        | RegOp::RequireObjectCoercible
-        | RegOp::RequireCallable
-        | RegOp::Call
-        | RegOp::CallLocal
-        | RegOp::CallGlobal
-        | RegOp::CallSpread
-        | RegOp::CallResolved
-        | RegOp::CallResolvedGuardedMathUnary
-        | RegOp::CallResolvedSpread
-        | RegOp::New
-        | RegOp::NewSpread
-        | RegOp::SuperCall
-        | RegOp::SuperCallSpread
-        | RegOp::NewFunction
-        | RegOp::NewClass
-        | RegOp::BeginClass
-        | RegOp::DefineClassElement
-        | RegOp::FinishClass
-        | RegOp::SuperGet
-        | RegOp::SuperReference
-        | RegOp::SuperGetComputed
-        | RegOp::SuperSet
-        | RegOp::SuperSetComputed
-        | RegOp::SuperMethod
-        | RegOp::SuperMethodComputed
-        | RegOp::ToString
-        | RegOp::ToPropertyKey
-        | RegOp::ToNumeric
-        | RegOp::Update
-        | RegOp::Jump
-        | RegOp::JumpIfFalse
-        | RegOp::JumpIfTrue
-        | RegOp::JumpIfNotNullish
-        | RegOp::CompareJumpFalse
-        | RegOp::CmpLtJumpFalse
-        | RegOp::CompareConstJumpFalse
-        | RegOp::CmpConstStrictEqJumpFalse
-        | RegOp::CompareGlobalConstJumpFalse
-        | RegOp::AbruptJump
-        | RegOp::FreshIterationScope
-        | RegOp::EnterTry
-        | RegOp::ExitTry
-        | RegOp::EndFinally
-        | RegOp::Return
-        | RegOp::Throw
-        | RegOp::ThrowReferenceError
-        | RegOp::FunctionPrologueEnd
-        | RegOp::Yield
-        | RegOp::Await
-        | RegOp::YieldDelegate
-        | RegOp::ImportCall
-        | RegOp::ImportMeta
-        | RegOp::Unreachable => Some(None),
     }
 }
 
@@ -819,61 +686,21 @@ fn op_breaks_fusion_window(op: RegOp) -> bool {
 }
 
 /// Conservative check returning `true` if `inst` might read or write `target_reg`
-/// (which is always a temporary register `>= num_locals`).
+/// (which is always a temporary register `>= num_locals`), driven by [`reg_op_meta`].
 fn inst_may_touch_temp_reg(inst: RegInst, target_reg: u16) -> bool {
-    match inst.op {
-        RegOp::LoadConst
-        | RegOp::LoadLocal
-        | RegOp::LoadLocalOrUndefined
-        | RegOp::LoadThis
-        | RegOp::LoadNewTarget
-        | RegOp::LoadRestArguments
-        | RegOp::LoadGlobal
-        | RegOp::TypeofGlobal
-        | RegOp::NewConstArray
-        | RegOp::NewTemplateObject
-        | RegOp::NewRegExp
-        | RegOp::NewObjectLiteral
-        | RegOp::NewFunction
-        | RegOp::ImportMeta => inst.a == target_reg,
-        RegOp::ClearReg | RegOp::RequireObjectCoercible | RegOp::RequireCallable => {
-            inst.a == target_reg
-        }
-        RegOp::StoreLocal | RegOp::AssignLocal => inst.b == target_reg,
-        RegOp::StoreConstLocal | RegOp::ClearLocal => false,
-        RegOp::UpdateLocal => inst.b == target_reg,
-        RegOp::StoreGlobalStrict | RegOp::StoreGlobalSloppy | RegOp::StoreLocalOrGlobalSloppy => {
-            inst.a == target_reg
-        }
-        RegOp::UpdateGlobal => false,
-        RegOp::Dup
-        | RegOp::Unary
-        | RegOp::Update
-        | RegOp::ToNumeric
-        | RegOp::ToString
-        | RegOp::ToPropertyKey
-        | RegOp::ToPropertyKeyForAccess
-        | RegOp::Typeof
-        | RegOp::GetIterator
-        | RegOp::GetAsyncIterator
-        | RegOp::EnumerateKeys => inst.a == target_reg || inst.b == target_reg,
-        RegOp::BinaryConst | RegOp::AddConst | RegOp::StrictEqConst => {
-            inst.a == target_reg || inst.b == target_reg
-        }
-        RegOp::Binary | RegOp::Add | RegOp::Sub | RegOp::Mul => {
+    match reg_op_meta(inst.op).temp_touch {
+        TempTouchKind::None => false,
+        TempTouchKind::RegA => inst.a == target_reg,
+        TempTouchKind::RegB => inst.b == target_reg,
+        TempTouchKind::RegAB => inst.a == target_reg || inst.b == target_reg,
+        TempTouchKind::RegABC => {
             inst.a == target_reg || inst.b == target_reg || inst.c == target_reg
         }
-        RegOp::BinaryGlobal => inst.a == target_reg,
-        RegOp::GetThisPropNamed => inst.a == target_reg,
-        RegOp::GetPropNamed | RegOp::GetPropIndex => inst.a == target_reg || inst.b == target_reg,
-        RegOp::GetProp => inst.a == target_reg || inst.b == target_reg || inst.c == target_reg,
-        RegOp::SetProp | RegOp::SetPropNamed | RegOp::SetPropIndex => {
-            inst.a == target_reg || inst.b == target_reg || inst.c == target_reg
-        }
-        RegOp::GetMethodNamed | RegOp::GetThisMethodNamed => {
+        TempTouchKind::RangeABOpt => {
             inst.a <= target_reg || (inst.b != NO_REG && inst.b <= target_reg)
         }
-        RegOp::CallLocal => {
+        TempTouchKind::RangeAB => inst.a <= target_reg || inst.b <= target_reg,
+        TempTouchKind::CallLocal => {
             let argc_tag = inst.flags & 0x03;
             inst.a <= target_reg
                 || (argc_tag != CALL_CONTIGUOUS_ARGS_TAG
@@ -884,7 +711,7 @@ fn inst_may_touch_temp_reg(inst: RegInst, target_reg: u16) -> bool {
                             && (inst.flags & FLAG_CALL_ARG1_TEMP) != 0
                             && (inst.imm as u16) == target_reg)))
         }
-        RegOp::CallGlobal => {
+        TempTouchKind::CallGlobal => {
             let argc_tag = inst.flags & 0x03;
             inst.a <= target_reg
                 || (argc_tag != CALL_CONTIGUOUS_ARGS_TAG
@@ -895,19 +722,7 @@ fn inst_may_touch_temp_reg(inst: RegInst, target_reg: u16) -> bool {
                             && (inst.flags & FLAG_CALL_ARG1_TEMP) != 0
                             && inst.c == target_reg)))
         }
-        RegOp::Call
-        | RegOp::CallResolved
-        | RegOp::CallResolvedGuardedMathUnary
-        | RegOp::CallSpread
-        | RegOp::CallResolvedSpread
-        | RegOp::New
-        | RegOp::NewSpread
-        | RegOp::NewArray
-        | RegOp::ExtendArray
-        | RegOp::NewObjectDataLiteral
-        | RegOp::DefineObjectProperty
-        | RegOp::CopyObjectSpread => inst.a <= target_reg || inst.b <= target_reg,
-        _ => true,
+        TempTouchKind::Conservative => true,
     }
 }
 

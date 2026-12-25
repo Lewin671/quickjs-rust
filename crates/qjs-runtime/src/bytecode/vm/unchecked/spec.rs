@@ -1,159 +1,18 @@
-//! Exhaustive operand-kind specification table (`op_spec`) driving both
+//! Exhaustive operand-kind specification view (`op_spec`) driving both
 //! construction-time verification (`VerifiedInsts::verify`) and compile-time
 //! checked accessors on `OpInst`.
+//!
+//! Backed by the single canonical `RegOp` metadata table in
+//! `reg_lower/static_locals/op_meta.rs` (via [`StaticLocalProof`]) so operand
+//! specifications, static-local marks, local-write classifications, and
+//! lowerer analyses stay synchronized in one place.
 
 use crate::bytecode::reg_code::RegOp;
+use crate::bytecode::reg_lower::StaticLocalProof;
 
 /// Complete ordered table of all [`RegOp`] discriminants, statically checked
-/// below so `ALL_REG_OPS[op as usize] == op` for every variant.
-pub(in crate::bytecode) const ALL_REG_OPS: &[RegOp] = &[
-    RegOp::LoadConst,
-    RegOp::Dup,
-    RegOp::ClearReg,
-    RegOp::LoadLocal,
-    RegOp::LoadLocalOrUndefined,
-    RegOp::StoreLocal,
-    RegOp::AssignLocal,
-    RegOp::StoreConstLocal,
-    RegOp::ClearLocal,
-    RegOp::LoadThis,
-    RegOp::GetThisPropNamed,
-    RegOp::GetThisMethodNamed,
-    RegOp::LoadNewTarget,
-    RegOp::AppendStringLiteralLocal,
-    RegOp::AppendStringLiteralGlobal,
-    RegOp::DefineGlobalVar,
-    RegOp::LoadGlobal,
-    RegOp::StoreGlobalStrict,
-    RegOp::StoreGlobalSloppy,
-    RegOp::StoreLocalOrGlobalSloppy,
-    RegOp::UpdateGlobal,
-    RegOp::TypeofGlobal,
-    RegOp::DeleteIdent,
-    RegOp::EnterWith,
-    RegOp::ExitWith,
-    RegOp::LoadIdentWith,
-    RegOp::ResolveIdentWith,
-    RegOp::LoadResolvedIdentWith,
-    RegOp::StoreIdentWith,
-    RegOp::StoreResolvedIdentWith,
-    RegOp::TypeofIdentWith,
-    RegOp::DeleteIdentWith,
-    RegOp::NewArray,
-    RegOp::NewConstArray,
-    RegOp::ExtendArray,
-    RegOp::NewTemplateObject,
-    RegOp::NewRegExp,
-    RegOp::NewObjectLiteral,
-    RegOp::NewObjectDataLiteral,
-    RegOp::EnterDisposableScope,
-    RegOp::RegisterDisposable,
-    RegOp::RegisterAsyncDisposable,
-    RegOp::DisposeScope,
-    RegOp::DisposeAsyncStep,
-    RegOp::DisposeAsyncRejected,
-    RegOp::SetComputedFunctionName,
-    RegOp::DefineObjectProperty,
-    RegOp::CopyObjectSpread,
-    RegOp::EnumerateKeys,
-    RegOp::ForInKeyIsEnumerable,
-    RegOp::BindingBoundary,
-    RegOp::Typeof,
-    RegOp::GetPropNamed,
-    RegOp::GetMethodNamed,
-    RegOp::GetPropIndex,
-    RegOp::GetProp,
-    RegOp::SetProp,
-    RegOp::SetPropNamed,
-    RegOp::SetPropIndex,
-    RegOp::GetPrivate,
-    RegOp::SetPrivate,
-    RegOp::PrivateIn,
-    RegOp::DeleteProp,
-    RegOp::GetIterator,
-    RegOp::GetAsyncIterator,
-    RegOp::AsyncIteratorComplete,
-    RegOp::IteratorStep,
-    RegOp::IteratorRest,
-    RegOp::IteratorClose,
-    RegOp::ObjectRestExcluding,
-    RegOp::RequireObjectCoercible,
-    RegOp::RequireCallable,
-    RegOp::Call,
-    RegOp::CallLocal,
-    RegOp::CallGlobal,
-    RegOp::CallDirectEval,
-    RegOp::CallSpread,
-    RegOp::CallDirectEvalSpread,
-    RegOp::CallResolved,
-    RegOp::CallResolvedGuardedMathUnary,
-    RegOp::CallResolvedSpread,
-    RegOp::New,
-    RegOp::NewSpread,
-    RegOp::SuperCall,
-    RegOp::SuperCallSpread,
-    RegOp::NewFunction,
-    RegOp::NewClass,
-    RegOp::BeginClass,
-    RegOp::DefineClassElement,
-    RegOp::FinishClass,
-    RegOp::SuperGet,
-    RegOp::SuperReference,
-    RegOp::SuperGetComputed,
-    RegOp::SuperSet,
-    RegOp::SuperSetComputed,
-    RegOp::SuperMethod,
-    RegOp::SuperMethodComputed,
-    RegOp::ToString,
-    RegOp::ToPropertyKey,
-    RegOp::ToPropertyKeyForAccess,
-    RegOp::ToNumeric,
-    RegOp::Unary,
-    RegOp::Update,
-    RegOp::UpdateLocal,
-    RegOp::Binary,
-    RegOp::Add,
-    RegOp::Sub,
-    RegOp::Mul,
-    RegOp::BinaryConst,
-    RegOp::AddConst,
-    RegOp::StrictEqConst,
-    RegOp::BinaryGlobal,
-    RegOp::Jump,
-    RegOp::JumpIfFalse,
-    RegOp::JumpIfTrue,
-    RegOp::JumpIfNotNullish,
-    RegOp::CompareJumpFalse,
-    RegOp::CmpLtJumpFalse,
-    RegOp::CompareConstJumpFalse,
-    RegOp::CmpConstStrictEqJumpFalse,
-    RegOp::CompareGlobalConstJumpFalse,
-    RegOp::AbruptJump,
-    RegOp::FreshIterationScope,
-    RegOp::EnterTry,
-    RegOp::ExitTry,
-    RegOp::EndFinally,
-    RegOp::Throw,
-    RegOp::Return,
-    RegOp::ThrowReferenceError,
-    RegOp::LoadRestArguments,
-    RegOp::FunctionPrologueEnd,
-    RegOp::Yield,
-    RegOp::Await,
-    RegOp::YieldDelegate,
-    RegOp::ImportCall,
-    RegOp::ImportMeta,
-    RegOp::Unreachable,
-];
-
-const _: () = {
-    assert!(ALL_REG_OPS.len() == (RegOp::Unreachable as usize) + 1);
-    let mut i = 0;
-    while i < ALL_REG_OPS.len() {
-        assert!(ALL_REG_OPS[i] as usize == i);
-        i += 1;
-    }
-};
+/// so `ALL_REG_OPS[op as usize] == op` for every variant.
+pub(in crate::bytecode) const ALL_REG_OPS: &[RegOp] = StaticLocalProof::ALL_REG_OPS;
 
 #[inline(always)]
 pub(super) const fn reg_op_from_u8(raw: u8) -> RegOp {
@@ -213,28 +72,32 @@ pub(in crate::bytecode::vm) struct OpSpec {
     pub(in crate::bytecode::vm) terminator: bool,
 }
 
-impl OpSpec {
-    const OTHER: Self = Self {
-        a: FieldKind::Other,
-        b: FieldKind::Other,
-        c: FieldKind::Other,
-        imm: ImmKind::Other,
-        terminator: false,
-    };
+#[inline(always)]
+const fn decode_field(code: u8) -> FieldKind {
+    match code {
+        0 => FieldKind::Other,
+        1 => FieldKind::Reg,
+        2 => FieldKind::OptReg,
+        3 => FieldKind::RegIfBIsNoReg,
+        4 => FieldKind::RegIfUpdateProducesValue,
+        5 => FieldKind::RegIfSetObjNotLocal,
+        6 => FieldKind::RegIfSetKeyNotLocal,
+        7 => FieldKind::Const,
+        8 => FieldKind::GlobalCache,
+        _ => panic!("invalid FieldKind code in REG_OP_META"),
+    }
+}
 
-    const TERMINATOR: Self = Self {
-        terminator: true,
-        ..Self::OTHER
-    };
-
-    const fn new(a: FieldKind, b: FieldKind, c: FieldKind, imm: ImmKind, terminator: bool) -> Self {
-        Self {
-            a,
-            b,
-            c,
-            imm,
-            terminator,
-        }
+#[inline(always)]
+const fn decode_imm(code: u8) -> ImmKind {
+    match code {
+        0 => ImmKind::Other,
+        1 => ImmKind::JumpTarget,
+        2 => ImmKind::Const,
+        3 => ImmKind::NamedGetSite,
+        4 => ImmKind::NamedSetSite,
+        5 => ImmKind::SetPropLocalSlots,
+        _ => panic!("invalid ImmKind code in REG_OP_META"),
     }
 }
 
@@ -243,176 +106,13 @@ impl OpSpec {
 /// compile-time checked accessor on `OpInst`.
 #[inline(always)]
 pub(in crate::bytecode::vm) const fn op_spec(op: RegOp) -> OpSpec {
-    use FieldKind as F;
-    use ImmKind as I;
-    match op {
-        // --- Hot register / constant / binding ops ---
-        RegOp::BindingBoundary => OpSpec::OTHER,
-        RegOp::LoadConst | RegOp::StoreConstLocal => {
-            OpSpec::new(F::Reg, F::Other, F::Other, I::Const, false)
-        }
-        RegOp::Dup
-        | RegOp::LoadLocal
-        | RegOp::StoreLocal
-        | RegOp::AssignLocal
-        | RegOp::Unary
-        | RegOp::ToPropertyKeyForAccess
-        | RegOp::ToNumeric
-        | RegOp::Update => OpSpec::new(F::Reg, F::Reg, F::Other, I::Other, false),
-        RegOp::ClearReg
-        | RegOp::ClearLocal
-        | RegOp::LoadThis
-        | RegOp::RequireObjectCoercible
-        | RegOp::RequireCallable => OpSpec::new(F::Reg, F::Other, F::Other, I::Other, false),
-        RegOp::UpdateLocal => OpSpec::new(
-            F::Reg,
-            F::RegIfUpdateProducesValue,
-            F::Other,
-            I::Other,
-            false,
-        ),
-
-        // --- Property access ops ---
-        RegOp::GetPropNamed | RegOp::GetMethodNamed => {
-            OpSpec::new(F::Reg, F::OptReg, F::RegIfBIsNoReg, I::NamedGetSite, false)
-        }
-        RegOp::GetThisPropNamed
-        | RegOp::GetThisMethodNamed
-        | RegOp::SuperGet
-        | RegOp::SuperMethod => OpSpec::new(F::Reg, F::Other, F::Other, I::NamedGetSite, false),
-        RegOp::SetPropNamed => OpSpec::new(F::Other, F::OptReg, F::Reg, I::NamedSetSite, false),
-        RegOp::GetProp => OpSpec::new(F::Reg, F::Reg, F::Reg, I::Other, false),
-        RegOp::SetProp => OpSpec::new(
-            F::RegIfSetObjNotLocal,
-            F::RegIfSetKeyNotLocal,
-            F::Reg,
-            I::SetPropLocalSlots,
-            false,
-        ),
-        RegOp::GetPropIndex => OpSpec::new(F::Reg, F::OptReg, F::RegIfBIsNoReg, I::Other, false),
-        RegOp::SetPropIndex => OpSpec::OTHER,
-
-        // --- Arithmetic / binary ops ---
-        RegOp::Add | RegOp::Sub | RegOp::Mul | RegOp::Binary => {
-            OpSpec::new(F::Reg, F::Reg, F::Reg, I::Other, false)
-        }
-        RegOp::AddConst | RegOp::StrictEqConst | RegOp::BinaryConst => {
-            OpSpec::new(F::Reg, F::Reg, F::Const, I::Other, false)
-        }
-
-        // --- Calls ---
-        RegOp::Call => OpSpec::new(F::Other, F::Reg, F::Other, I::Other, false),
-        RegOp::CallLocal
-        | RegOp::CallGlobal
-        | RegOp::CallDirectEval
-        | RegOp::CallSpread
-        | RegOp::CallDirectEvalSpread
-        | RegOp::CallResolved
-        | RegOp::CallResolvedGuardedMathUnary
-        | RegOp::CallResolvedSpread
-        | RegOp::New
-        | RegOp::NewSpread
-        | RegOp::SuperCall
-        | RegOp::SuperCallSpread => OpSpec::OTHER,
-
-        // --- Branches & fused compare-jumps ---
-        RegOp::Jump => OpSpec::new(F::Other, F::Other, F::Other, I::JumpTarget, true),
-        RegOp::JumpIfFalse | RegOp::JumpIfTrue | RegOp::JumpIfNotNullish => {
-            OpSpec::new(F::Reg, F::Other, F::Other, I::JumpTarget, false)
-        }
-        RegOp::CompareJumpFalse | RegOp::CmpLtJumpFalse => {
-            OpSpec::new(F::Reg, F::Reg, F::Reg, I::JumpTarget, false)
-        }
-        RegOp::CompareConstJumpFalse | RegOp::CmpConstStrictEqJumpFalse => {
-            OpSpec::new(F::Reg, F::Reg, F::Const, I::JumpTarget, false)
-        }
-        RegOp::CompareGlobalConstJumpFalse => {
-            OpSpec::new(F::Reg, F::GlobalCache, F::Const, I::JumpTarget, false)
-        }
-
-        // --- Dispatch terminators (always exit 'dispatch without falling through) ---
-        RegOp::Return => OpSpec::new(F::Reg, F::Other, F::Other, I::Other, true),
-        RegOp::Throw
-        | RegOp::ThrowReferenceError
-        | RegOp::AbruptJump
-        | RegOp::Unreachable
-        | RegOp::Yield
-        | RegOp::Await
-        | RegOp::YieldDelegate => OpSpec::TERMINATOR,
-
-        // --- Other cold / segment-exit opcodes (checked in OOL / frame handlers) ---
-        RegOp::LoadLocalOrUndefined
-        | RegOp::LoadNewTarget
-        | RegOp::LoadRestArguments
-        | RegOp::AppendStringLiteralLocal
-        | RegOp::AppendStringLiteralGlobal
-        | RegOp::DefineGlobalVar
-        | RegOp::LoadGlobal
-        | RegOp::StoreGlobalStrict
-        | RegOp::StoreGlobalSloppy
-        | RegOp::StoreLocalOrGlobalSloppy
-        | RegOp::UpdateGlobal
-        | RegOp::TypeofGlobal
-        | RegOp::DeleteIdent
-        | RegOp::EnterWith
-        | RegOp::ExitWith
-        | RegOp::LoadIdentWith
-        | RegOp::ResolveIdentWith
-        | RegOp::LoadResolvedIdentWith
-        | RegOp::StoreIdentWith
-        | RegOp::StoreResolvedIdentWith
-        | RegOp::TypeofIdentWith
-        | RegOp::DeleteIdentWith
-        | RegOp::NewArray
-        | RegOp::NewConstArray
-        | RegOp::ExtendArray
-        | RegOp::NewTemplateObject
-        | RegOp::NewRegExp
-        | RegOp::NewObjectLiteral
-        | RegOp::NewObjectDataLiteral
-        | RegOp::EnterDisposableScope
-        | RegOp::RegisterDisposable
-        | RegOp::RegisterAsyncDisposable
-        | RegOp::DisposeScope
-        | RegOp::DisposeAsyncStep
-        | RegOp::DisposeAsyncRejected
-        | RegOp::SetComputedFunctionName
-        | RegOp::DefineObjectProperty
-        | RegOp::CopyObjectSpread
-        | RegOp::EnumerateKeys
-        | RegOp::ForInKeyIsEnumerable
-        | RegOp::GetPrivate
-        | RegOp::SetPrivate
-        | RegOp::PrivateIn
-        | RegOp::DeleteProp
-        | RegOp::GetIterator
-        | RegOp::GetAsyncIterator
-        | RegOp::AsyncIteratorComplete
-        | RegOp::IteratorStep
-        | RegOp::IteratorRest
-        | RegOp::IteratorClose
-        | RegOp::ObjectRestExcluding
-        | RegOp::NewFunction
-        | RegOp::NewClass
-        | RegOp::BeginClass
-        | RegOp::DefineClassElement
-        | RegOp::FinishClass
-        | RegOp::SuperReference
-        | RegOp::SuperGetComputed
-        | RegOp::SuperSet
-        | RegOp::SuperSetComputed
-        | RegOp::SuperMethodComputed
-        | RegOp::Typeof
-        | RegOp::ToString
-        | RegOp::ToPropertyKey
-        | RegOp::BinaryGlobal
-        | RegOp::FreshIterationScope
-        | RegOp::EnterTry
-        | RegOp::ExitTry
-        | RegOp::EndFinally
-        | RegOp::FunctionPrologueEnd
-        | RegOp::ImportCall
-        | RegOp::ImportMeta => OpSpec::OTHER,
+    let (a, b, c, imm, terminator) = StaticLocalProof::raw_op_spec(op);
+    OpSpec {
+        a: decode_field(a),
+        b: decode_field(b),
+        c: decode_field(c),
+        imm: decode_imm(imm),
+        terminator,
     }
 }
 

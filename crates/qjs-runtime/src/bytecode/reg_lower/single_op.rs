@@ -15,6 +15,8 @@ use crate::bytecode::reg_code::{
     encode_object_property_meta, encode_unary_op, encode_update_op,
 };
 
+use super::static_locals::op_meta::{WrittenRegsKind, reg_op_meta};
+
 #[derive(Default)]
 pub(super) struct SideTables {
     pub(super) string_pool: HashMap<String, u32>,
@@ -760,227 +762,107 @@ pub(super) fn compute_written_ranges(
     }
 
     for &inst in insts {
-        match inst.op {
-            RegOp::BindingBoundary
-            | RegOp::ClearReg
-            | RegOp::ClearLocal
-            | RegOp::DefineGlobalVar
-            | RegOp::StoreGlobalStrict
-            | RegOp::EnterWith
-            | RegOp::ExitWith
-            | RegOp::ResolveIdentWith
-            | RegOp::ExtendArray
-            | RegOp::EnterDisposableScope
-            | RegOp::RegisterDisposable
-            | RegOp::RegisterAsyncDisposable
-            | RegOp::DisposeScope
-            | RegOp::DisposeAsyncRejected
-            | RegOp::SetComputedFunctionName
-            | RegOp::DefineObjectProperty
-            | RegOp::CopyObjectSpread
-            | RegOp::IteratorClose
-            | RegOp::RequireObjectCoercible
-            | RegOp::RequireCallable
-            | RegOp::NewClass
-            | RegOp::BeginClass
-            | RegOp::DefineClassElement
-            | RegOp::Jump
-            | RegOp::JumpIfFalse
-            | RegOp::JumpIfTrue
-            | RegOp::JumpIfNotNullish
-            | RegOp::AbruptJump
-            | RegOp::FreshIterationScope
-            | RegOp::ExitTry
-            | RegOp::EndFinally
-            | RegOp::Return
-            | RegOp::Throw
-            | RegOp::ThrowReferenceError
-            | RegOp::FunctionPrologueEnd
-            | RegOp::Unreachable => {}
-            RegOp::StoreIdentWith | RegOp::StoreResolvedIdentWith => {
-                if let Some(site) = tables.with_sites.get(inst.imm as usize)
-                    && let Some(slot) = site.slot
-                {
-                    mark(slot as u16);
-                }
-            }
-            RegOp::StoreGlobalSloppy | RegOp::StoreLocalOrGlobalSloppy | RegOp::UpdateGlobal => {
-                mark(inst.b);
-            }
-            RegOp::AppendStringLiteralLocal => {
+        match reg_op_meta(inst.op).written_regs {
+            WrittenRegsKind::None => {}
+            WrittenRegsKind::RegA => mark(inst.a),
+            WrittenRegsKind::RegB => mark(inst.b),
+            WrittenRegsKind::RegAB => {
                 mark(inst.a);
                 mark(inst.b);
             }
-            RegOp::DisposeAsyncStep
-            | RegOp::GetThisMethodNamed
-            | RegOp::SuperReference
-            | RegOp::SuperMethod
-            | RegOp::SuperMethodComputed => {
+            WrittenRegsKind::RegAPair => {
                 mark(inst.a);
                 mark(inst.a.saturating_add(1));
             }
-            RegOp::GetMethodNamed => {
-                mark(inst.a);
-                if inst.c != NO_REG {
-                    mark(inst.a.saturating_add(1));
-                }
-            }
-            RegOp::CallLocal => {
-                let argc_tag = inst.flags & 0x03;
-                if argc_tag == CALL_CONTIGUOUS_ARGS_TAG {
-                    let argc = inst.imm as u16;
-                    for offset in 0..=argc {
-                        mark(inst.a.saturating_add(offset));
-                    }
-                } else {
-                    let argc = u16::from(argc_tag);
-                    for offset in 0..=argc {
-                        mark(inst.a.saturating_add(offset));
-                    }
-                    if argc >= 1 && (inst.flags & FLAG_CALL_ARG0_TEMP) != 0 {
-                        mark(inst.c);
-                    }
-                    if argc >= 2 && (inst.flags & FLAG_CALL_ARG1_TEMP) != 0 {
-                        mark(inst.imm as u16);
-                    }
-                }
-            }
-            RegOp::CallGlobal => {
-                let argc_tag = inst.flags & 0x03;
-                if argc_tag == CALL_CONTIGUOUS_ARGS_TAG {
-                    let argc = inst.c;
-                    for offset in 0..=argc {
-                        mark(inst.a.saturating_add(offset));
-                    }
-                } else {
-                    let argc = u16::from(argc_tag);
-                    for offset in 0..=argc {
-                        mark(inst.a.saturating_add(offset));
-                    }
-                    if argc >= 1 && (inst.flags & FLAG_CALL_ARG0_TEMP) != 0 {
-                        mark(inst.b);
-                    }
-                    if argc >= 2 && (inst.flags & FLAG_CALL_ARG1_TEMP) != 0 {
-                        mark(inst.c);
-                    }
-                }
-            }
-            RegOp::AsyncIteratorComplete => {
-                mark(inst.a);
-                mark(inst.c);
-            }
-            RegOp::IteratorStep | RegOp::IteratorRest => {
-                mark(inst.a);
-                mark(inst.imm as u16);
-            }
-            RegOp::YieldDelegate => {
-                mark(inst.a);
-                mark(inst.b);
-                mark(inst.c);
-            }
-            RegOp::UpdateLocal => {
-                mark(inst.a);
-                if (inst.flags & FLAG_UPDATE_PRODUCE_VALUE) != 0 {
-                    mark(inst.b);
-                }
-            }
-            RegOp::EnterTry => {
-                mark(inst.a);
-            }
-            RegOp::LoadConst
-            | RegOp::Dup
-            | RegOp::LoadLocal
-            | RegOp::LoadLocalOrUndefined
-            | RegOp::StoreLocal
-            | RegOp::AssignLocal
-            | RegOp::StoreConstLocal
-            | RegOp::LoadThis
-            | RegOp::GetThisPropNamed
-            | RegOp::LoadNewTarget
-            | RegOp::LoadRestArguments
-            | RegOp::AppendStringLiteralGlobal
-            | RegOp::LoadGlobal
-            | RegOp::TypeofGlobal
-            | RegOp::DeleteIdent
-            | RegOp::LoadIdentWith
-            | RegOp::LoadResolvedIdentWith
-            | RegOp::TypeofIdentWith
-            | RegOp::DeleteIdentWith
-            | RegOp::NewArray
-            | RegOp::NewConstArray
-            | RegOp::NewTemplateObject
-            | RegOp::NewRegExp
-            | RegOp::NewObjectLiteral
-            | RegOp::NewObjectDataLiteral
-            | RegOp::EnumerateKeys
-            | RegOp::ForInKeyIsEnumerable
-            | RegOp::GetPropNamed
-            | RegOp::GetPropIndex
-            | RegOp::GetProp
-            | RegOp::SetProp
-            | RegOp::SetPropNamed
-            | RegOp::SetPropIndex
-            | RegOp::GetPrivate
-            | RegOp::SetPrivate
-            | RegOp::PrivateIn
-            | RegOp::DeleteProp
-            | RegOp::GetIterator
-            | RegOp::GetAsyncIterator
-            | RegOp::ObjectRestExcluding
-            | RegOp::Call
-            | RegOp::CallDirectEval
-            | RegOp::CallSpread
-            | RegOp::CallDirectEvalSpread
-            | RegOp::CallResolved
-            | RegOp::CallResolvedGuardedMathUnary
-            | RegOp::New
-            | RegOp::NewSpread
-            | RegOp::SuperCall
-            | RegOp::SuperCallSpread
-            | RegOp::NewFunction
-            | RegOp::FinishClass
-            | RegOp::SuperGet
-            | RegOp::SuperGetComputed
-            | RegOp::SuperSet
-            | RegOp::SuperSetComputed
-            | RegOp::Typeof
-            | RegOp::ToString
-            | RegOp::ToPropertyKey
-            | RegOp::ToPropertyKeyForAccess
-            | RegOp::ToNumeric
-            | RegOp::Unary
-            | RegOp::Update
-            | RegOp::Binary
-            | RegOp::BinaryConst
-            | RegOp::CompareJumpFalse
-            | RegOp::CompareConstJumpFalse
-            | RegOp::CompareGlobalConstJumpFalse
-            | RegOp::Yield
-            | RegOp::Await
-            | RegOp::ImportCall
-            | RegOp::ImportMeta => {
-                mark(inst.a);
-            }
-            RegOp::CallResolvedSpread => {
-                mark(inst.a);
-                if (inst.flags & crate::bytecode::reg_code::FLAG_CALL_RESOLVED_LAZY_ARGS) != 0 {
-                    mark(inst.b + 3);
-                }
-            }
-            RegOp::BinaryGlobal => {
-                if inst.imm < 2 {
-                    mark(inst.a);
-                }
-            }
-            RegOp::Add
-            | RegOp::Sub
-            | RegOp::Mul
-            | RegOp::AddConst
-            | RegOp::StrictEqConst
-            | RegOp::CmpLtJumpFalse
-            | RegOp::CmpConstStrictEqJumpFalse => {
+            WrittenRegsKind::SpecializedUnreachable => {
                 unreachable!("specialized ops are selected after compute_written_ranges");
             }
+            WrittenRegsKind::Custom => match inst.op {
+                RegOp::StoreIdentWith | RegOp::StoreResolvedIdentWith => {
+                    if let Some(site) = tables.with_sites.get(inst.imm as usize)
+                        && let Some(slot) = site.slot
+                    {
+                        mark(slot as u16);
+                    }
+                }
+                RegOp::GetMethodNamed => {
+                    mark(inst.a);
+                    if inst.c != NO_REG {
+                        mark(inst.a.saturating_add(1));
+                    }
+                }
+                RegOp::CallLocal => {
+                    let argc_tag = inst.flags & 0x03;
+                    if argc_tag == CALL_CONTIGUOUS_ARGS_TAG {
+                        let argc = inst.imm as u16;
+                        for offset in 0..=argc {
+                            mark(inst.a.saturating_add(offset));
+                        }
+                    } else {
+                        let argc = u16::from(argc_tag);
+                        for offset in 0..=argc {
+                            mark(inst.a.saturating_add(offset));
+                        }
+                        if argc >= 1 && (inst.flags & FLAG_CALL_ARG0_TEMP) != 0 {
+                            mark(inst.c);
+                        }
+                        if argc >= 2 && (inst.flags & FLAG_CALL_ARG1_TEMP) != 0 {
+                            mark(inst.imm as u16);
+                        }
+                    }
+                }
+                RegOp::CallGlobal => {
+                    let argc_tag = inst.flags & 0x03;
+                    if argc_tag == CALL_CONTIGUOUS_ARGS_TAG {
+                        let argc = inst.c;
+                        for offset in 0..=argc {
+                            mark(inst.a.saturating_add(offset));
+                        }
+                    } else {
+                        let argc = u16::from(argc_tag);
+                        for offset in 0..=argc {
+                            mark(inst.a.saturating_add(offset));
+                        }
+                        if argc >= 1 && (inst.flags & FLAG_CALL_ARG0_TEMP) != 0 {
+                            mark(inst.b);
+                        }
+                        if argc >= 2 && (inst.flags & FLAG_CALL_ARG1_TEMP) != 0 {
+                            mark(inst.c);
+                        }
+                    }
+                }
+                RegOp::AsyncIteratorComplete => {
+                    mark(inst.a);
+                    mark(inst.c);
+                }
+                RegOp::IteratorStep | RegOp::IteratorRest => {
+                    mark(inst.a);
+                    mark(inst.imm as u16);
+                }
+                RegOp::YieldDelegate => {
+                    mark(inst.a);
+                    mark(inst.b);
+                    mark(inst.c);
+                }
+                RegOp::UpdateLocal => {
+                    mark(inst.a);
+                    if (inst.flags & FLAG_UPDATE_PRODUCE_VALUE) != 0 {
+                        mark(inst.b);
+                    }
+                }
+                RegOp::CallResolvedSpread => {
+                    mark(inst.a);
+                    if (inst.flags & crate::bytecode::reg_code::FLAG_CALL_RESOLVED_LAZY_ARGS) != 0 {
+                        mark(inst.b + 3);
+                    }
+                }
+                RegOp::BinaryGlobal => {
+                    if inst.imm < 2 {
+                        mark(inst.a);
+                    }
+                }
+                _ => unreachable!("unexpected Custom written_regs opcode"),
+            },
         }
     }
 

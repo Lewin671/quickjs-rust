@@ -62,34 +62,23 @@ use crate::bytecode::reg_code::{
 };
 
 use super::single_op::SideTables;
+use super::static_locals::op_meta::{LocalWriteKind, reg_op_meta};
 
 fn is_in_written_ranges(reg: u16, ranges: &[std::ops::Range<u16>]) -> bool {
     ranges.iter().any(|range| range.contains(&reg))
 }
 
 fn assign_dst_slot(inst: RegInst) -> Option<(u16, bool)> {
-    match inst.op {
-        RegOp::Binary
-        | RegOp::Add
-        | RegOp::Sub
-        | RegOp::Mul
-        | RegOp::BinaryConst
-        | RegOp::AddConst
-        | RegOp::StrictEqConst
-            if (inst.flags & FLAG_BIN_ASSIGN_DST) != 0 =>
-        {
+    match reg_op_meta(inst.op).local_write {
+        LocalWriteKind::AssignDstBin if (inst.flags & FLAG_BIN_ASSIGN_DST) != 0 => {
             Some((inst.a, false))
         }
-        RegOp::Unary
-        | RegOp::ToPropertyKeyForAccess
-        | RegOp::GetPropNamed
-        | RegOp::GetThisPropNamed
-        | RegOp::GetPropIndex
-            if (inst.flags & FLAG_DST_ASSIGN_LOCAL) != 0 =>
-        {
+        LocalWriteKind::AssignDstLocal if (inst.flags & FLAG_DST_ASSIGN_LOCAL) != 0 => {
             Some((inst.a, true))
         }
-        RegOp::GetProp if (inst.flags & FLAG_GET_ASSIGN_DST) != 0 => Some((inst.a, true)),
+        LocalWriteKind::AssignDstGetProp if (inst.flags & FLAG_GET_ASSIGN_DST) != 0 => {
+            Some((inst.a, true))
+        }
         _ => None,
     }
 }

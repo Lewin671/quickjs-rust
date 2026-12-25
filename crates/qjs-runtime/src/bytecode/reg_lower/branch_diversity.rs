@@ -66,6 +66,7 @@
 //! the dynamic-checked local-authority path; it cannot introduce a semantic
 //! divergence or a verification failure.
 
+use super::static_locals::op_meta::{DiversityKind, reg_op_meta};
 use super::static_locals::{clear_inst_static_stamp, is_inst_statically_stamped};
 use crate::bytecode::reg_code::{
     FLAG_BIN_ASSIGN_DST, FLAG_BIN_LHS_LOCAL, FLAG_BIN_OP_MASK, FLAG_BIN_RHS_LOCAL,
@@ -102,8 +103,8 @@ fn breaks_uninterrupted_trajectory(op: RegOp) -> bool {
 /// remain part of the signature so already-divergent runs stay fully stamped.
 pub(super) fn executed_path_signature(inst: RegInst) -> u16 {
     let is_static = is_inst_statically_stamped(inst);
-    let shape: u16 = match inst.op {
-        RegOp::Add | RegOp::Sub | RegOp::Mul | RegOp::AddConst => {
+    let shape: u16 = match reg_op_meta(inst.op).diversity {
+        DiversityKind::SpecBin | DiversityKind::SpecBinConst => {
             if is_static {
                 0
             } else {
@@ -112,7 +113,7 @@ pub(super) fn executed_path_signature(inst: RegInst) -> u16 {
                 )
             }
         }
-        RegOp::Binary => {
+        DiversityKind::Binary => {
             let op_code = u16::from(inst.flags & FLAG_BIN_OP_MASK);
             if is_static {
                 op_code
@@ -124,7 +125,7 @@ pub(super) fn executed_path_signature(inst: RegInst) -> u16 {
                     ) << 5)
             }
         }
-        RegOp::BinaryConst => {
+        DiversityKind::BinaryConst => {
             let op_code = u16::from(inst.flags & FLAG_BIN_OP_MASK);
             if is_static {
                 op_code
@@ -132,7 +133,7 @@ pub(super) fn executed_path_signature(inst: RegInst) -> u16 {
                 op_code | (u16::from(inst.flags & (FLAG_BIN_LHS_LOCAL | FLAG_BIN_ASSIGN_DST)) << 5)
             }
         }
-        RegOp::Unary => {
+        DiversityKind::Unary => {
             let op_code = u16::from(inst.flags & FLAG_UNARY_OP_MASK);
             if is_static {
                 op_code
@@ -141,7 +142,7 @@ pub(super) fn executed_path_signature(inst: RegInst) -> u16 {
                     | (u16::from(inst.flags & (FLAG_UNARY_SRC_LOCAL | FLAG_DST_ASSIGN_LOCAL)) << 4)
             }
         }
-        RegOp::StrictEqConst => {
+        DiversityKind::StrictEqConst => {
             let lhs_local = (inst.flags & FLAG_BIN_LHS_LOCAL) != 0;
             let clear_lhs = u16::from(!lhs_local && inst.a != inst.b);
             if is_static {
@@ -151,7 +152,7 @@ pub(super) fn executed_path_signature(inst: RegInst) -> u16 {
                     | (clear_lhs << 8)
             }
         }
-        RegOp::GetPropNamed | RegOp::GetPropIndex => {
+        DiversityKind::GetPropNamedOrIndex => {
             let is_local_recv = inst.b == NO_REG;
             let recv_reg = if is_local_recv { inst.c } else { inst.b };
             let same_reg = recv_reg == inst.a;
@@ -162,14 +163,14 @@ pub(super) fn executed_path_signature(inst: RegInst) -> u16 {
             };
             u16::from(is_local_recv) | (u16::from(same_reg) << 1) | (dyn_assign << 2)
         }
-        RegOp::GetThisPropNamed => {
+        DiversityKind::GetThisPropNamed => {
             if is_static {
                 0
             } else {
                 u16::from((inst.flags & FLAG_DST_ASSIGN_LOCAL) != 0)
             }
         }
-        RegOp::GetProp => {
+        DiversityKind::GetProp => {
             let obj_local = (inst.flags & FLAG_GET_OBJ_LOCAL) != 0;
             let clear_obj = u16::from(!obj_local && inst.a != inst.b);
             if is_static {
@@ -180,7 +181,7 @@ pub(super) fn executed_path_signature(inst: RegInst) -> u16 {
                 ) | (clear_obj << 8)
             }
         }
-        RegOp::SetProp => {
+        DiversityKind::SetProp => {
             let mask = if is_static {
                 FLAG_SET_DISCARD | FLAG_SET_OBJ_LOCAL | FLAG_SET_VAL_LOCAL
             } else {
@@ -188,7 +189,7 @@ pub(super) fn executed_path_signature(inst: RegInst) -> u16 {
             };
             u16::from(inst.flags & mask)
         }
-        RegOp::SetPropNamed | RegOp::SetPropIndex => {
+        DiversityKind::SetPropNamedOrIndex => {
             let discard = (inst.flags & FLAG_SET_DISCARD) != 0;
             let val_local = (inst.flags & FLAG_SET_NAMED_VAL_LOCAL) != 0;
             let owned_fast = u16::from(discard && !val_local && inst.b < inst.c);
@@ -200,137 +201,20 @@ pub(super) fn executed_path_signature(inst: RegInst) -> u16 {
                         | FLAG_SET_NAMED_VAL_LOCAL),
             ) | (owned_fast << 8)
         }
-        RegOp::StoreLocal | RegOp::AssignLocal => u16::from((inst.flags & FLAG_SRC_LOCAL) != 0),
-        RegOp::UpdateLocal => u16::from(
+        DiversityKind::StoreOrAssignLocal => u16::from((inst.flags & FLAG_SRC_LOCAL) != 0),
+        DiversityKind::UpdateLocal => u16::from(
             inst.flags & (FLAG_UPDATE_OP_MASK | FLAG_UPDATE_PRODUCE_VALUE | FLAG_UPDATE_POSTFIX),
         ),
-        RegOp::LoadLocal | RegOp::StoreConstLocal => 0,
-        RegOp::RequireObjectCoercible => {
+        DiversityKind::LoadOrStoreConstLocal => 0,
+        DiversityKind::RequireObjectCoercible => {
             if is_static {
                 0
             } else {
                 u16::from((inst.flags & FLAG_SRC_LOCAL) != 0)
             }
         }
-        RegOp::GetMethodNamed => u16::from(inst.flags) | (u16::from(inst.b == NO_REG) << 8),
-        // Exhaustive list of all remaining `RegOp`s (non-stamped ops and
-        // jump/terminator ops filtered out by `breaks_uninterrupted_trajectory`):
-        // adding a new `RegOp` variant is a compile error until classified here.
-        RegOp::BindingBoundary
-        | RegOp::LoadConst
-        | RegOp::Dup
-        | RegOp::ClearReg
-        | RegOp::LoadLocalOrUndefined
-        | RegOp::ClearLocal
-        | RegOp::LoadThis
-        | RegOp::GetThisMethodNamed
-        | RegOp::LoadNewTarget
-        | RegOp::LoadRestArguments
-        | RegOp::AppendStringLiteralLocal
-        | RegOp::AppendStringLiteralGlobal
-        | RegOp::DefineGlobalVar
-        | RegOp::LoadGlobal
-        | RegOp::StoreGlobalStrict
-        | RegOp::StoreGlobalSloppy
-        | RegOp::StoreLocalOrGlobalSloppy
-        | RegOp::UpdateGlobal
-        | RegOp::TypeofGlobal
-        | RegOp::DeleteIdent
-        | RegOp::EnterWith
-        | RegOp::ExitWith
-        | RegOp::LoadIdentWith
-        | RegOp::ResolveIdentWith
-        | RegOp::LoadResolvedIdentWith
-        | RegOp::StoreIdentWith
-        | RegOp::StoreResolvedIdentWith
-        | RegOp::TypeofIdentWith
-        | RegOp::DeleteIdentWith
-        | RegOp::NewArray
-        | RegOp::NewConstArray
-        | RegOp::ExtendArray
-        | RegOp::NewTemplateObject
-        | RegOp::NewRegExp
-        | RegOp::NewObjectLiteral
-        | RegOp::NewObjectDataLiteral
-        | RegOp::EnterDisposableScope
-        | RegOp::RegisterDisposable
-        | RegOp::RegisterAsyncDisposable
-        | RegOp::DisposeScope
-        | RegOp::DisposeAsyncStep
-        | RegOp::DisposeAsyncRejected
-        | RegOp::SetComputedFunctionName
-        | RegOp::DefineObjectProperty
-        | RegOp::CopyObjectSpread
-        | RegOp::EnumerateKeys
-        | RegOp::ForInKeyIsEnumerable
-        | RegOp::GetPrivate
-        | RegOp::SetPrivate
-        | RegOp::PrivateIn
-        | RegOp::DeleteProp
-        | RegOp::GetIterator
-        | RegOp::GetAsyncIterator
-        | RegOp::AsyncIteratorComplete
-        | RegOp::IteratorStep
-        | RegOp::IteratorRest
-        | RegOp::IteratorClose
-        | RegOp::ObjectRestExcluding
-        | RegOp::RequireCallable
-        | RegOp::Call
-        | RegOp::CallLocal
-        | RegOp::CallGlobal
-        | RegOp::CallDirectEval
-        | RegOp::CallSpread
-        | RegOp::CallDirectEvalSpread
-        | RegOp::CallResolved
-        | RegOp::CallResolvedGuardedMathUnary
-        | RegOp::CallResolvedSpread
-        | RegOp::New
-        | RegOp::NewSpread
-        | RegOp::SuperCall
-        | RegOp::SuperCallSpread
-        | RegOp::NewFunction
-        | RegOp::NewClass
-        | RegOp::BeginClass
-        | RegOp::DefineClassElement
-        | RegOp::FinishClass
-        | RegOp::SuperGet
-        | RegOp::SuperReference
-        | RegOp::SuperGetComputed
-        | RegOp::SuperSet
-        | RegOp::SuperSetComputed
-        | RegOp::SuperMethod
-        | RegOp::SuperMethodComputed
-        | RegOp::Typeof
-        | RegOp::ToString
-        | RegOp::ToPropertyKey
-        | RegOp::ToPropertyKeyForAccess
-        | RegOp::ToNumeric
-        | RegOp::Update
-        | RegOp::BinaryGlobal
-        | RegOp::Jump
-        | RegOp::JumpIfFalse
-        | RegOp::JumpIfTrue
-        | RegOp::JumpIfNotNullish
-        | RegOp::CompareJumpFalse
-        | RegOp::CmpLtJumpFalse
-        | RegOp::CompareConstJumpFalse
-        | RegOp::CmpConstStrictEqJumpFalse
-        | RegOp::CompareGlobalConstJumpFalse
-        | RegOp::AbruptJump
-        | RegOp::FreshIterationScope
-        | RegOp::EnterTry
-        | RegOp::ExitTry
-        | RegOp::EndFinally
-        | RegOp::Return
-        | RegOp::Throw
-        | RegOp::ThrowReferenceError
-        | RegOp::FunctionPrologueEnd
-        | RegOp::Yield
-        | RegOp::Await
-        | RegOp::YieldDelegate
-        | RegOp::ImportCall
-        | RegOp::ImportMeta
-        | RegOp::Unreachable => u16::from(inst.flags),
+        DiversityKind::GetMethodNamed => u16::from(inst.flags) | (u16::from(inst.b == NO_REG) << 8),
+        DiversityKind::Default => u16::from(inst.flags),
     };
     (u16::from(is_static) << 15) | shape
 }
@@ -344,172 +228,53 @@ pub(super) fn executed_path_signature(inst: RegInst) -> u16 {
 /// `fast_assign_slot_hot` when assigning a local).
 pub(super) fn withhold_cost(inst: RegInst) -> u8 {
     const COLD_BRANCH_COST: u8 = 1;
-    match inst.op {
-        RegOp::LoadLocal | RegOp::StoreConstLocal | RegOp::UpdateLocal => COLD_BRANCH_COST + 1,
-        RegOp::StoreLocal | RegOp::AssignLocal => {
+    match reg_op_meta(inst.op).diversity {
+        DiversityKind::LoadOrStoreConstLocal | DiversityKind::UpdateLocal => COLD_BRANCH_COST + 1,
+        DiversityKind::StoreOrAssignLocal => {
             COLD_BRANCH_COST + 1 + u8::from((inst.flags & FLAG_SRC_LOCAL) != 0)
         }
-        RegOp::Add | RegOp::Sub | RegOp::Mul | RegOp::Binary => {
+        DiversityKind::SpecBin | DiversityKind::Binary => {
             let reads_any_local = (inst.flags & (FLAG_BIN_LHS_LOCAL | FLAG_BIN_RHS_LOCAL)) != 0;
             let assigns_local = (inst.flags & FLAG_BIN_ASSIGN_DST) != 0;
             COLD_BRANCH_COST + u8::from(reads_any_local) + u8::from(assigns_local)
         }
-        RegOp::AddConst | RegOp::StrictEqConst | RegOp::BinaryConst => {
+        DiversityKind::SpecBinConst | DiversityKind::StrictEqConst | DiversityKind::BinaryConst => {
             COLD_BRANCH_COST
                 + u8::from((inst.flags & FLAG_BIN_LHS_LOCAL) != 0)
                 + u8::from((inst.flags & FLAG_BIN_ASSIGN_DST) != 0)
         }
-        RegOp::Unary => {
+        DiversityKind::Unary => {
             COLD_BRANCH_COST
                 + u8::from((inst.flags & FLAG_UNARY_SRC_LOCAL) != 0)
                 + u8::from((inst.flags & FLAG_DST_ASSIGN_LOCAL) != 0)
         }
-        RegOp::GetPropNamed | RegOp::GetPropIndex => {
+        DiversityKind::GetPropNamedOrIndex => {
             COLD_BRANCH_COST
                 + u8::from(inst.b == NO_REG)
                 + u8::from((inst.flags & FLAG_DST_ASSIGN_LOCAL) != 0)
         }
-        RegOp::GetThisPropNamed => {
+        DiversityKind::GetThisPropNamed => {
             COLD_BRANCH_COST + u8::from((inst.flags & FLAG_DST_ASSIGN_LOCAL) != 0)
         }
-        RegOp::GetProp => {
+        DiversityKind::GetProp => {
             let reads_any_local = (inst.flags & (FLAG_GET_OBJ_LOCAL | FLAG_GET_KEY_LOCAL)) != 0;
             let assigns_local = (inst.flags & FLAG_GET_ASSIGN_DST) != 0;
             COLD_BRANCH_COST + u8::from(reads_any_local) + u8::from(assigns_local)
         }
-        RegOp::SetProp => {
+        DiversityKind::SetProp => {
             let reads_any_local =
                 (inst.flags & (FLAG_SET_OBJ_LOCAL | FLAG_SET_KEY_LOCAL | FLAG_SET_VAL_LOCAL)) != 0;
             COLD_BRANCH_COST + u8::from(reads_any_local)
         }
-        RegOp::SetPropNamed | RegOp::SetPropIndex => {
+        DiversityKind::SetPropNamedOrIndex => {
             COLD_BRANCH_COST
                 + u8::from((inst.flags & FLAG_SET_NAMED_OBJ_LOCAL) != 0)
                 + u8::from((inst.flags & FLAG_SET_NAMED_VAL_LOCAL) != 0)
         }
-        RegOp::RequireObjectCoercible => {
+        DiversityKind::RequireObjectCoercible => {
             COLD_BRANCH_COST + u8::from((inst.flags & FLAG_SRC_LOCAL) != 0)
         }
-        // Exhaustive list of all remaining `RegOp`s: jump/terminator ops
-        // excluded by `breaks_uninterrupted_trajectory` (even if stampable) and
-        // all non-stampable ops return `u8::MAX`. Adding a new `RegOp` is a
-        // compile error until priced here.
-        RegOp::CmpLtJumpFalse
-        | RegOp::CmpConstStrictEqJumpFalse
-        | RegOp::JumpIfFalse
-        | RegOp::JumpIfTrue
-        | RegOp::JumpIfNotNullish
-        | RegOp::Return
-        | RegOp::BindingBoundary
-        | RegOp::LoadConst
-        | RegOp::Dup
-        | RegOp::ClearReg
-        | RegOp::LoadLocalOrUndefined
-        | RegOp::ClearLocal
-        | RegOp::LoadThis
-        | RegOp::GetThisMethodNamed
-        | RegOp::LoadNewTarget
-        | RegOp::LoadRestArguments
-        | RegOp::AppendStringLiteralLocal
-        | RegOp::AppendStringLiteralGlobal
-        | RegOp::DefineGlobalVar
-        | RegOp::LoadGlobal
-        | RegOp::StoreGlobalStrict
-        | RegOp::StoreGlobalSloppy
-        | RegOp::StoreLocalOrGlobalSloppy
-        | RegOp::UpdateGlobal
-        | RegOp::TypeofGlobal
-        | RegOp::DeleteIdent
-        | RegOp::EnterWith
-        | RegOp::ExitWith
-        | RegOp::LoadIdentWith
-        | RegOp::ResolveIdentWith
-        | RegOp::LoadResolvedIdentWith
-        | RegOp::StoreIdentWith
-        | RegOp::StoreResolvedIdentWith
-        | RegOp::TypeofIdentWith
-        | RegOp::DeleteIdentWith
-        | RegOp::NewArray
-        | RegOp::NewConstArray
-        | RegOp::ExtendArray
-        | RegOp::NewTemplateObject
-        | RegOp::NewRegExp
-        | RegOp::NewObjectLiteral
-        | RegOp::NewObjectDataLiteral
-        | RegOp::EnterDisposableScope
-        | RegOp::RegisterDisposable
-        | RegOp::RegisterAsyncDisposable
-        | RegOp::DisposeScope
-        | RegOp::DisposeAsyncStep
-        | RegOp::DisposeAsyncRejected
-        | RegOp::SetComputedFunctionName
-        | RegOp::DefineObjectProperty
-        | RegOp::CopyObjectSpread
-        | RegOp::EnumerateKeys
-        | RegOp::ForInKeyIsEnumerable
-        | RegOp::GetMethodNamed
-        | RegOp::GetPrivate
-        | RegOp::SetPrivate
-        | RegOp::PrivateIn
-        | RegOp::DeleteProp
-        | RegOp::GetIterator
-        | RegOp::GetAsyncIterator
-        | RegOp::AsyncIteratorComplete
-        | RegOp::IteratorStep
-        | RegOp::IteratorRest
-        | RegOp::IteratorClose
-        | RegOp::ObjectRestExcluding
-        | RegOp::RequireCallable
-        | RegOp::Call
-        | RegOp::CallLocal
-        | RegOp::CallGlobal
-        | RegOp::CallDirectEval
-        | RegOp::CallSpread
-        | RegOp::CallDirectEvalSpread
-        | RegOp::CallResolved
-        | RegOp::CallResolvedGuardedMathUnary
-        | RegOp::CallResolvedSpread
-        | RegOp::New
-        | RegOp::NewSpread
-        | RegOp::SuperCall
-        | RegOp::SuperCallSpread
-        | RegOp::NewFunction
-        | RegOp::NewClass
-        | RegOp::BeginClass
-        | RegOp::DefineClassElement
-        | RegOp::FinishClass
-        | RegOp::SuperGet
-        | RegOp::SuperReference
-        | RegOp::SuperGetComputed
-        | RegOp::SuperSet
-        | RegOp::SuperSetComputed
-        | RegOp::SuperMethod
-        | RegOp::SuperMethodComputed
-        | RegOp::Typeof
-        | RegOp::ToString
-        | RegOp::ToPropertyKey
-        | RegOp::ToPropertyKeyForAccess
-        | RegOp::ToNumeric
-        | RegOp::Update
-        | RegOp::BinaryGlobal
-        | RegOp::Jump
-        | RegOp::CompareJumpFalse
-        | RegOp::CompareConstJumpFalse
-        | RegOp::CompareGlobalConstJumpFalse
-        | RegOp::AbruptJump
-        | RegOp::FreshIterationScope
-        | RegOp::EnterTry
-        | RegOp::ExitTry
-        | RegOp::EndFinally
-        | RegOp::Throw
-        | RegOp::ThrowReferenceError
-        | RegOp::FunctionPrologueEnd
-        | RegOp::Yield
-        | RegOp::Await
-        | RegOp::YieldDelegate
-        | RegOp::ImportCall
-        | RegOp::ImportMeta
-        | RegOp::Unreachable => u8::MAX,
+        DiversityKind::Default | DiversityKind::GetMethodNamed => u8::MAX,
     }
 }
 
