@@ -1,9 +1,9 @@
 use std::collections::HashMap;
 
+use crate::builtins::install::{BuiltinMethod, install_global_binding, install_object_methods};
 use crate::typed_array::codec::{self, ElementCodec};
 use crate::{
-    Function, NativeFunction, ObjectRef, RuntimeError, Value, symbol, to_number_with_env,
-    typed_array,
+    NativeFunction, ObjectRef, RuntimeError, Value, symbol, to_number_with_env, typed_array,
 };
 
 #[derive(Clone, Copy)]
@@ -16,6 +16,24 @@ pub(crate) enum AtomicOp {
     Xor,
 }
 
+const ATOMICS_METHODS: &[BuiltinMethod] = &[
+    BuiltinMethod::new("add", 3, NativeFunction::AtomicsAdd),
+    BuiltinMethod::new("and", 3, NativeFunction::AtomicsAnd),
+    BuiltinMethod::new("compareExchange", 4, NativeFunction::AtomicsCompareExchange),
+    BuiltinMethod::new("exchange", 3, NativeFunction::AtomicsExchange),
+    BuiltinMethod::new("isLockFree", 1, NativeFunction::AtomicsIsLockFree),
+    BuiltinMethod::new("load", 2, NativeFunction::AtomicsLoad),
+    BuiltinMethod::new("notify", 3, NativeFunction::AtomicsNotify),
+    BuiltinMethod::new("or", 3, NativeFunction::AtomicsOr),
+    BuiltinMethod::new("pause", 0, NativeFunction::AtomicsPause),
+    BuiltinMethod::new("store", 3, NativeFunction::AtomicsStore),
+    BuiltinMethod::new("sub", 3, NativeFunction::AtomicsSub),
+    BuiltinMethod::new("wait", 4, NativeFunction::AtomicsWait),
+    BuiltinMethod::new("xor", 3, NativeFunction::AtomicsXor),
+];
+
+#[cold]
+#[inline(never)]
 pub(crate) fn install_atomics(
     env: &mut crate::context::Context<'_>,
     global_this: &Value,
@@ -25,38 +43,8 @@ pub(crate) fn install_atomics(
         ObjectRef::with_prototype(HashMap::new(), Some(object_prototype), env.realm().atoms());
     atomics.set_to_string_tag("Atomics");
     symbol::define_well_known_to_string_tag(env, &atomics, "Atomics");
-    for (name, length, native) in [
-        ("add", 3, NativeFunction::AtomicsAdd),
-        ("and", 3, NativeFunction::AtomicsAnd),
-        ("compareExchange", 4, NativeFunction::AtomicsCompareExchange),
-        ("exchange", 3, NativeFunction::AtomicsExchange),
-        ("isLockFree", 1, NativeFunction::AtomicsIsLockFree),
-        ("load", 2, NativeFunction::AtomicsLoad),
-        ("notify", 3, NativeFunction::AtomicsNotify),
-        ("or", 3, NativeFunction::AtomicsOr),
-        ("pause", 0, NativeFunction::AtomicsPause),
-        ("store", 3, NativeFunction::AtomicsStore),
-        ("sub", 3, NativeFunction::AtomicsSub),
-        ("wait", 4, NativeFunction::AtomicsWait),
-        ("xor", 3, NativeFunction::AtomicsXor),
-    ] {
-        atomics.define_non_enumerable(
-            name.to_owned(),
-            Value::function(Function::new_native(
-                Some(name),
-                length,
-                native,
-                false,
-                env.realm(),
-            )),
-        );
-    }
-
-    let value = Value::object(atomics);
-    env.insert_realm("Atomics".to_owned(), value.clone());
-    if let crate::ValueView::Object(global_object) = global_this.view() {
-        global_object.define_non_enumerable("Atomics".to_owned(), value);
-    }
+    install_object_methods(&atomics, ATOMICS_METHODS, env.realm());
+    install_global_binding(env, global_this, "Atomics", Value::object(atomics));
 }
 
 pub(crate) fn native_atomics_is_lock_free(

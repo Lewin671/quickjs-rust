@@ -8,7 +8,7 @@ pub(crate) fn new_is_html_dda_function(
     realm: &crate::function::Realm,
     _domain: &crate::property::atom::AtomDomain,
 ) -> Function {
-    Function::new_native(
+    Function::new_native_static(
         Some("[[IsHTMLDDA]]"),
         0,
         NativeFunction::IsHtmlDda,

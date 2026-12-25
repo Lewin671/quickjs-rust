@@ -1,8 +1,11 @@
+use crate::builtins::install::{
+    BuiltinMethod, install_function_methods_with_extras, install_global_binding,
+};
 use crate::function::NativeCaptures;
 use std::collections::HashMap;
 
 use crate::JsString;
-use crate::reflect::ordinary_set;
+use crate::property::ordinary_set;
 use crate::value::JsStringBuilder;
 use crate::{
     ArrayRef, Function, NativeFunction, ObjectRef, Property, PropertyKey, RuntimeError, Value,
@@ -35,83 +38,123 @@ pub(crate) use symbol_search::native_regexp_prototype_search;
 pub(crate) use symbol_split::native_regexp_prototype_split;
 pub(crate) use validation::validate_regexp_init as validate_regexp_literal;
 
+const REGEXP_PROTOTYPE_METHODS: &[BuiltinMethod] = &[
+    BuiltinMethod::new("toString", 0, NativeFunction::RegExpPrototypeToString),
+    BuiltinMethod::new("compile", 2, NativeFunction::RegExpPrototypeCompile),
+    BuiltinMethod::new("exec", 1, NativeFunction::RegExpPrototypeExec),
+    BuiltinMethod::new("test", 1, NativeFunction::RegExpPrototypeTest),
+];
+
+const REGEXP_PROTOTYPE_ACCESSORS: &[(&str, &str, NativeFunction)] = &[
+    (
+        "source",
+        "get source",
+        NativeFunction::RegExpPrototypeSource,
+    ),
+    ("flags", "get flags", NativeFunction::RegExpPrototypeFlags),
+    (
+        "global",
+        "get global",
+        NativeFunction::RegExpPrototypeGlobal,
+    ),
+    (
+        "dotAll",
+        "get dotAll",
+        NativeFunction::RegExpPrototypeDotAll,
+    ),
+    (
+        "ignoreCase",
+        "get ignoreCase",
+        NativeFunction::RegExpPrototypeIgnoreCase,
+    ),
+    (
+        "multiline",
+        "get multiline",
+        NativeFunction::RegExpPrototypeMultiline,
+    ),
+    (
+        "sticky",
+        "get sticky",
+        NativeFunction::RegExpPrototypeSticky,
+    ),
+    (
+        "unicode",
+        "get unicode",
+        NativeFunction::RegExpPrototypeUnicode,
+    ),
+    (
+        "hasIndices",
+        "get hasIndices",
+        NativeFunction::RegExpPrototypeHasIndices,
+    ),
+    (
+        "unicodeSets",
+        "get unicodeSets",
+        NativeFunction::RegExpPrototypeUnicodeSets,
+    ),
+];
+
+const REGEXP_STATIC_METHODS: &[BuiltinMethod] = &[BuiltinMethod::new(
+    "escape",
+    1,
+    NativeFunction::RegExpEscape,
+)];
+
+#[cold]
+#[inline(never)]
 pub(crate) fn install_regexp(
     env: &mut crate::context::Context<'_>,
     global_this: &Value,
     object_prototype: ObjectRef,
 ) {
+    let realm = env.realm();
     let regexp_prototype =
-        ObjectRef::with_prototype(HashMap::new(), Some(object_prototype), env.realm().atoms());
+        ObjectRef::with_prototype(HashMap::new(), Some(object_prototype), realm.atoms());
     regexp_prototype.set_to_string_tag("RegExp");
 
     let regexp_function =
-        Function::new_native(Some("RegExp"), 2, NativeFunction::RegExp, true, env.realm());
-    regexp_function.define_property(
-        "escape".to_owned(),
-        Property::non_enumerable(Value::function(Function::new_native(
-            Some("escape"),
-            1,
-            NativeFunction::RegExpEscape,
-            false,
-            env.realm(),
-        ))),
-    );
-    regexp_prototype.define_non_enumerable(
-        "constructor".to_owned(),
-        Value::function(regexp_function.clone()),
-    );
-    env.realm().initialize_constructor_prototype(
+        Function::new_native_without_prototype("RegExp", 2, NativeFunction::RegExp, realm);
+    realm.initialize_constructor_prototype(
         crate::context::ConstructorIntrinsic::RegExp,
         regexp_prototype.clone(),
     );
-    env.realm().initialize_intrinsic_constructor(
+    realm.initialize_intrinsic_constructor(
         crate::context::IntrinsicConstructor::RegExp,
         regexp_function.clone(),
     );
-    regexp_prototype.define_non_enumerable(
-        "toString".to_owned(),
-        Value::function(Function::new_native(
-            Some("toString"),
-            0,
-            NativeFunction::RegExpPrototypeToString,
-            false,
-            env.realm(),
-        )),
-    );
-    regexp_prototype.define_non_enumerable(
-        "compile".to_owned(),
-        Value::function(Function::new_native(
-            Some("compile"),
-            2,
-            NativeFunction::RegExpPrototypeCompile,
-            false,
-            env.realm(),
-        )),
-    );
-    regexp_prototype.define_non_enumerable(
-        "exec".to_owned(),
-        Value::function(Function::new_native(
-            Some("exec"),
-            1,
-            NativeFunction::RegExpPrototypeExec,
-            false,
-            env.realm(),
-        )),
-    );
-    regexp_prototype.define_non_enumerable(
-        "test".to_owned(),
-        Value::function(Function::new_native(
-            Some("test"),
-            1,
-            NativeFunction::RegExpPrototypeTest,
-            false,
-            env.realm(),
-        )),
-    );
+
+    let mut proto_entries =
+        Vec::with_capacity(1 + REGEXP_PROTOTYPE_METHODS.len() + REGEXP_PROTOTYPE_ACCESSORS.len());
+    proto_entries.push((
+        "constructor",
+        Property::non_enumerable(Value::function(regexp_function.clone())),
+    ));
+    for method in REGEXP_PROTOTYPE_METHODS {
+        proto_entries.push((
+            method.name,
+            Property::non_enumerable(Value::function(Function::new_native_static(
+                Some(method.name),
+                usize::from(method.length),
+                method.native,
+                false,
+                realm,
+            ))),
+        ));
+    }
+    for &(name, getter_name, native) in REGEXP_PROTOTYPE_ACCESSORS {
+        let mut getter = Function::new_native_static(Some(getter_name), 0, native, false, realm);
+        getter.set_native_captures(NativeCaptures::RegExpPrototype(regexp_prototype.clone()));
+        proto_entries.push((
+            name,
+            Property::accessor(Some(Value::function(getter)), None, false, true),
+        ));
+    }
+    regexp_prototype.define_builtin_properties(proto_entries);
+
     if let Some(symbol) = symbol::search_symbol(env) {
         regexp_prototype.define_symbol_property(
             symbol,
-            Property::non_enumerable(Value::function(Function::new_native(
+            Property::non_enumerable(Value::function(Function::new_native_static(
                 Some("[Symbol.search]"),
                 1,
                 NativeFunction::RegExpPrototypeSearch,
@@ -124,102 +167,19 @@ pub(crate) fn install_regexp(
     match_all::install_regexp_prototype_match_all(env, &regexp_prototype);
     symbol_replace::install_regexp_prototype_replace(env, &regexp_prototype);
     symbol_split::install_regexp_prototype_split(env, &regexp_prototype);
-    define_regexp_accessor(
+
+    install_function_methods_with_extras(
+        &regexp_function,
+        vec![(
+            "prototype",
+            Property::fixed_non_enumerable(Value::object(regexp_prototype)),
+        )],
+        REGEXP_STATIC_METHODS,
+        Vec::new(),
         env.realm(),
-        global_this,
-        &regexp_prototype,
-        "source",
-        NativeFunction::RegExpPrototypeSource,
-    );
-    define_regexp_accessor(
-        env.realm(),
-        global_this,
-        &regexp_prototype,
-        "flags",
-        NativeFunction::RegExpPrototypeFlags,
-    );
-    define_regexp_accessor(
-        env.realm(),
-        global_this,
-        &regexp_prototype,
-        "global",
-        NativeFunction::RegExpPrototypeGlobal,
-    );
-    define_regexp_accessor(
-        env.realm(),
-        global_this,
-        &regexp_prototype,
-        "dotAll",
-        NativeFunction::RegExpPrototypeDotAll,
-    );
-    define_regexp_accessor(
-        env.realm(),
-        global_this,
-        &regexp_prototype,
-        "ignoreCase",
-        NativeFunction::RegExpPrototypeIgnoreCase,
-    );
-    define_regexp_accessor(
-        env.realm(),
-        global_this,
-        &regexp_prototype,
-        "multiline",
-        NativeFunction::RegExpPrototypeMultiline,
-    );
-    define_regexp_accessor(
-        env.realm(),
-        global_this,
-        &regexp_prototype,
-        "sticky",
-        NativeFunction::RegExpPrototypeSticky,
-    );
-    define_regexp_accessor(
-        env.realm(),
-        global_this,
-        &regexp_prototype,
-        "unicode",
-        NativeFunction::RegExpPrototypeUnicode,
-    );
-    define_regexp_accessor(
-        env.realm(),
-        global_this,
-        &regexp_prototype,
-        "hasIndices",
-        NativeFunction::RegExpPrototypeHasIndices,
-    );
-    define_regexp_accessor(
-        env.realm(),
-        global_this,
-        &regexp_prototype,
-        "unicodeSets",
-        NativeFunction::RegExpPrototypeUnicodeSets,
-    );
-    regexp_function.define_property(
-        "prototype".to_owned(),
-        Property::fixed_non_enumerable(Value::object(regexp_prototype)),
     );
     symbol::define_species_accessor(env, &regexp_function);
-
-    let regexp_value = Value::function(regexp_function);
-    env.insert_realm("RegExp".to_owned(), regexp_value.clone());
-    if let crate::ValueView::Object(global_object) = global_this.view() {
-        global_object.define_non_enumerable("RegExp".to_owned(), regexp_value);
-    }
-}
-
-fn define_regexp_accessor(
-    realm: &crate::function::Realm,
-    _global_this: &Value,
-    prototype: &ObjectRef,
-    name: &str,
-    native: NativeFunction,
-) {
-    let mut getter = Function::new_native(Some(&format!("get {name}")), 0, native, false, realm);
-    getter.set_native_captures(NativeCaptures::RegExpPrototype(prototype.clone()));
-    prototype.define_property(
-        name.to_owned(),
-        Property::accessor(Some(Value::function(getter)), None, false, true),
-    );
+    install_global_binding(env, global_this, "RegExp", Value::function(regexp_function));
 }
 
 pub(crate) fn native_regexp(

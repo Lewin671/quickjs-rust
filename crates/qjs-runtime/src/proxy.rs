@@ -272,19 +272,18 @@ impl ProxyRef {
     }
 }
 
+#[cold]
+#[inline(never)]
 pub(crate) fn install_proxy(
     env: &mut crate::context::Context<'_>,
     global_this: &Value,
     _object_prototype: ObjectRef,
 ) {
     let proxy_function =
-        Function::new_native(Some("Proxy"), 2, NativeFunction::Proxy, true, env.realm());
-    // `Proxy` is constructable but exposes no own `prototype`; the generic
-    // native builder adds a (now non-configurable) one, so remove it directly.
-    proxy_function.remove_own_property_unchecked("prototype");
-    proxy_function.define_property(
-        "revocable".to_owned(),
-        Property::non_enumerable(Value::function(Function::new_native(
+        Function::new_native_without_prototype("Proxy", 2, NativeFunction::Proxy, env.realm());
+    proxy_function.define_property_str(
+        "revocable",
+        Property::non_enumerable(Value::function(Function::new_native_static(
             Some("revocable"),
             2,
             NativeFunction::ProxyRevocable,
@@ -292,11 +291,12 @@ pub(crate) fn install_proxy(
             env.realm(),
         ))),
     );
-    let proxy_value = Value::function(proxy_function);
-    env.insert_realm("Proxy".to_owned(), proxy_value.clone());
-    if let crate::ValueView::Object(global_object) = global_this.view() {
-        global_object.define_non_enumerable("Proxy".to_owned(), proxy_value);
-    }
+    crate::builtins::install::install_global_binding(
+        env,
+        global_this,
+        "Proxy",
+        Value::function(proxy_function),
+    );
 }
 
 fn proxy_target_and_handler(argument_values: &[Value]) -> Result<(Value, Value), RuntimeError> {

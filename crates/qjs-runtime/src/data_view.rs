@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use crate::builtins::install::{BuiltinMethod, install_global_binding};
 use crate::typed_array::codec::{self, ElementCodec};
 use crate::value::{DataViewSlots, FIXED_BACKING_HEADER_LEN};
 use crate::{
@@ -7,102 +8,120 @@ use crate::{
     to_number_with_env,
 };
 
+const DATA_VIEW_PROTOTYPE_ACCESSORS: &[(&str, &str, NativeFunction)] = &[
+    (
+        "buffer",
+        "get buffer",
+        NativeFunction::DataViewPrototypeBuffer,
+    ),
+    (
+        "byteLength",
+        "get byteLength",
+        NativeFunction::DataViewPrototypeByteLength,
+    ),
+    (
+        "byteOffset",
+        "get byteOffset",
+        NativeFunction::DataViewPrototypeByteOffset,
+    ),
+];
+
+const DATA_VIEW_PROTOTYPE_METHODS: &[BuiltinMethod] = &[
+    BuiltinMethod::new("getInt8", 1, NativeFunction::DataViewPrototypeGetInt8),
+    BuiltinMethod::new("getUint8", 1, NativeFunction::DataViewPrototypeGetUint8),
+    BuiltinMethod::new("getInt16", 1, NativeFunction::DataViewPrototypeGetInt16),
+    BuiltinMethod::new("getUint16", 1, NativeFunction::DataViewPrototypeGetUint16),
+    BuiltinMethod::new("getInt32", 1, NativeFunction::DataViewPrototypeGetInt32),
+    BuiltinMethod::new("getUint32", 1, NativeFunction::DataViewPrototypeGetUint32),
+    BuiltinMethod::new("getFloat16", 1, NativeFunction::DataViewPrototypeGetFloat16),
+    BuiltinMethod::new("getFloat32", 1, NativeFunction::DataViewPrototypeGetFloat32),
+    BuiltinMethod::new("getFloat64", 1, NativeFunction::DataViewPrototypeGetFloat64),
+    BuiltinMethod::new(
+        "getBigInt64",
+        1,
+        NativeFunction::DataViewPrototypeGetBigInt64,
+    ),
+    BuiltinMethod::new(
+        "getBigUint64",
+        1,
+        NativeFunction::DataViewPrototypeGetBigUint64,
+    ),
+    BuiltinMethod::new("setInt8", 2, NativeFunction::DataViewPrototypeSetInt8),
+    BuiltinMethod::new("setUint8", 2, NativeFunction::DataViewPrototypeSetUint8),
+    BuiltinMethod::new("setInt16", 2, NativeFunction::DataViewPrototypeSetInt16),
+    BuiltinMethod::new("setUint16", 2, NativeFunction::DataViewPrototypeSetUint16),
+    BuiltinMethod::new("setInt32", 2, NativeFunction::DataViewPrototypeSetInt32),
+    BuiltinMethod::new("setUint32", 2, NativeFunction::DataViewPrototypeSetUint32),
+    BuiltinMethod::new("setFloat16", 2, NativeFunction::DataViewPrototypeSetFloat16),
+    BuiltinMethod::new("setFloat32", 2, NativeFunction::DataViewPrototypeSetFloat32),
+    BuiltinMethod::new("setFloat64", 2, NativeFunction::DataViewPrototypeSetFloat64),
+    BuiltinMethod::new(
+        "setBigInt64",
+        2,
+        NativeFunction::DataViewPrototypeSetBigInt64,
+    ),
+    BuiltinMethod::new(
+        "setBigUint64",
+        2,
+        NativeFunction::DataViewPrototypeSetBigUint64,
+    ),
+];
+
+#[cold]
+#[inline(never)]
 pub(crate) fn install_data_view(
     env: &mut crate::context::Context<'_>,
     global_this: &Value,
     object_prototype: ObjectRef,
 ) {
+    let realm = env.realm();
     let prototype =
-        ObjectRef::with_prototype(HashMap::new(), Some(object_prototype), env.realm().atoms());
-
-    let constructor = Function::new_native(
-        Some("DataView"),
+        ObjectRef::with_prototype(HashMap::new(), Some(object_prototype), realm.atoms());
+    let constructor = Function::new_native_constructor_with_prototype(
+        "DataView",
         1,
         NativeFunction::DataView,
-        true,
-        env.realm(),
-    );
-    prototype.define_non_enumerable(
-        "constructor".to_owned(),
-        Value::function(constructor.clone()),
+        Property::fixed_non_enumerable(Value::object(prototype.clone())),
+        realm,
     );
 
-    // Accessors: buffer / byteLength / byteOffset (no setters, configurable).
-    for (name, native) in [
-        ("buffer", NativeFunction::DataViewPrototypeBuffer),
-        ("byteLength", NativeFunction::DataViewPrototypeByteLength),
-        ("byteOffset", NativeFunction::DataViewPrototypeByteOffset),
-    ] {
-        prototype.define_property(
-            name.to_owned(),
+    let mut proto_entries = Vec::with_capacity(
+        1 + DATA_VIEW_PROTOTYPE_ACCESSORS.len() + DATA_VIEW_PROTOTYPE_METHODS.len(),
+    );
+    proto_entries.push((
+        "constructor",
+        Property::non_enumerable(Value::function(constructor.clone())),
+    ));
+    for &(name, getter_name, native) in DATA_VIEW_PROTOTYPE_ACCESSORS {
+        proto_entries.push((
+            name,
             Property::accessor(
-                Some(Value::function(Function::new_native(
-                    Some(&format!("get {name}")),
+                Some(Value::function(Function::new_native_static(
+                    Some(getter_name),
                     0,
                     native,
                     false,
-                    env.realm(),
+                    realm,
                 ))),
                 None,
                 false,
                 true,
             ),
-        );
+        ));
     }
-
-    // get*/set* methods. The getters take 1 declared argument (byteOffset);
-    // the setters take 2 (byteOffset, value).
-    for (name, length, native) in [
-        ("getInt8", 1, NativeFunction::DataViewPrototypeGetInt8),
-        ("getUint8", 1, NativeFunction::DataViewPrototypeGetUint8),
-        ("getInt16", 1, NativeFunction::DataViewPrototypeGetInt16),
-        ("getUint16", 1, NativeFunction::DataViewPrototypeGetUint16),
-        ("getInt32", 1, NativeFunction::DataViewPrototypeGetInt32),
-        ("getUint32", 1, NativeFunction::DataViewPrototypeGetUint32),
-        ("getFloat16", 1, NativeFunction::DataViewPrototypeGetFloat16),
-        ("getFloat32", 1, NativeFunction::DataViewPrototypeGetFloat32),
-        ("getFloat64", 1, NativeFunction::DataViewPrototypeGetFloat64),
-        (
-            "getBigInt64",
-            1,
-            NativeFunction::DataViewPrototypeGetBigInt64,
-        ),
-        (
-            "getBigUint64",
-            1,
-            NativeFunction::DataViewPrototypeGetBigUint64,
-        ),
-        ("setInt8", 2, NativeFunction::DataViewPrototypeSetInt8),
-        ("setUint8", 2, NativeFunction::DataViewPrototypeSetUint8),
-        ("setInt16", 2, NativeFunction::DataViewPrototypeSetInt16),
-        ("setUint16", 2, NativeFunction::DataViewPrototypeSetUint16),
-        ("setInt32", 2, NativeFunction::DataViewPrototypeSetInt32),
-        ("setUint32", 2, NativeFunction::DataViewPrototypeSetUint32),
-        ("setFloat16", 2, NativeFunction::DataViewPrototypeSetFloat16),
-        ("setFloat32", 2, NativeFunction::DataViewPrototypeSetFloat32),
-        ("setFloat64", 2, NativeFunction::DataViewPrototypeSetFloat64),
-        (
-            "setBigInt64",
-            2,
-            NativeFunction::DataViewPrototypeSetBigInt64,
-        ),
-        (
-            "setBigUint64",
-            2,
-            NativeFunction::DataViewPrototypeSetBigUint64,
-        ),
-    ] {
-        prototype.define_non_enumerable(
-            name.to_owned(),
-            Value::function(Function::new_native(
-                Some(name),
-                length,
-                native,
+    for method in DATA_VIEW_PROTOTYPE_METHODS {
+        proto_entries.push((
+            method.name,
+            Property::non_enumerable(Value::function(Function::new_native_static(
+                Some(method.name),
+                usize::from(method.length),
+                method.native,
                 false,
-                env.realm(),
-            )),
-        );
+                realm,
+            ))),
+        ));
     }
+    prototype.define_builtin_properties(proto_entries);
 
     // %DataView.prototype%[Symbol.toStringTag] is a plain data property
     // { value: "DataView", writable: false, enumerable: false, configurable: true }.
@@ -110,18 +129,9 @@ pub(crate) fn install_data_view(
 
     env.realm().initialize_constructor_prototype(
         crate::context::ConstructorIntrinsic::DataView,
-        prototype.clone(),
+        prototype,
     );
-    constructor.define_property(
-        "prototype".to_owned(),
-        Property::fixed_non_enumerable(Value::object(prototype)),
-    );
-
-    let value = Value::function(constructor);
-    env.insert_realm("DataView".to_owned(), value.clone());
-    if let crate::ValueView::Object(global_object) = global_this.view() {
-        global_object.define_non_enumerable("DataView".to_owned(), value);
-    }
+    install_global_binding(env, global_this, "DataView", Value::function(constructor));
 }
 
 /// `new DataView(buffer [, byteOffset [, byteLength]])` (ES2023 25.3.2.1).

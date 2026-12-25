@@ -385,6 +385,7 @@ impl Function {
         self.remove_own_js_property_unchecked(key);
         true
     }
+    #[cfg(test)]
     pub(crate) fn remove_own_property_unchecked(&self, key: &str) {
         self.prepare_prototype_slot_edit(key == "prototype");
         self.with_named_mut(|s| {

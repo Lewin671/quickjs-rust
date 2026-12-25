@@ -1,6 +1,9 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 
+use crate::builtins::install::{
+    BuiltinMethod, install_function_methods_with_extras, install_global_binding,
+};
 use crate::value::{FIXED_BACKING_DETACHED, FIXED_BACKING_HEADER_LEN, FixedBufferBacking};
 use crate::{
     Function, NativeFunction, ObjectRef, Property, PropertyKey, Prototype, RuntimeError, Value,
@@ -203,6 +206,114 @@ const TYPED_ARRAY_KINDS: [(&str, NativeFunction); 11] = [
     ("BigUint64Array", NativeFunction::BigUint64Array),
 ];
 
+const TYPED_ARRAY_STATIC_METHODS: &[BuiltinMethod] = &[
+    BuiltinMethod::new("from", 1, NativeFunction::TypedArrayFrom),
+    BuiltinMethod::new("of", 0, NativeFunction::TypedArrayOf),
+];
+
+const TYPED_ARRAY_PROTOTYPE_ACCESSORS: &[(&str, &str, NativeFunction)] = &[
+    (
+        "buffer",
+        "get buffer",
+        NativeFunction::TypedArrayPrototypeBuffer,
+    ),
+    (
+        "byteLength",
+        "get byteLength",
+        NativeFunction::TypedArrayPrototypeByteLength,
+    ),
+    (
+        "byteOffset",
+        "get byteOffset",
+        NativeFunction::TypedArrayPrototypeByteOffset,
+    ),
+    (
+        "length",
+        "get length",
+        NativeFunction::TypedArrayPrototypeLength,
+    ),
+];
+
+const TYPED_ARRAY_PROTOTYPE_METHODS: &[BuiltinMethod] = &[
+    BuiltinMethod::new("at", 1, NativeFunction::TypedArrayPrototypeAt),
+    BuiltinMethod::new("indexOf", 1, NativeFunction::TypedArrayPrototypeIndexOf),
+    BuiltinMethod::new(
+        "lastIndexOf",
+        1,
+        NativeFunction::TypedArrayPrototypeLastIndexOf,
+    ),
+    BuiltinMethod::new("includes", 1, NativeFunction::TypedArrayPrototypeIncludes),
+    BuiltinMethod::new("join", 1, NativeFunction::TypedArrayPrototypeJoin),
+    BuiltinMethod::new("keys", 0, NativeFunction::TypedArrayPrototypeKeys),
+    BuiltinMethod::new("values", 0, NativeFunction::TypedArrayPrototypeValues),
+    BuiltinMethod::new("entries", 0, NativeFunction::TypedArrayPrototypeEntries),
+    BuiltinMethod::new("forEach", 1, NativeFunction::TypedArrayPrototypeForEach),
+    BuiltinMethod::new("map", 1, NativeFunction::TypedArrayPrototypeMap),
+    BuiltinMethod::new("filter", 1, NativeFunction::TypedArrayPrototypeFilter),
+    BuiltinMethod::new("reduce", 1, NativeFunction::TypedArrayPrototypeReduce),
+    BuiltinMethod::new(
+        "reduceRight",
+        1,
+        NativeFunction::TypedArrayPrototypeReduceRight,
+    ),
+    BuiltinMethod::new("some", 1, NativeFunction::TypedArrayPrototypeSome),
+    BuiltinMethod::new("every", 1, NativeFunction::TypedArrayPrototypeEvery),
+    BuiltinMethod::new("find", 1, NativeFunction::TypedArrayPrototypeFind),
+    BuiltinMethod::new("findIndex", 1, NativeFunction::TypedArrayPrototypeFindIndex),
+    BuiltinMethod::new("findLast", 1, NativeFunction::TypedArrayPrototypeFindLast),
+    BuiltinMethod::new(
+        "findLastIndex",
+        1,
+        NativeFunction::TypedArrayPrototypeFindLastIndex,
+    ),
+    BuiltinMethod::new("slice", 2, NativeFunction::TypedArrayPrototypeSlice),
+    BuiltinMethod::new("subarray", 2, NativeFunction::TypedArrayPrototypeSubarray),
+    BuiltinMethod::new("toString", 0, NativeFunction::TypedArrayPrototypeToString),
+    BuiltinMethod::new(
+        "toLocaleString",
+        0,
+        NativeFunction::TypedArrayPrototypeToLocaleString,
+    ),
+    BuiltinMethod::new("set", 1, NativeFunction::TypedArrayPrototypeSet),
+    BuiltinMethod::new("fill", 1, NativeFunction::TypedArrayPrototypeFill),
+    BuiltinMethod::new(
+        "copyWithin",
+        2,
+        NativeFunction::TypedArrayPrototypeCopyWithin,
+    ),
+    BuiltinMethod::new("reverse", 0, NativeFunction::TypedArrayPrototypeReverse),
+    BuiltinMethod::new("sort", 1, NativeFunction::TypedArrayPrototypeSort),
+    BuiltinMethod::new(
+        "toReversed",
+        0,
+        NativeFunction::TypedArrayPrototypeToReversed,
+    ),
+    BuiltinMethod::new("toSorted", 1, NativeFunction::TypedArrayPrototypeToSorted),
+    BuiltinMethod::new("with", 2, NativeFunction::TypedArrayPrototypeWith),
+];
+
+const UINT8_ARRAY_PROTOTYPE_METHODS: &[BuiltinMethod] = &[
+    BuiltinMethod::new("toBase64", 0, NativeFunction::Uint8ArrayPrototypeToBase64),
+    BuiltinMethod::new(
+        "setFromBase64",
+        1,
+        NativeFunction::Uint8ArrayPrototypeSetFromBase64,
+    ),
+    BuiltinMethod::new("toHex", 0, NativeFunction::Uint8ArrayPrototypeToHex),
+    BuiltinMethod::new(
+        "setFromHex",
+        1,
+        NativeFunction::Uint8ArrayPrototypeSetFromHex,
+    ),
+];
+
+const UINT8_ARRAY_STATIC_METHODS: &[BuiltinMethod] = &[
+    BuiltinMethod::new("fromBase64", 1, NativeFunction::Uint8ArrayFromBase64),
+    BuiltinMethod::new("fromHex", 1, NativeFunction::Uint8ArrayFromHex),
+];
+
+#[cold]
+#[inline(never)]
 pub(crate) fn install_typed_arrays(
     env: &mut crate::context::Context<'_>,
     global_this: &Value,
@@ -210,35 +321,88 @@ pub(crate) fn install_typed_arrays(
 ) {
     // %TypedArray% intrinsic: the shared [[Prototype]] of every concrete
     // constructor, and the holder of %TypedArray.prototype%.
-    let typed_array_prototype = ObjectRef::with_prototype(
-        HashMap::new(),
-        Some(object_prototype.clone()),
-        env.realm().atoms(),
-    );
-    install_typed_array_prototype_accessors(env, &typed_array_prototype);
-    install_typed_array_prototype_methods(env, &typed_array_prototype);
+    let realm = env.realm();
+    let typed_array_prototype =
+        ObjectRef::with_prototype(HashMap::new(), Some(object_prototype), realm.atoms());
+    let typed_array_intrinsic =
+        Function::new_native_without_prototype("TypedArray", 0, NativeFunction::TypedArray, realm);
 
-    let typed_array_intrinsic = Function::new_native(
-        Some("TypedArray"),
-        0,
-        NativeFunction::TypedArray,
-        true,
-        env.realm(),
+    let mut proto_entries = Vec::with_capacity(
+        TYPED_ARRAY_PROTOTYPE_ACCESSORS.len() + TYPED_ARRAY_PROTOTYPE_METHODS.len() + 1,
     );
+    for &(name, getter_name, native) in TYPED_ARRAY_PROTOTYPE_ACCESSORS {
+        proto_entries.push((
+            name,
+            Property::accessor(
+                Some(Value::function(Function::new_native_static(
+                    Some(getter_name),
+                    0,
+                    native,
+                    false,
+                    realm,
+                ))),
+                None,
+                false,
+                true,
+            ),
+        ));
+    }
+    for method in TYPED_ARRAY_PROTOTYPE_METHODS {
+        proto_entries.push((
+            method.name,
+            Property::non_enumerable(Value::function(Function::new_native_static(
+                Some(method.name),
+                usize::from(method.length),
+                method.native,
+                false,
+                realm,
+            ))),
+        ));
+    }
+    proto_entries.push((
+        "constructor",
+        Property::non_enumerable(Value::function(typed_array_intrinsic.clone())),
+    ));
+    typed_array_prototype.define_builtin_properties(proto_entries);
+
+    // %TypedArray.prototype%[Symbol.toStringTag] is a configurable accessor with
+    // no setter that returns the constructor name for a branded receiver.
+    if let Some(symbol) = symbol::to_string_tag_symbol(env) {
+        typed_array_prototype.define_symbol_property(
+            symbol,
+            Property::accessor(
+                Some(Value::function(Function::new_native_static(
+                    Some("get [Symbol.toStringTag]"),
+                    0,
+                    NativeFunction::TypedArrayPrototypeToStringTag,
+                    false,
+                    env.realm(),
+                ))),
+                None,
+                false,
+                true,
+            ),
+        );
+    }
+    // %TypedArray.prototype%[Symbol.iterator] is the same function object as
+    // `values`.
+    symbol::define_well_known_iterator_alias(env, &typed_array_prototype, "values");
+
     env.realm().initialize_constructor_prototype(
         crate::context::ConstructorIntrinsic::TypedArray,
         typed_array_prototype.clone(),
     );
-    typed_array_intrinsic.define_property(
-        "prototype".to_owned(),
-        Property::fixed_non_enumerable(Value::object(typed_array_prototype.clone())),
-    );
-    typed_array_prototype.define_non_enumerable(
-        "constructor".to_owned(),
-        Value::function(typed_array_intrinsic.clone()),
+    install_function_methods_with_extras(
+        &typed_array_intrinsic,
+        vec![(
+            "prototype",
+            Property::fixed_non_enumerable(Value::object(typed_array_prototype.clone())),
+        )],
+        TYPED_ARRAY_STATIC_METHODS,
+        Vec::new(),
+        env.realm(),
     );
     symbol::define_species_accessor(env, &typed_array_intrinsic);
-    install_typed_array_static_methods(&typed_array_intrinsic);
 
     for (name, native) in TYPED_ARRAY_KINDS {
         install_typed_array_constructor(
@@ -255,6 +419,8 @@ pub(crate) fn install_typed_arrays(
 /// ES specifies `%TypedArray%.prototype.toString` as the same function object
 /// as `%Array.prototype.toString%`. Array is installed after TypedArray in this
 /// runtime, so the alias is patched once both prototypes exist.
+#[cold]
+#[inline(never)]
 pub(crate) fn alias_array_prototype_to_string(env: &mut crate::context::Context<'_>) {
     let Some(array_prototype) = env.realm().array_prototype() else {
         return;
@@ -268,275 +434,81 @@ pub(crate) fn alias_array_prototype_to_string(env: &mut crate::context::Context<
     else {
         return;
     };
-    typed_array_prototype.define_non_enumerable("toString".to_owned(), array_to_string.value);
+    typed_array_prototype.define_non_enumerable_str("toString", array_to_string.value);
 }
 
-/// Installs the `%TypedArray%.from` and `%TypedArray%.of` static methods on the
-/// shared intrinsic; concrete constructors inherit them through the function
-/// prototype chain.
-fn install_typed_array_static_methods(intrinsic: &Function) {
-    for (name, length, native) in [
-        ("from", 1, NativeFunction::TypedArrayFrom),
-        ("of", 0, NativeFunction::TypedArrayOf),
-    ] {
-        intrinsic.define_property(
-            name.to_owned(),
-            Property::non_enumerable(Value::function(Function::new_native(
-                Some(name),
-                length,
-                native,
-                false,
-                intrinsic.creation_realm(),
-            ))),
-        );
-    }
-}
-
-/// Installs `buffer`/`byteLength`/`byteOffset`/`length` accessors and the
-/// `Symbol.toStringTag` accessor on `%TypedArray.prototype%`.
-fn install_typed_array_prototype_accessors(
-    env: &crate::context::Context<'_>,
-    prototype: &ObjectRef,
-) {
-    for (name, native) in [
-        ("buffer", NativeFunction::TypedArrayPrototypeBuffer),
-        ("byteLength", NativeFunction::TypedArrayPrototypeByteLength),
-        ("byteOffset", NativeFunction::TypedArrayPrototypeByteOffset),
-        ("length", NativeFunction::TypedArrayPrototypeLength),
-    ] {
-        prototype.define_property(
-            name.to_owned(),
-            Property::accessor(
-                Some(Value::function(Function::new_native(
-                    Some(&format!("get {name}")),
-                    0,
-                    native,
-                    false,
-                    env.realm(),
-                ))),
-                None,
-                false,
-                true,
-            ),
-        );
-    }
-    // %TypedArray.prototype%[Symbol.toStringTag] is a configurable accessor with
-    // no setter that returns the constructor name for a branded receiver.
-    if let Some(symbol) = symbol::to_string_tag_symbol(env) {
-        prototype.define_symbol_property(
-            symbol,
-            Property::accessor(
-                Some(Value::function(Function::new_native(
-                    Some("get [Symbol.toStringTag]"),
-                    0,
-                    NativeFunction::TypedArrayPrototypeToStringTag,
-                    false,
-                    env.realm(),
-                ))),
-                None,
-                false,
-                true,
-            ),
-        );
-    }
-}
-
-/// Installs the shared `%TypedArray.prototype%` methods (ES2023 23.2.3),
-/// brand-checked through their receiver.
-fn install_typed_array_prototype_methods(env: &crate::context::Context<'_>, prototype: &ObjectRef) {
-    for (name, length, native) in [
-        ("at", 1, NativeFunction::TypedArrayPrototypeAt),
-        ("indexOf", 1, NativeFunction::TypedArrayPrototypeIndexOf),
-        (
-            "lastIndexOf",
-            1,
-            NativeFunction::TypedArrayPrototypeLastIndexOf,
-        ),
-        ("includes", 1, NativeFunction::TypedArrayPrototypeIncludes),
-        ("join", 1, NativeFunction::TypedArrayPrototypeJoin),
-        ("keys", 0, NativeFunction::TypedArrayPrototypeKeys),
-        ("values", 0, NativeFunction::TypedArrayPrototypeValues),
-        ("entries", 0, NativeFunction::TypedArrayPrototypeEntries),
-        ("forEach", 1, NativeFunction::TypedArrayPrototypeForEach),
-        ("map", 1, NativeFunction::TypedArrayPrototypeMap),
-        ("filter", 1, NativeFunction::TypedArrayPrototypeFilter),
-        ("reduce", 1, NativeFunction::TypedArrayPrototypeReduce),
-        (
-            "reduceRight",
-            1,
-            NativeFunction::TypedArrayPrototypeReduceRight,
-        ),
-        ("some", 1, NativeFunction::TypedArrayPrototypeSome),
-        ("every", 1, NativeFunction::TypedArrayPrototypeEvery),
-        ("find", 1, NativeFunction::TypedArrayPrototypeFind),
-        ("findIndex", 1, NativeFunction::TypedArrayPrototypeFindIndex),
-        ("findLast", 1, NativeFunction::TypedArrayPrototypeFindLast),
-        (
-            "findLastIndex",
-            1,
-            NativeFunction::TypedArrayPrototypeFindLastIndex,
-        ),
-        ("slice", 2, NativeFunction::TypedArrayPrototypeSlice),
-        ("subarray", 2, NativeFunction::TypedArrayPrototypeSubarray),
-        ("toString", 0, NativeFunction::TypedArrayPrototypeToString),
-        (
-            "toLocaleString",
-            0,
-            NativeFunction::TypedArrayPrototypeToLocaleString,
-        ),
-        ("set", 1, NativeFunction::TypedArrayPrototypeSet),
-        ("fill", 1, NativeFunction::TypedArrayPrototypeFill),
-        (
-            "copyWithin",
-            2,
-            NativeFunction::TypedArrayPrototypeCopyWithin,
-        ),
-        ("reverse", 0, NativeFunction::TypedArrayPrototypeReverse),
-        ("sort", 1, NativeFunction::TypedArrayPrototypeSort),
-        (
-            "toReversed",
-            0,
-            NativeFunction::TypedArrayPrototypeToReversed,
-        ),
-        ("toSorted", 1, NativeFunction::TypedArrayPrototypeToSorted),
-        ("with", 2, NativeFunction::TypedArrayPrototypeWith),
-    ] {
-        define_prototype_method(env.realm(), prototype, name, length, native);
-    }
-    // %TypedArray.prototype%[Symbol.iterator] is the same function object as
-    // `values`.
-    symbol::define_well_known_iterator_alias(env, prototype, "values");
-}
-
-fn define_prototype_method(
-    realm: &crate::function::Realm,
-    prototype: &ObjectRef,
-    name: &str,
-    length: usize,
-    native: NativeFunction,
-) {
-    prototype.define_non_enumerable(
-        name.to_owned(),
-        Value::function(Function::new_native(
-            Some(name),
-            length,
-            native,
-            false,
-            realm,
-        )),
-    );
-}
-
+#[cold]
+#[inline(never)]
 fn install_typed_array_constructor(
     env: &mut crate::context::Context<'_>,
     global_this: &Value,
     typed_array_prototype: ObjectRef,
     typed_array_intrinsic: &Function,
-    name: &str,
+    name: &'static str,
     native: NativeFunction,
 ) {
-    // Each concrete prototype inherits from %TypedArray.prototype%.
-    let prototype = ObjectRef::with_prototype(
-        HashMap::new(),
-        Some(typed_array_prototype),
-        env.realm().atoms(),
-    );
+    let realm = env.realm();
+    let prototype =
+        ObjectRef::with_prototype(HashMap::new(), Some(typed_array_prototype), realm.atoms());
     let bytes = bytes_per_element(native) as f64;
-    if native == NativeFunction::Uint8Array {
-        install_uint8_array_prototype_methods(env.realm(), &prototype);
-    }
+    let is_uint8 = native == NativeFunction::Uint8Array;
 
-    let constructor = Function::new_native(Some(name), 3, native, true, env.realm());
-    if native == NativeFunction::Uint8Array {
-        install_uint8_array_static_methods(&constructor);
-    }
+    let constructor = Function::new_native_without_prototype(name, 3, native, realm);
     // Concrete constructors inherit from %TypedArray% (a function prototype).
     let _ = constructor
         .set_internal_prototype_slot(Some(Prototype::Function(typed_array_intrinsic.clone())));
-    constructor.define_property(
-        "BYTES_PER_ELEMENT".to_owned(),
+
+    let mut proto_entries = Vec::with_capacity(if is_uint8 { 6 } else { 2 });
+    if is_uint8 {
+        for method in UINT8_ARRAY_PROTOTYPE_METHODS {
+            proto_entries.push((
+                method.name,
+                Property::non_enumerable(Value::function(Function::new_native_static(
+                    Some(method.name),
+                    usize::from(method.length),
+                    method.native,
+                    false,
+                    realm,
+                ))),
+            ));
+        }
+    }
+    proto_entries.push((
+        "constructor",
+        Property::non_enumerable(Value::function(constructor.clone())),
+    ));
+    proto_entries.push((
+        "BYTES_PER_ELEMENT",
         Property::fixed_non_enumerable(Value::number(bytes)),
-    );
-    prototype.define_non_enumerable(
-        "constructor".to_owned(),
-        Value::function(constructor.clone()),
-    );
-    prototype.define_property(
-        "BYTES_PER_ELEMENT".to_owned(),
-        Property::fixed_non_enumerable(Value::number(bytes)),
-    );
+    ));
+    prototype.define_builtin_properties(proto_entries);
+
     if let Some(kind) = crate::context::ConstructorIntrinsic::from_native(native) {
-        env.realm()
-            .initialize_constructor_prototype(kind, prototype.clone());
+        realm.initialize_constructor_prototype(kind, prototype.clone());
     }
     if let Some(kind) = crate::context::IntrinsicConstructor::from_native(native) {
-        env.realm()
-            .initialize_intrinsic_constructor(kind, constructor.clone());
+        realm.initialize_intrinsic_constructor(kind, constructor.clone());
     }
-    constructor.define_property(
-        "prototype".to_owned(),
-        Property::fixed_non_enumerable(Value::object(prototype)),
+
+    install_function_methods_with_extras(
+        &constructor,
+        vec![(
+            "prototype",
+            Property::fixed_non_enumerable(Value::object(prototype)),
+        )],
+        if is_uint8 {
+            UINT8_ARRAY_STATIC_METHODS
+        } else {
+            &[]
+        },
+        vec![(
+            "BYTES_PER_ELEMENT",
+            Property::fixed_non_enumerable(Value::number(bytes)),
+        )],
+        realm,
     );
 
-    let value = Value::function(constructor);
-    env.insert_realm(name.to_owned(), value.clone());
-    if let crate::ValueView::Object(global_object) = global_this.view() {
-        global_object.define_non_enumerable(name.to_owned(), value);
-    }
-}
-
-fn install_uint8_array_prototype_methods(realm: &crate::function::Realm, prototype: &ObjectRef) {
-    define_prototype_method(
-        realm,
-        prototype,
-        "toBase64",
-        0,
-        NativeFunction::Uint8ArrayPrototypeToBase64,
-    );
-    define_prototype_method(
-        realm,
-        prototype,
-        "setFromBase64",
-        1,
-        NativeFunction::Uint8ArrayPrototypeSetFromBase64,
-    );
-    define_prototype_method(
-        realm,
-        prototype,
-        "toHex",
-        0,
-        NativeFunction::Uint8ArrayPrototypeToHex,
-    );
-    define_prototype_method(
-        realm,
-        prototype,
-        "setFromHex",
-        1,
-        NativeFunction::Uint8ArrayPrototypeSetFromHex,
-    );
-}
-
-fn install_uint8_array_static_methods(constructor: &Function) {
-    constructor.define_property(
-        "fromBase64".to_owned(),
-        Property::non_enumerable(Value::function(Function::new_native(
-            Some("fromBase64"),
-            1,
-            NativeFunction::Uint8ArrayFromBase64,
-            false,
-            constructor.creation_realm(),
-        ))),
-    );
-    constructor.define_property(
-        "fromHex".to_owned(),
-        Property::non_enumerable(Value::function(Function::new_native(
-            Some("fromHex"),
-            1,
-            NativeFunction::Uint8ArrayFromHex,
-            false,
-            constructor.creation_realm(),
-        ))),
-    );
+    install_global_binding(env, global_this, name, Value::function(constructor));
 }
 
 // --- Prototype accessors ----------------------------------------------------

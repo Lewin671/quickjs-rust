@@ -1,313 +1,181 @@
 use std::collections::HashMap;
 
+use crate::builtins::install::{
+    BuiltinMethod, install_function_methods_with_extras, install_global_binding,
+};
 use crate::{Function, NativeFunction, ObjectRef, Property, Value, symbol};
 
+const DATE_PROTOTYPE_METHODS_BEFORE_UTC: &[BuiltinMethod] = &[
+    BuiltinMethod::new("getTime", 0, NativeFunction::DatePrototypeGetTime),
+    BuiltinMethod::new(
+        "getTimezoneOffset",
+        0,
+        NativeFunction::DatePrototypeGetTimezoneOffset,
+    ),
+    BuiltinMethod::new("getYear", 0, NativeFunction::DatePrototypeGetYear),
+    BuiltinMethod::new(
+        "getFullYear",
+        0,
+        NativeFunction::DatePrototypeGetUtcFullYear,
+    ),
+    BuiltinMethod::new("getMonth", 0, NativeFunction::DatePrototypeGetUtcMonth),
+    BuiltinMethod::new("getDate", 0, NativeFunction::DatePrototypeGetUtcDate),
+    BuiltinMethod::new("getDay", 0, NativeFunction::DatePrototypeGetUtcDay),
+    BuiltinMethod::new("getHours", 0, NativeFunction::DatePrototypeGetUtcHours),
+    BuiltinMethod::new("getMinutes", 0, NativeFunction::DatePrototypeGetUtcMinutes),
+    BuiltinMethod::new("getSeconds", 0, NativeFunction::DatePrototypeGetUtcSeconds),
+    BuiltinMethod::new(
+        "getMilliseconds",
+        0,
+        NativeFunction::DatePrototypeGetUtcMilliseconds,
+    ),
+    BuiltinMethod::new("setYear", 1, NativeFunction::DatePrototypeSetYear),
+    BuiltinMethod::new("getUTCDate", 0, NativeFunction::DatePrototypeGetUtcDate),
+    BuiltinMethod::new("getUTCDay", 0, NativeFunction::DatePrototypeGetUtcDay),
+    BuiltinMethod::new(
+        "getUTCFullYear",
+        0,
+        NativeFunction::DatePrototypeGetUtcFullYear,
+    ),
+    BuiltinMethod::new("getUTCHours", 0, NativeFunction::DatePrototypeGetUtcHours),
+    BuiltinMethod::new(
+        "getUTCMilliseconds",
+        0,
+        NativeFunction::DatePrototypeGetUtcMilliseconds,
+    ),
+    BuiltinMethod::new(
+        "getUTCMinutes",
+        0,
+        NativeFunction::DatePrototypeGetUtcMinutes,
+    ),
+    BuiltinMethod::new("getUTCMonth", 0, NativeFunction::DatePrototypeGetUtcMonth),
+    BuiltinMethod::new(
+        "getUTCSeconds",
+        0,
+        NativeFunction::DatePrototypeGetUtcSeconds,
+    ),
+    BuiltinMethod::new("setTime", 1, NativeFunction::DatePrototypeSetTime),
+    BuiltinMethod::new(
+        "setFullYear",
+        3,
+        NativeFunction::DatePrototypeSetUtcFullYear,
+    ),
+    BuiltinMethod::new("setMonth", 2, NativeFunction::DatePrototypeSetUtcMonth),
+    BuiltinMethod::new("setDate", 1, NativeFunction::DatePrototypeSetUtcDate),
+    BuiltinMethod::new("setHours", 4, NativeFunction::DatePrototypeSetUtcHours),
+    BuiltinMethod::new("setMinutes", 3, NativeFunction::DatePrototypeSetUtcMinutes),
+    BuiltinMethod::new("setSeconds", 2, NativeFunction::DatePrototypeSetUtcSeconds),
+    BuiltinMethod::new(
+        "setMilliseconds",
+        1,
+        NativeFunction::DatePrototypeSetUtcMilliseconds,
+    ),
+    BuiltinMethod::new("setUTCDate", 1, NativeFunction::DatePrototypeSetUtcDate),
+    BuiltinMethod::new(
+        "setUTCFullYear",
+        3,
+        NativeFunction::DatePrototypeSetUtcFullYear,
+    ),
+    BuiltinMethod::new("setUTCHours", 4, NativeFunction::DatePrototypeSetUtcHours),
+    BuiltinMethod::new(
+        "setUTCMilliseconds",
+        1,
+        NativeFunction::DatePrototypeSetUtcMilliseconds,
+    ),
+    BuiltinMethod::new(
+        "setUTCMinutes",
+        3,
+        NativeFunction::DatePrototypeSetUtcMinutes,
+    ),
+    BuiltinMethod::new("setUTCMonth", 2, NativeFunction::DatePrototypeSetUtcMonth),
+    BuiltinMethod::new(
+        "setUTCSeconds",
+        2,
+        NativeFunction::DatePrototypeSetUtcSeconds,
+    ),
+    BuiltinMethod::new("toDateString", 0, NativeFunction::DatePrototypeToDateString),
+    BuiltinMethod::new("toLocaleString", 0, NativeFunction::DatePrototypeToString),
+    BuiltinMethod::new(
+        "toLocaleDateString",
+        0,
+        NativeFunction::DatePrototypeToDateString,
+    ),
+    BuiltinMethod::new(
+        "toLocaleTimeString",
+        0,
+        NativeFunction::DatePrototypeToTimeString,
+    ),
+    BuiltinMethod::new("toISOString", 0, NativeFunction::DatePrototypeToISOString),
+    BuiltinMethod::new("toJSON", 1, NativeFunction::DatePrototypeToJson),
+    BuiltinMethod::new("toString", 0, NativeFunction::DatePrototypeToString),
+    BuiltinMethod::new("toTimeString", 0, NativeFunction::DatePrototypeToTimeString),
+];
+
+const DATE_STATIC_METHODS: &[BuiltinMethod] = &[
+    BuiltinMethod::new("now", 0, NativeFunction::DateNow),
+    BuiltinMethod::new("parse", 1, NativeFunction::DateParse),
+    BuiltinMethod::new("UTC", 7, NativeFunction::DateUtc),
+];
+
+#[cold]
+#[inline(never)]
 pub(crate) fn install_date(
     env: &mut crate::context::Context<'_>,
     global_this: &Value,
     object_prototype: ObjectRef,
 ) {
+    let realm = env.realm();
     let date_prototype =
-        ObjectRef::with_prototype(HashMap::new(), Some(object_prototype), env.realm().atoms());
-
+        ObjectRef::with_prototype(HashMap::new(), Some(object_prototype), realm.atoms());
     let date_function =
-        Function::new_native(Some("Date"), 7, NativeFunction::Date, true, env.realm());
-    date_prototype.define_non_enumerable(
-        "constructor".to_owned(),
-        Value::function(date_function.clone()),
-    );
-    define_date_prototype_function(
-        env.realm(),
-        &date_prototype,
-        "getTime",
+        Function::new_native_without_prototype("Date", 7, NativeFunction::Date, realm);
+
+    let mut proto_entries = Vec::with_capacity(DATE_PROTOTYPE_METHODS_BEFORE_UTC.len() + 4);
+    proto_entries.push((
+        "constructor",
+        Property::non_enumerable(Value::function(date_function.clone())),
+    ));
+    for method in DATE_PROTOTYPE_METHODS_BEFORE_UTC {
+        proto_entries.push((
+            method.name,
+            Property::non_enumerable(Value::function(Function::new_native_static(
+                Some(method.name),
+                usize::from(method.length),
+                method.native,
+                false,
+                realm,
+            ))),
+        ));
+    }
+    let to_utc_string = Value::function(Function::new_native_static(
+        Some("toUTCString"),
         0,
-        NativeFunction::DatePrototypeGetTime,
-    );
-    define_date_prototype_function(
-        env.realm(),
-        &date_prototype,
-        "getTimezoneOffset",
-        0,
-        NativeFunction::DatePrototypeGetTimezoneOffset,
-    );
-    define_date_prototype_function(
-        env.realm(),
-        &date_prototype,
-        "getYear",
-        0,
-        NativeFunction::DatePrototypeGetYear,
-    );
-    define_date_prototype_function(
-        env.realm(),
-        &date_prototype,
-        "getFullYear",
-        0,
-        NativeFunction::DatePrototypeGetUtcFullYear,
-    );
-    define_date_prototype_function(
-        env.realm(),
-        &date_prototype,
-        "getMonth",
-        0,
-        NativeFunction::DatePrototypeGetUtcMonth,
-    );
-    define_date_prototype_function(
-        env.realm(),
-        &date_prototype,
-        "getDate",
-        0,
-        NativeFunction::DatePrototypeGetUtcDate,
-    );
-    define_date_prototype_function(
-        env.realm(),
-        &date_prototype,
-        "getDay",
-        0,
-        NativeFunction::DatePrototypeGetUtcDay,
-    );
-    define_date_prototype_function(
-        env.realm(),
-        &date_prototype,
-        "getHours",
-        0,
-        NativeFunction::DatePrototypeGetUtcHours,
-    );
-    define_date_prototype_function(
-        env.realm(),
-        &date_prototype,
-        "getMinutes",
-        0,
-        NativeFunction::DatePrototypeGetUtcMinutes,
-    );
-    define_date_prototype_function(
-        env.realm(),
-        &date_prototype,
-        "getSeconds",
-        0,
-        NativeFunction::DatePrototypeGetUtcSeconds,
-    );
-    define_date_prototype_function(
-        env.realm(),
-        &date_prototype,
-        "getMilliseconds",
-        0,
-        NativeFunction::DatePrototypeGetUtcMilliseconds,
-    );
-    define_date_prototype_function(
-        env.realm(),
-        &date_prototype,
-        "setYear",
-        1,
-        NativeFunction::DatePrototypeSetYear,
-    );
-    define_date_prototype_function(
-        env.realm(),
-        &date_prototype,
-        "getUTCDate",
-        0,
-        NativeFunction::DatePrototypeGetUtcDate,
-    );
-    define_date_prototype_function(
-        env.realm(),
-        &date_prototype,
-        "getUTCDay",
-        0,
-        NativeFunction::DatePrototypeGetUtcDay,
-    );
-    define_date_prototype_function(
-        env.realm(),
-        &date_prototype,
-        "getUTCFullYear",
-        0,
-        NativeFunction::DatePrototypeGetUtcFullYear,
-    );
-    define_date_prototype_function(
-        env.realm(),
-        &date_prototype,
-        "getUTCHours",
-        0,
-        NativeFunction::DatePrototypeGetUtcHours,
-    );
-    define_date_prototype_function(
-        env.realm(),
-        &date_prototype,
-        "getUTCMilliseconds",
-        0,
-        NativeFunction::DatePrototypeGetUtcMilliseconds,
-    );
-    define_date_prototype_function(
-        env.realm(),
-        &date_prototype,
-        "getUTCMinutes",
-        0,
-        NativeFunction::DatePrototypeGetUtcMinutes,
-    );
-    define_date_prototype_function(
-        env.realm(),
-        &date_prototype,
-        "getUTCMonth",
-        0,
-        NativeFunction::DatePrototypeGetUtcMonth,
-    );
-    define_date_prototype_function(
-        env.realm(),
-        &date_prototype,
-        "getUTCSeconds",
-        0,
-        NativeFunction::DatePrototypeGetUtcSeconds,
-    );
-    define_date_prototype_function(
-        env.realm(),
-        &date_prototype,
-        "setTime",
-        1,
-        NativeFunction::DatePrototypeSetTime,
-    );
-    define_date_prototype_function(
-        env.realm(),
-        &date_prototype,
-        "setFullYear",
-        3,
-        NativeFunction::DatePrototypeSetUtcFullYear,
-    );
-    define_date_prototype_function(
-        env.realm(),
-        &date_prototype,
-        "setMonth",
-        2,
-        NativeFunction::DatePrototypeSetUtcMonth,
-    );
-    define_date_prototype_function(
-        env.realm(),
-        &date_prototype,
-        "setDate",
-        1,
-        NativeFunction::DatePrototypeSetUtcDate,
-    );
-    define_date_prototype_function(
-        env.realm(),
-        &date_prototype,
-        "setHours",
-        4,
-        NativeFunction::DatePrototypeSetUtcHours,
-    );
-    define_date_prototype_function(
-        env.realm(),
-        &date_prototype,
-        "setMinutes",
-        3,
-        NativeFunction::DatePrototypeSetUtcMinutes,
-    );
-    define_date_prototype_function(
-        env.realm(),
-        &date_prototype,
-        "setSeconds",
-        2,
-        NativeFunction::DatePrototypeSetUtcSeconds,
-    );
-    define_date_prototype_function(
-        env.realm(),
-        &date_prototype,
-        "setMilliseconds",
-        1,
-        NativeFunction::DatePrototypeSetUtcMilliseconds,
-    );
-    define_date_prototype_function(
-        env.realm(),
-        &date_prototype,
-        "setUTCDate",
-        1,
-        NativeFunction::DatePrototypeSetUtcDate,
-    );
-    define_date_prototype_function(
-        env.realm(),
-        &date_prototype,
-        "setUTCFullYear",
-        3,
-        NativeFunction::DatePrototypeSetUtcFullYear,
-    );
-    define_date_prototype_function(
-        env.realm(),
-        &date_prototype,
-        "setUTCHours",
-        4,
-        NativeFunction::DatePrototypeSetUtcHours,
-    );
-    define_date_prototype_function(
-        env.realm(),
-        &date_prototype,
-        "setUTCMilliseconds",
-        1,
-        NativeFunction::DatePrototypeSetUtcMilliseconds,
-    );
-    define_date_prototype_function(
-        env.realm(),
-        &date_prototype,
-        "setUTCMinutes",
-        3,
-        NativeFunction::DatePrototypeSetUtcMinutes,
-    );
-    define_date_prototype_function(
-        env.realm(),
-        &date_prototype,
-        "setUTCMonth",
-        2,
-        NativeFunction::DatePrototypeSetUtcMonth,
-    );
-    define_date_prototype_function(
-        env.realm(),
-        &date_prototype,
-        "setUTCSeconds",
-        2,
-        NativeFunction::DatePrototypeSetUtcSeconds,
-    );
-    define_date_prototype_function(
-        env.realm(),
-        &date_prototype,
-        "toDateString",
-        0,
-        NativeFunction::DatePrototypeToDateString,
-    );
-    define_date_prototype_function(
-        env.realm(),
-        &date_prototype,
-        "toLocaleString",
-        0,
-        NativeFunction::DatePrototypeToString,
-    );
-    define_date_prototype_function(
-        env.realm(),
-        &date_prototype,
-        "toLocaleDateString",
-        0,
-        NativeFunction::DatePrototypeToDateString,
-    );
-    define_date_prototype_function(
-        env.realm(),
-        &date_prototype,
-        "toLocaleTimeString",
-        0,
-        NativeFunction::DatePrototypeToTimeString,
-    );
-    define_date_prototype_function(
-        env.realm(),
-        &date_prototype,
-        "toISOString",
-        0,
-        NativeFunction::DatePrototypeToISOString,
-    );
-    define_date_prototype_function(
-        env.realm(),
-        &date_prototype,
-        "toJSON",
-        1,
-        NativeFunction::DatePrototypeToJson,
-    );
+        NativeFunction::DatePrototypeToUtcString,
+        false,
+        realm,
+    ));
+    proto_entries.push((
+        "toUTCString",
+        Property::non_enumerable(to_utc_string.clone()),
+    ));
+    proto_entries.push(("toGMTString", Property::non_enumerable(to_utc_string)));
+    proto_entries.push((
+        "valueOf",
+        Property::non_enumerable(Value::function(Function::new_native_static(
+            Some("valueOf"),
+            0,
+            NativeFunction::DatePrototypeValueOf,
+            false,
+            realm,
+        ))),
+    ));
+    date_prototype.define_builtin_properties(proto_entries);
+
     if let Some(to_primitive) = symbol::to_primitive_symbol(env) {
         date_prototype.define_symbol_property(
             to_primitive,
             Property::data(
-                Value::function(Function::new_native(
+                Value::function(Function::new_native_static(
                     Some("[Symbol.toPrimitive]"),
                     1,
                     NativeFunction::DatePrototypeToPrimitive,
@@ -320,84 +188,21 @@ pub(crate) fn install_date(
             ),
         );
     }
-    define_date_prototype_function(
-        env.realm(),
-        &date_prototype,
-        "toString",
-        0,
-        NativeFunction::DatePrototypeToString,
-    );
-    define_date_prototype_function(
-        env.realm(),
-        &date_prototype,
-        "toTimeString",
-        0,
-        NativeFunction::DatePrototypeToTimeString,
-    );
-    let to_utc_string = Value::function(Function::new_native(
-        Some("toUTCString"),
-        0,
-        NativeFunction::DatePrototypeToUtcString,
-        false,
-        env.realm(),
-    ));
-    date_prototype.define_non_enumerable("toUTCString".to_owned(), to_utc_string.clone());
-    date_prototype.define_non_enumerable("toGMTString".to_owned(), to_utc_string);
-    define_date_prototype_function(
-        env.realm(),
-        &date_prototype,
-        "valueOf",
-        0,
-        NativeFunction::DatePrototypeValueOf,
-    );
 
     env.realm().initialize_constructor_prototype(
         crate::context::ConstructorIntrinsic::Date,
         date_prototype.clone(),
     );
-    date_function.define_property(
-        "prototype".to_owned(),
-        Property::fixed_non_enumerable(Value::object(date_prototype)),
+    install_function_methods_with_extras(
+        &date_function,
+        vec![(
+            "prototype",
+            Property::fixed_non_enumerable(Value::object(date_prototype)),
+        )],
+        DATE_STATIC_METHODS,
+        Vec::new(),
+        env.realm(),
     );
-    define_date_function(&date_function, "now", 0, NativeFunction::DateNow);
-    define_date_function(&date_function, "parse", 1, NativeFunction::DateParse);
-    define_date_function(&date_function, "UTC", 7, NativeFunction::DateUtc);
 
-    let date_value = Value::function(date_function);
-    env.insert_realm("Date".to_owned(), date_value.clone());
-    if let crate::ValueView::Object(global_object) = global_this.view() {
-        global_object.define_non_enumerable("Date".to_owned(), date_value);
-    }
-}
-
-fn define_date_function(function: &Function, key: &str, length: usize, native: NativeFunction) {
-    function.define_property(
-        key.to_owned(),
-        Property::non_enumerable(Value::function(Function::new_native(
-            Some(key),
-            length,
-            native,
-            false,
-            function.creation_realm(),
-        ))),
-    );
-}
-
-fn define_date_prototype_function(
-    realm: &crate::function::Realm,
-    prototype: &ObjectRef,
-    key: &str,
-    length: usize,
-    native: NativeFunction,
-) {
-    prototype.define_non_enumerable(
-        key.to_owned(),
-        Value::function(Function::new_native(
-            Some(key),
-            length,
-            native,
-            false,
-            realm,
-        )),
-    );
+    install_global_binding(env, global_this, "Date", Value::function(date_function));
 }

@@ -1,6 +1,9 @@
 use std::cell::RefMut;
 use std::collections::HashMap;
 
+use crate::builtins::install::{
+    BuiltinMethod, install_function_methods_with_extras, install_global_binding,
+};
 use crate::{
     Function, NativeFunction, ObjectRef, Property, PropertyKey, RuntimeError, Value,
     construct_function, ensure_constructor, property_value, property_value_key, symbol,
@@ -30,143 +33,133 @@ pub(crate) use shared::{
 const MAX_ARRAY_BUFFER_LENGTH: usize = 1_000_000;
 const MAX_SAFE_INTEGER_LENGTH: usize = 9_007_199_254_740_991;
 
+const ARRAY_BUFFER_PROTOTYPE_ACCESSORS: &[(&str, &str, NativeFunction)] = &[
+    (
+        "byteLength",
+        "get byteLength",
+        NativeFunction::ArrayBufferPrototypeByteLength,
+    ),
+    (
+        "maxByteLength",
+        "get maxByteLength",
+        NativeFunction::ArrayBufferPrototypeMaxByteLength,
+    ),
+    (
+        "resizable",
+        "get resizable",
+        NativeFunction::ArrayBufferPrototypeResizable,
+    ),
+    (
+        "detached",
+        "get detached",
+        NativeFunction::ArrayBufferPrototypeDetached,
+    ),
+    (
+        "immutable",
+        "get immutable",
+        NativeFunction::ArrayBufferPrototypeImmutable,
+    ),
+];
+
+const ARRAY_BUFFER_PROTOTYPE_METHODS: &[BuiltinMethod] = &[
+    BuiltinMethod::new("resize", 1, NativeFunction::ArrayBufferPrototypeResize),
+    BuiltinMethod::new("slice", 2, NativeFunction::ArrayBufferPrototypeSlice),
+    BuiltinMethod::new(
+        "sliceToImmutable",
+        2,
+        NativeFunction::ArrayBufferPrototypeSliceToImmutable,
+    ),
+    BuiltinMethod::new("transfer", 0, NativeFunction::ArrayBufferPrototypeTransfer),
+    BuiltinMethod::new(
+        "transferToFixedLength",
+        0,
+        NativeFunction::ArrayBufferPrototypeTransferToFixedLength,
+    ),
+    BuiltinMethod::new(
+        "transferToImmutable",
+        0,
+        NativeFunction::ArrayBufferPrototypeTransferToImmutable,
+    ),
+];
+
+const ARRAY_BUFFER_STATIC_METHODS: &[BuiltinMethod] = &[BuiltinMethod::new(
+    "isView",
+    1,
+    NativeFunction::ArrayBufferIsView,
+)];
+
+#[cold]
+#[inline(never)]
 pub(crate) fn install_array_buffer(
     env: &mut crate::context::Context<'_>,
     global_this: &Value,
     object_prototype: ObjectRef,
 ) {
+    let realm = env.realm();
     let array_buffer_prototype =
-        ObjectRef::with_prototype(HashMap::new(), Some(object_prototype), env.realm().atoms());
+        ObjectRef::with_prototype(HashMap::new(), Some(object_prototype), realm.atoms());
     array_buffer_prototype.set_to_string_tag("ArrayBuffer");
     symbol::define_well_known_to_string_tag(env, &array_buffer_prototype, "ArrayBuffer");
-    let array_buffer_function = Function::new_native(
-        Some("ArrayBuffer"),
+
+    let realm = env.realm();
+    let array_buffer_function = Function::new_native_without_prototype(
+        "ArrayBuffer",
         1,
         NativeFunction::ArrayBuffer,
-        true,
-        env.realm(),
+        realm,
     );
-    array_buffer_prototype.define_non_enumerable(
-        "constructor".to_owned(),
-        Value::function(array_buffer_function.clone()),
+
+    let mut proto_entries = Vec::with_capacity(
+        1 + ARRAY_BUFFER_PROTOTYPE_ACCESSORS.len() + ARRAY_BUFFER_PROTOTYPE_METHODS.len(),
     );
-    array_buffer_prototype.define_property(
-        "byteLength".to_owned(),
-        Property::accessor(
-            Some(Value::function(Function::new_native(
-                Some("get byteLength"),
-                0,
-                NativeFunction::ArrayBufferPrototypeByteLength,
-                false,
-                env.realm(),
-            ))),
-            None,
-            false,
-            true,
-        ),
-    );
-    for (name, native) in [
-        (
-            "maxByteLength",
-            NativeFunction::ArrayBufferPrototypeMaxByteLength,
-        ),
-        ("resizable", NativeFunction::ArrayBufferPrototypeResizable),
-        ("detached", NativeFunction::ArrayBufferPrototypeDetached),
-        ("immutable", NativeFunction::ArrayBufferPrototypeImmutable),
-    ] {
-        array_buffer_prototype.define_property(
-            name.to_owned(),
+    proto_entries.push((
+        "constructor",
+        Property::non_enumerable(Value::function(array_buffer_function.clone())),
+    ));
+    for &(name, getter_name, native) in ARRAY_BUFFER_PROTOTYPE_ACCESSORS {
+        proto_entries.push((
+            name,
             Property::accessor(
-                Some(Value::function(Function::new_native(
-                    Some(&format!("get {name}")),
+                Some(Value::function(Function::new_native_static(
+                    Some(getter_name),
                     0,
                     native,
                     false,
-                    env.realm(),
+                    realm,
                 ))),
                 None,
                 false,
                 true,
             ),
-        );
+        ));
     }
-    array_buffer_prototype.define_non_enumerable(
-        "resize".to_owned(),
-        Value::function(Function::new_native(
-            Some("resize"),
-            1,
-            NativeFunction::ArrayBufferPrototypeResize,
-            false,
-            env.realm(),
-        )),
-    );
-    array_buffer_prototype.define_non_enumerable(
-        "slice".to_owned(),
-        Value::function(Function::new_native(
-            Some("slice"),
-            2,
-            NativeFunction::ArrayBufferPrototypeSlice,
-            false,
-            env.realm(),
-        )),
-    );
-    array_buffer_prototype.define_non_enumerable(
-        "sliceToImmutable".to_owned(),
-        Value::function(Function::new_native(
-            Some("sliceToImmutable"),
-            2,
-            NativeFunction::ArrayBufferPrototypeSliceToImmutable,
-            false,
-            env.realm(),
-        )),
-    );
-    array_buffer_prototype.define_non_enumerable(
-        "transfer".to_owned(),
-        Value::function(Function::new_native(
-            Some("transfer"),
-            0,
-            NativeFunction::ArrayBufferPrototypeTransfer,
-            false,
-            env.realm(),
-        )),
-    );
-    array_buffer_prototype.define_non_enumerable(
-        "transferToFixedLength".to_owned(),
-        Value::function(Function::new_native(
-            Some("transferToFixedLength"),
-            0,
-            NativeFunction::ArrayBufferPrototypeTransferToFixedLength,
-            false,
-            env.realm(),
-        )),
-    );
-    array_buffer_prototype.define_non_enumerable(
-        "transferToImmutable".to_owned(),
-        Value::function(Function::new_native(
-            Some("transferToImmutable"),
-            0,
-            NativeFunction::ArrayBufferPrototypeTransferToImmutable,
-            false,
-            env.realm(),
-        )),
-    );
-    env.realm().initialize_constructor_prototype(
+    for method in ARRAY_BUFFER_PROTOTYPE_METHODS {
+        proto_entries.push((
+            method.name,
+            Property::non_enumerable(Value::function(Function::new_native_static(
+                Some(method.name),
+                usize::from(method.length),
+                method.native,
+                false,
+                realm,
+            ))),
+        ));
+    }
+    array_buffer_prototype.define_builtin_properties(proto_entries);
+
+    realm.initialize_constructor_prototype(
         crate::context::ConstructorIntrinsic::ArrayBuffer,
         array_buffer_prototype.clone(),
     );
-    array_buffer_function.define_property(
-        "prototype".to_owned(),
-        Property::fixed_non_enumerable(Value::object(array_buffer_prototype)),
-    );
-    array_buffer_function.define_property(
-        "isView".to_owned(),
-        Property::non_enumerable(Value::function(Function::new_native(
-            Some("isView"),
-            1,
-            NativeFunction::ArrayBufferIsView,
-            false,
-            env.realm(),
-        ))),
+    install_function_methods_with_extras(
+        &array_buffer_function,
+        vec![(
+            "prototype",
+            Property::fixed_non_enumerable(Value::object(array_buffer_prototype)),
+        )],
+        ARRAY_BUFFER_STATIC_METHODS,
+        Vec::new(),
+        realm,
     );
     symbol::define_species_accessor(env, &array_buffer_function);
 
@@ -174,11 +167,12 @@ pub(crate) fn install_array_buffer(
         crate::context::IntrinsicConstructor::ArrayBuffer,
         array_buffer_function.clone(),
     );
-    let array_buffer_value = Value::function(array_buffer_function);
-    env.insert_realm("ArrayBuffer".to_owned(), array_buffer_value.clone());
-    if let crate::ValueView::Object(global_object) = global_this.view() {
-        global_object.define_non_enumerable("ArrayBuffer".to_owned(), array_buffer_value);
-    }
+    install_global_binding(
+        env,
+        global_this,
+        "ArrayBuffer",
+        Value::function(array_buffer_function),
+    );
 }
 
 pub(crate) fn native_array_buffer(
