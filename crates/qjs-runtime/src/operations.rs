@@ -295,16 +295,12 @@ fn eval_bigint_binary(left: Value, op: BinaryOp, right: Value) -> Result<Value, 
         }
         BinaryOp::Pow => {
             let Some(exponent) = right.to_u32() else {
-                return Err(RuntimeError {
-                    thrown: None,
-                    message: "RangeError: BigInt exponent is too large".to_owned(),
-                });
+                return Err(RuntimeError::range_error("BigInt exponent is too large"));
             };
             if right < BigInt::zero() {
-                return Err(RuntimeError {
-                    thrown: None,
-                    message: "RangeError: BigInt exponent must be positive".to_owned(),
-                });
+                return Err(RuntimeError::range_error(
+                    "BigInt exponent must be positive",
+                ));
             }
             left.pow(exponent)
         }
@@ -314,10 +310,9 @@ fn eval_bigint_binary(left: Value, op: BinaryOp, right: Value) -> Result<Value, 
         BinaryOp::Shl => bigint_left_shift(left, right)?,
         BinaryOp::Shr => bigint_signed_right_shift(left, right)?,
         BinaryOp::UShr => {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "TypeError: BigInts have no unsigned right shift".to_owned(),
-            });
+            return Err(RuntimeError::type_error(
+                "BigInts have no unsigned right shift",
+            ));
         }
         _ => unreachable!("BigInt binary operator should be arithmetic or bitwise"),
     };
@@ -346,10 +341,7 @@ fn bigint_shift_count(value: BigInt) -> Result<(bool, usize), RuntimeError> {
     let negative = value.sign() == Sign::Minus;
     let magnitude = if negative { -value } else { value };
     let Some(amount) = magnitude.to_usize() else {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "RangeError: BigInt shift count is too large".to_owned(),
-        });
+        return Err(RuntimeError::range_error("BigInt shift count is too large"));
     };
     Ok((negative, amount))
 }
@@ -618,11 +610,17 @@ fn abstract_eq(
         (_, crate::ValueView::Boolean(value)) => {
             abstract_eq(left, &Value::number(if value { 1.0 } else { 0.0 }), env)
         }
-        (_, _) if is_abstract_eq_object(left) && is_abstract_eq_primitive_for_object(right) => {
+        (_, _)
+            if crate::conversion::is_object_like(left)
+                && is_abstract_eq_primitive_for_object(right) =>
+        {
             let primitive = to_primitive_with_env(left.clone(), env)?;
             abstract_eq(&primitive, right, env)
         }
-        (_, _) if is_abstract_eq_primitive_for_object(left) && is_abstract_eq_object(right) => {
+        (_, _)
+            if is_abstract_eq_primitive_for_object(left)
+                && crate::conversion::is_object_like(right) =>
+        {
             let primitive = to_primitive_with_env(right.clone(), env)?;
             abstract_eq(left, &primitive, env)
         }
@@ -635,18 +633,6 @@ fn is_abstract_eq_primitive_for_object(value: &Value) -> bool {
         value.view(),
         crate::ValueView::String(_) | crate::ValueView::Number(_) | crate::ValueView::BigInt(_)
     ) || is_symbol_primitive_value(value)
-}
-
-fn is_abstract_eq_object(value: &Value) -> bool {
-    match value.view() {
-        crate::ValueView::Object(object) => !symbol::is_symbol_primitive(object),
-        crate::ValueView::Function(_)
-        | crate::ValueView::Array(_)
-        | crate::ValueView::Map(_)
-        | crate::ValueView::Set(_)
-        | crate::ValueView::Proxy(_) => true,
-        _ => false,
-    }
 }
 
 fn is_symbol_primitive_value(value: &Value) -> bool {
@@ -779,17 +765,11 @@ fn finite_number_to_integer_bigint(number: f64) -> Option<BigInt> {
 }
 
 fn bigint_mix_error() -> RuntimeError {
-    RuntimeError {
-        thrown: None,
-        message: "TypeError: cannot mix BigInt and other types".to_owned(),
-    }
+    RuntimeError::type_error("cannot mix BigInt and other types")
 }
 
 fn bigint_division_by_zero_error() -> RuntimeError {
-    RuntimeError {
-        thrown: None,
-        message: "RangeError: BigInt division by zero".to_owned(),
-    }
+    RuntimeError::range_error("BigInt division by zero")
 }
 
 /// Callback-free fast path for `left instanceof right` (`OrdinaryHasInstance`).
@@ -916,7 +896,7 @@ pub(crate) fn eval_instanceof_without_env(left: &Value, right: &Value) -> Option
     }
     // OrdinaryHasInstance step 3: non-object LHS returns false before reading
     // `right.prototype` (observably skips any `.prototype` getter).
-    if !instanceof_prototype_is_object(left) {
+    if !crate::conversion::is_object_like(left) {
         return Some(false);
     }
     if let crate::ValueView::Object(obj) = left.view()
@@ -952,7 +932,7 @@ pub(crate) fn eval_instanceof_without_env(left: &Value, right: &Value) -> Option
         _ => unreachable!("non-object already returned Some(false)"),
     };
     let prototype = function.constructor_prototype_data()?;
-    if !instanceof_prototype_is_object(&prototype)
+    if !crate::conversion::is_object_like(&prototype)
         || matches!(prototype.view(), crate::ValueView::Proxy(_))
         || matches!(
             prototype.view(),
@@ -1104,10 +1084,9 @@ fn custom_has_instance(
         _ => {}
     }
     if !crate::function::is_callable_value(&method) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: Symbol.hasInstance method is not callable".to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "Symbol.hasInstance method is not callable",
+        ));
     }
     let result = call_function(method, right.clone(), vec![left.clone()], env, false)?;
     Ok(Some(is_truthy(&result)))
@@ -1136,22 +1115,18 @@ fn unbound_has_instance(
     env: &mut crate::context::Context<'_>,
 ) -> Result<bool, RuntimeError> {
     if !crate::function::is_callable_value(&constructor) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "right-hand side of instanceof is not callable".to_owned(),
-        });
+        return Err(RuntimeError::msg(
+            "right-hand side of instanceof is not callable",
+        ));
     }
     // OrdinaryHasInstance step 3: a non-object operand is never an instance
     // (checked before reading the constructor's `prototype`).
-    if !instanceof_prototype_is_object(&left) {
+    if !crate::conversion::is_object_like(&left) {
         return Ok(false);
     }
     let prototype = property_value(constructor, "prototype", env)?;
-    if !instanceof_prototype_is_object(&prototype) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "function prototype is not an object".to_owned(),
-        });
+    if !crate::conversion::is_object_like(&prototype) {
+        return Err(RuntimeError::msg("function prototype is not an object"));
     }
     // Walk the operand's [[GetPrototypeOf]] chain so a Proxy's getPrototypeOf
     // trap participates (and its invariant checks can throw), instead of a
@@ -1193,20 +1168,6 @@ fn value_get_prototype_of(
     }
 }
 
-fn instanceof_prototype_is_object(value: &Value) -> bool {
-    match value.view() {
-        // Symbol primitives are represented as `Value::Object` internally but
-        // are not objects for the purposes of OrdinaryHasInstance.
-        crate::ValueView::Object(object) => !crate::symbol::is_symbol_primitive(object),
-        crate::ValueView::Array(_)
-        | crate::ValueView::Function(_)
-        | crate::ValueView::Map(_)
-        | crate::ValueView::Set(_)
-        | crate::ValueView::Proxy(_) => true,
-        _ => false,
-    }
-}
-
 fn eval_in(
     left: Value,
     right: Value,
@@ -1224,10 +1185,9 @@ fn eval_in(
             | crate::ValueView::Array(_)
             | crate::ValueView::Function(_)
     ) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: right operand of in is not an object".to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "right operand of in is not an object",
+        ));
     }
     let key = to_property_key_value(left, env)?;
     has_property_key(right, env, &key).map(Value::boolean)

@@ -48,10 +48,7 @@ impl Vm<'_, '_> {
                     }
                     OwnDataPropertyWrite::ReadOnly => {
                         if is_strict {
-                            return Err(RuntimeError {
-                                thrown: None,
-                                message: "TypeError: cannot set property".to_owned(),
-                            });
+                            return Err(RuntimeError::type_error("cannot set property"));
                         }
                         return Ok(PropertyWrite::Done(value));
                     }
@@ -81,10 +78,7 @@ impl Vm<'_, '_> {
                 }
                 OwnDataPropertyWrite::ReadOnly => {
                     if is_strict {
-                        return Err(RuntimeError {
-                            thrown: None,
-                            message: "TypeError: cannot set property".to_owned(),
-                        });
+                        return Err(RuntimeError::type_error("cannot set property"));
                     }
                     return Ok(PropertyWrite::Done(value));
                 }
@@ -150,10 +144,9 @@ impl Vm<'_, '_> {
                 cell.publish_object_value(value.clone());
                 Some(Ok(()))
             }
-            OwnDataPropertyWrite::ReadOnly if is_strict => Some(Err(RuntimeError {
-                thrown: None,
-                message: format!("TypeError: Cannot assign to read only property '{name}'"),
-            })),
+            OwnDataPropertyWrite::ReadOnly if is_strict => Some(Err(RuntimeError::type_error_fmt(
+                format_args!("Cannot assign to read only property '{name}'"),
+            ))),
             OwnDataPropertyWrite::ReadOnly => Some(Ok(())),
             OwnDataPropertyWrite::NeedsSlowPath => None,
         }
@@ -282,10 +275,9 @@ impl Vm<'_, '_> {
         let key = self.coerce_property_key(key_value)?;
         let result = self.with_context(|env| delete_property_key(object, &key, env))?;
         if is_strict && matches!(result.view(), crate::ValueView::Boolean(false)) {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "cannot delete non-configurable property in strict mode".to_owned(),
-            });
+            return Err(RuntimeError::msg(
+                "cannot delete non-configurable property in strict mode",
+            ));
         }
         Ok(result)
     }
@@ -738,10 +730,7 @@ impl Vm<'_, '_> {
             return self.store_global_binding(name, value, true);
         }
         if self.has_module_import(name) {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "TypeError: assignment to constant variable".to_owned(),
-            });
+            return Err(RuntimeError::type_error("assignment to constant variable"));
         }
         let slot = self
             .current_bytecode()
@@ -825,10 +814,7 @@ impl Vm<'_, '_> {
             return self.store_global_binding(name, value, false);
         }
         if self.has_module_import(name) {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "TypeError: assignment to constant variable".to_owned(),
-            });
+            return Err(RuntimeError::type_error("assignment to constant variable"));
         }
         let slot = slot.filter(|&slot| self.is_global_mirror_slot(slot));
         self.store_bound_global(slot, name, value, false)
@@ -1073,33 +1059,37 @@ fn prototype_chain_property(
     }
 }
 
+#[inline]
+fn prototype_carrier_object(proto: &crate::Prototype) -> Option<&ObjectRef> {
+    match proto {
+        crate::Prototype::Object(object) => Some(object),
+        crate::Prototype::Map(carrier) => Some(carrier.object_ref()),
+        crate::Prototype::Set(carrier) => Some(carrier.object_ref()),
+        _ => None,
+    }
+}
+
 /// Whether any prototype reachable from `slot` is a Proxy, so that a set/get
 /// over an ordinary chain must defer to the proxy-aware slow path.
 pub(super) fn prototype_chain_has_proxy(slot: Option<crate::Prototype>) -> bool {
     let mut current = slot;
-    loop {
-        match current {
-            Some(crate::Prototype::Proxy(_)) => return true,
-            Some(crate::Prototype::Object(object)) => current = object.prototype_slot(),
-            Some(crate::Prototype::Array(array)) => {
-                current = array.effective_prototype_slot();
-            }
-            Some(crate::Prototype::Function(function)) => {
+    while let Some(proto) = current {
+        if let Some(object) = prototype_carrier_object(&proto) {
+            current = object.prototype_slot();
+            continue;
+        }
+        match proto {
+            crate::Prototype::Proxy(_) => return true,
+            crate::Prototype::Array(array) => current = array.effective_prototype_slot(),
+            crate::Prototype::Function(function) => {
                 current = function.effective_internal_prototype();
             }
-            None => return false,
-
-            Some(crate::Prototype::Map(_carrier)) => {
-                let object = _carrier.object();
-                current = object.prototype_slot()
-            }
-
-            Some(crate::Prototype::Set(_carrier)) => {
-                let object = _carrier.object();
-                current = object.prototype_slot()
+            crate::Prototype::Object(_) | crate::Prototype::Map(_) | crate::Prototype::Set(_) => {
+                unreachable!()
             }
         }
     }
+    false
 }
 
 /// Whether descriptor flattening would skip an observable or newly first-class
@@ -1107,39 +1097,25 @@ pub(super) fn prototype_chain_has_proxy(slot: Option<crate::Prototype>) -> bool 
 /// path; arrays, Proxies, and module namespaces use recursive OrdinarySet.
 pub(super) fn prototype_chain_needs_recursive_set(slot: Option<crate::Prototype>) -> bool {
     let mut current = slot;
-    loop {
-        match current {
-            Some(crate::Prototype::Array(_) | crate::Prototype::Proxy(_)) => return true,
-            Some(crate::Prototype::Object(object)) => {
-                if object.is_module_namespace_exotic() {
-                    return true;
-                }
-                current = object.prototype_slot();
+    while let Some(proto) = current {
+        if let Some(object) = prototype_carrier_object(&proto) {
+            if object.is_module_namespace_exotic() {
+                return true;
             }
-            Some(crate::Prototype::Function(function)) => {
+            current = object.prototype_slot();
+            continue;
+        }
+        match proto {
+            crate::Prototype::Array(_) | crate::Prototype::Proxy(_) => return true,
+            crate::Prototype::Function(function) => {
                 current = function.effective_internal_prototype();
             }
-            None => return false,
-
-            Some(crate::Prototype::Map(_carrier)) => {
-                let object = _carrier.object();
-
-                if object.is_module_namespace_exotic() {
-                    return true;
-                }
-                current = object.prototype_slot();
-            }
-
-            Some(crate::Prototype::Set(_carrier)) => {
-                let object = _carrier.object();
-
-                if object.is_module_namespace_exotic() {
-                    return true;
-                }
-                current = object.prototype_slot();
+            crate::Prototype::Object(_) | crate::Prototype::Map(_) | crate::Prototype::Set(_) => {
+                unreachable!()
             }
         }
     }
+    false
 }
 
 /// Whether any object in a non-standard prototype chain can affect an indexed
@@ -1147,46 +1123,19 @@ pub(super) fn prototype_chain_needs_recursive_set(slot: Option<crate::Prototype>
 /// nodes fail closed so the caller uses the fully observable `[[Set]]` path.
 pub(super) fn prototype_chain_has_index_hazard(slot: Option<crate::Prototype>) -> bool {
     let mut current = slot;
-    loop {
-        match current {
-            Some(crate::Prototype::Object(object)) => {
-                if object.is_module_namespace_exotic()
-                    || object.has_own_index_property()
-                    || crate::typed_array::is_typed_array_object(&object)
-                {
-                    return true;
-                }
-                current = object.prototype_slot();
-            }
-            Some(crate::Prototype::Array(_)) => return true,
-            Some(crate::Prototype::Function(_) | crate::Prototype::Proxy(_)) => return true,
-            None => return false,
-
-            Some(crate::Prototype::Map(_carrier)) => {
-                let object = _carrier.object();
-
-                if object.is_module_namespace_exotic()
-                    || object.has_own_index_property()
-                    || crate::typed_array::is_typed_array_object(&object)
-                {
-                    return true;
-                }
-                current = object.prototype_slot();
-            }
-
-            Some(crate::Prototype::Set(_carrier)) => {
-                let object = _carrier.object();
-
-                if object.is_module_namespace_exotic()
-                    || object.has_own_index_property()
-                    || crate::typed_array::is_typed_array_object(&object)
-                {
-                    return true;
-                }
-                current = object.prototype_slot();
-            }
+    while let Some(proto) = current {
+        let Some(object) = prototype_carrier_object(&proto) else {
+            return true;
+        };
+        if object.is_module_namespace_exotic()
+            || object.has_own_index_property()
+            || crate::typed_array::is_typed_array_object(object)
+        {
+            return true;
         }
+        current = object.prototype_slot();
     }
+    false
 }
 
 /// Whether any prototype reachable from `slot` is a typed array. A typed array
@@ -1195,41 +1144,26 @@ pub(super) fn prototype_chain_has_index_hazard(slot: Option<crate::Prototype>) -
 /// chain), so an ordinary set must defer to the recursive OrdinarySet.
 pub(super) fn prototype_chain_has_typed_array(slot: Option<crate::Prototype>) -> bool {
     let mut current = slot;
-    loop {
-        match current {
-            Some(crate::Prototype::Object(object)) => {
-                if crate::typed_array::is_typed_array_object(&object) {
-                    return true;
-                }
-                current = object.prototype_slot();
+    while let Some(proto) = current {
+        if let Some(object) = prototype_carrier_object(&proto) {
+            if crate::typed_array::is_typed_array_object(object) {
+                return true;
             }
-            Some(crate::Prototype::Array(array)) => {
-                current = array.effective_prototype_slot();
-            }
-            Some(crate::Prototype::Function(function)) => {
+            current = object.prototype_slot();
+            continue;
+        }
+        match proto {
+            crate::Prototype::Array(array) => current = array.effective_prototype_slot(),
+            crate::Prototype::Function(function) => {
                 current = function.effective_internal_prototype();
             }
-            Some(crate::Prototype::Proxy(_)) | None => return false,
-
-            Some(crate::Prototype::Map(_carrier)) => {
-                let object = _carrier.object();
-
-                if crate::typed_array::is_typed_array_object(&object) {
-                    return true;
-                }
-                current = object.prototype_slot();
-            }
-
-            Some(crate::Prototype::Set(_carrier)) => {
-                let object = _carrier.object();
-
-                if crate::typed_array::is_typed_array_object(&object) {
-                    return true;
-                }
-                current = object.prototype_slot();
+            crate::Prototype::Proxy(_) => return false,
+            crate::Prototype::Object(_) | crate::Prototype::Map(_) | crate::Prototype::Set(_) => {
+                unreachable!()
             }
         }
     }
+    false
 }
 
 /// Symbol-keyed counterpart to [`ordinary_chain_property`].
@@ -1238,66 +1172,40 @@ pub(super) fn ordinary_chain_symbol_property(
     symbol: &ObjectRef,
 ) -> Result<Option<Property>, ProxyInChain> {
     let mut current = Some(crate::Prototype::Object(object.clone()));
-    loop {
-        match current {
-            Some(crate::Prototype::Object(object)) => {
-                // Module namespace [[Set]] rejects every property key, even an
-                // absent Symbol. Descriptor flattening would lose that exotic
-                // behavior and incorrectly create a property on the receiver.
-                if object.is_module_namespace_exotic() {
-                    return Err(ProxyInChain);
-                }
-                if let Some(property) = object.own_symbol_property(symbol) {
-                    return Ok(Some(property));
-                }
-                current = object.prototype_slot();
+    while let Some(proto) = current {
+        if let Some(object) = prototype_carrier_object(&proto) {
+            // Module namespace [[Set]] rejects every property key, even an
+            // absent Symbol. Descriptor flattening would lose that exotic
+            // behavior and incorrectly create a property on the receiver.
+            if object.is_module_namespace_exotic() {
+                return Err(ProxyInChain);
             }
-            Some(crate::Prototype::Array(array)) => {
+            if let Some(property) = object.own_symbol_property(symbol) {
+                return Ok(Some(property));
+            }
+            current = object.prototype_slot();
+            continue;
+        }
+        match proto {
+            crate::Prototype::Array(array) => {
                 if let Some(property) = array.array().own_symbol_property(symbol) {
                     return Ok(Some(property));
                 }
                 current = array.effective_prototype_slot();
             }
-            Some(crate::Prototype::Function(function)) => {
+            crate::Prototype::Function(function) => {
                 if let Some(property) = function.own_symbol_property(symbol) {
                     return Ok(Some(property));
                 }
                 current = function.effective_internal_prototype();
             }
-            Some(crate::Prototype::Proxy(_)) => return Err(ProxyInChain),
-            None => return Ok(None),
-
-            Some(crate::Prototype::Map(_carrier)) => {
-                let object = _carrier.object();
-
-                // Module namespace [[Set]] rejects every property key, even an
-                // absent Symbol. Descriptor flattening would lose that exotic
-                // behavior and incorrectly create a property on the receiver.
-                if object.is_module_namespace_exotic() {
-                    return Err(ProxyInChain);
-                }
-                if let Some(property) = object.own_symbol_property(symbol) {
-                    return Ok(Some(property));
-                }
-                current = object.prototype_slot();
-            }
-
-            Some(crate::Prototype::Set(_carrier)) => {
-                let object = _carrier.object();
-
-                // Module namespace [[Set]] rejects every property key, even an
-                // absent Symbol. Descriptor flattening would lose that exotic
-                // behavior and incorrectly create a property on the receiver.
-                if object.is_module_namespace_exotic() {
-                    return Err(ProxyInChain);
-                }
-                if let Some(property) = object.own_symbol_property(symbol) {
-                    return Ok(Some(property));
-                }
-                current = object.prototype_slot();
+            crate::Prototype::Proxy(_) => return Err(ProxyInChain),
+            crate::Prototype::Object(_) | crate::Prototype::Map(_) | crate::Prototype::Set(_) => {
+                unreachable!()
             }
         }
     }
+    Ok(None)
 }
 
 pub(super) fn get_property(
@@ -1353,14 +1261,32 @@ pub(super) fn get_property(
         | crate::ValueOwned::Object(_)) => {
             property_value_key(object.into_value(), &PropertyKey::String(key.clone()), env)
         }
-        crate::ValueOwned::Undefined => Err(RuntimeError {
-            thrown: None,
-            message: format!("TypeError: Cannot read properties of undefined (reading '{key}')"),
-        }),
-        crate::ValueOwned::Null => Err(RuntimeError {
-            thrown: None,
-            message: format!("TypeError: Cannot read properties of null (reading '{key}')"),
-        }),
+        crate::ValueOwned::Undefined => Err(cannot_read_properties_of_nullish_str(false, key)),
+        crate::ValueOwned::Null => Err(cannot_read_properties_of_nullish_str(true, key)),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn cannot_read_properties_of_nullish_str(is_null: bool, key: &JsString) -> RuntimeError {
+    let object_name = if is_null { "null" } else { "undefined" };
+    RuntimeError::type_error_fmt(format_args!(
+        "Cannot read properties of {object_name} (reading '{key}')"
+    ))
+}
+
+#[cold]
+#[inline(never)]
+fn cannot_read_properties_of_nullish_key(is_null: bool, key: &PropertyKey) -> RuntimeError {
+    let object_name = if is_null { "null" } else { "undefined" };
+    match key {
+        PropertyKey::Index(idx) => RuntimeError::type_error_fmt(format_args!(
+            "Cannot read properties of {object_name} (reading '{idx}')"
+        )),
+        PropertyKey::String(key) => cannot_read_properties_of_nullish_str(is_null, key),
+        PropertyKey::Symbol(_) => {
+            RuntimeError::type_error_fmt(format_args!("Cannot read properties of {object_name}"))
+        }
     }
 }
 
@@ -1370,34 +1296,10 @@ pub(super) fn get_property_key(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     match key {
-        PropertyKey::Index(idx) => {
-            if object.is_nullish() {
-                let object_name = if object.is_null() {
-                    "null"
-                } else {
-                    "undefined"
-                };
-                return Err(RuntimeError {
-                    thrown: None,
-                    message: format!(
-                        "TypeError: Cannot read properties of {object_name} (reading '{idx}')"
-                    ),
-                });
-            }
-            property_value_key(object, key, env)
-        }
         PropertyKey::String(key) => get_property(object, key, env),
-        PropertyKey::Symbol(_) => {
+        PropertyKey::Index(_) | PropertyKey::Symbol(_) => {
             if object.is_nullish() {
-                let object_name = if object.is_null() {
-                    "null"
-                } else {
-                    "undefined"
-                };
-                return Err(RuntimeError {
-                    thrown: None,
-                    message: format!("TypeError: Cannot read properties of {object_name}"),
-                });
+                return Err(cannot_read_properties_of_nullish_key(object.is_null(), key));
             }
             property_value_key(object, key, env)
         }
@@ -1587,10 +1489,7 @@ pub(super) fn enumerable_keys(
             }
             crate::ValueView::Null | crate::ValueView::Undefined => break,
             _ => {
-                return Err(RuntimeError {
-                    thrown: None,
-                    message: "for-in target is not enumerable".to_owned(),
-                });
+                return Err(RuntimeError::msg("for-in target is not enumerable"));
             }
         };
         match prototype.into_owned() {

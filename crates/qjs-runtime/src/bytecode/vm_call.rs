@@ -95,10 +95,7 @@ impl Vm<'_, '_> {
         if crate::function::is_callable_value(callee) {
             return Ok(());
         }
-        Err(RuntimeError {
-            thrown: None,
-            message: "value is not callable".to_owned(),
-        })
+        Err(RuntimeError::msg("value is not callable"))
     }
 
     #[inline(always)]
@@ -917,6 +914,32 @@ impl Vm<'_, '_> {
     /// Iteratively unwraps bound and same-realm forwarding functions (`call`,
     /// `apply`, `Reflect.apply`, `Reflect.construct`), pushing synchronous
     /// bytecode callees onto `self.pending_frame_entry`.
+    #[cold]
+    #[inline(never)]
+    fn raise_forwarding_overflow(&mut self) -> Result<(), RuntimeError> {
+        let err = self
+            .runtime
+            .stack_policy()
+            .stack_overflow_error_in_realm(self.realm());
+        self.raise_in_current_frame(err)
+    }
+
+    fn call_with_arguments_and_store(
+        &mut self,
+        dst: u16,
+        callee: &Value,
+        this_value: Value,
+        args: &[Value],
+    ) -> Result<Option<FrameExit>, RuntimeError> {
+        let result = self.with_context(|ctx| {
+            crate::function::call_with_arguments(callee, this_value, args, ctx, false, None)
+        });
+        if let Some(value) = self.handle_call_result(result)? {
+            self.write_call_dst(dst, value);
+        }
+        Ok(None)
+    }
+
     pub(in crate::bytecode) fn dispatch_call_slice(
         &mut self,
         dst: u16,
@@ -924,6 +947,7 @@ impl Vm<'_, '_> {
         mut this_value: Value,
         initial_args: &[Value],
     ) -> Result<Option<FrameExit>, RuntimeError> {
+        use crate::conversion::arg;
         let mut owned_args: Option<Vec<Value>> = None;
         let mut forwarding_steps: usize = 0;
         let mut loop_steps: u32 = 0;
@@ -938,15 +962,7 @@ impl Vm<'_, '_> {
             loop_steps = loop_steps.wrapping_add(1);
             let args: &[Value] = owned_args.as_deref().unwrap_or(initial_args);
             let Some(func) = (callee).as_function() else {
-                let result = self.with_context(|ctx| {
-                    crate::function::call_with_arguments(
-                        &callee, this_value, args, ctx, false, None,
-                    )
-                });
-                if let Some(value) = self.handle_call_result(result)? {
-                    self.write_call_dst(dst, value);
-                }
-                return Ok(None);
+                return self.call_with_arguments_and_store(dst, &callee, this_value, args);
             };
 
             if let Some(bound) = &func.bound {
@@ -958,17 +974,13 @@ impl Vm<'_, '_> {
                 ) {
                     forwarding_steps += 1;
                     if forwarding_steps > max_forwarding_steps {
-                        let err = self
-                            .runtime
-                            .stack_policy()
-                            .stack_overflow_error_in_realm(self.realm());
-                        self.raise_in_current_frame(err)?;
+                        self.raise_forwarding_overflow()?;
                         return Ok(None);
                     }
                     let mut combined = Vec::with_capacity(bound.arguments.len() + args.len());
                     combined.extend_from_slice(&bound.arguments);
                     combined.extend_from_slice(args);
-                    let next_this = combined.first().cloned().unwrap_or(Value::undefined());
+                    let next_this = arg(&combined, 0);
                     let next_args = combined.get(1..).unwrap_or_default().to_vec();
                     let next_callee = bound.this_value.clone();
                     callee = next_callee;
@@ -1020,15 +1032,11 @@ impl Vm<'_, '_> {
                         {
                             forwarding_steps += 1;
                             if forwarding_steps > max_forwarding_steps {
-                                let err = self
-                                    .runtime
-                                    .stack_policy()
-                                    .stack_overflow_error_in_realm(self.realm());
-                                self.raise_in_current_frame(err)?;
+                                self.raise_forwarding_overflow()?;
                                 return Ok(None);
                             }
                             crate::diagnostics::count!(native_calls);
-                            let next_this = args.first().cloned().unwrap_or(Value::undefined());
+                            let next_this = arg(args, 0);
                             let next_args = args.get(1..).unwrap_or_default().to_vec();
                             callee = this_value;
                             this_value = next_this;
@@ -1040,16 +1048,12 @@ impl Vm<'_, '_> {
                         {
                             forwarding_steps += 1;
                             if forwarding_steps > max_forwarding_steps {
-                                let err = self
-                                    .runtime
-                                    .stack_policy()
-                                    .stack_overflow_error_in_realm(self.realm());
-                                self.raise_in_current_frame(err)?;
+                                self.raise_forwarding_overflow()?;
                                 return Ok(None);
                             }
                             crate::diagnostics::count!(native_calls);
-                            let next_this = args.first().cloned().unwrap_or(Value::undefined());
-                            let arg_array = args.get(1).cloned().unwrap_or(Value::undefined());
+                            let next_this = arg(args, 0);
+                            let arg_array = arg(args, 1);
                             let list_res = self.with_context(|ctx| {
                                 crate::function::apply_argument_list(arg_array, ctx)
                             });
@@ -1062,20 +1066,16 @@ impl Vm<'_, '_> {
                             continue;
                         }
                         Some(NativeFunction::ReflectApply) => {
-                            let target = args.first().cloned().unwrap_or(Value::undefined());
+                            let target = arg(args, 0);
                             if crate::function::is_callable_value(&target) {
                                 forwarding_steps += 1;
                                 if forwarding_steps > max_forwarding_steps {
-                                    let err = self
-                                        .runtime
-                                        .stack_policy()
-                                        .stack_overflow_error_in_realm(self.realm());
-                                    self.raise_in_current_frame(err)?;
+                                    self.raise_forwarding_overflow()?;
                                     return Ok(None);
                                 }
                                 crate::diagnostics::count!(native_calls);
-                                let next_this = args.get(1).cloned().unwrap_or(Value::undefined());
-                                let arg_list = args.get(2).cloned().unwrap_or(Value::undefined());
+                                let next_this = arg(args, 1);
+                                let arg_list = arg(args, 2);
                                 let list_res = self.with_context(|ctx| {
                                     crate::reflect::reflect_argument_list(
                                         arg_list,
@@ -1093,7 +1093,7 @@ impl Vm<'_, '_> {
                             }
                         }
                         Some(NativeFunction::ReflectConstruct) => {
-                            let target = args.first().cloned().unwrap_or(Value::undefined());
+                            let target = arg(args, 0);
                             let new_target = args.get(2).cloned().unwrap_or_else(|| target.clone());
                             if crate::reflect::ensure_reflect_constructor(&target, "target").is_ok()
                                 && crate::reflect::ensure_reflect_constructor(
@@ -1103,7 +1103,7 @@ impl Vm<'_, '_> {
                                 .is_ok()
                             {
                                 crate::diagnostics::count!(native_calls);
-                                let arg_list = args.get(1).cloned().unwrap_or(Value::undefined());
+                                let arg_list = arg(args, 1);
                                 let list_res = self.with_context(|ctx| {
                                     crate::reflect::reflect_argument_list(
                                         arg_list,
@@ -1121,27 +1121,11 @@ impl Vm<'_, '_> {
                         _ => {}
                     }
                 }
-                let result = self.with_context(|ctx| {
-                    crate::function::call_with_arguments(
-                        &callee, this_value, args, ctx, false, None,
-                    )
-                });
-                if let Some(value) = self.handle_call_result(result)? {
-                    self.write_call_dst(dst, value);
-                }
-                return Ok(None);
+                return self.call_with_arguments_and_store(dst, &callee, this_value, args);
             }
 
             if func.is_generator || func.is_async || func.bytecode.is_none() {
-                let result = self.with_context(|ctx| {
-                    crate::function::call_with_arguments(
-                        &callee, this_value, args, ctx, false, None,
-                    )
-                });
-                if let Some(value) = self.handle_call_result(result)? {
-                    self.write_call_dst(dst, value);
-                }
-                return Ok(None);
+                return self.call_with_arguments_and_store(dst, &callee, this_value, args);
             }
 
             if let Some(plan) =
@@ -1915,10 +1899,9 @@ pub(super) fn fast_string_from_char_code_primitives(
             crate::ValueView::Boolean(false) | crate::ValueView::Null => 0.0,
             crate::ValueView::Undefined => f64::NAN,
             crate::ValueView::BigInt(_) => {
-                return Some(Err(RuntimeError {
-                    thrown: None,
-                    message: "TypeError: cannot convert BigInt to number".to_owned(),
-                }));
+                return Some(Err(RuntimeError::type_error(
+                    "cannot convert BigInt to number",
+                )));
             }
             crate::ValueView::Object(_)
             | crate::ValueView::Function(_)

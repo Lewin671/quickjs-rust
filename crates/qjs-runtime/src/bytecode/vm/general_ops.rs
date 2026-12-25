@@ -16,7 +16,51 @@ use crate::bytecode::util::typeof_value;
 use crate::{RuntimeError, Value, is_truthy};
 use qjs_ast::{BinaryOp, UnaryOp, UpdateOp};
 
+fn get_constant(constants: &[Value], index: usize) -> Result<Value, RuntimeError> {
+    constants
+        .get(index)
+        .cloned()
+        .ok_or_else(|| RuntimeError::msg("bytecode constant index out of bounds"))
+}
+
 impl Vm<'_, '_> {
+    fn load_src_reg_or_local(
+        &mut self,
+        reg: u16,
+        src_is_local: bool,
+    ) -> Result<Option<Value>, RuntimeError> {
+        if src_is_local {
+            let load = self.eval_load_local_op(reg as usize);
+            self.handle_runtime_result(load)
+        } else {
+            Ok(Some(self.take_reg(reg)))
+        }
+    }
+
+    fn load_local_and_cache(&mut self, slot: usize) -> Result<Value, RuntimeError> {
+        let value = self.eval_load_local_op(slot)?;
+        self.populate_local_global_load_cache(slot);
+        Ok(value)
+    }
+
+    fn populate_global_store_cache_and_refresh(&mut self, cache: &GlobalBindingCache, name: &str) {
+        cache.populate_store(self.realm(), name);
+        if self.has_global_binding_root()
+            && self.active.realm_binding_generation != self.realm().binding_cells().generation()
+        {
+            self.refresh_authoritative_slots();
+        }
+    }
+
+    fn jump_to(&mut self, target: usize) -> Result<(), RuntimeError> {
+        if target < self.ip() {
+            crate::diagnostics::count!(loop_backedges);
+            self.runtime.stack_policy.poll_interrupt()?;
+        }
+        self.set_ip(target);
+        Ok(())
+    }
+
     #[inline(never)]
     pub(super) fn run_general_op(
         &mut self,
@@ -37,13 +81,8 @@ impl Vm<'_, '_> {
                 );
             }
             RegOp::LoadConst => {
-                let Some(value) = bytecode.constants().get(inst.imm as usize) else {
-                    return Err(RuntimeError {
-                        thrown: None,
-                        message: "bytecode constant index out of bounds".to_owned(),
-                    });
-                };
-                self.write_reg(inst.a, value.clone());
+                let value = get_constant(bytecode.constants(), inst.imm as usize)?;
+                self.write_reg(inst.a, value);
             }
             RegOp::LoadLocalOrUndefined => {
                 let value = self.load_local_or_undefined(inst.b as usize)?;
@@ -148,10 +187,9 @@ impl Vm<'_, '_> {
             | RegOp::JumpIfTrue
             | RegOp::JumpIfNotNullish
             | RegOp::Return => {
-                return Err(RuntimeError {
-                    thrown: None,
-                    message: "bytecode opcode is dispatched inline, not generally".to_owned(),
-                });
+                return Err(RuntimeError::msg(
+                    "bytecode opcode is dispatched inline, not generally",
+                ));
             }
             RegOp::YieldDelegate => return self.op_yield_delegate(inst),
             RegOp::LoadNewTarget
@@ -226,10 +264,9 @@ impl Vm<'_, '_> {
                 return self.run_rare_op(inst, reg_code);
             }
             RegOp::Unreachable => {
-                return Err(RuntimeError {
-                    thrown: None,
-                    message: "executed unreachable bytecode instruction".to_owned(),
-                });
+                return Err(RuntimeError::msg(
+                    "executed unreachable bytecode instruction",
+                ));
             }
         }
         Ok(None)
@@ -237,13 +274,7 @@ impl Vm<'_, '_> {
 
     #[inline(never)]
     pub(super) fn op_load_local(&mut self, dst: u16, slot: usize) -> Result<(), RuntimeError> {
-        let result =
-            if self.direct_eval_with_stack() && self.current_bytecode().local_is_from_env(slot) {
-                let name = self.current_bytecode().locals[slot].name.clone();
-                self.load_ident_with(&name, Some(slot), self.current_bytecode().is_strict())
-            } else {
-                self.load_local(slot)
-            };
+        let result = self.eval_load_local_op(slot);
         if let Some(value) = self.handle_runtime_result(result)? {
             self.populate_local_global_load_cache(slot);
             self.write_reg(dst, value);
@@ -258,14 +289,8 @@ impl Vm<'_, '_> {
         src: u16,
         src_is_local: bool,
     ) -> Result<(), RuntimeError> {
-        let value = if src_is_local {
-            let load = self.eval_load_local_op(src as usize);
-            let Some(v) = self.handle_runtime_result(load)? else {
-                return Ok(());
-            };
-            v
-        } else {
-            self.take_reg(src)
+        let Some(value) = self.load_src_reg_or_local(src, src_is_local)? else {
+            return Ok(());
         };
         let result = self.store_local(slot, value);
         if self.handle_runtime_result(result)?.is_some() {
@@ -281,27 +306,10 @@ impl Vm<'_, '_> {
         src: u16,
         src_is_local: bool,
     ) -> Result<(), RuntimeError> {
-        let value = if src_is_local {
-            let load = self.eval_load_local_op(src as usize);
-            let Some(v) = self.handle_runtime_result(load)? else {
-                return Ok(());
-            };
-            v
-        } else {
-            self.take_reg(src)
+        let Some(value) = self.load_src_reg_or_local(src, src_is_local)? else {
+            return Ok(());
         };
-        let result =
-            if self.direct_eval_with_stack() && self.current_bytecode().local_is_from_env(slot) {
-                let name = self.current_bytecode().locals[slot].name.clone();
-                self.store_ident_with(
-                    &name,
-                    Some(slot),
-                    self.current_bytecode().is_strict(),
-                    value,
-                )
-            } else {
-                self.assign_local(slot, value)
-            };
+        let result = self.eval_assign_local_op(slot, value);
         if self.handle_runtime_result(result)?.is_some() {
             self.populate_local_global_store_cache(slot);
         }
@@ -316,24 +324,9 @@ impl Vm<'_, '_> {
         const_idx: usize,
         assign: bool,
     ) -> Result<(), RuntimeError> {
-        let Some(value) = constants.get(const_idx).cloned() else {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "bytecode constant index out of bounds".to_owned(),
-            });
-        };
+        let value = get_constant(constants, const_idx)?;
         let result = if assign {
-            if self.direct_eval_with_stack() && self.current_bytecode().local_is_from_env(slot) {
-                let name = self.current_bytecode().locals[slot].name.clone();
-                self.store_ident_with(
-                    &name,
-                    Some(slot),
-                    self.current_bytecode().is_strict(),
-                    value,
-                )
-            } else {
-                self.assign_local(slot, value)
-            }
+            self.eval_assign_local_op(slot, value)
         } else {
             self.store_local(slot, value)
         };
@@ -460,61 +453,60 @@ impl Vm<'_, '_> {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
-    #[inline(never)]
-    pub(super) fn op_call_local(
+    fn take_call_temp_args(
         &mut self,
-        scratch_base: u16,
-        callee_slot: u16,
         arg0_slot: u16,
         arg1_slot: u16,
         argc: usize,
         temp_flags: u8,
-        discard: bool,
-    ) -> Result<Option<FrameExit>, RuntimeError> {
+    ) -> (Option<Value>, Option<Value>) {
         use super::super::reg_code::{FLAG_CALL_ARG0_TEMP, FLAG_CALL_ARG1_TEMP};
         // Take any temp arguments out of caller registers first so they are
         // cleared even if callee/local-arg resolution throws (or if
         // `scratch_base + 1`/`+ 2` aliases `arg0_slot`/`arg1_slot`).
-        let temp_arg1 = if argc >= 2 && (temp_flags & FLAG_CALL_ARG1_TEMP) != 0 {
-            Some(self.take_reg(arg1_slot))
-        } else {
-            None
-        };
-        let temp_arg0 = if argc >= 1 && (temp_flags & FLAG_CALL_ARG0_TEMP) != 0 {
-            Some(self.take_reg(arg0_slot))
-        } else {
-            None
-        };
-        // Load callee and arguments into Rust locals before writing into
-        // `scratch_base..`: if a later argument load throws and is caught in
-        // this frame, `handle_runtime_result` writes the caught exception into
+        let temp_arg1 = (argc >= 2 && (temp_flags & FLAG_CALL_ARG1_TEMP) != 0)
+            .then(|| self.take_reg(arg1_slot));
+        let temp_arg0 = (argc >= 1 && (temp_flags & FLAG_CALL_ARG0_TEMP) != 0)
+            .then(|| self.take_reg(arg0_slot));
+        (temp_arg0, temp_arg1)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finish_call_with_args(
+        &mut self,
+        scratch_base: u16,
+        callee: Value,
+        arg0_slot: u16,
+        arg1_slot: u16,
+        argc: usize,
+        temp_arg0: Option<Value>,
+        temp_arg1: Option<Value>,
+        discard: bool,
+    ) -> Result<Option<FrameExit>, RuntimeError> {
+        // Load arguments into Rust locals before writing into `scratch_base..`:
+        // if a later argument load throws and is caught in this frame,
+        // `handle_runtime_result` writes the caught exception into
         // `regs[num_locals + handler_depth]` (which aliases `scratch_base` at
         // try-block base depth), so touching `scratch_base` on error would wipe
         // the caught exception value.
-        let Some(callee) = self.load_local_arg_for_call(callee_slot as usize)? else {
-            return Ok(None);
-        };
         let arg0 = if argc >= 1 {
-            if let Some(v) = temp_arg0 {
-                Some(v)
-            } else {
-                let Some(v) = self.load_local_arg_for_call(arg0_slot as usize)? else {
-                    return Ok(None);
-                };
-                Some(v)
+            match temp_arg0 {
+                Some(v) => Some(v),
+                None => match self.load_local_arg_for_call(arg0_slot as usize)? {
+                    Some(v) => Some(v),
+                    None => return Ok(None),
+                },
             }
         } else {
             None
         };
         let arg1 = if argc >= 2 {
-            if let Some(v) = temp_arg1 {
-                Some(v)
-            } else {
-                let Some(v) = self.load_local_arg_for_call(arg1_slot as usize)? else {
-                    return Ok(None);
-                };
-                Some(v)
+            match temp_arg1 {
+                Some(v) => Some(v),
+                None => match self.load_local_arg_for_call(arg1_slot as usize)? {
+                    Some(v) => Some(v),
+                    None => return Ok(None),
+                },
             }
         } else {
             None
@@ -529,6 +521,55 @@ impl Vm<'_, '_> {
         self.call_with_discard(scratch_base, scratch_base, argc, discard)
     }
 
+    fn finish_call_contiguous(
+        &mut self,
+        scratch_base: u16,
+        callee_res: Result<Option<Value>, RuntimeError>,
+        argc: usize,
+        discard: bool,
+    ) -> Result<Option<FrameExit>, RuntimeError> {
+        let callee = match callee_res {
+            Ok(Some(callee)) => callee,
+            other => {
+                for k in 0..argc {
+                    let _ = self.take_reg(scratch_base + 1 + k as u16);
+                }
+                return other.map(|_| None);
+            }
+        };
+        self.write_reg(scratch_base, callee);
+        self.call_with_discard(scratch_base, scratch_base, argc, discard)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
+    pub(super) fn op_call_local(
+        &mut self,
+        scratch_base: u16,
+        callee_slot: u16,
+        arg0_slot: u16,
+        arg1_slot: u16,
+        argc: usize,
+        temp_flags: u8,
+        discard: bool,
+    ) -> Result<Option<FrameExit>, RuntimeError> {
+        let (temp_arg0, temp_arg1) =
+            self.take_call_temp_args(arg0_slot, arg1_slot, argc, temp_flags);
+        let Some(callee) = self.load_local_arg_for_call(callee_slot as usize)? else {
+            return Ok(None);
+        };
+        self.finish_call_with_args(
+            scratch_base,
+            callee,
+            arg0_slot,
+            arg1_slot,
+            argc,
+            temp_arg0,
+            temp_arg1,
+            discard,
+        )
+    }
+
     #[cold]
     #[inline(never)]
     pub(super) fn op_call_local_contiguous(
@@ -538,23 +579,8 @@ impl Vm<'_, '_> {
         argc: usize,
         discard: bool,
     ) -> Result<Option<FrameExit>, RuntimeError> {
-        let callee = match self.load_local_arg_for_call(callee_slot as usize) {
-            Ok(Some(callee)) => callee,
-            Ok(None) => {
-                for k in 0..argc {
-                    let _ = self.take_reg(scratch_base + 1 + k as u16);
-                }
-                return Ok(None);
-            }
-            Err(err) => {
-                for k in 0..argc {
-                    let _ = self.take_reg(scratch_base + 1 + k as u16);
-                }
-                return Err(err);
-            }
-        };
-        self.write_reg(scratch_base, callee);
-        self.call_with_discard(scratch_base, scratch_base, argc, discard)
+        let callee = self.load_local_arg_for_call(callee_slot as usize);
+        self.finish_call_contiguous(scratch_base, callee, argc, discard)
     }
 
     #[cold]
@@ -568,26 +594,11 @@ impl Vm<'_, '_> {
     ) -> Result<Option<FrameExit>, RuntimeError> {
         let owner = self.clone_current_bytecode();
         let reg_code = &owner.reg_code;
-        let callee = match self.eval_load_global_value(
+        let callee = self.eval_load_global_value(
             &reg_code.strings[str_idx],
             &reg_code.global_caches()[str_idx],
-        ) {
-            Ok(Some(callee)) => callee,
-            Ok(None) => {
-                for k in 0..argc {
-                    let _ = self.take_reg(scratch_base + 1 + k as u16);
-                }
-                return Ok(None);
-            }
-            Err(err) => {
-                for k in 0..argc {
-                    let _ = self.take_reg(scratch_base + 1 + k as u16);
-                }
-                return Err(err);
-            }
-        };
-        self.write_reg(scratch_base, callee);
-        self.call_with_discard(scratch_base, scratch_base, argc, discard)
+        );
+        self.finish_call_contiguous(scratch_base, callee, argc, discard)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -603,52 +614,21 @@ impl Vm<'_, '_> {
         temp_flags: u8,
         discard: bool,
     ) -> Result<Option<FrameExit>, RuntimeError> {
-        use super::super::reg_code::{FLAG_CALL_ARG0_TEMP, FLAG_CALL_ARG1_TEMP};
-        let temp_arg1 = if argc >= 2 && (temp_flags & FLAG_CALL_ARG1_TEMP) != 0 {
-            Some(self.take_reg(arg1_slot))
-        } else {
-            None
-        };
-        let temp_arg0 = if argc >= 1 && (temp_flags & FLAG_CALL_ARG0_TEMP) != 0 {
-            Some(self.take_reg(arg0_slot))
-        } else {
-            None
-        };
+        let (temp_arg0, temp_arg1) =
+            self.take_call_temp_args(arg0_slot, arg1_slot, argc, temp_flags);
         let Some(callee) = self.eval_load_global_value(name, cache)? else {
             return Ok(None);
         };
-        let arg0 = if argc >= 1 {
-            if let Some(v) = temp_arg0 {
-                Some(v)
-            } else {
-                let Some(v) = self.load_local_arg_for_call(arg0_slot as usize)? else {
-                    return Ok(None);
-                };
-                Some(v)
-            }
-        } else {
-            None
-        };
-        let arg1 = if argc >= 2 {
-            if let Some(v) = temp_arg1 {
-                Some(v)
-            } else {
-                let Some(v) = self.load_local_arg_for_call(arg1_slot as usize)? else {
-                    return Ok(None);
-                };
-                Some(v)
-            }
-        } else {
-            None
-        };
-        self.write_reg(scratch_base, callee);
-        if let Some(v) = arg0 {
-            self.write_reg(scratch_base + 1, v);
-        }
-        if let Some(v) = arg1 {
-            self.write_reg(scratch_base + 2, v);
-        }
-        self.call_with_discard(scratch_base, scratch_base, argc, discard)
+        self.finish_call_with_args(
+            scratch_base,
+            callee,
+            arg0_slot,
+            arg1_slot,
+            argc,
+            temp_arg0,
+            temp_arg1,
+            discard,
+        )
     }
 
     #[inline(never)]
@@ -665,12 +645,7 @@ impl Vm<'_, '_> {
             self.store_global_strict(name, value)
         };
         if self.handle_runtime_result(result)?.is_some() && self.can_populate_global_cache() {
-            cache.populate_store(self.realm(), name);
-            if self.has_global_binding_root()
-                && self.active.realm_binding_generation != self.realm().binding_cells().generation()
-            {
-                self.refresh_authoritative_slots();
-            }
+            self.populate_global_store_cache_and_refresh(cache, name);
         }
         Ok(())
     }
@@ -690,12 +665,7 @@ impl Vm<'_, '_> {
             self.store_global_sloppy_at_slot(slot, name, value)
         };
         if self.handle_runtime_result(result)?.is_some() && self.can_populate_global_cache() {
-            cache.populate_store(self.realm(), name);
-            if self.has_global_binding_root()
-                && self.active.realm_binding_generation != self.realm().binding_cells().generation()
-            {
-                self.refresh_authoritative_slots();
-            }
+            self.populate_global_store_cache_and_refresh(cache, name);
         }
         Ok(())
     }
@@ -715,12 +685,7 @@ impl Vm<'_, '_> {
             && !self.is_local_initialized(slot)
             && self.can_populate_global_cache()
         {
-            cache.populate_store(self.realm(), name);
-            if self.has_global_binding_root()
-                && self.active.realm_binding_generation != self.realm().binding_cells().generation()
-            {
-                self.refresh_authoritative_slots();
-            }
+            self.populate_global_store_cache_and_refresh(cache, name);
         }
         Ok(())
     }
@@ -767,12 +732,7 @@ impl Vm<'_, '_> {
                 || (cache.sloppy_fallback_slot as usize == slot
                     && !self.is_local_initialized(slot)))
         {
-            cache.populate_store(self.realm(), name);
-            if self.has_global_binding_root()
-                && self.active.realm_binding_generation != self.realm().binding_cells().generation()
-            {
-                self.refresh_authoritative_slots();
-            }
+            self.populate_global_store_cache_and_refresh(cache, name);
         }
         Ok(())
     }
@@ -823,6 +783,31 @@ impl Vm<'_, '_> {
         self.settle_property_read(dst, read, assign_dst)
     }
 
+    fn finish_named_prop_of_value(
+        &mut self,
+        code: &Bytecode,
+        dst: u16,
+        object: Value,
+        site: &NamedGetSite,
+        assign_dst: bool,
+    ) -> Result<Option<FrameExit>, RuntimeError> {
+        if object.is_string()
+            && site.is_non_index
+            && let Some(proto) = self.realm().string_prototype_ref()
+            && let Some(value) = site.cache.get(proto)
+        {
+            self.write_dst_or_assign(dst, value, assign_dst)?;
+            return Ok(None);
+        }
+        let result = code
+            .linked_property_name(self.realm().atoms(), site.name)
+            .and_then(|atom| self.get_named_prop_of_value(object, &atom, &site.cache));
+        let Some(read) = self.handle_runtime_result(result)? else {
+            return Ok(None);
+        };
+        self.settle_property_read(dst, read, assign_dst)
+    }
+
     #[inline(never)]
     pub(super) fn op_get_this_prop_named(
         &mut self,
@@ -836,24 +821,7 @@ impl Vm<'_, '_> {
         let Some(object) = self.handle_runtime_result(this_res)? else {
             return Ok(None);
         };
-        if (object).is_string()
-            && site.is_non_index
-            && let Some(proto) = self.realm().string_prototype_ref()
-            && let Some(value) = site.cache.get(proto)
-        {
-            self.write_dst_or_assign(dst, value, assign_dst)?;
-            return Ok(None);
-        }
-        let result = code
-            .linked_property_name(self.realm().atoms(), site.name)
-            .and_then(|atom| {
-                let _ = &site.js_key;
-                self.get_named_prop_of_value(object, &atom, &site.cache)
-            });
-        let Some(read) = self.handle_runtime_result(result)? else {
-            return Ok(None);
-        };
-        self.settle_property_read(dst, read, assign_dst)
+        self.finish_named_prop_of_value(code, dst, object, site, assign_dst)
     }
 
     #[inline(never)]
@@ -869,21 +837,7 @@ impl Vm<'_, '_> {
         };
         let recv_copy = crate::bytecode::vm_bindings::clone_local_value(&object);
         self.write_reg(dst, recv_copy);
-        if (object).is_string()
-            && site.is_non_index
-            && let Some(proto) = self.realm().string_prototype_ref()
-            && let Some(value) = site.cache.get(proto)
-        {
-            self.write_reg(dst + 1, value);
-            return Ok(None);
-        }
-        let result = code
-            .linked_property_name(self.realm().atoms(), site.name)
-            .and_then(|atom| self.get_named_prop_of_value(object, &atom, &site.cache));
-        let Some(read) = self.handle_runtime_result(result)? else {
-            return Ok(None);
-        };
-        self.settle_property_read(dst + 1, read, false)
+        self.finish_named_prop_of_value(code, dst + 1, object, site, false)
     }
 
     #[inline(never)]
@@ -896,15 +850,7 @@ impl Vm<'_, '_> {
         site: &NamedGetSite,
     ) -> Result<Option<FrameExit>, RuntimeError> {
         let (object, callee_dst) = if local_slot_reg != crate::bytecode::reg_code::NO_REG {
-            let slot = local_slot_reg as usize;
-            let load_res = if self.direct_eval_with_stack()
-                && self.current_bytecode().local_is_from_env(slot)
-            {
-                let name = self.current_bytecode().locals[slot].name.clone();
-                self.load_ident_with(&name, Some(slot), self.current_bytecode().is_strict())
-            } else {
-                self.load_local(slot)
-            };
+            let load_res = self.eval_load_local_op(local_slot_reg as usize);
             let Some(val) = self.handle_runtime_result(load_res)? else {
                 return Ok(None);
             };
@@ -917,21 +863,7 @@ impl Vm<'_, '_> {
                 dst,
             )
         };
-        if (object).is_string()
-            && site.is_non_index
-            && let Some(proto) = self.realm().string_prototype_ref()
-            && let Some(value) = site.cache.get(proto)
-        {
-            self.write_reg(callee_dst, value);
-            return Ok(None);
-        }
-        let result = code
-            .linked_property_name(self.realm().atoms(), site.name)
-            .and_then(|atom| self.get_named_prop_of_value(object, &atom, &site.cache));
-        let Some(read) = self.handle_runtime_result(result)? else {
-            return Ok(None);
-        };
-        self.settle_property_read(callee_dst, read, false)
+        self.finish_named_prop_of_value(code, callee_dst, object, site, false)
     }
 
     #[inline(never)]
@@ -1000,19 +932,7 @@ impl Vm<'_, '_> {
         let Some(value) = lazy_val else {
             return Ok(false);
         };
-        if assign_dst {
-            if dst < 128 && (self.active.fast_assign_locals & (1_u128 << dst)) != 0 {
-                self.write_reg(dst, value);
-                crate::diagnostics::count!(authoritative_assign_local_hits);
-            } else {
-                let res = self.eval_assign_local_op(dst as usize, value);
-                if self.handle_runtime_result(res)?.is_some() {
-                    self.populate_local_global_store_cache(dst as usize);
-                }
-            }
-        } else {
-            self.write_reg(dst, value);
-        }
+        self.write_dst_or_assign(dst, value, assign_dst)?;
         Ok(true)
     }
 
@@ -1085,22 +1005,14 @@ impl Vm<'_, '_> {
                 None if obj_fast_local => {
                     crate::bytecode::vm_bindings::clone_local_value(self.peek_reg(obj_reg))
                 }
-                None => {
-                    let v = self.eval_load_local_op(obj_reg as usize)?;
-                    self.populate_local_global_load_cache(obj_reg as usize);
-                    v
-                }
+                None => self.load_local_and_cache(obj_reg as usize)?,
             };
             let key_value = match temp_key {
                 Some(v) => v,
                 None if key_fast_local => {
                     crate::bytecode::vm_bindings::clone_local_value(self.peek_reg(key_reg))
                 }
-                None => {
-                    let v = self.eval_load_local_op(key_reg as usize)?;
-                    self.populate_local_global_load_cache(key_reg as usize);
-                    v
-                }
+                None => self.load_local_and_cache(key_reg as usize)?,
             };
             self.get_prop_values(object, key_value)
         })();
@@ -1285,14 +1197,8 @@ impl Vm<'_, '_> {
         let op: UnaryOp = decode_unary_op(flags & FLAG_UNARY_OP_MASK);
         let src_is_local = (flags & FLAG_UNARY_SRC_LOCAL) != 0;
         let assign_dst = (flags & FLAG_DST_ASSIGN_LOCAL) != 0;
-        let value = if src_is_local {
-            let load = self.eval_load_local_op(src as usize);
-            let Some(v) = self.handle_runtime_result(load)? else {
-                return Ok(());
-            };
-            v
-        } else {
-            self.take_reg(src)
+        let Some(value) = self.load_src_reg_or_local(src, src_is_local)? else {
+            return Ok(());
         };
         let result = self.eval_unary_value(op, value);
         if let Some(value) = self.handle_runtime_result(result)? {
@@ -1316,6 +1222,30 @@ impl Vm<'_, '_> {
         Ok(())
     }
 
+    fn eval_and_store_binary(
+        &mut self,
+        dst: u16,
+        left: Value,
+        op: BinaryOp,
+        right: Value,
+        assign_dst: bool,
+    ) -> Result<Option<Value>, RuntimeError> {
+        let value = self.eval_binary_values_with_fused_target(
+            left,
+            op,
+            right,
+            assign_dst.then_some(dst as usize),
+        )?;
+        if assign_dst {
+            let slot = dst as usize;
+            self.eval_assign_local_op(slot, value)?;
+            self.populate_local_global_store_cache(slot);
+            Ok(None)
+        } else {
+            Ok(Some(value))
+        }
+    }
+
     #[inline(never)]
     pub(super) fn op_binary(
         &mut self,
@@ -1333,34 +1263,13 @@ impl Vm<'_, '_> {
         let result = (|| {
             let left = match temp_left {
                 Some(v) => v,
-                None => {
-                    let v = self.eval_load_local_op(left_reg as usize)?;
-                    self.populate_local_global_load_cache(left_reg as usize);
-                    v
-                }
+                None => self.load_local_and_cache(left_reg as usize)?,
             };
             let right = match temp_right {
                 Some(v) => v,
-                None => {
-                    let v = self.eval_load_local_op(right_reg as usize)?;
-                    self.populate_local_global_load_cache(right_reg as usize);
-                    v
-                }
+                None => self.load_local_and_cache(right_reg as usize)?,
             };
-            let value = self.eval_binary_values_with_fused_target(
-                left,
-                op,
-                right,
-                assign_dst.then_some(dst as usize),
-            )?;
-            if assign_dst {
-                let slot = dst as usize;
-                self.eval_assign_local_op(slot, value)?;
-                self.populate_local_global_store_cache(slot);
-                Ok(None)
-            } else {
-                Ok(Some(value))
-            }
+            self.eval_and_store_binary(dst, left, op, right, assign_dst)
         })();
         if let Some(Some(value)) = self.handle_runtime_result(result)? {
             self.write_reg(dst, value);
@@ -1384,35 +1293,33 @@ impl Vm<'_, '_> {
         let result = (|| {
             let left = match temp_left {
                 Some(v) => v,
-                None => {
-                    let v = self.eval_load_local_op(left_reg as usize)?;
-                    self.populate_local_global_load_cache(left_reg as usize);
-                    v
-                }
+                None => self.load_local_and_cache(left_reg as usize)?,
             };
-            let Some(right) = constants.get(const_idx).cloned() else {
-                return Err(RuntimeError {
-                    thrown: None,
-                    message: "bytecode constant index out of bounds".to_owned(),
-                });
-            };
-            let value = self.eval_binary_values_with_fused_target(
-                left,
-                op,
-                right,
-                assign_dst.then_some(dst as usize),
-            )?;
-            if assign_dst {
-                let slot = dst as usize;
-                self.eval_assign_local_op(slot, value)?;
-                self.populate_local_global_store_cache(slot);
-                Ok(None)
-            } else {
-                Ok(Some(value))
-            }
+            let right = get_constant(constants, const_idx)?;
+            self.eval_and_store_binary(dst, left, op, right, assign_dst)
         })();
         if let Some(Some(value)) = self.handle_runtime_result(result)? {
             self.write_reg(dst, value);
+        }
+        Ok(())
+    }
+
+    fn finish_compare_jump_false(
+        &mut self,
+        dst: u16,
+        result: Result<Value, RuntimeError>,
+        pop_fallthrough: bool,
+        target: usize,
+    ) -> Result<(), RuntimeError> {
+        let Some(value) = self.handle_runtime_result(result)? else {
+            return Ok(());
+        };
+        let cond = is_truthy(&value);
+        if !cond || !pop_fallthrough {
+            self.write_reg(dst, value);
+        }
+        if !cond {
+            self.jump_to(target)?;
         }
         Ok(())
     }
@@ -1435,37 +1342,15 @@ impl Vm<'_, '_> {
         let result = (|| {
             let left = match temp_left {
                 Some(v) => v,
-                None => {
-                    let v = self.eval_load_local_op(left_reg as usize)?;
-                    self.populate_local_global_load_cache(left_reg as usize);
-                    v
-                }
+                None => self.load_local_and_cache(left_reg as usize)?,
             };
             let right = match temp_right {
                 Some(v) => v,
-                None => {
-                    let v = self.eval_load_local_op(right_reg as usize)?;
-                    self.populate_local_global_load_cache(right_reg as usize);
-                    v
-                }
+                None => self.load_local_and_cache(right_reg as usize)?,
             };
             self.eval_binary_values(left, op, right)
         })();
-        let Some(value) = self.handle_runtime_result(result)? else {
-            return Ok(());
-        };
-        let cond = is_truthy(&value);
-        if !cond || !pop_fallthrough {
-            self.write_reg(dst, value);
-        }
-        if !cond {
-            if target < self.ip() {
-                crate::diagnostics::count!(loop_backedges);
-                self.runtime.stack_policy.poll_interrupt()?;
-            }
-            self.set_ip(target);
-        }
-        Ok(())
+        self.finish_compare_jump_false(dst, result, pop_fallthrough, target)
     }
 
     #[inline(never)]
@@ -1523,35 +1408,12 @@ impl Vm<'_, '_> {
         let result = (|| {
             let left = match temp_left {
                 Some(v) => v,
-                None => {
-                    let v = self.eval_load_local_op(left_reg as usize)?;
-                    self.populate_local_global_load_cache(left_reg as usize);
-                    v
-                }
+                None => self.load_local_and_cache(left_reg as usize)?,
             };
-            let Some(right) = constants.get(const_idx).cloned() else {
-                return Err(RuntimeError {
-                    thrown: None,
-                    message: "bytecode constant index out of bounds".to_owned(),
-                });
-            };
+            let right = get_constant(constants, const_idx)?;
             self.eval_binary_values(left, op, right)
         })();
-        let Some(value) = self.handle_runtime_result(result)? else {
-            return Ok(());
-        };
-        let cond = is_truthy(&value);
-        if !cond || !pop_fallthrough {
-            self.write_reg(dst, value);
-        }
-        if !cond {
-            if target < self.ip() {
-                crate::diagnostics::count!(loop_backedges);
-                self.runtime.stack_policy.poll_interrupt()?;
-            }
-            self.set_ip(target);
-        }
-        Ok(())
+        self.finish_compare_jump_false(dst, result, pop_fallthrough, target)
     }
 
     #[inline(never)]
@@ -1572,11 +1434,7 @@ impl Vm<'_, '_> {
             _ => unreachable!("non-branch passed to op_jump_if_local"),
         };
         if take {
-            if target < self.ip() {
-                crate::diagnostics::count!(loop_backedges);
-                self.runtime.stack_policy.poll_interrupt()?;
-            }
-            self.set_ip(target);
+            self.jump_to(target)?;
         }
         Ok(())
     }
@@ -1593,10 +1451,9 @@ impl Vm<'_, '_> {
                 return Ok(());
             };
             if value.is_nullish() {
-                let result: Result<(), RuntimeError> = Err(RuntimeError {
-                    thrown: None,
-                    message: "TypeError: cannot destructure undefined or null".to_owned(),
-                });
+                let result: Result<(), RuntimeError> = Err(RuntimeError::type_error(
+                    "cannot destructure undefined or null",
+                ));
                 self.handle_runtime_result(result)?;
             }
             return Ok(());
@@ -1653,15 +1510,7 @@ impl Vm<'_, '_> {
                     self.populate_local_global_load_cache(rhs_idx);
                     val
                 }
-                _ => {
-                    let Some(val) = constants.get(rhs_idx).cloned() else {
-                        return Err(RuntimeError {
-                            thrown: None,
-                            message: "bytecode constant index out of bounds".to_owned(),
-                        });
-                    };
-                    val
-                }
+                _ => get_constant(constants, rhs_idx)?,
             };
             (left, right)
         };
@@ -1724,13 +1573,10 @@ impl Vm<'_, '_> {
                     || (global_caches[lhs_idx].sloppy_fallback_slot == dst
                         && !self.is_local_initialized(dst as usize)))
             {
-                global_caches[lhs_idx].populate_store(self.realm(), &strings[lhs_idx]);
-                if self.has_global_binding_root()
-                    && self.active.realm_binding_generation
-                        != self.realm().binding_cells().generation()
-                {
-                    self.refresh_authoritative_slots();
-                }
+                self.populate_global_store_cache_and_refresh(
+                    &global_caches[lhs_idx],
+                    &strings[lhs_idx],
+                );
             }
         }
         Ok(())
@@ -1751,25 +1597,9 @@ impl Vm<'_, '_> {
         let Some(left) = self.eval_load_global_value(name, cache)? else {
             return Ok(());
         };
-        let Some(right) = constants.get(const_idx).cloned() else {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "bytecode constant index out of bounds".to_owned(),
-            });
-        };
+        let right = get_constant(constants, const_idx)?;
         let result = self.eval_binary_values(left, op, right);
-        let Some(value) = self.handle_runtime_result(result)? else {
-            return Ok(());
-        };
-        if !is_truthy(&value) {
-            self.write_reg(dst, value);
-            if target < self.ip() {
-                crate::diagnostics::count!(loop_backedges);
-                self.runtime.stack_policy.poll_interrupt()?;
-            }
-            self.set_ip(target);
-        }
-        Ok(())
+        self.finish_compare_jump_false(dst, result, true, target)
     }
 
     #[inline(never)]
@@ -1778,14 +1608,8 @@ impl Vm<'_, '_> {
         reg: u16,
         src_is_local: bool,
     ) -> Result<Option<Value>, RuntimeError> {
-        let value = if src_is_local {
-            let load = self.eval_load_local_op(reg as usize);
-            let Some(v) = self.handle_runtime_result(load)? else {
-                return Ok(None);
-            };
-            v
-        } else {
-            self.take_reg(reg)
+        let Some(value) = self.load_src_reg_or_local(reg, src_is_local)? else {
+            return Ok(None);
         };
         if self.current_bytecode().reg_code.positional_try {
             // Lowering sent every `return` that a finalizer observes to it.
