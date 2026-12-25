@@ -426,6 +426,7 @@ impl ArrayRef {
         {
             return Err(());
         }
+        crate::ObjectRef::realize_lazy_prototype(prototype.as_ref());
         {
             self.0.named_store_mut().set_prototype(prototype);
         }

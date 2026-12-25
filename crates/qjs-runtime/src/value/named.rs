@@ -197,8 +197,14 @@ impl<'a> NamedTarget<'a> {
         }
     }
     pub(crate) fn probe_js(self, name: &crate::JsString, key: Option<&KeyLease>) -> Probe {
-        let Some(kind) = self.kind() else {
-            return Probe::Exotic;
+        let (kind, lazy_own_only) = match self.kind() {
+            Some(kind) => (kind, false),
+            None => match self {
+                Self::Object(o) if o.has_lazy_builtins() && o.is_ordinary_global_storage() => {
+                    (0, true)
+                }
+                _ => return Probe::Exotic,
+            },
         };
         if let crate::value::StringUnits::Latin1(bytes) = name.units() {
             match self {
@@ -257,6 +263,9 @@ impl<'a> NamedTarget<'a> {
             if bytes == b"arguments" {
                 return Probe::Virtual(Virtual::FunctionArguments);
             }
+        }
+        if lazy_own_only && probe == Probe::Missing {
+            return Probe::Exotic;
         }
         probe
     }

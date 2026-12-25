@@ -39,7 +39,7 @@ impl ObjectRef {
     #[inline(never)]
     fn check_special_own_data_read(&self, key: &str) -> Option<OwnDataPropertyRead> {
         if self.0.flag(super::flags::LAZY_BUILTINS) {
-            self.ensure_lazy_builtin_key(key);
+            self.ensure_lazy_builtin_key_fast(key);
         }
         if self.0.flag(super::flags::MODULE_NAMESPACE) {
             return Some(OwnDataPropertyRead::NeedsSlowPath);
@@ -82,7 +82,7 @@ impl ObjectRef {
         key: &crate::JsString,
     ) -> Option<OwnDataPropertyRead> {
         if self.0.flag(super::flags::LAZY_BUILTINS) {
-            self.ensure_lazy_builtin_js_key(key);
+            self.ensure_lazy_builtin_js_key_fast(key);
         }
         if self.0.flag(super::flags::MODULE_NAMESPACE) {
             return Some(OwnDataPropertyRead::NeedsSlowPath);
@@ -114,7 +114,6 @@ impl ObjectRef {
         const SYMBOL_PRIMITIVE_BIT: u16 = 1 << 7;
         const DECLINE_MASK: u16 = super::flags::TYPED_ARRAY
             | super::flags::GLOBAL_PROMOTED
-            | super::flags::LAZY_BUILTINS
             | SYMBOL_PRIMITIVE_BIT
             | super::flags::MODULE_NAMESPACE;
         const FAST_ORDINARY_MASK: u16 = DECLINE_MASK | super::flags::STRING_INDICES;
@@ -144,7 +143,7 @@ impl ObjectRef {
                 OwnDataPropertyRead::Missing => {}
             }
         }
-        if self.has_string_data() {
+        if self.has_string_data() || self.has_lazy_builtins() {
             return None;
         }
         match store.prototype_ref() {
@@ -202,24 +201,31 @@ impl ObjectRef {
         true
     }
     pub(crate) fn own_data_slot(&self, key: &str) -> Option<usize> {
-        const SPECIAL_MASK: u16 = super::flags::MODULE_NAMESPACE
-            | super::flags::STRING_INDICES
-            | super::flags::LAZY_BUILTINS;
-        if (self.0.flags.get() & SPECIAL_MASK) != 0 && self.decline_special_own_data_slot(key) {
+        const PRE_SPECIAL_MASK: u16 = super::flags::MODULE_NAMESPACE | super::flags::STRING_INDICES;
+        if (self.0.flags.get() & PRE_SPECIAL_MASK) != 0 && self.decline_special_own_data_slot(key) {
             return None;
         }
-        let store = self.0.properties.borrow();
-        store
-            .data_slot(&store.domain().find(key)?)
-            .expect("own domain")
+        loop {
+            let res = {
+                let store = self.0.properties.borrow();
+                store
+                    .domain()
+                    .find(key)
+                    .and_then(|lease| store.data_slot(&lease).expect("own domain"))
+            };
+            if res.is_none()
+                && self.0.flag(super::flags::LAZY_BUILTINS)
+                && self.ensure_lazy_builtin_key_fast(key)
+            {
+                continue;
+            }
+            return res;
+        }
     }
 
     #[cold]
     #[inline(never)]
     fn decline_special_own_data_slot(&self, key: &str) -> bool {
-        if self.0.flag(super::flags::LAZY_BUILTINS) {
-            self.ensure_lazy_builtin_key(key);
-        }
         self.0.flag(super::flags::MODULE_NAMESPACE) || self.virtual_index_property(key).is_some()
     }
     pub(crate) fn any_storage_data_slot(&self, key: &str) -> Option<usize> {
@@ -228,7 +234,7 @@ impl ObjectRef {
     #[cfg(test)]
     pub(crate) fn layout_data_slot(&self, key: &str) -> Option<(Rc<Layout>, usize)> {
         if self.0.flag(super::flags::LAZY_BUILTINS) {
-            self.ensure_lazy_builtin_key(key);
+            self.ensure_lazy_if_absent(key);
         }
         if self.0.flag(super::flags::MODULE_NAMESPACE) || self.virtual_index_property(key).is_some()
         {
@@ -902,12 +908,12 @@ fn read_computed_string_prop_proto_chain(
 ) -> Option<Value> {
     const PROTO_BLOCK_MASK: u16 = super::flags::TYPED_ARRAY
         | super::flags::GLOBAL_PROMOTED
-        | super::flags::LAZY_BUILTINS
         | super::flags::MODULE_NAMESPACE
         | super::flags::STRING_INDICES;
     let Some(crate::Prototype::Object(proto)) = store.prototype_ref() else {
         unreachable!("caller matched Prototype::Object");
     };
+    debug_assert!(!proto.has_lazy_builtins());
     if (proto.0.flags.get() & PROTO_BLOCK_MASK) != 0 || proto.has_string_data() {
         return None;
     }
@@ -949,10 +955,10 @@ fn read_computed_string_prop_deep_chain(
 ) -> Option<Value> {
     const PROTO_BLOCK_MASK: u16 = super::flags::TYPED_ARRAY
         | super::flags::GLOBAL_PROMOTED
-        | super::flags::LAZY_BUILTINS
         | super::flags::MODULE_NAMESPACE
         | super::flags::STRING_INDICES;
     for _ in 0..7 {
+        debug_assert!(!cur.has_lazy_builtins());
         if (cur.0.flags.get() & PROTO_BLOCK_MASK) != 0 || cur.has_string_data() {
             return None;
         }

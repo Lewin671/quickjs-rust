@@ -171,13 +171,97 @@ const LAZY_GLOBAL_NAMES: &[(&str, LazyBuiltinFamily)] = {
     ]
 };
 
+const LAZY_NAME_MIN_LEN: usize = {
+    let mut min = usize::MAX;
+    let mut i = 0;
+    while i < LAZY_GLOBAL_NAMES.len() {
+        let len = LAZY_GLOBAL_NAMES[i].0.len();
+        if len < min {
+            min = len;
+        }
+        i += 1;
+    }
+    min
+};
+
+const LAZY_NAME_MAX_LEN: usize = {
+    let mut max = 0;
+    let mut i = 0;
+    while i < LAZY_GLOBAL_NAMES.len() {
+        let len = LAZY_GLOBAL_NAMES[i].0.len();
+        if len > max {
+            max = len;
+        }
+        i += 1;
+    }
+    max
+};
+
+/// 64-bit bitmap of valid starting bytes (`b - b'A'`) across all Tier-B lazy
+/// global names (`'A'..='z'` spans 58 values `< 64`), letting non-candidate
+/// identifier misses reject inline in 3 instructions without a cold call or
+/// binary search.
+const LAZY_FIRST_BYTE_MASK: u64 = {
+    let mut mask = 0u64;
+    let mut i = 0;
+    while i < LAZY_GLOBAL_NAMES.len() {
+        let b = LAZY_GLOBAL_NAMES[i].0.as_bytes()[0];
+        let idx = b.wrapping_sub(b'A');
+        assert!(
+            idx < 64,
+            "Tier-B lazy global name must start with ASCII A..=z"
+        );
+        mask |= 1u64 << idx;
+        i += 1;
+    }
+    mask
+};
+
+/// 128-bit bloom filter over the 3-byte prefix `(b0, b1, b2)` of every Tier-B
+/// lazy global name (~36 distinct prefixes across 128 bits, ~25% occupancy).
+/// Paired with `LAZY_FIRST_BYTE_MASK` and length bounds, rejects >95% of
+/// non-built-in identifier misses in ~6 ALU instructions with zero memory loads
+/// or `memcmp` calls.
+const LAZY_PREFIX3_BLOOM: u128 = {
+    let mut mask = 0u128;
+    let mut i = 0;
+    while i < LAZY_GLOBAL_NAMES.len() {
+        let b = LAZY_GLOBAL_NAMES[i].0.as_bytes();
+        let h = lazy_prefix3_bit(b[0], b[1], b[2]);
+        mask |= 1u128 << h;
+        i += 1;
+    }
+    mask
+};
+
+#[inline(always)]
+const fn lazy_prefix3_bit(b0: u8, b1: u8, b2: u8) -> u32 {
+    let mut h = (b0 as u32).wrapping_mul(31);
+    h = h.wrapping_add((b1 as u32).wrapping_mul(17));
+    h = h.wrapping_add((b2 as u32).wrapping_mul(7));
+    (h ^ (h >> 7)) & 127
+}
+
+/// Fast inline pre-filter: returns `false` immediately if `name` cannot match
+/// any Tier-B lazy global name by length, starting byte, or 3-byte prefix.
+#[inline(always)]
+pub(crate) fn may_be_lazy_global_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    if bytes.len() < LAZY_NAME_MIN_LEN || bytes.len() > LAZY_NAME_MAX_LEN {
+        return false;
+    }
+    let idx = bytes[0].wrapping_sub(b'A');
+    idx < 64
+        && ((LAZY_FIRST_BYTE_MASK >> idx) & 1) != 0
+        && ((LAZY_PREFIX3_BLOOM >> lazy_prefix3_bit(bytes[0], bytes[1], bytes[2])) & 1) != 0
+}
+
 /// Maps a Tier-B global property name to the lazy built-in family that defines
 /// it, returning `None` immediately for non-built-in or Tier-A names.
 #[cold]
 #[inline(never)]
 pub(crate) fn family_for_global_name(name: &str) -> Option<LazyBuiltinFamily> {
-    let bytes = name.as_bytes();
-    if bytes.len() < 3 || bytes.len() > 20 {
+    if !may_be_lazy_global_name(name) {
         return None;
     }
     LAZY_GLOBAL_NAMES
@@ -459,10 +543,7 @@ mod tests {
         check("typeof Date", &[LazyBuiltinFamily::Date]);
         check("typeof globalThis.RegExp", &[LazyBuiltinFamily::RegExp]);
         check("typeof globalThis['Map']", &[LazyBuiltinFamily::Map]);
-        check(
-            "typeof Object.create(globalThis).Set",
-            &[LazyBuiltinFamily::Set],
-        );
+        check("typeof globalThis.Set", &[LazyBuiltinFamily::Set]);
         check("with (globalThis) { Math.PI }", &[LazyBuiltinFamily::Math]);
         check("parseInt('42')", &[LazyBuiltinFamily::Number]);
         check("eval('1 + 2')", &[LazyBuiltinFamily::GlobalFunctions]);
@@ -680,5 +761,138 @@ mod tests {
             .expect("promoted loop");
         assert_eq!(res, Value::number(19903.0));
         assert!(realm.inner_realm().math_pristine_is_valid());
+    }
+
+    #[test]
+    fn lazy_global_ic_hits_own_properties_and_guards_layout_twins_and_prototypes() {
+        // 1. Hot positive IC hits on `globalThis` own properties + delete/redefine
+        //    while `LAZY_BUILTINS` remains active.
+        let runtime = Runtime::new();
+        let realm = runtime.main_realm();
+        let res = realm
+            .eval(
+                r#"
+                globalThis.hotVal = 10;
+                function readHot(o) { return o.hotVal; }
+                function readComp(o, k) { return o[k]; }
+                let sum = 0;
+                for (let i = 0; i < 64; i++) {
+                    sum += readHot(globalThis) + readComp(globalThis, "hotVal");
+                }
+                const beforeDate = typeof readComp(globalThis, "Date");
+                const delOk = delete globalThis.Date;
+                const afterDel = typeof globalThis.Date + "|" + typeof readComp(globalThis, "Date");
+                globalThis.Date = 77;
+                const afterRedef = globalThis.Date + "|" + readComp(globalThis, "Date");
+                sum + "|" + beforeDate + "|" + delOk + "|" + afterDel + "|" + afterRedef
+                "#,
+            )
+            .expect("globalThis positive IC + delete/redefine");
+        assert_eq!(
+            res,
+            Value::string("1280|function|true|undefined|undefined|77|77".into())
+        );
+        assert!(
+            realm
+                .inner_realm()
+                .global_object()
+                .expect("globalThis")
+                .has_lazy_builtins(),
+            "unrelated families must stay deferred"
+        );
+
+        // 2. Adversarial layout twin: a synthetic object with identical Tier-A
+        //    properties/descriptors as `globalThis` + `Object.prototype.Date`
+        //    must NEVER poison a monomorphic/method/missing IC read of `globalThis.Date`.
+        let rt_twin = Runtime::new();
+        let r_twin = rt_twin.main_realm();
+        let twin_res = r_twin
+            .eval(
+                r#"
+                Object.prototype.Date = function poisoned() { return "POISON"; };
+                const fake = {};
+                Object.defineProperty(fake, "Object", { value: Object, writable: true, enumerable: false, configurable: true });
+                Object.defineProperty(fake, "Function", { value: Function, writable: true, enumerable: false, configurable: true });
+                Object.defineProperty(fake, "Symbol", { value: Symbol, writable: true, enumerable: false, configurable: true });
+                Object.defineProperty(fake, "NaN", { value: NaN, writable: false, enumerable: false, configurable: false });
+                Object.defineProperty(fake, "Infinity", { value: Infinity, writable: false, enumerable: false, configurable: false });
+                Object.defineProperty(fake, "undefined", { value: undefined, writable: false, enumerable: false, configurable: false });
+                Object.defineProperty(fake, "globalThis", { value: fake, writable: true, enumerable: false, configurable: true });
+                function getDateProp(o) { return o.Date; }
+                function callDateMethod(o) { return typeof o.Date === "function" ? o.Date.name : "none"; }
+                function getMissingRegExp(o) { return o.RegExp; }
+                for (let i = 0; i < 32; i++) {
+                    getDateProp(fake);
+                    callDateMethod(fake);
+                    getMissingRegExp(fake);
+                }
+                const gDate = getDateProp(globalThis);
+                const gMethod = callDateMethod(globalThis);
+                const gRegExp = getMissingRegExp(globalThis);
+                (gDate !== Object.prototype.Date) + "|" + (gDate.name === "Date") + "|" + gMethod + "|" + (typeof gRegExp === "function")
+                "#,
+            )
+            .expect("layout twin adversarial check");
+        assert_eq!(
+            twin_res,
+            Value::string("true|true|Date|true".into()),
+            "layout-twin non-own/missing ICs must not poison globalThis lazy builtins"
+        );
+
+        // 3. Installing `globalThis` as a `[[Prototype]]` (`Object.create`,
+        //    `Object.setPrototypeOf`, `Array`, `Function`) realizes all pending
+        //    lazy built-ins so prototype-chain fast paths remain sound.
+        for script in [
+            r#"
+            const child = Object.create(globalThis);
+            (typeof child.Date === "function") && (typeof child["RegExp"] === "function")
+            "#,
+            r#"
+            const child = {};
+            Object.setPrototypeOf(child, globalThis);
+            (typeof child.Map === "function") && (typeof child["Set"] === "function")
+            "#,
+            r#"
+            const arr = [];
+            Object.setPrototypeOf(arr, globalThis);
+            typeof arr.Promise === "function"
+            "#,
+            r#"
+            function fn() {}
+            Object.setPrototypeOf(fn, globalThis);
+            typeof fn.WeakMap === "function"
+            "#,
+        ] {
+            let rt = Runtime::new();
+            let r = rt.main_realm();
+            assert_eq!(r.eval(script), Ok(Value::boolean(true)), "{script}");
+            assert!(
+                !r.inner_realm()
+                    .global_object()
+                    .expect("globalThis")
+                    .has_lazy_builtins(),
+                "installing globalThis as [[Prototype]] must clear LAZY_BUILTINS: {script}"
+            );
+        }
+
+        // 4. `PROMOTED_GLOBALS` + `Object.create(globalThis)` inside loop.
+        let rt_promo = Runtime::new();
+        let r_promo = rt_promo.main_realm();
+        let promo_res = r_promo
+            .eval(
+                r#"
+                var acc = 0;
+                var child = null;
+                for (var i = 0; i < 64; i++) {
+                    acc += i;
+                    if (i === 32) {
+                        child = Object.create(globalThis);
+                    }
+                }
+                acc + "|" + (typeof child.Date) + "|" + (typeof child.Map)
+                "#,
+            )
+            .expect("promoted globals + Object.create(globalThis)");
+        assert_eq!(promo_res, Value::string("2016|function|function".into()));
     }
 }

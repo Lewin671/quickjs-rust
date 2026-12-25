@@ -277,6 +277,11 @@ impl Entry {
         }
     }
     fn matches(&self, target: NamedTarget<'_>) -> bool {
+        if ((self.flags & OWN) == 0 || (self.flags & 7) == MISSING)
+            && matches!(target, NamedTarget::Object(o) if o.has_lazy_builtins())
+        {
+            return false;
+        }
         (if self.flags & SHARED != 0 {
             target.matches_shared_version(&self.version)
         } else {
@@ -637,6 +642,7 @@ impl CacheData {
                 return value;
             }
             if entry.flags & (7 | FIRST_HOLDER) == DATA | FIRST_HOLDER
+                && !matches!(target, NamedTarget::Object(o) if o.has_lazy_builtins())
                 && entry.chain.as_ref().is_some_and(|c| c.validity.is_valid())
                 && let Some(value) = target.first_prototype_data(&entry.version, entry.slot)
             {
@@ -724,6 +730,7 @@ impl CacheData {
         }
         if let Some(entry) = state.entries.mono(&self.first)
             && entry.flags & (7 | FIRST_HOLDER) == DATA | FIRST_HOLDER
+            && !matches!(target, NamedTarget::Object(o) if o.has_lazy_builtins())
             && entry.chain.as_ref().is_some_and(|c| c.validity.is_valid())
             && let Some(value) = target.first_prototype_data(&entry.version, entry.slot)
         {
@@ -1095,7 +1102,8 @@ impl CacheData {
             let raw = self.mono_slot_flags.get();
             if (raw as i32) < 0 {
                 debug_assert!(self.first_active.get());
-                if object.matches_shared_layout_id(domain, expected_id)
+                if !object.has_lazy_builtins()
+                    && object.matches_shared_layout_id(domain, expected_id)
                     && let Some(entry) = self.first.get()
                     && let Some(chain) = entry.chain.as_deref()
                     && chain.validity.is_valid()
@@ -1204,6 +1212,7 @@ impl CacheData {
                         return hit;
                     }
                     if entry.flags & (7 | FIRST_HOLDER) == DATA | FIRST_HOLDER
+                        && !object.has_lazy_builtins()
                         && entry.chain.as_ref().is_some_and(|c| c.validity.is_valid())
                         && let Some(value) = target.first_prototype_data(&entry.version, entry.slot)
                     {
@@ -1260,7 +1269,8 @@ impl CacheData {
                 return false;
             }
             if expected_id != 0 && (self.mono_slot_flags.get() as i32) < 0 {
-                if object.matches_shared_layout_id(domain, expected_id)
+                if !object.has_lazy_builtins()
+                    && object.matches_shared_layout_id(domain, expected_id)
                     && let Some(chain) = entry.chain.as_deref()
                     && chain.validity.is_valid()
                     && let Some(constant) = chain.constant.as_ref()
@@ -1322,7 +1332,8 @@ impl CacheData {
                     return hit;
                 }
                 if (entry.flags & FIRST_HOLDER) != 0 {
-                    if chain.validity.is_valid()
+                    if !object.has_lazy_builtins()
+                        && chain.validity.is_valid()
                         && let Some(value) = target.first_prototype_data(&entry.version, entry.slot)
                     {
                         #[cfg(debug_assertions)]
@@ -1354,6 +1365,11 @@ impl CacheData {
                     return true;
                 }
                 PolySharedMatch::CheckChain(way) => {
+                    if object.has_lazy_builtins() {
+                        crate::diagnostics::count!(ic_misses_poly_site);
+                        count_event(target, Event::Miss);
+                        return false;
+                    }
                     let entry = &poly.entries[way];
                     if (poly.slots[way] & POLY_MISSING_BIT) == 0 {
                         if let Some(chain) = entry.chain.as_deref()
@@ -1431,7 +1447,8 @@ impl CacheData {
                     return hit;
                 }
                 if (entry.flags & FIRST_HOLDER) != 0 {
-                    if chain.validity.is_valid()
+                    if !object.has_lazy_builtins()
+                        && chain.validity.is_valid()
                         && let Some(value) = target.first_prototype_data(&entry.version, entry.slot)
                     {
                         #[cfg(debug_assertions)]

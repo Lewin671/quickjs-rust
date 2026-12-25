@@ -694,6 +694,7 @@ impl ObjectRef {
         prototype: Option<Prototype>,
         index_property_count: usize,
     ) -> Self {
+        Self::realize_lazy_prototype(prototype.as_ref());
         properties.set_prototype(prototype);
         Self::from_ready_named(properties, index_property_count)
     }
@@ -1072,20 +1073,30 @@ impl ObjectRef {
     /// callers check for it first.
     #[inline]
     pub(crate) fn own_property_enumerable_js(&self, key: &crate::JsString) -> Option<bool> {
-        const SPECIAL_MASK: u16 = flags::STRING_INDICES | flags::LAZY_BUILTINS;
-        if (self.0.flags.get() & SPECIAL_MASK) != 0 && self.check_special_enumerable_js(key) {
+        if self.0.flag(flags::STRING_INDICES) && self.check_special_enumerable_js(key) {
             return Some(true);
         }
-        self.0.properties.borrow().is_enumerable_js_string(key)
+        let res = self.0.properties.borrow().is_enumerable_js_string(key);
+        if res.is_none() && self.0.flag(flags::LAZY_BUILTINS) {
+            return self.own_property_enumerable_js_lazy_miss(key);
+        }
+        res
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn own_property_enumerable_js_lazy_miss(&self, key: &crate::JsString) -> Option<bool> {
+        if self.ensure_lazy_builtin_js_key_fast(key) {
+            self.0.properties.borrow().is_enumerable_js_string(key)
+        } else {
+            None
+        }
     }
 
     #[cold]
     #[inline(never)]
     fn check_special_enumerable_js(&self, key: &crate::JsString) -> bool {
-        if self.0.flag(flags::LAZY_BUILTINS) {
-            self.ensure_lazy_builtin_js_key(key);
-        }
-        self.0.flag(flags::STRING_INDICES) && self.virtual_index_property_js(key).is_some()
+        self.virtual_index_property_js(key).is_some()
     }
 
     pub(crate) fn set_module_namespace_bindings(&self, bindings: ModuleNamespaceBindings) {
@@ -1214,6 +1225,7 @@ impl ObjectRef {
         {
             return Err(());
         }
+        Self::realize_lazy_prototype(prototype.as_ref());
         self.0.properties.borrow_mut().set_prototype(prototype);
         Ok(())
     }
@@ -1397,7 +1409,7 @@ impl ObjectRef {
     #[inline(never)]
     pub(crate) fn define_property_str(&self, key: &str, property: Property) {
         if self.0.flag(flags::LAZY_BUILTINS) {
-            self.ensure_lazy_builtin_key(key);
+            self.ensure_lazy_if_absent(key);
         }
         let domain = self.domain();
         let lease = domain.find(key).unwrap_or_else(|| domain.intern(key));

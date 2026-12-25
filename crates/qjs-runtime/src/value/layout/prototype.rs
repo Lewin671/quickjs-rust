@@ -218,6 +218,7 @@ impl NamedStore {
         prototype: Option<Prototype>,
         flavor: u16,
     ) -> Self {
+        crate::ObjectRef::realize_lazy_prototype(prototype.as_ref());
         let owner = PropertyOwner::new(domain.clone());
         let layout = owner.empty_layout(prototype.as_ref(), flavor);
         Self {
@@ -322,6 +323,10 @@ impl NamedStore {
             .clone()
     }
     pub(crate) fn set_prototype(&mut self, prototype: Option<Prototype>) {
+        debug_assert!(
+            !matches!(&prototype, Some(Prototype::Object(p)) if p.has_lazy_builtins()),
+            "caller must realize pending lazy built-ins before installing as prototype"
+        );
         self.rebase(prototype, self.layout.flavor);
     }
     pub(crate) fn set_flavor(&mut self, flavor: u16) {

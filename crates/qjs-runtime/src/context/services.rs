@@ -232,7 +232,15 @@ impl RuntimeGroup {
         }
     }
     pub(crate) fn global_realm(&self, object: &ObjectRef) -> Option<Realm> {
-        let realm = self.0.realms.borrow().get(&object.address())?.upgrade()?;
+        let realms = self.0.realms.borrow();
+        let addr = object.address();
+        let weak = if realms.len() == 1 {
+            let (&key, value) = realms.iter().next()?;
+            (key == addr).then_some(value)?
+        } else {
+            realms.get(&addr)?
+        };
+        let realm = weak.upgrade()?;
         realm.is_global_object(object).then_some(realm)
     }
     pub(crate) fn ptr_eq(&self, other: &Self) -> bool {

@@ -377,11 +377,25 @@ impl RealmState {
         }
     }
 
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn ensure_lazy_family_if_pending(
+        &self,
+        family: crate::builtins::lazy::LazyBuiltinFamily,
+    ) -> bool {
+        if (self.pending_lazy_mask.get() & family.bit()) == 0 || self.global_teardown_done.get() {
+            return false;
+        }
+        self.ensure_lazy_family(family);
+        true
+    }
+
     #[inline(always)]
     pub(crate) fn ensure_lazy_global_name(&self, name: &str) {
         if self.pending_lazy_mask.get() != 0
             && !self.global_teardown_done.get()
             && self.lazy_install_mode.get() == 0
+            && crate::builtins::lazy::may_be_lazy_global_name(name)
         {
             self.ensure_lazy_global_name_cold(name);
         }
@@ -389,12 +403,14 @@ impl RealmState {
 
     #[cold]
     #[inline(never)]
-    fn ensure_lazy_global_name_cold(&self, name: &str) {
+    fn ensure_lazy_global_name_cold(&self, name: &str) -> bool {
         if let Some(family) = crate::builtins::lazy::family_for_global_name(name)
             && (self.pending_lazy_mask.get() & family.bit()) != 0
         {
             self.ensure_lazy_family(family);
+            return true;
         }
+        false
     }
 
     /// Realizes `LazyBuiltinFamily::Array` before entering a `PROMOTED_GLOBALS`
@@ -814,8 +830,11 @@ impl RealmState {
         if let Some(value) = self.bindings.get(name) {
             return Some(value);
         }
-        if self.pending_lazy_mask.get() != 0 && !self.global_teardown_done.get() {
-            self.ensure_lazy_global_name_cold(name);
+        if self.pending_lazy_mask.get() != 0
+            && !self.global_teardown_done.get()
+            && crate::builtins::lazy::may_be_lazy_global_name(name)
+            && self.ensure_lazy_global_name_cold(name)
+        {
             return self.bindings.get(name);
         }
         None
@@ -825,8 +844,11 @@ impl RealmState {
         if self.bindings.contains_key(name) {
             return true;
         }
-        if self.pending_lazy_mask.get() != 0 && !self.global_teardown_done.get() {
-            self.ensure_lazy_global_name_cold(name);
+        if self.pending_lazy_mask.get() != 0
+            && !self.global_teardown_done.get()
+            && crate::builtins::lazy::may_be_lazy_global_name(name)
+            && self.ensure_lazy_global_name_cold(name)
+        {
             return self.bindings.contains_key(name);
         }
         false
@@ -836,8 +858,11 @@ impl RealmState {
         if let Some(cell) = self.bindings.cell(name) {
             return Some(cell);
         }
-        if self.pending_lazy_mask.get() != 0 && !self.global_teardown_done.get() {
-            self.ensure_lazy_global_name_cold(name);
+        if self.pending_lazy_mask.get() != 0
+            && !self.global_teardown_done.get()
+            && crate::builtins::lazy::may_be_lazy_global_name(name)
+            && self.ensure_lazy_global_name_cold(name)
+        {
             return self.bindings.cell(name);
         }
         None
@@ -868,7 +893,7 @@ impl RealmState {
     }
 
     pub(crate) fn entry_or_insert_value(&self, name: String, value: Value) {
-        if self.lazy_install_mode.get() == 2 {
+        if self.lazy_install_mode.get() == 2 || self.bindings.contains_key(&name) {
             return;
         }
         self.ensure_lazy_global_name(&name);

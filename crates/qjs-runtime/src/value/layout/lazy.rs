@@ -13,6 +13,7 @@ pub(crate) enum NamedStorage {
 }
 impl NamedStorage {
     pub(crate) fn new(domain: &AtomDomain, prototype: Option<Prototype>, flavor: u16) -> Self {
+        crate::ObjectRef::realize_lazy_prototype(prototype.as_ref());
         let layout = PropertyOwner::new(domain.clone()).root_for(prototype.as_ref(), flavor);
         let prototype = NamedStore::compact_prototype(&layout, prototype);
         Self::Empty { layout, prototype }
@@ -123,6 +124,10 @@ impl NamedStorage {
         }
     }
     pub(crate) fn set_prototype(&mut self, p: Option<Prototype>, flavor: u16) {
+        debug_assert!(
+            !matches!(&p, Some(Prototype::Object(proto)) if proto.has_lazy_builtins()),
+            "caller must realize pending lazy built-ins before installing as prototype"
+        );
         match self {
             Self::Empty { layout, prototype } => {
                 let owner = PropertyOwner::new(layout.domain.clone());

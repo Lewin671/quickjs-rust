@@ -1302,6 +1302,7 @@ impl Function {
         {
             return Err(());
         }
+        crate::ObjectRef::realize_lazy_prototype(prototype.as_ref());
         self.named
             .borrow_mut()
             .set_prototype(prototype, self.named_shape_flavor());

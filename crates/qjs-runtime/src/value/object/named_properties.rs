@@ -20,7 +20,7 @@ impl ObjectRef {
     }
     pub(crate) fn set(&self, key: String, value: Value) {
         if self.0.flag(super::flags::LAZY_BUILTINS) {
-            self.ensure_lazy_builtin_key(&key);
+            self.ensure_lazy_if_absent(&key);
         }
         if self.virtual_index_property(&key).is_some() {
             return;
@@ -32,7 +32,7 @@ impl ObjectRef {
     #[cfg(test)]
     pub(crate) fn set_shared_key(&self, key: Rc<str>, value: Value) {
         if self.0.flag(super::flags::LAZY_BUILTINS) {
-            self.ensure_lazy_builtin_key(&key);
+            self.ensure_lazy_if_absent(&key);
         }
         if self.virtual_index_property(&key).is_some() {
             return;
@@ -43,7 +43,7 @@ impl ObjectRef {
     }
     pub(crate) fn set_js_string(&self, key: &crate::JsString, value: Value) {
         if self.0.flag(super::flags::LAZY_BUILTINS) {
-            self.ensure_lazy_builtin_js_key(key);
+            self.ensure_lazy_if_absent_js(key);
         }
         if self.virtual_index_property_js(key).is_some() {
             return;
@@ -80,7 +80,7 @@ impl ObjectRef {
     #[inline(never)]
     pub(crate) fn define_property(&self, key: String, property: Property) {
         if self.0.flag(super::flags::LAZY_BUILTINS) {
-            self.ensure_lazy_builtin_key(&key);
+            self.ensure_lazy_if_absent(&key);
         }
         let lease = self
             .domain()
@@ -90,7 +90,7 @@ impl ObjectRef {
     }
     pub(crate) fn define_js_property(&self, key: &crate::JsString, property: Property) {
         if self.0.flag(super::flags::LAZY_BUILTINS) {
-            self.ensure_lazy_builtin_js_key(key);
+            self.ensure_lazy_if_absent_js(key);
         }
         let domain = self.domain();
         let lease = key.intern_property_key_lease(&domain);
@@ -98,7 +98,7 @@ impl ObjectRef {
     }
     pub(crate) fn define_shared_property(&self, key: Rc<str>, property: Property) {
         if self.0.flag(super::flags::LAZY_BUILTINS) {
-            self.ensure_lazy_builtin_key(&key);
+            self.ensure_lazy_if_absent(&key);
         }
         let lease = self
             .domain()
@@ -175,9 +175,6 @@ impl ObjectRef {
         key: &str,
         suffix: &crate::JsString,
     ) -> Option<Value> {
-        if self.0.flag(super::flags::LAZY_BUILTINS) {
-            self.ensure_lazy_builtin_key(key);
-        }
         if self.0.flag(super::flags::STRING_INDICES) && self.virtual_index_property(key).is_some() {
             return None;
         }
@@ -191,21 +188,30 @@ impl ObjectRef {
         Some(result)
     }
     pub(crate) fn own_property(&self, key: &str) -> Option<Property> {
-        const SPECIAL_MASK: u16 = super::flags::MODULE_NAMESPACE
-            | super::flags::STRING_INDICES
-            | super::flags::LAZY_BUILTINS;
-        if (self.0.flags.get() & SPECIAL_MASK) != 0 {
+        const PRE_SPECIAL_MASK: u16 = super::flags::MODULE_NAMESPACE | super::flags::STRING_INDICES;
+        if (self.0.flags.get() & PRE_SPECIAL_MASK) != 0 {
             return self.own_property_special(key);
         }
-        self.0.properties.borrow().get_text(key)
+        let res = self.0.properties.borrow().get_text(key);
+        if res.is_none() && self.0.flag(super::flags::LAZY_BUILTINS) {
+            return self.own_property_lazy_miss(key);
+        }
+        res
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn own_property_lazy_miss(&self, key: &str) -> Option<Property> {
+        if self.ensure_lazy_builtin_key_fast(key) {
+            self.0.properties.borrow().get_text(key)
+        } else {
+            None
+        }
     }
 
     #[cold]
     #[inline(never)]
     fn own_property_special(&self, key: &str) -> Option<Property> {
-        if self.0.flag(super::flags::LAZY_BUILTINS) {
-            self.ensure_lazy_builtin_key(key);
-        }
         let mut property = if self.0.flag(super::flags::STRING_INDICES) {
             self.virtual_index_property(key)
                 .or_else(|| self.0.properties.borrow().get_text(key))
@@ -225,21 +231,30 @@ impl ObjectRef {
     }
 
     pub(crate) fn own_property_js(&self, key: &crate::JsString) -> Option<Property> {
-        const SPECIAL_MASK: u16 = super::flags::MODULE_NAMESPACE
-            | super::flags::STRING_INDICES
-            | super::flags::LAZY_BUILTINS;
-        if (self.0.flags.get() & SPECIAL_MASK) != 0 {
+        const PRE_SPECIAL_MASK: u16 = super::flags::MODULE_NAMESPACE | super::flags::STRING_INDICES;
+        if (self.0.flags.get() & PRE_SPECIAL_MASK) != 0 {
             return self.own_property_js_special(key);
         }
-        self.0.properties.borrow().get_js_string(key)
+        let res = self.0.properties.borrow().get_js_string(key);
+        if res.is_none() && self.0.flag(super::flags::LAZY_BUILTINS) {
+            return self.own_property_js_lazy_miss(key);
+        }
+        res
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn own_property_js_lazy_miss(&self, key: &crate::JsString) -> Option<Property> {
+        if self.ensure_lazy_builtin_js_key_fast(key) {
+            self.0.properties.borrow().get_js_string(key)
+        } else {
+            None
+        }
     }
 
     #[cold]
     #[inline(never)]
     fn own_property_js_special(&self, key: &crate::JsString) -> Option<Property> {
-        if self.0.flag(super::flags::LAZY_BUILTINS) {
-            self.ensure_lazy_builtin_js_key(key);
-        }
         let mut property = if self.0.flag(super::flags::STRING_INDICES) {
             self.virtual_index_property_js(key)
                 .or_else(|| self.0.properties.borrow().get_js_string(key))
@@ -275,7 +290,7 @@ impl ObjectRef {
     #[inline(never)]
     fn check_special_existing_write(&self, key: &str) -> Option<OwnDataPropertyWrite> {
         if self.0.flag(super::flags::LAZY_BUILTINS) {
-            self.ensure_lazy_builtin_key(key);
+            self.ensure_lazy_builtin_key_fast(key);
         }
         if self.0.flag(super::flags::MODULE_NAMESPACE) || self.is_array_prototype_exotic() {
             return Some(OwnDataPropertyWrite::NeedsSlowPath);
@@ -293,7 +308,7 @@ impl ObjectRef {
         key: &crate::JsString,
     ) -> Option<OwnDataPropertyWrite> {
         if self.0.flag(super::flags::LAZY_BUILTINS) {
-            self.ensure_lazy_builtin_js_key(key);
+            self.ensure_lazy_builtin_js_key_fast(key);
         }
         if self.0.flag(super::flags::MODULE_NAMESPACE) || self.is_array_prototype_exotic() {
             return Some(OwnDataPropertyWrite::NeedsSlowPath);
@@ -326,6 +341,7 @@ impl ObjectRef {
             .borrow_mut()
             .write_existing_data(key, value, guard)
     }
+
     pub(crate) fn write_existing_own_data_property_js_if(
         &self,
         key: &crate::JsString,
@@ -381,7 +397,7 @@ impl ObjectRef {
     #[inline(never)]
     fn decline_special_delete(&self, key: &str) -> bool {
         if self.0.flag(super::flags::LAZY_BUILTINS) {
-            self.ensure_lazy_builtin_key(key);
+            self.ensure_lazy_if_absent(key);
         }
         self.0.flag(super::flags::STRING_INDICES) && self.virtual_index_property(key).is_some()
     }
@@ -401,7 +417,7 @@ impl ObjectRef {
     #[inline(never)]
     fn decline_special_delete_js(&self, key: &crate::JsString) -> bool {
         if self.0.flag(super::flags::LAZY_BUILTINS) {
-            self.ensure_lazy_builtin_js_key(key);
+            self.ensure_lazy_if_absent_js(key);
         }
         self.0.flag(super::flags::STRING_INDICES) && self.virtual_index_property_js(key).is_some()
     }

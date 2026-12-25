@@ -103,28 +103,52 @@ impl ObjectRef {
 
     #[cold]
     #[inline(never)]
-    pub(super) fn ensure_lazy_builtin_key(&self, key: &str) {
+    pub(super) fn ensure_lazy_builtin_key(&self, key: &str) -> bool {
         let Some(family) = crate::builtins::lazy::family_for_global_name(key) else {
-            return;
+            return false;
         };
-        if let Some(realm) = self.lazy_global_realm() {
-            realm.ensure_lazy_family(family);
-        }
+        self.lazy_global_realm()
+            .is_some_and(|realm| realm.ensure_lazy_family_if_pending(family))
+    }
+
+    #[inline(always)]
+    pub(super) fn ensure_lazy_builtin_key_fast(&self, key: &str) -> bool {
+        crate::builtins::lazy::may_be_lazy_global_name(key) && self.ensure_lazy_builtin_key(key)
+    }
+
+    #[inline(always)]
+    pub(super) fn ensure_lazy_builtin_js_key_fast(&self, key: &crate::JsString) -> bool {
+        key.as_ascii()
+            .is_some_and(|ascii| self.ensure_lazy_builtin_key_fast(ascii))
+    }
+
+    #[inline(always)]
+    pub(super) fn ensure_lazy_if_absent(&self, key: &str) {
+        self.ensure_lazy_builtin_key_fast(key);
+    }
+
+    #[inline(always)]
+    pub(super) fn ensure_lazy_if_absent_js(&self, key: &crate::JsString) {
+        self.ensure_lazy_builtin_js_key_fast(key);
     }
 
     #[cold]
     #[inline(never)]
-    pub(super) fn ensure_lazy_builtin_js_key(&self, key: &crate::JsString) {
-        if let Some(ascii) = key.as_ascii() {
-            self.ensure_lazy_builtin_key(ascii);
-        }
-    }
-
-    #[cold]
-    #[inline(never)]
-    pub(super) fn ensure_all_lazy_builtins(&self) {
+    pub(crate) fn ensure_all_lazy_builtins(&self) {
         if let Some(realm) = self.lazy_global_realm() {
             realm.realize_all_lazy_families();
+        }
+    }
+
+    /// Realizes all pending lazy built-ins before installing an object as
+    /// another object's `[[Prototype]]`, guaranteeing no `LAZY_BUILTINS`
+    /// object ever sits inside a prototype chain.
+    #[inline(always)]
+    pub(crate) fn realize_lazy_prototype(prototype: Option<&super::Prototype>) {
+        if let Some(super::Prototype::Object(proto)) = prototype
+            && proto.has_lazy_builtins()
+        {
+            proto.ensure_all_lazy_builtins();
         }
     }
 
@@ -136,21 +160,19 @@ impl ObjectRef {
     }
 
     /// True when inline object property ICs must decline this receiver
-    /// (`TYPED_ARRAY` exotic indexing, temporarily promoted `globalThis`, or
-    /// `globalThis` with pending lazy built-ins).
+    /// (`TYPED_ARRAY` exotic indexing or temporarily promoted `globalThis`).
     #[inline(always)]
     pub(crate) fn blocks_inline_object_props(&self) -> bool {
-        (self.0.flags.get()
-            & (super::flags::TYPED_ARRAY
-                | super::flags::GLOBAL_PROMOTED
-                | super::flags::LAZY_BUILTINS))
-            != 0
+        (self.0.flags.get() & (super::flags::TYPED_ARRAY | super::flags::GLOBAL_PROMOTED)) != 0
     }
 
     /// True when inline object property read ICs must decline this receiver
-    /// (`TYPED_ARRAY`, temporarily promoted `globalThis`, pending lazy
-    /// built-ins, or primitive Symbol) in a single 16-bit flag load and
-    /// bitmask test.
+    /// (`TYPED_ARRAY`, temporarily promoted `globalThis`, or primitive Symbol)
+    /// in a single 16-bit flag load and bitmask test.
+    ///
+    /// `LAZY_BUILTINS` is intentionally excluded: positive own-data IC hits on
+    /// `globalThis` are always already-realized properties, while non-own and
+    /// negative IC entries decline `has_lazy_builtins()` on the cold side.
     #[inline(always)]
     pub(crate) fn blocks_inline_object_read(&self) -> bool {
         const SYMBOL_PRIMITIVE_BIT: u16 = 1 << 7;
@@ -159,10 +181,7 @@ impl ObjectRef {
             (self.0.flags.get() & SYMBOL_PRIMITIVE_BIT) != 0
         );
         (self.0.flags.get()
-            & (super::flags::TYPED_ARRAY
-                | super::flags::GLOBAL_PROMOTED
-                | super::flags::LAZY_BUILTINS
-                | SYMBOL_PRIMITIVE_BIT))
+            & (super::flags::TYPED_ARRAY | super::flags::GLOBAL_PROMOTED | SYMBOL_PRIMITIVE_BIT))
             != 0
     }
 
