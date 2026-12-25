@@ -7,11 +7,14 @@
 //! value names match the canonical Unicode names and their listed aliases
 //! exactly, with no loose matching.
 
+/// Compact UCD 17.0.0 Unicode normalization (NFC, NFD, NFKC, NFKD).
+pub mod normalize;
 /// Canonical string builders and the lone-surrogate sentinel convention.
 pub mod wtf16;
 
 mod case_fold;
 mod data;
+mod norm_data;
 mod tables;
 
 pub use case_fold::{normalize_ranges, regexp_canonicalize, regexp_case_fold_closure};

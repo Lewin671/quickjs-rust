@@ -321,3 +321,100 @@ fn exhaustive_all_code_points_id_and_unknown_and_algebra() {
     assert_eq!((c_idc, h_idc), (149_240, 0x5183_a360_9b49_03fc));
     assert_eq!((c_unk, h_unk), (954_246, 0xf2f9_f56b_3dda_23c4));
 }
+
+#[test]
+fn normalize_curated_hangul_combining_and_astral() {
+    use super::normalize::{nfc, nfd, nfkc, nfkd};
+
+    // ASCII fast path
+    assert_eq!(nfc(""), "");
+    assert_eq!(nfc("hello 123"), "hello 123");
+    assert_eq!(nfd("hello 123"), "hello 123");
+    assert_eq!(nfkc("hello 123"), "hello 123");
+    assert_eq!(nfkd("hello 123"), "hello 123");
+
+    // Basic Latin, Angstrom, ligatures, long-s + dot below
+    assert_eq!(nfc("o\u{0308}"), "\u{00F6}");
+    assert_eq!(nfd("\u{00F6}"), "o\u{0308}");
+    assert_eq!(nfc("\u{212B}"), "\u{00C5}");
+    assert_eq!(nfd("\u{212B}"), "A\u{030A}");
+    assert_eq!(nfkc("\u{FB00}"), "ff");
+    assert_eq!(nfkd("\u{1E9B}\u{0323}"), "s\u{0323}\u{0307}");
+    assert_eq!(nfkc("\u{1E9B}\u{0323}"), "\u{1E69}");
+
+    // Canonical ordering & blocking
+    assert_eq!(nfd("e\u{0301}\u{0323}"), "e\u{0323}\u{0301}");
+    assert_eq!(nfc("e\u{0323}\u{0301}"), "\u{1EB9}\u{0301}");
+    assert_eq!(nfc("e\u{0301}\u{0323}"), "\u{1EB9}\u{0301}");
+    assert_eq!(nfc("a\u{0300}\u{0301}"), "\u{00E0}\u{0301}");
+    assert_eq!(nfc("\u{0300}\u{0323}a\u{0301}"), "\u{0323}\u{0300}\u{00E1}");
+
+    // Hangul decomposition, composition, and blocking by intervening combining mark
+    assert_eq!(nfd("\u{AC00}"), "\u{1100}\u{1161}");
+    assert_eq!(nfd("\u{AC01}"), "\u{1100}\u{1161}\u{11A8}");
+    assert_eq!(nfc("\u{1100}\u{1161}"), "\u{AC00}");
+    assert_eq!(nfc("\u{1100}\u{1161}\u{11A8}"), "\u{AC01}");
+    assert_eq!(nfc("\u{AC00}\u{11A8}"), "\u{AC01}");
+    assert_eq!(nfc("\u{AC01}\u{11A8}"), "\u{AC01}\u{11A8}");
+    assert_eq!(nfc("\u{1100}\u{0301}\u{1161}"), "\u{1100}\u{0301}\u{1161}");
+    assert_eq!(nfc("\u{AC00}\u{0301}\u{11A8}"), "\u{AC00}\u{0301}\u{11A8}");
+
+    // Indic starter+starter composition, Tibetan exclusions, astral compositions
+    assert_eq!(nfc("\u{09C7}\u{09BE}"), "\u{09CB}");
+    assert_eq!(nfc("\u{0F71}\u{0F72}"), "\u{0F71}\u{0F72}");
+    assert_eq!(nfd("\u{0F73}"), "\u{0F71}\u{0F72}");
+    assert_eq!(nfc("\u{0F73}"), "\u{0F71}\u{0F72}");
+    assert_eq!(nfc("\u{11099}\u{110BA}"), "\u{1109A}");
+    assert_eq!(nfc("\u{1611E}\u{1611E}\u{1611F}"), "\u{16126}");
+    assert_eq!(nfc("\u{16D63}\u{16D67}\u{16D67}"), "\u{16D6A}");
+    assert_eq!(nfc("\u{105D2}\u{0307}"), "\u{105C9}");
+    assert_eq!(nfkc("\u{1D400}\u{FF21}\u{FF76}\u{FF9E}"), "AA\u{30AC}");
+
+    // UAX #15 idempotence and cross-form identities
+    for sample in [
+        "e\u{0301}\u{0323}",
+        "\u{1E9B}\u{0323}",
+        "\u{1100}\u{1161}\u{11A8}\u{0301}",
+        "\u{1611E}\u{1611E}\u{1611F}",
+        "\u{212B}\u{FB03}\u{0F73}\u{03D3}",
+    ] {
+        assert_eq!(nfc(&nfd(sample)), nfc(sample));
+        assert_eq!(nfd(&nfc(sample)), nfd(sample));
+        assert_eq!(nfkc(&nfkd(sample)), nfkc(sample));
+        assert_eq!(nfkd(&nfkc(sample)), nfkd(sample));
+    }
+}
+
+#[test]
+fn normalize_exhaustive_all_ucd17_scalars() {
+    use super::normalize::{nfc, nfd, nfkc, nfkd};
+
+    let mut h_nfc = 0xcbf2_9ce4_8422_2325u64;
+    let mut h_nfd = 0xcbf2_9ce4_8422_2325u64;
+    let mut h_nfkc = 0xcbf2_9ce4_8422_2325u64;
+    let mut h_nfkd = 0xcbf2_9ce4_8422_2325u64;
+    let mut utf8 = [0u8; 4];
+
+    let mix_chars = |mut h: u64, s: &str| {
+        for ch in s.chars() {
+            h = fnv_mix(h, u64::from(ch as u32));
+        }
+        fnv_mix(h, 0xFFFF_FFFF)
+    };
+
+    for cp in 0..=0x10_FFFFu32 {
+        let Some(ch) = char::from_u32(cp) else {
+            continue;
+        };
+        let s = ch.encode_utf8(&mut utf8);
+        h_nfc = mix_chars(h_nfc, &nfc(s));
+        h_nfd = mix_chars(h_nfd, &nfd(s));
+        h_nfkc = mix_chars(h_nfkc, &nfkc(s));
+        h_nfkd = mix_chars(h_nfkd, &nfkd(s));
+    }
+
+    assert_eq!(h_nfc, 0xc1a3_373a_daf6_475d);
+    assert_eq!(h_nfd, 0xcdc0_3aad_e9be_ca9a);
+    assert_eq!(h_nfkc, 0x6ca6_4fcb_a06d_d5b5);
+    assert_eq!(h_nfkd, 0x950a_e9ed_ad43_7365);
+}
