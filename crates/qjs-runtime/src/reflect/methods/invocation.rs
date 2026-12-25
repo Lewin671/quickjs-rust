@@ -1,7 +1,8 @@
+use crate::property::is_object_value;
 use crate::{
     PropertyKey, RuntimeError, Value,
     array::{array_like_values_from_array, array_like_values_from_receiver},
-    construct_function, ensure_constructor, property_value_key, symbol, to_length_with_env,
+    construct_function, ensure_constructor, property_value_key, to_length_with_env,
 };
 
 pub(crate) fn native_reflect_apply(
@@ -70,29 +71,13 @@ pub(crate) fn ensure_reflect_constructor(value: &Value, name: &str) -> Result<()
 }
 
 fn ensure_reflect_object_argument_list(value: &Value, name: &str) -> Result<(), RuntimeError> {
-    match value.view() {
-        crate::ValueView::Object(object) if symbol::is_symbol_primitive(object) => {
-            Err(RuntimeError {
-                thrown: None,
-                message: format!("{name} argument list must be an object"),
-            })
-        }
-        crate::ValueView::Object(_)
-        | crate::ValueView::Array(_)
-        | crate::ValueView::Function(_)
-        | crate::ValueView::Map(_)
-        | crate::ValueView::Set(_)
-        | crate::ValueView::Proxy(_) => Ok(()),
-        crate::ValueView::String(_)
-        | crate::ValueView::Number(_)
-        | crate::ValueView::BigInt(_)
-        | crate::ValueView::Boolean(_)
-        | crate::ValueView::Null
-        | crate::ValueView::Undefined => Err(RuntimeError {
-            thrown: None,
-            message: format!("{name} argument list must be an object"),
-        }),
+    if is_object_value(value) {
+        return Ok(());
     }
+    Err(RuntimeError {
+        thrown: None,
+        message: format!("{name} argument list must be an object"),
+    })
 }
 
 pub(crate) fn reflect_argument_list(

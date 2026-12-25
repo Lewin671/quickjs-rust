@@ -165,49 +165,16 @@ pub(crate) fn native_object_create(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let object = match argument_values.first().as_ref().map(|v| v.view()) {
-        Some(crate::ValueView::Object(prototype)) => Value::object(ObjectRef::with_prototype_slot(
-            HashMap::new(),
-            Some(crate::Prototype::Object(prototype.clone())),
-            env.realm().atoms(),
-        )),
-        Some(crate::ValueView::Function(prototype)) => {
-            Value::object(ObjectRef::with_prototype_slot(
-                HashMap::new(),
-                Some(crate::Prototype::Function(prototype.clone())),
-                env.realm().atoms(),
-            ))
-        }
-        Some(crate::ValueView::Proxy(prototype)) => Value::object(ObjectRef::with_prototype_slot(
-            HashMap::new(),
-            Some(crate::Prototype::Proxy(prototype.clone())),
-            env.realm().atoms(),
-        )),
-        Some(crate::ValueView::Array(prototype)) => Value::object(ObjectRef::with_prototype_slot(
-            HashMap::new(),
-            Some(crate::array_as_prototype_slot(prototype, env)),
-            env.realm().atoms(),
-        )),
-        Some(crate::ValueView::Map(prototype)) => Value::object(ObjectRef::with_prototype_slot(
-            HashMap::new(),
-            Some(crate::Prototype::Map(prototype.clone())),
-            env.realm().atoms(),
-        )),
-        Some(crate::ValueView::Set(prototype)) => Value::object(ObjectRef::with_prototype_slot(
-            HashMap::new(),
-            Some(crate::Prototype::Set(prototype.clone())),
-            env.realm().atoms(),
-        )),
-        Some(crate::ValueView::Null) => {
-            Value::object(ObjectRef::new(HashMap::new(), env.realm().atoms()))
-        }
-        _ => {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "Object.create prototype must be an object or null".to_owned(),
-            });
-        }
-    };
+    let prototype = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    let slot = crate::property::prototype_slot_from_value(prototype, "Object.create", env)?;
+    let object = Value::object(ObjectRef::with_prototype_slot(
+        HashMap::new(),
+        slot,
+        env.realm().atoms(),
+    ));
 
     if !matches!(
         argument_values.get(1).as_ref().map(|v| v.view()),
@@ -245,7 +212,7 @@ fn assign_property(
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<(), RuntimeError> {
-    if crate::reflect::ordinary_set(target.clone(), &key, value, target, env)? {
+    if crate::property::ordinary_set(target.clone(), &key, value, target, env)? {
         return Ok(());
     }
     let key = match key {

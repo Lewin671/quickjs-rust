@@ -1,4 +1,4 @@
-use crate::object::{ordinary_prevent_extensions, value_is_extensible};
+use crate::property::{prevent_extensions, value_is_extensible};
 use crate::reflect::target::ensure_reflect_object_target;
 use crate::{RuntimeError, Value};
 
@@ -23,11 +23,5 @@ pub(crate) fn native_reflect_prevent_extensions(
         .cloned()
         .unwrap_or(Value::undefined());
     ensure_reflect_object_target(&target, "Reflect.preventExtensions")?;
-    if let crate::ValueView::Proxy(proxy) = (target).view() {
-        return Ok(Value::boolean(crate::proxy::proxy_prevent_extensions(
-            proxy.clone(),
-            env,
-        )?));
-    }
-    Ok(Value::boolean(ordinary_prevent_extensions(&target)))
+    Ok(Value::boolean(prevent_extensions(&target, env)?))
 }

@@ -81,6 +81,144 @@ fn function_own_prototype_slot(function: &Function) -> Option<crate::Prototype> 
     }
 }
 
+/// Whether `value` is an ECMAScript Object (excluding boxed-symbol primitives).
+pub(crate) fn is_object_value(value: &Value) -> bool {
+    match value.view() {
+        crate::ValueView::Object(object) => !symbol::is_symbol_primitive(object),
+        crate::ValueView::Array(_)
+        | crate::ValueView::Function(_)
+        | crate::ValueView::Map(_)
+        | crate::ValueView::Set(_)
+        | crate::ValueView::Proxy(_) => true,
+        _ => false,
+    }
+}
+
+/// Converts a JavaScript prototype value (object or `null`) into a `Prototype`
+/// slot, returning a `TypeError`-shaped message on any other value.
+pub(crate) fn prototype_slot_from_value(
+    prototype: Value,
+    operation: &str,
+    env: &crate::context::Context<'_>,
+) -> Result<Option<crate::Prototype>, RuntimeError> {
+    if matches!(prototype.view(), crate::ValueView::Null) {
+        return Ok(None);
+    }
+    prototype_value_to_slot(prototype, env)
+        .map(Some)
+        .ok_or_else(|| RuntimeError {
+            thrown: None,
+            message: format!("{operation} prototype must be an object or null"),
+        })
+}
+
+/// Canonical ES2025 `O.[[GetPrototypeOf]]()` for an object value, dispatching
+/// a `Proxy`'s `getPrototypeOf` trap when `value` is a `Proxy`.
+pub(crate) fn get_prototype_of_object(
+    value: &Value,
+    env: &mut crate::context::Context<'_>,
+) -> Result<Value, RuntimeError> {
+    if let crate::ValueView::Proxy(proxy) = value.view() {
+        return crate::proxy::proxy_get_prototype_of(proxy.clone(), env);
+    }
+    Ok(value_prototype_slot(value.clone(), env)
+        .map(|prototype| prototype.to_value())
+        .unwrap_or(Value::null()))
+}
+
+/// `Object.getPrototypeOf` semantics: coerces primitives (other than `null`/
+/// `undefined`) to their wrapper prototype and dispatches `[[GetPrototypeOf]]`
+/// on objects.
+pub(crate) fn get_prototype_of_coerced(
+    value: &Value,
+    operation: &str,
+    env: &mut crate::context::Context<'_>,
+) -> Result<Value, RuntimeError> {
+    if is_object_value(value) {
+        return get_prototype_of_object(value, env);
+    }
+    let primitive_name = match value.view() {
+        crate::ValueView::Object(object) if symbol::is_symbol_primitive(object) => "Symbol",
+        crate::ValueView::Boolean(_) => "Boolean",
+        crate::ValueView::BigInt(_) => "BigInt",
+        crate::ValueView::Number(_) => "Number",
+        crate::ValueView::String(_) => "String",
+        _ => {
+            return Err(RuntimeError {
+                thrown: None,
+                message: format!("{operation} target must be an object"),
+            });
+        }
+    };
+    Ok(env
+        .primitive_prototype(primitive_name)
+        .map(Value::object)
+        .unwrap_or(Value::null()))
+}
+
+/// Ordinary `[[SetPrototypeOf]]` over a value (forwarding through a `Proxy` to
+/// its target), returning whether the assignment succeeded without running traps.
+pub(crate) fn ordinary_set_prototype_of(
+    target: &Value,
+    prototype: Value,
+    env: &crate::context::Context<'_>,
+) -> Result<bool, RuntimeError> {
+    let prototype = prototype_slot_from_value(prototype, "Object.setPrototypeOf", env)?;
+    let mut current = target.clone();
+    loop {
+        match current.into_owned() {
+            crate::ValueOwned::Object(object) if symbol::is_symbol_primitive(&object) => {
+                return Ok(true);
+            }
+            crate::ValueOwned::Object(object) => {
+                return Ok(object.set_prototype_slot(prototype).is_ok());
+            }
+            crate::ValueOwned::Map(map) => {
+                return Ok(map.object_ref().set_prototype_slot(prototype).is_ok());
+            }
+            crate::ValueOwned::Set(set) => {
+                return Ok(set.object_ref().set_prototype_slot(prototype).is_ok());
+            }
+            crate::ValueOwned::Proxy(proxy) => {
+                current = proxy.target();
+            }
+            crate::ValueOwned::Array(elements) => {
+                return Ok(elements.set_prototype_slot(prototype).is_ok());
+            }
+            crate::ValueOwned::Function(function) => {
+                return Ok(function.set_internal_prototype_slot(prototype).is_ok());
+            }
+            crate::ValueOwned::String(_)
+            | crate::ValueOwned::Number(_)
+            | crate::ValueOwned::BigInt(_)
+            | crate::ValueOwned::Boolean(_)
+            | crate::ValueOwned::Null
+            | crate::ValueOwned::Undefined => return Ok(true),
+        }
+    }
+}
+
+/// Canonical ES2025 `O.[[SetPrototypeOf]](prototype)` after validating that
+/// `prototype` is an object or `null`, dispatching `Proxy`'s `setPrototypeOf`
+/// trap when `target` is a `Proxy`.
+pub(crate) fn set_prototype_of(
+    target: &Value,
+    prototype: Value,
+    operation: &str,
+    env: &mut crate::context::Context<'_>,
+) -> Result<bool, RuntimeError> {
+    if !matches!(prototype.view(), crate::ValueView::Null) && !is_object_value(&prototype) {
+        return Err(RuntimeError {
+            thrown: None,
+            message: format!("{operation} prototype must be an object or null"),
+        });
+    }
+    if let crate::ValueView::Proxy(proxy) = target.view() {
+        return crate::proxy::proxy_set_prototype_of(proxy.clone(), prototype, env);
+    }
+    ordinary_set_prototype_of(target, prototype, env)
+}
+
 pub(crate) fn prototype_value_to_slot(
     value: Value,
     env: &crate::context::Context<'_>,

@@ -8,10 +8,10 @@ use crate::{
     PropertyKey, RuntimeError, Value, has_property_key,
     object::{PropertyDescriptor, define_property_descriptor_on_value_key},
     property::delete_property_key,
-    property_value_key,
-    reflect::ordinary_set,
-    typed_array,
+    property_value_key, typed_array,
 };
+
+use super::ordinary_set;
 
 /// Reads own or inherited property `index`, taking the direct dense `Array`
 /// and `TypedArray` fast paths before falling back to `PropertyKey::Index`.

@@ -5,9 +5,12 @@ pub(crate) mod atom;
 mod delete;
 mod function;
 pub(crate) mod indexed;
+mod integrity;
 mod key;
 pub(crate) mod mega_cache;
+mod own_keys;
 mod prototype;
+mod set;
 
 pub(crate) use array::{
     array_has_own_index_property, array_has_own_js_property, array_own_index_property_descriptor,
@@ -24,14 +27,25 @@ pub(crate) use indexed::{
     create_index_data_property, delete_index_property, get_present_index_property,
     property_index_value, set_index_property,
 };
+pub(crate) use integrity::{
+    ordinary_prevent_extensions, ordinary_value_is_extensible, prevent_extensions,
+    prevent_extensions_typed_array_object, value_is_extensible,
+};
 pub(crate) use key::{PropertyKey, to_property_key_value, try_to_property_key_without_coercion};
+pub(crate) use own_keys::{
+    observable_own_property_descriptor, own_property_keys_all, own_property_keys_for_enumeration,
+    own_property_names, own_property_symbols,
+};
 pub(crate) use prototype::{
     array_as_prototype_slot, array_prototype, constructor_named_prototype,
     function_constructor_as_prototype_slot, function_intrinsic_prototype_slot, function_prototype,
     function_prototype_chain_js_descriptor, get_function_realm, get_prototype_from_constructor,
-    inherited_primitive_prototype_js_descriptor, native_construct_prototype_slot, object_prototype,
-    prototype_value_to_slot, string_prototype, value_prototype_slot,
+    get_prototype_of_coerced, get_prototype_of_object, inherited_primitive_prototype_js_descriptor,
+    is_object_value, native_construct_prototype_slot, object_prototype, ordinary_set_prototype_of,
+    prototype_slot_from_value, prototype_value_to_slot, set_prototype_of, string_prototype,
+    value_prototype_slot,
 };
+pub(crate) use set::{SetStep, apply_set_step, ordinary_set};
 
 pub(crate) fn has_property(
     value: Value,

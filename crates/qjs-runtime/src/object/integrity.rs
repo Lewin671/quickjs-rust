@@ -1,87 +1,9 @@
 //! Object integrity levels; mapped arguments use descriptor semantics before bulk freezing.
+use crate::property::{
+    observable_own_property_descriptor, prevent_extensions, prevent_extensions_typed_array_object,
+    value_is_extensible,
+};
 use crate::{RuntimeError, Value};
-
-/// `[[IsExtensible]]` over any value: ordinary objects report their slot, an
-/// exotic Proxy consults its `isExtensible` trap (with the target-identity
-/// invariant), and primitives are never extensible.
-pub(crate) fn value_is_extensible(
-    value: &Value,
-    env: &mut crate::context::Context<'_>,
-) -> Result<bool, RuntimeError> {
-    Ok(match value.view() {
-        crate::ValueView::Object(object) => object.is_extensible(),
-        crate::ValueView::Map(map) => map.object().is_extensible(),
-        crate::ValueView::Set(set) => set.object().is_extensible(),
-        crate::ValueView::Array(elements) => elements.is_extensible(),
-        crate::ValueView::Function(function) => function.is_extensible(),
-        crate::ValueView::Proxy(proxy) => crate::proxy::proxy_is_extensible(proxy.clone(), env)?,
-        crate::ValueView::String(_)
-        | crate::ValueView::Number(_)
-        | crate::ValueView::BigInt(_)
-        | crate::ValueView::Boolean(_)
-        | crate::ValueView::Null
-        | crate::ValueView::Undefined => false,
-    })
-}
-
-/// Ordinary `[[IsExtensible]]` that never invokes traps; used as the Proxy
-/// `isExtensible` trap forward and for invariant checks against the target.
-pub(crate) fn ordinary_value_is_extensible(value: &Value) -> bool {
-    let mut current = value.clone();
-    loop {
-        match current.into_owned() {
-            crate::ValueOwned::Object(object) => return object.is_extensible(),
-            crate::ValueOwned::Map(map) => return map.object_ref().is_extensible(),
-            crate::ValueOwned::Set(set) => return set.object_ref().is_extensible(),
-            crate::ValueOwned::Array(elements) => return elements.is_extensible(),
-            crate::ValueOwned::Function(function) => return function.is_extensible(),
-            crate::ValueOwned::Proxy(proxy) => current = proxy.target(),
-            crate::ValueOwned::String(_)
-            | crate::ValueOwned::Number(_)
-            | crate::ValueOwned::BigInt(_)
-            | crate::ValueOwned::Boolean(_)
-            | crate::ValueOwned::Null
-            | crate::ValueOwned::Undefined => return false,
-        }
-    }
-}
-
-/// `[[PreventExtensions]]` over a non-Proxy value. Integer-indexed exotics can
-/// reject the operation when their indexed property set can still change.
-pub(crate) fn ordinary_prevent_extensions(value: &Value) -> bool {
-    let mut current = value.clone();
-    loop {
-        match current.into_owned() {
-            crate::ValueOwned::Object(object)
-                if crate::typed_array::is_typed_array_object(&object) =>
-            {
-                return prevent_extensions_typed_array_object(&object);
-            }
-            crate::ValueOwned::Object(object) => {
-                object.prevent_extensions();
-                return true;
-            }
-            crate::ValueOwned::Map(map) => {
-                map.object_ref().prevent_extensions();
-                return true;
-            }
-            crate::ValueOwned::Set(set) => {
-                set.object_ref().prevent_extensions();
-                return true;
-            }
-            crate::ValueOwned::Array(elements) => {
-                elements.prevent_extensions();
-                return true;
-            }
-            crate::ValueOwned::Function(function) => {
-                function.prevent_extensions();
-                return true;
-            }
-            crate::ValueOwned::Proxy(proxy) => current = proxy.target(),
-            _ => return true,
-        }
-    }
-}
 
 pub(crate) fn native_object_is_extensible(
     argument_values: &[Value],
@@ -101,16 +23,7 @@ pub(crate) fn native_object_prevent_extensions(
         .first()
         .cloned()
         .unwrap_or(Value::undefined());
-    if let crate::ValueView::Proxy(proxy) = (target).view() {
-        if !crate::proxy::proxy_prevent_extensions(proxy.clone(), env)? {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "Object.preventExtensions failed".to_owned(),
-            });
-        }
-        return Ok(target);
-    }
-    if !ordinary_prevent_extensions(&target) {
+    if !prevent_extensions(&target, env)? {
         return Err(RuntimeError {
             thrown: None,
             message: "Object.preventExtensions failed".to_owned(),
@@ -277,14 +190,6 @@ fn typed_array_is_frozen(object: &crate::ObjectRef) -> bool {
             .is_none_or(|property| !property.configurable && !property.writable)
 }
 
-fn prevent_extensions_typed_array_object(object: &crate::ObjectRef) -> bool {
-    if !crate::typed_array::typed_array_is_fixed_length(object) {
-        return false;
-    }
-    object.prevent_extensions();
-    true
-}
-
 fn seal_typed_array_object(object: &crate::ObjectRef) -> Result<(), RuntimeError> {
     if !prevent_extensions_typed_array_object(object) {
         return Err(integrity_failed_error("Object.seal"));
@@ -327,12 +232,7 @@ fn set_integrity_level_on_proxy(
         let descriptor = match level {
             IntegrityLevel::Sealed => PropertyDescriptor::integrity_non_configurable(),
             IntegrityLevel::Frozen => {
-                let current = crate::proxy::proxy_get_own_property_descriptor(
-                    proxy.clone(),
-                    &key,
-                    env,
-                    |target, env| crate::object::own_property_descriptor_key(target, &key, env),
-                )?;
+                let current = observable_own_property_descriptor(proxy_value.clone(), &key, env)?;
                 let Some(property) = current else {
                     continue;
                 };
@@ -362,13 +262,9 @@ fn test_integrity_level_on_proxy(
     if crate::proxy::proxy_is_extensible(proxy.clone(), env)? {
         return Ok(false);
     }
-    for key in crate::proxy::proxy_own_keys(proxy.clone(), env)? {
-        let current = crate::proxy::proxy_get_own_property_descriptor(
-            proxy.clone(),
-            &key,
-            env,
-            |target, env| crate::object::own_property_descriptor_key(target, &key, env),
-        )?;
+    let proxy_value = Value::proxy(proxy.clone());
+    for key in crate::proxy::proxy_own_keys(proxy, env)? {
+        let current = observable_own_property_descriptor(proxy_value.clone(), &key, env)?;
         let Some(property) = current else {
             continue;
         };

@@ -1,132 +1,23 @@
-use crate::{
-    PropertyKey, RuntimeError, Value, array_as_prototype_slot, array_has_own_js_property,
-    array_prototype, bigint, boolean, call_function, date, error,
-    function_own_js_property_descriptor, number, object, property_value, property_value_key,
-    regexp, string, symbol, to_property_key_value, value_prototype_slot,
-};
-
-use super::descriptor::own_property_descriptor_key;
-use crate::Property;
 use crate::object::PropertyDescriptor;
+use crate::property::{
+    get_prototype_of_coerced, get_prototype_of_object, is_object_value,
+    observable_own_property_descriptor, set_prototype_of,
+};
+use crate::{
+    Property, PropertyKey, RuntimeError, Value, array_has_own_js_property, bigint, boolean,
+    call_function, date, error, function_own_js_property_descriptor, number, object,
+    property_value, property_value_key, regexp, string, symbol, to_property_key_value,
+};
 
 pub(crate) fn native_object_get_prototype_of(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    if let Some(crate::ValueView::Proxy(proxy)) = argument_values.first().as_ref().map(|v| v.view())
-    {
-        return crate::proxy::proxy_get_prototype_of(proxy.clone(), env);
-    }
-    match argument_values.first().as_ref().map(|v| v.view()) {
-        Some(crate::ValueView::Object(object)) if symbol::is_symbol_primitive(object) => {
-            Ok(constructor_prototype_value("Symbol", env))
-        }
-        Some(crate::ValueView::Object(object)) => Ok(object
-            .prototype_slot()
-            .map(|prototype| prototype.to_value())
-            .unwrap_or(Value::null())),
-        Some(crate::ValueView::Map(map)) => Ok(map
-            .object()
-            .prototype_slot()
-            .map(|prototype| prototype.to_value())
-            .unwrap_or(Value::null())),
-        Some(crate::ValueView::Set(set)) => Ok(set
-            .object()
-            .prototype_slot()
-            .map(|prototype| prototype.to_value())
-            .unwrap_or(Value::null())),
-        Some(crate::ValueView::Array(elements)) => Ok(match elements.prototype_slot_override() {
-            Some(slot) => slot
-                .map(|prototype| prototype.to_value())
-                .unwrap_or(Value::null()),
-            None => array_prototype(env)
-                .map(Value::object)
-                .unwrap_or(Value::null()),
-        }),
-        Some(crate::ValueView::Function(function)) => {
-            Ok(value_prototype_slot(Value::function(function.clone()), env)
-                .map(|prototype| prototype.to_value())
-                .unwrap_or(Value::null()))
-        }
-        Some(crate::ValueView::Boolean(_)) => Ok(constructor_prototype_value("Boolean", env)),
-        Some(crate::ValueView::BigInt(_)) => Ok(constructor_prototype_value("BigInt", env)),
-        Some(crate::ValueView::Number(_)) => Ok(constructor_prototype_value("Number", env)),
-        Some(crate::ValueView::String(_)) => Ok(constructor_prototype_value("String", env)),
-        _ => Err(RuntimeError {
-            thrown: None,
-            message: "Object.getPrototypeOf target must be an object".to_owned(),
-        }),
-    }
-}
-
-/// Converts a JavaScript prototype value (object or null) into a `Prototype`
-/// slot, erroring on anything that is not an object or null.
-fn prototype_slot_from_value(
-    prototype: Value,
-    operation: &str,
-    env: &crate::context::Context<'_>,
-) -> Result<Option<crate::Prototype>, RuntimeError> {
-    match prototype.into_owned() {
-        crate::ValueOwned::Object(prototype) if symbol::is_symbol_primitive(&prototype) => {
-            Err(RuntimeError {
-                thrown: None,
-                message: format!("{operation} prototype must be an object or null"),
-            })
-        }
-        crate::ValueOwned::Object(prototype) => Ok(Some(crate::Prototype::Object(prototype))),
-        crate::ValueOwned::Array(array) => Ok(Some(array_as_prototype_slot(&array, env))),
-        crate::ValueOwned::Function(function) => Ok(Some(crate::Prototype::Function(function))),
-        crate::ValueOwned::Proxy(proxy) => Ok(Some(crate::Prototype::Proxy(proxy))),
-        crate::ValueOwned::Map(map) => Ok(Some(crate::Prototype::Map(map))),
-        crate::ValueOwned::Set(set) => Ok(Some(crate::Prototype::Set(set))),
-        crate::ValueOwned::Null => Ok(None),
-        _ => Err(RuntimeError {
-            thrown: None,
-            message: format!("{operation} prototype must be an object or null"),
-        }),
-    }
-}
-
-/// Ordinary `[[SetPrototypeOf]]` over a value (forwarding through a Proxy to its
-/// target), returning whether the assignment succeeded. Does not invoke traps.
-pub(crate) fn ordinary_set_prototype_of(
-    target: &Value,
-    prototype: Value,
-    env: &crate::context::Context<'_>,
-) -> Result<bool, RuntimeError> {
-    let prototype = prototype_slot_from_value(prototype, "Object.setPrototypeOf", env)?;
-    let mut current = target.clone();
-    loop {
-        match current.into_owned() {
-            crate::ValueOwned::Object(object) if symbol::is_symbol_primitive(&object) => {
-                return Ok(true);
-            }
-            crate::ValueOwned::Object(object) => {
-                return Ok(object.set_prototype_slot(prototype).is_ok());
-            }
-            crate::ValueOwned::Map(map) => {
-                return Ok(map.object_ref().set_prototype_slot(prototype).is_ok());
-            }
-            crate::ValueOwned::Set(set) => {
-                return Ok(set.object_ref().set_prototype_slot(prototype).is_ok());
-            }
-            crate::ValueOwned::Proxy(proxy) => {
-                current = proxy.target();
-            }
-            crate::ValueOwned::Array(elements) => {
-                return Ok(elements.set_prototype_slot(prototype).is_ok());
-            }
-            crate::ValueOwned::Function(function) => {
-                return Ok(function.set_internal_prototype_slot(prototype).is_ok());
-            }
-            crate::ValueOwned::String(_)
-            | crate::ValueOwned::Number(_)
-            | crate::ValueOwned::BigInt(_)
-            | crate::ValueOwned::Boolean(_)
-            | crate::ValueOwned::Null
-            | crate::ValueOwned::Undefined => return Ok(true),
-        }
-    }
+    let target = argument_values
+        .first()
+        .cloned()
+        .unwrap_or(Value::undefined());
+    get_prototype_of_coerced(&target, "Object.getPrototypeOf", env)
 }
 
 pub(crate) fn native_object_set_prototype_of(
@@ -141,30 +32,20 @@ pub(crate) fn native_object_set_prototype_of(
         .get(1)
         .cloned()
         .unwrap_or(Value::undefined());
-    // Validate the prototype value shape eagerly (matches spec ordering).
-    let _ = prototype_slot_from_value(prototype_value.clone(), "Object.setPrototypeOf", env)?;
-
-    let failed = || RuntimeError {
-        thrown: None,
-        message: "Object.setPrototypeOf failed".to_owned(),
-    };
-    match (target).view() {
-        crate::ValueView::Proxy(proxy) => {
-            if !crate::proxy::proxy_set_prototype_of(proxy.clone(), prototype_value, env)? {
-                return Err(failed());
-            }
-        }
-        crate::ValueView::Null | crate::ValueView::Undefined => {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "Object.setPrototypeOf target must not be null or undefined".to_owned(),
-            });
-        }
-        _ => {
-            if !ordinary_set_prototype_of(&target, prototype_value, env)? {
-                return Err(failed());
-            }
-        }
+    if matches!(
+        target.view(),
+        crate::ValueView::Null | crate::ValueView::Undefined
+    ) {
+        return Err(RuntimeError {
+            thrown: None,
+            message: "Object.setPrototypeOf target must not be null or undefined".to_owned(),
+        });
+    }
+    if !set_prototype_of(&target, prototype_value, "Object.setPrototypeOf", env)? {
+        return Err(RuntimeError {
+            thrown: None,
+            message: "Object.setPrototypeOf failed".to_owned(),
+        });
     }
     Ok(target)
 }
@@ -176,18 +57,16 @@ pub(crate) fn native_object_prototype_get_proto(
     this_value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    match this_value.into_owned() {
-        crate::ValueOwned::Null | crate::ValueOwned::Undefined => Err(RuntimeError {
+    if matches!(
+        this_value.view(),
+        crate::ValueView::Null | crate::ValueView::Undefined
+    ) {
+        return Err(RuntimeError {
             thrown: None,
             message: "Object.prototype.__proto__ called on null or undefined".to_owned(),
-        }),
-        // ToObject never fails for the remaining primitive/object cases; the
-        // existing getPrototypeOf logic walks the same prototype slots.
-        this_value => {
-            let this_value = this_value.into_value();
-            native_object_get_prototype_of(std::slice::from_ref(&this_value), env)
-        }
+        });
     }
+    get_prototype_of_coerced(&this_value, "Object.getPrototypeOf", env)
 }
 
 /// `set Object.prototype.__proto__`: B.2.2.1.2.
@@ -214,56 +93,20 @@ pub(crate) fn native_object_prototype_set_proto(
         .cloned()
         .unwrap_or(Value::undefined());
     // Only Object or Null proto values are honored; anything else is ignored.
-    let proto_is_object_or_null = match (proto).view() {
-        crate::ValueView::Object(object) => !symbol::is_symbol_primitive(object),
-        crate::ValueView::Array(_)
-        | crate::ValueView::Function(_)
-        | crate::ValueView::Map(_)
-        | crate::ValueView::Set(_)
-        | crate::ValueView::Proxy(_)
-        | crate::ValueView::Null => true,
-        _ => false,
-    };
-    if !proto_is_object_or_null {
+    if !matches!(proto.view(), crate::ValueView::Null) && !is_object_value(&proto) {
         return Ok(Value::undefined());
     }
     // [[SetPrototypeOf]] only applies to objects; primitive `this` is a no-op.
-    if !matches!(
-        this_value.view(),
-        crate::ValueView::Object(_)
-            | crate::ValueView::Array(_)
-            | crate::ValueView::Function(_)
-            | crate::ValueView::Map(_)
-            | crate::ValueView::Set(_)
-            | crate::ValueView::Proxy(_)
-    ) {
+    if !is_object_value(&this_value) {
         return Ok(Value::undefined());
     }
-    native_object_set_prototype_of(&[this_value, proto], env)?;
-    Ok(Value::undefined())
-}
-
-fn constructor_prototype_value(name: &str, env: &crate::context::Context<'_>) -> Value {
-    env.primitive_prototype(name)
-        .map(Value::object)
-        .unwrap_or(Value::null())
-}
-
-/// A value's own property descriptor (`[[GetOwnProperty]]`), dispatching a
-/// Proxy's `getOwnPropertyDescriptor` trap. Used by the predicates that follow
-/// the spec's "let desc be ? O.[[GetOwnProperty]](P)" step.
-fn value_own_property_descriptor(
-    value: Value,
-    key: &PropertyKey,
-    env: &mut crate::context::Context<'_>,
-) -> Result<Option<Property>, RuntimeError> {
-    if let crate::ValueView::Proxy(proxy) = (value).view() {
-        crate::proxy::proxy_get_own_property_descriptor(proxy.clone(), key, env, |target, env| {
-            own_property_descriptor_key(target, key, env)
-        })
-    } else {
-        own_property_descriptor_key(value, key, env)
+    if !set_prototype_of(&this_value, proto, "Object.setPrototypeOf", env)? {
+        return Err(RuntimeError {
+            thrown: None,
+            message: "Object.setPrototypeOf failed".to_owned(),
+        });
     }
+    Ok(Value::undefined())
 }
 
 pub(crate) fn native_object_prototype_has_own_property(
@@ -281,7 +124,7 @@ pub(crate) fn native_object_prototype_has_own_property(
     match (this_value.into_owned(), key) {
         (crate::ValueOwned::Object(object), key) if object.is_module_namespace_exotic() => {
             Ok(Value::boolean(
-                value_own_property_descriptor(Value::object(object), &key, env)?.is_some(),
+                observable_own_property_descriptor(Value::object(object), &key, env)?.is_some(),
             ))
         }
         (crate::ValueOwned::Object(object), crate::PropertyKey::Index(idx))
@@ -327,7 +170,7 @@ pub(crate) fn native_object_prototype_has_own_property(
             set.object().has_own_symbol_property(&symbol),
         )),
         (crate::ValueOwned::Proxy(proxy), key) => Ok(Value::boolean(
-            value_own_property_descriptor(Value::proxy(proxy), &key, env)?.is_some(),
+            observable_own_property_descriptor(Value::proxy(proxy), &key, env)?.is_some(),
         )),
         (crate::ValueOwned::Function(function), crate::PropertyKey::Index(idx)) => {
             Ok(Value::boolean(
@@ -392,7 +235,7 @@ pub(crate) fn native_object_prototype_property_is_enumerable(
         value => {
             let value = value.into_value();
             Ok(Value::boolean(
-                value_own_property_descriptor(value, &key, env)?
+                observable_own_property_descriptor(value, &key, env)?
                     .is_some_and(|property| property.enumerable),
             ))
         }
@@ -515,43 +358,14 @@ fn object_prototype_lookup_accessor(
     )?;
     let mut value = super::boxed_primitive(this_value.clone(), env).unwrap_or(this_value);
     loop {
-        if let Some(property) = lookup_own_property_descriptor(value.clone(), &key, env)? {
+        if let Some(property) = observable_own_property_descriptor(value.clone(), &key, env)? {
             return Ok(lookup_accessor_half(property, half).unwrap_or(Value::undefined()));
         }
-        match (lookup_prototype_value(value, env)?).into_owned() {
+        match get_prototype_of_object(&value, env)?.into_owned() {
             crate::ValueOwned::Null => return Ok(Value::undefined()),
-            prototype => {
-                let prototype = prototype.into_value();
-                value = prototype
-            }
+            prototype => value = prototype.into_value(),
         }
     }
-}
-
-fn lookup_own_property_descriptor(
-    value: Value,
-    key: &PropertyKey,
-    env: &mut crate::context::Context<'_>,
-) -> Result<Option<Property>, RuntimeError> {
-    if let crate::ValueView::Proxy(proxy) = (value).view() {
-        crate::proxy::proxy_get_own_property_descriptor(proxy.clone(), key, env, |target, env| {
-            own_property_descriptor_key(target, key, env)
-        })
-    } else {
-        own_property_descriptor_key(value, key, env)
-    }
-}
-
-fn lookup_prototype_value(
-    value: Value,
-    env: &mut crate::context::Context<'_>,
-) -> Result<Value, RuntimeError> {
-    if let crate::ValueView::Proxy(proxy) = value.view() {
-        return crate::proxy::proxy_get_prototype_of(proxy.clone(), env);
-    }
-    Ok(value_prototype_slot(value, env)
-        .map(|prototype| prototype.to_value())
-        .unwrap_or(Value::null()))
 }
 
 fn lookup_accessor_half(property: Property, half: AccessorHalf) -> Option<Value> {
@@ -571,7 +385,7 @@ pub(crate) fn native_object_prototype_is_prototype_of(
         .first()
         .cloned()
         .unwrap_or(Value::undefined());
-    if !is_prototype_object(&target) {
+    if !is_object_value(&target) {
         return Ok(Value::boolean(false));
     }
     if matches!(
@@ -588,7 +402,7 @@ pub(crate) fn native_object_prototype_is_prototype_of(
         if hops != 0 && (hops & 0xff) == 0 {
             env.poll_interrupt()?;
         }
-        target = immediate_prototype_value(target, env)?;
+        target = get_prototype_of_object(&target, env)?;
         if matches!(target.view(), crate::ValueView::Null) {
             return Ok(Value::boolean(false));
         }
@@ -597,30 +411,6 @@ pub(crate) fn native_object_prototype_is_prototype_of(
         }
         hops = hops.wrapping_add(1);
     }
-}
-
-fn is_prototype_object(value: &Value) -> bool {
-    match value.view() {
-        crate::ValueView::Object(object) => !symbol::is_symbol_primitive(object),
-        crate::ValueView::Array(_)
-        | crate::ValueView::Function(_)
-        | crate::ValueView::Map(_)
-        | crate::ValueView::Set(_)
-        | crate::ValueView::Proxy(_) => true,
-        _ => false,
-    }
-}
-
-fn immediate_prototype_value(
-    value: Value,
-    env: &mut crate::context::Context<'_>,
-) -> Result<Value, RuntimeError> {
-    if let crate::ValueView::Proxy(proxy) = value.view() {
-        return crate::proxy::proxy_get_prototype_of(proxy.clone(), env);
-    }
-    Ok(value_prototype_slot(value, env)
-        .map(|prototype| prototype.to_value())
-        .unwrap_or(Value::null()))
 }
 
 pub(crate) fn native_object_prototype_to_string(

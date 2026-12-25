@@ -11,6 +11,10 @@ mod install;
 mod integrity;
 mod prototype;
 
+pub(crate) use crate::property::{
+    observable_own_property_descriptor, ordinary_prevent_extensions, ordinary_set_prototype_of,
+    ordinary_value_is_extensible, own_property_names, own_property_symbols, value_is_extensible,
+};
 pub(crate) use constructor::{
     boxed_primitive, native_object, native_object_assign, native_object_create, native_object_is,
 };
@@ -31,7 +35,6 @@ pub(crate) use enumeration::{
     enumerable_property_entries_with_symbols, native_object_entries,
     native_object_get_own_property_names, native_object_get_own_property_symbols,
     native_object_has_own, native_object_keys, native_object_values,
-    observable_own_property_descriptor, own_property_names, own_property_symbols,
 };
 pub(crate) use from_entries::native_object_from_entries;
 pub(crate) use group_by::native_object_group_by;
@@ -39,7 +42,6 @@ pub(crate) use install::install_object;
 pub(crate) use integrity::{
     native_object_freeze, native_object_is_extensible, native_object_is_frozen,
     native_object_is_sealed, native_object_prevent_extensions, native_object_seal,
-    ordinary_prevent_extensions, ordinary_value_is_extensible, value_is_extensible,
 };
 pub(crate) use prototype::{
     native_object_get_prototype_of, native_object_prototype_define_getter,
@@ -48,5 +50,5 @@ pub(crate) use prototype::{
     native_object_prototype_lookup_getter, native_object_prototype_lookup_setter,
     native_object_prototype_property_is_enumerable, native_object_prototype_set_proto,
     native_object_prototype_to_locale_string, native_object_prototype_to_string,
-    native_object_prototype_value_of, native_object_set_prototype_of, ordinary_set_prototype_of,
+    native_object_prototype_value_of, native_object_set_prototype_of,
 };
