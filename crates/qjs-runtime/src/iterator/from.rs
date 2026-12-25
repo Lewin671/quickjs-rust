@@ -133,39 +133,38 @@ fn iterator_inherits_iterator_prototype(
     }
 }
 
+const WRAP_ITERATOR_METHODS: &[crate::builtins::install::BuiltinMethod] = &[
+    crate::builtins::install::BuiltinMethod::new(
+        "next",
+        0,
+        NativeFunction::WrapForValidIteratorPrototypeNext,
+    ),
+    crate::builtins::install::BuiltinMethod::new(
+        "return",
+        0,
+        NativeFunction::WrapForValidIteratorPrototypeReturn,
+    ),
+];
+
 /// `%WrapForValidIteratorPrototype%`, recorded on the realm under
 /// `RealmPrototypeIntrinsic::WrapForValidIterator`. It inherits
 /// `%Iterator.prototype%` and forwards `next`/`return` to the wrapped iterator
 /// record.
+#[cold]
+#[inline(never)]
 pub(super) fn build_wrap_prototype(
     env: &crate::context::Context<'_>,
     iterator_prototype: &ObjectRef,
 ) -> ObjectRef {
-    let _ = env;
     let prototype = ObjectRef::with_prototype(
         HashMap::new(),
         Some(iterator_prototype.clone()),
         env.realm().atoms(),
     );
-    prototype.define_non_enumerable(
-        "next".to_owned(),
-        Value::function(crate::Function::new_native(
-            Some("next"),
-            0,
-            NativeFunction::WrapForValidIteratorPrototypeNext,
-            false,
-            env.realm(),
-        )),
-    );
-    prototype.define_non_enumerable(
-        "return".to_owned(),
-        Value::function(crate::Function::new_native(
-            Some("return"),
-            0,
-            NativeFunction::WrapForValidIteratorPrototypeReturn,
-            false,
-            env.realm(),
-        )),
+    crate::builtins::install::install_object_methods(
+        &prototype,
+        WRAP_ITERATOR_METHODS,
+        env.realm(),
     );
     prototype
 }

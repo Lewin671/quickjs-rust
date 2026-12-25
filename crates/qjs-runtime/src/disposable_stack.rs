@@ -1,194 +1,164 @@
 use std::collections::HashMap;
 
 use crate::{
-    Function, NativeFunction, ObjectRef, Property, PropertyKey, RuntimeError, Value, call_function,
-    property_value_key, symbol,
+    Function, NativeFunction, ObjectRef, Property, PropertyKey, RuntimeError, Value,
+    builtins::install::install_global_binding,
+    call_function, property_value_key, symbol,
     value::{DisposableResource, DisposableResourceKind},
 };
 
+struct StackInstallSpec {
+    name: &'static str,
+    ctor_native: NativeFunction,
+    intrinsic: crate::context::ConstructorIntrinsic,
+    disposed_native: NativeFunction,
+    adopt_native: NativeFunction,
+    defer_native: NativeFunction,
+    dispose_name: &'static str,
+    dispose_native: NativeFunction,
+    is_async: bool,
+    move_native: NativeFunction,
+    use_native: NativeFunction,
+}
+
+const ASYNC_DISPOSABLE_STACK_SPEC: StackInstallSpec = StackInstallSpec {
+    name: "AsyncDisposableStack",
+    ctor_native: NativeFunction::AsyncDisposableStack,
+    intrinsic: crate::context::ConstructorIntrinsic::AsyncDisposableStack,
+    disposed_native: NativeFunction::AsyncDisposableStackPrototypeDisposed,
+    adopt_native: NativeFunction::AsyncDisposableStackPrototypeAdopt,
+    defer_native: NativeFunction::AsyncDisposableStackPrototypeDefer,
+    dispose_name: "disposeAsync",
+    dispose_native: NativeFunction::AsyncDisposableStackPrototypeDisposeAsync,
+    is_async: true,
+    move_native: NativeFunction::AsyncDisposableStackPrototypeMove,
+    use_native: NativeFunction::AsyncDisposableStackPrototypeUse,
+};
+
+const DISPOSABLE_STACK_SPEC: StackInstallSpec = StackInstallSpec {
+    name: "DisposableStack",
+    ctor_native: NativeFunction::DisposableStack,
+    intrinsic: crate::context::ConstructorIntrinsic::DisposableStack,
+    disposed_native: NativeFunction::DisposableStackPrototypeDisposed,
+    adopt_native: NativeFunction::DisposableStackPrototypeAdopt,
+    defer_native: NativeFunction::DisposableStackPrototypeDefer,
+    dispose_name: "dispose",
+    dispose_native: NativeFunction::DisposableStackPrototypeDispose,
+    is_async: false,
+    move_native: NativeFunction::DisposableStackPrototypeMove,
+    use_native: NativeFunction::DisposableStackPrototypeUse,
+};
+
+#[cold]
+#[inline(never)]
 pub(crate) fn install_disposable_stack(
     env: &mut crate::context::Context<'_>,
     global_this: &Value,
     object_prototype: ObjectRef,
 ) {
-    install_async_disposable_stack(env, global_this, object_prototype.clone());
-
-    let prototype =
-        ObjectRef::with_prototype(HashMap::new(), Some(object_prototype), env.realm().atoms());
-    prototype.set_to_string_tag("DisposableStack");
-    symbol::define_well_known_to_string_tag(env, &prototype, "DisposableStack");
-
-    let function = Function::new_native(
-        Some("DisposableStack"),
-        0,
-        NativeFunction::DisposableStack,
-        true,
-        env.realm(),
+    install_stack_intrinsic(
+        env,
+        global_this,
+        object_prototype.clone(),
+        &ASYNC_DISPOSABLE_STACK_SPEC,
     );
-    prototype.define_non_enumerable("constructor".to_owned(), Value::function(function.clone()));
-    prototype.define_property(
-        "disposed".to_owned(),
-        Property::accessor(
-            Some(Value::function(Function::new_native(
-                Some("get disposed"),
-                0,
-                NativeFunction::DisposableStackPrototypeDisposed,
-                false,
-                env.realm(),
-            ))),
-            None,
-            false,
-            true,
-        ),
-    );
-
-    define_prototype_method(
-        env.realm(),
-        &prototype,
-        "adopt",
-        2,
-        NativeFunction::DisposableStackPrototypeAdopt,
-    );
-    define_prototype_method(
-        env.realm(),
-        &prototype,
-        "defer",
-        1,
-        NativeFunction::DisposableStackPrototypeDefer,
-    );
-    let dispose = Function::new_native(
-        Some("dispose"),
-        0,
-        NativeFunction::DisposableStackPrototypeDispose,
-        false,
-        env.realm(),
-    );
-    let dispose_value = Value::function(dispose);
-    prototype.define_non_enumerable("dispose".to_owned(), dispose_value.clone());
-    if let Some(dispose_symbol) = symbol::dispose_symbol(env) {
-        prototype.define_symbol_property(dispose_symbol, Property::non_enumerable(dispose_value));
-    }
-    define_prototype_method(
-        env.realm(),
-        &prototype,
-        "move",
-        0,
-        NativeFunction::DisposableStackPrototypeMove,
-    );
-    define_prototype_method(
-        env.realm(),
-        &prototype,
-        "use",
-        1,
-        NativeFunction::DisposableStackPrototypeUse,
-    );
-
-    env.realm().initialize_constructor_prototype(
-        crate::context::ConstructorIntrinsic::DisposableStack,
-        prototype.clone(),
-    );
-    function.define_property(
-        "prototype".to_owned(),
-        Property::fixed_non_enumerable(Value::object(prototype)),
-    );
-
-    let value = Value::function(function);
-    env.insert_realm("DisposableStack".to_owned(), value.clone());
-    if let crate::ValueView::Object(global_object) = global_this.view() {
-        global_object.define_non_enumerable("DisposableStack".to_owned(), value);
-    }
+    install_stack_intrinsic(env, global_this, object_prototype, &DISPOSABLE_STACK_SPEC);
 }
 
-fn install_async_disposable_stack(
+#[cold]
+#[inline(never)]
+fn install_stack_intrinsic(
     env: &mut crate::context::Context<'_>,
     global_this: &Value,
     object_prototype: ObjectRef,
+    spec: &StackInstallSpec,
 ) {
+    let realm = env.realm();
     let prototype =
-        ObjectRef::with_prototype(HashMap::new(), Some(object_prototype), env.realm().atoms());
-    prototype.set_to_string_tag("AsyncDisposableStack");
-    symbol::define_well_known_to_string_tag(env, &prototype, "AsyncDisposableStack");
+        ObjectRef::with_prototype(HashMap::new(), Some(object_prototype), realm.atoms());
+    prototype.set_to_string_tag(spec.name);
+    symbol::define_well_known_to_string_tag(env, &prototype, spec.name);
 
-    let function = Function::new_native(
-        Some("AsyncDisposableStack"),
+    let function = Function::new_native_constructor_with_prototype(
+        spec.name,
         0,
-        NativeFunction::AsyncDisposableStack,
-        true,
-        env.realm(),
+        spec.ctor_native,
+        Property::fixed_non_enumerable(Value::object(prototype.clone())),
+        realm,
     );
-    prototype.define_non_enumerable("constructor".to_owned(), Value::function(function.clone()));
-    prototype.define_property(
-        "disposed".to_owned(),
+    let dispose_value = Value::function(Function::new_native_static(
+        Some(spec.dispose_name),
+        0,
+        spec.dispose_native,
+        false,
+        realm,
+    ));
+    let mut proto_entries = Vec::with_capacity(7);
+    proto_entries.push((
+        "constructor",
+        Property::non_enumerable(Value::function(function.clone())),
+    ));
+    proto_entries.push((
+        "disposed",
         Property::accessor(
-            Some(Value::function(Function::new_native(
+            Some(Value::function(Function::new_native_static(
                 Some("get disposed"),
                 0,
-                NativeFunction::AsyncDisposableStackPrototypeDisposed,
+                spec.disposed_native,
                 false,
-                env.realm(),
+                realm,
             ))),
             None,
             false,
             true,
         ),
-    );
-    define_prototype_method(
-        env.realm(),
-        &prototype,
-        "adopt",
-        2,
-        NativeFunction::AsyncDisposableStackPrototypeAdopt,
-    );
-    define_prototype_method(
-        env.realm(),
-        &prototype,
-        "defer",
-        1,
-        NativeFunction::AsyncDisposableStackPrototypeDefer,
-    );
-    let dispose_async = Function::new_native(
-        Some("disposeAsync"),
-        0,
-        NativeFunction::AsyncDisposableStackPrototypeDisposeAsync,
-        false,
-        env.realm(),
-    );
-    let dispose_async_value = Value::function(dispose_async);
-    prototype.define_non_enumerable("disposeAsync".to_owned(), dispose_async_value.clone());
-    if let Some(async_dispose_symbol) = symbol::async_dispose_symbol(env) {
-        prototype.define_symbol_property(
-            async_dispose_symbol,
-            Property::non_enumerable(dispose_async_value),
-        );
+    ));
+    for (name, length, native) in [
+        ("adopt", 2usize, spec.adopt_native),
+        ("defer", 1, spec.defer_native),
+    ] {
+        proto_entries.push((
+            name,
+            Property::non_enumerable(Value::function(Function::new_native_static(
+                Some(name),
+                length,
+                native,
+                false,
+                realm,
+            ))),
+        ));
     }
-    define_prototype_method(
-        env.realm(),
-        &prototype,
-        "move",
-        0,
-        NativeFunction::AsyncDisposableStackPrototypeMove,
-    );
-    define_prototype_method(
-        env.realm(),
-        &prototype,
-        "use",
-        1,
-        NativeFunction::AsyncDisposableStackPrototypeUse,
-    );
-    env.realm().initialize_constructor_prototype(
-        crate::context::ConstructorIntrinsic::AsyncDisposableStack,
-        prototype.clone(),
-    );
-    function.define_property(
-        "prototype".to_owned(),
-        Property::fixed_non_enumerable(Value::object(prototype)),
-    );
+    proto_entries.push((
+        spec.dispose_name,
+        Property::non_enumerable(dispose_value.clone()),
+    ));
+    for (name, length, native) in [
+        ("move", 0usize, spec.move_native),
+        ("use", 1, spec.use_native),
+    ] {
+        proto_entries.push((
+            name,
+            Property::non_enumerable(Value::function(Function::new_native_static(
+                Some(name),
+                length,
+                native,
+                false,
+                realm,
+            ))),
+        ));
+    }
+    prototype.define_builtin_properties(proto_entries);
+    let dispose_symbol = if spec.is_async {
+        symbol::async_dispose_symbol(env)
+    } else {
+        symbol::dispose_symbol(env)
+    };
+    if let Some(dispose_symbol) = dispose_symbol {
+        prototype.define_symbol_property(dispose_symbol, Property::non_enumerable(dispose_value));
+    }
 
-    let value = Value::function(function);
-    env.insert_realm("AsyncDisposableStack".to_owned(), value.clone());
-    if let crate::ValueView::Object(global_object) = global_this.view() {
-        global_object.define_non_enumerable("AsyncDisposableStack".to_owned(), value);
-    }
+    realm.initialize_constructor_prototype(spec.intrinsic, prototype);
+    install_global_binding(env, global_this, spec.name, Value::function(function));
 }
 
 pub(crate) fn native_async_disposable_stack(
@@ -548,25 +518,6 @@ fn stack_object(value: &Value, is_async: bool) -> Result<ObjectRef, RuntimeError
         }
         _ => Err(incompatible_receiver()),
     }
-}
-
-fn define_prototype_method(
-    realm: &crate::function::Realm,
-    prototype: &ObjectRef,
-    name: &str,
-    length: usize,
-    native: NativeFunction,
-) {
-    prototype.define_non_enumerable(
-        name.to_owned(),
-        Value::function(Function::new_native(
-            Some(name),
-            length,
-            native,
-            false,
-            realm,
-        )),
-    );
 }
 
 fn ensure_pending(object: &ObjectRef, is_async: bool) -> Result<(), RuntimeError> {

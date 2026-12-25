@@ -26,40 +26,34 @@ use crate::{
 /// is `%Function.prototype%`, carrying the "AsyncFunction" `Symbol.toStringTag`.
 /// The callable `%AsyncFunction%` constructor is reachable through async
 /// function `.constructor`, but is not exposed as a global binding.
+#[cold]
+#[inline(never)]
 pub(crate) fn install_async_function(
     env: &mut crate::context::Context<'_>,
     _global_this: &Value,
     object_prototype: ObjectRef,
 ) {
+    let realm = env.realm();
     let async_function_prototype = ObjectRef::with_prototype_slot(
         HashMap::new(),
         function_intrinsic_prototype_slot(env).or(Some(crate::Prototype::Object(object_prototype))),
-        env.realm().atoms(),
+        realm.atoms(),
     );
-    let async_function = Function::new_native(
-        Some("AsyncFunction"),
+    let async_function = Function::new_native_constructor_with_prototype(
+        "AsyncFunction",
         1,
         NativeFunction::AsyncFunction,
-        true,
-        env.realm(),
+        Property::fixed_non_enumerable(Value::object(async_function_prototype.clone())),
+        realm,
     );
     let _ = async_function.set_internal_prototype_slot(function_constructor_as_prototype_slot(env));
-    async_function.define_property(
-        "prototype".to_owned(),
-        Property::data(
-            Value::object(async_function_prototype.clone()),
-            false,
-            false,
-            false,
-        ),
-    );
     async_function_prototype.set_to_string_tag("AsyncFunction");
     symbol::define_well_known_to_string_tag(env, &async_function_prototype, "AsyncFunction");
-    async_function_prototype.define_property(
-        "constructor".to_owned(),
+    async_function_prototype.define_builtin_properties(vec![(
+        "constructor",
         Property::data(Value::function(async_function), false, false, true),
-    );
-    env.realm().initialize_constructor_prototype(
+    )]);
+    realm.initialize_constructor_prototype(
         crate::context::ConstructorIntrinsic::AsyncFunction,
         async_function_prototype,
     );

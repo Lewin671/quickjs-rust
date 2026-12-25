@@ -1,50 +1,49 @@
 use std::collections::HashMap;
 
 use crate::{
-    Function, NativeFunction, ObjectRef, Property, RuntimeError, Value, symbol, value::WeakTarget,
+    Function, NativeFunction, ObjectRef, Property, RuntimeError, Value,
+    builtins::install::install_global_binding, symbol, value::WeakTarget,
 };
 
+#[cold]
+#[inline(never)]
 pub(crate) fn install_weak_ref(
     env: &mut crate::context::Context<'_>,
     global_this: &Value,
     object_prototype: ObjectRef,
 ) {
+    let realm = env.realm();
     let prototype =
-        ObjectRef::with_prototype(HashMap::new(), Some(object_prototype), env.realm().atoms());
+        ObjectRef::with_prototype(HashMap::new(), Some(object_prototype), realm.atoms());
     prototype.set_to_string_tag("WeakRef");
     symbol::define_well_known_to_string_tag(env, &prototype, "WeakRef");
-    let function = Function::new_native(
-        Some("WeakRef"),
+    let function = Function::new_native_constructor_with_prototype(
+        "WeakRef",
         1,
         NativeFunction::WeakRef,
-        true,
-        env.realm(),
+        Property::fixed_non_enumerable(Value::object(prototype.clone())),
+        realm,
     );
-    prototype.define_non_enumerable("constructor".to_owned(), Value::function(function.clone()));
-    prototype.define_non_enumerable(
-        "deref".to_owned(),
-        Value::function(Function::new_native(
-            Some("deref"),
-            0,
-            NativeFunction::WeakRefPrototypeDeref,
-            false,
-            env.realm(),
-        )),
-    );
-    env.realm().initialize_constructor_prototype(
-        crate::context::ConstructorIntrinsic::WeakRef,
-        prototype.clone(),
-    );
-    function.define_property(
-        "prototype".to_owned(),
-        Property::fixed_non_enumerable(Value::object(prototype)),
-    );
+    prototype.define_builtin_properties(vec![
+        (
+            "constructor",
+            Property::non_enumerable(Value::function(function.clone())),
+        ),
+        (
+            "deref",
+            Property::non_enumerable(Value::function(Function::new_native_static(
+                Some("deref"),
+                0,
+                NativeFunction::WeakRefPrototypeDeref,
+                false,
+                realm,
+            ))),
+        ),
+    ]);
+    realm
+        .initialize_constructor_prototype(crate::context::ConstructorIntrinsic::WeakRef, prototype);
 
-    let value = Value::function(function);
-    env.insert_realm("WeakRef".to_owned(), value.clone());
-    if let crate::ValueView::Object(global_object) = global_this.view() {
-        global_object.define_non_enumerable("WeakRef".to_owned(), value);
-    }
+    install_global_binding(env, global_this, "WeakRef", Value::function(function));
 }
 
 pub(crate) fn native_weak_ref(

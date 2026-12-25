@@ -17,52 +17,22 @@ use crate::{
 /// `Symbol.iterator`, and the `Generator` toStringTag) and the
 /// `%GeneratorFunction.prototype%` object, recording both on the realm so
 /// generator function calls can wire generator objects.
+#[cold]
+#[inline(never)]
 pub(crate) fn install_generator(
     env: &mut crate::context::Context<'_>,
     _global_this: &Value,
     object_prototype: ObjectRef,
 ) {
+    let realm = env.realm();
     // %GeneratorPrototype% inherits %Iterator.prototype% (27.5.1), which already
     // carries `Symbol.iterator` returning `this` plus the iterator helpers, so
     // generators get those methods. Fall back to the ordinary object prototype
     // only if the iterator intrinsic is somehow unavailable.
     let generator_parent =
-        crate::iterator::iterator_prototype(env).unwrap_or(object_prototype.clone());
+        crate::iterator::iterator_prototype(env).unwrap_or_else(|| object_prototype.clone());
     let generator_prototype =
-        ObjectRef::with_prototype(HashMap::new(), Some(generator_parent), env.realm().atoms());
-
-    for (name, native) in [
-        ("next", NativeFunction::GeneratorPrototypeNext),
-        ("return", NativeFunction::GeneratorPrototypeReturn),
-        ("throw", NativeFunction::GeneratorPrototypeThrow),
-    ] {
-        generator_prototype.define_non_enumerable(
-            name.to_owned(),
-            Value::function(Function::new_native(
-                Some(name),
-                1,
-                native,
-                false,
-                env.realm(),
-            )),
-        );
-    }
-
-    // `Symbol.iterator` on %GeneratorPrototype% returns the generator itself.
-    if let Some(iterator) = symbol::iterator_symbol(env) {
-        generator_prototype.define_symbol_property(
-            iterator,
-            Property::non_enumerable(Value::function(Function::new_native(
-                Some("[Symbol.iterator]"),
-                0,
-                NativeFunction::IteratorPrototypeIterator,
-                false,
-                env.realm(),
-            ))),
-        );
-    }
-    generator_prototype.set_to_string_tag("Generator");
-    symbol::define_well_known_to_string_tag(env, &generator_prototype, "Generator");
+        ObjectRef::with_prototype(HashMap::new(), Some(generator_parent), realm.atoms());
 
     // `%GeneratorFunction.prototype%` is the [[Prototype]] every generator
     // function points at. Its own [[Prototype]] is `%Function.prototype%`, it
@@ -71,66 +41,89 @@ pub(crate) fn install_generator(
     let generator_function_prototype = ObjectRef::with_prototype_slot(
         HashMap::new(),
         function_intrinsic_prototype_slot(env).or(Some(crate::Prototype::Object(object_prototype))),
-        env.realm().atoms(),
+        realm.atoms(),
     );
-    let generator_function = Function::new_native(
-        Some("GeneratorFunction"),
+    let generator_function = Function::new_native_constructor_with_prototype(
+        "GeneratorFunction",
         1,
         NativeFunction::GeneratorFunction,
-        true,
-        env.realm(),
+        Property::fixed_non_enumerable(Value::object(generator_function_prototype.clone())),
+        realm,
     );
     let _ =
         generator_function.set_internal_prototype_slot(function_constructor_as_prototype_slot(env));
-    generator_function.define_property(
-        "prototype".to_owned(),
+
+    let mut proto_entries = Vec::with_capacity(4);
+    for (name, native) in [
+        ("next", NativeFunction::GeneratorPrototypeNext),
+        ("return", NativeFunction::GeneratorPrototypeReturn),
+        ("throw", NativeFunction::GeneratorPrototypeThrow),
+    ] {
+        proto_entries.push((
+            name,
+            Property::non_enumerable(Value::function(Function::new_native_static(
+                Some(name),
+                1,
+                native,
+                false,
+                realm,
+            ))),
+        ));
+    }
+    proto_entries.push((
+        "constructor",
         Property::data(
             Value::object(generator_function_prototype.clone()),
             false,
             false,
-            false,
-        ),
-    );
-    generator_function_prototype.define_property(
-        "prototype".to_owned(),
-        Property::data(
-            Value::object(generator_prototype.clone()),
-            false,
-            false,
             true,
         ),
-    );
+    ));
+    generator_prototype.define_builtin_properties(proto_entries);
+
+    // `Symbol.iterator` on %GeneratorPrototype% returns the generator itself.
+    if let Some(iterator) = symbol::iterator_symbol(env) {
+        generator_prototype.define_symbol_property(
+            iterator,
+            Property::non_enumerable(Value::function(Function::new_native_static(
+                Some("[Symbol.iterator]"),
+                0,
+                NativeFunction::IteratorPrototypeIterator,
+                false,
+                realm,
+            ))),
+        );
+    }
+    generator_prototype.set_to_string_tag("Generator");
+    symbol::define_well_known_to_string_tag(env, &generator_prototype, "Generator");
+
     generator_function_prototype.set_to_string_tag("GeneratorFunction");
     symbol::define_well_known_to_string_tag(
         env,
         &generator_function_prototype,
         "GeneratorFunction",
     );
-    generator_function_prototype.define_property(
-        "constructor".to_owned(),
-        Property::data(
-            Value::function(generator_function.clone()),
-            false,
-            false,
-            true,
+    generator_function_prototype.define_builtin_properties(vec![
+        (
+            "prototype",
+            Property::data(
+                Value::object(generator_prototype.clone()),
+                false,
+                false,
+                true,
+            ),
         ),
-    );
-    // %GeneratorPrototype%.constructor is %GeneratorFunction.prototype%.
-    generator_prototype.define_property(
-        "constructor".to_owned(),
-        Property::data(
-            Value::object(generator_function_prototype.clone()),
-            false,
-            false,
-            true,
+        (
+            "constructor",
+            Property::data(Value::function(generator_function), false, false, true),
         ),
-    );
+    ]);
 
-    env.realm().initialize_constructor_prototype(
+    realm.initialize_constructor_prototype(
         crate::context::ConstructorIntrinsic::GeneratorFunction,
         generator_function_prototype,
     );
-    env.realm().initialize_realm_prototype(
+    realm.initialize_realm_prototype(
         crate::context::RealmPrototypeIntrinsic::Generator,
         generator_prototype,
     );

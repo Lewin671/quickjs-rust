@@ -55,37 +55,41 @@ pub(crate) struct AsyncGeneratorInternal {
 /// `%AsyncGeneratorFunction.prototype%`, recording both under intrinsic
 /// bindings. `%AsyncGeneratorFunction%` is created only for prototype-chain
 /// consistency and is not exposed as a global binding.
+#[cold]
+#[inline(never)]
 pub(crate) fn install_async_generator(
     env: &mut crate::context::Context<'_>,
     _global_this: &Value,
     object_prototype: ObjectRef,
 ) {
+    let realm = env.realm();
     let async_iterator_prototype = ObjectRef::with_prototype(
         HashMap::new(),
         Some(object_prototype.clone()),
-        env.realm().atoms(),
+        realm.atoms(),
     );
-    if let Some(async_iterator) = symbol::async_iterator_symbol(env) {
+    let async_iterator_symbol = symbol::async_iterator_symbol(env);
+    if let Some(async_iterator) = async_iterator_symbol.clone() {
         async_iterator_prototype.define_symbol_property(
             async_iterator,
-            Property::non_enumerable(Value::function(Function::new_native(
+            Property::non_enumerable(Value::function(Function::new_native_static(
                 Some("[Symbol.asyncIterator]"),
                 0,
                 NativeFunction::AsyncGeneratorPrototypeAsyncIterator,
                 false,
-                env.realm(),
+                realm,
             ))),
         );
     }
     if let Some(async_dispose) = symbol::async_dispose_symbol(env) {
         async_iterator_prototype.define_symbol_property(
             async_dispose,
-            Property::non_enumerable(Value::function(Function::new_native(
+            Property::non_enumerable(Value::function(Function::new_native_static(
                 Some("[Symbol.asyncDispose]"),
                 0,
                 NativeFunction::AsyncIteratorPrototypeAsyncDispose,
                 false,
-                env.realm(),
+                realm,
             ))),
         );
     }
@@ -93,105 +97,101 @@ pub(crate) fn install_async_generator(
     let async_generator_prototype = ObjectRef::with_prototype(
         HashMap::new(),
         Some(async_iterator_prototype.clone()),
-        env.realm().atoms(),
+        realm.atoms(),
     );
+    let async_generator_function_prototype = ObjectRef::with_prototype_slot(
+        HashMap::new(),
+        function_intrinsic_prototype_slot(env).or(Some(crate::Prototype::Object(object_prototype))),
+        realm.atoms(),
+    );
+    let async_generator_function = Function::new_native_constructor_with_prototype(
+        "AsyncGeneratorFunction",
+        1,
+        NativeFunction::AsyncGeneratorFunction,
+        Property::fixed_non_enumerable(Value::object(async_generator_function_prototype.clone())),
+        realm,
+    );
+    let _ = async_generator_function
+        .set_internal_prototype_slot(function_constructor_as_prototype_slot(env));
+
+    let mut proto_entries = Vec::with_capacity(4);
     for (name, native) in [
         ("next", NativeFunction::AsyncGeneratorPrototypeNext),
         ("return", NativeFunction::AsyncGeneratorPrototypeReturn),
         ("throw", NativeFunction::AsyncGeneratorPrototypeThrow),
     ] {
-        async_generator_prototype.define_non_enumerable(
-            name.to_owned(),
-            Value::function(Function::new_native(
+        proto_entries.push((
+            name,
+            Property::non_enumerable(Value::function(Function::new_native_static(
                 Some(name),
                 1,
                 native,
                 false,
-                env.realm(),
-            )),
-        );
+                realm,
+            ))),
+        ));
     }
-    if let Some(async_iterator) = symbol::async_iterator_symbol(env) {
+    proto_entries.push((
+        "constructor",
+        Property::data(
+            Value::object(async_generator_function_prototype.clone()),
+            false,
+            false,
+            true,
+        ),
+    ));
+    async_generator_prototype.define_builtin_properties(proto_entries);
+    if let Some(async_iterator) = async_iterator_symbol {
         async_generator_prototype.define_symbol_property(
             async_iterator,
-            Property::non_enumerable(Value::function(Function::new_native(
+            Property::non_enumerable(Value::function(Function::new_native_static(
                 Some("[Symbol.asyncIterator]"),
                 0,
                 NativeFunction::AsyncGeneratorPrototypeAsyncIterator,
                 false,
-                env.realm(),
+                realm,
             ))),
         );
     }
     async_generator_prototype.set_to_string_tag("AsyncGenerator");
     symbol::define_well_known_to_string_tag(env, &async_generator_prototype, "AsyncGenerator");
 
-    let async_generator_function_prototype = ObjectRef::with_prototype_slot(
-        HashMap::new(),
-        function_intrinsic_prototype_slot(env).or(Some(crate::Prototype::Object(object_prototype))),
-        env.realm().atoms(),
-    );
-    let async_generator_function = Function::new_native(
-        Some("AsyncGeneratorFunction"),
-        1,
-        NativeFunction::AsyncGeneratorFunction,
-        true,
-        env.realm(),
-    );
-    let _ = async_generator_function
-        .set_internal_prototype_slot(function_constructor_as_prototype_slot(env));
-    async_generator_function.define_property(
-        "prototype".to_owned(),
-        Property::data(
-            Value::object(async_generator_function_prototype.clone()),
-            false,
-            false,
-            false,
-        ),
-    );
-    async_generator_function_prototype.define_property(
-        "prototype".to_owned(),
-        Property::data(
-            Value::object(async_generator_prototype.clone()),
-            false,
-            false,
-            true,
-        ),
-    );
     async_generator_function_prototype.set_to_string_tag("AsyncGeneratorFunction");
     symbol::define_well_known_to_string_tag(
         env,
         &async_generator_function_prototype,
         "AsyncGeneratorFunction",
     );
-    async_generator_function_prototype.define_property(
-        "constructor".to_owned(),
-        Property::data(
-            Value::function(async_generator_function.clone()),
-            false,
-            false,
-            true,
+    async_generator_function_prototype.define_builtin_properties(vec![
+        (
+            "prototype",
+            Property::data(
+                Value::object(async_generator_prototype.clone()),
+                false,
+                false,
+                true,
+            ),
         ),
-    );
-    async_generator_prototype.define_property(
-        "constructor".to_owned(),
-        Property::data(
-            Value::object(async_generator_function_prototype.clone()),
-            false,
-            false,
-            true,
+        (
+            "constructor",
+            Property::data(
+                Value::function(async_generator_function),
+                false,
+                false,
+                true,
+            ),
         ),
-    );
+    ]);
 
-    env.realm().initialize_constructor_prototype(
+    realm.initialize_constructor_prototype(
         crate::context::ConstructorIntrinsic::AsyncGeneratorFunction,
         async_generator_function_prototype,
     );
-    env.realm().initialize_realm_prototype(
+    realm.initialize_realm_prototype(
         crate::context::RealmPrototypeIntrinsic::AsyncIterator,
         async_iterator_prototype,
     );
-    env.realm().initialize_realm_prototype(
+    realm.initialize_realm_prototype(
         crate::context::RealmPrototypeIntrinsic::AsyncGenerator,
         async_generator_prototype,
     );

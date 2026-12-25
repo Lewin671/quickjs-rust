@@ -22,8 +22,38 @@ pub(crate) use zip::ZipState;
 
 use std::collections::HashMap;
 
+use crate::builtins::install::{
+    BuiltinMethod, install_function_methods_with_extras, install_global_binding,
+    install_object_methods,
+};
 use crate::native::CallInfo;
 use crate::{Function, NativeFunction, ObjectRef, Property, RuntimeError, Value, symbol};
+
+const ITERATOR_PROTOTYPE_METHODS: &[BuiltinMethod] = &[
+    BuiltinMethod::new("map", 1, NativeFunction::IteratorPrototypeMap),
+    BuiltinMethod::new("filter", 1, NativeFunction::IteratorPrototypeFilter),
+    BuiltinMethod::new("take", 1, NativeFunction::IteratorPrototypeTake),
+    BuiltinMethod::new("drop", 1, NativeFunction::IteratorPrototypeDrop),
+    BuiltinMethod::new("flatMap", 1, NativeFunction::IteratorPrototypeFlatMap),
+    BuiltinMethod::new("reduce", 1, NativeFunction::IteratorPrototypeReduce),
+    BuiltinMethod::new("toArray", 0, NativeFunction::IteratorPrototypeToArray),
+    BuiltinMethod::new("forEach", 1, NativeFunction::IteratorPrototypeForEach),
+    BuiltinMethod::new("some", 1, NativeFunction::IteratorPrototypeSome),
+    BuiltinMethod::new("every", 1, NativeFunction::IteratorPrototypeEvery),
+    BuiltinMethod::new("find", 1, NativeFunction::IteratorPrototypeFind),
+];
+
+const ITERATOR_HELPER_METHODS: &[BuiltinMethod] = &[
+    BuiltinMethod::new("next", 0, NativeFunction::IteratorHelperPrototypeNext),
+    BuiltinMethod::new("return", 0, NativeFunction::IteratorHelperPrototypeReturn),
+];
+
+const ITERATOR_STATIC_METHODS: &[BuiltinMethod] = &[
+    BuiltinMethod::new("from", 1, NativeFunction::IteratorFrom),
+    BuiltinMethod::new("concat", 0, NativeFunction::IteratorConcat),
+    BuiltinMethod::new("zip", 1, NativeFunction::IteratorZip),
+    BuiltinMethod::new("zipKeyed", 1, NativeFunction::IteratorZipKeyed),
+];
 
 /// The built-in iterator-instance prototypes (e.g. `%ArrayIteratorPrototype%`),
 /// each inheriting `%Iterator.prototype%` so the helpers reach every built-in
@@ -93,147 +123,115 @@ fn iterator_helper_prototype(env: &crate::context::Context<'_>) -> Option<Object
 
 /// Installs `%Iterator.prototype%`, `%IteratorHelperPrototype%`, and the
 /// `Iterator` global constructor.
+#[cold]
+#[inline(never)]
 pub(crate) fn install_iterator(
     env: &mut crate::context::Context<'_>,
     global_this: &Value,
     object_prototype: ObjectRef,
 ) {
-    let iterator_prototype = ObjectRef::with_prototype(
-        HashMap::new(),
-        Some(object_prototype.clone()),
-        env.realm().atoms(),
-    );
+    let realm = env.realm();
+    let iterator_prototype =
+        ObjectRef::with_prototype(HashMap::new(), Some(object_prototype), realm.atoms());
 
-    // Lazy helper methods.
-    for (name, length, native) in [
-        ("map", 1, NativeFunction::IteratorPrototypeMap),
-        ("filter", 1, NativeFunction::IteratorPrototypeFilter),
-        ("take", 1, NativeFunction::IteratorPrototypeTake),
-        ("drop", 1, NativeFunction::IteratorPrototypeDrop),
-        ("flatMap", 1, NativeFunction::IteratorPrototypeFlatMap),
-        // Eager methods.
-        ("reduce", 1, NativeFunction::IteratorPrototypeReduce),
-        ("toArray", 0, NativeFunction::IteratorPrototypeToArray),
-        ("forEach", 1, NativeFunction::IteratorPrototypeForEach),
-        ("some", 1, NativeFunction::IteratorPrototypeSome),
-        ("every", 1, NativeFunction::IteratorPrototypeEvery),
-        ("find", 1, NativeFunction::IteratorPrototypeFind),
-    ] {
-        iterator_prototype.define_non_enumerable(
-            name.to_owned(),
-            Value::function(Function::new_native(
-                Some(name),
-                length,
-                native,
+    let mut proto_entries = Vec::with_capacity(ITERATOR_PROTOTYPE_METHODS.len() + 1);
+    for method in ITERATOR_PROTOTYPE_METHODS {
+        proto_entries.push((
+            method.name,
+            Property::non_enumerable(Value::function(Function::new_native_static(
+                Some(method.name),
+                usize::from(method.length),
+                method.native,
                 false,
-                env.realm(),
-            )),
-        );
+                realm,
+            ))),
+        ));
     }
+    // `%Iterator.prototype%.constructor` is a validating accessor (27.1.4.1).
+    proto_entries.push((
+        "constructor",
+        Property::accessor(
+            Some(Value::function(Function::new_native_static(
+                Some("get constructor"),
+                0,
+                NativeFunction::IteratorPrototypeConstructorGet,
+                false,
+                realm,
+            ))),
+            Some(Value::function(Function::new_native_static(
+                Some("set constructor"),
+                1,
+                NativeFunction::IteratorPrototypeConstructorSet,
+                false,
+                realm,
+            ))),
+            false,
+            true,
+        ),
+    ));
+    iterator_prototype.define_builtin_properties(proto_entries);
 
     // `%Iterator.prototype%[Symbol.iterator]` returns `this`.
     if let Some(iterator_symbol) = symbol::iterator_symbol(env) {
         iterator_prototype.define_symbol_property(
             iterator_symbol,
-            Property::non_enumerable(Value::function(Function::new_native(
+            Property::non_enumerable(Value::function(Function::new_native_static(
                 Some("[Symbol.iterator]"),
                 0,
                 NativeFunction::IteratorPrototypeIterator,
                 false,
-                env.realm(),
+                realm,
             ))),
         );
     }
     if let Some(dispose_symbol) = symbol::dispose_symbol(env) {
         iterator_prototype.define_symbol_property(
             dispose_symbol,
-            Property::non_enumerable(Value::function(Function::new_native(
+            Property::non_enumerable(Value::function(Function::new_native_static(
                 Some("[Symbol.dispose]"),
                 0,
                 NativeFunction::IteratorPrototypeDispose,
                 false,
-                env.realm(),
+                realm,
             ))),
         );
     }
 
-    // `%Iterator.prototype%[Symbol.toStringTag]` is a validating accessor pair,
-    // and `constructor` is likewise an accessor (27.1.4.1/27.1.4.2). Both reject
-    // a write whose receiver is `%Iterator.prototype%` itself and otherwise set
-    // an own property on the receiver.
-    if let Some(tag_symbol) = symbol::to_string_tag_symbol(env) {
+    // `%Iterator.prototype%[Symbol.toStringTag]` is a validating accessor pair (27.1.4.2).
+    let tag_symbol = symbol::to_string_tag_symbol(env);
+    if let Some(tag_symbol) = tag_symbol.clone() {
         iterator_prototype.define_symbol_property(
             tag_symbol,
             Property::accessor(
-                Some(Value::function(Function::new_native(
+                Some(Value::function(Function::new_native_static(
                     Some("get [Symbol.toStringTag]"),
                     0,
                     NativeFunction::IteratorPrototypeToStringTagGet,
                     false,
-                    env.realm(),
+                    realm,
                 ))),
-                Some(Value::function(Function::new_native(
+                Some(Value::function(Function::new_native_static(
                     Some("set [Symbol.toStringTag]"),
                     1,
                     NativeFunction::IteratorPrototypeToStringTagSet,
                     false,
-                    env.realm(),
+                    realm,
                 ))),
                 false,
                 true,
             ),
         );
     }
-    iterator_prototype.define_property(
-        "constructor".to_owned(),
-        Property::accessor(
-            Some(Value::function(Function::new_native(
-                Some("get constructor"),
-                0,
-                NativeFunction::IteratorPrototypeConstructorGet,
-                false,
-                env.realm(),
-            ))),
-            Some(Value::function(Function::new_native(
-                Some("set constructor"),
-                1,
-                NativeFunction::IteratorPrototypeConstructorSet,
-                false,
-                env.realm(),
-            ))),
-            false,
-            true,
-        ),
-    );
 
     // `%IteratorHelperPrototype%` inherits `%Iterator.prototype%`, exposes
     // `next`/`return`, and carries the "Iterator Helper" toStringTag.
     let helper_prototype = ObjectRef::with_prototype(
         HashMap::new(),
         Some(iterator_prototype.clone()),
-        env.realm().atoms(),
+        realm.atoms(),
     );
-    helper_prototype.define_non_enumerable(
-        "next".to_owned(),
-        Value::function(Function::new_native(
-            Some("next"),
-            0,
-            NativeFunction::IteratorHelperPrototypeNext,
-            false,
-            env.realm(),
-        )),
-    );
-    helper_prototype.define_non_enumerable(
-        "return".to_owned(),
-        Value::function(Function::new_native(
-            Some("return"),
-            0,
-            NativeFunction::IteratorHelperPrototypeReturn,
-            false,
-            env.realm(),
-        )),
-    );
-    if let Some(tag_symbol) = symbol::to_string_tag_symbol(env) {
+    install_object_methods(&helper_prototype, ITERATOR_HELPER_METHODS, realm);
+    if let Some(tag_symbol) = tag_symbol.clone() {
         helper_prototype.define_symbol_property(
             tag_symbol,
             Property::data(
@@ -246,60 +244,23 @@ pub(crate) fn install_iterator(
     }
 
     // The `Iterator` constructor: not directly constructable, subclassable.
-    let iterator_function = Function::new_native(
-        Some("Iterator"),
+    let iterator_function = Function::new_native_constructor_with_prototype(
+        "Iterator",
         0,
         NativeFunction::Iterator,
-        true,
-        env.realm(),
+        Property::fixed_non_enumerable(Value::object(iterator_prototype.clone())),
+        realm,
     );
     env.realm().initialize_constructor_prototype(
         crate::context::ConstructorIntrinsic::Iterator,
         iterator_prototype.clone(),
     );
-    iterator_function.define_property(
-        "prototype".to_owned(),
-        Property::fixed_non_enumerable(Value::object(iterator_prototype.clone())),
-    );
-    iterator_function.define_property(
-        "from".to_owned(),
-        Property::non_enumerable(Value::function(Function::new_native(
-            Some("from"),
-            1,
-            NativeFunction::IteratorFrom,
-            false,
-            env.realm(),
-        ))),
-    );
-    iterator_function.define_property(
-        "concat".to_owned(),
-        Property::non_enumerable(Value::function(Function::new_native(
-            Some("concat"),
-            0,
-            NativeFunction::IteratorConcat,
-            false,
-            env.realm(),
-        ))),
-    );
-    iterator_function.define_property(
-        "zip".to_owned(),
-        Property::non_enumerable(Value::function(Function::new_native(
-            Some("zip"),
-            1,
-            NativeFunction::IteratorZip,
-            false,
-            env.realm(),
-        ))),
-    );
-    iterator_function.define_property(
-        "zipKeyed".to_owned(),
-        Property::non_enumerable(Value::function(Function::new_native(
-            Some("zipKeyed"),
-            1,
-            NativeFunction::IteratorZipKeyed,
-            false,
-            env.realm(),
-        ))),
+    install_function_methods_with_extras(
+        &iterator_function,
+        Vec::new(),
+        ITERATOR_STATIC_METHODS,
+        Vec::new(),
+        realm,
     );
 
     let wrap_prototype = from::build_wrap_prototype(env, &iterator_prototype);
@@ -316,19 +277,19 @@ pub(crate) fn install_iterator(
         let prototype = ObjectRef::with_prototype(
             HashMap::new(),
             Some(iterator_prototype.clone()),
-            env.realm().atoms(),
+            realm.atoms(),
         );
-        prototype.define_non_enumerable(
-            "next".to_owned(),
-            Value::function(Function::new_native(
+        prototype.define_builtin_properties(vec![(
+            "next",
+            Property::non_enumerable(Value::function(Function::new_native_static(
                 Some("next"),
                 0,
                 kind.next_native(),
                 false,
-                env.realm(),
-            )),
-        );
-        if let Some(tag_symbol) = symbol::to_string_tag_symbol(env) {
+                realm,
+            ))),
+        )]);
+        if let Some(tag_symbol) = tag_symbol.clone() {
             prototype.define_symbol_property(
                 tag_symbol,
                 Property::data(
@@ -339,28 +300,28 @@ pub(crate) fn install_iterator(
                 ),
             );
         }
-        env.realm()
-            .initialize_realm_prototype(kind.intrinsic(), prototype);
+        realm.initialize_realm_prototype(kind.intrinsic(), prototype);
     }
 
-    env.realm().initialize_realm_prototype(
+    realm.initialize_realm_prototype(
         crate::context::RealmPrototypeIntrinsic::IteratorHelper,
         helper_prototype,
     );
-    env.realm().initialize_realm_prototype(
+    realm.initialize_realm_prototype(
         crate::context::RealmPrototypeIntrinsic::WrapForValidIterator,
         wrap_prototype,
     );
-    env.realm().initialize_intrinsic_constructor(
+    realm.initialize_intrinsic_constructor(
         crate::context::IntrinsicConstructor::Iterator,
         iterator_function.clone(),
     );
 
-    let value = Value::function(iterator_function);
-    env.insert_realm("Iterator".to_owned(), value.clone());
-    if let crate::ValueView::Object(global_object) = global_this.view() {
-        global_object.define_non_enumerable("Iterator".to_owned(), value);
-    }
+    install_global_binding(
+        env,
+        global_this,
+        "Iterator",
+        Value::function(iterator_function),
+    );
 }
 
 pub(crate) fn iterator(

@@ -56,61 +56,64 @@ impl WeakSetSlots {
     }
 }
 
+const WEAK_SET_PROTOTYPE_METHODS: &[crate::builtins::install::BuiltinMethod] = &[
+    crate::builtins::install::BuiltinMethod::new("add", 1, NativeFunction::WeakSetPrototypeAdd),
+    crate::builtins::install::BuiltinMethod::new(
+        "delete",
+        1,
+        NativeFunction::WeakSetPrototypeDelete,
+    ),
+    crate::builtins::install::BuiltinMethod::new("has", 1, NativeFunction::WeakSetPrototypeHas),
+];
+
+#[cold]
+#[inline(never)]
 pub(crate) fn install_weak_set(
     env: &mut crate::context::Context<'_>,
     global_this: &Value,
     object_prototype: ObjectRef,
 ) {
+    let realm = env.realm();
     let weak_set_prototype =
-        ObjectRef::with_prototype(HashMap::new(), Some(object_prototype), env.realm().atoms());
+        ObjectRef::with_prototype(HashMap::new(), Some(object_prototype), realm.atoms());
     weak_set_prototype.set_to_string_tag("WeakSet");
     symbol::define_well_known_to_string_tag(env, &weak_set_prototype, "WeakSet");
-    let weak_set_function = Function::new_native(
-        Some("WeakSet"),
+    let weak_set_function = Function::new_native_constructor_with_prototype(
+        "WeakSet",
         0,
         NativeFunction::WeakSet,
-        true,
-        env.realm(),
+        crate::Property::fixed_non_enumerable(Value::object(weak_set_prototype.clone())),
+        realm,
     );
-    weak_set_prototype.define_non_enumerable(
-        "constructor".to_owned(),
-        Value::function(weak_set_function.clone()),
-    );
-    define_weak_set_prototype_function(
-        env.realm(),
-        &weak_set_prototype,
-        "add",
-        1,
-        NativeFunction::WeakSetPrototypeAdd,
-    );
-    define_weak_set_prototype_function(
-        env.realm(),
-        &weak_set_prototype,
-        "delete",
-        1,
-        NativeFunction::WeakSetPrototypeDelete,
-    );
-    define_weak_set_prototype_function(
-        env.realm(),
-        &weak_set_prototype,
-        "has",
-        1,
-        NativeFunction::WeakSetPrototypeHas,
-    );
-    env.realm().initialize_constructor_prototype(
+    let mut proto_entries = Vec::with_capacity(WEAK_SET_PROTOTYPE_METHODS.len() + 1);
+    proto_entries.push((
+        "constructor",
+        crate::Property::non_enumerable(Value::function(weak_set_function.clone())),
+    ));
+    for method in WEAK_SET_PROTOTYPE_METHODS {
+        proto_entries.push((
+            method.name,
+            crate::Property::non_enumerable(Value::function(Function::new_native_static(
+                Some(method.name),
+                usize::from(method.length),
+                method.native,
+                false,
+                realm,
+            ))),
+        ));
+    }
+    weak_set_prototype.define_builtin_properties(proto_entries);
+    realm.initialize_constructor_prototype(
         crate::context::ConstructorIntrinsic::WeakSet,
-        weak_set_prototype.clone(),
-    );
-    weak_set_function.define_property(
-        "prototype".to_owned(),
-        crate::Property::fixed_non_enumerable(Value::object(weak_set_prototype)),
+        weak_set_prototype,
     );
 
-    let value = Value::function(weak_set_function);
-    env.insert_realm("WeakSet".to_owned(), value.clone());
-    if let crate::ValueView::Object(global_object) = global_this.view() {
-        global_object.define_non_enumerable("WeakSet".to_owned(), value);
-    }
+    crate::builtins::install::install_global_binding(
+        env,
+        global_this,
+        "WeakSet",
+        Value::function(weak_set_function),
+    );
 }
 
 pub(crate) fn native_weak_set(
@@ -182,23 +185,4 @@ fn weak_set_object(value: &Value) -> Result<ObjectRef, RuntimeError> {
         crate::ValueView::Object(object) if object.is_weak_set() => Ok(object.clone()),
         _ => Err(incompatible_weak_receiver(WeakCollectionKind::Set)),
     }
-}
-
-fn define_weak_set_prototype_function(
-    realm: &crate::function::Realm,
-    prototype: &ObjectRef,
-    key: &str,
-    length: usize,
-    native: NativeFunction,
-) {
-    prototype.define_non_enumerable(
-        key.to_owned(),
-        Value::function(Function::new_native(
-            Some(key),
-            length,
-            native,
-            false,
-            realm,
-        )),
-    );
 }

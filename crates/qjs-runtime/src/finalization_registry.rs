@@ -1,55 +1,68 @@
 use std::collections::HashMap;
 
 use crate::{
-    Function, NativeFunction, ObjectRef, Property, RuntimeError, Value, call_function, symbol,
+    Function, NativeFunction, ObjectRef, Property, RuntimeError, Value,
+    builtins::install::install_global_binding,
+    call_function, symbol,
     value::{FinalizationRegistryCell, ObjectWeakRef, WeakTarget, teardown},
 };
 
+#[cold]
+#[inline(never)]
 pub(crate) fn install_finalization_registry(
     env: &mut crate::context::Context<'_>,
     global_this: &Value,
     object_prototype: ObjectRef,
 ) {
+    let realm = env.realm();
     let prototype =
-        ObjectRef::with_prototype(HashMap::new(), Some(object_prototype), env.realm().atoms());
+        ObjectRef::with_prototype(HashMap::new(), Some(object_prototype), realm.atoms());
     prototype.set_to_string_tag("FinalizationRegistry");
     symbol::define_well_known_to_string_tag(env, &prototype, "FinalizationRegistry");
-    let function = Function::new_native(
-        Some("FinalizationRegistry"),
+    let function = Function::new_native_constructor_with_prototype(
+        "FinalizationRegistry",
         1,
         NativeFunction::FinalizationRegistry,
-        true,
-        env.realm(),
+        Property::fixed_non_enumerable(Value::object(prototype.clone())),
+        realm,
     );
-    prototype.define_non_enumerable("constructor".to_owned(), Value::function(function.clone()));
-    define_finalization_registry_prototype_function(
-        env.realm(),
-        &prototype,
-        "register",
-        2,
-        NativeFunction::FinalizationRegistryPrototypeRegister,
-    );
-    define_finalization_registry_prototype_function(
-        env.realm(),
-        &prototype,
-        "unregister",
-        1,
-        NativeFunction::FinalizationRegistryPrototypeUnregister,
-    );
-    env.realm().initialize_constructor_prototype(
+    prototype.define_builtin_properties(vec![
+        (
+            "constructor",
+            Property::non_enumerable(Value::function(function.clone())),
+        ),
+        (
+            "register",
+            Property::non_enumerable(Value::function(Function::new_native_static(
+                Some("register"),
+                2,
+                NativeFunction::FinalizationRegistryPrototypeRegister,
+                false,
+                realm,
+            ))),
+        ),
+        (
+            "unregister",
+            Property::non_enumerable(Value::function(Function::new_native_static(
+                Some("unregister"),
+                1,
+                NativeFunction::FinalizationRegistryPrototypeUnregister,
+                false,
+                realm,
+            ))),
+        ),
+    ]);
+    realm.initialize_constructor_prototype(
         crate::context::ConstructorIntrinsic::FinalizationRegistry,
-        prototype.clone(),
-    );
-    function.define_property(
-        "prototype".to_owned(),
-        Property::fixed_non_enumerable(Value::object(prototype)),
+        prototype,
     );
 
-    let value = Value::function(function);
-    env.insert_realm("FinalizationRegistry".to_owned(), value.clone());
-    if let crate::ValueView::Object(global_object) = global_this.view() {
-        global_object.define_non_enumerable("FinalizationRegistry".to_owned(), value);
-    }
+    install_global_binding(
+        env,
+        global_this,
+        "FinalizationRegistry",
+        Value::function(function),
+    );
 }
 
 pub(crate) fn native_finalization_registry(
@@ -295,23 +308,4 @@ fn incompatible_receiver() -> RuntimeError {
         thrown: None,
         message: "TypeError: incompatible FinalizationRegistry receiver".to_owned(),
     }
-}
-
-fn define_finalization_registry_prototype_function(
-    realm: &crate::function::Realm,
-    prototype: &ObjectRef,
-    key: &str,
-    length: usize,
-    native: NativeFunction,
-) {
-    prototype.define_non_enumerable(
-        key.to_owned(),
-        Value::function(Function::new_native(
-            Some(key),
-            length,
-            native,
-            false,
-            realm,
-        )),
-    );
 }

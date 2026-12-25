@@ -232,82 +232,75 @@ impl WeakMapSlots {
     }
 }
 
+const WEAK_MAP_PROTOTYPE_METHODS: &[crate::builtins::install::BuiltinMethod] = &[
+    crate::builtins::install::BuiltinMethod::new(
+        "delete",
+        1,
+        NativeFunction::WeakMapPrototypeDelete,
+    ),
+    crate::builtins::install::BuiltinMethod::new("get", 1, NativeFunction::WeakMapPrototypeGet),
+    crate::builtins::install::BuiltinMethod::new(
+        "getOrInsert",
+        2,
+        NativeFunction::WeakMapPrototypeGetOrInsert,
+    ),
+    crate::builtins::install::BuiltinMethod::new(
+        "getOrInsertComputed",
+        2,
+        NativeFunction::WeakMapPrototypeGetOrInsertComputed,
+    ),
+    crate::builtins::install::BuiltinMethod::new("has", 1, NativeFunction::WeakMapPrototypeHas),
+    crate::builtins::install::BuiltinMethod::new("set", 2, NativeFunction::WeakMapPrototypeSet),
+];
+
+#[cold]
+#[inline(never)]
 pub(crate) fn install_weak_map(
     env: &mut crate::context::Context<'_>,
     global_this: &Value,
     object_prototype: ObjectRef,
 ) {
+    let realm = env.realm();
     let weak_map_prototype =
-        ObjectRef::with_prototype(HashMap::new(), Some(object_prototype), env.realm().atoms());
+        ObjectRef::with_prototype(HashMap::new(), Some(object_prototype), realm.atoms());
     weak_map_prototype.set_to_string_tag("WeakMap");
     symbol::define_well_known_to_string_tag(env, &weak_map_prototype, "WeakMap");
-    let weak_map_function = Function::new_native(
-        Some("WeakMap"),
+    let weak_map_function = Function::new_native_constructor_with_prototype(
+        "WeakMap",
         0,
         NativeFunction::WeakMap,
-        true,
-        env.realm(),
+        crate::Property::fixed_non_enumerable(Value::object(weak_map_prototype.clone())),
+        realm,
     );
-    weak_map_prototype.define_non_enumerable(
-        "constructor".to_owned(),
-        Value::function(weak_map_function.clone()),
-    );
-    define_weak_map_prototype_function(
-        env.realm(),
-        &weak_map_prototype,
-        "delete",
-        1,
-        NativeFunction::WeakMapPrototypeDelete,
-    );
-    define_weak_map_prototype_function(
-        env.realm(),
-        &weak_map_prototype,
-        "get",
-        1,
-        NativeFunction::WeakMapPrototypeGet,
-    );
-    define_weak_map_prototype_function(
-        env.realm(),
-        &weak_map_prototype,
-        "getOrInsert",
-        2,
-        NativeFunction::WeakMapPrototypeGetOrInsert,
-    );
-    define_weak_map_prototype_function(
-        env.realm(),
-        &weak_map_prototype,
-        "getOrInsertComputed",
-        2,
-        NativeFunction::WeakMapPrototypeGetOrInsertComputed,
-    );
-    define_weak_map_prototype_function(
-        env.realm(),
-        &weak_map_prototype,
-        "has",
-        1,
-        NativeFunction::WeakMapPrototypeHas,
-    );
-    define_weak_map_prototype_function(
-        env.realm(),
-        &weak_map_prototype,
-        "set",
-        2,
-        NativeFunction::WeakMapPrototypeSet,
-    );
-    env.realm().initialize_constructor_prototype(
+    let mut proto_entries = Vec::with_capacity(WEAK_MAP_PROTOTYPE_METHODS.len() + 1);
+    proto_entries.push((
+        "constructor",
+        crate::Property::non_enumerable(Value::function(weak_map_function.clone())),
+    ));
+    for method in WEAK_MAP_PROTOTYPE_METHODS {
+        proto_entries.push((
+            method.name,
+            crate::Property::non_enumerable(Value::function(Function::new_native_static(
+                Some(method.name),
+                usize::from(method.length),
+                method.native,
+                false,
+                realm,
+            ))),
+        ));
+    }
+    weak_map_prototype.define_builtin_properties(proto_entries);
+    realm.initialize_constructor_prototype(
         crate::context::ConstructorIntrinsic::WeakMap,
-        weak_map_prototype.clone(),
-    );
-    weak_map_function.define_property(
-        "prototype".to_owned(),
-        crate::Property::fixed_non_enumerable(Value::object(weak_map_prototype)),
+        weak_map_prototype,
     );
 
-    let value = Value::function(weak_map_function);
-    env.insert_realm("WeakMap".to_owned(), value.clone());
-    if let crate::ValueView::Object(global_object) = global_this.view() {
-        global_object.define_non_enumerable("WeakMap".to_owned(), value);
-    }
+    crate::builtins::install::install_global_binding(
+        env,
+        global_this,
+        "WeakMap",
+        Value::function(weak_map_function),
+    );
 }
 
 pub(crate) fn native_weak_map(
@@ -473,23 +466,4 @@ fn set_weak_target(
     object
         .with_weak_map_mut(|slots| slots.set(target, value))
         .ok_or_else(|| incompatible_weak_receiver(WeakCollectionKind::Map))
-}
-
-fn define_weak_map_prototype_function(
-    realm: &crate::function::Realm,
-    prototype: &ObjectRef,
-    key: &str,
-    length: usize,
-    native: NativeFunction,
-) {
-    prototype.define_non_enumerable(
-        key.to_owned(),
-        Value::function(Function::new_native(
-            Some(key),
-            length,
-            native,
-            false,
-            realm,
-        )),
-    );
 }

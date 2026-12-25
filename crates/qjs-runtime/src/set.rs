@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use crate::{
     ArrayRef, Function, NativeFunction, ObjectRef, Property, RuntimeError, SetRef, Value,
     array::for_each_iterable_value_with_env,
+    builtins::install::{BuiltinMethod, install_global_binding},
     bytecode::{CallbackArguments, CallbackLoop, CallbackTarget, LoopStep, run_callback_loop},
     call_function, property_value, symbol,
     value::{SetIteratorKind, SetIteratorSlots},
@@ -11,151 +12,114 @@ use crate::{
 mod composition;
 use composition::SetRecord;
 
+const SET_PROTOTYPE_METHODS_HEAD: &[BuiltinMethod] = &[
+    BuiltinMethod::new("add", 1, NativeFunction::SetPrototypeAdd),
+    BuiltinMethod::new("clear", 0, NativeFunction::SetPrototypeClear),
+    BuiltinMethod::new("delete", 1, NativeFunction::SetPrototypeDelete),
+    BuiltinMethod::new("difference", 1, NativeFunction::SetPrototypeDifference),
+    BuiltinMethod::new("entries", 0, NativeFunction::SetPrototypeEntries),
+    BuiltinMethod::new("forEach", 1, NativeFunction::SetPrototypeForEach),
+    BuiltinMethod::new("has", 1, NativeFunction::SetPrototypeHas),
+    BuiltinMethod::new("intersection", 1, NativeFunction::SetPrototypeIntersection),
+    BuiltinMethod::new(
+        "isDisjointFrom",
+        1,
+        NativeFunction::SetPrototypeIsDisjointFrom,
+    ),
+    BuiltinMethod::new("isSubsetOf", 1, NativeFunction::SetPrototypeIsSubsetOf),
+    BuiltinMethod::new("isSupersetOf", 1, NativeFunction::SetPrototypeIsSupersetOf),
+];
+
+const SET_PROTOTYPE_METHODS_TAIL: &[BuiltinMethod] = &[
+    BuiltinMethod::new(
+        "symmetricDifference",
+        1,
+        NativeFunction::SetPrototypeSymmetricDifference,
+    ),
+    BuiltinMethod::new("union", 1, NativeFunction::SetPrototypeUnion),
+];
+
+#[cold]
+#[inline(never)]
 pub(crate) fn install_set(
     env: &mut crate::context::Context<'_>,
     global_this: &Value,
     object_prototype: ObjectRef,
 ) {
+    let realm = env.realm();
     let set_prototype =
-        ObjectRef::with_prototype(HashMap::new(), Some(object_prototype), env.realm().atoms());
+        ObjectRef::with_prototype(HashMap::new(), Some(object_prototype), realm.atoms());
     set_prototype.set_to_string_tag("Set");
     symbol::define_well_known_to_string_tag(env, &set_prototype, "Set");
-    let set_function = Function::new_native(Some("Set"), 0, NativeFunction::Set, true, env.realm());
-    set_prototype.define_non_enumerable(
-        "constructor".to_owned(),
-        Value::function(set_function.clone()),
+    let set_function = Function::new_native_constructor_with_prototype(
+        "Set",
+        0,
+        NativeFunction::Set,
+        Property::fixed_non_enumerable(Value::object(set_prototype.clone())),
+        realm,
     );
-    set_prototype.define_property(
-        "size".to_owned(),
+
+    let values_function = Value::function(Function::new_native_static(
+        Some("values"),
+        0,
+        NativeFunction::SetPrototypeValues,
+        false,
+        realm,
+    ));
+    let mut proto_entries =
+        Vec::with_capacity(SET_PROTOTYPE_METHODS_HEAD.len() + SET_PROTOTYPE_METHODS_TAIL.len() + 4);
+    proto_entries.push((
+        "constructor",
+        Property::non_enumerable(Value::function(set_function.clone())),
+    ));
+    proto_entries.push((
+        "size",
         Property::accessor(
-            Some(Value::function(Function::new_native(
+            Some(Value::function(Function::new_native_static(
                 Some("get size"),
                 0,
                 NativeFunction::SetPrototypeSize,
                 false,
-                env.realm(),
+                realm,
             ))),
             None,
             false,
             true,
         ),
-    );
-    define_set_prototype_function(
-        env.realm(),
-        &set_prototype,
-        "add",
-        1,
-        NativeFunction::SetPrototypeAdd,
-    );
-    define_set_prototype_function(
-        env.realm(),
-        &set_prototype,
-        "clear",
-        0,
-        NativeFunction::SetPrototypeClear,
-    );
-    define_set_prototype_function(
-        env.realm(),
-        &set_prototype,
-        "delete",
-        1,
-        NativeFunction::SetPrototypeDelete,
-    );
-    define_set_prototype_function(
-        env.realm(),
-        &set_prototype,
-        "difference",
-        1,
-        NativeFunction::SetPrototypeDifference,
-    );
-    define_set_prototype_function(
-        env.realm(),
-        &set_prototype,
-        "entries",
-        0,
-        NativeFunction::SetPrototypeEntries,
-    );
-    define_set_prototype_function(
-        env.realm(),
-        &set_prototype,
-        "forEach",
-        1,
-        NativeFunction::SetPrototypeForEach,
-    );
-    define_set_prototype_function(
-        env.realm(),
-        &set_prototype,
-        "has",
-        1,
-        NativeFunction::SetPrototypeHas,
-    );
-    define_set_prototype_function(
-        env.realm(),
-        &set_prototype,
-        "intersection",
-        1,
-        NativeFunction::SetPrototypeIntersection,
-    );
-    define_set_prototype_function(
-        env.realm(),
-        &set_prototype,
-        "isDisjointFrom",
-        1,
-        NativeFunction::SetPrototypeIsDisjointFrom,
-    );
-    define_set_prototype_function(
-        env.realm(),
-        &set_prototype,
-        "isSubsetOf",
-        1,
-        NativeFunction::SetPrototypeIsSubsetOf,
-    );
-    define_set_prototype_function(
-        env.realm(),
-        &set_prototype,
-        "isSupersetOf",
-        1,
-        NativeFunction::SetPrototypeIsSupersetOf,
-    );
-    let values_function = Value::function(Function::new_native(
-        Some("values"),
-        0,
-        NativeFunction::SetPrototypeValues,
-        false,
-        env.realm(),
     ));
-    set_prototype.define_non_enumerable("keys".to_owned(), values_function.clone());
-    define_set_prototype_function(
-        env.realm(),
-        &set_prototype,
-        "symmetricDifference",
-        1,
-        NativeFunction::SetPrototypeSymmetricDifference,
-    );
-    define_set_prototype_function(
-        env.realm(),
-        &set_prototype,
-        "union",
-        1,
-        NativeFunction::SetPrototypeUnion,
-    );
-    set_prototype.define_non_enumerable("values".to_owned(), values_function);
+    for method in SET_PROTOTYPE_METHODS_HEAD {
+        proto_entries.push((
+            method.name,
+            Property::non_enumerable(Value::function(Function::new_native_static(
+                Some(method.name),
+                usize::from(method.length),
+                method.native,
+                false,
+                realm,
+            ))),
+        ));
+    }
+    proto_entries.push(("keys", Property::non_enumerable(values_function.clone())));
+    for method in SET_PROTOTYPE_METHODS_TAIL {
+        proto_entries.push((
+            method.name,
+            Property::non_enumerable(Value::function(Function::new_native_static(
+                Some(method.name),
+                usize::from(method.length),
+                method.native,
+                false,
+                realm,
+            ))),
+        ));
+    }
+    proto_entries.push(("values", Property::non_enumerable(values_function)));
+    set_prototype.define_builtin_properties(proto_entries);
     symbol::define_well_known_iterator_alias(env, &set_prototype, "values");
-    env.realm().initialize_constructor_prototype(
-        crate::context::ConstructorIntrinsic::Set,
-        set_prototype.clone(),
-    );
-    set_function.define_property(
-        "prototype".to_owned(),
-        Property::fixed_non_enumerable(Value::object(set_prototype)),
-    );
+    realm
+        .initialize_constructor_prototype(crate::context::ConstructorIntrinsic::Set, set_prototype);
     symbol::define_species_accessor(env, &set_function);
 
-    let value = Value::function(set_function);
-    env.insert_realm("Set".to_owned(), value.clone());
-    if let crate::ValueView::Object(global_object) = global_this.view() {
-        global_object.define_non_enumerable("Set".to_owned(), value);
-    }
+    install_global_binding(env, global_this, "Set", Value::function(set_function));
 }
 
 pub(crate) fn native_set(
@@ -571,23 +535,4 @@ fn iterator_result(value: Value, done: bool, domain: &crate::property::atom::Ato
         ("done".to_owned(), Value::boolean(done)),
     ];
     Value::object(ObjectRef::new_ordered(properties, domain))
-}
-
-fn define_set_prototype_function(
-    realm: &crate::function::Realm,
-    prototype: &ObjectRef,
-    key: &str,
-    length: usize,
-    native: NativeFunction,
-) {
-    prototype.define_non_enumerable(
-        key.to_owned(),
-        Value::function(Function::new_native(
-            Some(key),
-            length,
-            native,
-            false,
-            realm,
-        )),
-    );
 }

@@ -3,134 +3,101 @@ use std::collections::HashMap;
 use crate::{
     ArrayRef, Function, MapRef, NativeFunction, ObjectRef, Property, RuntimeError, Value,
     array::{for_each_iterable_value_with_env, iterable_values_with_env},
+    builtins::install::{
+        BuiltinMethod, install_function_methods_with_extras, install_global_binding,
+    },
     bytecode::{CallbackArguments, CallbackLoop, CallbackTarget, LoopStep, run_callback_loop},
     property_value, symbol,
     value::{MapIteratorKind, MapIteratorSlots},
 };
 
+const MAP_PROTOTYPE_METHODS: &[BuiltinMethod] = &[
+    BuiltinMethod::new("clear", 0, NativeFunction::MapPrototypeClear),
+    BuiltinMethod::new("delete", 1, NativeFunction::MapPrototypeDelete),
+    BuiltinMethod::new("entries", 0, NativeFunction::MapPrototypeEntries),
+    BuiltinMethod::new("forEach", 1, NativeFunction::MapPrototypeForEach),
+    BuiltinMethod::new("get", 1, NativeFunction::MapPrototypeGet),
+    BuiltinMethod::new("getOrInsert", 2, NativeFunction::MapPrototypeGetOrInsert),
+    BuiltinMethod::new(
+        "getOrInsertComputed",
+        2,
+        NativeFunction::MapPrototypeGetOrInsertComputed,
+    ),
+    BuiltinMethod::new("has", 1, NativeFunction::MapPrototypeHas),
+    BuiltinMethod::new("keys", 0, NativeFunction::MapPrototypeKeys),
+    BuiltinMethod::new("set", 2, NativeFunction::MapPrototypeSet),
+    BuiltinMethod::new("values", 0, NativeFunction::MapPrototypeValues),
+];
+
+const MAP_STATIC_METHODS: &[BuiltinMethod] =
+    &[BuiltinMethod::new("groupBy", 2, NativeFunction::MapGroupBy)];
+
+#[cold]
+#[inline(never)]
 pub(crate) fn install_map(
     env: &mut crate::context::Context<'_>,
     global_this: &Value,
     object_prototype: ObjectRef,
 ) {
+    let realm = env.realm();
     let map_prototype =
-        ObjectRef::with_prototype(HashMap::new(), Some(object_prototype), env.realm().atoms());
+        ObjectRef::with_prototype(HashMap::new(), Some(object_prototype), realm.atoms());
     map_prototype.set_to_string_tag("Map");
     symbol::define_well_known_to_string_tag(env, &map_prototype, "Map");
-    let map_function = Function::new_native(Some("Map"), 0, NativeFunction::Map, true, env.realm());
-    define_map_function(&map_function, "groupBy", 2, NativeFunction::MapGroupBy);
-    map_prototype.define_non_enumerable(
-        "constructor".to_owned(),
-        Value::function(map_function.clone()),
+    let map_function = Function::new_native_constructor_with_prototype(
+        "Map",
+        0,
+        NativeFunction::Map,
+        Property::fixed_non_enumerable(Value::object(map_prototype.clone())),
+        realm,
     );
-    map_prototype.define_property(
-        "size".to_owned(),
+    install_function_methods_with_extras(
+        &map_function,
+        Vec::new(),
+        MAP_STATIC_METHODS,
+        Vec::new(),
+        realm,
+    );
+
+    let mut proto_entries = Vec::with_capacity(MAP_PROTOTYPE_METHODS.len() + 2);
+    proto_entries.push((
+        "constructor",
+        Property::non_enumerable(Value::function(map_function.clone())),
+    ));
+    proto_entries.push((
+        "size",
         Property::accessor(
-            Some(Value::function(Function::new_native(
+            Some(Value::function(Function::new_native_static(
                 Some("get size"),
                 0,
                 NativeFunction::MapPrototypeSize,
                 false,
-                env.realm(),
+                realm,
             ))),
             None,
             false,
             true,
         ),
-    );
-    define_map_prototype_function(
-        env.realm(),
-        &map_prototype,
-        "clear",
-        0,
-        NativeFunction::MapPrototypeClear,
-    );
-    define_map_prototype_function(
-        env.realm(),
-        &map_prototype,
-        "delete",
-        1,
-        NativeFunction::MapPrototypeDelete,
-    );
-    define_map_prototype_function(
-        env.realm(),
-        &map_prototype,
-        "entries",
-        0,
-        NativeFunction::MapPrototypeEntries,
-    );
-    define_map_prototype_function(
-        env.realm(),
-        &map_prototype,
-        "forEach",
-        1,
-        NativeFunction::MapPrototypeForEach,
-    );
-    define_map_prototype_function(
-        env.realm(),
-        &map_prototype,
-        "get",
-        1,
-        NativeFunction::MapPrototypeGet,
-    );
-    define_map_prototype_function(
-        env.realm(),
-        &map_prototype,
-        "getOrInsert",
-        2,
-        NativeFunction::MapPrototypeGetOrInsert,
-    );
-    define_map_prototype_function(
-        env.realm(),
-        &map_prototype,
-        "getOrInsertComputed",
-        2,
-        NativeFunction::MapPrototypeGetOrInsertComputed,
-    );
-    define_map_prototype_function(
-        env.realm(),
-        &map_prototype,
-        "has",
-        1,
-        NativeFunction::MapPrototypeHas,
-    );
-    define_map_prototype_function(
-        env.realm(),
-        &map_prototype,
-        "keys",
-        0,
-        NativeFunction::MapPrototypeKeys,
-    );
-    define_map_prototype_function(
-        env.realm(),
-        &map_prototype,
-        "set",
-        2,
-        NativeFunction::MapPrototypeSet,
-    );
-    define_map_prototype_function(
-        env.realm(),
-        &map_prototype,
-        "values",
-        0,
-        NativeFunction::MapPrototypeValues,
-    );
+    ));
+    for method in MAP_PROTOTYPE_METHODS {
+        proto_entries.push((
+            method.name,
+            Property::non_enumerable(Value::function(Function::new_native_static(
+                Some(method.name),
+                usize::from(method.length),
+                method.native,
+                false,
+                realm,
+            ))),
+        ));
+    }
+    map_prototype.define_builtin_properties(proto_entries);
     symbol::define_well_known_iterator_alias(env, &map_prototype, "entries");
-    env.realm().initialize_constructor_prototype(
-        crate::context::ConstructorIntrinsic::Map,
-        map_prototype.clone(),
-    );
-    map_function.define_property(
-        "prototype".to_owned(),
-        Property::fixed_non_enumerable(Value::object(map_prototype)),
-    );
+    realm
+        .initialize_constructor_prototype(crate::context::ConstructorIntrinsic::Map, map_prototype);
     symbol::define_species_accessor(env, &map_function);
 
-    let value = Value::function(map_function);
-    env.insert_realm("Map".to_owned(), value.clone());
-    if let crate::ValueView::Object(global_object) = global_this.view() {
-        global_object.define_non_enumerable("Map".to_owned(), value);
-    }
+    install_global_binding(env, global_this, "Map", Value::function(map_function));
 }
 
 pub(crate) fn native_map(
@@ -546,36 +513,4 @@ fn append_map_group(realm: &crate::function::Realm, map: &MapRef, key: Value, va
 fn map_prototype(env: &crate::context::Context<'_>) -> Option<ObjectRef> {
     env.realm()
         .constructor_prototype(crate::context::ConstructorIntrinsic::Map)
-}
-
-fn define_map_function(function: &Function, key: &str, length: usize, native: NativeFunction) {
-    function.define_property(
-        key.to_owned(),
-        Property::non_enumerable(Value::function(Function::new_native(
-            Some(key),
-            length,
-            native,
-            false,
-            function.creation_realm(),
-        ))),
-    );
-}
-
-fn define_map_prototype_function(
-    realm: &crate::function::Realm,
-    prototype: &ObjectRef,
-    key: &str,
-    length: usize,
-    native: NativeFunction,
-) {
-    prototype.define_non_enumerable(
-        key.to_owned(),
-        Value::function(Function::new_native(
-            Some(key),
-            length,
-            native,
-            false,
-            realm,
-        )),
-    );
 }
