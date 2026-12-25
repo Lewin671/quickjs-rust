@@ -19,7 +19,9 @@ source text -> qjs-lexer (tokens with spans) -> qjs-parser (qjs-ast)
   implement iterative `Drop` (`drop.rs`) so deeply nested AST chains release
   without overflowing the native stack; consequently their fields cannot be
   moved out by value.
-- `qjs-unicode`: Unicode tables and lexer WTF-16 boundary helpers (`wtf16`).
+- `qjs-unicode`: compact UCD 17.0.0 Unicode property tables (`data.rs`,
+  `tables.rs`), `normalize` (NFC/NFD/NFKC/NFKD via `norm_data.rs`), RegExp
+  `case_fold`, and canonical WTF-16 string/lexer boundary helpers (`wtf16`).
 - `qjs-lexer`: UTF-8 source to tokens (`scanner`, `token`, `error`). Every
   token carries a byte span.
 - `qjs-parser`: tokens to AST (`expression`, `statement`, `cursor`) with bounded
@@ -27,13 +29,24 @@ source text -> qjs-lexer (tokens with spans) -> qjs-parser (qjs-ast)
   `ParseOptions::stack_window` (`StackWindow`) so parsing shares the runtime's
   `StackPolicy` native stack ceiling. Deterministic and side-effect-free.
 - `qjs-runtime`: compiles the AST to verified register bytecode (`RegCode`) and
-  executes it on a single VM. `value` holds values, canonical Latin-1/UTF-16
-  strings, objects and internal slots; `gc` implements safe trial-deletion cycle
-  collection and ephemerons; `function` owns function identity, calls and typed
-  native captures; `host` exposes persistent `Runtime`, `RuntimeOptions`,
-  interrupt hooks and multi-`Realm` handles; `stack_policy` enforces safe stack
-  and JS-frame budgets; `context` owns creation and activation metadata.
-- `qjs-cli`: thin command-line host running on an explicit 16 MiB engine thread.
+  executes it on a single VM. Core engine subsystems stay at `src/` root:
+  `value/` (values, canonical strings, objects, internal slots), `property/`
+  (canonical ES2025 MOP, `AtomDomain`, `PropertyKey`, `mega_cache`),
+  `operations/` (ECMAScript binary/unary/comparison/`instanceof`/BigInt ops),
+  `conversion.rs`, `error.rs` (cold `RuntimeError` constructors & intrinsic
+  errors), `function/` (function identity, calls, arguments, typed native
+  captures), `native/` (`entry.rs` & `families.rs` parameterized native
+  dispatchers), `binding/`, `context/`, `private.rs`, `module/`, `gc/`
+  (submodules for trial-deletion cycle collection and ephemerons), `host.rs`
+  (`Runtime`, `Realm`), `stack_policy.rs`, and `diagnostics.rs`. Standard JS
+  built-in families live under `builtins/`, and the bytecode subsystem is
+  layered under `bytecode/`.
+- `qjs-cli`: thin command-line host using `allocator.rs` (`SizeClassAllocator`),
+  `build.rs` hot-code layout pinning (`hot-functions*.order` on macOS,
+  `hot-sections-elf.ld` on Linux ELF) and a 16 MiB main-thread stack on macOS
+  (`-Wl,-stack_size,0x1000000`, skipping worker-thread spawn; explicit 16 MiB
+  engine thread elsewhere), plus one-shot CLI exit teardown skip for fast cold
+  start. Release packaging strips the binary (`.github/workflows/release.yml`).
 
 `third_party/quickjs-ng` (behavioural oracle and reference) and
 `third_party/test262` (conformance input) are pinned submodules outside the
@@ -43,153 +56,129 @@ Cargo workspace. They are read-only and never a build dependency.
 
 Paths are relative to `crates/qjs-runtime/src/`.
 
-**Pipeline.** `bytecode/compiler*.rs` compile a parsed script, module or
-function into transient stack `Op`s and immediately verify and lower them in
-`bytecode/reg_lower.rs` (and `reg_lower/single_op.rs`) into immutable `RegCode`
-(`bytecode/reg_code.rs`): flat 12-byte `RegInst` instructions (`regs[0..num_locals]`
-for locals and `regs[num_locals..num_registers]` for expression temporaries,
-including 3-address local/const/global arithmetic, fused compare-branch, and
-fused subscript/call opcodes) plus compact side tables for cold payloads. `Vm`
-(`bytecode/vm.rs`, with inline fast paths in `vm/inline_data.rs`, `vm/prop_ops.rs`,
-`vm_call_fast.rs`, and `vm_fast_native.rs`) is the sole bytecode executor; all
-legacy leaf/compact/wide/loop/virtual-object sidecar tiers are retired.
+**Bytecode 5-layer pipeline (`bytecode/`).**
+1. `bytecode/compiler/` compiles scripts, modules, and functions to transient
+   stack `Op`s alongside binding, scope, reference, and positional protected
+   region (`compiler/try_regions.rs`) analysis.
+2. `bytecode/ir/` holds `Bytecode`, stack `Op`s, `FrameTemplate`, immutable
+   12-byte `RegInst`/`RegCode` (`ir/reg_code.rs`, with locals in
+   `regs[0..num_locals]`, expression temporaries above, 3-address arithmetic,
+   and fused compare-branch/subscript/call ops), and per-domain name linking
+   (`ir/linked_code.rs`).
+3. `bytecode/lower/` (`reg_lower`) verifies stack discipline and lowers stack
+   `Op`s to `RegCode`, lowering finalizer exits (`lower/exits.rs`) into plain
+   completion-register stores and jumps so only throws need the unwinder.
+4. `bytecode/ic/` owns per-site inline caches: `named_property_cache` (mono,
+   4-way poly, shared-own poly keyed by layout/generations),
+   `global_binding_cache`, and `enumerate_keys_cache`; see
+   [object contract](design/core-rebuild-objects.md).
+5. `bytecode/vm.rs`, `bytecode/vm/`, `frame_bank.rs`, `frame_stack.rs` (pinned
+   `.qjs_hot.*` dispatch loops and inline fast paths) plus `bytecode/vm_support/`
+   (`call/`, `fast_native.rs`, `frame_pool.rs`, `string_append.rs`, `props/`,
+   `set.rs`, `generator.rs`, etc.) form the sole bytecode executor.
 
 **Explicit JS activation stack & stack guards.** Synchronous JS→JS calls,
 method calls, bound forwarding, `Function.prototype.{call,apply}`,
 `Reflect.{apply,construct}`, and plain/base/derived constructors push 64-byte
-`FrameHeader` records onto the VM's contiguous `FrameStorage` register bank
-(`bytecode/frame_bank.rs`, `bytecode/frame_stack.rs`), executing in $O(1)$ Rust
-stack up to `RuntimeOptions::max_js_frames`. Clean simple frames store zero
-heap state; cold frames (`with`/`using`/captured cells/generators) attach
-pooled `Box<ColdFrame>` records recycled alongside `FrameStorage` via
-`StackPool` and `GeneralPool` (`bytecode/frame_pool.rs`). Generators detach
-their owning `FrameStorage` into a boxed `SuspendedActivation` and re-attach to
-the single concrete `Vm` on resume.
-Protected regions are positional (`bytecode/try_regions.rs`): lowering drops
-`EnterTry`/`ExitTry` and records `TrySpan`s, so entering a region executes
-nothing and a throw finds the live handlers from the program counter. Every
-entry to a finalizer stores a completion kind (and value) in two ordinary
-registers; a `return` or jump that crosses finalizers is lowered to those
-stores and plain jumps (`reg_lower/exits.rs`), and only a throw needs the
-unwinder. Bodies with `with` or class scopes keep the run-time `try_stack`.
-Parameter lists with defaults and patterns bind in place: raw arguments move
-aside only when an initializer could look at a parameter that is not bound yet
-(`bytecode/compiler_params.rs`), and `FunctionPrologueEnd` is emitted only for
-generators and where the body's own variable environment can be observed. A
-direct call to a function with a rest parameter stages the raw arguments behind
-the callee's registers, as for a deferred `arguments` object, and the body's
-first operation collects them (`bytecode/vm_call_lazy_args.rs`).
-Bound functions, and `apply` with a dense array or an unmaterialized
-`arguments`, push the same clean frame with each argument placed straight into
-the callee's registers (`bytecode/vm_call_indirect.rs`). JS accessors do too when
-the frame's return completes the opcode: a getter into a plain register, a setter
-whose result is discarded (`bytecode/vm/accessor_ops.rs`). `super.x` runs on
-clean frames; its site caches by the layout of the home object's prototype.
-Native loops over a callback (`forEach`, `reduce`, comparator sorts) run no JS
-themselves, so one clean frame and one fast segment serve all their calls
-(`bytecode/vm/callback_session.rs`). Host script and module evaluation
-establish a `StackPolicy` host stack anchor (`enter_host`); native/Proxy/getter/JSON/RegExp
-re-entry, loop backedges, `qjs-parser`, bytecode compilation, RegExp
-compilation, and module linking all share that same `StackPolicy` stack window
-and optional host interrupt callback, raising catchable intrinsic `RangeError`
-before touching the OS guard page.
+`FrameHeader` records onto contiguous `FrameStorage` (`bytecode/frame_bank.rs`,
+`bytecode/frame_stack.rs`), running in $O(1)$ Rust stack up to
+`RuntimeOptions::max_js_frames`. Clean simple frames store zero heap state;
+cold frames (`with`/`using`/captured cells/generators) attach pooled
+`Box<ColdFrame>` records via `StackPool`/`GeneralPool`
+(`bytecode/vm_support/frame_pool.rs`). Generators detach `FrameStorage` into a
+boxed `SuspendedActivation` and re-attach on resume. Parameter lists with
+defaults/patterns bind in place (`bytecode/compiler/params.rs`); rest calls
+stage raw arguments behind callee registers (`bytecode/vm_support/call/`).
+Bound calls, dense `apply`, JS accessors (`bytecode/vm/accessor_ops.rs`), and
+native callback loops (`bytecode/vm/callback_session.rs`) all share clean
+frames. Host evaluation anchors `StackPolicy` (`enter_host`) across parsing,
+compilation, RegExp compilation, module linking, and re-entry, raising
+catchable intrinsic `RangeError` before touching the OS guard page.
 
-**Native entries.** `native/entry.rs` binds each operation at installation.
-`CallInfo` borrows callee/receiver and records construct mode;
-`Context`/`NativeSite` switch to the callee's owning `Realm` and construct
-errors from that realm's intrinsics. Hot native calls from `Vm` take the
-zero-copy slice fast path in `bytecode/vm_fast_native.rs`. Constructible
-built-ins resolve prototypes via `GetPrototypeFromConstructor` and
-`GetFunctionRealm` (`property/prototype.rs`).
+**Built-ins, lazy AutoInit & native dispatch.** `builtins/mod.rs` installs
+Tier-A core intrinsics (`Object`, `Function`, `Symbol`, core globals) eagerly
+and arms Tier-B lazy realization (`builtins/lazy.rs`, 32-bit pending bitmask
+over 30 families realized once on first global or intrinsic access with zero
+hot-path tax). `builtins/install.rs` installs static `BuiltinMethod`/accessor
+tables in single-batch `Layout` builds across all 31 builtin families under
+`builtins/` (including shared TypedArray/DataView/Atomics primitive codecs in
+`builtins/typed_array/codec.rs`). `native/entry.rs` and `native/families.rs`
+bind folded parameterized dispatchers; hot VM native calls take the zero-copy
+slice fast path in `bytecode/vm_support/fast_native.rs`. `property/` owns the
+canonical ES2025 MOP (`[[Get]]`, `[[Set]]`, `[[Delete]]`, `[[GetPrototypeOf]]`,
+`[[SetPrototypeOf]]`, `[[OwnPropertyKeys]]`, `GetPrototypeFromConstructor`,
+`GetFunctionRealm`), which `builtins/object/`, `builtins/reflect/`, and
+`bytecode/vm_support/set.rs` all delegate to.
 
-**In-place string append.** Before a compound string assignment the VM detaches
-its own extra references to the target so a uniquely held `JsString` buffer
-extends in place (upgrading `Latin1` to `Wide` on demand); shared aliases stay
-immutable (`bytecode/vm_string_append.rs`).
-
-**Named operands & per-site caches.** Named opcodes index the body's pool and
-link once per `AtomDomain` (`bytecode/linked_code.rs`). ASCII keys probe an
-inline `&str` table without allocation; non-ASCII keys probe canonical UTF-16
-`JsString` entries (`property/atom.rs`). `bytecode/named_property_cache.rs`
-caches reads, writes, and appends per site (mono, 4-way poly, shared-own poly)
-keyed by receiver layout and validity generations; `bytecode/global_binding_cache.rs`
-caches global identifier loads, stores, and numeric updates per site; see
-[object contract](design/core-rebuild-objects.md).
+**In-place string append.** Before compound string assignment, the VM detaches
+its own extra references so a uniquely held `JsString` extends in place
+(upgrading `Latin1` to `Wide` on demand) while shared aliases stay immutable
+(`bytecode/vm_support/string_append.rs`).
 
 ## State
 
 **Bindings.** Capture/eval exposure moves a private slot into one shared cell;
-canonical realm/module cells retain identity. Init/Assign/Read check typed state;
-object-cache invalidation is distinct from lexical TDZ. See
+canonical realm/module cells retain identity. Init/Assign/Read check typed
+state; object-cache invalidation is distinct from lexical TDZ. See
 [design/env-model-rewrite.md](design/env-model-rewrite.md).
 
-**Suspended frames.** Generator/async/TLA bodies retain their boxed frame across
-suspension and resume; see [design/generator-suspension.md](design/generator-suspension.md).
+**Suspended frames.** Generator/async/TLA bodies retain their boxed frame
+across suspension and resume; see
+[design/generator-suspension.md](design/generator-suspension.md).
 
 ### Value, string, object, and GC representation
 
-Defined in `value/`, `gc.rs`, `weak_*.rs`, and `finalization_registry.rs`.
+Defined in `value/`, `gc/{mod,registry,node,collect,visitor,weak_sweep}.rs`,
+`builtins/weak_*.rs`, and `builtins/finalization_registry.rs`.
 
 - `Value` (`value/mod.rs`, `value/repr/`) is an opaque handle: on 64-bit targets
   (default) an 8-byte JSC-style pure-IEEE-754 NaN-boxed word
   (`size_of::<Value>() == 8`, `size_of::<Option<Value>>() == 8`) storing
   untagged `NonNull<HeapHeader>` pointers backed by intrusive 12-byte
-  [`HeapHeader`]/`HeapRc`/`HeapWeak` (`value/heap_rc.rs`), immediate tags, and
+  `HeapHeader`/`HeapRc`/`HeapWeak` (`value/heap_rc.rs`), immediate tags, and
   canonicalized `f64` numbers; `--features portable-value` selects a safe
   16-byte enum fallback with identical semantics. All `unsafe` is confined to
   `value/heap_rc.rs` and `value/repr/packed.rs` under workspace
   `unsafe_code = "deny"`. External callers use `value/access.rs` constructors,
-  `ValueKind`, predicates, and typed accessors rather than matching enum
-  variants.
-- `JsString` (`value/js_string.rs`, 56-byte `StringData`) stores exact UTF-16
+  `ValueKind`, predicates, and typed accessors.
+- `JsString` (`value/js_string/`, 56-byte `StringData`) stores exact UTF-16
   code units in canonical width (`Latin1(Vec<u8>)` when all units `<= 0xFF`,
   `Wide(Vec<u16>)` otherwise), giving $O(1)$ `len_units`/`unit_at` and direct
-  `StringUnits` execution across `string/`, `regexp/`, and `json/` with zero
-  sentinel ambiguity.
+  `StringUnits` execution across `builtins/string/`, `builtins/regexp/`, and
+  `builtins/json/`.
 - `ObjectData` (88 bytes packed; 96 bytes under `portable-value`) owns
-  `NamedStore` (`value/layout/`, with 24-byte `ValueSlots`), packed flags
-  (including `Error` branding), index count, and cold `OnceCell<ColdPayload>`.
-  All built-in internal slots (`Promise`, `RegExp`, `DataView`, wrappers,
-  iterators, `DisposableStack`, `WeakMap`, `WeakSet`, `WeakRef`,
-  `FinalizationRegistry`) live in typed Rust storage (`value/object/internal_slots.rs`),
-  never in `NamedStore`; `'\0'` is an ordinary JS property character.
-- Acyclic values free immediately via `HeapRc` (and `Rc` for non-value runtime
-  metadata) + iterative `value/teardown.rs`.
-  `gc.rs` runs strictly per-`AtomDomain` safe Bacon-Rajan trial deletion +
-  $O(V + E)$ `WeakMap` ephemeron marking (`Runtime::collect_garbage`, `$262.gc`,
-  and quiescent allocation-debt checkpoints; each non-first realm adds
-  `CHILD_REALM_DEBT` so `$262.createRealm`-heavy runs do a full GC roughly
-  every 8 realms at job boundaries), reclaiming reference cycles (including
-  unreachable child `RealmState`s) and driving `WeakRef` `KeptAlive` and
-  `FinalizationRegistry` microtask cleanup jobs (`promise/jobs.rs`).
+  `NamedStore` (`value/layout/`, 24-byte `ValueSlots`), packed flags (including
+  combined special-object mask guarding outlined cold lazy/exotic paths), index
+  count, and cold `OnceCell<ColdPayload>`. Built-in internal slots live in
+  typed Rust storage (`value/object/internal_slots.rs`), never in `NamedStore`;
+  `'\0'` is an ordinary JS property character.
+- Acyclic values free immediately via `HeapRc` + iterative `value/teardown.rs`.
+  `gc/` (`registry.rs`, `node.rs`, `visitor.rs`, `collect.rs`, `weak_sweep.rs`)
+  runs strictly per-`AtomDomain` safe Bacon-Rajan trial deletion + $O(V + E)$
+  `WeakMap` ephemeron marking (`Runtime::collect_garbage`, `$262.gc`, and
+  quiescent allocation-debt checkpoints, including `CHILD_REALM_DEBT`),
+  reclaiming cycles (including unreachable child `RealmState`s) and queuing
+  `WeakRef`/`FinalizationRegistry` cleanup jobs (`builtins/promise/jobs.rs`).
 - Dropping the last embedder service handle (`Runtime`, `Realm`, `HostRoot`, or
-  `EvalOutcome`) drops `RuntimeGroup::live_services` to zero (note: any host
-  callback capturing a `Realm` clone keeps `live_services > 0`), clears queued
-  jobs and `kept_alive`, tears down each realm's global environment (emptying
-  global own properties while preserving prototype chains, global bindings, and
-  realm caches), detaches dead-domain IC/shape/template caches from bound
-  `Bytecode`s (bounded weak registration pruned at 4096), demotes `ModuleGraph`
-  cached namespaces to weak handles, and runs orphan cycle collection (`gc.rs`,
-  `host.rs`, `context/services.rs`). Host-held `Value`s outliving their
-  `Runtime` stay memory-safe with their own data and prototype chain: held
-  functions keep working (syntax and realm intrinsics stay intact), except that
-  global identifier references throw `ReferenceError`, and `globalThis` as an
-  identifier is gone, so `typeof globalThis` is `"undefined"`. Acyclic external
-  roots arm `orphan_sweep` on `*Data::drop` (zero hot-path `Value::drop`
-  overhead) and cross-runtime references sweep orphaned foreign domains on
-  collection/teardown. Known limits: directly host-held self-cycles not rooted
-  through a global (e.g. `class K { static s = K }`), a `Realm::global_this()`
-  handle held past `Runtime::drop` (retaining `global -> prototype ->
-  intrinsics -> RealmState -> global` because `RealmState.global_this` stays a
-  plain `Option<ObjectRef>` without `RefCell`), and host callbacks capturing a
-  `Realm` clone; drop those handles before `Runtime`.
+  `EvalOutcome`) drops `RuntimeGroup::live_services` to zero, clears queued
+  jobs and `kept_alive`, tears down global environments, detaches dead-domain
+  IC/shape/template caches from bound `Bytecode`s (pruned at 4096), demotes
+  `ModuleGraph` cached namespaces to weak handles, and runs orphan cycle
+  collection (`gc/`, `host.rs`, `context/services.rs`). Host-held `Value`s
+  outliving their `Runtime` stay memory-safe with intact data/prototypes/syntax
+  (except global identifier lookups throw `ReferenceError` and `typeof
+  globalThis === "undefined"`), arming `orphan_sweep` on `*Data::drop` with
+  zero hot-path `Value::drop` tax. Known limits: host-held self-cycles not
+  rooted through a global, a `Realm::global_this()` handle held past
+  `Runtime::drop`, and host callbacks capturing a `Realm` clone; drop those
+  handles before `Runtime`.
 
 ## Errors and spans
 
-Malformed JavaScript never panics: each layer returns a structured error,
-with a source span where it has one. A panic is acceptable only for an
-internal invariant that indicates an engine bug. Spans are byte offsets into
-the original UTF-8 source.
+Malformed JavaScript never panics: each layer returns a structured error, with
+a source span where it has one. A panic is acceptable only for an internal
+invariant that indicates an engine bug. Spans are byte offsets into the
+original UTF-8 source.
 
 ## File shape
 
