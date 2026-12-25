@@ -49,10 +49,7 @@ impl WeakCollectionKind {
 #[cold]
 #[inline(never)]
 pub(crate) fn incompatible_weak_receiver(kind: WeakCollectionKind) -> RuntimeError {
-    RuntimeError {
-        thrown: None,
-        message: format!("TypeError: incompatible {} receiver", kind.type_name()),
-    }
+    RuntimeError::type_error_fmt(format_args!("incompatible {} receiver", kind.type_name()))
 }
 
 pub(crate) fn require_weak_target(
@@ -61,10 +58,10 @@ pub(crate) fn require_weak_target(
     env: &crate::context::Context<'_>,
 ) -> Result<WeakTarget, RuntimeError> {
     if !crate::finalization_registry::can_be_held_weakly(value, env) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: format!("TypeError: {} must be an object", kind.key_label()),
-        });
+        return Err(RuntimeError::type_error_fmt(format_args!(
+            "{} must be an object",
+            kind.key_label()
+        )));
     }
     Ok(WeakTarget::from_value(value).expect("CanBeHeldWeakly guarantees WeakTarget"))
 }
@@ -80,10 +77,9 @@ pub(crate) fn construct_weak_collection(
 ) -> Result<Value, RuntimeError> {
     let name = kind.type_name();
     if !is_construct {
-        return Err(RuntimeError {
-            thrown: None,
-            message: format!("TypeError: Constructor {name} requires 'new'"),
-        });
+        return Err(RuntimeError::type_error_fmt(format_args!(
+            "Constructor {name} requires 'new'"
+        )));
     }
 
     let object = ObjectRef::with_prototype_slot(
@@ -113,12 +109,9 @@ pub(crate) fn construct_weak_collection(
         let adder_name = kind.adder_name();
         let adder = property_value(collection.clone(), adder_name, env)?;
         if !crate::function::is_callable_value(&adder) {
-            return Err(RuntimeError {
-                thrown: None,
-                message: format!(
-                    "TypeError: {name} constructor {adder_name} adder must be callable"
-                ),
-            });
+            return Err(RuntimeError::type_error_fmt(format_args!(
+                "{name} constructor {adder_name} adder must be callable"
+            )));
         }
         let context_label = match kind {
             WeakCollectionKind::Map => "WeakMap constructor",
@@ -339,10 +332,9 @@ fn weak_map_entry(
         | crate::ValueOwned::String(_)
         | crate::ValueOwned::Number(_)
         | crate::ValueOwned::BigInt(_)
-        | crate::ValueOwned::Boolean(_) => Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: WeakMap constructor entry must be an object".to_owned(),
-        }),
+        | crate::ValueOwned::Boolean(_) => Err(RuntimeError::type_error(
+            "WeakMap constructor entry must be an object",
+        )),
     }
 }
 
@@ -351,10 +343,7 @@ pub(crate) fn native_weak_map_prototype_delete(
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
     let object = weak_map_object(&this_value)?;
-    let key = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let key = crate::conversion::arg(argument_values, 0);
     Ok(Value::boolean(
         object
             .with_weak_map_mut(|slots| slots.delete(&key))
@@ -367,10 +356,7 @@ pub(crate) fn native_weak_map_prototype_get(
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
     let object = weak_map_object(&this_value)?;
-    let key = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let key = crate::conversion::arg(argument_values, 0);
     Ok(object
         .with_weak_map_mut(|slots| slots.get(&key))
         .flatten()
@@ -383,12 +369,12 @@ pub(crate) fn native_weak_map_prototype_get_or_insert(
     env: &crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let object = weak_map_object(&this_value)?;
-    let key = arg_or_undef(argument_values, 0);
+    let key = crate::conversion::arg(argument_values, 0);
     let target = require_weak_target(&key, WeakCollectionKind::Map, env)?;
     if let Some(value) = object.with_weak_map_mut(|slots| slots.get(&key)).flatten() {
         return Ok(value);
     }
-    let value = arg_or_undef(argument_values, 1);
+    let value = crate::conversion::arg(argument_values, 1);
     set_weak_target(&object, target, value.clone())?;
     Ok(value)
 }
@@ -399,14 +385,12 @@ pub(crate) fn native_weak_map_prototype_get_or_insert_computed(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let object = weak_map_object(&this_value)?;
-    let key = arg_or_undef(argument_values, 0);
-    let callback = arg_or_undef(argument_values, 1);
+    let key = crate::conversion::arg(argument_values, 0);
+    let callback = crate::conversion::arg(argument_values, 1);
     if !crate::function::is_callable_value(&callback) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: WeakMap.prototype.getOrInsertComputed callback must be callable"
-                .to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "WeakMap.prototype.getOrInsertComputed callback must be callable",
+        ));
     }
     let target = require_weak_target(&key, WeakCollectionKind::Map, env)?;
     if let Some(value) = object.with_weak_map_mut(|slots| slots.get(&key)).flatten() {
@@ -422,7 +406,7 @@ pub(crate) fn native_weak_map_prototype_has(
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
     let object = weak_map_object(&this_value)?;
-    let key = arg_or_undef(argument_values, 0);
+    let key = crate::conversion::arg(argument_values, 0);
     Ok(Value::boolean(
         object
             .with_weak_map_mut(|slots| slots.has(&key))
@@ -436,19 +420,11 @@ pub(crate) fn native_weak_map_prototype_set(
     env: &crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let object = weak_map_object(&this_value)?;
-    let key = arg_or_undef(argument_values, 0);
-    let value = arg_or_undef(argument_values, 1);
+    let key = crate::conversion::arg(argument_values, 0);
+    let value = crate::conversion::arg(argument_values, 1);
     let target = require_weak_target(&key, WeakCollectionKind::Map, env)?;
     set_weak_target(&object, target, value)?;
     Ok(this_value)
-}
-
-#[inline]
-fn arg_or_undef(argument_values: &[Value], index: usize) -> Value {
-    argument_values
-        .get(index)
-        .cloned()
-        .unwrap_or(Value::undefined())
 }
 
 fn weak_map_object(value: &Value) -> Result<ObjectRef, RuntimeError> {

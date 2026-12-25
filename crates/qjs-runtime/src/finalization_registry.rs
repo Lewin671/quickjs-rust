@@ -3,7 +3,9 @@ use std::collections::HashMap;
 use crate::{
     Function, NativeFunction, ObjectRef, Property, RuntimeError, Value,
     builtins::install::install_global_binding,
-    call_function, symbol,
+    call_function,
+    conversion::arg,
+    symbol,
     value::{FinalizationRegistryCell, ObjectWeakRef, WeakTarget, teardown},
 };
 
@@ -72,20 +74,15 @@ pub(crate) fn native_finalization_registry(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     if !is_construct {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: Constructor FinalizationRegistry requires 'new'".to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "Constructor FinalizationRegistry requires 'new'",
+        ));
     }
-    let cleanup_callback = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let cleanup_callback = arg(argument_values, 0);
     if !crate::function::is_callable_value(&cleanup_callback) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: FinalizationRegistry cleanup callback must be callable".to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "FinalizationRegistry cleanup callback must be callable",
+        ));
     }
     let object = ObjectRef::with_prototype_slot(
         HashMap::new(),
@@ -107,42 +104,29 @@ pub(crate) fn native_finalization_registry_prototype_register(
     env: &crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let object = finalization_registry_object(&this_value)?;
-    let target = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let target = arg(argument_values, 0);
     if !can_be_held_weakly(&target, env) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: FinalizationRegistry target cannot be held weakly".to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "FinalizationRegistry target cannot be held weakly",
+        ));
     }
 
-    let holdings = argument_values
-        .get(1)
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let holdings = arg(argument_values, 1);
     if target.same_value(&holdings) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: FinalizationRegistry holdings must differ from target".to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "FinalizationRegistry holdings must differ from target",
+        ));
     }
 
-    let unregister_token = argument_values
-        .get(2)
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let unregister_token = arg(argument_values, 2);
     let weak_token = if matches!(unregister_token.view(), crate::ValueView::Undefined) {
         None
     } else if can_be_held_weakly(&unregister_token, env) {
         WeakTarget::from_value(&unregister_token)
     } else {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: FinalizationRegistry unregister token cannot be held weakly"
-                .to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "FinalizationRegistry unregister token cannot be held weakly",
+        ));
     };
 
     let weak_target =
@@ -157,16 +141,11 @@ pub(crate) fn native_finalization_registry_prototype_unregister(
     env: &crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let object = finalization_registry_object(&this_value)?;
-    let unregister_token = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let unregister_token = arg(argument_values, 0);
     if !can_be_held_weakly(&unregister_token, env) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: FinalizationRegistry unregister token cannot be held weakly"
-                .to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "FinalizationRegistry unregister token cannot be held weakly",
+        ));
     }
     Ok(Value::boolean(finalization_registry_unregister(
         &object,
@@ -244,10 +223,7 @@ fn finalization_registry_register(
                 unregister_token,
             });
         })
-        .ok_or_else(|| RuntimeError {
-            thrown: None,
-            message: "FinalizationRegistry is missing internal state".to_owned(),
-        })
+        .ok_or_else(|| RuntimeError::msg("FinalizationRegistry is missing internal state"))
 }
 
 fn finalization_registry_unregister(
@@ -273,10 +249,7 @@ fn finalization_registry_unregister(
             });
             any_removed
         })
-        .ok_or_else(|| RuntimeError {
-            thrown: None,
-            message: "FinalizationRegistry is missing internal state".to_owned(),
-        })?;
+        .ok_or_else(|| RuntimeError::msg("FinalizationRegistry is missing internal state"))?;
     if !pending.is_empty() {
         teardown::release(pending);
     }
@@ -304,8 +277,5 @@ pub(crate) fn can_be_held_weakly(value: &Value, env: &crate::context::Context<'_
 }
 
 fn incompatible_receiver() -> RuntimeError {
-    RuntimeError {
-        thrown: None,
-        message: "TypeError: incompatible FinalizationRegistry receiver".to_owned(),
-    }
+    RuntimeError::type_error("incompatible FinalizationRegistry receiver")
 }

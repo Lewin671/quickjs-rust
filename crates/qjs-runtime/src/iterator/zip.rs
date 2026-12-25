@@ -4,6 +4,8 @@ use std::collections::HashMap;
 
 use crate::{
     ArrayRef, NativeFunction, ObjectRef, Property, PropertyKey, RuntimeError, Value, call_function,
+    conversion::{arg, is_object_like},
+    function::is_callable_value,
     property_value, property_value_key, symbol,
 };
 
@@ -64,20 +66,13 @@ pub(super) fn native_iterator_zip(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let iterables = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
-    if !is_object_value(&iterables) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: Iterator.zip iterables must be an object".to_owned(),
-        });
+    let iterables = arg(argument_values, 0);
+    if !is_object_like(&iterables) {
+        return Err(RuntimeError::type_error(
+            "Iterator.zip iterables must be an object",
+        ));
     }
-    let options = argument_values
-        .get(1)
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let options = arg(argument_values, 1);
     let (mode, padding_option) = zip_options(options, env)?;
 
     let input_record = get_iterator(iterables, env)?;
@@ -130,20 +125,13 @@ pub(super) fn native_iterator_zip_keyed(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let iterables = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
-    if !is_object_value(&iterables) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: Iterator.zipKeyed iterables must be an object".to_owned(),
-        });
+    let iterables = arg(argument_values, 0);
+    if !is_object_like(&iterables) {
+        return Err(RuntimeError::type_error(
+            "Iterator.zipKeyed iterables must be an object",
+        ));
     }
-    let options = argument_values
-        .get(1)
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let options = arg(argument_values, 1);
     let (mode, padding_option) = zip_options(options, env)?;
 
     let all_keys = own_property_keys(iterables.clone(), env)?;
@@ -195,11 +183,10 @@ fn zip_options(
     options: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<(ZipMode, Value), RuntimeError> {
-    if !matches!(options.view(), crate::ValueView::Undefined) && !is_object_value(&options) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: Iterator.zip options must be undefined or an object".to_owned(),
-        });
+    if !matches!(options.view(), crate::ValueView::Undefined) && !is_object_like(&options) {
+        return Err(RuntimeError::type_error(
+            "Iterator.zip options must be undefined or an object",
+        ));
     }
     let options = if matches!(options.view(), crate::ValueView::Undefined) {
         None
@@ -212,19 +199,12 @@ fn zip_options(
     };
     let mode = match raw_mode.into_owned() {
         crate::ValueOwned::Undefined => ZipMode::Shortest,
-        crate::ValueOwned::String(mode) => {
-            mode.as_ascii()
-                .and_then(ZipMode::from_tag)
-                .ok_or_else(|| RuntimeError {
-                    thrown: None,
-                    message: "TypeError: invalid Iterator.zip mode".to_owned(),
-                })?
-        }
+        crate::ValueOwned::String(mode) => mode
+            .as_ascii()
+            .and_then(ZipMode::from_tag)
+            .ok_or_else(|| RuntimeError::type_error("invalid Iterator.zip mode"))?,
         _ => {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "TypeError: invalid Iterator.zip mode".to_owned(),
-            });
+            return Err(RuntimeError::type_error("invalid Iterator.zip mode"));
         }
     };
     let padding = if mode == ZipMode::Longest {
@@ -232,13 +212,11 @@ fn zip_options(
             Some(options) => {
                 let padding = property_value(options.clone(), "padding", env)?;
                 if !matches!(padding.view(), crate::ValueView::Undefined)
-                    && !is_object_value(&padding)
+                    && !is_object_like(&padding)
                 {
-                    return Err(RuntimeError {
-                        thrown: None,
-                        message: "TypeError: Iterator.zip padding must be undefined or an object"
-                            .to_owned(),
-                    });
+                    return Err(RuntimeError::type_error(
+                        "Iterator.zip padding must be undefined or an object",
+                    ));
                 }
                 padding
             }
@@ -255,10 +233,7 @@ fn get_iterator(
     env: &mut crate::context::Context<'_>,
 ) -> Result<IteratorRecord, RuntimeError> {
     let Some(iterator_symbol) = symbol::iterator_symbol(env) else {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "iterator symbol is unavailable".to_owned(),
-        });
+        return Err(RuntimeError::msg("iterator symbol is unavailable"));
     };
     let method = property_value_key(value.clone(), &PropertyKey::Symbol(iterator_symbol), env)?;
     if matches!(
@@ -266,17 +241,13 @@ fn get_iterator(
         crate::ValueView::Undefined | crate::ValueView::Null
     ) || !is_callable_value(&method)
     {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: value is not iterable".to_owned(),
-        });
+        return Err(RuntimeError::type_error("value is not iterable"));
     }
     let iterator = call_function(method, value, Vec::new(), env, false)?;
-    if !is_object_value(&iterator) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: iterator method must return an object".to_owned(),
-        });
+    if !is_object_like(&iterator) {
+        return Err(RuntimeError::type_error(
+            "iterator method must return an object",
+        ));
     }
     let next = property_value(iterator.clone(), "next", env)?;
     Ok(IteratorRecord { iterator, next })
@@ -286,17 +257,13 @@ fn get_iterator_flattenable_record(
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<ZipRecord, RuntimeError> {
-    if !is_object_value(&value) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: Iterator.zip item must be an object".to_owned(),
-        });
+    if !is_object_like(&value) {
+        return Err(RuntimeError::type_error(
+            "Iterator.zip item must be an object",
+        ));
     }
     let Some(iterator_symbol) = symbol::iterator_symbol(env) else {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "iterator symbol is unavailable".to_owned(),
-        });
+        return Err(RuntimeError::msg("iterator symbol is unavailable"));
     };
     let method = property_value_key(value.clone(), &PropertyKey::Symbol(iterator_symbol), env)?;
     if matches!(method.view(), crate::ValueView::Function(function) if function.native_kind() == Some(NativeFunction::ArrayPrototypeValues))
@@ -314,17 +281,15 @@ fn get_iterator_flattenable_record(
         value
     } else {
         if !is_callable_value(&method) {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "TypeError: Iterator.zip item is not iterable".to_owned(),
-            });
+            return Err(RuntimeError::type_error(
+                "Iterator.zip item is not iterable",
+            ));
         }
         let iterator = call_function(method, value, Vec::new(), env, false)?;
-        if !is_object_value(&iterator) {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "TypeError: iterator method must return an object".to_owned(),
-            });
+        if !is_object_like(&iterator) {
+            return Err(RuntimeError::type_error(
+                "iterator method must return an object",
+            ));
         }
         iterator
     };
@@ -557,11 +522,9 @@ fn advance_zip_state(
                     ZipMode::Longest => values.push(zip_padding_value(state, index)),
                     ZipMode::Strict => {
                         if index != 0 {
-                            let error = RuntimeError {
-                                thrown: None,
-                                message: "TypeError: Iterator.zip strict mode length mismatch"
-                                    .to_owned(),
-                            };
+                            let error = RuntimeError::type_error(
+                                "Iterator.zip strict mode length mismatch",
+                            );
                             return Err(close_open_zip_iterators_on_throw(
                                 state,
                                 Some(index),
@@ -576,12 +539,9 @@ fn advance_zip_state(
                             match zip_record_step_value(&mut state.records[next_index].record, env)
                             {
                                 Ok(Some(_)) => {
-                                    let error = RuntimeError {
-                                        thrown: None,
-                                        message:
-                                            "TypeError: Iterator.zip strict mode length mismatch"
-                                                .to_owned(),
-                                    };
+                                    let error = RuntimeError::type_error(
+                                        "Iterator.zip strict mode length mismatch",
+                                    );
                                     return Err(close_open_zip_iterators_on_throw(
                                         state, None, error, env,
                                     ));
@@ -694,10 +654,7 @@ fn zip_result(
 }
 
 fn invalid_zip_state() -> RuntimeError {
-    RuntimeError {
-        thrown: None,
-        message: "TypeError: invalid Iterator.zip helper state".to_owned(),
-    }
+    RuntimeError::type_error("invalid Iterator.zip helper state")
 }
 
 fn own_property_keys(
@@ -714,10 +671,9 @@ fn own_property_keys(
         crate::ValueOwned::Array(elements) => crate::array_own_property_names(&elements),
         crate::ValueOwned::Function(function) => crate::function_own_property_names(&function),
         _ => {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "TypeError: Iterator.zipKeyed iterables must be an object".to_owned(),
-            });
+            return Err(RuntimeError::type_error(
+                "Iterator.zipKeyed iterables must be an object",
+            ));
         }
     };
     let symbols = match value.into_owned() {
@@ -746,26 +702,6 @@ fn own_property_descriptor_key_trap(
         })
     } else {
         crate::object::own_property_descriptor_key(value, key, env)
-    }
-}
-
-fn is_object_value(value: &Value) -> bool {
-    match value.view() {
-        crate::ValueView::Object(object) => !symbol::is_symbol_primitive(object),
-        crate::ValueView::Array(_)
-        | crate::ValueView::Function(_)
-        | crate::ValueView::Map(_)
-        | crate::ValueView::Set(_)
-        | crate::ValueView::Proxy(_) => true,
-        _ => false,
-    }
-}
-
-fn is_callable_value(value: &Value) -> bool {
-    match value.view() {
-        crate::ValueView::Function(_) => true,
-        crate::ValueView::Proxy(proxy) => crate::proxy::proxy_is_callable(proxy),
-        _ => false,
     }
 }
 

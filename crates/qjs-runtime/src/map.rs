@@ -7,6 +7,7 @@ use crate::{
         BuiltinMethod, install_function_methods_with_extras, install_global_binding,
     },
     bytecode::{CallbackArguments, CallbackLoop, CallbackTarget, LoopStep, run_callback_loop},
+    conversion::{arg, is_object_like},
     property_value, symbol,
     value::{MapIteratorKind, MapIteratorSlots},
 };
@@ -107,10 +108,7 @@ pub(crate) fn native_map(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     if !is_construct {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: Constructor Map requires 'new'".to_owned(),
-        });
+        return Err(RuntimeError::type_error("Constructor Map requires 'new'"));
     }
     let map = MapRef::with_prototype_slot(
         crate::native_construct_prototype_slot(function, env)?,
@@ -125,10 +123,9 @@ pub(crate) fn native_map(
     {
         let adder = property_value(map_value.clone(), "set", env)?;
         if !crate::function::is_callable_value(&adder) {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "TypeError: Map constructor set adder must be callable".to_owned(),
-            });
+            return Err(RuntimeError::type_error(
+                "Map constructor set adder must be callable",
+            ));
         }
         for_each_iterable_value_with_env(iterable, "Map constructor", env, |entry, env| {
             let (key, value) = map_entry(entry, env)?;
@@ -143,19 +140,12 @@ pub(crate) fn native_map_group_by(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let items = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
-    let callback = argument_values
-        .get(1)
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let items = arg(argument_values, 0);
+    let callback = arg(argument_values, 1);
     if !crate::function::is_callable_value(&callback) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: Map.groupBy callback must be callable".to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "Map.groupBy callback must be callable",
+        ));
     }
 
     let map = MapRef::new(map_prototype(env), env.realm().atoms());
@@ -179,34 +169,14 @@ fn map_entry(
     entry: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<(Value, Value), RuntimeError> {
-    match entry.into_owned() {
-        crate::ValueOwned::Object(object) if symbol::is_symbol_primitive(&object) => {
-            Err(RuntimeError {
-                thrown: None,
-                message: "TypeError: Map constructor entry must be an object".to_owned(),
-            })
-        }
-        entry @ (crate::ValueOwned::Object(_)
-        | crate::ValueOwned::Array(_)
-        | crate::ValueOwned::Function(_)
-        | crate::ValueOwned::Map(_)
-        | crate::ValueOwned::Set(_)
-        | crate::ValueOwned::Proxy(_)) => {
-            let entry = entry.into_value();
-            let key = property_value(entry.clone(), "0", env)?;
-            let value = property_value(entry, "1", env)?;
-            Ok((key, value))
-        }
-        crate::ValueOwned::Null
-        | crate::ValueOwned::Undefined
-        | crate::ValueOwned::String(_)
-        | crate::ValueOwned::Number(_)
-        | crate::ValueOwned::BigInt(_)
-        | crate::ValueOwned::Boolean(_) => Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: Map constructor entry must be an object".to_owned(),
-        }),
+    if !is_object_like(&entry) {
+        return Err(RuntimeError::type_error(
+            "Map constructor entry must be an object",
+        ));
     }
+    let key = property_value(entry.clone(), "0", env)?;
+    let value = property_value(entry, "1", env)?;
+    Ok((key, value))
 }
 
 pub(crate) fn native_map_prototype_size(this_value: Value) -> Result<Value, RuntimeError> {
@@ -225,10 +195,7 @@ pub(crate) fn native_map_prototype_delete(
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
     let map = this_map(this_value)?;
-    let key = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let key = arg(argument_values, 0);
     Ok(Value::boolean(map.delete(&key)))
 }
 
@@ -237,10 +204,7 @@ pub(crate) fn native_map_prototype_get(
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
     let map = this_map(this_value)?;
-    let key = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let key = arg(argument_values, 0);
     Ok(map.get(&key).unwrap_or(Value::undefined()))
 }
 
@@ -249,17 +213,11 @@ pub(crate) fn native_map_prototype_get_or_insert(
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
     let map = this_map(this_value)?;
-    let key = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let key = arg(argument_values, 0);
     if let Some(value) = map.get(&key) {
         return Ok(value);
     }
-    let value = argument_values
-        .get(1)
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let value = arg(argument_values, 1);
     map.set(key, value.clone());
     Ok(value)
 }
@@ -270,20 +228,12 @@ pub(crate) fn native_map_prototype_get_or_insert_computed(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let map = this_map(this_value)?;
-    let key = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
-    let callback = argument_values
-        .get(1)
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let key = arg(argument_values, 0);
+    let callback = arg(argument_values, 1);
     if !crate::function::is_callable_value(&callback) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: Map.prototype.getOrInsertComputed callback must be callable"
-                .to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "Map.prototype.getOrInsertComputed callback must be callable",
+        ));
     }
     if let Some(value) = map.get(&key) {
         return Ok(value);
@@ -314,20 +264,13 @@ pub(crate) fn native_map_prototype_for_each(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let map = this_map(this_value.clone())?;
-    let callback = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let callback = arg(argument_values, 0);
     if !crate::function::is_callable_value(&callback) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: Map.prototype.forEach callback must be callable".to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "Map.prototype.forEach callback must be callable",
+        ));
     }
-    let this_arg = argument_values
-        .get(1)
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let this_arg = arg(argument_values, 1);
     let mut entries = MapEntries {
         map: &map,
         receiver: &this_value,
@@ -370,10 +313,7 @@ pub(crate) fn native_map_prototype_has(
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
     let map = this_map(this_value)?;
-    let key = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let key = arg(argument_values, 0);
     Ok(Value::boolean(map.has(&key)))
 }
 
@@ -389,14 +329,8 @@ pub(crate) fn native_map_prototype_set(
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
     let map = this_map(this_value.clone())?;
-    let key = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
-    let value = argument_values
-        .get(1)
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let key = arg(argument_values, 0);
+    let value = arg(argument_values, 1);
     map.set(key, value);
     Ok(this_value)
 }
@@ -413,16 +347,10 @@ pub(crate) fn native_map_iterator_next(
     this_value: Value,
 ) -> Result<Value, RuntimeError> {
     let crate::ValueOwned::Object(iterator) = this_value.into_owned() else {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "Map iterator next called on non-object".to_owned(),
-        });
+        return Err(RuntimeError::msg("Map iterator next called on non-object"));
     };
     let Some(slots) = iterator.map_iterator_slots() else {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "Map iterator is missing internal state".to_owned(),
-        });
+        return Err(RuntimeError::msg("Map iterator is missing internal state"));
     };
     if slots.done {
         return Ok(iterator_result(
@@ -460,10 +388,7 @@ pub(crate) fn native_map_iterator_next(
 fn this_map(this_value: Value) -> Result<MapRef, RuntimeError> {
     match this_value.into_owned() {
         crate::ValueOwned::Map(map) => Ok(map),
-        _ => Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: incompatible Map receiver".to_owned(),
-        }),
+        _ => Err(RuntimeError::type_error("incompatible Map receiver")),
     }
 }
 

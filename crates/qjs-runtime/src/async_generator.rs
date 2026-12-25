@@ -250,10 +250,7 @@ fn async_generator_object_prototype_slot(
 
 #[inline]
 fn arg0(argument_values: &[Value]) -> Value {
-    argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined())
+    crate::conversion::arg(argument_values, 0)
 }
 
 /// Operation entries for `%AsyncGeneratorPrototype%`; each method enqueues a request
@@ -614,10 +611,9 @@ fn reaction(
 
 fn reaction_generator(callee: &Function) -> Result<ObjectRef, RuntimeError> {
     let NativeCaptures::AsyncGenerator(generator) = callee.native_captures() else {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: missing async generator reaction context".to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "missing async generator reaction context",
+        ));
     };
     Ok(generator.clone())
 }
@@ -830,10 +826,7 @@ fn not_an_async_generator_value(env: &mut crate::context::Context<'_>) -> Value 
     // A real TypeError object, not a bare string, so a rejection handler's
     // `e instanceof TypeError` check holds.
     crate::error::runtime_error_to_value(
-        RuntimeError {
-            thrown: None,
-            message: "TypeError: method called on a non-async-generator object".to_owned(),
-        },
+        RuntimeError::type_error("method called on a non-async-generator object"),
         env,
     )
 }
@@ -853,10 +846,7 @@ pub(crate) fn get_async_iterator(
         value.view(),
         crate::ValueView::Undefined | crate::ValueView::Null
     ) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: value is not async iterable".to_owned(),
-        });
+        return Err(RuntimeError::type_error("value is not async iterable"));
     }
     if let Some(async_iterator_symbol) = symbol::async_iterator_symbol(env) {
         let method = crate::property_value_key(
@@ -867,10 +857,9 @@ pub(crate) fn get_async_iterator(
         if crate::function::is_callable_value(&method) {
             let iterator = call_function(method, value, Vec::new(), env, false)?;
             if !iterator.is_object() {
-                return Err(RuntimeError {
-                    thrown: None,
-                    message: "TypeError: async iterator method must return an object".to_owned(),
-                });
+                return Err(RuntimeError::type_error(
+                    "async iterator method must return an object",
+                ));
             }
             return Ok(iterator);
         }
@@ -878,10 +867,9 @@ pub(crate) fn get_async_iterator(
             method.view(),
             crate::ValueView::Undefined | crate::ValueView::Null
         ) {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "TypeError: Symbol.asyncIterator is not a function".to_owned(),
-            });
+            return Err(RuntimeError::type_error(
+                "Symbol.asyncIterator is not a function",
+            ));
         }
     }
     // No async iterator: get the sync iterator and wrap it.
@@ -916,13 +904,7 @@ pub(crate) fn create_async_from_sync_iterator(
 /// Builds a `TypeError` value with the given message, suitable for rejecting a
 /// promise capability (a real error object, not a bare string).
 fn type_error_value(message: &str, env: &mut crate::context::Context<'_>) -> Value {
-    crate::error::runtime_error_to_value(
-        RuntimeError {
-            thrown: None,
-            message: format!("TypeError: {message}"),
-        },
-        env,
-    )
+    crate::error::runtime_error_to_value(RuntimeError::type_error(message), env)
 }
 
 /// `IteratorClose(syncIterator, NormalCompletion)` specialised to the

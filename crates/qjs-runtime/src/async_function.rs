@@ -204,12 +204,7 @@ pub(crate) fn async_function_await_fulfilled(
 ) -> Result<Value, RuntimeError> {
     resume_await(
         info.callee,
-        Resume::Next(
-            argument_values
-                .first()
-                .cloned()
-                .unwrap_or(Value::undefined()),
-        ),
+        Resume::Next(crate::conversion::arg(argument_values, 0)),
         env,
     )
 }
@@ -221,12 +216,7 @@ pub(crate) fn async_function_await_rejected(
 ) -> Result<Value, RuntimeError> {
     resume_await(
         info.callee,
-        Resume::Throw(
-            argument_values
-                .first()
-                .cloned()
-                .unwrap_or(Value::undefined()),
-        ),
+        Resume::Throw(crate::conversion::arg(argument_values, 0)),
         env,
     )
 }
@@ -241,10 +231,7 @@ fn resume_await(
         result_promise,
     } = function.native_captures()
     else {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: missing async reaction context".to_owned(),
-        });
+        return Err(RuntimeError::type_error("missing async reaction context"));
     };
     let context = context.clone();
     let result_promise = result_promise.clone();

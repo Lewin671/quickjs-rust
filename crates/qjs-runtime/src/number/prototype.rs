@@ -47,13 +47,7 @@ pub(crate) fn native_number_prototype_to_string(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let number = this_number_value(this_value)?;
-    let radix = number_to_string_radix(
-        argument_values
-            .first()
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
+    let radix = number_to_string_radix(crate::conversion::arg(argument_values, 0), env)?;
     Ok(Value::string(number_to_radix_string(number, radix)?.into()))
 }
 
@@ -63,13 +57,7 @@ pub(crate) fn native_number_prototype_to_fixed(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let number = this_number_value(this_value)?;
-    let fraction_digits = fraction_digits(
-        argument_values
-            .first()
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
+    let fraction_digits = fraction_digits(crate::conversion::arg(argument_values, 0), env)?;
     Ok(Value::string(
         number_to_fixed_string(number, fraction_digits).into(),
     ))
@@ -81,13 +69,7 @@ pub(crate) fn native_number_prototype_to_exponential(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let number = this_number_value(this_value)?;
-    let fraction_digits = optional_digit_number(
-        argument_values
-            .first()
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
+    let fraction_digits = optional_digit_number(crate::conversion::arg(argument_values, 0), env)?;
     if !number.is_finite() {
         return Ok(Value::string(number_to_js_string(number).into()));
     }
@@ -117,13 +99,7 @@ pub(crate) fn native_number_prototype_to_precision(
     ) {
         return Ok(Value::string(number_to_js_string(number).into()));
     }
-    let precision = optional_digit_number(
-        argument_values
-            .first()
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
+    let precision = optional_digit_number(crate::conversion::arg(argument_values, 0), env)?;
     if !number.is_finite() {
         return Ok(Value::string(number_to_js_string(number).into()));
     }
@@ -145,14 +121,12 @@ pub(crate) fn native_number_prototype_value_of(this_value: Value) -> Result<Valu
 fn this_number_value(value: Value) -> Result<f64, RuntimeError> {
     match value.into_owned() {
         crate::ValueOwned::Number(value) => Ok(value),
-        crate::ValueOwned::Object(object) => object.number_data().ok_or_else(|| RuntimeError {
-            thrown: None,
-            message: "Number.prototype method called on non-number object".to_owned(),
+        crate::ValueOwned::Object(object) => object.number_data().ok_or_else(|| {
+            RuntimeError::msg("Number.prototype method called on non-number object")
         }),
-        _ => Err(RuntimeError {
-            thrown: None,
-            message: "Number.prototype method called on non-number".to_owned(),
-        }),
+        _ => Err(RuntimeError::msg(
+            "Number.prototype method called on non-number",
+        )),
     }
 }
 
@@ -165,10 +139,7 @@ fn number_to_string_radix(
     }
     let radix = to_int32_with_env(value, env)?;
     if !(2..=36).contains(&radix) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "RangeError: radix must be between 2 and 36".to_owned(),
-        });
+        return Err(RuntimeError::range_error("radix must be between 2 and 36"));
     }
     Ok(radix as u32)
 }
@@ -220,10 +191,7 @@ fn validate_digits(
     range_message: &str,
 ) -> Result<usize, RuntimeError> {
     if digits < min as f64 || digits > max as f64 {
-        return Err(RuntimeError {
-            thrown: None,
-            message: range_message.to_owned(),
-        });
+        return Err(RuntimeError::msg(range_message));
     }
     Ok(digits as usize)
 }
@@ -422,10 +390,9 @@ pub(crate) fn number_to_radix_string(number: f64, radix: u32) -> Result<String, 
         return Ok(number_to_js_string(number));
     }
     if number.fract() != 0.0 {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "non-decimal number formatting supports integers only".to_owned(),
-        });
+        return Err(RuntimeError::msg(
+            "non-decimal number formatting supports integers only",
+        ));
     }
 
     let sign = if number < 0.0 { "-" } else { "" };

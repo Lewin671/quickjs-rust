@@ -217,12 +217,7 @@ pub(crate) fn generator_prototype_next(
 ) -> Result<Value, RuntimeError> {
     resume_method(
         info.this_value,
-        Resume::Next(
-            argument_values
-                .first()
-                .cloned()
-                .unwrap_or(Value::undefined()),
-        ),
+        Resume::Next(crate::conversion::arg(argument_values, 0)),
         env,
     )
 }
@@ -234,12 +229,7 @@ pub(crate) fn generator_prototype_return(
 ) -> Result<Value, RuntimeError> {
     resume_method(
         info.this_value,
-        Resume::Return(
-            argument_values
-                .first()
-                .cloned()
-                .unwrap_or(Value::undefined()),
-        ),
+        Resume::Return(crate::conversion::arg(argument_values, 0)),
         env,
     )
 }
@@ -251,12 +241,7 @@ pub(crate) fn generator_prototype_throw(
 ) -> Result<Value, RuntimeError> {
     resume_method(
         info.this_value,
-        Resume::Throw(
-            argument_values
-                .first()
-                .cloned()
-                .unwrap_or(Value::undefined()),
-        ),
+        Resume::Throw(crate::conversion::arg(argument_values, 0)),
         env,
     )
 }
@@ -306,8 +291,5 @@ fn iterator_result(
 }
 
 fn not_a_generator() -> RuntimeError {
-    RuntimeError {
-        thrown: None,
-        message: "TypeError: generator method called on a non-generator object".to_owned(),
-    }
+    RuntimeError::type_error("generator method called on a non-generator object")
 }

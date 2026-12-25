@@ -53,22 +53,16 @@ pub(crate) fn native_weak_ref(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     if !is_construct {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: Constructor WeakRef requires 'new'".to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "Constructor WeakRef requires 'new'",
+        ));
     }
     // CanBeHeldWeakly: an object, or a non-registered symbol (ES2023).
-    let target = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let target = crate::conversion::arg(argument_values, 0);
     if !crate::finalization_registry::can_be_held_weakly(&target, env) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: WeakRef target must be an object or an unregistered symbol"
-                .to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "WeakRef target must be an object or an unregistered symbol",
+        ));
     }
     let prototype_slot = crate::native_construct_prototype_slot(function, env)?;
     let object =
@@ -98,8 +92,5 @@ pub(crate) fn native_weak_ref_prototype_deref(
 }
 
 fn incompatible_receiver() -> RuntimeError {
-    RuntimeError {
-        thrown: None,
-        message: "TypeError: WeakRef method called on incompatible receiver".to_owned(),
-    }
+    RuntimeError::type_error("WeakRef method called on incompatible receiver")
 }

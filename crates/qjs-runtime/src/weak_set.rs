@@ -137,10 +137,7 @@ pub(crate) fn native_weak_set_prototype_add(
     env: &crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let object = weak_set_object(&this_value)?;
-    let value = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let value = crate::conversion::arg(argument_values, 0);
     let target = require_weak_target(&value, WeakCollectionKind::Set, env)?;
     object
         .with_weak_set_mut(|slots| slots.add(target))
@@ -153,10 +150,7 @@ pub(crate) fn native_weak_set_prototype_delete(
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
     let object = weak_set_object(&this_value)?;
-    let value = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let value = crate::conversion::arg(argument_values, 0);
     Ok(Value::boolean(
         object
             .with_weak_set_mut(|slots| slots.delete(&value))
@@ -169,10 +163,7 @@ pub(crate) fn native_weak_set_prototype_has(
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
     let object = weak_set_object(&this_value)?;
-    let value = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let value = crate::conversion::arg(argument_values, 0);
     Ok(Value::boolean(
         object
             .with_weak_set_mut(|slots| slots.has(&value))

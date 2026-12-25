@@ -12,10 +12,9 @@ use super::protocol::{iterator_close_on_throw, iterator_step, iterator_value};
 
 fn iterator_receiver(this_value: &Value, method: &str) -> Result<Value, RuntimeError> {
     if !matches!(this_value.view(), crate::ValueView::Object(_)) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: format!("TypeError: Iterator.prototype.{method} called on a non-object"),
-        });
+        return Err(RuntimeError::type_error_fmt(format_args!(
+            "Iterator.prototype.{method} called on a non-object"
+        )));
     }
     Ok(this_value.clone())
 }
@@ -37,15 +36,11 @@ fn require_callback(
     method: &str,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let callback = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let callback = crate::conversion::arg(argument_values, 0);
     if !crate::function::is_callable_value(&callback) {
-        let err = RuntimeError {
-            thrown: None,
-            message: format!("TypeError: Iterator.prototype.{method} callback is not a function"),
-        };
+        let err = RuntimeError::type_error_fmt(format_args!(
+            "Iterator.prototype.{method} callback is not a function"
+        ));
         return Err(iterator_close_on_throw(iterator, err, env));
     }
     Ok(callback)
@@ -110,10 +105,9 @@ fn reduce(
                 counter = 1.0;
             }
             None => {
-                return Err(RuntimeError {
-                    thrown: None,
-                    message: "TypeError: Reduce of empty iterator with no initial value".to_owned(),
-                });
+                return Err(RuntimeError::type_error(
+                    "Reduce of empty iterator with no initial value",
+                ));
             }
         }
     }

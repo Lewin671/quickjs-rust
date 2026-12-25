@@ -5,7 +5,9 @@ use crate::{
     array::for_each_iterable_value_with_env,
     builtins::install::{BuiltinMethod, install_global_binding},
     bytecode::{CallbackArguments, CallbackLoop, CallbackTarget, LoopStep, run_callback_loop},
-    call_function, property_value, symbol,
+    call_function,
+    conversion::arg,
+    property_value, symbol,
     value::{SetIteratorKind, SetIteratorSlots},
 };
 
@@ -129,10 +131,7 @@ pub(crate) fn native_set(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     if !is_construct {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: Constructor Set requires 'new'".to_owned(),
-        });
+        return Err(RuntimeError::type_error("Constructor Set requires 'new'"));
     }
     let set = SetRef::with_prototype_slot(
         crate::native_construct_prototype_slot(function, env)?,
@@ -147,10 +146,9 @@ pub(crate) fn native_set(
     {
         let adder = property_value(set_value.clone(), "add", env)?;
         if !crate::function::is_callable_value(&adder) {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "TypeError: Set constructor add adder must be callable".to_owned(),
-            });
+            return Err(RuntimeError::type_error(
+                "Set constructor add adder must be callable",
+            ));
         }
         for_each_iterable_value_with_env(iterable, "Set constructor", env, |value, env| {
             call_function(adder.clone(), set_value.clone(), vec![value], env, false)?;
@@ -170,10 +168,7 @@ pub(crate) fn native_set_prototype_add(
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
     let set = this_set(this_value.clone())?;
-    let value = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let value = arg(argument_values, 0);
     set.add(value);
     Ok(this_value)
 }
@@ -189,10 +184,7 @@ pub(crate) fn native_set_prototype_delete(
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
     let set = this_set(this_value)?;
-    let value = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let value = arg(argument_values, 0);
     Ok(Value::boolean(set.delete(&value)))
 }
 
@@ -358,20 +350,13 @@ pub(crate) fn native_set_prototype_for_each(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let set = this_set(this_value.clone())?;
-    let callback = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let callback = arg(argument_values, 0);
     if !crate::function::is_callable_value(&callback) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: Set.prototype.forEach callback must be callable".to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "Set.prototype.forEach callback must be callable",
+        ));
     }
-    let this_arg = argument_values
-        .get(1)
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let this_arg = arg(argument_values, 1);
     let mut values = SetValues {
         set: &set,
         receiver: &this_value,
@@ -416,10 +401,7 @@ pub(crate) fn native_set_prototype_has(
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
     let set = this_set(this_value)?;
-    let value = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let value = arg(argument_values, 0);
     Ok(Value::boolean(set.has(&value)))
 }
 
@@ -435,16 +417,10 @@ pub(crate) fn native_set_iterator_next(
     this_value: Value,
 ) -> Result<Value, RuntimeError> {
     let crate::ValueOwned::Object(iterator) = this_value.into_owned() else {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "Set iterator next called on non-object".to_owned(),
-        });
+        return Err(RuntimeError::msg("Set iterator next called on non-object"));
     };
     let Some(slots) = iterator.set_iterator_slots() else {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "Set iterator is missing internal state".to_owned(),
-        });
+        return Err(RuntimeError::msg("Set iterator is missing internal state"));
     };
     if slots.done {
         return Ok(iterator_result(
@@ -481,10 +457,7 @@ pub(crate) fn native_set_iterator_next(
 fn this_set(this_value: Value) -> Result<SetRef, RuntimeError> {
     match this_value.into_owned() {
         crate::ValueOwned::Set(set) => Ok(set),
-        _ => Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: incompatible Set receiver".to_owned(),
-        }),
+        _ => Err(RuntimeError::type_error("incompatible Set receiver")),
     }
 }
 

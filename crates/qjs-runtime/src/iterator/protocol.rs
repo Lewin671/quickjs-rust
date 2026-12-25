@@ -3,19 +3,9 @@
 //! `IteratorClose` variants (swallowing for a normal completion, preserving the
 //! pending error for an abrupt one).
 
-use crate::{RuntimeError, Value, call_function_slice, is_truthy, property_value};
-
-fn is_object_value(value: &Value) -> bool {
-    matches!(
-        value.view(),
-        crate::ValueView::Object(_)
-            | crate::ValueView::Array(_)
-            | crate::ValueView::Function(_)
-            | crate::ValueView::Map(_)
-            | crate::ValueView::Set(_)
-            | crate::ValueView::Proxy(_)
-    )
-}
+use crate::{
+    RuntimeError, Value, call_function_slice, conversion::is_object_like, is_truthy, property_value,
+};
 
 /// IteratorStep: calls `next` on `iterator`, validates the result object, and
 /// returns the result object when not done, or `None` when the iterator is
@@ -26,11 +16,8 @@ pub(super) fn iterator_step(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Option<Value>, RuntimeError> {
     let result = call_function_slice(next, iterator.clone(), &[], env)?;
-    if !is_object_value(&result) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: iterator result is not an object".to_owned(),
-        });
+    if !is_object_like(&result) {
+        return Err(RuntimeError::type_error("iterator result is not an object"));
     }
     if is_truthy(&property_value(result.clone(), "done", env)?) {
         return Ok(None);
@@ -62,13 +49,12 @@ pub(super) fn iterator_close(
         return Ok(());
     }
     let result = call_function_slice(&return_method, iterator.clone(), &[], env)?;
-    if is_object_value(&result) {
+    if is_object_like(&result) {
         return Ok(());
     }
-    Err(RuntimeError {
-        thrown: None,
-        message: "TypeError: iterator return result must be an object".to_owned(),
-    })
+    Err(RuntimeError::type_error(
+        "iterator return result must be an object",
+    ))
 }
 
 /// IteratorClose for an abrupt (throw) completion: calls `return` for its side
@@ -133,10 +119,9 @@ where
     let iterator = call_function_slice(&iterator_method, iterable, &[], env)?;
     let next = property_value(iterator.clone(), "next", env)?;
     if !crate::function::is_callable_value(&next) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: iterator next method is not callable".to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "iterator next method is not callable",
+        ));
     }
 
     let mut index = 0usize;

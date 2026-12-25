@@ -3,7 +3,10 @@ use std::collections::HashMap;
 use crate::{
     Function, NativeFunction, ObjectRef, Property, PropertyKey, RuntimeError, Value,
     builtins::install::install_global_binding,
-    call_function, property_value_key, symbol,
+    call_function,
+    conversion::{arg, is_object_like},
+    function::is_callable_value,
+    property_value_key, symbol,
     value::{DisposableResource, DisposableResourceKind},
 };
 
@@ -310,10 +313,11 @@ fn construct_stack(
 ) -> Result<Value, RuntimeError> {
     let name = stack_type_name(is_async);
     if !is_construct {
-        return Err(RuntimeError {
-            thrown: None,
-            message: format!("TypeError: Constructor {name} requires 'new'"),
-        });
+        return Err(RuntimeError::type_error(if is_async {
+            "Constructor AsyncDisposableStack requires 'new'"
+        } else {
+            "Constructor DisposableStack requires 'new'"
+        }));
     }
     let object = ObjectRef::with_prototype_slot(
         HashMap::new(),
@@ -332,15 +336,9 @@ fn stack_adopt(
 ) -> Result<Value, RuntimeError> {
     let object = stack_object(&this_value, is_async)?;
     ensure_pending(&object, is_async)?;
-    let value = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
-    let on_dispose = argument_values
-        .get(1)
-        .cloned()
-        .unwrap_or(Value::undefined());
-    if !is_callable(&on_dispose) {
+    let value = arg(argument_values, 0);
+    let on_dispose = arg(argument_values, 1);
+    if !is_callable_value(&on_dispose) {
         return Err(not_callable_error(if is_async {
             "AsyncDisposableStack.prototype.adopt disposer"
         } else {
@@ -364,11 +362,8 @@ fn stack_defer(
 ) -> Result<Value, RuntimeError> {
     let object = stack_object(&this_value, is_async)?;
     ensure_pending(&object, is_async)?;
-    let on_dispose = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
-    if !is_callable(&on_dispose) {
+    let on_dispose = arg(argument_values, 0);
+    if !is_callable_value(&on_dispose) {
         return Err(not_callable_error(if is_async {
             "AsyncDisposableStack.prototype.defer disposer"
         } else {
@@ -422,10 +417,7 @@ fn stack_use(
 ) -> Result<Value, RuntimeError> {
     let object = stack_object(&this_value, is_async)?;
     ensure_pending(&object, is_async)?;
-    let value = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let value = arg(argument_values, 0);
     if value.is_nullish() {
         if is_async {
             push_resource(
@@ -439,13 +431,11 @@ fn stack_use(
         return Ok(value);
     }
     if !is_object_like(&value) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: format!(
-                "TypeError: {}.prototype.use value must be an object",
-                stack_type_name(is_async)
-            ),
-        });
+        return Err(RuntimeError::type_error(if is_async {
+            "AsyncDisposableStack.prototype.use value must be an object"
+        } else {
+            "DisposableStack.prototype.use value must be an object"
+        }));
     }
 
     let dispose_method = lookup_dispose_method(&value, is_async, env)?;
@@ -467,10 +457,9 @@ fn lookup_dispose_method(
     let mut method = Value::undefined();
     if is_async {
         let Some(async_dispose_symbol) = symbol::async_dispose_symbol(env) else {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "TypeError: Symbol.asyncDispose is not available".to_owned(),
-            });
+            return Err(RuntimeError::type_error(
+                "Symbol.asyncDispose is not available",
+            ));
         };
         method = property_value_key(
             value.clone(),
@@ -480,26 +469,19 @@ fn lookup_dispose_method(
     }
     if method.is_nullish() {
         let Some(dispose_symbol) = symbol::dispose_symbol(env) else {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "TypeError: Symbol.dispose is not available".to_owned(),
-            });
+            return Err(RuntimeError::type_error("Symbol.dispose is not available"));
         };
         method = property_value_key(value.clone(), &PropertyKey::Symbol(dispose_symbol), env)?;
     }
 
     if method.is_nullish() {
-        return Err(RuntimeError {
-            thrown: None,
-            message: if is_async {
-                "TypeError: async disposable value is missing Symbol.asyncDispose or Symbol.dispose"
-                    .to_owned()
-            } else {
-                "TypeError: disposable value is missing Symbol.dispose".to_owned()
-            },
-        });
+        return Err(RuntimeError::type_error(if is_async {
+            "async disposable value is missing Symbol.asyncDispose or Symbol.dispose"
+        } else {
+            "disposable value is missing Symbol.dispose"
+        }));
     }
-    if !is_callable(&method) {
+    if !is_callable_value(&method) {
         return Err(not_callable_error(if is_async {
             "Symbol.asyncDispose or Symbol.dispose"
         } else {
@@ -522,13 +504,11 @@ fn stack_object(value: &Value, is_async: bool) -> Result<ObjectRef, RuntimeError
 
 fn ensure_pending(object: &ObjectRef, is_async: bool) -> Result<(), RuntimeError> {
     if is_disposed(object, is_async) {
-        Err(RuntimeError {
-            thrown: None,
-            message: format!(
-                "ReferenceError: {} is already disposed",
-                stack_type_name(is_async)
-            ),
-        })
+        Err(RuntimeError::reference_error(if is_async {
+            "AsyncDisposableStack is already disposed"
+        } else {
+            "DisposableStack is already disposed"
+        }))
     } else {
         Ok(())
     }
@@ -651,36 +631,10 @@ fn suppressed_error(
     })
 }
 
-fn is_callable(value: &Value) -> bool {
-    match value.view() {
-        crate::ValueView::Function(_) => true,
-        crate::ValueView::Proxy(proxy) => crate::proxy::proxy_is_callable(proxy),
-        _ => false,
-    }
-}
-
-fn is_object_like(value: &Value) -> bool {
-    matches!(
-        value.view(),
-        crate::ValueView::Object(_)
-            | crate::ValueView::Array(_)
-            | crate::ValueView::Function(_)
-            | crate::ValueView::Map(_)
-            | crate::ValueView::Set(_)
-            | crate::ValueView::Proxy(_)
-    )
-}
-
 fn not_callable_error(label: &str) -> RuntimeError {
-    RuntimeError {
-        thrown: None,
-        message: format!("TypeError: {label} must be callable"),
-    }
+    RuntimeError::type_error_fmt(format_args!("{label} must be callable"))
 }
 
 fn incompatible_receiver() -> RuntimeError {
-    RuntimeError {
-        thrown: None,
-        message: "TypeError: DisposableStack method called on incompatible receiver".to_owned(),
-    }
+    RuntimeError::type_error("DisposableStack method called on incompatible receiver")
 }

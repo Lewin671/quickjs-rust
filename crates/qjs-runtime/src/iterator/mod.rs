@@ -611,10 +611,9 @@ fn native_iterator_dispose(
         crate::ValueView::Undefined | crate::ValueView::Null
     ) {
         if !crate::function::is_callable_value(&return_method) {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "TypeError: iterator return is not a function".to_owned(),
-            });
+            return Err(RuntimeError::type_error(
+                "iterator return is not a function",
+            ));
         }
         crate::call_function(return_method, this_value, Vec::new(), env, false)?;
     }
@@ -632,10 +631,9 @@ fn native_iterator_constructor(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     if !is_construct {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: Iterator is not directly constructable".to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "Iterator is not directly constructable",
+        ));
     }
     let directly = match env.new_target().as_ref().map(|v| v.view()) {
         None | Some(crate::ValueView::Undefined) => true,
@@ -643,12 +641,9 @@ fn native_iterator_constructor(
         _ => false,
     };
     if directly {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: Iterator is an abstract base class and cannot be directly \
-                      constructed"
-                .to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "Iterator is an abstract base class and cannot be directly constructed",
+        ));
     }
     match this_value.into_owned() {
         crate::ValueOwned::Object(object) => Ok(Value::object(object)),
@@ -678,10 +673,7 @@ fn setter_ignoring_prototype(
     env: &crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let crate::ValueView::Object(receiver) = (this_value).view() else {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: receiver must be an object".to_owned(),
-        });
+        return Err(RuntimeError::type_error("receiver must be an object"));
     };
     let iterator_proto = callee
         .creation_realm()
@@ -690,15 +682,11 @@ fn setter_ignoring_prototype(
     if let Some(prototype) = iterator_proto
         && receiver.ptr_eq(&prototype)
     {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: cannot set property on %Iterator.prototype%".to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "cannot set property on %Iterator.prototype%",
+        ));
     }
-    let value = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let value = crate::conversion::arg(argument_values, 0);
     match key {
         Some(SetterKey::Named(name)) => {
             if let Some(mut existing) = receiver.own_property(name) {

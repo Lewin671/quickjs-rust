@@ -14,6 +14,8 @@ use std::{collections::HashMap, rc::Rc};
 
 use crate::{
     NativeFunction, ObjectRef, Property, PropertyKey, RuntimeError, Value, call_function,
+    conversion::{arg, is_object_like},
+    function::is_callable_value,
     is_truthy, object_prototype, property_value, property_value_key, symbol, to_number_with_env,
     value::{IteratorHelperSlots, IteratorHelperState},
 };
@@ -35,19 +37,15 @@ pub(super) fn native_iterator_concat(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let Some(iterator_symbol) = symbol::iterator_symbol(env) else {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "iterator symbol is unavailable".to_owned(),
-        });
+        return Err(RuntimeError::msg("iterator symbol is unavailable"));
     };
 
     let mut items = Vec::with_capacity(argument_values.len());
     for item in argument_values.iter().cloned() {
-        if !is_object_value(&item) {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "TypeError: Iterator.concat item is not an object".to_owned(),
-            });
+        if !is_object_like(&item) {
+            return Err(RuntimeError::type_error(
+                "Iterator.concat item is not an object",
+            ));
         }
         let method = property_value_key(
             item.clone(),
@@ -59,10 +57,9 @@ pub(super) fn native_iterator_concat(
             crate::ValueView::Undefined | crate::ValueView::Null
         ) || !is_callable_value(&method)
         {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "TypeError: Iterator.concat item is not iterable".to_owned(),
-            });
+            return Err(RuntimeError::type_error(
+                "Iterator.concat item is not iterable",
+            ));
         }
         items.push((item, method));
     }
@@ -85,10 +82,9 @@ pub(super) use super::zip::{native_iterator_zip, native_iterator_zip_keyed};
 
 fn iterator_receiver(this_value: &Value, method: &str) -> Result<Value, RuntimeError> {
     if !matches!(this_value.view(), crate::ValueView::Object(_)) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: format!("TypeError: Iterator.prototype.{method} called on a non-object"),
-        });
+        return Err(RuntimeError::type_error_fmt(format_args!(
+            "Iterator.prototype.{method} called on a non-object"
+        )));
     }
     Ok(this_value.clone())
 }
@@ -112,17 +108,11 @@ pub(super) fn native_lazy_helper(
     let state = match kind {
         HelperKind::Map | HelperKind::Filter | HelperKind::FlatMap => {
             let iterator = iterator_receiver(&this_value, method)?;
-            let callback = argument_values
-                .first()
-                .cloned()
-                .unwrap_or(Value::undefined());
-            if !crate::function::is_callable_value(&callback) {
-                let err = RuntimeError {
-                    thrown: None,
-                    message: format!(
-                        "TypeError: Iterator.prototype.{method} callback is not a function"
-                    ),
-                };
+            let callback = arg(argument_values, 0);
+            if !is_callable_value(&callback) {
+                let err = RuntimeError::type_error_fmt(format_args!(
+                    "Iterator.prototype.{method} callback is not a function"
+                ));
                 return Err(iterator_close_on_throw(&iterator, err, env));
             }
             let next = property_value(iterator.clone(), "next", env)?;
@@ -151,21 +141,15 @@ pub(super) fn native_lazy_helper(
         }
         HelperKind::Take | HelperKind::Drop => {
             let iterator = iterator_receiver(&this_value, method)?;
-            let raw = argument_values
-                .first()
-                .cloned()
-                .unwrap_or(Value::undefined());
+            let raw = arg(argument_values, 0);
             let limit = match number_to_integer_or_infinity(raw, env) {
                 Ok(value) => value,
                 Err(err) => return Err(iterator_close_on_throw(&iterator, err, env)),
             };
             if limit.is_nan() || limit < 0.0 {
-                let err = RuntimeError {
-                    thrown: None,
-                    message: format!(
-                        "RangeError: Iterator.prototype.{method} argument must not be negative or NaN"
-                    ),
-                };
+                let err = RuntimeError::range_error_fmt(format_args!(
+                    "Iterator.prototype.{method} argument must not be negative or NaN"
+                ));
                 return Err(iterator_close_on_throw(&iterator, err, env));
             }
             let next = property_value(iterator.clone(), "next", env)?;
@@ -246,10 +230,9 @@ pub(super) fn native_helper_next(
         ));
     }
     if slots.executing.get() {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: iterator helper is already executing".to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "iterator helper is already executing",
+        ));
     }
     slots.executing.set(true);
     slots.started.set(true);
@@ -312,26 +295,6 @@ fn advance(
     }
 }
 
-fn is_object_value(value: &Value) -> bool {
-    match value.view() {
-        crate::ValueView::Object(object) => !symbol::is_symbol_primitive(object),
-        crate::ValueView::Array(_)
-        | crate::ValueView::Function(_)
-        | crate::ValueView::Map(_)
-        | crate::ValueView::Set(_)
-        | crate::ValueView::Proxy(_) => true,
-        _ => false,
-    }
-}
-
-fn is_callable_value(value: &Value) -> bool {
-    match value.view() {
-        crate::ValueView::Function(_) => true,
-        crate::ValueView::Proxy(proxy) => crate::proxy::proxy_is_callable(proxy),
-        _ => false,
-    }
-}
-
 fn advance_concat(
     slots: &Rc<IteratorHelperSlots>,
     env: &mut crate::context::Context<'_>,
@@ -362,11 +325,10 @@ fn advance_concat(
                 return Ok(None);
             };
             let iterator = call_function(method, iterable, Vec::new(), env, false)?;
-            if !is_object_value(&iterator) {
-                return Err(RuntimeError {
-                    thrown: None,
-                    message: "TypeError: Iterator.concat iterator is not an object".to_owned(),
-                });
+            if !is_object_like(&iterator) {
+                return Err(RuntimeError::type_error(
+                    "Iterator.concat iterator is not an object",
+                ));
             }
             let next = property_value(iterator.clone(), "next", env)?;
             if let IteratorHelperState::Concat { active, .. } = &mut *slots.state.borrow_mut() {
@@ -607,16 +569,12 @@ fn get_iterator_flattenable(
             | crate::ValueView::Map(_)
             | crate::ValueView::Set(_)
     ) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: flatMap callback must return an object".to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "flatMap callback must return an object",
+        ));
     }
     let Some(iterator_symbol) = symbol::iterator_symbol(env) else {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "iterator symbol is unavailable".to_owned(),
-        });
+        return Err(RuntimeError::msg("iterator symbol is unavailable"));
     };
     let method = property_value_key(value.clone(), &PropertyKey::Symbol(iterator_symbol), env)?;
     let iterator = if matches!(
@@ -624,7 +582,7 @@ fn get_iterator_flattenable(
         crate::ValueView::Undefined | crate::ValueView::Null
     ) {
         value
-    } else if crate::function::is_callable_value(&method) {
+    } else if is_callable_value(&method) {
         let iterator = call_function(method, value, Vec::new(), env, false)?;
         if !matches!(
             iterator.view(),
@@ -634,17 +592,15 @@ fn get_iterator_flattenable(
                 | crate::ValueView::Map(_)
                 | crate::ValueView::Set(_)
         ) {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "TypeError: iterator method must return an object".to_owned(),
-            });
+            return Err(RuntimeError::type_error(
+                "iterator method must return an object",
+            ));
         }
         iterator
     } else {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: flatMap mapper result is not iterable".to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "flatMap mapper result is not iterable",
+        ));
     };
     let next = property_value(iterator.clone(), "next", env)?;
     Ok((iterator, next))
@@ -663,10 +619,9 @@ pub(super) fn native_helper_return(
         return Err(not_a_helper());
     };
     if slots.executing.get() {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: iterator helper is already executing".to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "iterator helper is already executing",
+        ));
     }
     if !slots.done.get() {
         let started = slots.started.get();
@@ -735,8 +690,5 @@ fn close_helper_iterators(
 }
 
 fn not_a_helper() -> RuntimeError {
-    RuntimeError {
-        thrown: None,
-        message: "TypeError: method called on a non-iterator-helper object".to_owned(),
-    }
+    RuntimeError::type_error("method called on a non-iterator-helper object")
 }
