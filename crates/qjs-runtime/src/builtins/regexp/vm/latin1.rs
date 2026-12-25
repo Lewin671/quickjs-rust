@@ -25,6 +25,9 @@ pub(super) trait RegexpInput: Copy {
     fn len(self) -> usize;
     fn step_at(self, pos: usize) -> Option<(u32, usize)>;
     fn step_before(self, pos: usize) -> Option<(u32, usize)>;
+    /// Steps back one matched character from `pos > 0` without reading or bounds-checking
+    /// the byte on Latin-1 inputs.
+    fn step_back_pos(self, pos: usize) -> usize;
     fn match_char8(self, pos: usize, expected: u8) -> Option<usize>;
     fn match_char8_icase(self, pos: usize, expected_lower: u8) -> Option<usize>;
     fn match_literal_ascii(self, pos: usize, lit: &[u8], icase: bool) -> Option<usize>;
@@ -81,11 +84,7 @@ enum LookaroundResolve {
 
 #[cold]
 #[inline(never)]
-fn resolve_lookaround_match(
-    scratch: &mut RegexpScratch,
-    lookaround_depth: &mut u32,
-) -> LookaroundResolve {
-    *lookaround_depth -= 1;
+fn resolve_lookaround_match(scratch: &mut RegexpScratch) -> LookaroundResolve {
     while let Some(frame) = scratch.pop_bt() {
         match frame.kind() {
             FrameKind::LookaroundPos => {
@@ -106,6 +105,12 @@ fn resolve_lookaround_match(
         }
     }
     unreachable!("lookaround_depth > 0 requires matching lookaround frame")
+}
+
+#[cold]
+#[inline(never)]
+fn unwind_undo_cold(scratch: &mut RegexpScratch, target_len: usize) {
+    scratch.unwind_undo(target_len);
 }
 
 #[cold]
@@ -184,7 +189,8 @@ pub(super) fn exec_at<I: RegexpInput>(
                 if lookaround_depth == 0 {
                     return Ok(Some(pos));
                 }
-                match resolve_lookaround_match(scratch, &mut lookaround_depth) {
+                lookaround_depth -= 1;
+                match resolve_lookaround_match(scratch) {
                     LookaroundResolve::Resume {
                         pc: next_pc,
                         pos: next_pos,
@@ -276,8 +282,9 @@ pub(super) fn exec_at<I: RegexpInput>(
             }
             // LiteralAscii = 7
             7 => {
-                let off = usize::from(read_u16(code, pc));
-                let l = usize::from(read_u16(code, pc + 2));
+                let packed = read_u32(code, pc);
+                let off = (packed & 0xFFFF) as usize;
+                let l = (packed >> 16) as usize;
                 pc += 4;
                 match input.match_literal_ascii(pos, &ascii_literals[off..off + l], false) {
                     Some(next) => {
@@ -289,8 +296,9 @@ pub(super) fn exec_at<I: RegexpInput>(
             }
             // LiteralAsciiICase = 8
             8 => {
-                let off = usize::from(read_u16(code, pc));
-                let l = usize::from(read_u16(code, pc + 2));
+                let packed = read_u32(code, pc);
+                let off = (packed & 0xFFFF) as usize;
+                let l = (packed >> 16) as usize;
                 pc += 4;
                 match input.match_literal_ascii(pos, &ascii_literals[off..off + l], true) {
                     Some(next) => {
@@ -319,17 +327,23 @@ pub(super) fn exec_at<I: RegexpInput>(
                 }
                 None => true,
             },
-            // Class = 11 | Class32 = 33
-            11 | 33 => {
-                let idx = if op == 11 {
-                    let i = usize::from(read_u16(code, pc));
-                    pc += 2;
-                    i
+            // Class = 11
+            11 => {
+                let idx = usize::from(read_u16(code, pc));
+                pc += 2;
+                if let Some((cp, next)) = input.step_at(pos)
+                    && classes[idx].matches(cp)
+                {
+                    pos = next;
+                    false
                 } else {
-                    let i = read_u32(code, pc) as usize;
-                    pc += 4;
-                    i
-                };
+                    true
+                }
+            }
+            // Class32 = 33
+            33 => {
+                let idx = read_u32(code, pc) as usize;
+                pc += 4;
                 if let Some((cp, next)) = input.step_at(pos)
                     && classes[idx].matches(cp)
                 {
@@ -395,8 +409,9 @@ pub(super) fn exec_at<I: RegexpInput>(
             }
             // ResetCaptures = 21
             21 => {
-                let first = usize::from(read_u16(code, pc));
-                let last = usize::from(read_u16(code, pc + 2));
+                let packed = read_u32(code, pc);
+                let first = (packed & 0xFFFF) as usize;
+                let last = (packed >> 16) as usize;
                 pc += 4;
                 reset_captures(scratch, first, last)?;
                 false
@@ -655,24 +670,30 @@ pub(super) fn exec_at<I: RegexpInput>(
                     return Ok(None);
                 };
                 let frame = scratch.bt_stack[top_idx];
-                scratch.unwind_undo(frame.undo_len as usize);
+                // Fast path for Split (the dominant backtrack frame kind): pop
+                // directly without `has_atom_aux` check and BEFORE `unwind_undo`
+                // so LLVM keeps `bt_stack.len = top_idx` as a single store.
+                if frame.kind() == FrameKind::Split {
+                    scratch.bt_stack.truncate(top_idx);
+                    scratch.unwind_undo(frame.undo_len as usize);
+                    pc = frame.pc();
+                    pos = frame.pos as usize;
+                    break;
+                }
                 match frame.kind() {
-                    FrameKind::Split => {
-                        scratch.pop_bt();
-                        pc = frame.pc();
-                        pos = frame.pos as usize;
-                        break;
-                    }
+                    FrameKind::Split => unreachable!(),
                     FrameKind::GreedyAtom => {
-                        let (_, new_pos) = input
-                            .step_before(frame.pos as usize)
-                            .expect("greedy backtrack pos > 0");
+                        let new_pos = input.step_back_pos(frame.pos as usize);
                         let new_rem = scratch.top_atom_aux() - 1;
                         if new_rem == 0 {
-                            scratch.pop_bt();
+                            scratch.bt_stack.truncate(top_idx);
+                            scratch.atom_aux.pop();
                         } else {
                             scratch.bt_stack[top_idx].pos = new_pos as u32;
                             scratch.set_top_atom_aux(new_rem);
+                        }
+                        if scratch.undo_stack.len() > frame.undo_len as usize {
+                            unwind_undo_cold(scratch, frame.undo_len as usize);
                         }
                         pos = new_pos;
                         pc = frame.pc() + 12;
@@ -680,22 +701,22 @@ pub(super) fn exec_at<I: RegexpInput>(
                     }
                     FrameKind::GreedyCaptureAtom => {
                         let op_pc = frame.pc();
-                        let (_, new_pos) = input
-                            .step_before(frame.pos as usize)
-                            .expect("greedy backtrack pos > 0");
+                        let new_pos = input.step_back_pos(frame.pos as usize);
                         let new_rem = scratch.top_atom_aux() - 1;
                         if new_rem == 0 {
-                            scratch.pop_bt();
+                            scratch.bt_stack.truncate(top_idx);
+                            scratch.atom_aux.pop();
                         } else {
                             scratch.bt_stack[top_idx].pos = new_pos as u32;
                             scratch.set_top_atom_aux(new_rem);
                         }
+                        if scratch.undo_stack.len() > frame.undo_len as usize {
+                            unwind_undo_cold(scratch, frame.undo_len as usize);
+                        }
                         let group = usize::from(read_u16(code, op_pc + 1));
                         let min = read_u32(code, op_pc + 6);
                         if min + new_rem > 0 {
-                            let (_, cap_start) = input
-                                .step_before(new_pos)
-                                .expect("capture count > 0 implies new_pos > 0");
+                            let cap_start = input.step_back_pos(new_pos);
                             record_capture_pair(scratch, group, cap_start as u32, new_pos as u32)?;
                         }
                         pos = new_pos;
@@ -712,16 +733,24 @@ pub(super) fn exec_at<I: RegexpInput>(
                         {
                             let new_rem = I::dec_lazy_rem(scratch.top_atom_aux());
                             if new_rem == 0 {
-                                scratch.pop_bt();
+                                scratch.bt_stack.truncate(top_idx);
+                                scratch.atom_aux.pop();
                             } else {
                                 scratch.bt_stack[top_idx].pos = new_pos as u32;
                                 scratch.set_top_atom_aux(new_rem);
+                            }
+                            if scratch.undo_stack.len() > frame.undo_len as usize {
+                                unwind_undo_cold(scratch, frame.undo_len as usize);
                             }
                             pos = new_pos;
                             pc = op_pc + 12;
                             break;
                         } else {
-                            scratch.pop_bt();
+                            scratch.bt_stack.truncate(top_idx);
+                            scratch.atom_aux.pop();
+                            if scratch.undo_stack.len() > frame.undo_len as usize {
+                                unwind_undo_cold(scratch, frame.undo_len as usize);
+                            }
                         }
                     }
                     FrameKind::LazyCaptureAtom => {
@@ -735,25 +764,39 @@ pub(super) fn exec_at<I: RegexpInput>(
                         {
                             let new_rem = I::dec_lazy_rem(scratch.top_atom_aux());
                             if new_rem == 0 {
-                                scratch.pop_bt();
+                                scratch.bt_stack.truncate(top_idx);
+                                scratch.atom_aux.pop();
                             } else {
                                 scratch.bt_stack[top_idx].pos = new_pos as u32;
                                 scratch.set_top_atom_aux(new_rem);
+                            }
+                            if scratch.undo_stack.len() > frame.undo_len as usize {
+                                unwind_undo_cold(scratch, frame.undo_len as usize);
                             }
                             record_capture_pair(scratch, group, cur_pos as u32, new_pos as u32)?;
                             pos = new_pos;
                             pc = op_pc + 14;
                             break;
                         } else {
-                            scratch.pop_bt();
+                            scratch.bt_stack.truncate(top_idx);
+                            scratch.atom_aux.pop();
+                            if scratch.undo_stack.len() > frame.undo_len as usize {
+                                unwind_undo_cold(scratch, frame.undo_len as usize);
+                            }
                         }
                     }
                     FrameKind::LookaroundPos => {
-                        scratch.pop_bt();
+                        scratch.bt_stack.truncate(top_idx);
+                        if scratch.undo_stack.len() > frame.undo_len as usize {
+                            unwind_undo_cold(scratch, frame.undo_len as usize);
+                        }
                         lookaround_depth -= 1;
                     }
                     FrameKind::LookaroundNeg => {
-                        scratch.pop_bt();
+                        scratch.bt_stack.truncate(top_idx);
+                        if scratch.undo_stack.len() > frame.undo_len as usize {
+                            unwind_undo_cold(scratch, frame.undo_len as usize);
+                        }
                         lookaround_depth -= 1;
                         pc = frame.pc();
                         pos = frame.pos as usize;
@@ -787,6 +830,11 @@ impl RegexpInput for Latin1Input<'_> {
     fn step_before(self, pos: usize) -> Option<(u32, usize)> {
         let prev = pos.checked_sub(1)?;
         Some((u32::from(self.0[prev]), prev))
+    }
+
+    #[inline(always)]
+    fn step_back_pos(self, pos: usize) -> usize {
+        pos - 1
     }
 
     #[inline(always)]

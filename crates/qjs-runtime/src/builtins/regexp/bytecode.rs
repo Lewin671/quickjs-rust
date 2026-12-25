@@ -546,19 +546,19 @@ impl CompiledRegexp {
     }
 }
 
-#[inline]
+#[inline(always)]
 pub(crate) fn read_u16(code: &[u8], pc: usize) -> u16 {
-    u16::from_le_bytes([code[pc], code[pc + 1]])
+    u16::from_le_bytes(code[pc..pc + 2].try_into().expect("regexp bytecode u16"))
 }
 
-#[inline]
+#[inline(always)]
 pub(crate) fn read_u32(code: &[u8], pc: usize) -> u32 {
-    u32::from_le_bytes([code[pc], code[pc + 1], code[pc + 2], code[pc + 3]])
+    u32::from_le_bytes(code[pc..pc + 4].try_into().expect("regexp bytecode u32"))
 }
 
-#[inline]
+#[inline(always)]
 pub(crate) fn read_i32(code: &[u8], pc: usize) -> i32 {
-    i32::from_le_bytes([code[pc], code[pc + 1], code[pc + 2], code[pc + 3]])
+    i32::from_le_bytes(code[pc..pc + 4].try_into().expect("regexp bytecode i32"))
 }
 
 #[inline]

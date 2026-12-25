@@ -90,6 +90,13 @@ impl RegexpInput for WideInput<'_> {
     }
 
     #[inline(always)]
+    fn step_back_pos(self, pos: usize) -> usize {
+        step_before_wide(self.units, pos, self.unicode)
+            .expect("greedy backtrack pos > 0")
+            .1
+    }
+
+    #[inline(always)]
     fn match_char8(self, pos: usize, expected: u8) -> Option<usize> {
         (pos < self.units.len() && self.units[pos] == u16::from(expected)).then_some(pos + 1)
     }
