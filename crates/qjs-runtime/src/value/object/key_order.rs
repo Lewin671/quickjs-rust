@@ -23,6 +23,9 @@ impl ObjectRef {
             .collect()
     }
     pub(crate) fn own_property_names(&self) -> Vec<crate::JsString> {
+        if self.0.flag(super::flags::LAZY_BUILTINS) {
+            self.ensure_all_lazy_builtins();
+        }
         if !self.0.flag(super::flags::STRING_INDICES) {
             let store = self.0.properties.borrow();
             let mut out = Vec::with_capacity(store.len());
@@ -35,6 +38,9 @@ impl ObjectRef {
             .collect()
     }
     pub(crate) fn own_string_keys_with_enumerability(&self) -> Vec<(crate::JsString, bool)> {
+        if self.0.flag(super::flags::LAZY_BUILTINS) {
+            self.ensure_all_lazy_builtins();
+        }
         let virtual_len = if self.0.flag(super::flags::STRING_INDICES) {
             self.string_data().map_or(0, |text| text.len_units())
         } else {

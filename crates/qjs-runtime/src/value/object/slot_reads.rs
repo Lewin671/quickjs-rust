@@ -24,6 +24,9 @@ pub(crate) enum PolySharedMatch {
 
 impl ObjectRef {
     pub(crate) fn own_data_property_read(&self, key: &str) -> OwnDataPropertyRead {
+        if self.0.flag(super::flags::LAZY_BUILTINS) {
+            self.ensure_lazy_builtin_key(key);
+        }
         if self.0.flag(super::flags::MODULE_NAMESPACE) {
             return OwnDataPropertyRead::NeedsSlowPath;
         }
@@ -39,13 +42,20 @@ impl ObjectRef {
         &self,
         key: &crate::JsString,
     ) -> OwnDataPropertyRead {
-        const SPECIAL_MASK: u16 = super::flags::MODULE_NAMESPACE | super::flags::STRING_INDICES;
+        const SPECIAL_MASK: u16 = super::flags::MODULE_NAMESPACE
+            | super::flags::STRING_INDICES
+            | super::flags::LAZY_BUILTINS;
         let flags = self.0.flags.get();
         if (flags & SPECIAL_MASK) != 0 {
+            if (flags & super::flags::LAZY_BUILTINS) != 0 {
+                self.ensure_lazy_builtin_js_key(key);
+            }
             if (flags & super::flags::MODULE_NAMESPACE) != 0 {
                 return OwnDataPropertyRead::NeedsSlowPath;
             }
-            if let Some(property) = self.virtual_index_property_js(key) {
+            if (flags & super::flags::STRING_INDICES) != 0
+                && let Some(property) = self.virtual_index_property_js(key)
+            {
                 return OwnDataPropertyRead::Data(property.value);
             }
         }
@@ -78,6 +88,7 @@ impl ObjectRef {
         const SYMBOL_PRIMITIVE_BIT: u16 = 1 << 7;
         const DECLINE_MASK: u16 = super::flags::TYPED_ARRAY
             | super::flags::GLOBAL_PROMOTED
+            | super::flags::LAZY_BUILTINS
             | SYMBOL_PRIMITIVE_BIT
             | super::flags::MODULE_NAMESPACE;
         const FAST_ORDINARY_MASK: u16 = DECLINE_MASK | super::flags::STRING_INDICES;
@@ -165,6 +176,9 @@ impl ObjectRef {
         true
     }
     pub(crate) fn own_data_slot(&self, key: &str) -> Option<usize> {
+        if self.0.flag(super::flags::LAZY_BUILTINS) {
+            self.ensure_lazy_builtin_key(key);
+        }
         if self.0.flag(super::flags::MODULE_NAMESPACE) || self.virtual_index_property(key).is_some()
         {
             return None;
@@ -179,6 +193,9 @@ impl ObjectRef {
     }
     #[cfg(test)]
     pub(crate) fn layout_data_slot(&self, key: &str) -> Option<(Rc<Layout>, usize)> {
+        if self.0.flag(super::flags::LAZY_BUILTINS) {
+            self.ensure_lazy_builtin_key(key);
+        }
         if self.0.flag(super::flags::MODULE_NAMESPACE) || self.virtual_index_property(key).is_some()
         {
             return None;
@@ -618,7 +635,8 @@ impl ObjectRef {
             | super::flags::MODULE_NAMESPACE
             | super::flags::STRING_INDICES
             | SYMBOL_PRIMITIVE_BIT
-            | super::flags::GLOBAL_PROMOTED;
+            | super::flags::GLOBAL_PROMOTED
+            | super::flags::LAZY_BUILTINS;
         let res = (self.0.flags.get() & NON_ORDINARY_NAMED_MASK) == 0;
         debug_assert_eq!(res, self.named_kind() == Some(0));
         res
@@ -635,10 +653,28 @@ impl ObjectRef {
             | super::flags::TYPED_ARRAY
             | super::flags::MODULE_NAMESPACE
             | SYMBOL_PRIMITIVE_BIT
-            | super::flags::GLOBAL_PROMOTED;
+            | super::flags::GLOBAL_PROMOTED
+            | super::flags::LAZY_BUILTINS;
         let res = (self.0.flags.get() & NON_MEGA_READ_MASK) == 0;
         debug_assert_eq!(res, matches!(self.named_kind(), Some(0 | 3)));
         res
+    }
+
+    /// True when this object has ordinary named storage suitable for
+    /// `GlobalBindingCache` and promoted-global slot access (ignoring
+    /// `LAZY_BUILTINS` because those paths operate only on already-resolved
+    /// own slots and invalidate automatically when lazy realization changes
+    /// `globalThis`'s layout).
+    #[inline(always)]
+    pub(crate) fn is_ordinary_global_storage(&self) -> bool {
+        const SYMBOL_PRIMITIVE_BIT: u16 = 1 << 7;
+        const NON_ORDINARY_GLOBAL_MASK: u16 = super::flags::ARRAY_PROTOTYPE
+            | super::flags::TYPED_ARRAY
+            | super::flags::MODULE_NAMESPACE
+            | super::flags::STRING_INDICES
+            | SYMBOL_PRIMITIVE_BIT
+            | super::flags::GLOBAL_PROMOTED;
+        (self.0.flags.get() & NON_ORDINARY_GLOBAL_MASK) == 0
     }
 
     #[inline(always)]
@@ -646,6 +682,7 @@ impl ObjectRef {
         if self.is_module_namespace_exotic()
             || self.is_symbol_primitive()
             || self.is_global_promoted()
+            || self.has_lazy_builtins()
         {
             return None;
         }
@@ -664,7 +701,7 @@ impl ObjectRef {
     /// ordinary object with a shared layout, not currently promoted, and never
     /// used as a tracked prototype chain holder (`!has_prototype_mode()`).
     pub(crate) fn promotable_global_layout_id(&self) -> Option<u64> {
-        if self.named_kind() != Some(0) {
+        if !self.is_ordinary_global_storage() {
             return None;
         }
         let store = self.0.properties.borrow();
@@ -716,7 +753,13 @@ impl ObjectRef {
         extra_values: &[std::cell::Cell<u64>],
         regs: &mut [Value],
     ) -> bool {
-        if self.named_kind() != Some(0) {
+        if !self.is_ordinary_global_storage() {
+            return false;
+        }
+        // `RegOp::NewArray` runs inside unchecked `PROMOTED_GLOBALS` segments
+        // without exiting, so realize `Array` before locking `globalThis`'s
+        // layout for promotion.
+        if self.has_lazy_builtins() && self.ensure_lazy_array_for_promotion() {
             return false;
         }
         let store = self.0.properties.borrow();
@@ -825,6 +868,7 @@ fn read_computed_string_prop_proto_chain(
 ) -> Option<Value> {
     const PROTO_BLOCK_MASK: u16 = super::flags::TYPED_ARRAY
         | super::flags::GLOBAL_PROMOTED
+        | super::flags::LAZY_BUILTINS
         | super::flags::MODULE_NAMESPACE
         | super::flags::STRING_INDICES;
     let Some(crate::Prototype::Object(proto)) = store.prototype_ref() else {
@@ -871,6 +915,7 @@ fn read_computed_string_prop_deep_chain(
 ) -> Option<Value> {
     const PROTO_BLOCK_MASK: u16 = super::flags::TYPED_ARRAY
         | super::flags::GLOBAL_PROMOTED
+        | super::flags::LAZY_BUILTINS
         | super::flags::MODULE_NAMESPACE
         | super::flags::STRING_INDICES;
     for _ in 0..7 {

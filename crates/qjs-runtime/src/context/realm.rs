@@ -30,6 +30,7 @@ struct RealmFunctionIntrinsics {
     function_constructor: Option<Function>,
     throw_type_error: Option<Function>,
     array_proto_values: Option<Function>,
+    array_proto_to_string: Option<Function>,
     errors: [Option<super::intrinsics::ErrorIntrinsic>; 9],
     intrinsic_constructors: [Option<Function>; super::IntrinsicConstructor::COUNT],
     function_named_seeds: [Option<crate::value::layout::NamedStorage>; 16],
@@ -127,6 +128,17 @@ pub(crate) struct RealmState {
     array_species_revalidated_armed: Cell<bool>,
     array_species_unstable: Cell<bool>,
     array_species_revalidated: RefCell<ArraySpeciesPristineState>,
+    /// Weak self-handle set in `new_realm_sharing_atoms` so `&RealmState`
+    /// accessors can realize deferred Tier-B built-ins without an `Rc` cycle.
+    self_weak: OnceCell<std::rc::Weak<RealmState>>,
+    /// Bitmask of pending Tier-B built-in families (`LazyBuiltinFamily`).
+    pending_lazy_mask: Cell<u32>,
+    /// Set during `teardown_global_environment` so global lookups never
+    /// resurrect globals after drop while surviving closures can still realize
+    /// unrealized intrinsic prototypes.
+    global_teardown_done: Cell<bool>,
+    /// Active lazy built-in install mode: `0 = None`, `1 = Normal`, `2 = SuppressedGlobal`.
+    lazy_install_mode: Cell<u8>,
 }
 
 impl RealmState {
@@ -180,8 +192,24 @@ impl RealmState {
         match kind {
             P::Number => self.number_prototype(),
             P::String => self.string_prototype(),
-            P::Boolean => self.other_primitive_prototypes[0].get().cloned(),
-            P::BigInt => self.other_primitive_prototypes[1].get().cloned(),
+            P::Boolean => {
+                if let Some(proto) = self.other_primitive_prototypes[0].get() {
+                    return Some(proto.clone());
+                }
+                if let Some(family) = crate::builtins::lazy::family_for_primitive_intrinsic(kind) {
+                    self.ensure_lazy_family_unless_promoted(family);
+                }
+                self.other_primitive_prototypes[0].get().cloned()
+            }
+            P::BigInt => {
+                if let Some(proto) = self.other_primitive_prototypes[1].get() {
+                    return Some(proto.clone());
+                }
+                if let Some(family) = crate::builtins::lazy::family_for_primitive_intrinsic(kind) {
+                    self.ensure_lazy_family_unless_promoted(family);
+                }
+                self.other_primitive_prototypes[1].get().cloned()
+            }
             P::Symbol => self.other_primitive_prototypes[2].get().cloned(),
         }
     }
@@ -234,7 +262,153 @@ impl RealmState {
             array_species_revalidated_armed: Cell::new(false),
             array_species_unstable: Cell::new(false),
             array_species_revalidated: RefCell::new(ArraySpeciesPristineState::Unset),
+            self_weak: OnceCell::new(),
+            pending_lazy_mask: Cell::new(0),
+            global_teardown_done: Cell::new(false),
+            lazy_install_mode: Cell::new(0),
         }
+    }
+
+    /// Arms Tier-B lazy built-in realization for this realm and flags its
+    /// global object so property probes intercept unrealized built-in globals.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn arm_lazy_builtins(&self) {
+        self.pending_lazy_mask
+            .set(crate::builtins::lazy::LazyBuiltinFamily::ALL_MASK);
+        if let Some(global) = &self.global_this {
+            global.mark_lazy_builtins(true);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pending_lazy_mask(&self) -> u32 {
+        self.pending_lazy_mask.get()
+    }
+
+    #[inline(always)]
+    fn is_global_promoted_active(&self) -> bool {
+        self.global_this
+            .as_ref()
+            .is_some_and(ObjectRef::is_global_promoted)
+    }
+
+    /// Cold single entry point for lazy intrinsic getters: skips realization
+    /// while `PROMOTED_GLOBALS` locks `globalThis`'s layout so fast paths
+    /// gracefully exit and replay on the slow path.
+    #[cold]
+    #[inline(never)]
+    fn ensure_lazy_family_unless_promoted(&self, family: crate::builtins::lazy::LazyBuiltinFamily) {
+        if !self.is_global_promoted_active() {
+            self.ensure_lazy_family(family);
+        }
+    }
+
+    /// Realizes `family` (and its prerequisite, if any) at most once. Safe
+    /// against re-entrancy because the pending bit is cleared before running
+    /// the installer. When invoked after orphan global teardown, global writes
+    /// are suppressed so surviving closures obtain intrinsic prototypes without
+    /// resurrecting globals.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn ensure_lazy_family(&self, family: crate::builtins::lazy::LazyBuiltinFamily) {
+        let bit = family.bit();
+        if (self.pending_lazy_mask.get() & bit) == 0 {
+            return;
+        }
+        debug_assert!(
+            !self.is_global_promoted_active(),
+            "lazy built-in realization must not mutate globalThis while PROMOTED_GLOBALS is active"
+        );
+        if let Some(prereq) = family.prereq() {
+            self.ensure_lazy_family(prereq);
+        }
+        let current = self.pending_lazy_mask.get();
+        if (current & bit) == 0 {
+            return;
+        }
+        self.pending_lazy_mask.set(current & !bit);
+        let Some(realm) = self.self_weak.get().and_then(std::rc::Weak::upgrade) else {
+            return;
+        };
+        let Some(object_prototype) = self.object_prototype.get().cloned() else {
+            return;
+        };
+        let suppressed = self.global_teardown_done.get();
+        let global_this = if suppressed {
+            Value::undefined()
+        } else {
+            self.global_this().unwrap_or(Value::undefined())
+        };
+        let prev_mode = self
+            .lazy_install_mode
+            .replace(if suppressed { 2 } else { 1 });
+        let mut runtime = super::RuntimeServices::new_ephemeral_bootstrap(&realm);
+        let mut activation = super::ActivationContext::new(
+            super::CreationContext::root(realm),
+            super::ExecutionMode::Script,
+        );
+        {
+            let mut env = super::Context {
+                runtime: &mut runtime,
+                activation: (&mut activation).into(),
+                native: None,
+            };
+            crate::builtins::lazy::install_family(family, &mut env, &global_this, object_prototype);
+        }
+        self.lazy_install_mode.set(prev_mode);
+        if self.pending_lazy_mask.get() == 0
+            && let Some(global) = &self.global_this
+        {
+            global.mark_lazy_builtins(false);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn realize_all_lazy_families(&self) {
+        if self.pending_lazy_mask.get() == 0 || self.global_teardown_done.get() {
+            return;
+        }
+        for family in crate::builtins::lazy::LazyBuiltinFamily::ALL {
+            if (self.pending_lazy_mask.get() & family.bit()) != 0 {
+                self.ensure_lazy_family(family);
+            }
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn ensure_lazy_global_name(&self, name: &str) {
+        if self.pending_lazy_mask.get() != 0
+            && !self.global_teardown_done.get()
+            && self.lazy_install_mode.get() == 0
+        {
+            self.ensure_lazy_global_name_cold(name);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn ensure_lazy_global_name_cold(&self, name: &str) {
+        if let Some(family) = crate::builtins::lazy::family_for_global_name(name)
+            && (self.pending_lazy_mask.get() & family.bit()) != 0
+        {
+            self.ensure_lazy_family(family);
+        }
+    }
+
+    /// Realizes `LazyBuiltinFamily::Array` before entering a `PROMOTED_GLOBALS`
+    /// segment if it is still pending, returning `true` when realization
+    /// mutated `globalThis` so the caller refreshes its cached layout ID.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn ensure_lazy_array_if_pending(&self) -> bool {
+        let family = crate::builtins::lazy::LazyBuiltinFamily::Array;
+        if (self.pending_lazy_mask.get() & family.bit()) == 0 || self.global_teardown_done.get() {
+            return false;
+        }
+        self.ensure_lazy_family(family);
+        true
     }
 
     pub(crate) fn initialize_constructor_prototype(
@@ -259,6 +433,12 @@ impl RealmState {
         &self,
         kind: super::ConstructorIntrinsic,
     ) -> Option<ObjectRef> {
+        if let Some(proto) = self.constructors[kind.index()].get() {
+            return Some(proto.clone());
+        }
+        self.ensure_lazy_family_unless_promoted(
+            crate::builtins::lazy::family_for_constructor_intrinsic(kind),
+        );
         self.constructors[kind.index()].get().cloned()
     }
 
@@ -292,6 +472,12 @@ impl RealmState {
         &self,
         kind: super::RealmPrototypeIntrinsic,
     ) -> Option<ObjectRef> {
+        if let Some(proto) = self.realm_prototypes[kind.index()].get() {
+            return Some(proto.clone());
+        }
+        self.ensure_lazy_family_unless_promoted(crate::builtins::lazy::family_for_realm_prototype(
+            kind,
+        ));
         self.realm_prototypes[kind.index()].get().cloned()
     }
 
@@ -330,6 +516,14 @@ impl RealmState {
         &self,
         kind: super::IntrinsicConstructor,
     ) -> Option<Function> {
+        if let Some(ctor) =
+            self.function_intrinsics.borrow().intrinsic_constructors[kind.index()].clone()
+        {
+            return Some(ctor);
+        }
+        self.ensure_lazy_family_unless_promoted(
+            crate::builtins::lazy::family_for_intrinsic_constructor(kind),
+        );
         self.function_intrinsics.borrow().intrinsic_constructors[kind.index()].clone()
     }
 
@@ -365,7 +559,22 @@ impl RealmState {
     }
 
     pub(crate) fn array_proto_values(&self) -> Option<Function> {
+        if let Some(values) = self.function_intrinsics.borrow().array_proto_values.clone() {
+            return Some(values);
+        }
+        self.ensure_lazy_family_unless_promoted(crate::builtins::lazy::LazyBuiltinFamily::Array);
         self.function_intrinsics.borrow().array_proto_values.clone()
+    }
+
+    pub(crate) fn initialize_array_proto_to_string(&self, function: Function) {
+        self.function_intrinsics.borrow_mut().array_proto_to_string = Some(function);
+    }
+
+    pub(crate) fn array_proto_to_string(&self) -> Option<Function> {
+        self.function_intrinsics
+            .borrow()
+            .array_proto_to_string
+            .clone()
     }
 
     /// Resolves this realm's stable intrinsic default prototype for a
@@ -419,11 +628,26 @@ impl RealmState {
         );
     }
     pub(crate) fn error_prototype(&self, kind: super::ErrorKind) -> Option<ObjectRef> {
+        if let Some(proto) = self.function_intrinsics.borrow().errors[kind.index()]
+            .as_ref()
+            .map(|intrinsic| intrinsic.prototype.clone())
+        {
+            return Some(proto);
+        }
+        self.ensure_lazy_family_unless_promoted(crate::builtins::lazy::LazyBuiltinFamily::Error);
         self.function_intrinsics.borrow().errors[kind.index()]
             .as_ref()
             .map(|intrinsic| intrinsic.prototype.clone())
     }
+
     pub(crate) fn error_constructor(&self, kind: super::ErrorKind) -> Option<Function> {
+        if let Some(ctor) = self.function_intrinsics.borrow().errors[kind.index()]
+            .as_ref()
+            .map(|intrinsic| intrinsic.constructor.clone())
+        {
+            return Some(ctor);
+        }
+        self.ensure_lazy_family_unless_promoted(crate::builtins::lazy::LazyBuiltinFamily::Error);
         self.function_intrinsics.borrow().errors[kind.index()]
             .as_ref()
             .map(|intrinsic| intrinsic.constructor.clone())
@@ -537,6 +761,10 @@ impl RealmState {
     }
 
     pub(crate) fn number_prototype(&self) -> Option<ObjectRef> {
+        if let Some(proto) = self.number_prototype.get() {
+            return Some(proto.clone());
+        }
+        self.ensure_lazy_family_unless_promoted(crate::builtins::lazy::LazyBuiltinFamily::Number);
         self.number_prototype.get().cloned()
     }
 
@@ -557,6 +785,10 @@ impl RealmState {
     }
 
     pub(crate) fn array_prototype(&self) -> Option<ObjectRef> {
+        if let Some(proto) = self.array_prototype.get() {
+            return Some(proto.clone());
+        }
+        self.ensure_lazy_family_unless_promoted(crate::builtins::lazy::LazyBuiltinFamily::Array);
         self.array_prototype.get().cloned()
     }
 
@@ -566,6 +798,10 @@ impl RealmState {
     }
 
     pub(crate) fn string_prototype(&self) -> Option<ObjectRef> {
+        if let Some(proto) = self.string_prototype.get() {
+            return Some(proto.clone());
+        }
+        self.ensure_lazy_family_unless_promoted(crate::builtins::lazy::LazyBuiltinFamily::String);
         self.string_prototype.get().cloned()
     }
 
@@ -575,22 +811,51 @@ impl RealmState {
     }
 
     pub(crate) fn get_value(&self, name: &str) -> Option<Value> {
-        self.bindings.get(name)
+        if let Some(value) = self.bindings.get(name) {
+            return Some(value);
+        }
+        if self.pending_lazy_mask.get() != 0 && !self.global_teardown_done.get() {
+            self.ensure_lazy_global_name_cold(name);
+            return self.bindings.get(name);
+        }
+        None
     }
 
     pub(crate) fn contains(&self, name: &str) -> bool {
-        self.bindings.contains_key(name)
+        if self.bindings.contains_key(name) {
+            return true;
+        }
+        if self.pending_lazy_mask.get() != 0 && !self.global_teardown_done.get() {
+            self.ensure_lazy_global_name_cold(name);
+            return self.bindings.contains_key(name);
+        }
+        false
     }
 
     pub(crate) fn cell(&self, name: &str) -> Option<BindingCell> {
-        self.bindings.cell(name)
+        if let Some(cell) = self.bindings.cell(name) {
+            return Some(cell);
+        }
+        if self.pending_lazy_mask.get() != 0 && !self.global_teardown_done.get() {
+            self.ensure_lazy_global_name_cold(name);
+            return self.bindings.cell(name);
+        }
+        None
     }
 
     pub(crate) fn insert_value(&self, name: String, value: Value) -> Option<Value> {
-        self.bindings.insert(name, value)
+        match self.lazy_install_mode.get() {
+            2 => None,
+            1 => self.bindings.insert_lazy_builtin(name, value),
+            _ => {
+                self.ensure_lazy_global_name(&name);
+                self.bindings.insert(name, value)
+            }
+        }
     }
 
     pub(crate) fn remove_value(&self, name: &str) -> Option<Value> {
+        self.ensure_lazy_global_name(name);
         // Removed object routes may still be retained by closures or suspended
         // frames. Invalidate at this common boundary, including descriptor and
         // property deletion paths that do not call Context::remove_realm.
@@ -603,6 +868,10 @@ impl RealmState {
     }
 
     pub(crate) fn entry_or_insert_value(&self, name: String, value: Value) {
+        if self.lazy_install_mode.get() == 2 {
+            return;
+        }
+        self.ensure_lazy_global_name(&name);
         if !self.bindings.contains_key(&name) {
             self.bindings.insert(name, value);
         }
@@ -877,6 +1146,9 @@ impl RealmState {
             if let Some(values) = &intrinsics.array_proto_values {
                 visitor.visit_function(values);
             }
+            if let Some(to_string) = &intrinsics.array_proto_to_string {
+                visitor.visit_function(to_string);
+            }
             for error in intrinsics.errors.iter().flatten() {
                 visitor.visit_function(&error.constructor);
                 visitor.visit_object(&error.prototype);
@@ -900,10 +1172,12 @@ impl RealmState {
     /// keep their prototype chains and can still run against the torn-down
     /// realm.
     pub(crate) fn teardown_global_environment(&self, pending: &mut Vec<Value>) {
+        self.global_teardown_done.set(true);
         self.bindings.clear_and_invalidate(pending);
         self.global_object_addr.set(0);
         self.math_object_addr.set(0);
         if let Some(global) = &self.global_this {
+            global.mark_lazy_builtins(false);
             global.clear_own_properties_preserving_prototype(pending);
         }
         if let Ok(mut layouts) = self.arguments_layouts.try_borrow_mut() {
@@ -928,6 +1202,7 @@ impl RealmState {
     }
 
     pub(crate) fn clear_cycle_edges(&self, pending: &mut Vec<Value>) {
+        self.pending_lazy_mask.set(0);
         self.teardown_global_environment(pending);
         if let Ok(mut intrinsics) = self.function_intrinsics.try_borrow_mut() {
             *intrinsics = RealmFunctionIntrinsics::default();
@@ -958,6 +1233,7 @@ pub(crate) fn new_realm_sharing_atoms(
     atoms: AtomDomain,
 ) -> Realm {
     let realm = Rc::new(RealmState::new(bindings, atoms));
+    let _ = realm.self_weak.set(Rc::downgrade(&realm));
     realm.group.register(&realm);
     realm.atoms().gc().register_realm(&realm);
     realm

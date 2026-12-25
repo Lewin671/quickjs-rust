@@ -275,6 +275,10 @@ pub(crate) struct RuntimeServices {
     /// async body runs on its own detached `FrameStorage` (heap-backed so
     /// recursive `yield*` frames never carry `FrameStorage` on the Rust stack).
     pub(crate) saved_active_storages: Vec<crate::bytecode::frame_bank::FrameStorage>,
+    /// True for stack-scoped bootstrap facades used to realize lazy built-ins;
+    /// skips `live_services` accounting so realization never perturbs orphan
+    /// teardown or `ORPHANED_LIVE_GROUPS`.
+    ephemeral: bool,
 }
 impl RuntimeServices {
     #[inline(always)]
@@ -298,8 +302,32 @@ impl RuntimeServices {
             frame_stacks: crate::bytecode::frame_bank::StackPool::new(binding_debug.poisoning()),
             active_storage: crate::bytecode::frame_bank::FrameStorage::default(),
             saved_active_storages: Vec::new(),
+            ephemeral: false,
         }
     }
+
+    /// Ephemeral, zero-heap-allocation `RuntimeServices` shell for pure-Rust
+    /// lazy built-in installation. Does not touch `live_services` or trigger
+    /// orphan teardown on drop.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn new_ephemeral_bootstrap(realm: &Realm) -> Self {
+        let group = realm.group().clone();
+        let stack_policy = Rc::clone(group.stack_policy());
+        Self {
+            group,
+            stack_policy,
+            host: HostServices,
+            binding_debug: crate::binding::BindingDebug::capture(),
+            #[cfg(feature = "agents")]
+            agent: None,
+            frame_stacks: crate::bytecode::frame_bank::StackPool::new(false),
+            active_storage: crate::bytecode::frame_bank::FrameStorage::default(),
+            saved_active_storages: Vec::new(),
+            ephemeral: true,
+        }
+    }
+
     /// Explicit retention for the host EvalOutcome Clone API. Internal calls
     /// reborrow services; they cannot clone an execution facade.
     pub(crate) fn retain_host_root(&self) -> Self {
@@ -316,6 +344,7 @@ impl RuntimeServices {
             ),
             active_storage: crate::bytecode::frame_bank::FrameStorage::default(),
             saved_active_storages: Vec::new(),
+            ephemeral: false,
         }
     }
 }
@@ -327,7 +356,7 @@ impl Drop for RuntimeServices {
             storage.unwind();
             drop(storage);
         }
-        if self.group.decrement_live_services() == 0 {
+        if !self.ephemeral && self.group.decrement_live_services() == 0 {
             self.group.teardown_when_orphaned();
         }
     }

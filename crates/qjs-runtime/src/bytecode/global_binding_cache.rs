@@ -45,6 +45,7 @@ enum GlobalLoadEntry {
         realm_addr: usize,
         realm_generation: u64,
         prop_cache: NamedPropertyCache,
+        direct_slot: Option<(LayoutVersion, u32)>,
     },
 }
 
@@ -277,11 +278,13 @@ impl GlobalBindingCache {
                 realm_addr: cached_addr,
                 realm_generation: cached_gen,
                 prop_cache,
+                direct_slot,
             } => {
                 if *cached_addr != realm_addr || *cached_gen != realm_generation {
                     return false;
                 }
-                let Some(val) = Self::load_prop_cache_cold(realm, prop_cache) else {
+                let Some(val) = Self::load_prop_cache_cold(realm, prop_cache, direct_slot.as_ref())
+                else {
                     return false;
                 };
                 drop(state);
@@ -293,10 +296,25 @@ impl GlobalBindingCache {
 
     #[cold]
     #[inline(never)]
-    fn load_prop_cache_cold(realm: &Realm, prop_cache: &NamedPropertyCache) -> Option<Value> {
+    fn load_prop_cache_cold(
+        realm: &Realm,
+        prop_cache: &NamedPropertyCache,
+        direct_slot: Option<&(LayoutVersion, u32)>,
+    ) -> Option<Value> {
         let global_this = realm.global_object()?;
         if global_this.is_typed_array_exotic() {
             return None;
+        }
+        if let Some((version, slot)) = direct_slot {
+            if !global_this.is_ordinary_global_storage() {
+                return None;
+            }
+            return global_this.with_named(|store| {
+                store
+                    .matches_own_version(version)
+                    .then(|| store.load_guarded_data(*slot as usize))
+                    .flatten()
+            });
         }
         prop_cache.get(global_this)
     }
@@ -340,19 +358,24 @@ impl GlobalBindingCache {
                 realm_addr: cached_addr,
                 realm_generation: cached_gen,
                 prop_cache,
+                direct_slot,
             } => {
                 if *cached_addr != realm_addr || *cached_gen != realm_generation {
                     return None;
                 }
-                Self::load_prop_cache_number_cold(realm, prop_cache)
+                Self::load_prop_cache_number_cold(realm, prop_cache, direct_slot.as_ref())
             }
         }
     }
 
     #[cold]
     #[inline(never)]
-    fn load_prop_cache_number_cold(realm: &Realm, prop_cache: &NamedPropertyCache) -> Option<f64> {
-        match (Self::load_prop_cache_cold(realm, prop_cache)?).into_owned() {
+    fn load_prop_cache_number_cold(
+        realm: &Realm,
+        prop_cache: &NamedPropertyCache,
+        direct_slot: Option<&(LayoutVersion, u32)>,
+    ) -> Option<f64> {
+        match (Self::load_prop_cache_cold(realm, prop_cache, direct_slot)?).into_owned() {
             crate::ValueOwned::Number(n) => Some(n),
             _ => None,
         }
@@ -584,11 +607,12 @@ impl GlobalBindingCache {
                 realm_addr: cached_addr,
                 realm_generation: cached_gen,
                 prop_cache,
+                direct_slot,
             } => {
                 if *cached_addr != realm_addr || *cached_gen != realm_generation {
                     return None;
                 }
-                let val = Self::load_prop_cache_cold(realm, prop_cache)?;
+                let val = Self::load_prop_cache_cold(realm, prop_cache, direct_slot.as_ref())?;
                 Some(classify_borrowed_callee(&val))
             }
         }
@@ -607,7 +631,7 @@ impl GlobalBindingCache {
         self.state.borrow_mut().pinned_callee = None;
         let try_sync_fast_global_slot = |global_this: &crate::ObjectRef, allow_store_bit: bool| {
             if !realm.atoms().ic_policy().enabled
-                || global_this.named_kind() != Some(0)
+                || !global_this.is_ordinary_global_storage()
                 || self.key.eq_str("globalThis")
             {
                 return;
@@ -662,7 +686,24 @@ impl GlobalBindingCache {
                 return;
             }
             let prop_cache = NamedPropertyCache::default();
-            if !prop_cache.record_existing_data(global_this, &self.key, Some(realm.atoms())) {
+            let recorded =
+                prop_cache.record_existing_data(global_this, &self.key, Some(realm.atoms()));
+            let direct_slot = if recorded {
+                None
+            } else if global_this.is_ordinary_global_storage() {
+                global_this.with_named(|store| {
+                    let key = self.key.property_key_lease(store.domain())?;
+                    match store.probe_slot(&key) {
+                        crate::value::named::Probe::Data { slot, .. } => {
+                            Some((store.version(), slot))
+                        }
+                        _ => None,
+                    }
+                })
+            } else {
+                None
+            };
+            if !recorded && direct_slot.is_none() {
                 return;
             }
             try_sync_fast_global_slot(global_this, false);
@@ -670,6 +711,7 @@ impl GlobalBindingCache {
                 realm_addr,
                 realm_generation,
                 prop_cache,
+                direct_slot,
             }
         };
         self.state.borrow_mut().load = new_entry;
@@ -767,7 +809,7 @@ impl GlobalBindingCache {
                             *slot as usize,
                             n,
                         )
-                    } else if global_this.named_kind() == Some(0) {
+                    } else if global_this.is_ordinary_global_storage() {
                         global_this.with_named_mut(|store| {
                             store.matches_own_version(version)
                                 && store.overwrite_guarded_number(*slot as usize, n)
@@ -787,7 +829,7 @@ impl GlobalBindingCache {
                             *slot as usize,
                             &regs[src_reg as usize],
                         )
-                    } else if global_this.named_kind() == Some(0) {
+                    } else if global_this.is_ordinary_global_storage() {
                         let prop_copy = clone_local_value(&regs[src_reg as usize]);
                         global_this.with_named_mut(|store| {
                             store.matches_own_version(version)
@@ -986,7 +1028,7 @@ impl GlobalBindingCache {
                             *slot as usize,
                             n,
                         )
-                    } else if global_this.named_kind() == Some(0) {
+                    } else if global_this.is_ordinary_global_storage() {
                         global_this.with_named_mut(|store| {
                             store.matches_own_version(version)
                                 && store.overwrite_guarded_number(*slot as usize, n)
@@ -1007,7 +1049,7 @@ impl GlobalBindingCache {
                         *slot as usize,
                         &value,
                     )
-                } else if global_this.named_kind() == Some(0) {
+                } else if global_this.is_ordinary_global_storage() {
                     let prop_copy = clone_local_value(&value);
                     global_this.with_named_mut(|store| {
                         store.matches_own_version(version)
@@ -1081,7 +1123,7 @@ impl GlobalBindingCache {
                         *slot as usize,
                         next,
                     )
-                } else if global_this.named_kind() == Some(0) {
+                } else if global_this.is_ordinary_global_storage() {
                     global_this.with_named_mut(|store| {
                         store.matches_own_version(version)
                             && store.overwrite_guarded_number(*slot as usize, next)
@@ -1349,7 +1391,7 @@ impl GlobalBindingCache {
                 let Some(global_this) = realm.global_object() else {
                     return;
                 };
-                if global_this.named_kind() != Some(0) {
+                if !global_this.is_ordinary_global_storage() {
                     return;
                 }
                 let Some((version, layout_id, slot)) = global_this.with_named_mut(|store| {
@@ -1692,7 +1734,7 @@ mod tests {
         //    `GlobalLoadEntry::GlobalObjectProp`, and hits `load_prop_cache_cold`.
         assert_eq!(
             realm.eval(
-                "for (let i = 0; i < 70; i++) globalThis['extraDict_' + i] = i;\
+                "for (let i = 0; i < 130; i++) globalThis['extraDict_' + i] = i;\
                  Object.defineProperty(globalThis, 'defProp', { value: 99, configurable: true, writable: true });"
             ),
             Ok(Value::object(global_obj.clone()))

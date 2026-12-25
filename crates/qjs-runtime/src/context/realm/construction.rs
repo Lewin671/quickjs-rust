@@ -36,7 +36,7 @@ impl RealmState {
     }
 
     pub(crate) fn array_named_seed(&self) -> Rc<crate::value::layout::NamedStorage> {
-        let Some(prototype) = self.array_prototype.get() else {
+        let Some(prototype) = self.array_prototype() else {
             // Bootstrap arrays keep the explicit null edge; do not poison the final seed.
             return Rc::new(crate::value::layout::NamedStorage::new(
                 self.property_owner.domain(),
@@ -48,7 +48,7 @@ impl RealmState {
             .get_or_init(|| {
                 Rc::new(crate::value::layout::NamedStorage::new(
                     self.property_owner.domain(),
-                    Some(crate::Prototype::Object(prototype.clone())),
+                    Some(crate::Prototype::Object(prototype)),
                     4,
                 ))
             })

@@ -132,7 +132,9 @@ const AGENT_GLOBALS: &[BuiltinMethod] = &[
     BuiltinMethod::new("__quickjsRustAgentLeaving", 0, NativeFunction::AgentLeaving),
 ];
 
-pub(super) fn install_globals(env: &mut crate::context::Context<'_>, global_this: &Value) {
+/// Installs Tier-A core global value properties (`NaN`, `Infinity`,
+/// `undefined`, `globalThis`) eagerly on realm creation.
+pub(crate) fn install_core_globals(env: &mut crate::context::Context<'_>, global_this: &Value) {
     install_global_props_and_functions(
         env,
         global_this,
@@ -141,8 +143,17 @@ pub(super) fn install_globals(env: &mut crate::context::Context<'_>, global_this
             "globalThis",
             Property::data(global_this.clone(), false, true, true),
         )],
-        GLOBAL_FUNCTIONS,
+        &[],
     );
+}
+
+/// Installs the Tier-B global functions (`isFinite`, `isNaN`, URI codecs,
+/// `eval`, `print`, `escape`, `unescape`) on first demand.
+pub(crate) fn install_global_functions_lazy(
+    env: &mut crate::context::Context<'_>,
+    global_this: &Value,
+) {
+    install_global_functions(env, global_this, GLOBAL_FUNCTIONS);
 }
 
 /// Installs the non-standard `__quickjsRust*` Test262 host hooks on `global_this`.

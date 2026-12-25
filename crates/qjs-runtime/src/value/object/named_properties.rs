@@ -19,6 +19,9 @@ impl ObjectRef {
         drop(store);
     }
     pub(crate) fn set(&self, key: String, value: Value) {
+        if self.0.flag(super::flags::LAZY_BUILTINS) {
+            self.ensure_lazy_builtin_key(&key);
+        }
         if self.virtual_index_property(&key).is_some() {
             return;
         }
@@ -28,6 +31,9 @@ impl ObjectRef {
     }
     #[cfg(test)]
     pub(crate) fn set_shared_key(&self, key: Rc<str>, value: Value) {
+        if self.0.flag(super::flags::LAZY_BUILTINS) {
+            self.ensure_lazy_builtin_key(&key);
+        }
         if self.virtual_index_property(&key).is_some() {
             return;
         }
@@ -36,6 +42,9 @@ impl ObjectRef {
         self.set_lease(&lease, value);
     }
     pub(crate) fn set_js_string(&self, key: &crate::JsString, value: Value) {
+        if self.0.flag(super::flags::LAZY_BUILTINS) {
+            self.ensure_lazy_builtin_js_key(key);
+        }
         if self.virtual_index_property_js(key).is_some() {
             return;
         }
@@ -68,7 +77,11 @@ impl ObjectRef {
         };
         lookup.define(property);
     }
+    #[inline(never)]
     pub(crate) fn define_property(&self, key: String, property: Property) {
+        if self.0.flag(super::flags::LAZY_BUILTINS) {
+            self.ensure_lazy_builtin_key(&key);
+        }
         let lease = self
             .domain()
             .find(&key)
@@ -76,11 +89,17 @@ impl ObjectRef {
         self.define_key(&lease, property);
     }
     pub(crate) fn define_js_property(&self, key: &crate::JsString, property: Property) {
+        if self.0.flag(super::flags::LAZY_BUILTINS) {
+            self.ensure_lazy_builtin_js_key(key);
+        }
         let domain = self.domain();
         let lease = key.intern_property_key_lease(&domain);
         self.define_key(&lease, property);
     }
     pub(crate) fn define_shared_property(&self, key: Rc<str>, property: Property) {
+        if self.0.flag(super::flags::LAZY_BUILTINS) {
+            self.ensure_lazy_builtin_key(&key);
+        }
         let lease = self
             .domain()
             .find(&key)
@@ -94,6 +113,8 @@ impl ObjectRef {
             .unwrap_or_else(|| self.domain().intern_symbol(&symbol));
         self.define_key(&lease, property);
     }
+    #[cold]
+    #[inline(never)]
     pub(crate) fn define_non_enumerable(&self, key: String, value: Value) {
         self.define_property(key, Property::non_enumerable(value));
     }
@@ -110,6 +131,9 @@ impl ObjectRef {
         self.0.flag(super::flags::EXTENSIBLE)
     }
     pub(crate) fn prevent_extensions(&self) {
+        if self.0.flag(super::flags::LAZY_BUILTINS) {
+            self.ensure_all_lazy_builtins();
+        }
         self.0.set_flag(super::flags::EXTENSIBLE, false);
     }
     pub(crate) fn seal(&self) {
@@ -121,28 +145,39 @@ impl ObjectRef {
         self.0.properties.borrow_mut().transform_descriptors(true);
     }
     pub(crate) fn is_sealed(&self) -> bool {
-        !self.is_extensible()
-            && self
-                .0
-                .properties
-                .borrow()
-                .descriptors()
-                .all(|p| !p.configurable)
+        if self.is_extensible() {
+            return false;
+        }
+        if self.0.flag(super::flags::LAZY_BUILTINS) {
+            self.ensure_all_lazy_builtins();
+        }
+        self.0
+            .properties
+            .borrow()
+            .descriptors()
+            .all(|p| !p.configurable)
     }
     pub(crate) fn is_frozen(&self) -> bool {
-        !self.is_extensible()
-            && self
-                .0
-                .properties
-                .borrow()
-                .descriptors()
-                .all(|p| !p.configurable && !p.writable)
+        if self.is_extensible() {
+            return false;
+        }
+        if self.0.flag(super::flags::LAZY_BUILTINS) {
+            self.ensure_all_lazy_builtins();
+        }
+        self.0
+            .properties
+            .borrow()
+            .descriptors()
+            .all(|p| !p.configurable && !p.writable)
     }
     pub(crate) fn append_string_property(
         &self,
         key: &str,
         suffix: &crate::JsString,
     ) -> Option<Value> {
+        if self.0.flag(super::flags::LAZY_BUILTINS) {
+            self.ensure_lazy_builtin_key(key);
+        }
         if self.0.flag(super::flags::STRING_INDICES) && self.virtual_index_property(key).is_some() {
             return None;
         }
@@ -156,6 +191,9 @@ impl ObjectRef {
         Some(result)
     }
     pub(crate) fn own_property(&self, key: &str) -> Option<Property> {
+        if self.0.flag(super::flags::LAZY_BUILTINS) {
+            self.ensure_lazy_builtin_key(key);
+        }
         let mut property = if self.0.flag(super::flags::STRING_INDICES) {
             self.virtual_index_property(key)
                 .or_else(|| self.0.properties.borrow().get_text(key))
@@ -174,6 +212,9 @@ impl ObjectRef {
         Some(property)
     }
     pub(crate) fn own_property_js(&self, key: &crate::JsString) -> Option<Property> {
+        if self.0.flag(super::flags::LAZY_BUILTINS) {
+            self.ensure_lazy_builtin_js_key(key);
+        }
         let mut property = if self.0.flag(super::flags::STRING_INDICES) {
             self.virtual_index_property_js(key)
                 .or_else(|| self.0.properties.borrow().get_js_string(key))
@@ -211,6 +252,9 @@ impl ObjectRef {
         value: &Value,
         guard: impl FnOnce(&Value) -> bool,
     ) -> OwnDataPropertyWrite {
+        if self.0.flag(super::flags::LAZY_BUILTINS) {
+            self.ensure_lazy_builtin_key(key);
+        }
         if self.0.flag(super::flags::MODULE_NAMESPACE) || self.is_array_prototype_exotic() {
             return OwnDataPropertyWrite::NeedsSlowPath;
         }
@@ -228,6 +272,9 @@ impl ObjectRef {
         value: &Value,
         guard: impl FnOnce(&Value) -> bool,
     ) -> OwnDataPropertyWrite {
+        if self.0.flag(super::flags::LAZY_BUILTINS) {
+            self.ensure_lazy_builtin_js_key(key);
+        }
         if self.0.flag(super::flags::MODULE_NAMESPACE) || self.is_array_prototype_exotic() {
             return OwnDataPropertyWrite::NeedsSlowPath;
         }
@@ -262,6 +309,9 @@ impl ObjectRef {
         true
     }
     pub(crate) fn delete_own_property(&self, key: &str) -> bool {
+        if self.0.flag(super::flags::LAZY_BUILTINS) {
+            self.ensure_lazy_builtin_key(key);
+        }
         if self.0.flag(super::flags::STRING_INDICES) && self.virtual_index_property(key).is_some() {
             return false;
         }
@@ -271,6 +321,9 @@ impl ObjectRef {
         self.delete_key(&lease)
     }
     pub(crate) fn delete_own_property_js(&self, key: &crate::JsString) -> bool {
+        if self.0.flag(super::flags::LAZY_BUILTINS) {
+            self.ensure_lazy_builtin_js_key(key);
+        }
         if self.0.flag(super::flags::STRING_INDICES)
             && self.virtual_index_property_js(key).is_some()
         {

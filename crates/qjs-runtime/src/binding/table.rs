@@ -135,6 +135,24 @@ impl DynamicBindings {
         None
     }
 
+    /// Inserts a lazily-realized Tier-B built-in `ObjectStorage` binding
+    /// without advancing `generation`.
+    ///
+    /// Soundness: every read/probe of a lazy built-in name realizes its family
+    /// before observing absence or populating any cache, and existing lexical
+    /// bindings are preserved (`publish_object_value` declines `Lexical`), so
+    /// no live cell route or `realm_binding_generation` guard is invalidated.
+    pub(crate) fn insert_lazy_builtin(&self, name: String, value: Value) -> Option<Value> {
+        let mut map = self.0.map.borrow_mut();
+        if let Some(binding) = map.get(&name) {
+            let previous = binding.value_if_initialized();
+            binding.publish_object_value(value);
+            return previous;
+        }
+        map.insert(name.clone(), BindingCell::new_object_storage(name, value));
+        None
+    }
+
     pub(crate) fn insert_cell(&self, name: String, upvalue: BindingCell) {
         self.mapping_mut().insert(name, upvalue);
     }

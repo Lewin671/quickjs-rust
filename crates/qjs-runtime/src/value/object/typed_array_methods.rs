@@ -84,16 +84,73 @@ impl ObjectRef {
         self.0.flag(super::flags::GLOBAL_OBJECT)
     }
 
+    #[inline(always)]
+    pub(crate) fn mark_lazy_builtins(&self, enabled: bool) {
+        self.0.set_flag(super::flags::LAZY_BUILTINS, enabled);
+    }
+
+    #[inline(always)]
+    pub(crate) fn has_lazy_builtins(&self) -> bool {
+        self.0.flag(super::flags::LAZY_BUILTINS)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn lazy_global_realm(&self) -> Option<crate::context::Realm> {
+        let group = self.domain().runtime_group().borrow().upgrade()?;
+        crate::context::RuntimeGroup::from_state(group).global_realm(self)
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(super) fn ensure_lazy_builtin_key(&self, key: &str) {
+        let Some(family) = crate::builtins::lazy::family_for_global_name(key) else {
+            return;
+        };
+        if let Some(realm) = self.lazy_global_realm() {
+            realm.ensure_lazy_family(family);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(super) fn ensure_lazy_builtin_js_key(&self, key: &crate::JsString) {
+        if let Some(ascii) = key.as_ascii() {
+            self.ensure_lazy_builtin_key(ascii);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(super) fn ensure_all_lazy_builtins(&self) {
+        if let Some(realm) = self.lazy_global_realm() {
+            realm.realize_all_lazy_families();
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(super) fn ensure_lazy_array_for_promotion(&self) -> bool {
+        self.lazy_global_realm()
+            .is_some_and(|realm| realm.ensure_lazy_array_if_pending())
+    }
+
     /// True when inline object property ICs must decline this receiver
-    /// (`TYPED_ARRAY` exotic indexing or temporarily promoted `globalThis`).
+    /// (`TYPED_ARRAY` exotic indexing, temporarily promoted `globalThis`, or
+    /// `globalThis` with pending lazy built-ins).
     #[inline(always)]
     pub(crate) fn blocks_inline_object_props(&self) -> bool {
-        (self.0.flags.get() & (super::flags::TYPED_ARRAY | super::flags::GLOBAL_PROMOTED)) != 0
+        (self.0.flags.get()
+            & (super::flags::TYPED_ARRAY
+                | super::flags::GLOBAL_PROMOTED
+                | super::flags::LAZY_BUILTINS))
+            != 0
     }
 
     /// True when inline object property read ICs must decline this receiver
-    /// (`TYPED_ARRAY`, temporarily promoted `globalThis`, or primitive Symbol)
-    /// in a single 16-bit flag load and bitmask test.
+    /// (`TYPED_ARRAY`, temporarily promoted `globalThis`, pending lazy
+    /// built-ins, or primitive Symbol) in a single 16-bit flag load and
+    /// bitmask test.
     #[inline(always)]
     pub(crate) fn blocks_inline_object_read(&self) -> bool {
         const SYMBOL_PRIMITIVE_BIT: u16 = 1 << 7;
@@ -102,7 +159,10 @@ impl ObjectRef {
             (self.0.flags.get() & SYMBOL_PRIMITIVE_BIT) != 0
         );
         (self.0.flags.get()
-            & (super::flags::TYPED_ARRAY | super::flags::GLOBAL_PROMOTED | SYMBOL_PRIMITIVE_BIT))
+            & (super::flags::TYPED_ARRAY
+                | super::flags::GLOBAL_PROMOTED
+                | super::flags::LAZY_BUILTINS
+                | SYMBOL_PRIMITIVE_BIT))
             != 0
     }
 

@@ -555,6 +555,10 @@ mod flags {
     /// (`RealmState::new`). Allows inline property write paths and write ICs
     /// to decline global objects in one flag check without chasing `Realm`.
     pub(super) const GLOBAL_OBJECT: u16 = 1 << 11;
+    /// Set on `globalThis` while the realm still has unrealized Tier-B lazy
+    /// built-in globals. Cleared automatically once all families are realized
+    /// or on global teardown.
+    pub(super) const LAZY_BUILTINS: u16 = 1 << 12;
     pub(super) const ORPHAN_SWEEP: u16 = 1 << 15;
 }
 
@@ -937,7 +941,20 @@ impl ObjectRef {
     }
 
     fn refresh_named_flavor(&self) {
-        let flavor = self.named_kind().map(u16::from).unwrap_or(9);
+        let flavor = if self.is_module_namespace_exotic()
+            || self.is_symbol_primitive()
+            || self.is_global_promoted()
+        {
+            9
+        } else if self.is_typed_array_exotic() {
+            1
+        } else if self.is_array_prototype_exotic() {
+            2
+        } else if self.0.flag(flags::STRING_INDICES) {
+            3
+        } else {
+            0
+        };
         self.0.properties.borrow_mut().set_flavor(flavor);
     }
     pub(crate) fn domain(&self) -> crate::property::atom::AtomDomain {
@@ -1029,9 +1046,14 @@ impl ObjectRef {
         self.0.flag(flags::MODULE_NAMESPACE)
     }
 
+    /// True when the object has virtual own string keys not materialized in
+    /// `NamedStore` (`String` wrapper indices or pending Tier-B lazy built-in
+    /// globals). Sole caller (`vm_props::is_fast_enumerable_ordinary`) uses
+    /// this to decline direct `NamedStore` enumeration so `for..in` observes
+    /// full shadowing.
     #[inline(always)]
     pub(crate) fn has_string_indices(&self) -> bool {
-        self.0.flag(flags::STRING_INDICES)
+        self.0.flag(flags::STRING_INDICES | flags::LAZY_BUILTINS)
     }
 
     #[inline]
@@ -1050,6 +1072,9 @@ impl ObjectRef {
     /// callers check for it first.
     #[inline]
     pub(crate) fn own_property_enumerable_js(&self, key: &crate::JsString) -> Option<bool> {
+        if self.0.flag(flags::LAZY_BUILTINS) {
+            self.ensure_lazy_builtin_js_key(key);
+        }
         if self.0.flag(flags::STRING_INDICES) && self.virtual_index_property_js(key).is_some() {
             return Some(true);
         }
@@ -1362,7 +1387,11 @@ impl ObjectRef {
         }
     }
 
+    #[inline(never)]
     pub(crate) fn define_property_str(&self, key: &str, property: Property) {
+        if self.0.flag(flags::LAZY_BUILTINS) {
+            self.ensure_lazy_builtin_key(key);
+        }
         let domain = self.domain();
         let lease = domain.find(key).unwrap_or_else(|| domain.intern(key));
         let mut store = self.0.properties.borrow_mut();
