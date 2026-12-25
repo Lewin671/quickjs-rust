@@ -130,7 +130,7 @@ fn reset_captures(
     Ok(())
 }
 
-#[inline(never)]
+#[inline]
 fn record_capture_pair(
     scratch: &mut RegexpScratch,
     group: usize,
@@ -149,11 +149,6 @@ fn record_capture_pair(
         scratch.captures[s + 1] = new_e;
     }
     Ok(())
-}
-
-#[inline(never)]
-fn unwind_undo_slow(scratch: &mut RegexpScratch, target_len: usize) {
-    scratch.unwind_undo(target_len);
 }
 
 // ---------------------------------------------------------------------------
@@ -210,23 +205,32 @@ pub(super) fn exec_at<I: RegexpInput>(
                 }
                 false
             }
-            // SplitNextFirst = 2 | SplitJumpFirst = 3
-            2 | 3 => {
+            // SplitNextFirst = 2
+            2 => {
                 let rel = read_i32(code, pc);
                 let next_pc = pc + 4;
                 let target = next_pc.wrapping_add_signed(rel as isize);
-                let (push_pc, go_pc) = if op == 2 {
-                    (target, next_pc)
-                } else {
-                    (next_pc, target)
-                };
                 scratch.push_bt(BacktrackFrame::new(
                     FrameKind::Split,
-                    push_pc,
+                    target,
                     pos,
                     scratch.undo_stack.len(),
                 ))?;
-                pc = go_pc;
+                pc = next_pc;
+                false
+            }
+            // SplitJumpFirst = 3
+            3 => {
+                let rel = read_i32(code, pc);
+                let next_pc = pc + 4;
+                let target = next_pc.wrapping_add_signed(rel as isize);
+                scratch.push_bt(BacktrackFrame::new(
+                    FrameKind::Split,
+                    next_pc,
+                    pos,
+                    scratch.undo_stack.len(),
+                ))?;
+                pc = target;
                 false
             }
             // Char8 = 4
@@ -270,12 +274,25 @@ pub(super) fn exec_at<I: RegexpInput>(
                     true
                 }
             }
-            // LiteralAscii = 7 | LiteralAsciiICase = 8
-            7 | 8 => {
+            // LiteralAscii = 7
+            7 => {
                 let off = usize::from(read_u16(code, pc));
                 let l = usize::from(read_u16(code, pc + 2));
                 pc += 4;
-                match input.match_literal_ascii(pos, &ascii_literals[off..off + l], op == 8) {
+                match input.match_literal_ascii(pos, &ascii_literals[off..off + l], false) {
+                    Some(next) => {
+                        pos = next;
+                        false
+                    }
+                    None => true,
+                }
+            }
+            // LiteralAsciiICase = 8
+            8 => {
+                let off = usize::from(read_u16(code, pc));
+                let l = usize::from(read_u16(code, pc + 2));
+                pc += 4;
+                match input.match_literal_ascii(pos, &ascii_literals[off..off + l], true) {
                     Some(next) => {
                         pos = next;
                         false
@@ -352,9 +369,21 @@ pub(super) fn exec_at<I: RegexpInput>(
                     .is_some_and(|(cp, _)| is_word_char(cp, ignore_case, unicode));
                 (before != after) == (op == 18)
             }
-            // SaveStart = 19 | SaveEnd = 20
-            19 | 20 => {
-                let slot = usize::from(read_u16(code, pc)) * 2 + usize::from(op == 20);
+            // SaveStart = 19
+            19 => {
+                let slot = usize::from(read_u16(code, pc)) * 2;
+                pc += 2;
+                let new_val = pos as u32;
+                let old = scratch.captures[slot];
+                if old != new_val {
+                    scratch.push_undo_capture(slot, old)?;
+                    scratch.captures[slot] = new_val;
+                }
+                false
+            }
+            // SaveEnd = 20
+            20 => {
+                let slot = usize::from(read_u16(code, pc)) * 2 + 1;
                 pc += 2;
                 let new_val = pos as u32;
                 let old = scratch.captures[slot];
@@ -437,32 +466,55 @@ pub(super) fn exec_at<I: RegexpInput>(
                 scratch.push_undo_reg_pop(saved)?;
                 saved == pos as u32
             }
-            // RepeatAtomGreedy = 29 | RepeatAtomLazy = 30
-            29 | 30 => {
-                let greedy = op == 29;
+            // RepeatAtomGreedy = 29
+            29 => {
                 let op_pc = pc - 1;
                 let atom = SimpleRepeatAtom::from_byte(code[pc]);
                 let arg = read_u16(code, pc + 1);
                 let min = read_u32(code, pc + 3) as usize;
                 let max_raw = read_u32(code, pc + 7);
                 pc += 11;
-                if let Some((new_pos, _, _, aux)) =
-                    input.scan_atom(pos, min, max_raw, greedy, atom, arg, classes)
+                if let Some((new_pos, _, _, extra)) =
+                    input.scan_atom(pos, min, max_raw, true, atom, arg, classes)
                 {
                     pos = new_pos;
-                    if aux > 0 {
+                    if extra > 0 {
                         scratch.push_bt_atom(
                             BacktrackFrame::new(
-                                if greedy {
-                                    FrameKind::GreedyAtom
-                                } else {
-                                    FrameKind::LazyAtom
-                                },
+                                FrameKind::GreedyAtom,
                                 op_pc,
                                 pos,
                                 scratch.undo_stack.len(),
                             ),
-                            aux,
+                            extra,
+                        )?;
+                    }
+                    false
+                } else {
+                    true
+                }
+            }
+            // RepeatAtomLazy = 30
+            30 => {
+                let op_pc = pc - 1;
+                let atom = SimpleRepeatAtom::from_byte(code[pc]);
+                let arg = read_u16(code, pc + 1);
+                let min = read_u32(code, pc + 3) as usize;
+                let max_raw = read_u32(code, pc + 7);
+                pc += 11;
+                if let Some((new_pos, _, _, remaining)) =
+                    input.scan_atom(pos, min, max_raw, false, atom, arg, classes)
+                {
+                    pos = new_pos;
+                    if remaining > 0 {
+                        scratch.push_bt_atom(
+                            BacktrackFrame::new(
+                                FrameKind::LazyAtom,
+                                op_pc,
+                                pos,
+                                scratch.undo_stack.len(),
+                            ),
+                            remaining,
                         )?;
                     }
                     false
@@ -603,10 +655,7 @@ pub(super) fn exec_at<I: RegexpInput>(
                     return Ok(None);
                 };
                 let frame = scratch.bt_stack[top_idx];
-                let undo_target = frame.undo_len as usize;
-                if scratch.undo_stack.len() > undo_target {
-                    unwind_undo_slow(scratch, undo_target);
-                }
+                scratch.unwind_undo(frame.undo_len as usize);
                 match frame.kind() {
                     FrameKind::Split => {
                         scratch.pop_bt();
@@ -614,8 +663,22 @@ pub(super) fn exec_at<I: RegexpInput>(
                         pos = frame.pos as usize;
                         break;
                     }
-                    FrameKind::GreedyAtom | FrameKind::GreedyCaptureAtom => {
-                        let is_capture = frame.kind() == FrameKind::GreedyCaptureAtom;
+                    FrameKind::GreedyAtom => {
+                        let (_, new_pos) = input
+                            .step_before(frame.pos as usize)
+                            .expect("greedy backtrack pos > 0");
+                        let new_rem = scratch.top_atom_aux() - 1;
+                        if new_rem == 0 {
+                            scratch.pop_bt();
+                        } else {
+                            scratch.bt_stack[top_idx].pos = new_pos as u32;
+                            scratch.set_top_atom_aux(new_rem);
+                        }
+                        pos = new_pos;
+                        pc = frame.pc() + 12;
+                        break;
+                    }
+                    FrameKind::GreedyCaptureAtom => {
                         let op_pc = frame.pc();
                         let (_, new_pos) = input
                             .step_before(frame.pos as usize)
@@ -627,32 +690,23 @@ pub(super) fn exec_at<I: RegexpInput>(
                             scratch.bt_stack[top_idx].pos = new_pos as u32;
                             scratch.set_top_atom_aux(new_rem);
                         }
-                        if is_capture {
-                            let group = usize::from(read_u16(code, op_pc + 1));
-                            let min = read_u32(code, op_pc + 6);
-                            if min + new_rem > 0 {
-                                let (_, cap_start) = input
-                                    .step_before(new_pos)
-                                    .expect("capture count > 0 implies new_pos > 0");
-                                record_capture_pair(
-                                    scratch,
-                                    group,
-                                    cap_start as u32,
-                                    new_pos as u32,
-                                )?;
-                            }
+                        let group = usize::from(read_u16(code, op_pc + 1));
+                        let min = read_u32(code, op_pc + 6);
+                        if min + new_rem > 0 {
+                            let (_, cap_start) = input
+                                .step_before(new_pos)
+                                .expect("capture count > 0 implies new_pos > 0");
+                            record_capture_pair(scratch, group, cap_start as u32, new_pos as u32)?;
                         }
                         pos = new_pos;
-                        pc = op_pc + if is_capture { 14 } else { 12 };
+                        pc = op_pc + 14;
                         break;
                     }
-                    FrameKind::LazyAtom | FrameKind::LazyCaptureAtom => {
-                        let is_capture = frame.kind() == FrameKind::LazyCaptureAtom;
+                    FrameKind::LazyAtom => {
                         let op_pc = frame.pc();
                         let cur_pos = frame.pos as usize;
-                        let atom_off = if is_capture { 3 } else { 1 };
-                        let atom = SimpleRepeatAtom::from_byte(code[op_pc + atom_off]);
-                        let arg = read_u16(code, op_pc + atom_off + 1);
+                        let atom = SimpleRepeatAtom::from_byte(code[op_pc + 1]);
+                        let arg = read_u16(code, op_pc + 2);
                         if let Some((cp, new_pos)) = input.step_at(cur_pos)
                             && match_simple_atom_cp(cp, atom, arg, classes)
                         {
@@ -663,17 +717,32 @@ pub(super) fn exec_at<I: RegexpInput>(
                                 scratch.bt_stack[top_idx].pos = new_pos as u32;
                                 scratch.set_top_atom_aux(new_rem);
                             }
-                            if is_capture {
-                                let group = usize::from(read_u16(code, op_pc + 1));
-                                record_capture_pair(
-                                    scratch,
-                                    group,
-                                    cur_pos as u32,
-                                    new_pos as u32,
-                                )?;
-                            }
                             pos = new_pos;
-                            pc = op_pc + if is_capture { 14 } else { 12 };
+                            pc = op_pc + 12;
+                            break;
+                        } else {
+                            scratch.pop_bt();
+                        }
+                    }
+                    FrameKind::LazyCaptureAtom => {
+                        let op_pc = frame.pc();
+                        let cur_pos = frame.pos as usize;
+                        let group = usize::from(read_u16(code, op_pc + 1));
+                        let atom = SimpleRepeatAtom::from_byte(code[op_pc + 3]);
+                        let arg = read_u16(code, op_pc + 4);
+                        if let Some((cp, new_pos)) = input.step_at(cur_pos)
+                            && match_simple_atom_cp(cp, atom, arg, classes)
+                        {
+                            let new_rem = I::dec_lazy_rem(scratch.top_atom_aux());
+                            if new_rem == 0 {
+                                scratch.pop_bt();
+                            } else {
+                                scratch.bt_stack[top_idx].pos = new_pos as u32;
+                                scratch.set_top_atom_aux(new_rem);
+                            }
+                            record_capture_pair(scratch, group, cur_pos as u32, new_pos as u32)?;
+                            pos = new_pos;
+                            pc = op_pc + 14;
                             break;
                         } else {
                             scratch.pop_bt();
