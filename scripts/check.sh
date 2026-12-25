@@ -41,7 +41,7 @@ qjs_check_runtime_core_tests() {
     fi
   done < <("$cargo_bin" test -p qjs-runtime -- --list 2>/dev/null \
     | sed -n 's/: test$//p' \
-    | grep -Ev '^(typed_array::|weak_maps::|weak_refs::|weak_sets::)')
+    | grep -Ev '^((builtins::)?typed_array::|(tests::)?weak_maps::|(tests::)?weak_refs::|(tests::)?weak_sets::)')
   if [ "${#batch[@]}" -gt 0 ]; then
     "$cargo_bin" test -p qjs-runtime -- --exact "${batch[@]}" || return "$?"
   fi
@@ -49,14 +49,22 @@ qjs_check_runtime_core_tests() {
 
 qjs_check_typed_array_tests() {
   local cargo_bin="$1"
-  "$cargo_bin" test -p qjs-runtime typed_array::ordering_tests
-  "$cargo_bin" test -p qjs-runtime typed_array::tests::indexed_tests
+  local non_tests=()
+  while IFS= read -r test_name; do
+    non_tests+=("$test_name")
+  done < <("$cargo_bin" test -p qjs-runtime builtins::typed_array:: -- --list 2>/dev/null \
+    | sed -n 's/: test$//p' \
+    | grep -v '^builtins::typed_array::tests::')
+  if [ "${#non_tests[@]}" -gt 0 ]; then
+    "$cargo_bin" test -p qjs-runtime -- --exact "${non_tests[@]}"
+  fi
+  "$cargo_bin" test -p qjs-runtime builtins::typed_array::tests::indexed_tests
   while IFS= read -r test_name; do
     case "$test_name" in
-      typed_array::tests::indexed_tests::*) continue ;;
+      builtins::typed_array::tests::indexed_tests::*) continue ;;
     esac
     "$cargo_bin" test -p qjs-runtime "$test_name" -- --exact
-  done < <("$cargo_bin" test -p qjs-runtime typed_array::tests:: -- --list \
+  done < <("$cargo_bin" test -p qjs-runtime builtins::typed_array::tests:: -- --list \
     | sed -n 's/: test$//p')
 }
 

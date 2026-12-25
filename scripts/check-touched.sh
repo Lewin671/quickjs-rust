@@ -103,7 +103,7 @@ add_filter() {
 add_common_filters_for_path() {
   local path="$1"
   case "$path" in
-    crates/qjs-runtime/src/bytecode/*|crates/qjs-runtime/src/global.rs|crates/qjs-runtime/src/scope.rs|crates/qjs-runtime/src/tests/statements.rs)
+    crates/qjs-runtime/src/bytecode/*|crates/qjs-runtime/src/builtins/global.rs|crates/qjs-runtime/src/builtins/global/*|crates/qjs-runtime/src/scope.rs|crates/qjs-runtime/src/tests/statements.rs)
       add_filter "test/annexB/language/eval-code/"
       add_filter "test/language/eval-code/"
       add_filter "test/language/statements/block/"

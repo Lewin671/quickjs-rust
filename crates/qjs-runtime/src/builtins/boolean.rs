@@ -5,7 +5,7 @@ use crate::{Function, NativeFunction, ObjectRef, Property, RuntimeError, Value, 
 
 #[cold]
 #[inline(never)]
-pub(super) fn install_boolean(
+pub(crate) fn install_boolean(
     env: &mut crate::context::Context<'_>,
     global_this: &Value,
     object_prototype: ObjectRef,
@@ -58,7 +58,7 @@ pub(super) fn install_boolean(
     );
 }
 
-pub(super) fn native_boolean(
+pub(crate) fn native_boolean(
     function: &Function,
     this_value: Value,
     argument_values: &[Value],
@@ -82,7 +82,7 @@ pub(super) fn native_boolean(
     Ok(Value::object(object))
 }
 
-pub(super) fn native_boolean_prototype_to_string(this_value: Value) -> Result<Value, RuntimeError> {
+pub(crate) fn native_boolean_prototype_to_string(this_value: Value) -> Result<Value, RuntimeError> {
     Ok(Value::string(
         if this_boolean_value(this_value)? {
             "true".to_owned()
@@ -93,7 +93,7 @@ pub(super) fn native_boolean_prototype_to_string(this_value: Value) -> Result<Va
     ))
 }
 
-pub(super) fn native_boolean_prototype_value_of(this_value: Value) -> Result<Value, RuntimeError> {
+pub(crate) fn native_boolean_prototype_value_of(this_value: Value) -> Result<Value, RuntimeError> {
     Ok(Value::boolean(this_boolean_value(this_value)?))
 }
 
@@ -109,6 +109,6 @@ fn this_boolean_value(value: Value) -> Result<bool, RuntimeError> {
     }
 }
 
-pub(super) fn is_boolean_object(object: &ObjectRef) -> bool {
+pub(crate) fn is_boolean_object(object: &ObjectRef) -> bool {
     object.boolean_data().is_some()
 }

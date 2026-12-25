@@ -179,7 +179,7 @@ fn define_is_html_dda(env: &mut crate::context::Context<'_>, global_this: &Value
 /// line to stdout, and returns `undefined`. This is a host shim (QuickJS-NG's
 /// `qjs` exposes the same global) used, among other things, by the Test262
 /// async `$DONE` channel; the runtime stays unaware of Test262 conventions.
-pub(super) fn native_global_print(
+pub(crate) fn native_global_print(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
@@ -676,7 +676,7 @@ fn code_point_from_value(
     Ok(number as u32)
 }
 
-pub(super) fn native_global_is_finite(
+pub(crate) fn native_global_is_finite(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
@@ -687,7 +687,7 @@ pub(super) fn native_global_is_finite(
     Ok(Value::boolean(to_number_with_env(value, env)?.is_finite()))
 }
 
-pub(super) fn native_global_is_nan(
+pub(crate) fn native_global_is_nan(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
@@ -698,7 +698,7 @@ pub(super) fn native_global_is_nan(
     Ok(Value::boolean(to_number_with_env(value, env)?.is_nan()))
 }
 
-pub(super) fn native_global_encode_uri(
+pub(crate) fn native_global_encode_uri(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
@@ -710,7 +710,7 @@ pub(super) fn native_global_encode_uri(
     encode_uri_string(&source).map(Value::string)
 }
 
-pub(super) fn native_global_encode_uri_component(
+pub(crate) fn native_global_encode_uri_component(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
@@ -722,7 +722,7 @@ pub(super) fn native_global_encode_uri_component(
     encode_uri_component_string(&source).map(Value::string)
 }
 
-pub(super) fn native_global_decode_uri(
+pub(crate) fn native_global_decode_uri(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
@@ -734,7 +734,7 @@ pub(super) fn native_global_decode_uri(
     decode_uri_string(&source).map(Value::string)
 }
 
-pub(super) fn native_global_decode_uri_component(
+pub(crate) fn native_global_decode_uri_component(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
@@ -762,7 +762,7 @@ pub(crate) fn encode_uri_component_string(source: &JsString) -> Result<JsString,
     encode_uri(source, UriEncodeKind::Component)
 }
 
-pub(super) fn native_global_eval(
+pub(crate) fn native_global_eval(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
@@ -909,7 +909,7 @@ fn enter_indirect_eval(env: &crate::context::Context<'_>) -> crate::context::Act
 /// (`let`/`const`/`class`) become persistent global lexical bindings, so a
 /// later declaration of the same name observes them (and var/function
 /// declarations reach the global var environment). Used by the Test262 harness.
-pub(super) fn native_eval_script(
+pub(crate) fn native_eval_script(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
@@ -1259,7 +1259,7 @@ fn create_eval_script_global_var_binding(
     env.insert_realm(name.to_owned(), value);
 }
 
-pub(super) fn native_global_escape(
+pub(crate) fn native_global_escape(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
@@ -1286,7 +1286,7 @@ fn is_escape_unescaped(code_unit: u16) -> bool {
         || matches!(code_unit, 0x40 | 0x2A | 0x5F | 0x2B | 0x2D | 0x2E | 0x2F)
 }
 
-pub(super) fn native_global_unescape(
+pub(crate) fn native_global_unescape(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {

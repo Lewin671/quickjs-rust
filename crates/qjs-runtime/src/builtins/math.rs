@@ -60,7 +60,7 @@ const MATH_PROPS: &[BuiltinProp] = &[
 
 #[cold]
 #[inline(never)]
-pub(super) fn install_math(
+pub(crate) fn install_math(
     env: &mut crate::context::Context<'_>,
     global_this: &Value,
     object_prototype: ObjectRef,
@@ -142,7 +142,7 @@ pub(crate) fn is_pristine_fused_math_object(
     })
 }
 
-pub(super) fn native_math_unary(
+pub(crate) fn native_math_unary(
     argument_values: &[Value],
     operation: fn(f64) -> f64,
     env: &mut crate::context::Context<'_>,
@@ -165,7 +165,7 @@ fn coerce_math_numbers(
     Ok(coerced)
 }
 
-pub(super) fn native_math_atan2(
+pub(crate) fn native_math_atan2(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
@@ -174,21 +174,21 @@ pub(super) fn native_math_atan2(
     Ok(Value::number(y.atan2(x)))
 }
 
-pub(super) fn native_math_fround(
+pub(crate) fn native_math_fround(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     native_math_unary(argument_values, |n| f64::from(n as f32), env)
 }
 
-pub(super) fn native_math_f16round(
+pub(crate) fn native_math_f16round(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     native_math_unary(argument_values, round_to_binary16, env)
 }
 
-pub(super) fn native_math_hypot(
+pub(crate) fn native_math_hypot(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
@@ -214,7 +214,7 @@ pub(super) fn native_math_hypot(
     Ok(Value::number(sum.sqrt()))
 }
 
-pub(super) fn native_math_max(
+pub(crate) fn native_math_max(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
@@ -234,7 +234,7 @@ pub(super) fn native_math_max(
     Ok(Value::number(maximum))
 }
 
-pub(super) fn native_math_min(
+pub(crate) fn native_math_min(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
@@ -254,7 +254,7 @@ pub(super) fn native_math_min(
     Ok(Value::number(minimum))
 }
 
-pub(super) fn native_math_pow(
+pub(crate) fn native_math_pow(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
@@ -265,11 +265,11 @@ pub(super) fn native_math_pow(
     )))
 }
 
-pub(super) fn native_math_random() -> Result<Value, RuntimeError> {
+pub(crate) fn native_math_random() -> Result<Value, RuntimeError> {
     Ok(Value::number(random_unit_interval()))
 }
 
-pub(super) fn native_math_round(
+pub(crate) fn native_math_round(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
@@ -296,7 +296,7 @@ pub(crate) fn round_number(number: f64) -> f64 {
     }
 }
 
-pub(super) fn native_math_sign(
+pub(crate) fn native_math_sign(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
@@ -315,7 +315,7 @@ pub(super) fn native_math_sign(
     )
 }
 
-pub(super) fn native_math_clz32(
+pub(crate) fn native_math_clz32(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
@@ -326,7 +326,7 @@ pub(super) fn native_math_clz32(
     )
 }
 
-pub(super) fn native_math_imul(
+pub(crate) fn native_math_imul(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
@@ -336,7 +336,7 @@ pub(super) fn native_math_imul(
     Ok(Value::number(f64::from(product as i32)))
 }
 
-pub(super) fn native_math_sum_precise(
+pub(crate) fn native_math_sum_precise(
     items: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {

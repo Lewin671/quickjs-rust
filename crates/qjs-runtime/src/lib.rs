@@ -15,56 +15,31 @@ use qjs_parser::parse_script;
 
 #[cfg(feature = "agents")]
 mod agent;
-mod array;
-mod array_buffer;
-mod async_function;
-mod async_generator;
-mod atomics;
-mod bigint;
 mod binding;
-mod boolean;
 mod builtins;
 mod bytecode;
 mod context;
 mod conversion;
-mod data_view;
-mod date;
 mod diagnostics;
-mod disposable_stack;
 mod error;
-mod finalization_registry;
 mod function;
 pub(crate) mod gc;
-mod generator;
-mod global;
 mod host;
-mod html_dda;
-mod iterator;
-mod json;
-mod map;
-mod math;
+mod module;
 mod native;
-mod number;
-mod object;
 mod operations;
 mod private;
-mod promise;
 mod property;
-mod proxy;
-mod reflect;
-mod regexp;
-mod set;
 mod stack_policy;
-mod string;
-mod symbol;
 mod test262_host;
-mod typed_array;
 mod value;
-mod weak_map;
-mod weak_ref;
-mod weak_set;
 
-mod module;
+pub(crate) use builtins::{
+    array, array_buffer, async_function, async_generator, atomics, bigint, boolean, data_view,
+    date, disposable_stack, finalization_registry, generator, global, html_dda, iterator, json,
+    map, math, number, object, promise, proxy, reflect, regexp, set, string, symbol, typed_array,
+    weak_map, weak_ref, weak_set,
+};
 
 pub use host::{Realm, Runtime};
 pub use module::{
