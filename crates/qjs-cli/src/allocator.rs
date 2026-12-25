@@ -25,12 +25,14 @@
 //! - Page coloring (fixed rule, not a tuned offset): the c-th page a thread
 //!   creates, c mod `COLOR_COUNT`, starts its block area at
 //!   `HEADER_SIZE + c * COLOR_STEP` and holds correspondingly fewer blocks.
-//!   Every page is 64-KiB aligned with the same header, so without coloring the
-//!   first (hot, long-lived) blocks of every class share identical low address
-//!   bits; on the Intel measurement host that aliases the L1 sets and lets
-//!   equal low 12 bits create 4K store/load false dependencies. The color
-//!   spreads those blocks across 4 KiB of offsets while keeping 16-byte block
-//!   alignment. The rule is declared before measuring; no offset is searched.
+//!   Every page is 64-KiB aligned with a 128-byte (2-cache-line) header, so
+//!   without coloring the first (hot, long-lived) blocks of every class share
+//!   identical low address bits; on Intel x86_64 hosts that aliases L1 sets
+//!   and lets equal low 12 bits trigger 4K store-forwarding stalls. Stepping
+//!   32 colors by 128 bytes spans the full 4 KiB (`32 * 128 = 4096`) across
+//!   all 32 size classes while keeping 64-byte L1 cache-line alignment for
+//!   every 64-byte-multiple size class and 16-byte alignment for all others.
+//!   The rule is declared before measuring; no offset is searched.
 //!
 //! Invariants that keep it sound:
 //!
@@ -161,12 +163,16 @@ const CLASS_COUNT: usize = 32;
 /// Uniform page size; pages are aligned to it so masking finds the header.
 const PAGE_SIZE: usize = 64 * 1024;
 const PAGE_MASK: usize = PAGE_SIZE - 1;
-/// Space reserved for the page header at the page base (16-byte multiple).
-const HEADER_SIZE: usize = 96;
-/// Page colors; each new page advances one color. 16 colors times 64 bytes
-/// spans 4 KiB of block-area offsets.
-const COLOR_COUNT: usize = 16;
-const COLOR_STEP: usize = 64;
+/// Space reserved for the page header at the page base (64-byte cache-line
+/// multiple so every 64-byte-multiple size class begins on an L1 cache-line
+/// boundary instead of splitting Cache Line 0 at offset +32).
+const HEADER_SIZE: usize = 128;
+/// Page colors; each new page advances one color. 32 colors times 128 bytes
+/// spans the full 4 KiB (`32 * 128 = 4096`) of 4K-aliasing offsets across all
+/// 32 size classes, preserving 64-byte L1 cache-line alignment and 128-byte
+/// L2 spatial-prefetcher-pair spacing with zero lost blocks even in `MAX_CLASS`.
+const COLOR_COUNT: usize = 32;
+const COLOR_STEP: usize = 128;
 /// Empty pages a thread keeps for reuse; the rest go back to System.
 const EMPTY_PAGES: usize = 128;
 
@@ -177,7 +183,13 @@ const CLASS_SIZES: [usize; CLASS_COUNT] = [
 ];
 
 const _: () = assert!(CLASS_SIZES[0] == 16 && CLASS_SIZES[CLASS_COUNT - 1] == MAX_CLASS);
-const _: () = assert!(HEADER_SIZE % 16 == 0 && HEADER_SIZE < PAGE_SIZE);
+const _: () = assert!(HEADER_SIZE % 64 == 0 && HEADER_SIZE < PAGE_SIZE);
+const _: () = assert!(COLOR_STEP % 64 == 0 && COLOR_COUNT * COLOR_STEP == 4096);
+const _: () = assert!(HEADER_SIZE + (COLOR_COUNT - 1) * COLOR_STEP + MAX_CLASS <= PAGE_SIZE);
+const _: () = assert!(
+    (PAGE_SIZE - (HEADER_SIZE + (COLOR_COUNT - 1) * COLOR_STEP)) / MAX_CLASS
+        == (PAGE_SIZE - HEADER_SIZE) / MAX_CLASS
+);
 
 /// Header at the base of every page. Only the owning thread touches all fields
 /// except `owner` and `remote`; remote frees touch exactly those two.
@@ -889,6 +901,94 @@ mod tests {
             // SAFETY: every block came from this allocator with this layout.
             unsafe { ALLOC.dealloc(block, block_layout) };
         }
+    }
+
+    #[test]
+    fn classes_multiple_of_64_are_cache_line_aligned() {
+        for &size in &CLASS_SIZES {
+            if size % 64 != 0 {
+                continue;
+            }
+            let block_layout = layout(size, 16);
+            let count = (page_blocks(size) + 2).min(200);
+            let mut blocks = Vec::with_capacity(count);
+            for _ in 0..count {
+                // SAFETY: test-only allocation with a valid layout.
+                let block = unsafe { ALLOC.alloc(block_layout) };
+                assert!(!block.is_null(), "class {size} returned null");
+                assert_eq!(
+                    block as usize % 64,
+                    0,
+                    "64B-multiple class {size} block {block:p} split cache line"
+                );
+                blocks.push(block);
+            }
+            for block in blocks {
+                // SAFETY: every block came from this allocator with this layout.
+                unsafe { ALLOC.dealloc(block, block_layout) };
+            }
+        }
+    }
+
+    #[test]
+    fn all_32_colors_span_4k_with_exact_block_counts() {
+        use std::collections::BTreeSet;
+
+        let blocks_per_page = page_blocks(MAX_CLASS);
+        assert_eq!(blocks_per_page, 7);
+        let total = COLOR_COUNT * blocks_per_page;
+        let mut storage: Vec<usize> = Vec::with_capacity(total);
+        // Spawn a fresh thread so no prior 8 KiB page exists in its pool.
+        let offsets = std::thread::spawn(move || {
+            let block_layout = layout(MAX_CLASS, 16);
+            let mut page_offsets = [0usize; COLOR_COUNT];
+            let mut page_counts = [0usize; COLOR_COUNT];
+            let mut pages_seen = 0usize;
+            let mut prev_page: *mut PageHeader = ptr::null_mut();
+
+            for _ in 0..total {
+                // SAFETY: test-only allocation with a valid layout.
+                let block = unsafe { ALLOC.alloc(block_layout) };
+                assert!(!block.is_null());
+                assert_eq!(block as usize % 64, 0);
+                let page = page_of(block);
+                if page != prev_page {
+                    assert!(
+                        pages_seen < COLOR_COUNT,
+                        "expected {COLOR_COUNT} pages for {total} blocks"
+                    );
+                    page_offsets[pages_seen] = (block as usize) & 0xfff;
+                    pages_seen += 1;
+                    prev_page = page;
+                }
+                page_counts[pages_seen - 1] += 1;
+                storage.push(block as usize);
+            }
+
+            for addr in storage {
+                // SAFETY: every block came from this allocator with `block_layout`.
+                unsafe { ALLOC.dealloc(addr as *mut u8, block_layout) };
+            }
+            assert_eq!(pages_seen, COLOR_COUNT);
+            assert!(
+                page_counts.iter().all(|&c| c == blocks_per_page),
+                "unexpected per-page block counts: {page_counts:?}"
+            );
+            page_offsets
+        })
+        .join()
+        .expect("color check thread panicked");
+
+        let unique: BTreeSet<usize> = offsets.into_iter().collect();
+        assert_eq!(
+            unique.len(),
+            COLOR_COUNT,
+            "32 sequential pages must cover all 32 distinct 128B-stepped 4K offsets: {offsets:x?}"
+        );
+        assert!(
+            offsets.iter().all(|&off| off % COLOR_STEP == 0),
+            "every page color offset must be a multiple of {COLOR_STEP}: {offsets:x?}"
+        );
     }
 
     #[test]
