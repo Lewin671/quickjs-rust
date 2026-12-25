@@ -47,12 +47,32 @@ impl IdProbe {
 }
 impl IdIndex {
     pub(super) fn new() -> Self {
+        Self::with_capacity(0)
+    }
+    pub(super) fn with_capacity(entries_len: usize) -> Self {
+        let capacity = entries_len
+            .saturating_mul(2)
+            .saturating_add(1)
+            .next_power_of_two()
+            .max(8);
         Self {
-            buckets: vec![EMPTY; 8],
-            hash_shift: Self::shift_for(8),
+            buckets: vec![EMPTY; capacity],
+            hash_shift: Self::shift_for(capacity),
             len: 0,
             tombstones: 0,
         }
+    }
+    /// Inserts a known-unique key into a freshly pre-sized index without
+    /// triggering capacity growth or rebuilds.
+    pub(super) fn insert_unique_unchecked(&mut self, key: KeyId, position: usize) {
+        debug_assert!(self.len * 2 < self.buckets.len());
+        let proof = self.probe_uncounted(key);
+        debug_assert!(proof.position.is_none());
+        self.buckets[proof.bucket] = Bucket {
+            key: Some(key),
+            position: u32::try_from(position).expect("property slot space exhausted"),
+        };
+        self.len += 1;
     }
     pub(super) fn bytes(&self) -> usize {
         self.buckets.capacity() * size_of::<Bucket>()

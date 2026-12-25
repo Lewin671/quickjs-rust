@@ -1361,6 +1361,53 @@ impl ObjectRef {
             cold.clear_cycle_edges(pending);
         }
     }
+
+    pub(crate) fn define_property_str(&self, key: &str, property: Property) {
+        let domain = self.domain();
+        let lease = domain.find(key).unwrap_or_else(|| domain.intern(key));
+        let mut store = self.0.properties.borrow_mut();
+        let lookup = store.lookup(&lease).expect("own domain");
+        let added = lookup.descriptor().is_none();
+        lookup.define(property);
+        drop(store);
+        if added && lease.array_index().is_some() {
+            self.0
+                .index_property_count
+                .set(self.0.index_property_count.get() + 1);
+        }
+    }
+
+    pub(crate) fn define_non_enumerable_str(&self, key: &str, value: Value) {
+        self.define_property_str(key, Property::non_enumerable(value));
+    }
+
+    /// Installs a batch of built-in properties in one shared `Layout` build,
+    /// avoiding intermediate transition shapes and incremental `IdIndex`
+    /// rebuilds during realm bootstrap.
+    pub(crate) fn define_builtin_properties(&self, entries: Vec<(&str, Property)>) {
+        if entries.is_empty() {
+            return;
+        }
+        let domain = self.domain();
+        let leased: Vec<_> = entries
+            .into_iter()
+            .map(|(key, prop)| {
+                let lease = domain.find(key).unwrap_or_else(|| domain.intern(key));
+                (lease, prop)
+            })
+            .collect();
+        let added_indices = self
+            .0
+            .properties
+            .borrow_mut()
+            .define_batch_properties(leased);
+        if added_indices > 0 {
+            let delta = u32::try_from(added_indices).expect("index property count overflow");
+            self.0
+                .index_property_count
+                .set(self.0.index_property_count.get() + delta);
+        }
+    }
 }
 
 impl ObjectWeakRef {

@@ -106,6 +106,167 @@ impl NamedStore {
         lookup.define(property);
         added
     }
+
+    /// Defines a batch of properties onto this store in a single shared
+    /// `Layout` build (when non-dictionary and within `DICTIONARY_WIDTH`),
+    /// eliminating intermediate transition shapes and incremental `IdIndex`
+    /// rebuilds. Returns the count of newly inserted array-index keys.
+    pub(crate) fn define_batch_properties(&mut self, entries: Vec<(KeyLease, Property)>) -> usize {
+        if entries.is_empty() {
+            return 0;
+        }
+        let existing_len = self.layout.len;
+        let max_total = existing_len.saturating_add(entries.len());
+        if self.layout.dictionary || entries.len() == 1 || max_total > DICTIONARY_WIDTH {
+            let mut added_indices = 0;
+            for (key, property) in entries {
+                let lookup = self.lookup(&key).expect("own domain");
+                let added = lookup.position.is_none();
+                lookup.define(property);
+                if added && key.array_index().is_some() {
+                    added_indices += 1;
+                }
+            }
+            return added_indices;
+        }
+
+        let mut new_entries = Vec::with_capacity(max_total);
+        let mut new_keys = Vec::with_capacity(max_total);
+        let mut index = if max_total > storage::LINEAR_WIDTH {
+            IdIndex::with_capacity(max_total)
+        } else {
+            IdIndex::unallocated()
+        };
+        let mut index_count = 0u32;
+        let mut key_bytes = 0usize;
+
+        if existing_len > 0 {
+            let data = self.layout.data.borrow();
+            for (pos, (entry, key)) in data.entries[..existing_len]
+                .iter()
+                .zip(data.keys[..existing_len].iter())
+                .enumerate()
+            {
+                let slot = pos as u32;
+                new_entries.push(ShapeEntry {
+                    key: entry.key,
+                    slot,
+                    order: slot,
+                    attrs: entry.attrs,
+                    reserved: 0,
+                });
+                if key.array_index().is_some() {
+                    index_count += 1;
+                }
+                key_bytes += storage::LayoutData::key_bytes(key);
+                if index.allocated() {
+                    index.insert_unique_unchecked(entry.key, pos);
+                }
+                new_keys.push(key.clone());
+            }
+        }
+
+        self.invalidate_dependencies();
+        self.cold.clear_guard();
+        self.values.reserve(entries.len());
+
+        let mut added_indices = 0usize;
+        for (key, property) in entries {
+            assert!(key.belongs_to(self.domain()), "own domain");
+            let existing_pos = if index.allocated() {
+                index.find_position(key.id())
+            } else {
+                new_entries.iter().position(|entry| entry.key == key.id())
+            };
+            let attrs = Attributes::of(&property);
+            if let Some(pos) = existing_pos {
+                new_entries[pos].attrs = attrs;
+                if let Some(pair) = property.shared_accessors() {
+                    self.values[pos] = Value::undefined();
+                    self.cold
+                        .get_or_insert_with(Box::default)
+                        .insert(pos as u32, pair);
+                } else {
+                    self.values[pos] = property.value;
+                    if let Some(slots) = self.cold.as_mut() {
+                        slots.remove(&(pos as u32));
+                        if slots.is_empty() {
+                            self.cold.clear();
+                        }
+                    }
+                }
+            } else {
+                let pos = new_entries.len();
+                assert!(
+                    pos <= MAX_LAYOUT_SLOT as usize,
+                    "layout slot index exceeds MAX_LAYOUT_SLOT"
+                );
+                let slot = pos as u32;
+                new_entries.push(ShapeEntry {
+                    key: key.id(),
+                    slot,
+                    order: slot,
+                    attrs,
+                    reserved: 0,
+                });
+                if key.array_index().is_some() {
+                    index_count += 1;
+                    added_indices += 1;
+                }
+                key_bytes += storage::LayoutData::key_bytes(&key);
+                if index.allocated() {
+                    index.insert_unique_unchecked(key.id(), pos);
+                }
+                new_keys.push(key);
+                if let Some(pair) = property.shared_accessors() {
+                    self.values.push(Value::undefined());
+                    self.cold
+                        .get_or_insert_with(Box::default)
+                        .insert(slot, pair);
+                } else {
+                    self.values.push(property.value);
+                }
+            }
+        }
+
+        let total_len = new_entries.len();
+        if total_len <= storage::LINEAR_WIDTH && index.allocated() {
+            index = IdIndex::unallocated();
+        }
+        let owner = PropertyOwner::new(self.domain().clone());
+        let root = owner.root_for(self.prototype.as_ref(), self.layout.flavor);
+        let data = storage::LayoutData::from_parts(
+            root.budget.clone(),
+            new_entries,
+            new_keys,
+            index,
+            index_count,
+            key_bytes,
+        );
+        root.budget.add(size_of::<Layout>());
+        let mut next = Layout {
+            budget: root.budget.clone(),
+            domain: self.domain().clone(),
+            id: self.domain().next_layout_id(),
+            data: Rc::new(RefCell::new(data)),
+            len: total_len,
+            links: OnceCell::new(),
+            dictionary: false,
+            epoch: std::cell::Cell::new(0),
+            deferred_seed: false,
+            transient: false,
+            edits: self.layout.edits,
+            prototype: root.prototype.clone(),
+            flavor: self.layout.flavor,
+            capacity_hint: std::cell::Cell::new(0),
+            append_misses: std::cell::Cell::new(0),
+        };
+        next.set_root(root);
+        crate::diagnostics::count!(property_shape_nodes_created);
+        self.layout = Rc::new(next);
+        self.verify();
+        added_indices
+    }
     pub(crate) fn read_data_slot(&self, key: &KeyLease) -> (OwnDataPropertyRead, Option<usize>) {
         assert!(key.belongs_to(self.domain()), "own domain");
         self.read_data_slot_by_id(key.id())

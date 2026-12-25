@@ -1,4 +1,14 @@
+use crate::builtins::install::{
+    BuiltinMethod, install_function_methods_with_extras, install_global_binding,
+};
 use crate::{Function, NativeFunction, ObjectRef, Property, Prototype, Value};
+
+const FUNCTION_PROTOTYPE_METHODS: &[BuiltinMethod] = &[
+    BuiltinMethod::new("apply", 2, NativeFunction::FunctionPrototypeApply),
+    BuiltinMethod::new("call", 1, NativeFunction::FunctionPrototypeCall),
+    BuiltinMethod::new("bind", 1, NativeFunction::FunctionPrototypeBind),
+    BuiltinMethod::new("toString", 0, NativeFunction::FunctionPrototypeToString),
+];
 
 pub(crate) fn install_function(
     env: &mut crate::context::Context<'_>,
@@ -9,79 +19,22 @@ pub(crate) fn install_function(
         panic!("bootstrap Function.prototype")
     };
     let _ = object_prototype;
-    let function_constructor = Function::new_native(
-        Some("Function"),
+    let function_constructor = Function::new_native_constructor_with_prototype(
+        "Function",
         1,
         NativeFunction::Function,
-        true,
+        Property::fixed_non_enumerable(Value::function(function_prototype.clone())),
         env.realm(),
     );
     env.realm()
         .initialize_function_constructor(function_constructor.clone());
-    function_prototype.define_property(
-        "length".to_owned(),
-        Property::data(Value::number(0.0), false, false, true),
-    );
-    // %Function.prototype% has an empty `name`, defined immediately after
-    // `length` so the built-in property order matches the spec.
-    function_prototype.define_property(
-        "name".to_owned(),
-        Property::data(Value::string(String::new().into()), false, false, true),
-    );
-    function_prototype.define_property(
-        "constructor".to_owned(),
-        Property::non_enumerable(Value::function(function_constructor.clone())),
-    );
-    function_prototype.define_property(
-        "apply".to_owned(),
-        Property::non_enumerable(Value::function(Function::new_native(
-            Some("apply"),
-            2,
-            NativeFunction::FunctionPrototypeApply,
-            false,
-            env.realm(),
-        ))),
-    );
-    function_prototype.define_property(
-        "call".to_owned(),
-        Property::non_enumerable(Value::function(Function::new_native(
-            Some("call"),
-            1,
-            NativeFunction::FunctionPrototypeCall,
-            false,
-            env.realm(),
-        ))),
-    );
-    function_prototype.define_property(
-        "bind".to_owned(),
-        Property::non_enumerable(Value::function(Function::new_native(
-            Some("bind"),
-            1,
-            NativeFunction::FunctionPrototypeBind,
-            false,
-            env.realm(),
-        ))),
-    );
-    function_prototype.define_property(
-        "toString".to_owned(),
-        Property::non_enumerable(Value::function(Function::new_native(
-            Some("toString"),
-            0,
-            NativeFunction::FunctionPrototypeToString,
-            false,
-            env.realm(),
-        ))),
-    );
     // %ThrowTypeError% is a single shared intrinsic: the same function object
     // backs `Function.prototype.arguments`/`caller` and the strict
-    // `arguments.callee` poison accessor, so their getters compare equal. Stash
-    // it in the realm (under a name no source identifier can spell) so the
-    // arguments-object builder reuses this exact object.
+    // `arguments.callee` poison accessor, so their getters compare equal.
     // %ThrowTypeError% (ES2024 10.2.4.1) has an empty `name`, and its `length`
     // (0) and `name` are non-configurable; the object itself is frozen and
-    // non-extensible. `freeze` makes the eagerly-materialized `length`/`name`
-    // data properties non-writable and non-configurable.
-    let throw_type_error_function = Function::new_native(
+    // non-extensible.
+    let throw_type_error_function = Function::new_native_static(
         Some(""),
         0,
         NativeFunction::ThrowTypeError,
@@ -98,16 +51,42 @@ pub(crate) fn install_function(
         false,
         true,
     );
-    function_prototype.define_property("arguments".to_owned(), restricted_property.clone());
-    function_prototype.define_property("caller".to_owned(), restricted_property);
-    function_constructor.define_property(
-        "prototype".to_owned(),
-        Property::fixed_non_enumerable(Value::function(function_prototype)),
+    // %Function.prototype% has `length` (0) and an empty `name` defined
+    // immediately before `constructor` and the prototype methods so the
+    // built-in property order matches the spec.
+    install_function_methods_with_extras(
+        &function_prototype,
+        vec![
+            (
+                "length",
+                Property::data(Value::number(0.0), false, false, true),
+            ),
+            (
+                "name",
+                Property::data(
+                    Value::string(crate::JsString::default()),
+                    false,
+                    false,
+                    true,
+                ),
+            ),
+            (
+                "constructor",
+                Property::non_enumerable(Value::function(function_constructor.clone())),
+            ),
+        ],
+        FUNCTION_PROTOTYPE_METHODS,
+        vec![
+            ("arguments", restricted_property.clone()),
+            ("caller", restricted_property),
+        ],
+        env.realm(),
     );
 
-    let function_value = Value::function(function_constructor);
-    env.insert_realm("Function".to_owned(), function_value.clone());
-    if let Some(global_object) = global_this.as_object() {
-        global_object.define_non_enumerable("Function".to_owned(), function_value);
-    }
+    install_global_binding(
+        env,
+        global_this,
+        "Function",
+        Value::function(function_constructor),
+    );
 }

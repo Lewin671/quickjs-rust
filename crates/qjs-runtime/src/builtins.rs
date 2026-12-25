@@ -1,3 +1,5 @@
+pub(crate) mod install;
+
 use crate::{
     Value, array, array_buffer, async_function, async_generator, atomics, bigint, boolean,
     data_view, date, disposable_stack, error, finalization_registry, generator, global, iterator,
@@ -5,6 +7,8 @@ use crate::{
     typed_array, weak_map, weak_ref, weak_set,
 };
 
+#[cold]
+#[inline(never)]
 pub(crate) fn initialize_builtins(env: &mut crate::context::Context<'_>, global_this: &Value) {
     let object_prototype = object::install_object(env, global_this);
     if let crate::ValueView::Object(global_object) = global_this.view() {

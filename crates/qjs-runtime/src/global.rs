@@ -6,10 +6,14 @@ use qjs_parser::{EvalParseContext, ParseMode, ParseOptions, parse_with_options};
 use std::fmt::Write as _;
 use std::{collections::HashSet, rc::Rc};
 
+use crate::builtins::install::{
+    BuiltinMethod, BuiltinProp, install_global_binding, install_global_functions,
+    install_global_props_and_functions,
+};
 use crate::value::{JsStringBuilder, StringUnits};
 use crate::{
-    ArrayRef, Function, GLOBAL_THIS_BINDING, JsString, NativeFunction, ObjectRef, Property,
-    RuntimeError, Value,
+    ArrayRef, GLOBAL_THIS_BINDING, JsString, NativeFunction, ObjectRef, Property, RuntimeError,
+    Value,
     bytecode::{direct_eval_bytecode_is_cacheable, eval_bytecode_with_env},
     function_delete_own_js_property, function_own_js_property_descriptor,
     object::define_property_on_value_key,
@@ -21,58 +25,124 @@ mod scoped_eval;
 mod uri;
 use uri::{UriDecodeKind, UriEncodeKind, decode_uri, encode_uri};
 
-pub(super) fn install_globals(env: &mut crate::context::Context<'_>, global_this: &Value) {
-    env.insert_realm("NaN".to_owned(), Value::number(f64::NAN));
-    env.insert_realm("Infinity".to_owned(), Value::number(f64::INFINITY));
-    env.insert_realm("undefined".to_owned(), Value::undefined());
-    env.insert_realm("globalThis".to_owned(), global_this.clone());
-    if let crate::ValueView::Object(global_object) = global_this.view() {
-        global_object.define_property(
-            "NaN".to_owned(),
-            Property::data(Value::number(f64::NAN), false, false, false),
-        );
-        global_object.define_property(
-            "Infinity".to_owned(),
-            Property::data(Value::number(f64::INFINITY), false, false, false),
-        );
-        global_object.define_property(
-            "undefined".to_owned(),
-            Property::data(Value::undefined(), false, false, false),
-        );
-        global_object.define_property(
-            "globalThis".to_owned(),
-            Property::data(global_this.clone(), false, true, true),
-        );
-    }
+const GLOBAL_VALUE_PROPS: &[BuiltinProp] = &[
+    BuiltinProp::read_only_number("NaN", f64::NAN),
+    BuiltinProp::read_only_number("Infinity", f64::INFINITY),
+    BuiltinProp::read_only_undefined("undefined"),
+];
 
-    define_global_function(
+const GLOBAL_FUNCTIONS: &[BuiltinMethod] = &[
+    BuiltinMethod::new("isFinite", 1, NativeFunction::GlobalIsFinite),
+    BuiltinMethod::new("isNaN", 1, NativeFunction::GlobalIsNaN),
+    BuiltinMethod::new("decodeURI", 1, NativeFunction::DecodeUri),
+    BuiltinMethod::new("decodeURIComponent", 1, NativeFunction::DecodeUriComponent),
+    BuiltinMethod::new("encodeURI", 1, NativeFunction::EncodeUri),
+    BuiltinMethod::new("encodeURIComponent", 1, NativeFunction::EncodeUriComponent),
+    BuiltinMethod::new("eval", 1, NativeFunction::Eval),
+    BuiltinMethod::new("print", 1, NativeFunction::Print),
+    BuiltinMethod::new("escape", 1, NativeFunction::Escape),
+    BuiltinMethod::new("unescape", 1, NativeFunction::Unescape),
+];
+
+const TEST262_HOST_FUNCTIONS: &[BuiltinMethod] = &[
+    BuiltinMethod::new(
+        "__quickjsRustDetachArrayBuffer",
+        1,
+        NativeFunction::DetachArrayBuffer,
+    ),
+    BuiltinMethod::new("__quickjsRustEvalScript", 1, NativeFunction::EvalScript),
+    BuiltinMethod::new(
+        "__quickjsRustCreateRealm",
+        0,
+        NativeFunction::Test262CreateRealm,
+    ),
+    BuiltinMethod::new("__quickjsRustGc", 0, NativeFunction::Test262Gc),
+    BuiltinMethod::new(
+        "__quickjsRustAssertSameValue",
+        3,
+        NativeFunction::Test262AssertSameValue,
+    ),
+    BuiltinMethod::new(
+        "__quickjsRustVerifyProperty",
+        4,
+        NativeFunction::Test262VerifyProperty,
+    ),
+    BuiltinMethod::new(
+        "__quickjsRustBuildString",
+        1,
+        NativeFunction::Test262BuildString,
+    ),
+    BuiltinMethod::new(
+        "__quickjsRustToNumbers",
+        1,
+        NativeFunction::Test262ToNumbers,
+    ),
+    BuiltinMethod::new(
+        "__quickjsRustCompareArray",
+        2,
+        NativeFunction::Test262CompareArray,
+    ),
+    BuiltinMethod::new(
+        "__quickjsRustAssertIteratorResult",
+        3,
+        NativeFunction::Test262AssertIteratorResult,
+    ),
+    BuiltinMethod::new(
+        "__quickjsRustAssertPackedArray",
+        1,
+        NativeFunction::Test262AssertPackedArray,
+    ),
+    BuiltinMethod::new(
+        "__quickjsRustAssertNullProtoMutableObject",
+        1,
+        NativeFunction::Test262AssertNullProtoMutableObject,
+    ),
+    BuiltinMethod::new(
+        "__quickjsRustAssertNativeFunction",
+        1,
+        NativeFunction::Test262AssertNativeFn,
+    ),
+];
+
+#[cfg(feature = "agents")]
+const AGENT_GLOBALS: &[BuiltinMethod] = &[
+    BuiltinMethod::new("__quickjsRustAgentStart", 1, NativeFunction::AgentStart),
+    BuiltinMethod::new(
+        "__quickjsRustAgentBroadcast",
+        1,
+        NativeFunction::AgentBroadcast,
+    ),
+    BuiltinMethod::new(
+        "__quickjsRustAgentGetReport",
+        0,
+        NativeFunction::AgentGetReport,
+    ),
+    BuiltinMethod::new("__quickjsRustAgentReport", 1, NativeFunction::AgentReport),
+    BuiltinMethod::new("__quickjsRustAgentSleep", 1, NativeFunction::AgentSleep),
+    BuiltinMethod::new(
+        "__quickjsRustAgentMonotonicNow",
+        0,
+        NativeFunction::AgentMonotonicNow,
+    ),
+    BuiltinMethod::new(
+        "__quickjsRustAgentReceiveBroadcast",
+        1,
+        NativeFunction::AgentReceiveBroadcast,
+    ),
+    BuiltinMethod::new("__quickjsRustAgentLeaving", 0, NativeFunction::AgentLeaving),
+];
+
+pub(super) fn install_globals(env: &mut crate::context::Context<'_>, global_this: &Value) {
+    install_global_props_and_functions(
         env,
         global_this,
-        "isFinite",
-        1,
-        NativeFunction::GlobalIsFinite,
+        GLOBAL_VALUE_PROPS,
+        vec![(
+            "globalThis",
+            Property::data(global_this.clone(), false, true, true),
+        )],
+        GLOBAL_FUNCTIONS,
     );
-    define_global_function(env, global_this, "isNaN", 1, NativeFunction::GlobalIsNaN);
-    define_global_function(env, global_this, "decodeURI", 1, NativeFunction::DecodeUri);
-    define_global_function(
-        env,
-        global_this,
-        "decodeURIComponent",
-        1,
-        NativeFunction::DecodeUriComponent,
-    );
-    define_global_function(env, global_this, "encodeURI", 1, NativeFunction::EncodeUri);
-    define_global_function(
-        env,
-        global_this,
-        "encodeURIComponent",
-        1,
-        NativeFunction::EncodeUriComponent,
-    );
-    define_global_function(env, global_this, "eval", 1, NativeFunction::Eval);
-    define_global_function(env, global_this, "print", 1, NativeFunction::Print);
-    define_global_function(env, global_this, "escape", 1, NativeFunction::Escape);
-    define_global_function(env, global_this, "unescape", 1, NativeFunction::Unescape);
 }
 
 /// Installs the non-standard `__quickjsRust*` Test262 host hooks on `global_this`.
@@ -81,166 +151,17 @@ pub(super) fn install_globals(env: &mut crate::context::Context<'_>, global_this
 /// or [`crate::Realm::install_test262_host`]) opts into these bindings.
 pub(crate) fn install_test262_host(env: &mut crate::context::Context<'_>, global_this: &Value) {
     define_is_html_dda(env, global_this);
-    define_global_function(
-        env,
-        global_this,
-        "__quickjsRustDetachArrayBuffer",
-        1,
-        NativeFunction::DetachArrayBuffer,
-    );
-    define_global_function(
-        env,
-        global_this,
-        "__quickjsRustEvalScript",
-        1,
-        NativeFunction::EvalScript,
-    );
-    define_global_function(
-        env,
-        global_this,
-        "__quickjsRustCreateRealm",
-        0,
-        NativeFunction::Test262CreateRealm,
-    );
-    define_global_function(
-        env,
-        global_this,
-        "__quickjsRustGc",
-        0,
-        NativeFunction::Test262Gc,
-    );
-    define_global_function(
-        env,
-        global_this,
-        "__quickjsRustAssertSameValue",
-        3,
-        NativeFunction::Test262AssertSameValue,
-    );
-    define_global_function(
-        env,
-        global_this,
-        "__quickjsRustVerifyProperty",
-        4,
-        NativeFunction::Test262VerifyProperty,
-    );
-    define_global_function(
-        env,
-        global_this,
-        "__quickjsRustBuildString",
-        1,
-        NativeFunction::Test262BuildString,
-    );
-    define_global_function(
-        env,
-        global_this,
-        "__quickjsRustToNumbers",
-        1,
-        NativeFunction::Test262ToNumbers,
-    );
-    define_global_function(
-        env,
-        global_this,
-        "__quickjsRustCompareArray",
-        2,
-        NativeFunction::Test262CompareArray,
-    );
-    define_global_function(
-        env,
-        global_this,
-        "__quickjsRustAssertIteratorResult",
-        3,
-        NativeFunction::Test262AssertIteratorResult,
-    );
-    define_global_function(
-        env,
-        global_this,
-        "__quickjsRustAssertPackedArray",
-        1,
-        NativeFunction::Test262AssertPackedArray,
-    );
-    define_global_function(
-        env,
-        global_this,
-        "__quickjsRustAssertNullProtoMutableObject",
-        1,
-        NativeFunction::Test262AssertNullProtoMutableObject,
-    );
-    define_global_function(
-        env,
-        global_this,
-        "__quickjsRustAssertNativeFunction",
-        1,
-        NativeFunction::Test262AssertNativeFn,
-    );
+    install_global_functions(env, global_this, TEST262_HOST_FUNCTIONS);
     #[cfg(feature = "agents")]
-    install_agent_globals(env, global_this);
-}
-
-/// Installs the native `$262.agent` primitive globals in every realm (main
-/// agent and each worker). The host shim and worker prelude reference these by
-/// name to build the `$262.agent` object.
-#[cfg(feature = "agents")]
-fn install_agent_globals(env: &mut crate::context::Context<'_>, global_this: &Value) {
-    for (key, length, native) in [
-        ("__quickjsRustAgentStart", 1, NativeFunction::AgentStart),
-        (
-            "__quickjsRustAgentBroadcast",
-            1,
-            NativeFunction::AgentBroadcast,
-        ),
-        (
-            "__quickjsRustAgentGetReport",
-            0,
-            NativeFunction::AgentGetReport,
-        ),
-        ("__quickjsRustAgentReport", 1, NativeFunction::AgentReport),
-        ("__quickjsRustAgentSleep", 1, NativeFunction::AgentSleep),
-        (
-            "__quickjsRustAgentMonotonicNow",
-            0,
-            NativeFunction::AgentMonotonicNow,
-        ),
-        (
-            "__quickjsRustAgentReceiveBroadcast",
-            1,
-            NativeFunction::AgentReceiveBroadcast,
-        ),
-        ("__quickjsRustAgentLeaving", 0, NativeFunction::AgentLeaving),
-    ] {
-        define_global_function(env, global_this, key, length, native);
-    }
-}
-
-fn define_global_function(
-    env: &mut crate::context::Context<'_>,
-    global_this: &Value,
-    key: &str,
-    length: usize,
-    native: NativeFunction,
-) {
-    let value = Value::function(Function::new_native(
-        Some(key),
-        length,
-        native,
-        false,
-        env.realm(),
-    ));
-    env.insert_realm(key.to_owned(), value.clone());
-    if let crate::ValueView::Object(global_object) = global_this.view() {
-        global_object.define_non_enumerable(key.to_owned(), value);
-    }
+    install_global_functions(env, global_this, AGENT_GLOBALS);
 }
 
 fn define_is_html_dda(env: &mut crate::context::Context<'_>, global_this: &Value) {
-    let key = "__quickjsRustIsHTMLDDA";
     let value = Value::function(crate::html_dda::new_is_html_dda_function(
         env.realm(),
         env.realm().atoms(),
     ));
-    env.insert_realm(key.to_owned(), value.clone());
-    if let crate::ValueView::Object(global_object) = global_this.view() {
-        global_object.define_non_enumerable(key.to_owned(), value);
-    }
+    install_global_binding(env, global_this, "__quickjsRustIsHTMLDDA", value);
 }
 
 /// Host `print`: stringifies each argument, joins them with spaces, writes the

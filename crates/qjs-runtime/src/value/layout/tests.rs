@@ -575,3 +575,103 @@ fn layout_ids_advance_across_transitions_and_reconfigurations() {
     let after_reconfig = store.layout_id();
     assert!(after_reconfig.get() > after_b.get());
 }
+
+#[test]
+fn batch_properties_produce_shared_ic_admissible_layout_and_support_subsequent_edits() {
+    let owner = owner();
+    let domain = owner.domain();
+    let mut store = owner.empty_store();
+
+    // Build a 12-property batch mixing data, accessors, array indices, and a duplicate overwrite.
+    let mut entries = Vec::new();
+    for n in 0..8 {
+        entries.push((
+            domain.intern(&format!("m{n}")),
+            Property::non_enumerable(Value::number(n as f64)),
+        ));
+    }
+    entries.push((
+        domain.intern("acc"),
+        Property::accessor(
+            Some(Value::number(10.0)),
+            Some(Value::number(11.0)),
+            false,
+            true,
+        ),
+    ));
+    entries.push((domain.intern("2"), data(20.0)));
+    entries.push((domain.intern("0"), data(0.0)));
+    // Duplicate overwrite of m3 in the same batch: updates value & attrs in place.
+    entries.push((
+        domain.intern("m3"),
+        Property::enumerable(Value::number(99.0)),
+    ));
+
+    let added_indices = store.define_batch_properties(entries);
+    assert_eq!(added_indices, 2);
+    assert!(!store.is_dictionary());
+    assert!(store.is_published());
+    assert_eq!(store.len(), 11);
+    assert!(
+        store
+            .version()
+            .shared_ordinary_layout_id_in(domain)
+            .is_some()
+    );
+    assert_eq!(store.get_text("m3").unwrap().value, Value::number(99.0));
+    assert!(store.get_text("m3").unwrap().enumerable);
+    assert_eq!(
+        store.get_text("acc").unwrap().getter(),
+        Some(&Value::number(10.0))
+    );
+
+    // Follow-up batch on a non-empty store: overwrite accessor -> data, add another property.
+    let added2 = store.define_batch_properties(vec![
+        (domain.intern("acc"), data(42.0)),
+        (domain.intern("extra"), data(7.0)),
+    ]);
+    assert_eq!(added2, 0);
+    assert!(!store.is_dictionary());
+    assert_eq!(store.len(), 12);
+    assert!(!store.get_text("acc").unwrap().is_accessor());
+    assert_eq!(store.get_text("acc").unwrap().value, Value::number(42.0));
+
+    // Subsequent single append, prototype mode invalidation, remove, and freeze all work cleanly.
+    let mode = store.prototype_mode();
+    let token = mode.token().expect("trackable prototype token");
+    assert!(token.is_valid());
+    let tail = domain.intern("tail");
+    store.define(&tail, data(100.0)).unwrap();
+    assert!(!token.is_valid());
+    assert_eq!(store.len(), 13);
+    let removed = store.remove(&domain.intern("m0")).unwrap();
+    assert!(removed.is_some());
+    assert_eq!(store.len(), 12);
+    store.transform_descriptors(true);
+    assert!(store.descriptors().all(|p| !p.configurable && !p.writable));
+}
+
+#[cfg(feature = "perf-counters")]
+#[test]
+fn batch_properties_build_one_layout_with_zero_index_rebuilds() {
+    let owner = owner();
+    let domain = owner.domain();
+    let entries: Vec<_> = (0..40)
+        .map(|n| (domain.intern(&format!("method_{n}")), data(n as f64)))
+        .collect();
+    let mut store = owner.empty_store();
+    let before = crate::diagnostics::counters().unwrap();
+    let added_indices = store.define_batch_properties(entries);
+    let after = crate::diagnostics::counters().unwrap();
+    assert_eq!(added_indices, 0);
+    assert_eq!(store.len(), 40);
+    assert!(!store.is_dictionary());
+    assert_eq!(
+        after.property_shape_nodes_created - before.property_shape_nodes_created,
+        1
+    );
+    assert_eq!(
+        after.property_id_index_rebuilds - before.property_id_index_rebuilds,
+        0
+    );
+}

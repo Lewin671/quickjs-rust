@@ -286,6 +286,27 @@ impl Function {
             store.insert_js_string(key, property);
         });
     }
+    /// Installs a batch of built-in properties onto this function in one shared
+    /// `Layout` build, preserving `["length", "name", ...]` ordering and
+    /// lazy-prototype invariants.
+    pub(crate) fn define_builtin_properties(&self, entries: Vec<(&str, Property)>) {
+        if entries.is_empty() {
+            return;
+        }
+        let edits_prototype = entries.iter().any(|(key, _)| *key == "prototype");
+        self.prepare_prototype_slot_edit(edits_prototype);
+        self.with_named_mut(|store| {
+            let domain = store.domain().clone();
+            let leased: Vec<_> = entries
+                .into_iter()
+                .map(|(key, prop)| {
+                    let lease = domain.find(key).unwrap_or_else(|| domain.intern(key));
+                    (lease, prop)
+                })
+                .collect();
+            store.define_batch_properties(leased);
+        });
+    }
     fn prepare_prototype_slot_edit(&self, edits_prototype: bool) {
         let clearing_lazy_proto =
             edits_prototype && self.auxiliary.lazy_default_prototype.replace(false);

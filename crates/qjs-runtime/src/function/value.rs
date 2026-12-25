@@ -884,7 +884,6 @@ impl Function {
 
     /// Creates a native function whose name lives in static memory, avoiding
     /// heap allocation for `JsString`, `FunctionParams`, and `local_names`.
-    #[allow(dead_code)]
     pub(crate) fn new_native_static(
         name: Option<&'static str>,
         length: usize,
@@ -906,7 +905,6 @@ impl Function {
     /// Creates a constructable built-in native function with an explicit
     /// `prototype` property descriptor, avoiding any throwaway default
     /// prototype object allocation.
-    #[allow(dead_code)]
     pub(crate) fn new_native_constructor_with_prototype(
         name: &'static str,
         length: usize,

@@ -4,7 +4,7 @@
 use super::*;
 use std::cell::{Cell, Ref};
 
-const LINEAR_WIDTH: usize = 4;
+pub(super) const LINEAR_WIDTH: usize = 4;
 
 #[derive(Clone, Default)]
 pub(super) struct Budget(Rc<Cell<usize>>);
@@ -43,6 +43,27 @@ impl LayoutData {
         data.budget.add(data.bytes());
         data
     }
+    pub(super) fn from_parts(
+        budget: Budget,
+        entries: Vec<ShapeEntry>,
+        keys: Vec<KeyLease>,
+        index: IdIndex,
+        index_count: u32,
+        key_bytes: usize,
+    ) -> Self {
+        let next_order = entries.len() as u32;
+        let data = Self {
+            budget,
+            key_bytes,
+            next_order,
+            index_count,
+            entries,
+            keys,
+            index,
+        };
+        data.budget.add(data.bytes());
+        data
+    }
     pub(super) fn prefix(&self, len: usize) -> Self {
         for _ in 0..len {
             crate::diagnostics::count!(property_shape_field_copies);
@@ -52,9 +73,9 @@ impl LayoutData {
         } else if len <= LINEAR_WIDTH {
             IdIndex::unallocated()
         } else {
-            let mut index = IdIndex::new();
+            let mut index = IdIndex::with_capacity(len);
             for (position, entry) in self.entries[..len].iter().enumerate() {
-                index.insert_at(index.probe_uncounted(entry.key), position);
+                index.insert_unique_unchecked(entry.key, position);
             }
             index
         };
@@ -89,7 +110,7 @@ impl LayoutData {
             + self.index.bytes()
             + self.key_bytes
     }
-    fn key_bytes(key: &KeyLease) -> usize {
+    pub(super) fn key_bytes(key: &KeyLease) -> usize {
         let string_bytes = match key.string().map(crate::JsString::units) {
             Some(crate::StringUnits::Latin1(bytes)) => bytes.len(),
             Some(crate::StringUnits::Wide(units)) => units.len() * 2,
