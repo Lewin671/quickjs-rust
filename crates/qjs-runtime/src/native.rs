@@ -3,33 +3,8 @@
 //! implementations stay in their builtin families. Context borrows services and
 //! caller state; NativeSite borrows call info and the distinct construct target.
 
-#[cfg(feature = "agents")]
-mod agent;
-mod array_buffers;
-mod arrays;
-mod atomics;
-mod core;
-mod data_views;
-mod date;
-mod disposable_stacks;
-mod errors;
-mod finalization_registries;
-mod json;
-mod maps;
-mod math;
-mod numbers;
-mod objects;
-mod promises;
-mod reflect;
-mod regexp;
-mod sets;
-mod strings;
-mod typed_arrays;
-mod weak_maps;
-mod weak_refs;
-mod weak_sets;
-
 mod entry;
+mod families;
 #[cfg(test)]
 mod tests;
 
