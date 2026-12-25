@@ -28,6 +28,7 @@ mod ctmp_forward;
 mod exits;
 mod math_fuse;
 mod must_init;
+mod operand_binary;
 mod operand_ops;
 mod operand_resolve;
 mod single_op;
@@ -218,16 +219,29 @@ fn stack_effect(op: &Op) -> OpStackEffect {
     }
 }
 
+#[cfg(not(debug_assertions))]
+#[cold]
+#[inline(never)]
+fn invalid_bytecode(msg: &'static str) -> ! {
+    panic!("{msg}");
+}
+
+#[inline(never)]
 fn verify_stack_depths(
     code: &[Op],
     num_locals: usize,
     num_constants: usize,
 ) -> (Vec<Option<usize>>, usize) {
     let len = code.len();
+    #[cfg(debug_assertions)]
     assert!(
         num_locals < NO_REG as usize,
         "local register count {num_locals} exceeds u16 register limit"
     );
+    #[cfg(not(debug_assertions))]
+    if num_locals >= NO_REG as usize {
+        invalid_bytecode("local register count exceeds u16 limit");
+    }
     if len == 0 {
         return (Vec::new(), 0);
     }
@@ -238,15 +252,25 @@ fn verify_stack_depths(
 
     let seed =
         |target: usize, depth: usize, depths: &mut [Option<usize>], worklist: &mut Vec<usize>| {
+            #[cfg(debug_assertions)]
             assert!(
                 target < len,
                 "bytecode jump/handler target {target} out of bounds (len {len})"
             );
+            #[cfg(not(debug_assertions))]
+            if target >= len {
+                invalid_bytecode("bytecode target out of bounds");
+            }
             if let Some(existing) = depths[target] {
+                #[cfg(debug_assertions)]
                 assert_eq!(
                     existing, depth,
                     "bytecode stack depth mismatch at pc {target}: {existing} vs {depth}"
                 );
+                #[cfg(not(debug_assertions))]
+                if existing != depth {
+                    invalid_bytecode("bytecode stack depth mismatch");
+                }
             } else {
                 depths[target] = Some(depth);
                 worklist.push(target);
@@ -268,11 +292,9 @@ fn verify_stack_depths(
             effect.peek
         );
         #[cfg(not(debug_assertions))]
-        assert!(
-            depth >= effect.peek,
-            "bytecode stack underflow at pc {pc}: depth {depth} < required {}",
-            effect.peek
-        );
+        if depth < effect.peek {
+            invalid_bytecode("bytecode stack underflow");
+        }
         let after = depth - effect.pops + effect.pushes;
         max_depth = max_depth.max(after);
 
@@ -303,24 +325,26 @@ fn verify_stack_depths(
         }
     }
 
+    let valid_total = num_locals
+        .checked_add(max_depth)
+        .is_some_and(|total| total < NO_REG as usize);
+    #[cfg(debug_assertions)]
     assert!(
-        num_locals
-            .checked_add(max_depth)
-            .is_some_and(|total| total < NO_REG as usize),
+        valid_total,
         "total frame registers ({num_locals} + {max_depth}) exceed u16 register limit"
     );
+    #[cfg(not(debug_assertions))]
+    if !valid_total {
+        invalid_bytecode("total frame registers exceed u16 limit");
+    }
 
     (depths, max_depth)
 }
 
+#[inline(never)]
 fn validate_operands(op: &Op, num_locals: usize, num_constants: usize, code_len: usize) {
-    match op {
-        Op::LoadConst(index) => {
-            assert!(
-                *index < num_constants && *index <= u32::MAX as usize,
-                "constant index {index} out of bounds ({num_constants})"
-            );
-        }
+    let ok = match op {
+        Op::LoadConst(index) => *index < num_constants && *index <= u32::MAX as usize,
         Op::LoadLocal(slot)
         | Op::LoadLocalOrUndefined(slot)
         | Op::StoreLocal(slot)
@@ -330,35 +354,28 @@ fn validate_operands(op: &Op, num_locals: usize, num_constants: usize, code_len:
         | Op::StoreGlobalSloppy { slot, .. }
         | Op::StoreLocalOrGlobalSloppy { slot, .. }
         | Op::AsyncIteratorComplete { done_slot: slot }
-        | Op::IteratorRest { done_slot: slot } => {
-            assert!(
-                *slot < num_locals,
-                "local slot {slot} out of bounds ({num_locals})"
-            );
-        }
+        | Op::IteratorRest { done_slot: slot } => *slot < num_locals,
         Op::IteratorStep {
             iterator_slot,
             next_slot,
             done_slot,
-        } => {
-            assert!(
-                *iterator_slot < num_locals && *next_slot < num_locals && *done_slot < num_locals
-            );
-        }
+        } => *iterator_slot < num_locals && *next_slot < num_locals && *done_slot < num_locals,
         Op::YieldDelegate {
             iterator_slot,
             next_slot,
             ..
-        } => {
-            assert!(*iterator_slot < num_locals && *next_slot < num_locals);
-        }
-        Op::EnterTry { end, .. } => {
-            assert!(
-                *end <= code_len,
-                "region end {end} out of bounds ({code_len})"
-            );
-        }
-        _ => {}
+        } => *iterator_slot < num_locals && *next_slot < num_locals,
+        Op::EnterTry { end, .. } => *end <= code_len,
+        _ => true,
+    };
+    #[cfg(debug_assertions)]
+    assert!(
+        ok,
+        "invalid bytecode operand ({op:?}) for locals={num_locals} constants={num_constants} len={code_len}"
+    );
+    #[cfg(not(debug_assertions))]
+    if !ok {
+        invalid_bytecode("bytecode operand out of bounds");
     }
 }
 
@@ -598,6 +615,7 @@ pub(super) fn verify_and_lower(
 /// Maps the op-index spans to instruction indices, dropping spans that cover no
 /// instruction (their region executes nothing) and re-pointing each `parent` at
 /// the nearest surviving enclosing span.
+#[inline(never)]
 fn map_try_spans(regions: &RegionPlan, pc_start: &[usize]) -> Box<[TrySpan]> {
     if !regions.positional {
         return Box::default();
@@ -615,11 +633,11 @@ fn map_try_spans(regions: &RegionPlan, pc_start: &[usize]) -> Box<[TrySpan]> {
         if start >= end {
             continue;
         }
-        new_id[id] = u32::try_from(out.len()).expect("try span table overflow");
+        new_id[id] = single_op::checked_u32(out.len());
         out.push(TrySpan {
-            start: u32::try_from(start).expect("span start u32"),
-            end: u32::try_from(end).expect("span end u32"),
-            handler: u32::try_from(span.handler).expect("span handler u32"),
+            start: single_op::checked_u32(start),
+            end: single_op::checked_u32(end),
+            handler: single_op::checked_u32(span.handler),
             catch_active: span.catch_active,
             parent: if parent == NO_SPAN {
                 NO_TRY_SPAN
@@ -636,6 +654,7 @@ fn map_try_spans(regions: &RegionPlan, pc_start: &[usize]) -> Box<[TrySpan]> {
 /// into dedicated `RegOp`s while preserving `flags`, `a`, `b`, `c`, and `imm`
 /// verbatim so every slow path delegates directly to the generic handlers and
 /// no earlier pass learns about specialized ops.
+#[inline(never)]
 fn select_specialized_ops(insts: &mut [RegInst]) {
     for inst in insts {
         inst.op = match inst.op {

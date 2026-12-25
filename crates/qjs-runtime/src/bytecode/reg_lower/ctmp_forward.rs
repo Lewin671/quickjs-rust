@@ -76,6 +76,7 @@ fn is_block_ending_op(op: &Op) -> bool {
     )
 }
 
+#[inline(never)]
 pub(super) fn analyze_ctmp_forwarding(
     code: &[Op],
     locals: &[Local],

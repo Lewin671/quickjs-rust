@@ -34,6 +34,7 @@ impl<'a> ExitLowerer<'a> {
         }
     }
 
+    #[inline(never)]
     pub(super) fn emit_return(
         &self,
         lowerer: &mut Lowerer<'_>,
@@ -64,6 +65,7 @@ impl<'a> ExitLowerer<'a> {
         }
     }
 
+    #[inline(never)]
     pub(super) fn emit_jump(
         &self,
         lowerer: &mut Lowerer<'_>,
@@ -83,6 +85,7 @@ impl<'a> ExitLowerer<'a> {
         }
     }
 
+    #[inline(never)]
     fn emit_enter_finalizer(
         &self,
         lowerer: &mut Lowerer<'_>,
@@ -106,6 +109,7 @@ impl<'a> ExitLowerer<'a> {
     }
 
     /// `scratch` is a free operand register for the compare results.
+    #[inline(never)]
     pub(super) fn emit_end_finally(
         &mut self,
         lowerer: &mut Lowerer<'_>,
@@ -166,13 +170,13 @@ impl<'a> ExitLowerer<'a> {
     /// Runs after op-index targets were mapped to instructions.
     pub(super) fn patch_local_labels(&self, insts: &mut [RegInst]) {
         for &(inst, target) in &self.local_labels {
-            insts[inst].imm = u32::try_from(target).expect("exit label u32");
+            insts[inst].imm = super::single_op::checked_u32(target);
         }
     }
 }
 
 fn op_target(pc: usize) -> u32 {
-    u32::try_from(pc).expect("jump target u32")
+    super::single_op::checked_u32(pc)
 }
 
 /// Emits a jump to an op index, mapped with all the others after lowering.

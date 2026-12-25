@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use crate::bytecode::enumerate_keys_cache::EnumerateKeysCache;
 use crate::bytecode::ir::{
-    ArrayElementKind, ClassDefinition, Finalizer, ObjectRestExclusion, Op, PropertyNameId,
+    ArrayElementKind, ClassDefinition, ObjectRestExclusion, Op, PropertyNameId,
     decode_index_receiver,
 };
 use crate::bytecode::reg_code::{
@@ -40,35 +40,56 @@ pub(super) struct SideTables {
     pub(super) try_handlers: Vec<TryHandlerDef>,
 }
 
+#[inline(never)]
+pub(super) fn checked_u32(val: usize) -> u32 {
+    u32::try_from(val).expect("reg_lower u32 overflow")
+}
+
+#[inline(never)]
+pub(super) fn checked_u16(val: usize) -> u16 {
+    u16::try_from(val).expect("reg_lower u16 overflow")
+}
+
+#[inline]
+fn push_table<T>(table: &mut Vec<T>, item: T) -> u32 {
+    let idx = checked_u32(table.len());
+    table.push(item);
+    idx
+}
+
 impl SideTables {
     /// A new cache site for reading `key`.
+    #[inline(never)]
     fn named_get_site(&mut self, key: Rc<str>, name: PropertyNameId) -> u32 {
-        let index = u32::try_from(self.named_get_sites.len()).expect("named get table overflow");
-        self.named_get_sites
-            .push(NamedGetSite::new(key, name, Default::default()));
-        index
+        push_table(
+            &mut self.named_get_sites,
+            NamedGetSite::new(key, name, Default::default()),
+        )
     }
 
+    #[inline(never)]
     pub(super) fn intern_string(&mut self, text: String) -> u32 {
         if let Some(&idx) = self.string_pool.get(&text) {
             return idx;
         }
-        let idx = u32::try_from(self.strings.len()).expect("string table overflow");
+        let idx = checked_u32(self.strings.len());
         self.string_pool.insert(text.clone(), idx);
         self.strings.push(text);
         idx
     }
 
+    #[inline(never)]
     pub(super) fn intern_append_string(&mut self, text: crate::JsString) -> u32 {
         if let Some(&idx) = self.append_string_pool.get(&text) {
             return idx;
         }
-        let idx = u32::try_from(self.append_strings.len()).expect("append string table overflow");
+        let idx = checked_u32(self.append_strings.len());
         self.append_string_pool.insert(text.clone(), idx);
         self.append_strings.push(text);
         idx
     }
 
+    #[inline(never)]
     pub(super) fn push_with_site(
         &mut self,
         name: String,
@@ -76,24 +97,35 @@ impl SideTables {
         object_slot: usize,
         is_strict: bool,
     ) -> u32 {
-        let idx = u32::try_from(self.with_sites.len()).expect("with site table overflow");
-        self.with_sites.push(WithIdentSite {
-            name,
-            slot,
-            object_slot,
-            is_strict,
-        });
-        idx
+        push_table(
+            &mut self.with_sites,
+            WithIdentSite {
+                name,
+                slot,
+                object_slot,
+                is_strict,
+            },
+        )
     }
 }
 
+#[inline(never)]
 pub(super) fn lower_single_op(
     op: Op,
     d: usize,
-    t: &dyn Fn(usize) -> u16,
-    pc_start: &[usize],
+    num_locals: usize,
+    num_registers: u16,
+    clamp_temp: bool,
     tables: &mut SideTables,
 ) -> RegInst {
+    let t = |idx: usize| -> u16 {
+        let r = num_locals + idx;
+        if clamp_temp && r >= usize::from(num_registers) {
+            0
+        } else {
+            r as u16
+        }
+    };
     match op {
         Op::BindingBoundary { event, cleanup } => RegInst::full(
             RegOp::BindingBoundary,
@@ -137,9 +169,7 @@ pub(super) fn lower_single_op(
             is_strict,
             discard,
         } => {
-            let idx =
-                u32::try_from(tables.append_globals.len()).expect("append global table overflow");
-            tables.append_globals.push(AppendGlobalSite { name, value });
+            let idx = push_table(&mut tables.append_globals, AppendGlobalSite { name, value });
             RegInst::full(
                 RegOp::AppendStringLiteralGlobal,
                 u8::from(is_strict) | (u8::from(discard) << 1),
@@ -241,18 +271,11 @@ pub(super) fn lower_single_op(
                 .iter()
                 .filter(|el| !matches!(el, ArrayElementKind::Elision))
                 .count();
-            let idx = u32::try_from(tables.arrays.len()).expect("array table overflow");
-            tables.arrays.push(elements.into_boxed_slice());
-            RegInst::op_ab_imm(
-                RegOp::NewArray,
-                t(d - count),
-                u16::try_from(count).expect("array element count u16"),
-                idx,
-            )
+            let idx = push_table(&mut tables.arrays, elements.into_boxed_slice());
+            RegInst::op_ab_imm(RegOp::NewArray, t(d - count), checked_u16(count), idx)
         }
         Op::NewConstArray(values) => {
-            let idx = u32::try_from(tables.const_arrays.len()).expect("const array table overflow");
-            tables.const_arrays.push(values);
+            let idx = push_table(&mut tables.const_arrays, values);
             RegInst::op_a_imm(RegOp::NewConstArray, t(d), idx)
         }
         Op::ExtendArray { elements } => {
@@ -260,39 +283,37 @@ pub(super) fn lower_single_op(
                 .iter()
                 .filter(|el| !matches!(el, ArrayElementKind::Elision))
                 .count();
-            let idx = u32::try_from(tables.arrays.len()).expect("array table overflow");
-            tables.arrays.push(elements.into_boxed_slice());
+            let idx = push_table(&mut tables.arrays, elements.into_boxed_slice());
             RegInst::op_ab_imm(
                 RegOp::ExtendArray,
                 t(d - 1 - count),
-                u16::try_from(count).expect("array element count u16"),
+                checked_u16(count),
                 idx,
             )
         }
         Op::NewTemplateObject { site, cooked, raw } => {
-            let idx = u32::try_from(tables.templates.len()).expect("template table overflow");
-            tables.templates.push(TemplateSite {
-                site,
-                cooked: cooked.into_boxed_slice(),
-                raw: raw.into_boxed_slice(),
-            });
+            let idx = push_table(
+                &mut tables.templates,
+                TemplateSite {
+                    site,
+                    cooked: cooked.into_boxed_slice(),
+                    raw: raw.into_boxed_slice(),
+                },
+            );
             RegInst::op_a_imm(RegOp::NewTemplateObject, t(d), idx)
         }
         Op::NewRegExp { pattern, flags } => {
-            let idx = u32::try_from(tables.regexps.len()).expect("regexp table overflow");
-            tables.regexps.push((pattern, flags));
+            let idx = push_table(&mut tables.regexps, (pattern, flags));
             RegInst::op_a_imm(RegOp::NewRegExp, t(d), idx)
         }
         Op::NewObjectLiteral => RegInst::op_a(RegOp::NewObjectLiteral, t(d)),
         Op::NewObjectDataLiteral { shape } => {
             let count = shape.input_len();
-            let idx =
-                u32::try_from(tables.object_shapes.len()).expect("object shape table overflow");
-            tables.object_shapes.push(shape);
+            let idx = push_table(&mut tables.object_shapes, shape);
             RegInst::op_ab_imm(
                 RegOp::NewObjectDataLiteral,
                 t(d - count),
-                u16::try_from(count).expect("object shape count u16"),
+                checked_u16(count),
                 idx,
             )
         }
@@ -324,22 +345,18 @@ pub(super) fn lower_single_op(
         ),
         Op::CopyObjectSpread => RegInst::op_ab(RegOp::CopyObjectSpread, t(d - 2), t(d - 1)),
         Op::EnumerateKeys { cache } => {
-            let idx = u32::try_from(tables.enum_caches.len()).expect("enum cache overflow");
-            tables.enum_caches.push(cache);
+            let idx = push_table(&mut tables.enum_caches, cache);
             RegInst::op_ab_imm(RegOp::EnumerateKeys, t(d - 1), t(d - 1), idx)
         }
         Op::ForInKeyIsEnumerable => {
             RegInst::op_abc(RegOp::ForInKeyIsEnumerable, t(d - 2), t(d - 2), t(d - 1))
         }
         Op::GetPropNamed { key, name, cache } => {
-            let fused_slot = cache
-                .local_slot()
-                .map(|s| u16::try_from(s).expect("local receiver u16"));
-            let idx =
-                u32::try_from(tables.named_get_sites.len()).expect("named get table overflow");
-            tables
-                .named_get_sites
-                .push(NamedGetSite::new(key, name, cache));
+            let fused_slot = cache.local_slot().map(checked_u16);
+            let idx = push_table(
+                &mut tables.named_get_sites,
+                NamedGetSite::new(key, name, cache),
+            );
             RegInst::full(
                 RegOp::GetPropNamed,
                 0,
@@ -355,14 +372,14 @@ pub(super) fn lower_single_op(
         }
         Op::GetPropIndex(encoded) => {
             let (index, local_slot) = decode_index_receiver(encoded);
-            let fused = local_slot.map(|s| u16::try_from(s).expect("local receiver u16"));
+            let fused = local_slot.map(checked_u16);
             RegInst::full(
                 RegOp::GetPropIndex,
                 0,
                 if fused.is_some() { t(d) } else { t(d - 1) },
                 if fused.is_some() { NO_REG } else { t(d - 1) },
                 fused.unwrap_or(NO_REG),
-                u32::try_from(index).expect("property index u32"),
+                checked_u32(index),
             )
         }
         Op::GetProp => RegInst::op_abc(RegOp::GetProp, t(d - 2), t(d - 2), t(d - 1)),
@@ -380,11 +397,10 @@ pub(super) fn lower_single_op(
             cache,
             is_strict,
         } => {
-            let idx =
-                u32::try_from(tables.named_set_sites.len()).expect("named set table overflow");
-            tables
-                .named_set_sites
-                .push(NamedSetSite { key, name, cache });
+            let idx = push_table(
+                &mut tables.named_set_sites,
+                NamedSetSite { key, name, cache },
+            );
             RegInst::full(
                 RegOp::SetPropNamed,
                 u8::from(is_strict),
@@ -400,7 +416,7 @@ pub(super) fn lower_single_op(
             t(d - 2),
             t(d - 2),
             t(d - 1),
-            u32::try_from(index).expect("property index u32"),
+            checked_u32(index),
         ),
         Op::GetPrivate(name) => RegInst::op_ab_imm(
             RegOp::GetPrivate,
@@ -462,8 +478,7 @@ pub(super) fn lower_single_op(
             RegInst::full(RegOp::IteratorClose, u8::from(swallow), t(d - 1), 0, 0, 0)
         }
         Op::ObjectRestExcluding { excluded } => {
-            let idx = u32::try_from(tables.object_rests.len()).expect("object rest table overflow");
-            tables.object_rests.push(excluded.into_boxed_slice());
+            let idx = push_table(&mut tables.object_rests, excluded.into_boxed_slice());
             RegInst::op_ab_imm(RegOp::ObjectRestExcluding, t(d - 1), t(d - 1), idx)
         }
         Op::RequireObjectCoercible => RegInst::op_a(RegOp::RequireObjectCoercible, t(d - 1)),
@@ -472,7 +487,7 @@ pub(super) fn lower_single_op(
             RegOp::Call,
             t(d - argc - 1),
             t(d - argc - 1),
-            u32::try_from(argc).expect("call argc u32"),
+            checked_u32(argc),
         ),
         Op::CallDirectEval { argc, is_strict } => RegInst::full(
             RegOp::CallDirectEval,
@@ -480,7 +495,7 @@ pub(super) fn lower_single_op(
             t(d - argc - 1),
             t(d - argc - 1),
             0,
-            u32::try_from(argc).expect("eval argc u32"),
+            checked_u32(argc),
         ),
         Op::CallSpread => RegInst::op_abc(RegOp::CallSpread, t(d - 2), t(d - 2), t(d - 1)),
         Op::CallDirectEvalSpread { is_strict } => RegInst::full(
@@ -495,7 +510,7 @@ pub(super) fn lower_single_op(
             RegOp::CallResolved,
             t(d - argc - 2),
             t(d - argc - 2),
-            u32::try_from(argc).expect("call argc u32"),
+            checked_u32(argc),
         ),
         Op::CallResolvedGuardedMathUnary => {
             RegInst::op_ab_imm(RegOp::CallResolvedGuardedMathUnary, t(d - 3), t(d - 3), 1)
@@ -507,14 +522,14 @@ pub(super) fn lower_single_op(
             RegOp::New,
             t(d - argc - 1),
             t(d - argc - 1),
-            u32::try_from(argc).expect("construct argc u32"),
+            checked_u32(argc),
         ),
         Op::NewSpread => RegInst::op_abc(RegOp::NewSpread, t(d - 2), t(d - 2), t(d - 1)),
         Op::SuperCall(argc) => RegInst::op_ab_imm(
             RegOp::SuperCall,
             t(d - argc),
             t(d - argc),
-            u32::try_from(argc).expect("super call argc u32"),
+            checked_u32(argc),
         ),
         Op::SuperCallSpread => RegInst::op_ab(RegOp::SuperCallSpread, t(d - 1), t(d - 1)),
         Op::NewFunction {
@@ -532,7 +547,6 @@ pub(super) fn lower_single_op(
             is_async,
             source_text,
         } => {
-            let idx = u32::try_from(tables.functions.len()).expect("function table overflow");
             let static_no_capture_call_plan =
                 crate::bytecode::vm_call_fast::compute_static_no_capture_call_plan(
                     &bytecode,
@@ -544,27 +558,29 @@ pub(super) fn lower_single_op(
                     is_generator,
                     is_async,
                 );
-            tables.functions.push(FunctionTemplate {
-                name,
-                has_name_binding,
-                params,
-                local_names,
-                lexical_captures: lexical_captures.into_boxed_slice(),
-                bytecode,
-                constructable,
-                is_strict,
-                lexical_this,
-                lexical_arguments,
-                is_generator,
-                is_async,
-                static_no_capture_call_plan,
-                source_text,
-            });
+            let idx = push_table(
+                &mut tables.functions,
+                FunctionTemplate {
+                    name,
+                    has_name_binding,
+                    params,
+                    local_names,
+                    lexical_captures: lexical_captures.into_boxed_slice(),
+                    bytecode,
+                    constructable,
+                    is_strict,
+                    lexical_this,
+                    lexical_arguments,
+                    is_generator,
+                    is_async,
+                    static_no_capture_call_plan,
+                    source_text,
+                },
+            );
             RegInst::op_a_imm(RegOp::NewFunction, t(d), idx)
         }
         Op::NewClass { definition } => {
-            let idx = u32::try_from(tables.classes.len()).expect("class table overflow");
-            tables.classes.push(definition);
+            let idx = push_table(&mut tables.classes, definition);
             RegInst::op_imm(RegOp::NewClass, idx)
         }
         Op::BeginClass { has_heritage } => RegInst::full(
@@ -584,7 +600,7 @@ pub(super) fn lower_single_op(
             if computed_key { t(d - 1) } else { NO_REG },
             0,
             0,
-            u32::try_from(index).expect("class element index u32"),
+            checked_u32(index),
         ),
         Op::FinishClass => RegInst::op_a(RegOp::FinishClass, t(d)),
         Op::SuperGet { key, name } => {
@@ -643,32 +659,19 @@ pub(super) fn lower_single_op(
             t(d - 1),
             0,
         ),
-        Op::Jump(target) => RegInst::op_imm(
-            RegOp::Jump,
-            u32::try_from(pc_start[target]).expect("jump target u32"),
-        ),
-        Op::JumpIfFalse(target) => RegInst::op_a_imm(
-            RegOp::JumpIfFalse,
-            t(d - 1),
-            u32::try_from(pc_start[target]).expect("jump target u32"),
-        ),
-        Op::JumpIfTrue(target) => RegInst::op_a_imm(
-            RegOp::JumpIfTrue,
-            t(d - 1),
-            u32::try_from(pc_start[target]).expect("jump target u32"),
-        ),
-        Op::JumpIfNotNullish(target) => RegInst::op_a_imm(
-            RegOp::JumpIfNotNullish,
-            t(d - 1),
-            u32::try_from(pc_start[target]).expect("jump target u32"),
-        ),
-        Op::AbruptJump(target) => RegInst::op_imm(
-            RegOp::AbruptJump,
-            u32::try_from(pc_start[target]).expect("abrupt jump target u32"),
-        ),
+        Op::Jump(target) => RegInst::op_imm(RegOp::Jump, checked_u32(target)),
+        Op::JumpIfFalse(target) => {
+            RegInst::op_a_imm(RegOp::JumpIfFalse, t(d - 1), checked_u32(target))
+        }
+        Op::JumpIfTrue(target) => {
+            RegInst::op_a_imm(RegOp::JumpIfTrue, t(d - 1), checked_u32(target))
+        }
+        Op::JumpIfNotNullish(target) => {
+            RegInst::op_a_imm(RegOp::JumpIfNotNullish, t(d - 1), checked_u32(target))
+        }
+        Op::AbruptJump(target) => RegInst::op_imm(RegOp::AbruptJump, checked_u32(target)),
         Op::FreshIterationScope(slots) => {
-            let idx = u32::try_from(tables.iter_scopes.len()).expect("iter scope table overflow");
-            tables.iter_scopes.push(slots.into_boxed_slice());
+            let idx = push_table(&mut tables.iter_scopes, slots.into_boxed_slice());
             RegInst::op_imm(RegOp::FreshIterationScope, idx)
         }
         Op::EnterTry {
@@ -676,17 +679,16 @@ pub(super) fn lower_single_op(
             finally,
             end,
         } => {
-            let idx = u32::try_from(tables.try_handlers.len()).expect("try handler table overflow");
-            tables.try_handlers.push(TryHandlerDef {
-                catch: catch.map(|pc| pc_start[pc]),
-                finally: finally.map(|finally| Finalizer {
-                    target: pc_start[finally.target],
-                    ..finally
-                }),
-                end: pc_start[end],
-                start: 0,
-                base_reg: t(d),
-            });
+            let idx = push_table(
+                &mut tables.try_handlers,
+                TryHandlerDef {
+                    catch,
+                    finally,
+                    end,
+                    start: 0,
+                    base_reg: t(d),
+                },
+            );
             RegInst::op_a_imm(RegOp::EnterTry, t(d), idx)
         }
         Op::ExitTry => RegInst::new(RegOp::ExitTry),
@@ -727,6 +729,7 @@ pub(super) fn lower_single_op(
 /// execution of `insts` (including non-received-upvalue local slots, input
 /// parameters, and multi-register temporary destinations), excluding untouched
 /// received-cell holes.
+#[inline(never)]
 pub(super) fn compute_written_ranges(
     locals: &[crate::bytecode::ir::Local],
     plan: &crate::bytecode::binding_plan::BindingPlan,

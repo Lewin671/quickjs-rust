@@ -455,6 +455,7 @@ fn compute_stable_local_pcs(
 /// are globally read-only from `pc = 0` (hoisted functions, parameters, and
 /// non-TDZ `var` bindings with at most one entry-block initialization and zero
 /// writes/clears anywhere in this function or its descendants).
+#[inline(never)]
 pub(super) fn compute_hoisted_readonly_locals_mask(
     code: &[Op],
     plan: &BindingPlan,
@@ -477,6 +478,7 @@ pub(super) fn compute_hoisted_readonly_locals_mask(
 /// child functions and class bodies after `link_children`, fusing flushed
 /// received-upvalue `LoadLocal(t, slot) + <args> + Call(t, t, argc)` sequences
 /// into `CallLocal`.
+#[inline(never)]
 pub(super) fn fuse_child_hoisted_readonly_calls(
     code: &mut [Op],
     plan: &BindingPlan,

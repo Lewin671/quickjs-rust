@@ -10,6 +10,7 @@
 use crate::bytecode::binding_plan::{BindingPlan, InitialSlot};
 use crate::bytecode::ir::{Local, Op};
 
+#[inline(never)]
 pub(super) fn compute_must_init(
     code: &[Op],
     plan: &BindingPlan,

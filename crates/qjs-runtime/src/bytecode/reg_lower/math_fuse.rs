@@ -17,6 +17,7 @@ use super::operand_resolve::{Lowerer, VirtualOp};
 /// Handles `Op::Dup + Op::GetPropNamed` lowering: tries pure-argument fused
 /// global `Math.<op>` first, then falls through to `GetThisMethodNamed` /
 /// `GetMethodNamed` fusion.
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn try_lower_dup_get_prop_named(
     lowerer: &mut Lowerer<'_>,
@@ -122,6 +123,7 @@ pub(super) fn try_lower_dup_get_prop_named(
 /// Never fuses across any potentially effectful or throwing operand (e.g.
 /// `Op::Binary`, `Op::GetProp`, or non-stable/TDZ local), preserving 100%
 /// ECMA-262 `ReferenceError`, getter, and `valueOf()` ordering.
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn try_lower_fused_global_math(
     lowerer: &mut Lowerer<'_>,

@@ -630,6 +630,7 @@ pub(in crate::bytecode) fn clear_inst_static_stamp(inst: &mut RegInst) {
 
 /// Stamps `FLAG_*_STATIC` bits (and `BIN_STATIC_IMM` on `RegOp::Binary`) onto
 /// the final post-peephole, post-specialized `RegInst` slice.
+#[inline(never)]
 pub(in crate::bytecode) fn stamp_static_local_flags(
     insts: &mut [RegInst],
     iter_scopes: &[Box<[usize]>],
