@@ -3,7 +3,9 @@ use std::{cell::RefCell, rc::Rc};
 
 use crate::{
     ArrayRef, Function, NativeFunction, ObjectRef, Property, PropertyKey, RuntimeError, Value,
-    call_function, construct_function, is_truthy,
+    call_function, construct_function,
+    conversion::arg,
+    is_truthy,
     object::{array_length_from_descriptor_value, define_array_length_value},
     property_value, property_value_key,
     reflect::ordinary_set,
@@ -123,26 +125,14 @@ pub(crate) fn native_array_from(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let items = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
-    let map_fn = argument_values
-        .get(1)
-        .cloned()
-        .unwrap_or(Value::undefined());
-    let this_arg = argument_values
-        .get(2)
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let items = arg(argument_values, 0);
+    let map_fn = arg(argument_values, 1);
+    let this_arg = arg(argument_values, 2);
     let mapping = match map_fn.view() {
         crate::ValueView::Undefined => None,
         _ if crate::function::is_callable_value(&map_fn) => Some(map_fn),
         _ => {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "Array.from map function is not callable".to_owned(),
-            });
+            return Err(RuntimeError::msg("Array.from map function is not callable"));
         }
     };
 
@@ -155,27 +145,15 @@ pub(crate) fn native_array_from_async(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let items = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
-    let map_fn = argument_values
-        .get(1)
-        .cloned()
-        .unwrap_or(Value::undefined());
-    let this_arg = argument_values
-        .get(2)
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let items = arg(argument_values, 0);
+    let map_fn = arg(argument_values, 1);
+    let this_arg = arg(argument_values, 2);
     let mapping = match map_fn.view() {
         crate::ValueView::Undefined => None,
         _ if crate::function::is_callable_value(&map_fn) => Some(map_fn),
         _ => {
             return array_from_async_rejected(
-                RuntimeError {
-                    thrown: None,
-                    message: "TypeError: Array.fromAsync map function is not callable".to_owned(),
-                },
+                RuntimeError::type_error("Array.fromAsync map function is not callable"),
                 env,
             );
         }
@@ -245,10 +223,9 @@ fn array_from_values(
         _ if crate::function::is_callable_value(&iterator_method) => {
             array_from_iterable_result(items, iterator_method, mapping, this_arg, constructor, env)
         }
-        _ => Err(RuntimeError {
-            thrown: None,
-            message: "Array.from iterator method is not callable".to_owned(),
-        }),
+        _ => Err(RuntimeError::msg(
+            "Array.from iterator method is not callable",
+        )),
     }
 }
 
@@ -333,11 +310,9 @@ fn array_from_async_start_result(
         };
         let next = property_value(iterator.clone(), "next", env)?;
         if !crate::function::is_callable_value(&next) {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "TypeError: Array.fromAsync iterator next method is not callable"
-                    .to_owned(),
-            });
+            return Err(RuntimeError::type_error(
+                "Array.fromAsync iterator next method is not callable",
+            ));
         }
         {
             let mut borrow = state.borrow_mut();
@@ -351,10 +326,7 @@ fn array_from_async_start_result(
 
     let source = array_like_length(items, "Array.fromAsync", env)?;
     if constructor.is_none() && source.length > u32::MAX as usize {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "RangeError: invalid array length".to_owned(),
-        });
+        return Err(RuntimeError::range_error("invalid array length"));
     }
     let target = match constructor {
         Some(constructor) => construct_function(
@@ -393,20 +365,16 @@ fn array_from_async_iterator(
             _ if crate::function::is_callable_value(&method) => {
                 let iterator = call_function(method, items, Vec::new(), env, false)?;
                 if !iterator.is_object() {
-                    return Err(RuntimeError {
-                        thrown: None,
-                        message: "TypeError: async iterator method must return an object"
-                            .to_owned(),
-                    });
+                    return Err(RuntimeError::type_error(
+                        "async iterator method must return an object",
+                    ));
                 }
                 return Ok(Some(iterator));
             }
             _ => {
-                return Err(RuntimeError {
-                    thrown: None,
-                    message: "TypeError: Array.fromAsync async iterator method is not callable"
-                        .to_owned(),
-                });
+                return Err(RuntimeError::type_error(
+                    "Array.fromAsync async iterator method is not callable",
+                ));
             }
         }
     }
@@ -423,10 +391,9 @@ fn array_from_async_iterator(
             let sync_iterator = call_function(iterator_method, items, Vec::new(), env, false)?;
             crate::async_generator::create_async_from_sync_iterator(sync_iterator, env).map(Some)
         }
-        _ => Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: Array.fromAsync iterator method is not callable".to_owned(),
-        }),
+        _ => Err(RuntimeError::type_error(
+            "Array.fromAsync iterator method is not callable",
+        )),
     }
 }
 
@@ -487,10 +454,7 @@ pub(crate) fn native_array_from_async_array_like_value_fulfilled(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let state = array_from_async_state(function)?;
-    let value = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let value = arg(argument_values, 0);
     let mapping_info = {
         let borrow = state.borrow();
         borrow
@@ -534,10 +498,7 @@ pub(crate) fn native_array_from_async_array_like_mapped_fulfilled(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let state = array_from_async_state(function)?;
-    let value = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let value = arg(argument_values, 0);
     array_from_async_store_and_continue_array_like(&state, value, env);
     Ok(Value::undefined())
 }
@@ -598,10 +559,7 @@ pub(crate) fn native_array_from_async_iterator_step_fulfilled(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let state = array_from_async_state(function)?;
-    let step = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let step = arg(argument_values, 0);
     if !is_iterator_result_object(&step) {
         array_from_async_close_and_reject_message(
             &state,
@@ -659,10 +617,7 @@ pub(crate) fn native_array_from_async_iterator_mapped_fulfilled(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let state = array_from_async_state(function)?;
-    let value = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let value = arg(argument_values, 0);
     array_from_async_store_and_continue_iterator(&state, value, env);
     Ok(Value::undefined())
 }
@@ -673,10 +628,7 @@ pub(crate) fn native_array_from_async_iterator_rejected(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let state = array_from_async_state(function)?;
-    let reason = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let reason = arg(argument_values, 0);
     array_from_async_close_iterator(&state, env);
     array_from_async_reject_value(&state, reason, env);
     Ok(Value::undefined())
@@ -699,10 +651,7 @@ pub(crate) fn native_array_from_async_rejected(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let state = array_from_async_state(function)?;
-    let reason = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let reason = arg(argument_values, 0);
     array_from_async_reject_value(&state, reason, env);
     Ok(Value::undefined())
 }
@@ -816,13 +765,7 @@ fn array_from_async_reject_message(
     message: &str,
     env: &mut crate::context::Context<'_>,
 ) {
-    let reason = crate::error::runtime_error_to_value(
-        RuntimeError {
-            thrown: None,
-            message: message.to_owned(),
-        },
-        env,
-    );
+    let reason = crate::error::runtime_error_to_value(RuntimeError::msg(message), env);
     array_from_async_reject_value(state, reason, env);
 }
 
@@ -848,10 +791,9 @@ fn array_from_async_reaction(
 fn array_from_async_state(function: &Function) -> Result<ArrayFromAsyncStateRef, RuntimeError> {
     match function.native_captures() {
         NativeCaptures::ArrayFromAsync(state) => Ok(state.clone()),
-        _ => Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: Array.fromAsync reaction state is missing".to_owned(),
-        }),
+        _ => Err(RuntimeError::type_error(
+            "Array.fromAsync reaction state is missing",
+        )),
     }
 }
 
@@ -859,10 +801,7 @@ fn promise_constructor(env: &crate::context::Context<'_>) -> Result<Value, Runti
     env.realm()
         .intrinsic_constructor(crate::context::IntrinsicConstructor::Promise)
         .map(Value::function)
-        .ok_or_else(|| RuntimeError {
-            thrown: None,
-            message: "TypeError: Promise constructor is unavailable".to_owned(),
-        })
+        .ok_or_else(|| RuntimeError::type_error("Promise constructor is unavailable"))
 }
 
 fn array_from_constructor(value: Value) -> Option<Value> {
@@ -878,14 +817,9 @@ fn create_data_property_or_throw(
     if crate::property::create_index_data_property(target, index, value, env)? {
         Ok(())
     } else {
-        Err(create_data_property_error())
-    }
-}
-
-fn create_data_property_error() -> RuntimeError {
-    RuntimeError {
-        thrown: None,
-        message: "TypeError: Array.from cannot create result property".to_owned(),
+        Err(RuntimeError::type_error(
+            "Array.from cannot create result property",
+        ))
     }
 }
 
@@ -964,10 +898,9 @@ fn set_array_from_length(
         if define_array_length_value(elements, Value::number(length as f64), env)? {
             return Ok(());
         }
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: Array.from cannot set result length".to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "Array.from cannot set result length",
+        ));
     }
 
     let key = PropertyKey::from("length");
@@ -975,10 +908,9 @@ fn set_array_from_length(
     if ordinary_set(target.clone(), &key, value, target, env)? {
         Ok(())
     } else {
-        Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: Array.from cannot set result length".to_owned(),
-        })
+        Err(RuntimeError::type_error(
+            "Array.from cannot set result length",
+        ))
     }
 }
 
@@ -1049,10 +981,7 @@ fn create_array_of_data_property(
     if crate::property::create_index_data_property(target.clone(), index, value, env)? {
         Ok(())
     } else {
-        Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: cannot create array property".to_owned(),
-        })
+        Err(RuntimeError::type_error("cannot create array property"))
     }
 }
 
@@ -1105,10 +1034,7 @@ fn set_array_of_length(
             )
         }
         crate::ValueView::Array(_) => Ok(()),
-        _ => Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: cannot set array length".to_owned(),
-        }),
+        _ => Err(RuntimeError::type_error("cannot set array length")),
     }
 }
 
@@ -1125,19 +1051,13 @@ fn set_object_array_of_length(
                 .into_accessor_parts()
                 .expect("accessor properties have accessor state");
             let Some(setter) = setter else {
-                return Err(RuntimeError {
-                    thrown: None,
-                    message: "TypeError: length property has no setter".to_owned(),
-                });
+                return Err(RuntimeError::type_error("length property has no setter"));
             };
             call_function(setter, target.clone(), vec![value], env, false)?;
             return Ok(());
         }
         if !existing.writable {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "TypeError: length property is not writable".to_owned(),
-            });
+            return Err(RuntimeError::type_error("length property is not writable"));
         }
         define(Property::data(
             value,

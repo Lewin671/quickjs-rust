@@ -161,18 +161,10 @@ pub(crate) fn native_symbol(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     if is_construct {
-        return Err(RuntimeError {
-            message: "TypeError: Symbol is not a constructor".to_owned(),
-            thrown: None,
-        });
+        return Err(RuntimeError::type_error("Symbol is not a constructor"));
     }
 
-    let description = match argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined())
-        .into_owned()
-    {
+    let description = match crate::conversion::arg(argument_values, 0).into_owned() {
         crate::ValueOwned::Undefined => None,
         value => {
             let value = value.into_value();
@@ -190,13 +182,7 @@ pub(crate) fn native_symbol_for(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let key = to_js_string_with_env(
-        argument_values
-            .first()
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
+    let key = to_js_string_with_env(crate::conversion::arg(argument_values, 0), env)?;
     let registry = symbol_registry(env);
     if let Some(property) = registry.own_property_js(&key) {
         return Ok(property.value);
@@ -211,10 +197,7 @@ pub(crate) fn native_symbol_key_for(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let target = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let target = crate::conversion::arg(argument_values, 0);
     let crate::ValueOwned::Object(target_object) = target.into_owned() else {
         return Err(symbol_method_error());
     };
@@ -557,10 +540,7 @@ fn symbol_description_string(description: Value) -> crate::JsString {
 }
 
 fn symbol_method_error() -> RuntimeError {
-    RuntimeError {
-        thrown: None,
-        message: "Symbol.prototype method called on non-symbol".to_owned(),
-    }
+    RuntimeError::msg("Symbol.prototype method called on non-symbol")
 }
 
 fn symbol_object(

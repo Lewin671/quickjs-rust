@@ -20,10 +20,9 @@ pub(super) fn this_js_string_value(
                 to_js_string_with_env(Value::object(object), env)
             }
         }
-        crate::ValueOwned::Null | crate::ValueOwned::Undefined => Err(RuntimeError {
-            thrown: None,
-            message: "String.prototype method called on null or undefined".to_owned(),
-        }),
+        crate::ValueOwned::Null | crate::ValueOwned::Undefined => Err(RuntimeError::msg(
+            "String.prototype method called on null or undefined",
+        )),
         value => {
             let value = value.into_value();
             to_js_string_with_env(value, env)

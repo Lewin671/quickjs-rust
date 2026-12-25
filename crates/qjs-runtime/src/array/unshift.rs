@@ -4,11 +4,14 @@ use super::{
     array_like::array_like_length,
     mutation::{
         delete_array_like_index_property_with_error, set_array_like_index_property_with_error,
-        set_array_like_property_with_error,
+        set_array_like_length_with_error,
     },
 };
 
 const MAX_SAFE_INTEGER_LENGTH: usize = 9_007_199_254_740_991;
+const UNSHIFT_SET_ERR: &str = "Array.prototype.unshift cannot set property";
+const UNSHIFT_DELETE_ERR: &str = "Array.prototype.unshift cannot delete property";
+const UNSHIFT_LENGTH_ERR: &str = "Array.prototype.unshift cannot set length";
 
 pub(crate) fn native_array_prototype_unshift(
     this_value: Value,
@@ -16,7 +19,7 @@ pub(crate) fn native_array_prototype_unshift(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     if matches!(this_value.view(), crate::ValueView::String(_)) {
-        return Err(unshift_length_error());
+        return Err(RuntimeError::type_error(UNSHIFT_LENGTH_ERR));
     }
 
     if let crate::ValueView::Array(array) = (this_value).view()
@@ -36,75 +39,40 @@ pub(crate) fn native_array_prototype_unshift(
     let new_length = length
         .checked_add(argument_count)
         .filter(|length| *length <= MAX_SAFE_INTEGER_LENGTH)
-        .ok_or_else(unshift_length_error)?;
+        .ok_or_else(|| RuntimeError::type_error(UNSHIFT_LENGTH_ERR))?;
 
     if argument_count > 0 {
         for index in (0..length).rev() {
             let to = index + argument_count;
             if let Some(value) = get_present_index_property(&receiver, index, env)? {
-                unshift_set_property(receiver.clone(), to, value, env)?;
+                set_array_like_index_property_with_error(
+                    receiver.clone(),
+                    to,
+                    value,
+                    env,
+                    UNSHIFT_SET_ERR,
+                )?;
             } else {
-                unshift_delete_property(receiver.clone(), to, env)?;
+                delete_array_like_index_property_with_error(
+                    receiver.clone(),
+                    to,
+                    env,
+                    UNSHIFT_DELETE_ERR,
+                )?;
             }
         }
 
         for (index, value) in argument_values.iter().cloned().enumerate() {
-            unshift_set_property(receiver.clone(), index, value, env)?;
+            set_array_like_index_property_with_error(
+                receiver.clone(),
+                index,
+                value,
+                env,
+                UNSHIFT_SET_ERR,
+            )?;
         }
     }
 
-    unshift_set_length(receiver, new_length, env)?;
+    set_array_like_length_with_error(receiver, new_length, env, UNSHIFT_LENGTH_ERR)?;
     Ok(Value::number(new_length as f64))
-}
-
-fn unshift_set_property(
-    receiver: Value,
-    index: usize,
-    value: Value,
-    env: &mut crate::context::Context<'_>,
-) -> Result<(), RuntimeError> {
-    set_array_like_index_property_with_error(receiver, index, value, env, unshift_property_error)
-}
-
-fn unshift_delete_property(
-    receiver: Value,
-    index: usize,
-    env: &mut crate::context::Context<'_>,
-) -> Result<(), RuntimeError> {
-    delete_array_like_index_property_with_error(receiver, index, env, unshift_delete_error)
-}
-
-fn unshift_set_length(
-    receiver: Value,
-    length: usize,
-    env: &mut crate::context::Context<'_>,
-) -> Result<(), RuntimeError> {
-    set_array_like_property_with_error(
-        receiver,
-        "length".to_owned(),
-        Value::number(length as f64),
-        env,
-        unshift_length_error,
-    )
-}
-
-fn unshift_property_error() -> RuntimeError {
-    RuntimeError {
-        thrown: None,
-        message: "TypeError: Array.prototype.unshift cannot set property".to_owned(),
-    }
-}
-
-fn unshift_delete_error() -> RuntimeError {
-    RuntimeError {
-        thrown: None,
-        message: "TypeError: Array.prototype.unshift cannot delete property".to_owned(),
-    }
-}
-
-fn unshift_length_error() -> RuntimeError {
-    RuntimeError {
-        thrown: None,
-        message: "TypeError: Array.prototype.unshift cannot set length".to_owned(),
-    }
 }

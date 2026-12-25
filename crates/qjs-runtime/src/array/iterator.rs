@@ -122,10 +122,9 @@ fn array_iterator(
 ) -> Result<Value, RuntimeError> {
     let receiver = match this_value.into_owned() {
         crate::ValueOwned::Null | crate::ValueOwned::Undefined => {
-            return Err(RuntimeError {
-                thrown: None,
-                message: format!("{context} called on null or undefined"),
-            });
+            return Err(RuntimeError::msg_fmt(format_args!(
+                "{context} called on null or undefined"
+            )));
         }
         value => {
             let value = value.into_value();
@@ -162,16 +161,14 @@ pub(crate) fn native_array_iterator_next(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let crate::ValueOwned::Object(iterator) = this_value.into_owned() else {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "Array iterator next called on non-object".to_owned(),
-        });
+        return Err(RuntimeError::msg(
+            "Array iterator next called on non-object",
+        ));
     };
     let Some(slots) = iterator.array_iterator_slots() else {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "Array iterator is missing internal state".to_owned(),
-        });
+        return Err(RuntimeError::msg(
+            "Array iterator is missing internal state",
+        ));
     };
     if slots.done {
         return Ok(iterator_result(
@@ -221,10 +218,9 @@ pub(crate) fn native_array_iterator_next(
             return Err(crate::array_buffer::detached_error());
         }
         if crate::typed_array::typed_array_is_out_of_bounds(object) {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "TypeError: Array iterator next on out-of-bounds TypedArray".to_owned(),
-            });
+            return Err(RuntimeError::type_error(
+                "Array iterator next on out-of-bounds TypedArray",
+            ));
         }
         let length = crate::typed_array::typed_array_length(object);
         if slots.next_index >= length {

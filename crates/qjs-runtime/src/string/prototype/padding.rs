@@ -18,30 +18,16 @@ pub(crate) fn native_string_prototype_pad(
     kind: StringPadKind,
 ) -> Result<Value, RuntimeError> {
     let value = this_js_string_value(this_value, env)?;
-    let max_length = to_length_with_env(
-        argument_values
-            .first()
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
+    let max_length = to_length_with_env(crate::conversion::arg(argument_values, 0), env)?;
     let string_length = value.len_units();
     if max_length <= string_length {
         return Ok(Value::string(value));
     }
     if max_length > super::MAX_STRING_LENGTH {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "RangeError: invalid string length".to_owned(),
-        });
+        return Err(RuntimeError::range_error("invalid string length"));
     }
 
-    let fill_string = match argument_values
-        .get(1)
-        .cloned()
-        .unwrap_or(Value::undefined())
-        .into_owned()
-    {
+    let fill_string = match crate::conversion::arg(argument_values, 1).into_owned() {
         crate::ValueOwned::Undefined => JsString::from(" "),
         value => {
             let value = value.into_value();

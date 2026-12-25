@@ -44,10 +44,7 @@ fn to_sorted_array_like_values(
 ) -> Result<Vec<Value>, RuntimeError> {
     let source = array_like_length(this_value, "Array.prototype.toSorted", env)?;
     if source.length > MAX_ARRAY_LENGTH {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "RangeError: invalid array length".to_owned(),
-        });
+        return Err(RuntimeError::range_error("invalid array length"));
     }
     if let crate::ValueView::Array(array) = source.receiver.view()
         && let Some(values) = array.with_dense_readable_elements(|elements| {
@@ -150,10 +147,9 @@ fn array_sort_comparator(
         None => Ok(None),
         Some(value) if matches!(value.view(), crate::ValueView::Undefined) => Ok(None),
         Some(value) if crate::function::is_callable_value(value) => Ok(Some(value.clone())),
-        _ => Err(RuntimeError {
-            thrown: None,
-            message: format!("{context} comparator must be callable"),
-        }),
+        _ => Err(RuntimeError::msg_fmt(format_args!(
+            "{context} comparator must be callable"
+        ))),
     }
 }
 

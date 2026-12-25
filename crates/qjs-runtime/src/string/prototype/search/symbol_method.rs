@@ -71,10 +71,9 @@ fn symbol_method(
         });
     }
     if !crate::function::is_callable_value(&method) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: format!("TypeError: {name} method is not callable"),
-        });
+        return Err(RuntimeError::type_error_fmt(format_args!(
+            "{name} method is not callable"
+        )));
     }
     Ok(SymbolMethod {
         present: true,

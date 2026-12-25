@@ -46,8 +46,5 @@ fn strict_this_string_value(value: Value) -> Result<JsString, RuntimeError> {
 }
 
 fn string_receiver_error() -> RuntimeError {
-    RuntimeError {
-        thrown: None,
-        message: "TypeError: String.prototype.toString requires a string receiver".to_owned(),
-    }
+    RuntimeError::type_error("String.prototype.toString requires a string receiver")
 }

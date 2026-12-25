@@ -1,6 +1,6 @@
 use crate::{
-    ArrayRef, PropertyKey, RuntimeError, Value, construct_function, ensure_constructor,
-    property_value, property_value_key, symbol,
+    ArrayRef, PropertyKey, RuntimeError, Value, construct_function, conversion::is_object_like,
+    ensure_constructor, property_value, property_value_key, symbol,
 };
 
 const MAX_ARRAY_LENGTH: usize = u32::MAX as usize;
@@ -47,9 +47,10 @@ pub(super) fn array_species_create(
     if matches!(constructor.view(), crate::ValueView::Undefined) {
         return default_array_species_create(length, env);
     }
-    ensure_constructor(&constructor).map_err(|_| RuntimeError {
-        thrown: None,
-        message: format!("TypeError: Array.prototype.{method} constructor is not a constructor"),
+    ensure_constructor(&constructor).map_err(|_| {
+        RuntimeError::type_error_fmt(format_args!(
+            "Array.prototype.{method} constructor is not a constructor"
+        ))
     })?;
     construct_function(
         constructor.clone(),
@@ -136,10 +137,7 @@ fn default_array_species_create(
     env: &crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     if length > MAX_ARRAY_LENGTH {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "RangeError: invalid array length".to_owned(),
-        });
+        return Err(RuntimeError::range_error("invalid array length"));
     }
     Ok(Value::array(ArrayRef::new_with_length(env.realm(), length)))
 }
@@ -160,12 +158,9 @@ pub(super) fn validate_array_species_constructor(
         crate::ValueOwned::Undefined
         | crate::ValueOwned::Function(_)
         | crate::ValueOwned::Object(_) => Ok(()),
-        _ => Err(RuntimeError {
-            thrown: None,
-            message: format!(
-                "TypeError: Array.prototype.{method} constructor is not a constructor"
-            ),
-        }),
+        _ => Err(RuntimeError::type_error_fmt(format_args!(
+            "Array.prototype.{method} constructor is not a constructor"
+        ))),
     }
 }
 
@@ -178,10 +173,9 @@ pub(super) fn create_index_data_property_or_throw(
     if crate::property::create_index_data_property(target, index, value, env)? {
         return Ok(());
     }
-    Err(RuntimeError {
-        thrown: None,
-        message: "TypeError: Array.prototype.concat cannot create result property".to_owned(),
-    })
+    Err(RuntimeError::type_error(
+        "Array.prototype.concat cannot create result property",
+    ))
 }
 
 pub(super) fn set_array_like_length(
@@ -189,33 +183,14 @@ pub(super) fn set_array_like_length(
     length: usize,
     env: &mut crate::context::Context<'_>,
 ) -> Result<(), RuntimeError> {
-    super::mutation::set_array_like_property_with_error(
+    super::mutation::set_array_like_length_with_error(
         target,
-        "length".to_owned(),
-        Value::number(length as f64),
+        length,
         env,
-        || RuntimeError {
-            thrown: None,
-            message: "TypeError: Array.prototype.concat cannot set result length".to_owned(),
-        },
+        "Array.prototype.concat cannot set result length",
     )
 }
 
 fn is_array_species_receiver(value: &Value) -> Result<bool, RuntimeError> {
     super::is_array(value)
-}
-
-fn is_object_like(value: &Value) -> bool {
-    if matches!(value.view(), crate::ValueView::Object(object) if symbol::is_symbol_primitive(object))
-    {
-        return false;
-    }
-    matches!(
-        value.view(),
-        crate::ValueView::Object(_)
-            | crate::ValueView::Function(_)
-            | crate::ValueView::Array(_)
-            | crate::ValueView::Map(_)
-            | crate::ValueView::Set(_)
-    ) || matches!(value.view(), crate::ValueView::Proxy(_))
 }

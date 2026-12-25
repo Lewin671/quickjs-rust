@@ -3,6 +3,20 @@ use crate::{
     property_value_key, symbol,
 };
 
+#[inline]
+pub(crate) fn arg(args: &[Value], index: usize) -> Value {
+    args.get(index).cloned().unwrap_or(Value::undefined())
+}
+
+#[inline]
+pub(crate) fn arg_number(
+    args: &[Value],
+    index: usize,
+    env: &mut crate::context::Context<'_>,
+) -> Result<f64, RuntimeError> {
+    to_number_with_env(arg(args, index), env)
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum PreferredType {
     Default,
@@ -25,7 +39,7 @@ pub(crate) fn to_js_string_with_env(
         crate::ValueOwned::Null => Ok(crate::JsString::from("null")),
         crate::ValueOwned::Undefined => Ok(crate::JsString::from("undefined")),
         crate::ValueOwned::Object(object) if symbol::is_symbol_primitive(&object) => {
-            Err(symbol_to_string_error())
+            Err(RuntimeError::type_error("cannot convert Symbol to string"))
         }
         crate::ValueOwned::Object(object) => object_to_string(Value::object(object), env),
         // Route arrays through ToPrimitive so an overridden `toString` (or
@@ -45,20 +59,6 @@ pub(crate) fn to_js_string_value_with_env(
     env: &mut crate::context::Context<'_>,
 ) -> Result<crate::JsString, RuntimeError> {
     to_js_string_with_env(value, env)
-}
-
-fn symbol_to_string_error() -> RuntimeError {
-    RuntimeError {
-        thrown: None,
-        message: "TypeError: cannot convert Symbol to string".to_owned(),
-    }
-}
-
-fn symbol_to_number_error() -> RuntimeError {
-    RuntimeError {
-        thrown: None,
-        message: "TypeError: cannot convert Symbol to number".to_owned(),
-    }
 }
 
 pub(crate) fn error_value(value: Value) -> String {
@@ -100,16 +100,15 @@ pub(crate) fn to_number_with_env(
 ) -> Result<f64, RuntimeError> {
     match value.into_owned() {
         crate::ValueOwned::Number(number) => Ok(number),
-        crate::ValueOwned::BigInt(_) => Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: cannot convert BigInt to number".to_owned(),
-        }),
+        crate::ValueOwned::BigInt(_) => {
+            Err(RuntimeError::type_error("cannot convert BigInt to number"))
+        }
         crate::ValueOwned::Boolean(true) => Ok(1.0),
         crate::ValueOwned::Boolean(false) | crate::ValueOwned::Null => Ok(0.0),
         crate::ValueOwned::String(value) => js_string_to_number(&value),
         crate::ValueOwned::Undefined => Ok(f64::NAN),
         crate::ValueOwned::Object(object) if symbol::is_symbol_primitive(&object) => {
-            Err(symbol_to_number_error())
+            Err(RuntimeError::type_error("cannot convert Symbol to number"))
         }
         value @ (crate::ValueOwned::Object(_)
         | crate::ValueOwned::Function(_)
@@ -253,10 +252,9 @@ pub(crate) fn to_primitive_with_hint(
             crate::ValueView::Undefined | crate::ValueView::Null
         ) {
             if !is_callable(&method) {
-                return Err(RuntimeError {
-                    thrown: None,
-                    message: "TypeError: Symbol.toPrimitive method is not callable".to_owned(),
-                });
+                return Err(RuntimeError::type_error(
+                    "Symbol.toPrimitive method is not callable",
+                ));
             }
             let primitive = call_function(
                 method,
@@ -268,10 +266,9 @@ pub(crate) fn to_primitive_with_hint(
             if !is_object_like(&primitive) {
                 return Ok(primitive);
             }
-            return Err(RuntimeError {
-                thrown: None,
-                message: "TypeError: Symbol.toPrimitive returned an object".to_owned(),
-            });
+            return Err(RuntimeError::type_error(
+                "Symbol.toPrimitive returned an object",
+            ));
         }
     }
     ordinary_to_primitive(value, hint, env)
@@ -324,10 +321,9 @@ pub(crate) fn ordinary_to_primitive(
             }
         }
     }
-    Err(RuntimeError {
-        thrown: None,
-        message: "TypeError: cannot convert object to primitive".to_owned(),
-    })
+    Err(RuntimeError::type_error(
+        "cannot convert object to primitive",
+    ))
 }
 
 /// A String wrapper's primitive when the method `OrdinaryToPrimitive` would
@@ -381,7 +377,7 @@ fn object_to_string(
     to_js_string_with_env(primitive, env)
 }
 
-fn is_object_like(value: &Value) -> bool {
+pub(crate) fn is_object_like(value: &Value) -> bool {
     match value.view() {
         crate::ValueView::Object(object) => !symbol::is_symbol_primitive(object),
         crate::ValueView::Function(_)

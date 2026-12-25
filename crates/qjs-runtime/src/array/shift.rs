@@ -7,16 +7,20 @@ use super::{
     array_like::array_like_length,
     mutation::{
         delete_array_like_index_property_with_error, set_array_like_index_property_with_error,
-        set_array_like_property_with_error,
+        set_array_like_length_with_error,
     },
 };
+
+const SHIFT_SET_ERR: &str = "Array.prototype.shift cannot set property";
+const SHIFT_DELETE_ERR: &str = "Array.prototype.shift cannot delete property";
+const SHIFT_LENGTH_ERR: &str = "Array.prototype.shift cannot set length";
 
 pub(crate) fn native_array_prototype_shift(
     this_value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     if matches!(this_value.view(), crate::ValueView::String(_)) {
-        return Err(shift_length_error());
+        return Err(RuntimeError::type_error(SHIFT_LENGTH_ERR));
     }
 
     if let crate::ValueView::Array(array) = (this_value).view()
@@ -35,7 +39,7 @@ pub(crate) fn native_array_prototype_shift(
     let receiver = source.receiver;
     let length = source.length;
     if length == 0 {
-        shift_set_length(receiver, 0, env)?;
+        set_array_like_length_with_error(receiver, 0, env, SHIFT_LENGTH_ERR)?;
         return Ok(Value::undefined());
     }
 
@@ -43,64 +47,28 @@ pub(crate) fn native_array_prototype_shift(
     for index in 1..length {
         let to = index - 1;
         if let Some(value) = get_present_index_property(&receiver, index, env)? {
-            shift_set_property(receiver.clone(), to, value, env)?;
+            set_array_like_index_property_with_error(
+                receiver.clone(),
+                to,
+                value,
+                env,
+                SHIFT_SET_ERR,
+            )?;
         } else {
-            shift_delete_property(receiver.clone(), to, env)?;
+            delete_array_like_index_property_with_error(
+                receiver.clone(),
+                to,
+                env,
+                SHIFT_DELETE_ERR,
+            )?;
         }
     }
-    shift_delete_property(receiver.clone(), length - 1, env)?;
-    shift_set_length(receiver, length - 1, env)?;
-    Ok(first)
-}
-
-fn shift_set_property(
-    receiver: Value,
-    index: usize,
-    value: Value,
-    env: &mut crate::context::Context<'_>,
-) -> Result<(), RuntimeError> {
-    set_array_like_index_property_with_error(receiver, index, value, env, shift_property_error)
-}
-
-fn shift_delete_property(
-    receiver: Value,
-    index: usize,
-    env: &mut crate::context::Context<'_>,
-) -> Result<(), RuntimeError> {
-    delete_array_like_index_property_with_error(receiver, index, env, shift_delete_error)
-}
-
-fn shift_set_length(
-    receiver: Value,
-    length: usize,
-    env: &mut crate::context::Context<'_>,
-) -> Result<(), RuntimeError> {
-    set_array_like_property_with_error(
-        receiver,
-        "length".to_owned(),
-        Value::number(length as f64),
+    delete_array_like_index_property_with_error(
+        receiver.clone(),
+        length - 1,
         env,
-        shift_length_error,
-    )
-}
-
-fn shift_property_error() -> RuntimeError {
-    RuntimeError {
-        thrown: None,
-        message: "TypeError: Array.prototype.shift cannot set property".to_owned(),
-    }
-}
-
-fn shift_delete_error() -> RuntimeError {
-    RuntimeError {
-        thrown: None,
-        message: "TypeError: Array.prototype.shift cannot delete property".to_owned(),
-    }
-}
-
-fn shift_length_error() -> RuntimeError {
-    RuntimeError {
-        thrown: None,
-        message: "TypeError: Array.prototype.shift cannot set length".to_owned(),
-    }
+        SHIFT_DELETE_ERR,
+    )?;
+    set_array_like_length_with_error(receiver, length - 1, env, SHIFT_LENGTH_ERR)?;
+    Ok(first)
 }

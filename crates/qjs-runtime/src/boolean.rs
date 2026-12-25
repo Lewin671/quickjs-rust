@@ -98,14 +98,12 @@ pub(super) fn native_boolean_prototype_value_of(this_value: Value) -> Result<Val
 fn this_boolean_value(value: Value) -> Result<bool, RuntimeError> {
     match value.into_owned() {
         crate::ValueOwned::Boolean(value) => Ok(value),
-        crate::ValueOwned::Object(object) => object.boolean_data().ok_or_else(|| RuntimeError {
-            thrown: None,
-            message: "Boolean.prototype method called on non-boolean object".to_owned(),
+        crate::ValueOwned::Object(object) => object.boolean_data().ok_or_else(|| {
+            RuntimeError::msg("Boolean.prototype method called on non-boolean object")
         }),
-        _ => Err(RuntimeError {
-            thrown: None,
-            message: "Boolean.prototype method called on non-boolean".to_owned(),
-        }),
+        _ => Err(RuntimeError::msg(
+            "Boolean.prototype method called on non-boolean",
+        )),
     }
 }
 

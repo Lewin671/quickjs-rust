@@ -3,8 +3,8 @@
 //! `replaceAll`, `search`) operating directly on UTF-16 code units.
 
 use crate::{
-    JsString, PropertyKey, RuntimeError, Value, call_function, construct_function, property_value,
-    property_value_key, regexp, symbol, to_js_string_with_env,
+    JsString, PropertyKey, RuntimeError, Value, call_function, construct_function, conversion::arg,
+    property_value, property_value_key, regexp, symbol, to_js_string_with_env,
 };
 
 use super::super::indexing::{
@@ -16,7 +16,7 @@ mod kmp;
 mod substitution;
 mod symbol_method;
 mod units;
-use errors::{replace_all_regexp_flags_error, string_method_null_error};
+use errors::string_method_null_error;
 use substitution::{push_substitution, substitution_length};
 use symbol_method::{
     symbol_match_all_method, symbol_match_method, symbol_replace_method, symbol_search_method,
@@ -46,20 +46,10 @@ pub(crate) fn native_string_prototype_ends_with(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let value = this_js_string_value(this_value, env)?;
-    let search_value = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let search_value = arg(argument_values, 0);
     reject_regexp_search_value(search_value.clone(), "String.prototype.endsWith", env)?;
     let search = to_js_string_with_env(search_value, env)?;
-    let end = string_end_position(
-        value.len_units(),
-        argument_values
-            .get(1)
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
+    let end = string_end_position(value.len_units(), arg(argument_values, 1), env)?;
     Ok(Value::boolean(units::ends_with(&value, &search, end)))
 }
 
@@ -69,20 +59,10 @@ pub(crate) fn native_string_prototype_includes(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let value = this_js_string_value(this_value, env)?;
-    let search_value = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let search_value = arg(argument_values, 0);
     reject_regexp_search_value(search_value.clone(), "String.prototype.includes", env)?;
     let search = to_js_string_with_env(search_value, env)?;
-    let start = string_search_start(
-        value.len_units(),
-        argument_values
-            .get(1)
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
+    let start = string_search_start(value.len_units(), arg(argument_values, 1), env)?;
     Ok(Value::boolean(
         units::find(&value, &search, start).is_some(),
     ))
@@ -94,21 +74,8 @@ pub(crate) fn native_string_prototype_index_of(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let value = this_js_string_value(this_value, env)?;
-    let search = to_js_string_with_env(
-        argument_values
-            .first()
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
-    let start = string_search_start(
-        value.len_units(),
-        argument_values
-            .get(1)
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
+    let search = to_js_string_with_env(arg(argument_values, 0), env)?;
+    let start = string_search_start(value.len_units(), arg(argument_values, 1), env)?;
     Ok(Value::number(
         units::find(&value, &search, start).map_or(-1.0, |index| index as f64),
     ))
@@ -120,21 +87,8 @@ pub(crate) fn native_string_prototype_last_index_of(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let value = this_js_string_value(this_value, env)?;
-    let search = to_js_string_with_env(
-        argument_values
-            .first()
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
-    let position = string_last_search_position(
-        value.len_units(),
-        argument_values
-            .get(1)
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
+    let search = to_js_string_with_env(arg(argument_values, 0), env)?;
+    let position = string_last_search_position(value.len_units(), arg(argument_values, 1), env)?;
     Ok(Value::number(
         units::rfind(&value, &search, position).map_or(-1.0, |index| index as f64),
     ))
@@ -151,10 +105,7 @@ pub(crate) fn native_string_prototype_match(
     ) {
         return Err(string_method_null_error());
     }
-    let pattern = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let pattern = arg(argument_values, 0);
     if !matches!(
         pattern.view(),
         crate::ValueView::Null | crate::ValueView::Undefined
@@ -175,6 +126,29 @@ pub(crate) fn native_string_prototype_match(
     call_function(exec, regexp, vec![Value::string(input)], env, false)
 }
 
+fn require_global_regexp_flags(
+    regexp: &Value,
+    method: &str,
+    env: &mut crate::context::Context<'_>,
+) -> Result<(), RuntimeError> {
+    let flags_value = property_value(regexp.clone(), "flags", env)?;
+    if matches!(
+        flags_value.view(),
+        crate::ValueView::Null | crate::ValueView::Undefined
+    ) {
+        return Err(RuntimeError::type_error_fmt(format_args!(
+            "{method} RegExp flags are null or undefined"
+        )));
+    }
+    let flags = to_js_string_with_env(flags_value, env)?;
+    if !flags.contains_ascii(b'g') {
+        return Err(RuntimeError::type_error_fmt(format_args!(
+            "{method} called with a non-global RegExp"
+        )));
+    }
+    Ok(())
+}
+
 pub(crate) fn native_string_prototype_match_all(
     this_value: Value,
     argument_values: &[Value],
@@ -187,36 +161,13 @@ pub(crate) fn native_string_prototype_match_all(
         return Err(string_method_null_error());
     }
     let input = this_js_string_value(this_value, env)?;
-    let regexp = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let regexp = arg(argument_values, 0);
     if !matches!(
         regexp.view(),
         crate::ValueView::Null | crate::ValueView::Undefined
     ) {
-        let is_regexp = regexp::regexp_is_regexp_with_env(regexp.clone(), env)?;
-        if is_regexp {
-            let flags_value = property_value(regexp.clone(), "flags", env)?;
-            if matches!(
-                flags_value.view(),
-                crate::ValueView::Null | crate::ValueView::Undefined
-            ) {
-                return Err(RuntimeError {
-                    thrown: None,
-                    message:
-                        "TypeError: String.prototype.matchAll RegExp flags are null or undefined"
-                            .to_owned(),
-                });
-            }
-            let flags = to_js_string_with_env(flags_value, env)?;
-            if !flags.contains_ascii(b'g') {
-                return Err(RuntimeError {
-                    thrown: None,
-                    message: "TypeError: String.prototype.matchAll called with a non-global RegExp"
-                        .to_owned(),
-                });
-            }
+        if regexp::regexp_is_regexp_with_env(regexp.clone(), env)? {
+            require_global_regexp_flags(&regexp, "String.prototype.matchAll", env)?;
         }
         let match_all_method = symbol_match_all_method(regexp.clone(), env)?;
         if let Some(matcher) = match_all_method.method {
@@ -244,68 +195,29 @@ pub(crate) fn native_string_prototype_replace_all(
     ) {
         return Err(string_method_null_error());
     }
-    let search_value = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let search_value = arg(argument_values, 0);
     let is_regexp = regexp::regexp_is_regexp_with_env(search_value.clone(), env)?;
     if is_regexp {
-        let flags_value = property_value(search_value.clone(), "flags", env)?;
-        if matches!(
-            flags_value.view(),
-            crate::ValueView::Null | crate::ValueView::Undefined
-        ) {
-            return Err(replace_all_regexp_flags_error());
-        }
-        let flags = to_js_string_with_env(flags_value, env)?;
-        if !flags.contains_ascii(b'g') {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "TypeError: String.prototype.replaceAll called with a non-global RegExp"
-                    .to_owned(),
-            });
-        }
+        require_global_regexp_flags(&search_value, "String.prototype.replaceAll", env)?;
     }
     let replace_method = symbol_replace_method(search_value.clone(), env)?;
     if let Some(replacer) = replace_method.method {
         return call_function(
             replacer,
             search_value,
-            vec![
-                this_value,
-                argument_values
-                    .get(1)
-                    .cloned()
-                    .unwrap_or(Value::undefined()),
-            ],
+            vec![this_value, arg(argument_values, 1)],
             env,
             false,
         );
     }
     if is_regexp && regexp::regexp_is_regexp(&search_value) && !replace_method.present {
         let input = this_js_string_value(this_value, env)?;
-        return regexp_replace_all(
-            input,
-            search_value,
-            argument_values
-                .get(1)
-                .cloned()
-                .unwrap_or(Value::undefined()),
-            env,
-        );
+        return regexp_replace_all(input, search_value, arg(argument_values, 1), env);
     }
 
     let input = this_js_string_value(this_value, env)?;
     let search = to_js_string_with_env(search_value, env)?;
-    let replacement_value = argument_values
-        .get(1)
-        .cloned()
-        .unwrap_or(Value::undefined());
-    let replacement = if crate::function::is_callable_value(&replacement_value) {
-        Replacement::Function(Box::new(replacement_value))
-    } else {
-        Replacement::String(to_js_string_with_env(replacement_value, env)?)
-    };
+    let replacement = to_replacement(arg(argument_values, 1), env)?;
     let matches = units::match_positions(&input, &search, false);
     units::replace_matches(input, matches, replacement, env)
 }
@@ -321,14 +233,8 @@ pub(crate) fn native_string_prototype_replace(
     ) {
         return Err(string_method_null_error());
     }
-    let search_value = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
-    let replacement_value = argument_values
-        .get(1)
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let search_value = arg(argument_values, 0);
+    let replacement_value = arg(argument_values, 1);
     if !matches!(
         search_value.view(),
         crate::ValueView::Null | crate::ValueView::Undefined
@@ -356,11 +262,7 @@ pub(crate) fn native_string_prototype_replace(
         let search = to_js_string_with_env(search_value, env)?;
         units::match_positions(&input, &search, true)
     };
-    let replacement = if crate::function::is_callable_value(&replacement_value) {
-        Replacement::Function(Box::new(replacement_value))
-    } else {
-        Replacement::String(to_js_string_with_env(replacement_value, env)?)
-    };
+    let replacement = to_replacement(replacement_value, env)?;
     units::replace_matches(input, matches, replacement, env)
 }
 
@@ -375,10 +277,7 @@ pub(crate) fn native_string_prototype_search(
     ) {
         return Err(string_method_null_error());
     }
-    let search_value = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let search_value = arg(argument_values, 0);
     if !matches!(
         search_value.view(),
         crate::ValueView::Null | crate::ValueView::Undefined
@@ -406,26 +305,30 @@ pub(crate) fn native_string_prototype_starts_with(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let value = this_js_string_value(this_value, env)?;
-    let search_value = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let search_value = arg(argument_values, 0);
     reject_regexp_search_value(search_value.clone(), "String.prototype.startsWith", env)?;
     let search = to_js_string_with_env(search_value, env)?;
-    let start = string_search_start(
-        value.len_units(),
-        argument_values
-            .get(1)
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
+    let start = string_search_start(value.len_units(), arg(argument_values, 1), env)?;
     Ok(Value::boolean(units::starts_with(&value, &search, start)))
 }
 
 enum Replacement {
     Function(Box<Value>),
     String(JsString),
+}
+
+fn to_replacement(
+    replacement_value: Value,
+    env: &mut crate::context::Context<'_>,
+) -> Result<Replacement, RuntimeError> {
+    if crate::function::is_callable_value(&replacement_value) {
+        Ok(Replacement::Function(Box::new(replacement_value)))
+    } else {
+        Ok(Replacement::String(to_js_string_with_env(
+            replacement_value,
+            env,
+        )?))
+    }
 }
 
 struct StringMatch {
@@ -441,11 +344,7 @@ fn regexp_replace_all(
     replacement_value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let replacement = if crate::function::is_callable_value(&replacement_value) {
-        Replacement::Function(Box::new(replacement_value))
-    } else {
-        Replacement::String(to_js_string_with_env(replacement_value, env)?)
-    };
+    let replacement = to_replacement(replacement_value, env)?;
     let matches = regexp_match_positions(&input, regexp, env)?;
     units::replace_matches(input, matches, replacement, env)
 }
@@ -555,10 +454,7 @@ fn preflight_literal_replacement_length(
 }
 
 fn invalid_string_length() -> RuntimeError {
-    RuntimeError {
-        thrown: None,
-        message: "RangeError: invalid string length".to_owned(),
-    }
+    RuntimeError::range_error("invalid string length")
 }
 
 fn functional_replacement(
@@ -589,6 +485,13 @@ fn regexp_match_index(
     }
 }
 
+fn intrinsic_regexp_constructor(env: &crate::context::Context<'_>) -> Result<Value, RuntimeError> {
+    env.realm()
+        .intrinsic_constructor(crate::context::IntrinsicConstructor::RegExp)
+        .map(Value::function)
+        .ok_or_else(|| RuntimeError::msg("RegExp constructor is not available"))
+}
+
 fn regexp_value(
     pattern: Value,
     env: &mut crate::context::Context<'_>,
@@ -596,14 +499,7 @@ fn regexp_value(
     if regexp::regexp_is_regexp(&pattern) {
         return Ok(pattern);
     }
-    let constructor = env
-        .realm()
-        .intrinsic_constructor(crate::context::IntrinsicConstructor::RegExp)
-        .map(Value::function)
-        .ok_or_else(|| RuntimeError {
-            thrown: None,
-            message: "RegExp constructor is not available".to_owned(),
-        })?;
+    let constructor = intrinsic_regexp_constructor(env)?;
     call_function(constructor, Value::undefined(), vec![pattern], env, false)
 }
 
@@ -612,14 +508,7 @@ fn regexp_value_with_flags(
     flags: &str,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let constructor = env
-        .realm()
-        .intrinsic_constructor(crate::context::IntrinsicConstructor::RegExp)
-        .map(Value::function)
-        .ok_or_else(|| RuntimeError {
-            thrown: None,
-            message: "RegExp constructor is not available".to_owned(),
-        })?;
+    let constructor = intrinsic_regexp_constructor(env)?;
     construct_function(
         constructor.clone(),
         constructor,
@@ -634,17 +523,13 @@ fn invoke_symbol_match_all(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let Some(match_all_symbol) = symbol::match_all_symbol(env) else {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "Symbol.matchAll is not available".to_owned(),
-        });
+        return Err(RuntimeError::msg("Symbol.matchAll is not available"));
     };
     let matcher = property_value_key(regexp.clone(), &PropertyKey::Symbol(match_all_symbol), env)?;
     if !crate::function::is_callable_value(&matcher) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: Symbol.matchAll method is not callable".to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "Symbol.matchAll method is not callable",
+        ));
     }
     call_function(matcher, regexp, vec![Value::string(input)], env, false)
 }
@@ -655,10 +540,9 @@ fn reject_regexp_search_value(
     env: &mut crate::context::Context<'_>,
 ) -> Result<(), RuntimeError> {
     if regexp::regexp_is_regexp_with_env(value, env)? {
-        return Err(RuntimeError {
-            thrown: None,
-            message: format!("TypeError: {method} search string must not be a RegExp"),
-        });
+        return Err(RuntimeError::type_error_fmt(format_args!(
+            "{method} search string must not be a RegExp"
+        )));
     }
     Ok(())
 }

@@ -12,18 +12,9 @@ pub(crate) fn native_json_stringify(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let value = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
-    let replacer = argument_values
-        .get(1)
-        .cloned()
-        .unwrap_or(Value::undefined());
-    let space = argument_values
-        .get(2)
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let value = crate::conversion::arg(argument_values, 0);
+    let replacer = crate::conversion::arg(argument_values, 1);
+    let space = crate::conversion::arg(argument_values, 2);
     let property_list = build_property_list(replacer.clone(), env)?;
     let replacer_fn = if is_callable(&replacer) {
         Some(replacer)
@@ -129,6 +120,22 @@ fn number_gap(number: f64) -> JsString {
     JsString::from_latin1(vec![b' '; count])
 }
 
+enum JsonKey<'a> {
+    Str(&'a JsString),
+    Index(usize),
+}
+
+impl JsonKey<'_> {
+    fn to_js_string(&self) -> JsString {
+        match self {
+            Self::Str(key) => (*key).clone(),
+            Self::Index(index) => PropertyKey::from_index(*index)
+                .to_js_string()
+                .expect("index key is string"),
+        }
+    }
+}
+
 fn serialize_json_property_into(
     key: &JsString,
     holder: Value,
@@ -137,13 +144,13 @@ fn serialize_json_property_into(
     output: &mut JsStringBuilder,
 ) -> Result<bool, RuntimeError> {
     let value = property_value_key(holder.clone(), &PropertyKey::String(key.clone()), env)?;
-    serialize_json_value_into(|| key.clone(), holder, value, ctx, env, output)
+    serialize_json_value_into(JsonKey::Str(key), holder, value, ctx, env, output)
 }
 
-/// SerializeJSONProperty after the value is read: `key` is built only for a
-/// `toJSON` method or a replacer, which receive it.
+/// SerializeJSONProperty after the value is read: `key` is materialized only
+/// for a `toJSON` method or a replacer, which receive it.
 fn serialize_json_value_into(
-    key: impl Fn() -> JsString,
+    key: JsonKey<'_>,
     holder: Value,
     mut value: Value,
     ctx: &mut StringifyContext,
@@ -163,7 +170,13 @@ fn serialize_json_value_into(
         env.check_call_entry()?;
         let to_json = property_value(value.clone(), "toJSON", env)?;
         if is_callable(&to_json) {
-            value = call_function(to_json, value, vec![Value::string(key())], env, false)?;
+            value = call_function(
+                to_json,
+                value,
+                vec![Value::string(key.to_js_string())],
+                env,
+                false,
+            )?;
         }
     }
     if let Some(replacer) = &ctx.replacer_fn {
@@ -171,7 +184,7 @@ fn serialize_json_value_into(
         value = call_function(
             replacer.clone(),
             holder,
-            vec![Value::string(key()), value],
+            vec![Value::string(key.to_js_string()), value],
             env,
             false,
         )?;
@@ -199,10 +212,7 @@ fn serialize_json_value_into(
             output.push_str("false");
             Ok(true)
         }
-        crate::ValueOwned::BigInt(_) => Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: cannot serialize BigInt".to_owned(),
-        }),
+        crate::ValueOwned::BigInt(_) => Err(RuntimeError::type_error("cannot serialize BigInt")),
         value @ (crate::ValueOwned::Array(_) | crate::ValueOwned::Proxy(_)) => {
             let value = value.into_value();
             if crate::array::is_array(&value)? {
@@ -256,11 +266,7 @@ fn serialize_json_array_into(
         }
         let element = crate::property::property_index_value(value.clone(), index, env)?;
         let written = serialize_json_value_into(
-            || {
-                PropertyKey::from_index(index)
-                    .to_js_string()
-                    .expect("index key is string")
-            },
+            JsonKey::Index(index),
             value.clone(),
             element,
             ctx,
@@ -397,10 +403,7 @@ fn push_stack(
     env: &crate::context::Context<'_>,
 ) -> Result<(), RuntimeError> {
     if ctx.stack.iter().any(|seen| same_json_object(seen, &value)) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: cyclic object value".to_owned(),
-        });
+        return Err(RuntimeError::type_error("cyclic object value"));
     }
     if ctx.stack.len() >= super::parser::MAX_JSON_DEPTH {
         return Err(env

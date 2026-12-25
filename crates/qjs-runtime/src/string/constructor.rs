@@ -139,10 +139,7 @@ pub(crate) fn native_string_raw(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let template = require_object_coercible(
-        argument_values
-            .first()
-            .cloned()
-            .unwrap_or(Value::undefined()),
+        crate::conversion::arg(argument_values, 0),
         "String.raw template",
     )?;
     let raw = require_object_coercible(property_value(template, "raw", env)?, "String.raw raw")?;
@@ -171,25 +168,18 @@ fn to_code_point(value: Value, env: &mut crate::context::Context<'_>) -> Result<
 
 fn code_point_from_number(number: f64) -> Result<u32, RuntimeError> {
     if !number.is_finite() || number < 0.0 || number > 0x10FFFF as f64 || number.trunc() != number {
-        return Err(from_code_point_range_error());
+        return Err(RuntimeError::range_error(
+            "String.fromCodePoint code point must be an integer in [0, 0x10FFFF]",
+        ));
     }
     Ok(number as u32)
 }
 
-fn from_code_point_range_error() -> RuntimeError {
-    RuntimeError {
-        thrown: None,
-        message: "RangeError: String.fromCodePoint code point must be an integer in [0, 0x10FFFF]"
-            .to_owned(),
-    }
-}
-
 fn require_object_coercible(value: Value, context: &str) -> Result<Value, RuntimeError> {
     match value.into_owned() {
-        crate::ValueOwned::Null | crate::ValueOwned::Undefined => Err(RuntimeError {
-            thrown: None,
-            message: format!("TypeError: {context} must be object coercible"),
-        }),
+        crate::ValueOwned::Null | crate::ValueOwned::Undefined => Err(
+            RuntimeError::type_error_fmt(format_args!("{context} must be object coercible")),
+        ),
         value => {
             let value = value.into_value();
             Ok(value)

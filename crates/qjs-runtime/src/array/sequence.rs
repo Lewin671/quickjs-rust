@@ -1,10 +1,10 @@
 use crate::{
-    ArrayRef, PropertyKey, RuntimeError, Value, is_truthy, property_value, property_value_key,
-    symbol, to_length_with_env, typed_array,
+    ArrayRef, PropertyKey, RuntimeError, Value, conversion::arg, is_truthy, property_value,
+    property_value_key, symbol, to_length_with_env, typed_array,
 };
 
 use super::indexing::{array_at_index, array_slice_end, array_slice_start};
-use super::splice::{splice_start_with_env, to_spliced_delete_count};
+use super::splice::{splice_delete_count, splice_start_with_env};
 use super::{
     array_like::array_like_length,
     species::{
@@ -40,28 +40,11 @@ pub(crate) fn native_array_prototype_slice(
 ) -> Result<Value, RuntimeError> {
     let array_like = array_like_length(this_value, "Array.prototype.slice", env)?;
     let length = array_like.length;
-    let start = array_slice_start(
-        length,
-        argument_values
-            .first()
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
-    let end = array_slice_end(
-        length,
-        argument_values
-            .get(1)
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
+    let start = array_slice_start(length, arg(argument_values, 0), env)?;
+    let end = array_slice_end(length, arg(argument_values, 1), env)?;
     let count = end.saturating_sub(start);
     if count > MAX_ARRAY_LENGTH {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "RangeError: invalid array length".to_owned(),
-        });
+        return Err(RuntimeError::range_error("invalid array length"));
     }
     validate_array_species_constructor(array_like.receiver.clone(), "slice", env)?;
 
@@ -94,10 +77,7 @@ pub(crate) fn native_array_prototype_to_reversed(
 ) -> Result<Value, RuntimeError> {
     let source = array_like_length(this_value, "Array.prototype.toReversed", env)?;
     if source.length > MAX_ARRAY_LENGTH {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "RangeError: invalid array length".to_owned(),
-        });
+        return Err(RuntimeError::range_error("invalid array length"));
     }
     if let crate::ValueView::Array(array) = source.receiver.view()
         && let Some(mut values) = array.with_dense_readable_elements(|elements| {
@@ -130,15 +110,8 @@ pub(crate) fn native_array_prototype_to_spliced(
 ) -> Result<Value, RuntimeError> {
     let source = array_like_length(this_value, "Array.prototype.toSpliced", env)?;
     let length = source.length;
-    let start = splice_start_with_env(
-        length,
-        argument_values
-            .first()
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
-    let delete_count = to_spliced_delete_count(length, start, argument_values, env)?;
+    let start = splice_start_with_env(length, arg(argument_values, 0), env)?;
+    let delete_count = splice_delete_count(length, start, argument_values, env)?;
     let items = if argument_values.len() > 2 {
         &argument_values[2..]
     } else {
@@ -148,21 +121,12 @@ pub(crate) fn native_array_prototype_to_spliced(
     let new_length = length
         .saturating_sub(delete_count)
         .checked_add(items.len())
-        .ok_or_else(|| RuntimeError {
-            thrown: None,
-            message: "TypeError: invalid array length".to_owned(),
-        })?;
+        .ok_or_else(concat_length_error)?;
     if new_length > MAX_SAFE_LENGTH {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: invalid array length".to_owned(),
-        });
+        return Err(concat_length_error());
     }
     if new_length > MAX_ARRAY_LENGTH {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "RangeError: invalid array length".to_owned(),
-        });
+        return Err(RuntimeError::range_error("invalid array length"));
     }
 
     if let crate::ValueView::Array(array) = source.receiver.view()
@@ -204,27 +168,11 @@ pub(crate) fn native_array_prototype_with(
 ) -> Result<Value, RuntimeError> {
     let source = array_like_length(this_value, "Array.prototype.with", env)?;
     if source.length > MAX_ARRAY_LENGTH {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "RangeError: invalid array length".to_owned(),
-        });
+        return Err(RuntimeError::range_error("invalid array length"));
     }
-    let index = array_at_index(
-        source.length,
-        argument_values
-            .first()
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?
-    .ok_or_else(|| RuntimeError {
-        thrown: None,
-        message: "RangeError: Array.prototype.with index out of range".to_owned(),
-    })?;
-    let replacement = argument_values
-        .get(1)
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let index = array_at_index(source.length, arg(argument_values, 0), env)?
+        .ok_or_else(|| RuntimeError::range_error("Array.prototype.with index out of range"))?;
+    let replacement = arg(argument_values, 1);
     if let crate::ValueView::Array(array) = source.receiver.view()
         && let Some(Some(mut values)) = array.with_dense_readable_elements(|elements| {
             (elements.len() == source.length).then(|| elements.to_vec())
@@ -359,8 +307,5 @@ fn concat_spread_typed_array_fast_path(
 }
 
 fn concat_length_error() -> RuntimeError {
-    RuntimeError {
-        thrown: None,
-        message: "TypeError: invalid array length".to_owned(),
-    }
+    RuntimeError::type_error("invalid array length")
 }

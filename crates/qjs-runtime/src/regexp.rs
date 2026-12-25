@@ -229,14 +229,8 @@ pub(crate) fn native_regexp(
     is_construct: bool,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let pattern = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
-    let flags_value = argument_values
-        .get(1)
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let pattern = crate::conversion::arg(argument_values, 0);
+    let flags_value = crate::conversion::arg(argument_values, 1);
     let pattern_is_regexp = regexp_is_regexp_with_env(pattern.clone(), env)?;
     if !is_construct
         && pattern_is_regexp
@@ -367,33 +361,22 @@ pub(crate) fn native_regexp_prototype_compile(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let crate::ValueView::Object(object) = (this_value).view() else {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: RegExp.prototype.compile requires an object receiver".to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "RegExp.prototype.compile requires an object receiver",
+        ));
     };
     if !object.is_regexp_object() {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: RegExp.prototype.compile requires a RegExp receiver".to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "RegExp.prototype.compile requires a RegExp receiver",
+        ));
     }
 
-    let pattern = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
-    let flags_value = argument_values
-        .get(1)
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let pattern = crate::conversion::arg(argument_values, 0);
+    let flags_value = crate::conversion::arg(argument_values, 1);
     let (source, flags) = match (pattern).view() {
         crate::ValueView::Object(pattern_object) if pattern_object.is_regexp_object() => {
             if !matches!(flags_value.view(), crate::ValueView::Undefined) {
-                return Err(RuntimeError {
-                    thrown: None,
-                    message: "TypeError: flags must be undefined".to_owned(),
-                });
+                return Err(RuntimeError::type_error("flags must be undefined"));
             }
             pattern_object.regexp_slots().unwrap_or_default()
         }
@@ -416,10 +399,9 @@ pub(crate) fn native_regexp_prototype_exec(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let crate::ValueOwned::Object(object) = this_value.clone().into_owned() else {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "RegExp.prototype.exec requires an object receiver".to_owned(),
-        });
+        return Err(RuntimeError::msg(
+            "RegExp.prototype.exec requires an object receiver",
+        ));
     };
     let RegexpData {
         source,
@@ -427,17 +409,10 @@ pub(crate) fn native_regexp_prototype_exec(
         sticky,
         compile_flags,
         has_indices,
-    } = regexp_data(&object).ok_or_else(|| RuntimeError {
-        thrown: None,
-        message: "RegExp.prototype.exec requires a RegExp receiver".to_owned(),
-    })?;
-    let input = crate::to_js_string_value_with_env(
-        argument_values
-            .first()
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
+    } = regexp_data(&object)
+        .ok_or_else(|| RuntimeError::msg("RegExp.prototype.exec requires a RegExp receiver"))?;
+    let input =
+        crate::to_js_string_value_with_env(crate::conversion::arg(argument_values, 0), env)?;
     let stateful = global || sticky;
     let last_index = regexp_last_index(&this_value, env)?;
     let start = if stateful { last_index } else { 0 };
@@ -484,10 +459,9 @@ pub(crate) fn native_regexp_prototype_exec(
 
 pub(crate) fn native_regexp_prototype_to_string(this_value: Value) -> Result<Value, RuntimeError> {
     let crate::ValueOwned::Object(object) = this_value.into_owned() else {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "RegExp.prototype.toString requires an object receiver".to_owned(),
-        });
+        return Err(RuntimeError::msg(
+            "RegExp.prototype.toString requires an object receiver",
+        ));
     };
     let (source, flags) = object
         .regexp_slots()
@@ -518,9 +492,8 @@ fn regexp_builtin_exec_test(
         sticky,
         compile_flags,
         ..
-    } = regexp_data(object).ok_or_else(|| RuntimeError {
-        thrown: None,
-        message: "TypeError: RegExp.prototype.exec requires a RegExp receiver".to_owned(),
+    } = regexp_data(object).ok_or_else(|| {
+        RuntimeError::type_error("RegExp.prototype.exec requires a RegExp receiver")
     })?;
     let stateful = global || sticky;
     let last_index = regexp_last_index(this_value, env)?;
@@ -565,18 +538,12 @@ pub(crate) fn native_regexp_prototype_test(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     if !this_value.is_object() {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: RegExp.prototype.test requires an object receiver".to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "RegExp.prototype.test requires an object receiver",
+        ));
     }
-    let input = crate::to_js_string_value_with_env(
-        argument_values
-            .first()
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
+    let input =
+        crate::to_js_string_value_with_env(crate::conversion::arg(argument_values, 0), env)?;
     Ok(Value::boolean(exec::regexp_exec_test(
         this_value, &input, env,
     )?))
@@ -788,6 +755,8 @@ fn is_regexp_prototype_value_for_accessor(
     is_regexp_prototype_value(value, env)
 }
 
+#[cold]
+#[inline(never)]
 fn regexp_receiver_error(function: &Function) -> RuntimeError {
     const MESSAGE: &str = "RegExp prototype accessor requires a RegExp receiver";
     RuntimeError {
@@ -971,10 +940,7 @@ pub(super) fn regexp_species_constructor(
         .realm()
         .intrinsic_constructor(crate::context::IntrinsicConstructor::RegExp)
         .map(Value::function)
-        .ok_or_else(|| RuntimeError {
-            thrown: None,
-            message: "RegExp constructor is not available".to_owned(),
-        })?;
+        .ok_or_else(|| RuntimeError::msg("RegExp constructor is not available"))?;
     let constructor = property_value(value, "constructor", env)?;
     if matches!(constructor.view(), crate::ValueView::Undefined) {
         return Ok(default_constructor);
@@ -988,10 +954,9 @@ pub(super) fn regexp_species_constructor(
         _ => false,
     };
     if !is_object {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: RegExp species constructor must be an object".to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "RegExp species constructor must be an object",
+        ));
     }
     let Some(species_symbol) = symbol::species_symbol(env) else {
         return Ok(default_constructor);
@@ -1041,10 +1006,9 @@ fn regexp_set_last_index_object(
         receiver,
         env,
     )? {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: RegExp.prototype.exec cannot set lastIndex".to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "RegExp.prototype.exec cannot set lastIndex",
+        ));
     }
     Ok(())
 }

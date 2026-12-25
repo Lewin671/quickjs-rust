@@ -1,4 +1,4 @@
-use crate::{RuntimeError, Value};
+use crate::{RuntimeError, Value, conversion::arg};
 
 use super::array_like::array_like_length;
 use super::indexing::{array_at_index, array_search_end_index, array_search_start_index};
@@ -9,15 +9,7 @@ pub(crate) fn native_array_prototype_at(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let source = array_like_length(this_value, "Array.prototype.at", env)?;
-    let Some(index) = array_at_index(
-        source.length,
-        argument_values
-            .first()
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?
-    else {
+    let Some(index) = array_at_index(source.length, arg(argument_values, 0), env)? else {
         return Ok(Value::undefined());
     };
     crate::property::property_index_value(source.receiver, index, env)
@@ -33,18 +25,8 @@ pub(crate) fn native_array_prototype_includes(
         return Ok(Value::boolean(false));
     }
 
-    let search_element = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
-    let start = array_search_start_index(
-        source.length,
-        argument_values
-            .get(1)
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
+    let search_element = arg(argument_values, 0);
+    let start = array_search_start_index(source.length, arg(argument_values, 1), env)?;
     if let crate::ValueView::Array(array) = (source.receiver).view()
         && let Some(found) = array.with_dense_readable_elements(|elements| {
             elements
@@ -77,18 +59,8 @@ pub(crate) fn native_array_prototype_index_of(
         return Ok(Value::number(-1.0));
     }
 
-    let search_element = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
-    let start = array_search_start_index(
-        source.length,
-        argument_values
-            .get(1)
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
+    let search_element = arg(argument_values, 0);
+    let start = array_search_start_index(source.length, arg(argument_values, 1), env)?;
     if let crate::ValueView::Array(array) = (source.receiver).view()
         && let Some(Some(pos)) = array.with_dense_readable_elements(|elements| {
             elements.get(start..source.length).map(|slice| {
@@ -156,10 +128,7 @@ pub(crate) fn native_array_prototype_last_index_of(
         return Ok(Value::number(-1.0));
     }
 
-    let search_element = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let search_element = arg(argument_values, 0);
     let Some(start) = array_search_end_index(source.length, argument_values.get(1).cloned(), env)?
     else {
         return Ok(Value::number(-1.0));

@@ -120,21 +120,12 @@ fn prepare_array_iteration(
     env: &mut crate::context::Context<'_>,
 ) -> Result<ArrayIteration, RuntimeError> {
     let source = array_like_length(this_value, spec.full_name, env)?;
-    let callback = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let callback = crate::conversion::arg(argument_values, 0);
     if !crate::function::is_callable_value(&callback) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: spec.not_callable_msg.to_owned(),
-        });
+        return Err(RuntimeError::msg(spec.not_callable_msg));
     }
     if spec.check_max_len && source.length > MAX_ARRAY_LENGTH {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "RangeError: invalid array length".to_owned(),
-        });
+        return Err(RuntimeError::range_error("invalid array length"));
     }
     if spec.check_species {
         validate_array_species_constructor(source.receiver.clone(), spec.name, env)?;
@@ -143,10 +134,7 @@ fn prepare_array_iteration(
         receiver: source.receiver,
         source_len: source.length,
         callback,
-        callback_this: argument_values
-            .get(1)
-            .cloned()
-            .unwrap_or(Value::undefined()),
+        callback_this: crate::conversion::arg(argument_values, 1),
     })
 }
 
@@ -157,15 +145,9 @@ fn prepare_array_reduction(
     env: &mut crate::context::Context<'_>,
 ) -> Result<ArrayReduction, RuntimeError> {
     let source = array_like_length(this_value, spec.full_name, env)?;
-    let callback = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let callback = crate::conversion::arg(argument_values, 0);
     if !crate::function::is_callable_value(&callback) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: spec.not_callable_msg.to_owned(),
-        });
+        return Err(RuntimeError::msg(spec.not_callable_msg));
     }
     Ok(ArrayReduction {
         receiver: source.receiver,
@@ -510,10 +492,9 @@ fn reduce_elements(
     );
     let initial = match initial {
         Some(initial) => initial.clone(),
-        None => cursor.take_first(env)?.ok_or_else(|| RuntimeError {
-            thrown: None,
-            message: "Reduce of empty array with no initial value".to_owned(),
-        })?,
+        None => cursor
+            .take_first(env)?
+            .ok_or_else(|| RuntimeError::msg("Reduce of empty array with no initial value"))?,
     };
     run_reduction(cursor, &reduction.callback, initial, env)
 }

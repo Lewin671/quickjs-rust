@@ -25,57 +25,32 @@ pub(crate) fn native_string_prototype_html(
     kind: StringHtmlKind,
 ) -> Result<Value, RuntimeError> {
     let value = this_js_string_value(this_value, env)?;
-    Ok(Value::string(match kind {
-        StringHtmlKind::Anchor => html_with_attribute(
-            "a",
-            "name",
-            argument_values
-                .first()
-                .cloned()
-                .unwrap_or(Value::undefined()),
+    let (tag, attr) = match kind {
+        StringHtmlKind::Anchor => ("a", Some("name")),
+        StringHtmlKind::Big => ("big", None),
+        StringHtmlKind::Blink => ("blink", None),
+        StringHtmlKind::Bold => ("b", None),
+        StringHtmlKind::Fixed => ("tt", None),
+        StringHtmlKind::Fontcolor => ("font", Some("color")),
+        StringHtmlKind::Fontsize => ("font", Some("size")),
+        StringHtmlKind::Italics => ("i", None),
+        StringHtmlKind::Link => ("a", Some("href")),
+        StringHtmlKind::Small => ("small", None),
+        StringHtmlKind::Strike => ("strike", None),
+        StringHtmlKind::Sub => ("sub", None),
+        StringHtmlKind::Sup => ("sup", None),
+    };
+    let result = match attr {
+        Some(attr_name) => html_with_attribute(
+            tag,
+            attr_name,
+            crate::conversion::arg(argument_values, 0),
             &value,
             env,
         )?,
-        StringHtmlKind::Big => html_tag("big", &value),
-        StringHtmlKind::Blink => html_tag("blink", &value),
-        StringHtmlKind::Bold => html_tag("b", &value),
-        StringHtmlKind::Fixed => html_tag("tt", &value),
-        StringHtmlKind::Fontcolor => html_with_attribute(
-            "font",
-            "color",
-            argument_values
-                .first()
-                .cloned()
-                .unwrap_or(Value::undefined()),
-            &value,
-            env,
-        )?,
-        StringHtmlKind::Fontsize => html_with_attribute(
-            "font",
-            "size",
-            argument_values
-                .first()
-                .cloned()
-                .unwrap_or(Value::undefined()),
-            &value,
-            env,
-        )?,
-        StringHtmlKind::Italics => html_tag("i", &value),
-        StringHtmlKind::Link => html_with_attribute(
-            "a",
-            "href",
-            argument_values
-                .first()
-                .cloned()
-                .unwrap_or(Value::undefined()),
-            &value,
-            env,
-        )?,
-        StringHtmlKind::Small => html_tag("small", &value),
-        StringHtmlKind::Strike => html_tag("strike", &value),
-        StringHtmlKind::Sub => html_tag("sub", &value),
-        StringHtmlKind::Sup => html_tag("sup", &value),
-    }))
+        None => html_tag(tag, &value),
+    };
+    Ok(Value::string(result))
 }
 
 fn html_tag(tag: &str, value: &JsString) -> JsString {

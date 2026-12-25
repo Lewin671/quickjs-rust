@@ -63,13 +63,7 @@ pub(crate) fn native_string_prototype_locale_compare(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let value = this_js_string_value(this_value, env)?;
-    let that = to_js_string_with_env(
-        argument_values
-            .first()
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
+    let that = to_js_string_with_env(crate::conversion::arg(argument_values, 0), env)?;
 
     if let (Some(left), Some(right)) = (value.as_ascii(), that.as_ascii()) {
         let result = match left.cmp(right) {
@@ -109,16 +103,13 @@ pub(crate) fn native_string_prototype_normalize(
         Some("NFKC") => normalize_js_string(&value, |s| s.nfkc().collect()),
         Some("NFKD") => normalize_js_string(&value, |s| s.nfkd().collect()),
         _ => {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "RangeError: invalid normalization form".to_owned(),
-            });
+            return Err(RuntimeError::range_error("invalid normalization form"));
         }
     };
     Ok(Value::string(normalized))
 }
 
-fn normalize_js_string(value: &JsString, normalize: impl Fn(&str) -> String) -> JsString {
+fn normalize_js_string(value: &JsString, normalize: fn(&str) -> String) -> JsString {
     if value.is_ascii() {
         return value.clone();
     }
@@ -127,7 +118,7 @@ fn normalize_js_string(value: &JsString, normalize: impl Fn(&str) -> String) -> 
 
 /// Applies `transform` to each maximal run of well-formed Unicode scalar values
 /// in `value`, preserving unpaired UTF-16 surrogates verbatim.
-fn transform_scalar_runs(value: &JsString, transform: impl Fn(&str) -> String) -> JsString {
+fn transform_scalar_runs(value: &JsString, transform: fn(&str) -> String) -> JsString {
     if let Ok(utf8) = value.to_utf8_strict() {
         return JsString::from(transform(&utf8));
     }

@@ -1,4 +1,4 @@
-use crate::{JsString, RuntimeError, Value};
+use crate::{JsString, RuntimeError, Value, conversion::arg};
 
 use super::super::indexing::{
     relative_string_code_unit_index, this_js_string_value, to_char_code_position,
@@ -10,14 +10,8 @@ pub(crate) fn native_string_prototype_at(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let value = this_js_string_value(this_value, env)?;
-    let Some(index) = relative_string_code_unit_index(
-        value.len_units(),
-        argument_values
-            .first()
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?
+    let Some(index) =
+        relative_string_code_unit_index(value.len_units(), arg(argument_values, 0), env)?
     else {
         return Ok(Value::undefined());
     };
@@ -34,13 +28,7 @@ pub(crate) fn native_string_prototype_char_at(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let value = this_js_string_value(this_value, env)?;
-    let position = to_char_code_position(
-        argument_values
-            .first()
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
+    let position = to_char_code_position(arg(argument_values, 0), env)?;
     if position < 0.0 || !position.is_finite() {
         return Ok(Value::string(JsString::default()));
     }
@@ -59,13 +47,7 @@ pub(crate) fn native_string_prototype_char_code_at(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let value = this_js_string_value(this_value, env)?;
-    let position = to_char_code_position(
-        argument_values
-            .first()
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
+    let position = to_char_code_position(arg(argument_values, 0), env)?;
     if position < 0.0 || !position.is_finite() {
         return Ok(Value::number(f64::NAN));
     }
@@ -83,13 +65,7 @@ pub(crate) fn native_string_prototype_code_point_at(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let value = this_js_string_value(this_value, env)?;
-    let position = to_char_code_position(
-        argument_values
-            .first()
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
+    let position = to_char_code_position(arg(argument_values, 0), env)?;
     if position < 0.0 || !position.is_finite() {
         return Ok(Value::undefined());
     }

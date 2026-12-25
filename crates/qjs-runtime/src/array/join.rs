@@ -11,12 +11,7 @@ pub(crate) fn native_array_prototype_join(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let array_like = array_like_length(this_value, "Array.prototype.join", env)?;
-    let separator = match argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined())
-        .into_owned()
-    {
+    let separator = match crate::conversion::arg(argument_values, 0).into_owned() {
         crate::ValueOwned::Undefined => JsString::from(","),
         value => {
             let value = value.into_value();
@@ -34,10 +29,9 @@ pub(crate) fn native_array_prototype_to_string(
 ) -> Result<Value, RuntimeError> {
     let receiver = match this_value.into_owned() {
         crate::ValueOwned::Null | crate::ValueOwned::Undefined => {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "Array.prototype.toString called on null or undefined".to_owned(),
-            });
+            return Err(RuntimeError::msg(
+                "Array.prototype.toString called on null or undefined",
+            ));
         }
         value => {
             let value = value.into_value();

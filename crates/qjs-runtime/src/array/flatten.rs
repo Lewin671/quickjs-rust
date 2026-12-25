@@ -15,13 +15,7 @@ pub(crate) fn native_array_prototype_flat(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let source = array_like_length(this_value, "Array.prototype.flat", env)?;
-    let depth = flat_depth(
-        argument_values
-            .first()
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
+    let depth = flat_depth(crate::conversion::arg(argument_values, 0), env)?;
     let result = array_species_create(source.receiver.clone(), 0, "flat", env)?;
     flatten_source_into_result(
         result.clone(),
@@ -40,22 +34,15 @@ pub(crate) fn native_array_prototype_flat_map(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let source = array_like_length(this_value, "Array.prototype.flatMap", env)?;
-    let callback = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let callback = crate::conversion::arg(argument_values, 0);
     if !crate::function::is_callable_value(&callback) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "Array.prototype.flatMap callback is not callable".to_owned(),
-        });
+        return Err(RuntimeError::msg(
+            "Array.prototype.flatMap callback is not callable",
+        ));
     }
     let result = array_species_create(source.receiver.clone(), 0, "flatMap", env)?;
 
-    let callback_this = argument_values
-        .get(1)
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let callback_this = crate::conversion::arg(argument_values, 1);
     let mut sink = FlattenResults {
         is_new_array: result
             .as_array()
@@ -175,37 +162,7 @@ fn flatten_source_into_result(
         else {
             continue;
         };
-        if should_flatten(value.clone(), depth)? {
-            let element_length = flattenable_length(value.clone(), env)?;
-            target_index = flatten_source_into_result(
-                target.clone(),
-                target_index,
-                value,
-                element_length,
-                depth.saturating_sub(1),
-                env,
-            )?;
-        } else {
-            if target_index >= MAX_SAFE_LENGTH {
-                return Err(RuntimeError {
-                    thrown: None,
-                    message: "TypeError: invalid array length".to_owned(),
-                });
-            }
-            if !crate::property::create_index_data_property(
-                target.clone(),
-                target_index,
-                value,
-                env,
-            )? {
-                return Err(RuntimeError {
-                    thrown: None,
-                    message: "TypeError: Array.prototype.flat cannot create result property"
-                        .to_owned(),
-                });
-            }
-            target_index += 1;
-        }
+        target_index = flatten_value_into_result(target.clone(), target_index, value, depth, env)?;
     }
     Ok(target_index)
 }
@@ -230,16 +187,12 @@ fn flatten_value_into_result(
     }
 
     if target_index >= MAX_SAFE_LENGTH {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: invalid array length".to_owned(),
-        });
+        return Err(RuntimeError::type_error("invalid array length"));
     }
     if !crate::property::create_index_data_property(target, target_index, value, env)? {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: Array.prototype.flat cannot create result property".to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "Array.prototype.flat cannot create result property",
+        ));
     }
     Ok(target_index + 1)
 }

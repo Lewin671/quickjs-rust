@@ -12,17 +12,8 @@ pub(crate) fn native_json_parse(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let source = to_js_string_with_env(
-        argument_values
-            .first()
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
-    let reviver = argument_values
-        .get(1)
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let source = to_js_string_with_env(crate::conversion::arg(argument_values, 0), env)?;
+    let reviver = crate::conversion::arg(argument_values, 1);
     if is_callable(&reviver) {
         let node = parse_json_node(&source, env)?;
         let value = node.value.clone();
@@ -811,10 +802,7 @@ impl<'a> JsonParser<'a> {
     }
 
     fn syntax_error(&self) -> RuntimeError {
-        RuntimeError {
-            thrown: None,
-            message: "SyntaxError: JSON syntax error".to_owned(),
-        }
+        RuntimeError::syntax_error("JSON syntax error")
     }
 }
 

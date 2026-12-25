@@ -4,8 +4,8 @@ use num_bigint::BigInt;
 use num_traits::{One, Signed, Zero};
 
 use crate::{
-    Function, NativeFunction, ObjectRef, PreferredType, Property, RuntimeError, Value, symbol,
-    to_js_string_with_env, to_number_with_env, to_primitive_with_hint,
+    Function, NativeFunction, ObjectRef, PreferredType, Property, RuntimeError, Value,
+    conversion::arg, symbol, to_js_string_with_env, to_number_with_env, to_primitive_with_hint,
 };
 
 pub(crate) fn install_bigint(
@@ -110,18 +110,9 @@ pub(crate) fn native_bigint(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     if is_construct {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: BigInt is not a constructor".to_owned(),
-        });
+        return Err(RuntimeError::type_error("BigInt is not a constructor"));
     }
-    let value = to_bigint_constructor_value(
-        argument_values
-            .first()
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
+    let value = to_bigint_constructor_value(arg(argument_values, 0), env)?;
     Ok(Value::bigint(value))
 }
 
@@ -129,20 +120,8 @@ pub(crate) fn native_bigint_as_int_n(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let bits = to_index(
-        argument_values
-            .first()
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
-    let value = to_bigint(
-        argument_values
-            .get(1)
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
+    let bits = to_index(arg(argument_values, 0), env)?;
+    let value = to_bigint(arg(argument_values, 1), env)?;
     if bits == 0 {
         return Ok(Value::bigint(BigInt::zero()));
     }
@@ -161,20 +140,8 @@ pub(crate) fn native_bigint_as_uint_n(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let bits = to_index(
-        argument_values
-            .first()
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
-    let value = to_bigint(
-        argument_values
-            .get(1)
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
+    let bits = to_index(arg(argument_values, 0), env)?;
+    let value = to_bigint(arg(argument_values, 1), env)?;
     if bits == 0 {
         return Ok(Value::bigint(BigInt::zero()));
     }
@@ -188,21 +155,15 @@ pub(crate) fn native_bigint_prototype_to_string(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let value = this_bigint_value(this_value)?;
-    let radix = match argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined())
-        .into_owned()
-    {
+    let radix = match arg(argument_values, 0).into_owned() {
         crate::ValueOwned::Undefined => 10,
         value => {
             let value = value.into_value();
             let radix = to_number_with_env(value, env)?;
             if !radix.is_finite() || radix.fract() != 0.0 || !(2.0..=36.0).contains(&radix) {
-                return Err(RuntimeError {
-                    thrown: None,
-                    message: "RangeError: BigInt radix must be between 2 and 36".to_owned(),
-                });
+                return Err(RuntimeError::range_error(
+                    "BigInt radix must be between 2 and 36",
+                ));
             }
             radix as u32
         }
@@ -215,10 +176,8 @@ pub(crate) fn native_bigint_prototype_value_of(this_value: Value) -> Result<Valu
 }
 
 pub(crate) fn parse_bigint_literal(raw: &str) -> Result<BigInt, RuntimeError> {
-    parse_bigint_text(raw, true).ok_or_else(|| RuntimeError {
-        thrown: None,
-        message: format!("invalid BigInt literal `{raw}`"),
-    })
+    parse_bigint_text(raw, true)
+        .ok_or_else(|| RuntimeError::msg_fmt(format_args!("invalid BigInt literal `{raw}`")))
 }
 
 pub(crate) fn parse_bigint_string_value(raw: &str) -> Option<BigInt> {
@@ -266,10 +225,9 @@ fn to_bigint_constructor_value(
             let text = format!("{number:.0}");
             parse_bigint_string_value(&text).ok_or_else(invalid_bigint_conversion)
         }
-        crate::ValueOwned::Number(_) => Err(RuntimeError {
-            thrown: None,
-            message: "RangeError: cannot convert non-integer number to BigInt".to_owned(),
-        }),
+        crate::ValueOwned::Number(_) => Err(RuntimeError::range_error(
+            "cannot convert non-integer number to BigInt",
+        )),
         value => {
             let value = value.into_value();
             to_bigint(value, env)
@@ -348,23 +306,18 @@ fn to_index(value: Value, env: &mut crate::context::Context<'_>) -> Result<usize
         return Ok(0);
     }
     if !number.is_finite() {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "RangeError: BigInt bit width must be a non-negative integer".to_owned(),
-        });
+        return Err(RuntimeError::range_error(
+            "BigInt bit width must be a non-negative integer",
+        ));
     }
     let integer = number.trunc();
     if integer < 0.0 {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "RangeError: BigInt bit width must be a non-negative integer".to_owned(),
-        });
+        return Err(RuntimeError::range_error(
+            "BigInt bit width must be a non-negative integer",
+        ));
     }
     if integer > 9_007_199_254_740_991.0 || integer > usize::MAX as f64 {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "RangeError: BigInt bit width is too large".to_owned(),
-        });
+        return Err(RuntimeError::range_error("BigInt bit width is too large"));
     }
     Ok(integer as usize)
 }
@@ -387,22 +340,15 @@ fn modulo_bigint(value: BigInt, modulus: &BigInt) -> BigInt {
 }
 
 fn bigint_method_error(kind: &str) -> RuntimeError {
-    RuntimeError {
-        thrown: None,
-        message: format!("TypeError: BigInt.prototype method called on non-BigInt {kind}"),
-    }
+    RuntimeError::type_error_fmt(format_args!(
+        "BigInt.prototype method called on non-BigInt {kind}"
+    ))
 }
 
 fn invalid_bigint_conversion() -> RuntimeError {
-    RuntimeError {
-        thrown: None,
-        message: "TypeError: cannot convert value to BigInt".to_owned(),
-    }
+    RuntimeError::type_error("cannot convert value to BigInt")
 }
 
 fn invalid_bigint_string() -> RuntimeError {
-    RuntimeError {
-        thrown: None,
-        message: "SyntaxError: cannot convert value to BigInt".to_owned(),
-    }
+    RuntimeError::syntax_error("cannot convert value to BigInt")
 }

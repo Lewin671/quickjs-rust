@@ -1,9 +1,107 @@
 use std::collections::HashMap;
 
 use crate::{
-    Function, NativeFunction, ObjectRef, Property, RuntimeError, Value, function_prototype,
-    has_property, property_value, property_value_key, symbol, to_js_string_with_env,
+    Function, NativeFunction, ObjectRef, Property, RuntimeError, Value,
+    conversion::{arg, is_object_like},
+    function_prototype, has_property, property_value, property_value_key, symbol,
+    to_js_string_with_env,
 };
+
+impl RuntimeError {
+    #[cold]
+    #[inline(never)]
+    fn with_prefix(prefix: &str, detail: &str) -> Self {
+        let mut message = String::with_capacity(prefix.len() + detail.len());
+        message.push_str(prefix);
+        message.push_str(detail);
+        Self {
+            thrown: None,
+            message,
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn with_prefix_fmt(prefix: &str, args: std::fmt::Arguments<'_>) -> Self {
+        use std::fmt::Write as _;
+        let mut message = String::from(prefix);
+        let _ = message.write_fmt(args);
+        Self {
+            thrown: None,
+            message,
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn msg(message: &str) -> Self {
+        Self {
+            thrown: None,
+            message: message.to_owned(),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn type_error(detail: &str) -> Self {
+        Self::with_prefix("TypeError: ", detail)
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn range_error(detail: &str) -> Self {
+        Self::with_prefix("RangeError: ", detail)
+    }
+
+    #[allow(dead_code)] // Ready for Wave 2/3 adoption across non-owned modules.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn reference_error(detail: &str) -> Self {
+        Self::with_prefix("ReferenceError: ", detail)
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn syntax_error(detail: &str) -> Self {
+        Self::with_prefix("SyntaxError: ", detail)
+    }
+
+    #[allow(dead_code)] // Ready for Wave 2/3 adoption across non-owned modules.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn uri_error(detail: &str) -> Self {
+        Self::with_prefix("URIError: ", detail)
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn msg_fmt(args: std::fmt::Arguments<'_>) -> Self {
+        Self {
+            thrown: None,
+            message: std::fmt::format(args),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn type_error_fmt(args: std::fmt::Arguments<'_>) -> Self {
+        Self::with_prefix_fmt("TypeError: ", args)
+    }
+
+    #[allow(dead_code)] // Ready for Wave 2/3 adoption across non-owned modules.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn range_error_fmt(args: std::fmt::Arguments<'_>) -> Self {
+        Self::with_prefix_fmt("RangeError: ", args)
+    }
+
+    #[allow(dead_code)] // Ready for Wave 2/3 adoption across non-owned modules.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn syntax_error_fmt(args: std::fmt::Arguments<'_>) -> Self {
+        Self::with_prefix_fmt("SyntaxError: ", args)
+    }
+}
 
 const NATIVE_ERRORS: &[(&str, NativeFunction)] = &[
     ("EvalError", NativeFunction::EvalError),
@@ -110,6 +208,32 @@ pub(crate) fn install_error(
     );
 }
 
+fn init_error_object(
+    function: &Function,
+    this_value: Value,
+    message: Option<&Value>,
+    is_construct: bool,
+    env: &mut crate::context::Context<'_>,
+) -> Result<ObjectRef, RuntimeError> {
+    let object = allocate_error_receiver(function, this_value, is_construct, env)?;
+    ensure_default_error_prototype(&object, function);
+    define_error_data(&object);
+    if let Some(message) = message
+        && !matches!(message.view(), crate::ValueView::Undefined)
+    {
+        object.define_property(
+            "message".to_owned(),
+            Property::data(
+                Value::string(to_js_string_with_env(message.clone(), env)?),
+                false,
+                true,
+                true,
+            ),
+        );
+    }
+    Ok(object)
+}
+
 pub(crate) fn native_error(
     function: &Function,
     this_value: Value,
@@ -117,22 +241,13 @@ pub(crate) fn native_error(
     is_construct: bool,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let object = allocate_error_receiver(function, this_value, is_construct, env)?;
-    ensure_default_error_prototype(&object, function);
-    define_error_data(&object);
-    if let Some(message) = argument_values.first() {
-        if !matches!(message.view(), crate::ValueView::Undefined) {
-            object.define_property(
-                "message".to_owned(),
-                Property::data(
-                    Value::string(to_js_string_with_env(message.clone(), env)?),
-                    false,
-                    true,
-                    true,
-                ),
-            );
-        }
-    }
+    let object = init_error_object(
+        function,
+        this_value,
+        argument_values.first(),
+        is_construct,
+        env,
+    )?;
     install_error_cause(&object, argument_values.get(1).cloned(), env)?;
     Ok(Value::object(object))
 }
@@ -144,22 +259,13 @@ pub(crate) fn native_aggregate_error(
     is_construct: bool,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let object = allocate_error_receiver(function, this_value, is_construct, env)?;
-    ensure_default_error_prototype(&object, function);
-    define_error_data(&object);
-    if let Some(message) = argument_values.get(1) {
-        if !matches!(message.view(), crate::ValueView::Undefined) {
-            object.define_property(
-                "message".to_owned(),
-                Property::data(
-                    Value::string(to_js_string_with_env(message.clone(), env)?),
-                    false,
-                    true,
-                    true,
-                ),
-            );
-        }
-    }
+    let object = init_error_object(
+        function,
+        this_value,
+        argument_values.get(1),
+        is_construct,
+        env,
+    )?;
     install_error_cause(&object, argument_values.get(2).cloned(), env)?;
     let errors = aggregate_error_errors(argument_values.first().cloned(), env)?;
     object.define_property(
@@ -176,45 +282,20 @@ pub(crate) fn native_suppressed_error(
     is_construct: bool,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let object = allocate_error_receiver(function, this_value, is_construct, env)?;
-    ensure_default_error_prototype(&object, function);
-    define_error_data(&object);
-    if let Some(message) = argument_values.get(2) {
-        if !matches!(message.view(), crate::ValueView::Undefined) {
-            object.define_property(
-                "message".to_owned(),
-                Property::data(
-                    Value::string(to_js_string_with_env(message.clone(), env)?),
-                    false,
-                    true,
-                    true,
-                ),
-            );
-        }
-    }
+    let object = init_error_object(
+        function,
+        this_value,
+        argument_values.get(2),
+        is_construct,
+        env,
+    )?;
     object.define_property(
         "error".to_owned(),
-        Property::data(
-            argument_values
-                .first()
-                .cloned()
-                .unwrap_or(Value::undefined()),
-            false,
-            true,
-            true,
-        ),
+        Property::data(arg(argument_values, 0), false, true, true),
     );
     object.define_property(
         "suppressed".to_owned(),
-        Property::data(
-            argument_values
-                .get(1)
-                .cloned()
-                .unwrap_or(Value::undefined()),
-            false,
-            true,
-            true,
-        ),
+        Property::data(arg(argument_values, 1), false, true, true),
     );
     Ok(Value::object(object))
 }
@@ -301,10 +382,7 @@ fn aggregate_error_errors(
 }
 
 fn aggregate_error_errors_not_iterable() -> RuntimeError {
-    RuntimeError {
-        thrown: None,
-        message: "TypeError: AggregateError errors must be iterable".to_owned(),
-    }
+    RuntimeError::type_error("AggregateError errors must be iterable")
 }
 
 fn aggregate_errors_is_iterable(
@@ -330,24 +408,12 @@ fn install_error_cause(
     let Some(options) = options else {
         return Ok(());
     };
-    if !is_object_value(&options) || !has_property(options.clone(), env, "cause")? {
+    if !is_object_like(&options) || !has_property(options.clone(), env, "cause")? {
         return Ok(());
     }
     let cause = property_value(options, "cause", env)?;
     object.define_property("cause".to_owned(), Property::data(cause, false, true, true));
     Ok(())
-}
-
-fn is_object_value(value: &Value) -> bool {
-    match value.view() {
-        crate::ValueView::Object(object) => !symbol::is_symbol_primitive(object),
-        crate::ValueView::Array(_)
-        | crate::ValueView::Function(_)
-        | crate::ValueView::Map(_)
-        | crate::ValueView::Set(_)
-        | crate::ValueView::Proxy(_) => true,
-        _ => false,
-    }
 }
 
 pub(crate) fn is_native_error(native: NativeFunction) -> bool {
@@ -358,11 +424,10 @@ pub(crate) fn native_error_prototype_to_string(
     this_value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    if !is_error_to_string_receiver_object(&this_value) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "Error.prototype.toString called on non-object".to_owned(),
-        });
+    if !is_object_like(&this_value) {
+        return Err(RuntimeError::msg(
+            "Error.prototype.toString called on non-object",
+        ));
     }
 
     let name = match (property_value(this_value.clone(), "name", env)?).into_owned() {
@@ -394,18 +459,6 @@ pub(crate) fn native_error_prototype_to_string(
             builder.finish()
         }
     }))
-}
-
-fn is_error_to_string_receiver_object(value: &Value) -> bool {
-    match value.view() {
-        crate::ValueView::Object(object) => !symbol::is_symbol_primitive(object),
-        crate::ValueView::Array(_)
-        | crate::ValueView::Function(_)
-        | crate::ValueView::Map(_)
-        | crate::ValueView::Set(_)
-        | crate::ValueView::Proxy(_) => true,
-        _ => false,
-    }
 }
 
 pub(crate) fn native_error_is_error(argument_values: &[Value]) -> Value {
@@ -623,5 +676,42 @@ fn object_message(object: &ObjectRef) -> Option<String> {
         Some(crate::ValueView::String(value)) => Some(value.to_string()),
         Some(crate::ValueView::Undefined) | None => Some(String::new()),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RuntimeError;
+
+    #[test]
+    fn cold_error_constructors_preserve_exact_prefixes() {
+        assert_eq!(RuntimeError::msg("plain").message, "plain");
+        assert_eq!(RuntimeError::type_error("bad").message, "TypeError: bad");
+        assert_eq!(RuntimeError::range_error("oob").message, "RangeError: oob");
+        assert_eq!(
+            RuntimeError::reference_error("undef").message,
+            "ReferenceError: undef"
+        );
+        assert_eq!(
+            RuntimeError::syntax_error("tok").message,
+            "SyntaxError: tok"
+        );
+        assert_eq!(RuntimeError::uri_error("pct").message, "URIError: pct");
+        assert_eq!(
+            RuntimeError::msg_fmt(format_args!("x={}", 1)).message,
+            "x=1"
+        );
+        assert_eq!(
+            RuntimeError::type_error_fmt(format_args!("k={}", "a")).message,
+            "TypeError: k=a"
+        );
+        assert_eq!(
+            RuntimeError::range_error_fmt(format_args!("n={}", 2)).message,
+            "RangeError: n=2"
+        );
+        assert_eq!(
+            RuntimeError::syntax_error_fmt(format_args!("s={}", 3)).message,
+            "SyntaxError: s=3"
+        );
     }
 }

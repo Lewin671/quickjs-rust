@@ -22,16 +22,14 @@ pub(crate) fn native_string_prototype_iterator(
 
 pub(crate) fn native_string_iterator_next(this_value: Value) -> Result<Value, RuntimeError> {
     let crate::ValueOwned::Object(iterator) = this_value.into_owned() else {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "String iterator next called on non-object".to_owned(),
-        });
+        return Err(RuntimeError::msg(
+            "String iterator next called on non-object",
+        ));
     };
     let Some(slots) = iterator.string_iterator_slots() else {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "String iterator is missing internal state".to_owned(),
-        });
+        return Err(RuntimeError::msg(
+            "String iterator is missing internal state",
+        ));
     };
     if slots.done {
         return Ok(iterator_result(

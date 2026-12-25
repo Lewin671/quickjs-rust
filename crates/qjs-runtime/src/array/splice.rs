@@ -26,14 +26,7 @@ pub(crate) fn native_array_prototype_splice(
     let source = array_like_length(this_value, "Array.prototype.splice", env)?;
     let receiver = source.receiver;
     let length = source.length;
-    let start = splice_start_with_env(
-        length,
-        argument_values
-            .first()
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
+    let start = splice_start_with_env(length, crate::conversion::arg(argument_values, 0), env)?;
     let delete_count = splice_delete_count(length, start, argument_values, env)?;
     let items = if argument_values.len() > 2 {
         &argument_values[2..]
@@ -88,15 +81,8 @@ fn splice_plain_dense(
         return None;
     }
     let length = array.len();
-    let start = splice_start_with_env(
-        length,
-        argument_values
-            .first()
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )
-    .ok()?;
+    let start =
+        splice_start_with_env(length, crate::conversion::arg(argument_values, 0), env).ok()?;
     let delete_count = splice_delete_count(length, start, argument_values, env).ok()?;
     let items = argument_values.get(2..).unwrap_or(&[]);
     let removed = array.with_plain_dense_mutation(
@@ -232,31 +218,5 @@ fn move_splice_tail(
 }
 
 fn splice_length_error() -> RuntimeError {
-    RuntimeError {
-        thrown: None,
-        message: "TypeError: Array.prototype.splice cannot set length".to_owned(),
-    }
-}
-
-pub(super) fn to_spliced_delete_count(
-    length: usize,
-    start: usize,
-    argument_values: &[Value],
-    env: &mut crate::context::Context<'_>,
-) -> Result<usize, RuntimeError> {
-    if argument_values.is_empty() {
-        return Ok(0);
-    }
-    if argument_values.len() < 2 {
-        return Ok(length.saturating_sub(start));
-    }
-
-    let number = to_number_with_env(argument_values[1].clone(), env)?;
-    if number.is_nan() || number <= 0.0 {
-        return Ok(0);
-    }
-    if number.is_infinite() {
-        return Ok(length.saturating_sub(start));
-    }
-    Ok((number.trunc() as usize).min(length.saturating_sub(start)))
+    RuntimeError::type_error("Array.prototype.splice cannot set length")
 }
