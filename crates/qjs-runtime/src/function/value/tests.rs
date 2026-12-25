@@ -588,3 +588,63 @@ fn constructable_native_prototype_is_lazy_and_preserves_key_order() {
     assert!(without_proto.own_property("prototype").is_none());
     assert_eq!(without_proto.own_property_names(), ["length", "name"]);
 }
+
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn function_data_hot_prefix_fits_in_cache_line_zero_and_disp8() {
+    use std::mem::{offset_of, size_of};
+    // `HeapBox<FunctionData>` starts with the 16-byte `HeapHeader`, so
+    // `FunctionData` offsets 0x00..0x30 share Cache Line 0 (`0x00..0x40`)
+    // and 0x00..0x70 stay inside x86_64 `disp8` (`<= 0x7f`).
+    let header_bytes = 16usize;
+    let hot_offsets = [
+        ("native_entry", offset_of!(FunctionData, native_entry)),
+        ("bytecode", offset_of!(FunctionData, bytecode)),
+        ("fast_active_ptr", offset_of!(FunctionData, fast_active_ptr)),
+        ("creation", offset_of!(FunctionData, creation)),
+        ("fast_exec_flags", offset_of!(FunctionData, fast_exec_flags)),
+        ("frame_call_plan", offset_of!(FunctionData, frame_call_plan)),
+        ("native", offset_of!(FunctionData, native)),
+        ("is_strict", offset_of!(FunctionData, is_strict)),
+        ("lexical_this", offset_of!(FunctionData, lexical_this)),
+        (
+            "is_class_constructor",
+            offset_of!(FunctionData, is_class_constructor),
+        ),
+        (
+            "initialized_mutable_upvalues",
+            offset_of!(FunctionData, initialized_mutable_upvalues),
+        ),
+    ];
+    for (field, off) in hot_offsets {
+        assert!(
+            header_bytes + off < 64,
+            "{field} at HeapBox+{:#x} crossed Cache Line 0",
+            header_bytes + off
+        );
+    }
+    let warm_offsets = [
+        ("upvalues", offset_of!(FunctionData, upvalues)),
+        ("bound", offset_of!(FunctionData, bound)),
+        (
+            "realm_upvalue_slots",
+            offset_of!(FunctionData, realm_upvalue_slots),
+        ),
+        (
+            "lexical_scope_proof",
+            offset_of!(FunctionData, lexical_scope_proof),
+        ),
+    ];
+    for (field, off) in warm_offsets {
+        assert!(
+            header_bytes + off < 128,
+            "{field} at HeapBox+{:#x} crossed x86_64 disp8",
+            header_bytes + off
+        );
+    }
+    assert!(
+        size_of::<FunctionData>() <= 224,
+        "FunctionData grew to {} bytes",
+        size_of::<FunctionData>()
+    );
+}

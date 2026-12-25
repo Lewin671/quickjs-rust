@@ -118,7 +118,37 @@ pub(crate) struct PrivateFieldInit {
 pub struct Function(HeapRc<FunctionData>);
 
 #[cfg(target_pointer_width = "64")]
-const _: () = assert!(std::mem::size_of::<FunctionData>() <= 240);
+const _: () = {
+    use std::mem::{offset_of, size_of};
+    // `HeapBox<FunctionData>` places the 16-byte `HeapHeader` at 0x00..0x10,
+    // so `FunctionData` offsets 0x00..0x30 share Cache Line 0 (0x00..0x40)
+    // with `HeapHeader`, and 0x00..0x70 all fit inside x86_64 `disp8` (<= 0x7f).
+    assert!(offset_of!(FunctionData, native_entry) < 0x30);
+    assert!(offset_of!(FunctionData, bytecode) < 0x30);
+    assert!(offset_of!(FunctionData, fast_active_ptr) < 0x30);
+    assert!(offset_of!(FunctionData, creation) < 0x30);
+    assert!(offset_of!(FunctionData, fast_exec_flags) < 0x30);
+    assert!(offset_of!(FunctionData, frame_call_plan) < 0x30);
+    assert!(offset_of!(FunctionData, native) < 0x30);
+    assert!(offset_of!(FunctionData, is_strict) < 0x30);
+    assert!(offset_of!(FunctionData, lexical_this) < 0x30);
+    assert!(offset_of!(FunctionData, is_class_constructor) < 0x30);
+    assert!(offset_of!(FunctionData, initialized_mutable_upvalues) < 0x30);
+    assert!(offset_of!(FunctionData, is_generator) < 0x30);
+    assert!(offset_of!(FunctionData, is_async) < 0x30);
+    assert!(offset_of!(FunctionData, constructable) < 0x30);
+    assert!(offset_of!(FunctionData, is_derived_constructor) < 0x30);
+    assert!(offset_of!(FunctionData, upvalues) < 0x70);
+    assert!(offset_of!(FunctionData, bound) < 0x70);
+    assert!(offset_of!(FunctionData, realm_upvalue_slots) < 0x70);
+    assert!(offset_of!(FunctionData, lexical_scope_proof) < 0x70);
+    assert!(offset_of!(FunctionData, direct_leaf_call_eligible) < 0x70);
+    assert!(offset_of!(FunctionData, direct_construct_eligible) < 0x70);
+    assert!(offset_of!(FunctionData, has_name_binding) < 0x70);
+    assert!(offset_of!(FunctionData, lexical_arguments) < 0x70);
+    assert!(offset_of!(FunctionData, owner_kind) < 0x70);
+    assert!(size_of::<FunctionData>() <= 224);
+};
 
 /// A non-owning handle to a [`Function`], for caches that must not keep
 /// the function, or a cycle through its own code, alive.
@@ -383,70 +413,41 @@ enum FunctionText {
 
 /// Storage behind [`Function`]. Public only because it is the target of the
 /// handle's public `Deref` implementation; the runtime does not re-export it.
+///
+/// `#[repr(C)]` pins the hot call-dispatch prefix (`0x00..0x30`) directly
+/// after `HeapHeader` (`HeapBox + 0x00..0x10`) so every non-capturing call
+/// and fused native check hits one 64-byte L1 cache line (`0x00..0x40`) with
+/// x86_64 `disp8` addressing, while warm upvalue/flag fields stay in Cache
+/// Line 1 (`HeapBox + 0x40..0x80`, still `disp8`) and cold metadata (`params`,
+/// `text`, `name`, `local_names`, `auxiliary`, `named`) stays in the tail.
 #[doc(hidden)]
+#[repr(C)]
 pub struct FunctionData {
-    /// Optional internal function name (populated for user functions and
-    /// dynamic native names; `None` when backed by `FunctionText::NativeStaticName`).
-    pub name: Option<crate::JsString>,
-    /// Whether `name` also creates the function body's internal name binding.
-    /// Method definitions have a name property but no inner binding.
-    pub(crate) has_name_binding: bool,
-    /// Parameter specification: shared compiled AST params for user functions,
-    /// or inline arity for native/bound functions without heap allocation.
-    pub params: FunctionParamStorage,
-    /// Opaque state carried by native closure-like functions (promise
-    /// reactions, async helpers, RegExp accessors, ...). User bytecode functions
-    /// keep this empty: lexical captures live in indexed [`BindingCell`] cells and
-    /// globals live in the shared `realm` cell below.
-    native_captures: Option<Rc<crate::function::NativeCaptures>>,
-    /// Stable creation realm for bytecode and native functions; intrinsic
-    /// prototypes never resolve through mutable global constructor bindings.
-    pub(crate) creation: Option<Rc<crate::context::CreationContext>>,
-    /// Memoized result of `can_seed_direct_leaf_call`: every input it checks
-    /// (function flags, parameter simplicity, bytecode analysis bits) is
-    /// fixed once this function is created, so recomputing it — including an
-    /// O(parameter count) scan — on every single call is pure waste.
-    pub(crate) direct_leaf_call_eligible: Cell<Option<bool>>,
-    /// For a function that retains a lexical scope: the holder epoch (plus
-    /// one, shifted) at which `ScopeCursor::resolves_globally` was last
-    /// decided, and its answer in bit 0; 1 before the first proof. Zero when
-    /// an indexed entry needs no scope proof (`function::call`).
-    pub(crate) lexical_scope_proof: Cell<u64>,
-    /// Memoized: whether `new` on this base class constructor may run on the
-    /// direct-leaf frame with its instance fields installed by the fast field
-    /// loop. Resolved on the first construction, after class definition has
-    /// recorded every instance element.
-    pub(crate) direct_construct_eligible: Cell<Option<bool>>,
-    /// Memoized unified `FrameTemplate` call & construct admission plan
-    /// (`0 = PLAN_UNRESOLVED`, bit 0 = `PLAN_RESOLVED`, bits 1..=15 = mode/flags).
-    pub(crate) frame_call_plan: Cell<u16>,
-    /// Precomputed Phase-1 `ExecFrame::flags` for admitted in-dispatch
-    /// functions (set once inside `resolve_frame_call_plan`).
-    pub(crate) fast_exec_flags: Cell<u32>,
+    // --- Hot call-dispatch prefix (FunctionData 0x00..0x30, HeapBox 0x10..0x40: Cache Line 0) ---
+    /// Operation-specific entry bound at native installation, never on first call.
+    pub(crate) native_entry: Option<crate::native::NativeEntry>,
+    pub(crate) bytecode: Option<Rc<Bytecode>>,
     /// Precomputed static `&FrameTemplate::clean_active*` pointer for
     /// admitted `static_active_safe` functions (`null` when dynamic or RO-promotable).
     pub(crate) fast_active_ptr: Cell<*mut crate::bytecode::ActiveFrameCache>,
+    /// Stable creation realm for bytecode and native functions; intrinsic
+    /// prototypes never resolve through mutable global constructor bindings.
+    pub(crate) creation: Option<Rc<crate::context::CreationContext>>,
+    /// Precomputed Phase-1 `ExecFrame::flags` for admitted in-dispatch
+    /// functions (set once inside `resolve_frame_call_plan`).
+    pub(crate) fast_exec_flags: Cell<u32>,
+    /// Memoized unified `FrameTemplate` call & construct admission plan
+    /// (`0 = PLAN_UNRESOLVED`, bit 0 = `PLAN_RESOLVED`, bits 1..=15 = mode/flags).
+    pub(crate) frame_call_plan: Cell<u16>,
+    pub(crate) native: Option<NativeFunction>,
+    pub(crate) is_strict: bool,
+    pub(crate) lexical_this: bool,
+    /// Whether this is a class constructor, which must be invoked with `new`.
+    pub(crate) is_class_constructor: bool,
     /// Enables the body's shared capture-write mask only after all selected
     /// routes validate. A failed link keeps the whole instance checked.
     #[cfg_attr(not(test), allow(dead_code))]
     initialized_mutable_upvalues: bool,
-    pub(crate) upvalues: Vec<BindingCell>,
-    /// Received-upvalue slots backed by the function creation realm. The cells
-    /// stay live; this mask only avoids rediscovering their identity by name on
-    /// every direct call.
-    pub(crate) realm_upvalue_slots: u128,
-    pub(crate) local_names: Option<Rc<Vec<String>>>,
-    pub(crate) bytecode: Option<Rc<Bytecode>>,
-    /// Original source retained for user `Function.prototype.toString`, or
-    /// deferred static name for built-in native functions.
-    text: FunctionText,
-    pub(crate) native: Option<NativeFunction>,
-    /// Operation-specific entry bound at native installation, never on first call.
-    pub(crate) native_entry: Option<crate::native::NativeEntry>,
-    pub(crate) constructable: bool,
-    pub(crate) is_strict: bool,
-    pub(crate) lexical_this: bool,
-    pub(crate) lexical_arguments: bool,
     /// Whether this is a generator function (`function*` / `*m()`), which
     /// returns a generator object when called instead of running its body.
     pub(crate) is_generator: bool,
@@ -454,18 +455,60 @@ pub struct FunctionData {
     /// async method), which returns a promise when called and suspends its body
     /// on `await`.
     pub(crate) is_async: bool,
-    /// Whether this is a class constructor, which must be invoked with `new`.
-    pub(crate) is_class_constructor: bool,
+    pub(crate) constructable: bool,
     /// Whether this is a derived (extends) class constructor, whose `this` is
     /// uninitialized until `super(...)` runs.
     pub(crate) is_derived_constructor: bool,
+
+    // --- Warm closure / upvalue prefix (FunctionData 0x30..0x70, HeapBox 0x40..0x80: Cache Line 1) ---
+    pub(crate) upvalues: Vec<BindingCell>,
+    pub(crate) bound: Option<Box<BoundFunction>>,
+    /// Received-upvalue slots backed by the function creation realm. The cells
+    /// stay live; this mask only avoids rediscovering their identity by name on
+    /// every direct call.
+    pub(crate) realm_upvalue_slots: u128,
+    /// For a function that retains a lexical scope: the holder epoch (plus
+    /// one, shifted) at which `ScopeCursor::resolves_globally` was last
+    /// decided, and its answer in bit 0; 1 before the first proof. Zero when
+    /// an indexed entry needs no scope proof (`function::call`).
+    pub(crate) lexical_scope_proof: Cell<u64>,
+    /// Memoized result of `can_seed_direct_leaf_call`: every input it checks
+    /// (function flags, parameter simplicity, bytecode analysis bits) is
+    /// fixed once this function is created, so recomputing it — including an
+    /// O(parameter count) scan — on every single call is pure waste.
+    pub(crate) direct_leaf_call_eligible: Cell<Option<bool>>,
+    /// Memoized: whether `new` on this base class constructor may run on the
+    /// direct-leaf frame with its instance fields installed by the fast field
+    /// loop. Resolved on the first construction, after class definition has
+    /// recorded every instance element.
+    pub(crate) direct_construct_eligible: Cell<Option<bool>>,
+    /// Whether `name` also creates the function body's internal name binding.
+    /// Method definitions have a name property but no inner binding.
+    pub(crate) has_name_binding: bool,
+    pub(crate) lexical_arguments: bool,
     /// Call-owner restrictions for an ordinary body, field or static block.
     pub(crate) owner_kind: crate::context::OwnerKind,
+
+    // --- Cold metadata tail (FunctionData 0x70.., HeapBox 0x80..) ---
+    /// Optional internal function name (populated for user functions and
+    /// dynamic native names; `None` when backed by `FunctionText::NativeStaticName`).
+    pub name: Option<crate::JsString>,
+    pub(crate) local_names: Option<Rc<Vec<String>>>,
+    /// Opaque state carried by native closure-like functions (promise
+    /// reactions, async helpers, RegExp accessors, ...). User bytecode functions
+    /// keep this empty: lexical captures live in indexed [`BindingCell`] cells and
+    /// globals live in the shared `realm` cell below.
+    native_captures: Option<Rc<crate::function::NativeCaptures>>,
+    /// Parameter specification: shared compiled AST params for user functions,
+    /// or inline arity for native/bound functions without heap allocation.
+    pub params: FunctionParamStorage,
+    /// Original source retained for user `Function.prototype.toString`, or
+    /// deferred static name for built-in native functions.
+    text: FunctionText,
     /// The method/constructor [[HomeObject]] used to resolve `super.x`. For an
     /// instance method this is the class prototype; for a static method it is
     /// the constructor; for a derived constructor it is the prototype.
     pub(crate) auxiliary: FunctionAuxiliaryState,
-    pub(crate) bound: Option<Box<BoundFunction>>,
     /// Function object properties.
     named: RefCell<crate::value::layout::NamedStorage>,
 }
