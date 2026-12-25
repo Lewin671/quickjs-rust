@@ -30,7 +30,7 @@ impl Function {
         use crate::value::named::Virtual;
         Some(match hook {
             Virtual::FunctionLength => Value::number(self.params.length() as f64),
-            Virtual::FunctionName => Value::string(self.name.clone().unwrap_or_default()),
+            Virtual::FunctionName => Value::string(self.name_js_string_or_empty()),
             Virtual::FunctionPrototype => {
                 self.ensure_default_prototype();
                 self.own_property("prototype")?.value
@@ -152,7 +152,7 @@ impl Function {
         let flavor = self.named_shape_flavor();
         if length && name {
             let length_value = Value::number(self.params.length() as f64);
-            let name_value = Value::string(self.name.clone().unwrap_or_default());
+            let name_value = Value::string(self.name_js_string_or_empty());
             if self.named.borrow_mut().materialize_function_defaults(
                 flavor,
                 length_value,
@@ -272,16 +272,31 @@ impl Function {
         }
     }
     pub(crate) fn define_property(&self, key: String, property: Property) {
-        self.define_js_property(&crate::JsString::from(key), property);
+        self.define_property_str(&key, property);
+    }
+    pub(crate) fn define_property_str(&self, key: &str, property: Property) {
+        self.prepare_prototype_slot_edit(key == "prototype");
+        self.with_named_mut(|store| {
+            store.insert_text(key, property);
+        });
     }
     pub(crate) fn define_js_property(&self, key: &crate::JsString, property: Property) {
-        self.materialize_default_data_properties();
-        if key.eq_str("prototype") {
-            self.ensure_default_prototype();
-        }
+        self.prepare_prototype_slot_edit(key.eq_str("prototype"));
         self.with_named_mut(|store| {
             store.insert_js_string(key, property);
         });
+    }
+    fn prepare_prototype_slot_edit(&self, edits_prototype: bool) {
+        let clearing_lazy_proto =
+            edits_prototype && self.auxiliary.lazy_default_prototype.replace(false);
+        let needs_defaults = self.auxiliary.implicit_length_property.get()
+            || self.auxiliary.implicit_name_property.get()
+            || self.auxiliary.lazy_default_prototype.get();
+        if needs_defaults {
+            self.materialize_default_data_properties();
+        } else if clearing_lazy_proto {
+            self.refresh_named_flavor();
+        }
     }
     pub(crate) fn own_index_property(&self, index: u32) -> Option<Property> {
         let mut buf = [0_u8; 16];
@@ -350,10 +365,7 @@ impl Function {
         true
     }
     pub(crate) fn remove_own_property_unchecked(&self, key: &str) {
-        self.materialize_default_data_properties();
-        if key == "prototype" {
-            self.ensure_default_prototype();
-        }
+        self.prepare_prototype_slot_edit(key == "prototype");
         self.with_named_mut(|s| {
             if let Some(key) = s.domain().find(key) {
                 s.remove(&key).expect("own domain");
@@ -361,10 +373,7 @@ impl Function {
         });
     }
     pub(crate) fn remove_own_js_property_unchecked(&self, key: &crate::JsString) {
-        self.materialize_default_data_properties();
-        if key.eq_str("prototype") {
-            self.ensure_default_prototype();
-        }
+        self.prepare_prototype_slot_edit(key.eq_str("prototype"));
         self.with_named_mut(|s| {
             if let Some(key) = key.property_key_lease(s.domain()) {
                 s.remove(&key).expect("own domain");

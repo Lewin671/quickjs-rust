@@ -521,7 +521,7 @@ pub(crate) fn native_function_prototype_to_string(
         return Ok(Value::string(source.clone()));
     }
     let name = match (this_value).view() {
-        crate::ValueView::Function(function) => function.name.clone().unwrap_or_default(),
+        crate::ValueView::Function(function) => function.name_js_string_or_empty(),
         crate::ValueView::Proxy(proxy) if crate::proxy::proxy_is_callable(proxy) => {
             callable_proxy_target_name(proxy)
         }
@@ -545,7 +545,7 @@ fn callable_proxy_target_name(proxy: &crate::proxy::ProxyRef) -> JsString {
     loop {
         match target.into_owned() {
             crate::ValueOwned::Function(function) => {
-                return function.name.clone().unwrap_or_default();
+                return function.name_js_string_or_empty();
             }
             crate::ValueOwned::Proxy(inner) => target = inner.target(),
             _ => return JsString::default(),

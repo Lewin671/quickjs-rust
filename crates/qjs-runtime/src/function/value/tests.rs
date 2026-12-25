@@ -445,3 +445,146 @@ fn function_cycle_check_rejects_a_target_reached_through_object_edges() {
             .is_err()
     );
 }
+
+#[test]
+fn native_static_defers_name_and_uses_inline_arity() {
+    use std::collections::HashMap;
+    let realm = crate::context::new_realm(HashMap::new());
+    let function =
+        Function::new_native_static(Some("abs"), 1, NativeFunction::MathAbs, false, &realm);
+    assert!(function.name.is_none());
+    assert_eq!(function.static_name(), Some("abs"));
+    assert!(function.local_names.is_none());
+    assert_eq!(function.params.length(), 1);
+    assert!(function.params.is_simple());
+    assert!(function.named.borrow().store().is_none());
+    assert_eq!(
+        function.own_property("length").map(|p| p.value),
+        Some(Value::number(1.0))
+    );
+    assert_eq!(
+        function.own_property("name").map(|p| p.value),
+        Some(Value::string("abs".into()))
+    );
+    assert_eq!(
+        crate::function::native_function_prototype_to_string(Value::function(function.clone()))
+            .unwrap(),
+        Value::string("function abs() { [native code] }".into())
+    );
+    let bound = Function::new_bound(
+        Value::function(function),
+        Value::undefined(),
+        Vec::new(),
+        1,
+        &realm,
+    );
+    assert_eq!(bound.params.length(), 1);
+    assert!(bound.local_names.is_none());
+    assert_eq!(
+        bound.own_property("name").map(|p| p.value),
+        Some(Value::string("bound abs".into()))
+    );
+}
+
+#[test]
+fn constructable_native_prototype_is_lazy_and_preserves_key_order() {
+    use std::collections::HashMap;
+    let realm = crate::context::new_realm(HashMap::new());
+
+    // 1. Overwriting prototype directly keeps ["length", "name", "prototype"]
+    //    without eagerly materializing a throwaway prototype object.
+    let direct = Function::new_native_static(Some("Ctor"), 2, NativeFunction::Object, true, &realm);
+    assert!(direct.auxiliary.lazy_default_prototype.get());
+    assert!(direct.named.borrow().store().is_none());
+    let custom_proto = crate::ObjectRef::new(HashMap::new(), realm.atoms());
+    direct.define_property_str(
+        "prototype",
+        crate::Property::fixed_non_enumerable(Value::object(custom_proto.clone())),
+    );
+    assert!(!direct.auxiliary.lazy_default_prototype.get());
+    assert_eq!(direct.own_property_names(), ["length", "name", "prototype"]);
+    assert!(
+        direct
+            .own_property("prototype")
+            .unwrap()
+            .value
+            .same_value(&Value::object(custom_proto.clone()))
+    );
+
+    // 2. Defining another property before overwriting prototype reserves slot 2
+    //    so key order remains ["length", "name", "prototype", "staticMethod"].
+    let ordered =
+        Function::new_native_static(Some("Ordered"), 0, NativeFunction::Map, true, &realm);
+    ordered.define_property_str(
+        "staticMethod",
+        crate::Property::non_enumerable(Value::number(1.0)),
+    );
+    assert!(ordered.auxiliary.lazy_default_prototype.get());
+    ordered.define_property_str(
+        "prototype",
+        crate::Property::fixed_non_enumerable(Value::object(custom_proto.clone())),
+    );
+    assert!(!ordered.auxiliary.lazy_default_prototype.get());
+    assert_eq!(
+        ordered.own_property_names(),
+        ["length", "name", "prototype", "staticMethod"]
+    );
+    assert!(
+        ordered
+            .own_property("prototype")
+            .unwrap()
+            .value
+            .same_value(&Value::object(custom_proto.clone()))
+    );
+
+    // 3. Reading prototype materializes a real default prototype with constructor.
+    let observed =
+        Function::new_native_static(Some("Lazy"), 0, NativeFunction::Object, true, &realm);
+    let prop = observed
+        .own_property("prototype")
+        .expect("default prototype");
+    assert!(!prop.enumerable && prop.writable && !prop.configurable);
+    let proto_obj = prop.value.as_object().expect("prototype object");
+    assert!(
+        proto_obj
+            .own_property("constructor")
+            .unwrap()
+            .value
+            .same_value(&Value::function(observed.clone()))
+    );
+    assert!(!observed.auxiliary.lazy_default_prototype.get());
+
+    // 4. Removing prototype before observation (Proxy pattern) and explicit helpers.
+    let removed =
+        Function::new_native_static(Some("ProxyLike"), 2, NativeFunction::Proxy, true, &realm);
+    removed.remove_own_property_unchecked("prototype");
+    assert!(!removed.auxiliary.lazy_default_prototype.get());
+    assert!(removed.own_property("prototype").is_none());
+    assert_eq!(removed.own_property_names(), ["length", "name"]);
+
+    let explicit = Function::new_native_constructor_with_prototype(
+        "Explicit",
+        1,
+        NativeFunction::Function,
+        crate::Property::fixed_non_enumerable(Value::object(custom_proto.clone())),
+        &realm,
+    );
+    assert!(!explicit.auxiliary.lazy_default_prototype.get());
+    assert_eq!(
+        explicit.own_property_names(),
+        ["length", "name", "prototype"]
+    );
+    assert!(
+        explicit
+            .own_property("prototype")
+            .unwrap()
+            .value
+            .same_value(&Value::object(custom_proto))
+    );
+
+    let without_proto =
+        Function::new_native_without_prototype("NoProto", 2, NativeFunction::Proxy, &realm);
+    assert!(!without_proto.auxiliary.lazy_default_prototype.get());
+    assert!(without_proto.own_property("prototype").is_none());
+    assert_eq!(without_proto.own_property_names(), ["length", "name"]);
+}

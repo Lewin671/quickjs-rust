@@ -325,21 +325,75 @@ impl Drop for FunctionData {
     }
 }
 
+static EMPTY_FUNCTION_PARAMS: FunctionParams = FunctionParams {
+    positional: Vec::new(),
+    rest: None,
+};
+
+/// Compact parameter storage for [`FunctionData`].
+///
+/// User bytecode functions retain their compiled `Rc<FunctionParams>`; native
+/// and bound functions only need their ECMAScript `length` arity and require no
+/// heap allocations for parameter lists.
+#[doc(hidden)]
+#[derive(Clone)]
+pub enum FunctionParamStorage {
+    User(Rc<FunctionParams>),
+    Arity(u32),
+}
+
+impl FunctionParamStorage {
+    #[inline]
+    pub fn length(&self) -> usize {
+        match self {
+            Self::User(params) => params.length(),
+            Self::Arity(arity) => *arity as usize,
+        }
+    }
+
+    #[inline]
+    pub fn is_simple(&self) -> bool {
+        match self {
+            Self::User(params) => params.is_simple(),
+            Self::Arity(_) => true,
+        }
+    }
+}
+
+impl Deref for FunctionParamStorage {
+    type Target = FunctionParams;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::User(params) => params,
+            Self::Arity(_) => &EMPTY_FUNCTION_PARAMS,
+        }
+    }
+}
+
+/// Compact cold text slot for [`FunctionData`]: user functions carry optional
+/// source text for `Function.prototype.toString`, while static-named built-in
+/// natives carry their deferred `&'static str` name without allocating a
+/// `JsString` at startup.
+enum FunctionText {
+    UserSource(Option<crate::JsString>),
+    NativeStaticName(&'static str),
+}
+
 /// Storage behind [`Function`]. Public only because it is the target of the
 /// handle's public `Deref` implementation; the runtime does not re-export it.
 #[doc(hidden)]
 pub struct FunctionData {
-    /// Optional internal function name.
+    /// Optional internal function name (populated for user functions and
+    /// dynamic native names; `None` when backed by `FunctionText::NativeStaticName`).
     pub name: Option<crate::JsString>,
     /// Whether `name` also creates the function body's internal name binding.
     /// Method definitions have a name property but no inner binding.
     pub(crate) has_name_binding: bool,
-    /// Parameter names. Held behind `Rc` so the frequent `Function` value
-    /// clones (every property read, capture sync, and call setup) only bump a
-    /// refcount instead of deep-cloning the parameter AST, which dominated call
-    /// cost (`tasks/archive/T011-call-performance.md`). Parameters are immutable after
-    /// the function is created.
-    pub params: Rc<FunctionParams>,
+    /// Parameter specification: shared compiled AST params for user functions,
+    /// or inline arity for native/bound functions without heap allocation.
+    pub params: FunctionParamStorage,
     /// Opaque state carried by native closure-like functions (promise
     /// reactions, async helpers, RegExp accessors, ...). User bytecode functions
     /// keep this empty: lexical captures live in indexed [`BindingCell`] cells and
@@ -381,12 +435,11 @@ pub struct FunctionData {
     /// stay live; this mask only avoids rediscovering their identity by name on
     /// every direct call.
     pub(crate) realm_upvalue_slots: u128,
-    pub(crate) local_names: Rc<Vec<String>>,
+    pub(crate) local_names: Option<Rc<Vec<String>>>,
     pub(crate) bytecode: Option<Rc<Bytecode>>,
-    /// Original source retained for `Function.prototype.toString`. Function
-    /// source is fixed at creation, so it does not need a `RefCell` in the
-    /// mutable auxiliary header.
-    pub(crate) source_text: Option<crate::JsString>,
+    /// Original source retained for user `Function.prototype.toString`, or
+    /// deferred static name for built-in native functions.
+    text: FunctionText,
     pub(crate) native: Option<NativeFunction>,
     /// Operation-specific entry bound at native installation, never on first call.
     pub(crate) native_entry: Option<crate::native::NativeEntry>,
@@ -556,12 +609,18 @@ pub(crate) struct CompiledUserFunction {
 
 impl fmt::Debug for Function {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("Function")
-            .field("name", &self.name)
-            .field("length", &self.params.length())
+        let mut s = formatter.debug_struct("Function");
+        if let Some(name) = &self.name {
+            s.field("name", name);
+        } else {
+            s.field("name", &self.static_name());
+        }
+        s.field("length", &self.params.length())
             .field("native", &self.native)
-            .field("local_names", &self.local_names.len())
+            .field(
+                "local_names",
+                &self.local_names.as_ref().map_or(0, |names| names.len()),
+            )
             .field("bytecode", &self.bytecode.is_some())
             .field("constructable", &self.constructable)
             .field("is_strict", &self.is_strict)
@@ -710,7 +769,7 @@ impl Function {
         let function = Self(HeapRc::new(FunctionData {
             has_name_binding,
             name,
-            params,
+            params: FunctionParamStorage::User(params),
             native_captures: None,
             creation: Some(creation),
             direct_leaf_call_eligible: Cell::new(None),
@@ -722,9 +781,9 @@ impl Function {
             upvalues,
             initialized_mutable_upvalues,
             realm_upvalue_slots,
-            local_names,
+            local_names: Some(local_names),
             bytecode: Some(bytecode),
-            source_text,
+            text: FunctionText::UserSource(source_text),
             native: None,
             native_entry: None,
             constructable,
@@ -778,6 +837,28 @@ impl Function {
         );
     }
 
+    #[inline]
+    pub(crate) fn static_name(&self) -> Option<&'static str> {
+        match self.text {
+            FunctionText::NativeStaticName(name) => Some(name),
+            FunctionText::UserSource(_) => None,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn name_js_string(&self) -> Option<crate::JsString> {
+        if let Some(name) = &self.name {
+            Some(name.clone())
+        } else {
+            self.static_name().map(crate::JsString::from)
+        }
+    }
+
+    #[inline]
+    pub(crate) fn name_js_string_or_empty(&self) -> crate::JsString {
+        self.name_js_string().unwrap_or_default()
+    }
+
     pub(crate) fn new_native(
         name: Option<&str>,
         length: usize,
@@ -785,12 +866,83 @@ impl Function {
         constructable: bool,
         realm: &Realm,
     ) -> Self {
-        Self::new(
-            name.map(crate::JsString::from),
-            vec![String::new(); length],
+        let (owned_name, static_name) = match name {
+            None => (None, None),
+            Some("") => (None, Some("")),
+            Some(text) => (Some(crate::JsString::from(text)), None),
+        };
+        Self::new_native_inner(
+            owned_name,
+            static_name,
+            length,
             Some(native),
             constructable,
-            Some(realm.atoms()),
+            constructable,
+            Some(realm.clone()),
+        )
+    }
+
+    /// Creates a native function whose name lives in static memory, avoiding
+    /// heap allocation for `JsString`, `FunctionParams`, and `local_names`.
+    #[allow(dead_code)]
+    pub(crate) fn new_native_static(
+        name: Option<&'static str>,
+        length: usize,
+        native: NativeFunction,
+        constructable: bool,
+        realm: &Realm,
+    ) -> Self {
+        Self::new_native_inner(
+            None,
+            name,
+            length,
+            Some(native),
+            constructable,
+            constructable,
+            Some(realm.clone()),
+        )
+    }
+
+    /// Creates a constructable built-in native function with an explicit
+    /// `prototype` property descriptor, avoiding any throwaway default
+    /// prototype object allocation.
+    #[allow(dead_code)]
+    pub(crate) fn new_native_constructor_with_prototype(
+        name: &'static str,
+        length: usize,
+        native: NativeFunction,
+        prototype_property: Property,
+        realm: &Realm,
+    ) -> Self {
+        let function = Self::new_native_inner(
+            None,
+            Some(name),
+            length,
+            Some(native),
+            true,
+            false,
+            Some(realm.clone()),
+        );
+        function.define_property_str("prototype", prototype_property);
+        function
+    }
+
+    /// Creates a constructable native function that intentionally has no own
+    /// `prototype` property (such as `Proxy`).
+    #[allow(dead_code)]
+    pub(crate) fn new_native_without_prototype(
+        name: &'static str,
+        length: usize,
+        native: NativeFunction,
+        realm: &Realm,
+    ) -> Self {
+        Self::new_native_inner(
+            None,
+            Some(name),
+            length,
+            Some(native),
+            true,
+            false,
             Some(realm.clone()),
         )
     }
@@ -812,12 +964,18 @@ impl Function {
         constructable: bool,
         domain: &crate::property::atom::AtomDomain,
     ) -> Self {
-        Self::new(
-            name.map(crate::JsString::from),
-            vec![String::new(); length],
+        let (owned_name, static_name) = match name {
+            None => (None, None),
+            Some("") => (None, Some("")),
+            Some(text) => (Some(crate::JsString::from(text)), None),
+        };
+        Self::new_native_inner(
+            owned_name,
+            static_name,
+            length,
             Some(native),
             constructable,
-            Some(domain),
+            constructable,
             Some(crate::context::new_realm_sharing_atoms(
                 HashMap::new(),
                 domain.clone(),
@@ -827,12 +985,13 @@ impl Function {
 
     #[cfg(test)]
     pub(crate) fn uninitialized_lexical_marker() -> Self {
-        Self::new(
-            Some(crate::JsString::from("\0\0uninitialized_lexical")),
-            Vec::new(),
+        Self::new_native_inner(
+            None,
+            Some("\0\0uninitialized_lexical"),
+            0,
             Some(NativeFunction::UninitializedLexical),
             false,
-            None,
+            false,
             None,
         )
     }
@@ -874,7 +1033,9 @@ impl Function {
         let function = Self(HeapRc::new(FunctionData {
             name: Some(name),
             has_name_binding: false,
-            params: Rc::new(FunctionParams::positional(vec![String::new(); length])),
+            params: FunctionParamStorage::Arity(
+                u32::try_from(length).expect("bound function length overflow"),
+            ),
             native_captures: None,
             creation,
             direct_leaf_call_eligible: Cell::new(Some(false)),
@@ -886,9 +1047,9 @@ impl Function {
             upvalues: Vec::new(),
             initialized_mutable_upvalues: false,
             realm_upvalue_slots: 0,
-            local_names: Rc::new(Vec::new()),
+            local_names: None,
             bytecode: None,
-            source_text: None,
+            text: FunctionText::UserSource(None),
             native: None,
             native_entry: None,
             constructable,
@@ -914,25 +1075,26 @@ impl Function {
         function
     }
 
-    fn new(
+    fn new_native_inner(
         name: Option<crate::JsString>,
-        params: Vec<String>,
+        static_name: Option<&'static str>,
+        length: usize,
         native: Option<NativeFunction>,
         constructable: bool,
-        domain: Option<&crate::property::atom::AtomDomain>,
+        lazy_default_prototype: bool,
         creation_realm: Option<Realm>,
     ) -> Self {
-        let prototype = constructable.then(|| {
-            ObjectRef::new(
-                HashMap::new(),
-                domain.expect("constructors require an explicit domain"),
-            )
-        });
-        let auxiliary = FunctionAuxiliaryState::new(None, None, false);
+        let auxiliary = FunctionAuxiliaryState::new(None, None, lazy_default_prototype);
+        let text = match static_name {
+            Some(name) => FunctionText::NativeStaticName(name),
+            None => FunctionText::UserSource(None),
+        };
         let function = Self(HeapRc::new(FunctionData {
             has_name_binding: false,
             name,
-            params: Rc::new(FunctionParams::positional(params)),
+            params: FunctionParamStorage::Arity(
+                u32::try_from(length).expect("native function length overflow"),
+            ),
             native_captures: None,
             creation: creation_realm.map(crate::context::CreationContext::root),
             direct_leaf_call_eligible: Cell::new(Some(false)),
@@ -944,9 +1106,9 @@ impl Function {
             upvalues: Vec::new(),
             initialized_mutable_upvalues: false,
             realm_upvalue_slots: 0,
-            local_names: Rc::new(Vec::new()),
+            local_names: None,
             bytecode: None,
-            source_text: None,
+            text,
             native,
             native_entry: native.map(crate::native::bind),
             constructable,
@@ -963,19 +1125,6 @@ impl Function {
             named: RefCell::new(crate::value::layout::NamedStorage::Sentinel),
         }));
         function.initialize_named();
-        function.define_length_property();
-        function.define_name_property();
-        if let Some(prototype) = prototype {
-            prototype
-                .define_non_enumerable("constructor".to_owned(), Value::function(function.clone()));
-            function.define_property(
-                "prototype".to_owned(),
-                // A function's `prototype` is writable and non-enumerable but
-                // non-configurable (a class constructor's is also non-writable,
-                // wired separately by the class builder).
-                Property::data(Value::object(prototype), false, true, false),
-            );
-        }
         function
     }
 
@@ -998,7 +1147,7 @@ impl Function {
 
     fn default_name_property(&self) -> Property {
         Property::data(
-            Value::string(self.name.clone().unwrap_or_default()),
+            Value::string(self.name_js_string_or_empty()),
             false,
             false,
             true,
@@ -1090,7 +1239,10 @@ impl Function {
 
     /// The function's original source text, when retained.
     pub(crate) fn source_text(&self) -> Option<crate::JsString> {
-        self.source_text.clone()
+        match &self.text {
+            FunctionText::UserSource(source) => source.clone(),
+            FunctionText::NativeStaticName(_) => None,
+        }
     }
 
     pub(crate) fn set_internal_prototype_slot(
@@ -1195,7 +1347,7 @@ fn bound_function_name(target: &Value) -> crate::JsString {
                 crate::ValueView::String(name) => Some(name.clone()),
                 _ => None,
             })
-            .or_else(|| function.name.clone()),
+            .or_else(|| function.name_js_string()),
         _ => None,
     };
     let mut builder = crate::value::JsStringBuilder::with_capacity(
