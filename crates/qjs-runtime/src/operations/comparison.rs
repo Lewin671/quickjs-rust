@@ -57,8 +57,9 @@ pub(super) fn eval_relational(
     Ok(Value::boolean(value))
 }
 
+#[inline(always)]
 pub(super) fn strict_eq(left: &Value, right: &Value) -> bool {
-    left == right
+    left.strict_eq(right)
 }
 
 pub(super) fn abstract_eq(
@@ -87,17 +88,16 @@ pub(super) fn abstract_eq(
         | (crate::ValueView::Number(right), crate::ValueView::BigInt(left)) => {
             Ok(number_bigint_eq(right, left))
         }
-        (crate::ValueView::Number(_), crate::ValueView::String(value)) => {
-            Ok(left == &Value::number(to_number_with_env(Value::string(value.clone()), env)?))
+        (crate::ValueView::Number(n), crate::ValueView::String(value))
+        | (crate::ValueView::String(value), crate::ValueView::Number(n)) => {
+            Ok(n == crate::conversion::js_string_to_number(value)?)
         }
-        (crate::ValueView::String(value), crate::ValueView::Number(_)) => {
-            Ok(&Value::number(to_number_with_env(Value::string(value.clone()), env)?) == right)
-        }
+        (crate::ValueView::Boolean(left), crate::ValueView::Boolean(right)) => Ok(left == right),
         (crate::ValueView::Boolean(value), _) => {
-            abstract_eq(&Value::number(if value { 1.0 } else { 0.0 }), right, env)
+            abstract_eq(&Value::number(f64::from(u8::from(value))), right, env)
         }
         (_, crate::ValueView::Boolean(value)) => {
-            abstract_eq(left, &Value::number(if value { 1.0 } else { 0.0 }), env)
+            abstract_eq(left, &Value::number(f64::from(u8::from(value))), env)
         }
         (_, _)
             if crate::conversion::is_object_like(left)

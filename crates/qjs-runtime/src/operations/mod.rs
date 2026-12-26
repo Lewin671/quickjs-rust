@@ -13,7 +13,7 @@ mod tests;
 
 use bigint::eval_bigint_binary;
 use comparison::{abstract_eq, eval_relational, strict_eq};
-use instanceof::{eval_in, eval_instanceof};
+use instanceof::{eval_in, eval_in_without_env, eval_instanceof};
 
 pub(crate) use instanceof::{eval_instanceof_without_env, ordinary_has_instance};
 
@@ -276,132 +276,55 @@ fn to_numeric_with_env(
 }
 
 /// `left op right` for the operand pairs whose evaluation runs no user code
-/// and needs no environment: strict equality always, and loose equality
-/// between two strings, two booleans, or `null`/`undefined`. `None` sends
-/// the caller down `eval_binary`. Executors that would otherwise build a
-/// throwaway frame just to compare two strings use this first.
+/// and needs no environment: strict equality always, callback-free loose
+/// equality, relational comparisons, `in`, `instanceof`, and primitive
+/// arithmetic/bitwise ops. `None` sends the caller down `eval_binary`.
 pub(crate) fn eval_binary_without_env(left: &Value, op: BinaryOp, right: &Value) -> Option<Value> {
     let equal = match op {
         BinaryOp::StrictEq => return Some(Value::boolean(strict_eq(left, right))),
         BinaryOp::StrictNe => return Some(Value::boolean(!strict_eq(left, right))),
-        BinaryOp::Eq | BinaryOp::Ne => match (left.view(), right.view()) {
-            (crate::ValueView::Number(left), crate::ValueView::Number(right)) => left == right,
-            (crate::ValueView::String(left), crate::ValueView::String(right)) => left == right,
-            (crate::ValueView::Boolean(left), crate::ValueView::Boolean(right)) => left == right,
-            (crate::ValueView::BigInt(left), crate::ValueView::BigInt(right)) => left == right,
-            // Symbols are represented as `Value::Object` internally, and
-            // `symbol == Object(symbol)` must invoke `ToPrimitive` via `abstract_eq`.
-            (crate::ValueView::Object(l), crate::ValueView::Object(r))
-                if symbol::is_symbol_primitive(l) == symbol::is_symbol_primitive(r) =>
-            {
-                strict_eq(left, right)
+        BinaryOp::Eq | BinaryOp::Ne => {
+            if let (Some(l), Some(r)) = (left.as_js_string(), right.as_js_string()) {
+                l == r
+            } else if left.is_nullish() {
+                if right.is_nullish() {
+                    true
+                } else {
+                    right.as_function().is_some_and(|function| {
+                        matches!(
+                            function.native_kind(),
+                            Some(crate::NativeFunction::IsHtmlDda)
+                        )
+                    })
+                }
+            } else if right.is_nullish() {
+                left.as_function().is_some_and(|function| {
+                    matches!(
+                        function.native_kind(),
+                        Some(crate::NativeFunction::IsHtmlDda)
+                    )
+                })
+            } else {
+                eval_eq_without_env_slow(left, right)?
             }
-            (crate::ValueView::Array(_), crate::ValueView::Array(_))
-            | (crate::ValueView::Function(_), crate::ValueView::Function(_))
-            | (crate::ValueView::Map(_), crate::ValueView::Map(_))
-            | (crate::ValueView::Set(_), crate::ValueView::Set(_))
-            | (crate::ValueView::Proxy(_), crate::ValueView::Proxy(_)) => strict_eq(left, right),
-            (
-                crate::ValueView::Null | crate::ValueView::Undefined,
-                crate::ValueView::Null | crate::ValueView::Undefined,
-            ) => true,
-            // Handle `Value::Function` directly using read-only `native_kind`
-            // so Annex B `IsHTMLDDA == null/undefined` stays exact and inline
-            // without bouncing ordinary `fn == null` checks through `abstract_eq`.
-            (
-                crate::ValueView::Function(function),
-                crate::ValueView::Null | crate::ValueView::Undefined,
-            ) => matches!(
-                function.native_kind(),
-                Some(crate::NativeFunction::IsHtmlDda)
-            ),
-            (
-                crate::ValueView::Null | crate::ValueView::Undefined,
-                crate::ValueView::Function(function),
-            ) => matches!(
-                function.native_kind(),
-                Some(crate::NativeFunction::IsHtmlDda)
-            ),
-            (
-                crate::ValueView::Null | crate::ValueView::Undefined,
-                crate::ValueView::Number(_)
-                | crate::ValueView::Boolean(_)
-                | crate::ValueView::String(_)
-                | crate::ValueView::BigInt(_)
-                | crate::ValueView::Object(_)
-                | crate::ValueView::Array(_)
-                | crate::ValueView::Map(_)
-                | crate::ValueView::Set(_)
-                | crate::ValueView::Proxy(_),
-            )
-            | (
-                crate::ValueView::Number(_)
-                | crate::ValueView::Boolean(_)
-                | crate::ValueView::String(_)
-                | crate::ValueView::BigInt(_)
-                | crate::ValueView::Object(_)
-                | crate::ValueView::Array(_)
-                | crate::ValueView::Map(_)
-                | crate::ValueView::Set(_)
-                | crate::ValueView::Proxy(_),
-                crate::ValueView::Null | crate::ValueView::Undefined,
-            ) => false,
-            _ => return None,
-        },
+        }
         BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => {
-            let result = match (left.view(), right.view()) {
-                (crate::ValueView::String(left), crate::ValueView::String(right)) => {
-                    // Two strings compare by code units; no conversion can run.
-                    let ordering = left.cmp(right);
-                    match op {
-                        BinaryOp::Lt => ordering.is_lt(),
-                        BinaryOp::Le => ordering.is_le(),
-                        BinaryOp::Gt => ordering.is_gt(),
-                        _ => ordering.is_ge(),
-                    }
-                }
-                (
-                    crate::ValueView::Undefined,
-                    crate::ValueView::Number(_)
-                    | crate::ValueView::Boolean(_)
-                    | crate::ValueView::Null
-                    | crate::ValueView::Undefined
-                    | crate::ValueView::String(_)
-                    | crate::ValueView::BigInt(_),
-                )
-                | (
-                    crate::ValueView::Number(_)
-                    | crate::ValueView::Boolean(_)
-                    | crate::ValueView::Null
-                    | crate::ValueView::String(_)
-                    | crate::ValueView::BigInt(_),
-                    crate::ValueView::Undefined,
-                ) => false,
-                (left_view, right_view) => {
-                    // Excludes `Object` (which also carries Symbol primitives)
-                    // so `ToNumber(Symbol)` TypeError and `ToPrimitive` still
-                    // route through `eval_relational`.
-                    let l = match left_view {
-                        crate::ValueView::Number(n) => n,
-                        crate::ValueView::Boolean(b) => f64::from(u8::from(b)),
-                        crate::ValueView::Null => 0.0,
-                        _ => return None,
-                    };
-                    let r = match right_view {
-                        crate::ValueView::Number(n) => n,
-                        crate::ValueView::Boolean(b) => f64::from(u8::from(b)),
-                        crate::ValueView::Null => 0.0,
-                        _ => return None,
-                    };
-                    match op {
-                        BinaryOp::Lt => l < r,
-                        BinaryOp::Le => l <= r,
-                        BinaryOp::Gt => l > r,
-                        _ => l >= r,
-                    }
-                }
-            };
-            return Some(Value::boolean(result));
+            if let (Some(l), Some(r)) = (left.as_js_string(), right.as_js_string()) {
+                // Two strings compare by code units; no conversion can run.
+                let ordering = l.cmp(r);
+                let result = match op {
+                    BinaryOp::Lt => ordering.is_lt(),
+                    BinaryOp::Le => ordering.is_le(),
+                    BinaryOp::Gt => ordering.is_gt(),
+                    _ => ordering.is_ge(),
+                };
+                return Some(Value::boolean(result));
+            }
+            return eval_relational_without_env_non_both_strings(left, op, right)
+                .map(Value::boolean);
+        }
+        BinaryOp::In => {
+            return eval_in_without_env(left, right).map(Value::boolean);
         }
         BinaryOp::Instanceof => {
             return eval_instanceof_without_env(left, right).map(Value::boolean);
@@ -444,4 +367,93 @@ pub(crate) fn eval_binary_without_env(left: &Value, op: BinaryOp, right: &Value)
     } else {
         !equal
     }))
+}
+
+#[cold]
+#[inline(never)]
+fn eval_eq_without_env_slow(left: &Value, right: &Value) -> Option<bool> {
+    match (left.view(), right.view()) {
+        (crate::ValueView::Number(l), crate::ValueView::Number(r)) => Some(l == r),
+        (crate::ValueView::Boolean(l), crate::ValueView::Boolean(r)) => Some(l == r),
+        (crate::ValueView::BigInt(l), crate::ValueView::BigInt(r)) => Some(l == r),
+        // Symbols are represented as `Value::Object` internally, and
+        // `symbol == Object(symbol)` must invoke `ToPrimitive` via `abstract_eq`.
+        (crate::ValueView::Object(l), crate::ValueView::Object(r))
+            if symbol::is_symbol_primitive(l) == symbol::is_symbol_primitive(r) =>
+        {
+            Some(l.ptr_eq(r))
+        }
+        (crate::ValueView::Array(l), crate::ValueView::Array(r)) => Some(l.ptr_eq(r)),
+        (crate::ValueView::Function(l), crate::ValueView::Function(r)) => Some(l == r),
+        (crate::ValueView::Map(l), crate::ValueView::Map(r)) => Some(l.ptr_eq(r)),
+        (crate::ValueView::Set(l), crate::ValueView::Set(r)) => Some(l.ptr_eq(r)),
+        (crate::ValueView::Proxy(l), crate::ValueView::Proxy(r)) => Some(l.ptr_eq(r)),
+        // Pure-primitive cross-type loose equality for Number/Boolean/String.
+        (crate::ValueView::Number(n), crate::ValueView::String(s))
+        | (crate::ValueView::String(s), crate::ValueView::Number(n)) => {
+            Some(n == crate::conversion::js_string_to_number(s).ok()?)
+        }
+        (crate::ValueView::Boolean(b), crate::ValueView::Number(n))
+        | (crate::ValueView::Number(n), crate::ValueView::Boolean(b)) => {
+            Some(f64::from(u8::from(b)) == n)
+        }
+        (crate::ValueView::Boolean(b), crate::ValueView::String(s))
+        | (crate::ValueView::String(s), crate::ValueView::Boolean(b)) => {
+            Some(f64::from(u8::from(b)) == crate::conversion::js_string_to_number(s).ok()?)
+        }
+        _ => None,
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn eval_relational_without_env_non_both_strings(
+    left: &Value,
+    op: BinaryOp,
+    right: &Value,
+) -> Option<bool> {
+    match (left.view(), right.view()) {
+        (
+            crate::ValueView::Undefined,
+            crate::ValueView::Number(_)
+            | crate::ValueView::Boolean(_)
+            | crate::ValueView::Null
+            | crate::ValueView::Undefined
+            | crate::ValueView::String(_)
+            | crate::ValueView::BigInt(_),
+        )
+        | (
+            crate::ValueView::Number(_)
+            | crate::ValueView::Boolean(_)
+            | crate::ValueView::Null
+            | crate::ValueView::String(_)
+            | crate::ValueView::BigInt(_),
+            crate::ValueView::Undefined,
+        ) => Some(false),
+        (left_view, right_view) => {
+            // Excludes `Object` (which also carries Symbol primitives) so
+            // `ToNumber(Symbol)` TypeError and `ToPrimitive` still route
+            // through `eval_relational`, and excludes `BigInt`.
+            let l = match left_view {
+                crate::ValueView::Number(n) => n,
+                crate::ValueView::Boolean(b) => f64::from(u8::from(b)),
+                crate::ValueView::Null => 0.0,
+                crate::ValueView::String(s) => crate::conversion::js_string_to_number(s).ok()?,
+                _ => return None,
+            };
+            let r = match right_view {
+                crate::ValueView::Number(n) => n,
+                crate::ValueView::Boolean(b) => f64::from(u8::from(b)),
+                crate::ValueView::Null => 0.0,
+                crate::ValueView::String(s) => crate::conversion::js_string_to_number(s).ok()?,
+                _ => return None,
+            };
+            Some(match op {
+                BinaryOp::Lt => l < r,
+                BinaryOp::Le => l <= r,
+                BinaryOp::Gt => l > r,
+                _ => l >= r,
+            })
+        }
+    }
 }

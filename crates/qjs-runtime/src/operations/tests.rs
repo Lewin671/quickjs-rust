@@ -625,3 +625,219 @@ fn eval_binary_without_env_primitive_numeric_and_bitwise_preserves_symbol_bigint
         }
     }
 }
+
+#[test]
+fn eval_binary_without_env_mixed_primitive_eq_and_relational() {
+    use BinaryOp::{Eq, Ge, Gt, Le, Lt, Ne};
+
+    // Pure-primitive loose equality across Number/String/Boolean/BigInt/Symbol.
+    assert_eq!(
+        eval_binary_without_env(&Value::number(42.0), Eq, &Value::string_from_utf8("42")),
+        Some(Value::boolean(true))
+    );
+    assert_eq!(
+        eval_binary_without_env(&Value::string_from_utf8(" \t\n "), Eq, &Value::number(0.0)),
+        Some(Value::boolean(true))
+    );
+    assert_eq!(
+        eval_binary_without_env(
+            &Value::number(f64::NAN),
+            Eq,
+            &Value::string_from_utf8("NaN")
+        ),
+        Some(Value::boolean(false))
+    );
+    assert_eq!(
+        eval_binary_without_env(&Value::boolean(true), Eq, &Value::number(1.0)),
+        Some(Value::boolean(true))
+    );
+    assert_eq!(
+        eval_binary_without_env(&Value::boolean(false), Ne, &Value::string_from_utf8("0")),
+        Some(Value::boolean(false))
+    );
+    let sym = crate::eval("Symbol('s')").expect("sym");
+    let obj = crate::eval("({})").expect("obj");
+    let arr = crate::eval("[]").expect("arr");
+    for prim in [
+        Value::number(1.0),
+        Value::string_from_utf8("1"),
+        Value::boolean(true),
+        Value::bigint(BigInt::from(1)),
+    ] {
+        // Object vs primitive must bail so ToPrimitive runs.
+        assert_eq!(eval_binary_without_env(&obj, Eq, &prim), None);
+        assert_eq!(eval_binary_without_env(&arr, Eq, &prim), None);
+    }
+    assert_eq!(eval_binary_without_env(&sym, Eq, &arr), None);
+    assert_eq!(
+        crate::eval(
+            "7n == 7 && 7n == ' 7 ' && !(7n == '7.5') && 1n == true && !(Symbol('x') == 1) && !({} == [])"
+        ),
+        Ok(Value::boolean(true))
+    );
+
+    // Number/Boolean/Null vs String relational comparison.
+    assert_eq!(
+        eval_binary_without_env(&Value::number(1.0), Lt, &Value::string_from_utf8("2")),
+        Some(Value::boolean(true))
+    );
+    assert_eq!(
+        eval_binary_without_env(&Value::string_from_utf8("10"), Gt, &Value::number(2.0)),
+        Some(Value::boolean(true))
+    );
+    assert_eq!(
+        eval_binary_without_env(&Value::string_from_utf8("abc"), Lt, &Value::number(1.0)),
+        Some(Value::boolean(false))
+    );
+    assert_eq!(
+        eval_binary_without_env(&Value::null(), Le, &Value::string_from_utf8("")),
+        Some(Value::boolean(true))
+    );
+    assert_eq!(
+        eval_binary_without_env(&Value::boolean(true), Ge, &Value::string_from_utf8("1")),
+        Some(Value::boolean(true))
+    );
+}
+
+#[test]
+fn eval_in_without_env_matches_spec_and_bails_on_exotics_and_proxies() {
+    let runtime = crate::Runtime::new();
+    let realm = runtime.create_realm();
+    let atoms = realm.raw_realm_for_test().atoms();
+
+    let obj = realm.eval("({ a: 1, 0: 'z' })").expect("obj");
+    let null_proto = realm
+        .eval("Object.assign(Object.create(null), { k: 1 })")
+        .expect("np");
+    let arr = realm.eval("[10, , 30]").expect("arr");
+    let func = realm.eval("(function f(x, y) {})").expect("func");
+    let sym_present = realm.eval("const _s = Symbol('p'); _s").expect("sym");
+    let sym_missing = realm.eval("Symbol('m')").expect("sym2");
+    let sym_obj = realm.eval("({ [_s]: 1 })").expect("sym_obj");
+
+    assert_eq!(
+        eval_binary_without_env(&Value::string_from_utf8("a"), BinaryOp::In, &obj),
+        Some(Value::boolean(true))
+    );
+    assert_eq!(
+        eval_binary_without_env(&Value::string_from_utf8("toString"), BinaryOp::In, &obj),
+        Some(Value::boolean(true))
+    );
+    assert_eq!(
+        eval_binary_without_env(&Value::string_from_utf8("missing"), BinaryOp::In, &obj),
+        Some(Value::boolean(false))
+    );
+    assert_eq!(
+        eval_binary_without_env(&Value::number(-0.0), BinaryOp::In, &obj),
+        Some(Value::boolean(true))
+    );
+    assert_eq!(
+        eval_binary_without_env(&Value::string_from_utf8("k"), BinaryOp::In, &null_proto),
+        Some(Value::boolean(true))
+    );
+    assert_eq!(
+        eval_binary_without_env(
+            &Value::string_from_utf8("toString"),
+            BinaryOp::In,
+            &null_proto
+        ),
+        Some(Value::boolean(false))
+    );
+    assert_eq!(
+        eval_binary_without_env(&Value::number(0.0), BinaryOp::In, &arr),
+        Some(Value::boolean(true))
+    );
+    assert_eq!(
+        eval_binary_without_env(&Value::number(1.0), BinaryOp::In, &arr),
+        Some(Value::boolean(false))
+    );
+    assert_eq!(
+        eval_binary_without_env(&Value::string_from_utf8("push"), BinaryOp::In, &arr),
+        Some(Value::boolean(true))
+    );
+    assert_eq!(
+        eval_binary_without_env(&Value::string_from_utf8("length"), BinaryOp::In, &func),
+        Some(Value::boolean(true))
+    );
+    assert_eq!(
+        eval_binary_without_env(&Value::string_from_utf8("call"), BinaryOp::In, &func),
+        Some(Value::boolean(true))
+    );
+    assert_eq!(
+        eval_binary_without_env(&sym_present, BinaryOp::In, &sym_obj),
+        Some(Value::boolean(true))
+    );
+    assert_eq!(
+        eval_binary_without_env(&sym_missing, BinaryOp::In, &sym_obj),
+        Some(Value::boolean(false))
+    );
+
+    // Primitives, Symbol RHS, Proxy, boxed String, TypedArray, module namespace must bail.
+    let proxy = realm.eval("new Proxy({}, {})").expect("proxy");
+    let proxy_proto = realm.eval("Object.create(new Proxy({}, {}))").expect("pp");
+    let boxed_str = realm.eval("new String('hi')").expect("boxed");
+    let ta = realm.eval("new Uint8Array(2)").expect("ta");
+    let ns = crate::ObjectRef::new(std::collections::HashMap::new(), atoms);
+    ns.mark_module_namespace_exotic();
+    for rhs in [
+        Value::null(),
+        Value::undefined(),
+        Value::number(1.0),
+        Value::string_from_utf8("a"),
+        sym_present.clone(),
+        proxy,
+        proxy_proto,
+        boxed_str,
+        ta,
+        Value::object(ns),
+    ] {
+        assert_eq!(
+            eval_binary_without_env(&Value::string_from_utf8("0"), BinaryOp::In, &rhs),
+            None
+        );
+    }
+
+    // End-to-end JS spec check: getters not invoked, Proxy has trap invoked, subclass instanceof.
+    let out = crate::eval(
+        r#"
+        (function() {
+            "use strict";
+            let getterCalls = 0;
+            const o = {};
+            Object.defineProperty(o, "g", { get() { getterCalls++; return 1; } });
+            const hasGetter = "g" in o;
+            let traps = 0;
+            const p = new Proxy({ a: 1 }, { has(t, k) { traps++; return k in t; } });
+            const pChild = Object.create(p);
+            const p1 = "a" in p;
+            const p2 = "a" in pChild;
+            let primErr = 0;
+            try { "a" in null; } catch (e) { if (e instanceof TypeError) primErr += 1; }
+            try { "a" in Symbol(); } catch (e) { if (e instanceof TypeError) primErr += 10; }
+            const boxedOk = (0 in new String("xy")) && !(2 in new String("xy"));
+            const maxU32Obj = { "4294967295": 1 };
+            const maxU32Arr = [];
+            maxU32Arr[4294967295] = 2;
+            const maxU32Ok = (4294967295 in maxU32Obj) && (4294967295 in maxU32Arr);
+
+            class A {}
+            class B extends A {}
+            class C extends B {}
+            const c = new C();
+            const subOk = (c instanceof C) && (c instanceof B) && (c instanceof A) && !(1 instanceof C);
+            let customCalls = 0;
+            class CustomBase {
+                static [Symbol.hasInstance](v) { customCalls++; return v === 99; }
+            }
+            class CustomSub extends CustomBase {}
+            const customOk = (99 instanceof CustomSub) && !(new CustomSub() instanceof CustomSub);
+            return [hasGetter, getterCalls, p1, p2, traps, primErr, boxedOk, maxU32Ok, subOk, customOk, customCalls].join(":");
+        })();
+        "#,
+    )
+    .expect("in and subclass instanceof spec test");
+    assert_eq!(
+        out,
+        Value::string_from_utf8("true:0:true:true:2:11:true:true:true:true:2")
+    );
+}
