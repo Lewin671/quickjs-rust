@@ -47,6 +47,11 @@ pub(crate) struct GroupState {
     multiple_realms: Cell<bool>,
     live_services: Cell<usize>,
     orphaned_registered: Cell<bool>,
+    /// Latch set on the cold `WeakBucket::prune_and_account` path once the
+    /// weighted live-bucket score reaches `sync_live_threshold` and cleared at
+    /// the start of every cycle GC. Enables a 1-deref `Cell<bool>` check at
+    /// synchronous call/frame safepoints.
+    sync_gc_pending: Cell<bool>,
     stack_policy: Rc<StackPolicy>,
 }
 
@@ -81,9 +86,12 @@ impl RuntimeGroup {
             multiple_realms: Cell::new(false),
             live_services: Cell::new(0),
             orphaned_registered: Cell::new(false),
+            sync_gc_pending: Cell::new(false),
             stack_policy,
         });
-        *atoms.runtime_group().borrow_mut() = Rc::downgrade(&group);
+        let weak = Rc::downgrade(&group);
+        *atoms.runtime_group().borrow_mut() = weak.clone();
+        atoms.gc().attach_group(weak);
         Self(group)
     }
     #[inline]
@@ -207,6 +215,32 @@ impl RuntimeGroup {
         if self.0.stack_policy.js_frames() == 0 && self.should_collect_for_debt() {
             self.collect_garbage_from_host();
         }
+    }
+    #[inline(always)]
+    pub(crate) fn set_sync_gc_pending(&self, pending: bool) {
+        self.0.sync_gc_pending.set(pending);
+    }
+    /// Triggers a mid-turn cycle collection at a clean zero-borrow safepoint
+    /// when cycle-capable retained live pressure reaches the live-proportional
+    /// synchronous threshold. Uses [`Self::collect_garbage_from_js`] so
+    /// `kept_alive` (`WeakRef` `KeepDuringJob`) stays intact and
+    /// `FinalizationRegistry` callbacks are only queued for job boundaries.
+    #[inline(always)]
+    pub(crate) fn maybe_collect_for_sync_debt(&self) {
+        if self.0.sync_gc_pending.get() {
+            self.collect_for_sync_debt_cold();
+        }
+    }
+    #[cold]
+    #[inline(never)]
+    fn collect_for_sync_debt_cold(&self) {
+        if !self.0.atoms.gc().should_collect_sync()
+            || self.0.atoms.gc().is_busy()
+            || self.0.stack_policy.is_native_stack_exhausted()
+        {
+            return;
+        }
+        self.collect_garbage_from_js();
     }
     pub(crate) fn collect_garbage_from_host(&self) -> usize {
         if self.0.stack_policy.js_frames() == 0 {

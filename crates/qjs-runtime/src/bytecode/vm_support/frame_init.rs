@@ -77,6 +77,7 @@ fn prepare_full_frame_into_storage(
     mut extra_flags: u32,
     derived_this_cell: Option<BindingCell>,
 ) -> Result<ActiveFrameCache, RuntimeError> {
+    runtime.group.maybe_collect_for_sync_debt();
     if env.owner_kind().is_none() {
         let saved = env.execution_state();
         let kind = if bytecode.binding_plan.scopes[0].kind == crate::binding::ScopeKind::Module {
@@ -870,6 +871,7 @@ impl<'a, 's> Vm<'a, 's> {
         } else {
             self.finalize_direct_leaf_push_cold(call_plan);
         }
+        self.runtime.group.maybe_collect_for_sync_debt();
     }
 
     /// Finalizes a newly pushed shared-stack direct-leaf frame by populating

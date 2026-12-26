@@ -555,3 +555,180 @@ fn class_consumers_retain_only_the_fixed_names_their_code_can_select() {
         Ok(Value::boolean(true))
     );
 }
+
+#[test]
+fn sync_safepoint_gc_reclaims_cycles_mid_turn_while_preserving_es2025_semantics() {
+    let rt = crate::Runtime::new();
+    let realm = rt.main_realm();
+    let atoms = realm.raw_realm_for_test().atoms().clone();
+
+    // Turn 1: create two unreachable cycles watched by WeakRefs & FinalizationRegistry.
+    realm
+        .eval(
+            r#"
+            var frSyncLog = [];
+            var frSyncCalledMidLoop = false;
+            var cancelToken = {};
+            var fr = new FinalizationRegistry((held) => {
+                frSyncLog.push(held);
+            });
+            var wrPrevUnobserved;
+            var wrPrevKept;
+            (function () {
+                let a = {}; a.self = a;
+                let b = {}; b.self = b;
+                let c = {}; c.self = c;
+                wrPrevUnobserved = new WeakRef(a);
+                wrPrevKept = new WeakRef(b);
+                fr.register(a, "reclaimed-a");
+                fr.register(c, "cancelled-c", cancelToken);
+            })();
+            "#,
+        )
+        .unwrap();
+
+    // Turn 2 (single synchronous eval):
+    // - Deref wrPrevKept (AddToKeptObjects -> MUST survive mid-turn sync GC).
+    // - Create wrSameTurn (AddToKeptObjects -> MUST survive mid-turn sync GC).
+    // - Keep live locals, closures, upvalues, and a running generator across sync GC.
+    // - Allocate > SYNC_GC_MIN_DEBT_THRESHOLD cyclic objects inside a synchronous loop.
+    // - Verify wrPrevUnobserved was reclaimed mid-turn, wrPrevKept & wrSameTurn survived,
+    //   FinalizationRegistry did NOT fire synchronously during the loop, unregister works,
+    //   and live frames + generator resume intact.
+    let collections_before = atoms.gc().normal_collection_count();
+    let summary = realm
+        .eval(
+            r#"
+            (function () {
+                let keptAliveRef = wrPrevKept.deref();
+                if (!keptAliveRef) throw new Error("wrPrevKept unexpectedly cleared before turn");
+                keptAliveRef = null; // only kept_alive pins it now
+
+                let wrSameTurn;
+                (function () {
+                    let s = { tag: "same-turn" };
+                    s.self = s;
+                    wrSameTurn = new WeakRef(s);
+                })();
+
+                let captured = { token: 42 };
+                let readCaptured = () => captured.token;
+
+                function* gen(seed) {
+                    let localObj = { v: seed };
+                    function makeCycle(i) {
+                        let x = { i };
+                        let y = { x };
+                        x.y = y;
+                        return x;
+                    }
+                    for (let i = 0; i < 90000; i++) {
+                        makeCycle(i);
+                        if (i === 40000) yield localObj.v + readCaptured();
+                    }
+                    return localObj.v + readCaptured() + 1;
+                }
+
+                let g = gen(100);
+                let firstYield = g.next().value;
+                let secondReturn = g.next().value;
+
+                // Cancel c before the job boundary even though sync GC already ran.
+                fr.unregister(cancelToken);
+                frSyncCalledMidLoop = frSyncLog.length > 0;
+
+                return [
+                    firstYield === 142,
+                    secondReturn === 143,
+                    wrPrevUnobserved.deref() === undefined,
+                    wrPrevKept.deref() !== undefined,
+                    wrSameTurn.deref() !== undefined,
+                    !frSyncCalledMidLoop,
+                ].join(",");
+            })()
+            "#,
+        )
+        .unwrap();
+
+    assert_eq!(
+        summary,
+        Value::string("true,true,true,true,true,true".into()),
+        "sync safepoint GC must reclaim prior-turn cyclic garbage, keep KeepDuringJob refs alive, defer FinalizationRegistry callbacks to job boundary, and preserve active/generator frames"
+    );
+    assert!(
+        atoms.gc().normal_collection_count() > collections_before,
+        "expected synchronous safepoint GC to fire mid-turn"
+    );
+    assert_eq!(
+        realm.eval("frSyncLog.join(',')"),
+        Ok(Value::string("reclaimed-a".into())),
+        "FinalizationRegistry callback must run at job boundary for non-unregistered dead target only"
+    );
+
+    // Next turn (after ClearKeptObjects): wrPrevKept is no longer kept alive and
+    // reclaims cleanly on subsequent GC.
+    rt.collect_garbage();
+    assert_eq!(realm.eval("wrPrevKept.deref()"), Ok(Value::undefined()));
+}
+
+#[test]
+fn sync_safepoint_skips_pure_primitive_leaf_loops() {
+    let rt = crate::Runtime::new();
+    let realm = rt.main_realm();
+    let atoms = realm.raw_realm_for_test().atoms().clone();
+
+    let before = atoms.gc().normal_collection_count();
+    let count = realm
+        .eval(
+            r#"
+            function makeLeaf(i) {
+                return { a: i, b: "leaf", c: true };
+            }
+            let sum = 0;
+            for (let i = 0; i < 80000; i++) {
+                sum += makeLeaf(i).a;
+            }
+            sum;
+            "#,
+        )
+        .unwrap();
+    assert_eq!(count, Value::number(3_199_960_000.0));
+    assert_eq!(
+        atoms.gc().normal_collection_count(),
+        before,
+        "pure primitive leaf loop must not trigger futile synchronous GC sweeps"
+    );
+    assert!(
+        atoms.gc().retained_live_estimate() < atoms.gc().sync_live_threshold(),
+        "leaf allocations must stay below sync live-retained threshold"
+    );
+}
+
+#[test]
+fn sync_safepoint_skips_acyclic_churn_reclaimed_by_rc() {
+    let rt = crate::Runtime::new();
+    let realm = rt.main_realm();
+    let atoms = realm.raw_realm_for_test().atoms().clone();
+
+    let before = atoms.gc().normal_collection_count();
+    let total = realm
+        .eval(
+            r#"
+            function makeTree(i) {
+                return { left: [i, i + 1], right: { v: i } };
+            }
+            let sum = 0;
+            for (let i = 0; i < 80000; i++) {
+                sum += makeTree(i).left[0];
+            }
+            sum;
+            "#,
+        )
+        .unwrap();
+    assert_eq!(total, Value::number(3_199_960_000.0));
+    assert_eq!(
+        atoms.gc().normal_collection_count(),
+        before,
+        "acyclic churn reclaimed deterministically by Rc must not trigger futile sync GC"
+    );
+}

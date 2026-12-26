@@ -66,7 +66,9 @@ impl Context<'_> {
     pub(crate) fn check_call_entry(&self) -> Result<(), crate::RuntimeError> {
         self.runtime
             .stack_policy
-            .check_call_entry(self.creation_context_ref())
+            .check_call_entry(self.creation_context_ref())?;
+        self.runtime.group.maybe_collect_for_sync_debt();
+        Ok(())
     }
 
     #[inline]

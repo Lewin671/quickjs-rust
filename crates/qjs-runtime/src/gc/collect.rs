@@ -17,7 +17,9 @@ use super::{
     node::GcNode,
     pack_gc_id,
     registry::{
-        BusyGuard, INITIAL_PRUNE_THRESHOLD, OrphanRoot, WeakBucket, compute_next_debt_threshold,
+        BusyGuard, INITIAL_PRUNE_THRESHOLD, OrphanRoot, WEIGHT_ARRAY, WEIGHT_CONTAINER,
+        WEIGHT_FUNCTION, WEIGHT_OBJECT, WeakBucket, compute_next_debt_threshold,
+        compute_next_sync_live_threshold, weighted_live_score,
     },
     visitor::push_unique_seed,
     weak_sweep,
@@ -107,6 +109,7 @@ fn collect_cycles_and_sweep_inner(
     let _busy_guard = BusyGuard(&gc.busy);
     visited_domains.push(atoms.identity_ptr());
     gc.allocation_debt.set(0);
+    group.set_sync_gc_pending(false);
     if arm_orphan_roots {
         #[cfg(test)]
         gc.orphan_collections
@@ -181,10 +184,11 @@ fn collect_cycles_and_sweep_inner(
     //    zero primary allocations remain).
     fn collect_bucket_seeds<W, T>(
         bucket: &RefCell<WeakBucket<W>>,
+        weight: (u32, u32),
         mut upgrade: impl FnMut(&W) -> Option<T>,
         mut wrap: impl FnMut(T) -> GcNode,
         out: &mut Vec<GcNode>,
-    ) {
+    ) -> usize {
         let mut bucket = bucket.borrow_mut();
         bucket.items.retain(|weak| {
             let Some(v) = upgrade(weak) else {
@@ -193,50 +197,74 @@ fn collect_cycles_and_sweep_inner(
             out.push(wrap(v));
             true
         });
-        bucket.prune_at = bucket
-            .items
-            .len()
-            .saturating_mul(2)
-            .max(INITIAL_PRUNE_THRESHOLD);
+        let live = bucket.items.len();
+        bucket.last_live = live;
+        bucket.prune_at = live.saturating_add(live / 2).max(INITIAL_PRUNE_THRESHOLD);
+        weighted_live_score(live, weight.0, weight.1)
+    }
+    fn compact_bucket_after_reclaim<W>(
+        bucket: &RefCell<WeakBucket<W>>,
+        weight: (u32, u32),
+        mut is_alive: impl FnMut(&W) -> bool,
+    ) -> usize {
+        let mut bucket = bucket.borrow_mut();
+        bucket.items.retain(&mut is_alive);
+        let live = bucket.items.len();
+        bucket.last_live = live;
+        bucket.prune_at = live.saturating_add(live / 2).max(INITIAL_PRUNE_THRESHOLD);
+        weighted_live_score(live, weight.0, weight.1)
     }
     let mut primary_seeds: Vec<GcNode> = Vec::new();
-    collect_bucket_seeds(
+    let mut live_primary_score = 0usize;
+    live_primary_score += collect_bucket_seeds(
         &gc.objects,
+        WEIGHT_OBJECT,
         ObjectWeakRef::upgrade,
         GcNode::Object,
         &mut primary_seeds,
     );
-    collect_bucket_seeds(
+    live_primary_score += collect_bucket_seeds(
         &gc.arrays,
+        WEIGHT_ARRAY,
         ArrayWeakRef::upgrade,
         GcNode::Array,
         &mut primary_seeds,
     );
-    collect_bucket_seeds(
+    live_primary_score += collect_bucket_seeds(
         &gc.functions,
+        WEIGHT_FUNCTION,
         FunctionWeakRef::upgrade,
         GcNode::Function,
         &mut primary_seeds,
     );
-    collect_bucket_seeds(
+    live_primary_score += collect_bucket_seeds(
         &gc.proxies,
+        WEIGHT_CONTAINER,
         ProxyWeakRef::upgrade,
         GcNode::Proxy,
         &mut primary_seeds,
     );
-    collect_bucket_seeds(
+    live_primary_score += collect_bucket_seeds(
         &gc.maps,
+        WEIGHT_CONTAINER,
         MapWeakRef::upgrade,
         GcNode::Map,
         &mut primary_seeds,
     );
-    collect_bucket_seeds(
+    live_primary_score += collect_bucket_seeds(
         &gc.sets,
+        WEIGHT_CONTAINER,
         SetWeakRef::upgrade,
         GcNode::Set,
         &mut primary_seeds,
     );
-    collect_bucket_seeds(&gc.realms, Weak::upgrade, GcNode::Realm, &mut primary_seeds);
+    let _ = collect_bucket_seeds(
+        &gc.realms,
+        WEIGHT_CONTAINER,
+        Weak::upgrade,
+        GcNode::Realm,
+        &mut primary_seeds,
+    );
 
     let mut reclaimed = 0usize;
     if primary_seeds.is_empty() {
@@ -264,11 +292,17 @@ fn collect_cycles_and_sweep_inner(
             }
             gc.set_orphaned(true);
             gc.debt_threshold.set(compute_next_debt_threshold(0));
+            gc.retained_live_estimate.set(0);
+            gc.sync_live_threshold
+                .set(compute_next_sync_live_threshold(0));
             group.prune_dead_realms();
             drop(_busy_guard);
             return 0;
         }
         gc.debt_threshold.set(compute_next_debt_threshold(0));
+        gc.retained_live_estimate.set(0);
+        gc.sync_live_threshold
+            .set(compute_next_sync_live_threshold(0));
         group.prune_dead_realms();
     } else {
         let initial_cap = primary_seeds.len().saturating_mul(2);
@@ -529,6 +563,31 @@ fn collect_cycles_and_sweep_inner(
         if !deferred_teardown.is_empty() {
             teardown::release(deferred_teardown);
         }
+
+        // Compact weak buckets immediately when cycles were reclaimed so their
+        // `HeapWeak` tombstones release backing `HeapBox` slabs right away and
+        // `retained_live_estimate` reflects the true surviving weighted score.
+        let surviving_bucket_score = if reclaimed > 0 {
+            compact_bucket_after_reclaim(&gc.objects, WEIGHT_OBJECT, ObjectWeakRef::is_alive)
+                + compact_bucket_after_reclaim(&gc.arrays, WEIGHT_ARRAY, ArrayWeakRef::is_alive)
+                + compact_bucket_after_reclaim(
+                    &gc.functions,
+                    WEIGHT_FUNCTION,
+                    FunctionWeakRef::is_alive,
+                )
+                + compact_bucket_after_reclaim(
+                    &gc.proxies,
+                    WEIGHT_CONTAINER,
+                    ProxyWeakRef::is_alive,
+                )
+                + compact_bucket_after_reclaim(&gc.maps, WEIGHT_CONTAINER, MapWeakRef::is_alive)
+                + compact_bucket_after_reclaim(&gc.sets, WEIGHT_CONTAINER, SetWeakRef::is_alive)
+        } else {
+            live_primary_score
+        };
+        gc.retained_live_estimate.set(surviving_bucket_score);
+        gc.sync_live_threshold
+            .set(compute_next_sync_live_threshold(surviving_bucket_score));
 
         // Sweep any cached layouts whose last receiver was part of a reclaimed cycle,
         // and prune dead realm entries from the communicating-realm registry.
