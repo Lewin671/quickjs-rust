@@ -309,68 +309,92 @@ fn verify_stack_depths(code: &[Op], num_locals: usize, num_constants: usize) -> 
 
     depths[0] = 0;
 
-    let mut visit =
-        |pc: usize, in_linear_pass: bool, depths: &mut [u32], worklist: &mut Vec<usize>| {
-            let depth = depths[pc] as usize;
-            max_depth = max_depth.max(depth);
-            let op = &code[pc];
-            validate_operands(op, num_locals, num_constants, len);
-            let effect = stack_effect(op);
-            #[cfg(debug_assertions)]
-            assert!(
-                depth >= effect.peek,
-                "bytecode stack underflow at pc {pc} ({op:?}): depth {depth} < required {}",
-                effect.peek
-            );
-            #[cfg(not(debug_assertions))]
-            if depth < effect.peek {
-                invalid_bytecode("bytecode stack underflow");
+    let mut next_linear = 0_usize;
+    loop {
+        let (pc, in_linear_pass) = if next_linear < len {
+            let pc = next_linear;
+            next_linear += 1;
+            if depths[pc] == UNREACHABLE_DEPTH {
+                continue;
             }
-            let after = depth - effect.pops + effect.pushes;
-            max_depth = max_depth.max(after);
-
-            match op {
-                Op::Jump(target)
-                | Op::JumpIfFalse(target)
-                | Op::JumpIfTrue(target)
-                | Op::JumpIfNotNullish(target)
-                | Op::AbruptJump(target) => {
-                    seed(*target, pc, in_linear_pass, after, depths, worklist);
-                }
-                Op::EnterTry { catch, finally, .. } => {
-                    if let Some(catch_pc) = catch {
-                        max_depth = max_depth.max(depth + 1);
-                        seed(*catch_pc, pc, in_linear_pass, depth + 1, depths, worklist);
-                    }
-                    if let Some(finally_pc) = finally {
-                        seed(
-                            finally_pc.target,
-                            pc,
-                            in_linear_pass,
-                            depth,
-                            depths,
-                            worklist,
-                        );
-                    }
-                }
-                // The lowered dispatch on the completion kind needs one register.
-                Op::EndFinally(_) => max_depth = max_depth.max(depth + 1),
-                _ => {}
-            }
-
-            if effect.falls_through && pc + 1 < len {
-                seed(pc + 1, pc, in_linear_pass, after, depths, worklist);
-            }
+            (pc, true)
+        } else if let Some(pc) = worklist.pop() {
+            (pc, false)
+        } else {
+            break;
         };
 
-    for pc in 0..len {
-        if depths[pc] != UNREACHABLE_DEPTH {
-            visit(pc, true, &mut depths, &mut worklist);
+        let depth = depths[pc] as usize;
+        max_depth = max_depth.max(depth);
+        let op = &code[pc];
+        validate_operands(op, num_locals, num_constants, len);
+        let effect = stack_effect(op);
+        #[cfg(debug_assertions)]
+        assert!(
+            depth >= effect.peek,
+            "bytecode stack underflow at pc {pc} ({op:?}): depth {depth} < required {}",
+            effect.peek
+        );
+        #[cfg(not(debug_assertions))]
+        if depth < effect.peek {
+            invalid_bytecode("bytecode stack underflow");
         }
-    }
+        let after = depth - effect.pops + effect.pushes;
+        max_depth = max_depth.max(after);
 
-    while let Some(pc) = worklist.pop() {
-        visit(pc, false, &mut depths, &mut worklist);
+        match op {
+            Op::Jump(target)
+            | Op::JumpIfFalse(target)
+            | Op::JumpIfTrue(target)
+            | Op::JumpIfNotNullish(target)
+            | Op::AbruptJump(target) => {
+                seed(
+                    *target,
+                    pc,
+                    in_linear_pass,
+                    after,
+                    &mut depths,
+                    &mut worklist,
+                );
+            }
+            Op::EnterTry { catch, finally, .. } => {
+                if let Some(catch_pc) = catch {
+                    max_depth = max_depth.max(depth + 1);
+                    seed(
+                        *catch_pc,
+                        pc,
+                        in_linear_pass,
+                        depth + 1,
+                        &mut depths,
+                        &mut worklist,
+                    );
+                }
+                if let Some(finally_pc) = finally {
+                    seed(
+                        finally_pc.target,
+                        pc,
+                        in_linear_pass,
+                        depth,
+                        &mut depths,
+                        &mut worklist,
+                    );
+                }
+            }
+            // The lowered dispatch on the completion kind needs one register.
+            Op::EndFinally(_) => max_depth = max_depth.max(depth + 1),
+            _ => {}
+        }
+
+        if effect.falls_through && pc + 1 < len {
+            seed(
+                pc + 1,
+                pc,
+                in_linear_pass,
+                after,
+                &mut depths,
+                &mut worklist,
+            );
+        }
     }
 
     let valid_total = num_locals

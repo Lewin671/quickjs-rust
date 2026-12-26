@@ -340,6 +340,8 @@ fn compute_reachable_small(insts: &[RegInst], try_handlers: &[TryHandlerDef]) ->
     reachable
 }
 
+#[cold]
+#[inline(never)]
 fn compute_reachable_large(insts: &[RegInst], try_handlers: &[TryHandlerDef]) -> Vec<u8> {
     let n = insts.len();
     let mut reachable = vec![0_u8; n];
@@ -365,30 +367,46 @@ fn compute_reachable_large(insts: &[RegInst], try_handlers: &[TryHandlerDef]) ->
             }
         }
     };
-    let step =
-        |pc: usize, in_linear_pass: bool, reachable: &mut [u8], worklist: &mut Vec<usize>| {
-            let inst = insts[pc];
-            match inst.op {
-                RegOp::Jump | RegOp::AbruptJump => {
-                    mark(inst.imm as usize, pc, in_linear_pass, reachable, worklist);
-                }
-                RegOp::Return | RegOp::Throw | RegOp::ThrowReferenceError | RegOp::Unreachable => {}
-                op if reg_op_meta(op).is_cond_jump() => {
-                    mark(pc + 1, pc, in_linear_pass, reachable, worklist);
-                    mark(inst.imm as usize, pc, in_linear_pass, reachable, worklist);
-                }
-                _ => {
-                    mark(pc + 1, pc, in_linear_pass, reachable, worklist);
-                }
+    let mut next_linear = 0_usize;
+    loop {
+        let (pc, in_linear_pass) = if next_linear < n {
+            let pc = next_linear;
+            next_linear += 1;
+            if reachable[pc] == 0 {
+                continue;
             }
+            (pc, true)
+        } else if let Some(pc) = worklist.pop() {
+            (pc, false)
+        } else {
+            break;
         };
-    for pc in 0..n {
-        if reachable[pc] != 0 {
-            step(pc, true, &mut reachable, &mut worklist);
+        let inst = insts[pc];
+        match inst.op {
+            RegOp::Jump | RegOp::AbruptJump => {
+                mark(
+                    inst.imm as usize,
+                    pc,
+                    in_linear_pass,
+                    &mut reachable,
+                    &mut worklist,
+                );
+            }
+            RegOp::Return | RegOp::Throw | RegOp::ThrowReferenceError | RegOp::Unreachable => {}
+            op if reg_op_meta(op).is_cond_jump() => {
+                mark(pc + 1, pc, in_linear_pass, &mut reachable, &mut worklist);
+                mark(
+                    inst.imm as usize,
+                    pc,
+                    in_linear_pass,
+                    &mut reachable,
+                    &mut worklist,
+                );
+            }
+            _ => {
+                mark(pc + 1, pc, in_linear_pass, &mut reachable, &mut worklist);
+            }
         }
-    }
-    while let Some(pc) = worklist.pop() {
-        step(pc, false, &mut reachable, &mut worklist);
     }
     reachable
 }
@@ -396,6 +414,7 @@ fn compute_reachable_large(insts: &[RegInst], try_handlers: &[TryHandlerDef]) ->
 /// Computes the per-PC bitmask of local slots (`0..128`) provably initialized
 /// (`local_init_mask` bit guaranteed set) on every reachable control-flow path
 /// reaching each instruction in the final `insts` slice.
+#[inline(never)]
 fn compute_reg_must_init_for_proof(
     insts: &[RegInst],
     iter_scopes: &[Box<[usize]>],
@@ -450,6 +469,7 @@ fn compute_reg_must_init_for_proof(
     ))
 }
 
+#[inline(never)]
 fn compute_reg_must_init_full(
     insts: &[RegInst],
     iter_scopes: &[Box<[usize]>],
@@ -515,17 +535,36 @@ fn compute_reg_must_init_full(
         }
     }
 
-    let step = |pc: usize,
-                in_linear_pass: bool,
-                in_masks: &mut [u128],
-                state: &mut [u8],
-                worklist: &mut Vec<usize>| {
+    let mut next_linear = 0_usize;
+    loop {
+        let (pc, in_linear_pass) = if next_linear < n {
+            let pc = next_linear;
+            next_linear += 1;
+            if (state[pc] & VISITED) == 0 {
+                continue;
+            }
+            (pc, true)
+        } else if let Some(pc) = worklist.pop() {
+            state[pc] &= !IN_WORKLIST;
+            (pc, false)
+        } else {
+            break;
+        };
+
         let in_mask = in_masks[pc];
         let inst = insts[pc];
         match inst.op {
             RegOp::StoreLocal => {
                 let out = in_mask | slot_bit(inst.a);
-                enqueue(pc + 1, pc, in_linear_pass, out, in_masks, state, worklist);
+                enqueue(
+                    pc + 1,
+                    pc,
+                    in_linear_pass,
+                    out,
+                    &mut in_masks,
+                    &mut state,
+                    &mut worklist,
+                );
             }
             RegOp::StoreConstLocal => {
                 let out = if (inst.flags & FLAG_STORE_CONST_ASSIGN) == 0 {
@@ -533,11 +572,27 @@ fn compute_reg_must_init_full(
                 } else {
                     in_mask
                 };
-                enqueue(pc + 1, pc, in_linear_pass, out, in_masks, state, worklist);
+                enqueue(
+                    pc + 1,
+                    pc,
+                    in_linear_pass,
+                    out,
+                    &mut in_masks,
+                    &mut state,
+                    &mut worklist,
+                );
             }
             RegOp::ClearLocal => {
                 let out = in_mask & !slot_bit(inst.a);
-                enqueue(pc + 1, pc, in_linear_pass, out, in_masks, state, worklist);
+                enqueue(
+                    pc + 1,
+                    pc,
+                    in_linear_pass,
+                    out,
+                    &mut in_masks,
+                    &mut state,
+                    &mut worklist,
+                );
             }
             RegOp::FreshIterationScope => {
                 let mut clear = 0_u128;
@@ -549,11 +604,27 @@ fn compute_reg_must_init_full(
                     }
                 }
                 let out = in_mask & !clear;
-                enqueue(pc + 1, pc, in_linear_pass, out, in_masks, state, worklist);
+                enqueue(
+                    pc + 1,
+                    pc,
+                    in_linear_pass,
+                    out,
+                    &mut in_masks,
+                    &mut state,
+                    &mut worklist,
+                );
             }
             RegOp::BindingBoundary | RegOp::EndFinally => {
                 let out = in_mask & never_cleared_entry;
-                enqueue(pc + 1, pc, in_linear_pass, out, in_masks, state, worklist);
+                enqueue(
+                    pc + 1,
+                    pc,
+                    in_linear_pass,
+                    out,
+                    &mut in_masks,
+                    &mut state,
+                    &mut worklist,
+                );
             }
             RegOp::Jump => {
                 enqueue(
@@ -561,9 +632,9 @@ fn compute_reg_must_init_full(
                     pc,
                     in_linear_pass,
                     in_mask,
-                    in_masks,
-                    state,
-                    worklist,
+                    &mut in_masks,
+                    &mut state,
+                    &mut worklist,
                 );
             }
             RegOp::AbruptJump => {
@@ -573,9 +644,9 @@ fn compute_reg_must_init_full(
                     pc,
                     in_linear_pass,
                     in_mask & !cleared_anywhere,
-                    in_masks,
-                    state,
-                    worklist,
+                    &mut in_masks,
+                    &mut state,
+                    &mut worklist,
                 );
             }
             RegOp::Return | RegOp::Throw | RegOp::ThrowReferenceError | RegOp::Unreachable => {}
@@ -585,18 +656,18 @@ fn compute_reg_must_init_full(
                     pc,
                     in_linear_pass,
                     in_mask,
-                    in_masks,
-                    state,
-                    worklist,
+                    &mut in_masks,
+                    &mut state,
+                    &mut worklist,
                 );
                 enqueue(
                     inst.imm as usize,
                     pc,
                     in_linear_pass,
                     in_mask,
-                    in_masks,
-                    state,
-                    worklist,
+                    &mut in_masks,
+                    &mut state,
+                    &mut worklist,
                 );
             }
             _ => {
@@ -605,23 +676,12 @@ fn compute_reg_must_init_full(
                     pc,
                     in_linear_pass,
                     in_mask,
-                    in_masks,
-                    state,
-                    worklist,
+                    &mut in_masks,
+                    &mut state,
+                    &mut worklist,
                 );
             }
         }
-    };
-
-    for pc in 0..n {
-        if (state[pc] & VISITED) != 0 {
-            step(pc, true, &mut in_masks, &mut state, &mut worklist);
-        }
-    }
-
-    while let Some(pc) = worklist.pop() {
-        state[pc] &= !IN_WORKLIST;
-        step(pc, false, &mut in_masks, &mut state, &mut worklist);
     }
 
     in_masks

@@ -110,6 +110,46 @@ struct CaptureScanner<'a> {
     refs: Vec<(&'a str, bool)>,
 }
 
+fn sort_refs(slice: &mut [(&str, bool)]) {
+    fn sift_down(slice: &mut [(&str, bool)], mut root: usize, end: usize) {
+        loop {
+            let mut child = root * 2 + 1;
+            if child >= end {
+                break;
+            }
+            if child + 1 < end && slice[child].0 < slice[child + 1].0 {
+                child += 1;
+            }
+            if slice[root].0 >= slice[child].0 {
+                break;
+            }
+            slice.swap(root, child);
+            root = child;
+        }
+    }
+    let len = slice.len();
+    if len <= 1 {
+        return;
+    }
+    if len <= 16 {
+        for i in 1..len {
+            let mut j = i;
+            while j > 0 && slice[j - 1].0 > slice[j].0 {
+                slice.swap(j - 1, j);
+                j -= 1;
+            }
+        }
+        return;
+    }
+    for start in (0..len / 2).rev() {
+        sift_down(slice, start, len);
+    }
+    for end in (1..len).rev() {
+        slice.swap(0, end);
+        sift_down(slice, 0, end);
+    }
+}
+
 impl<'a> CaptureScanner<'a> {
     fn new(
         parent: &'a Compiler,
@@ -827,7 +867,7 @@ impl<'a> CaptureScanner<'a> {
         }
         // Sort alphabetically by identifier name to match `global_names` order
         // from `active_lexical_captures`, merging any duplicates.
-        self.refs.sort_unstable_by(|a, b| a.0.cmp(b.0));
+        sort_refs(&mut self.refs);
         let mut captures: Vec<LexicalCapture> = Vec::with_capacity(self.refs.len().min(16));
         let mut i = 0;
         while i < self.refs.len() {

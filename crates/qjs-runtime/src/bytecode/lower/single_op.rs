@@ -19,9 +19,8 @@ use super::static_locals::op_meta::{WrittenRegsKind, reg_op_meta};
 
 #[derive(Default)]
 pub(super) struct SideTables {
-    pub(super) string_pool: NameMap<String, u32>,
+    pub(super) string_pool: Option<NameMap<String, usize>>,
     pub(super) strings: Vec<String>,
-    pub(super) append_string_pool: NameMap<crate::JsString, u32>,
     pub(super) append_strings: Vec<crate::JsString>,
     pub(super) append_globals: Vec<AppendGlobalSite>,
     pub(super) with_sites: Vec<WithIdentSite>,
@@ -69,22 +68,37 @@ impl SideTables {
 
     #[inline(never)]
     pub(super) fn intern_string(&mut self, text: String) -> u32 {
-        if let Some(&idx) = self.string_pool.get(&text) {
-            return idx;
+        const LINEAR_LIMIT: usize = 16;
+        if let Some(pool) = self.string_pool.as_mut() {
+            if let Some(&idx) = pool.get(&text) {
+                return checked_u32(idx);
+            }
+            let idx = self.strings.len();
+            pool.insert(text.clone(), idx);
+            self.strings.push(text);
+            return checked_u32(idx);
         }
-        let idx = checked_u32(self.strings.len());
-        self.string_pool.insert(text.clone(), idx);
+        if let Some(pos) = self.strings.iter().position(|s| s == &text) {
+            return checked_u32(pos);
+        }
+        let idx = self.strings.len();
         self.strings.push(text);
-        idx
+        if self.strings.len() > LINEAR_LIMIT {
+            let mut pool = NameMap::default();
+            for (i, s) in self.strings.iter().enumerate() {
+                pool.insert(s.clone(), i);
+            }
+            self.string_pool = Some(pool);
+        }
+        checked_u32(idx)
     }
 
     #[inline(never)]
     pub(super) fn intern_append_string(&mut self, text: crate::JsString) -> u32 {
-        if let Some(&idx) = self.append_string_pool.get(&text) {
-            return idx;
+        if let Some(pos) = self.append_strings.iter().position(|s| s == &text) {
+            return checked_u32(pos);
         }
         let idx = checked_u32(self.append_strings.len());
-        self.append_string_pool.insert(text.clone(), idx);
         self.append_strings.push(text);
         idx
     }

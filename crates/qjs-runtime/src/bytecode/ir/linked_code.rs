@@ -134,8 +134,7 @@ impl PropertyNamePool {
                 names.push(Rc::clone(key));
                 *name = id;
                 if names.len() > LINEAR_LIMIT {
-                    let mut map =
-                        NameMap::with_capacity_and_hasher(names.len() * 2, Default::default());
+                    let mut map = NameMap::default();
                     for (idx, existing) in names.iter().enumerate() {
                         map.insert(Rc::clone(existing), PropertyNameId(idx as u32));
                     }

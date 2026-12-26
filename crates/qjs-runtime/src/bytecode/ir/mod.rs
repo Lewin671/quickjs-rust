@@ -1039,6 +1039,7 @@ impl Bytecode {
         &self.cached_closure_referenced_global_names
     }
 
+    #[cfg(test)]
     pub(crate) fn written_binding_names(&self) -> Vec<String> {
         self.cached_written_binding_names.clone()
     }

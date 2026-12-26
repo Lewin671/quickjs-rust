@@ -143,11 +143,22 @@ pub(super) fn compute_must_init(
         }
     };
 
-    let step = |pc: usize,
-                in_linear_pass: bool,
-                in_mask: &mut [u128],
-                state: &mut [u8],
-                worklist: &mut Vec<usize>| {
+    let mut next_linear = 0_usize;
+    loop {
+        let (pc, in_linear_pass) = if next_linear < len {
+            let pc = next_linear;
+            next_linear += 1;
+            if (state[pc] & VISITED) == 0 {
+                continue;
+            }
+            (pc, true)
+        } else if let Some(pc) = worklist.pop() {
+            state[pc] &= !IN_WORKLIST;
+            (pc, false)
+        } else {
+            break;
+        };
+
         let cur = in_mask[pc];
         let op = &code[pc];
         let mut next = cur;
@@ -175,12 +186,36 @@ pub(super) fn compute_must_init(
 
         match op {
             Op::Jump(target) | Op::AbruptJump(target) => {
-                propagate(*target, pc, in_linear_pass, next, in_mask, state, worklist);
+                propagate(
+                    *target,
+                    pc,
+                    in_linear_pass,
+                    next,
+                    &mut in_mask,
+                    &mut state,
+                    &mut worklist,
+                );
             }
             Op::JumpIfFalse(target) | Op::JumpIfTrue(target) | Op::JumpIfNotNullish(target) => {
-                propagate(*target, pc, in_linear_pass, next, in_mask, state, worklist);
+                propagate(
+                    *target,
+                    pc,
+                    in_linear_pass,
+                    next,
+                    &mut in_mask,
+                    &mut state,
+                    &mut worklist,
+                );
                 if pc + 1 < len {
-                    propagate(pc + 1, pc, in_linear_pass, next, in_mask, state, worklist);
+                    propagate(
+                        pc + 1,
+                        pc,
+                        in_linear_pass,
+                        next,
+                        &mut in_mask,
+                        &mut state,
+                        &mut worklist,
+                    );
                 }
             }
             Op::EnterTry { catch, finally, .. } => {
@@ -191,9 +226,9 @@ pub(super) fn compute_must_init(
                         pc,
                         in_linear_pass,
                         handler_mask,
-                        in_mask,
-                        state,
-                        worklist,
+                        &mut in_mask,
+                        &mut state,
+                        &mut worklist,
                     );
                 }
                 if let Some(finally_pc) = finally {
@@ -202,33 +237,38 @@ pub(super) fn compute_must_init(
                         pc,
                         in_linear_pass,
                         handler_mask,
-                        in_mask,
-                        state,
-                        worklist,
+                        &mut in_mask,
+                        &mut state,
+                        &mut worklist,
                     );
                 }
                 if pc + 1 < len {
-                    propagate(pc + 1, pc, in_linear_pass, next, in_mask, state, worklist);
+                    propagate(
+                        pc + 1,
+                        pc,
+                        in_linear_pass,
+                        next,
+                        &mut in_mask,
+                        &mut state,
+                        &mut worklist,
+                    );
                 }
             }
             Op::Return | Op::Throw | Op::ThrowReferenceError(_) => {}
             _ => {
                 if pc + 1 < len {
-                    propagate(pc + 1, pc, in_linear_pass, next, in_mask, state, worklist);
+                    propagate(
+                        pc + 1,
+                        pc,
+                        in_linear_pass,
+                        next,
+                        &mut in_mask,
+                        &mut state,
+                        &mut worklist,
+                    );
                 }
             }
         }
-    };
-
-    for pc in 0..len {
-        if (state[pc] & VISITED) != 0 {
-            step(pc, true, &mut in_mask, &mut state, &mut worklist);
-        }
-    }
-
-    while let Some(pc) = worklist.pop() {
-        state[pc] &= !IN_WORKLIST;
-        step(pc, false, &mut in_mask, &mut state, &mut worklist);
     }
 
     MustInit::PerPc(in_mask)

@@ -518,6 +518,8 @@ impl Compiler {
         self.scope_plan.scopes[0].kind = crate::binding::ScopeKind::Parameters;
         self.completion = None;
         self.strict = self.strict || is_strict_function_body(body);
+        let est_ops = (body.len().saturating_mul(8) + params.positional.len() * 2 + 4).min(256);
+        self.code.reserve(est_ops);
         let mut direct_parameter_slots = Vec::with_capacity(params.positional.len());
         for (index, element) in params.positional.iter().enumerate() {
             let binding_name = parameter_binding_name(&element.binding, index);

@@ -585,11 +585,22 @@ impl BindingPlan {
             }
         };
 
-        let step = |pc: usize,
-                    in_linear_pass: bool,
-                    in_mask: &mut [u128],
-                    state: &mut [u8],
-                    worklist: &mut Vec<usize>| {
+        let mut next_linear = 0_usize;
+        loop {
+            let (pc, in_linear_pass) = if next_linear < len {
+                let pc = next_linear;
+                next_linear += 1;
+                if (state[pc] & VISITED) == 0 {
+                    continue;
+                }
+                (pc, true)
+            } else if let Some(pc) = worklist.pop() {
+                state[pc] &= !IN_WORKLIST;
+                (pc, false)
+            } else {
+                break;
+            };
+
             let cur = in_mask[pc];
             let mut next = cur;
             match &code[pc] {
@@ -610,7 +621,15 @@ impl BindingPlan {
             }
             match &code[pc] {
                 Op::Jump(target) => {
-                    enqueue(*target, pc, in_linear_pass, next, in_mask, state, worklist);
+                    enqueue(
+                        *target,
+                        pc,
+                        in_linear_pass,
+                        next,
+                        &mut in_mask,
+                        &mut state,
+                        &mut worklist,
+                    );
                 }
                 Op::AbruptJump(target) => {
                     enqueue(
@@ -618,14 +637,30 @@ impl BindingPlan {
                         pc,
                         in_linear_pass,
                         next & !cleared_anywhere,
-                        in_mask,
-                        state,
-                        worklist,
+                        &mut in_mask,
+                        &mut state,
+                        &mut worklist,
                     );
                 }
                 Op::JumpIfFalse(target) | Op::JumpIfTrue(target) | Op::JumpIfNotNullish(target) => {
-                    enqueue(*target, pc, in_linear_pass, next, in_mask, state, worklist);
-                    enqueue(pc + 1, pc, in_linear_pass, next, in_mask, state, worklist);
+                    enqueue(
+                        *target,
+                        pc,
+                        in_linear_pass,
+                        next,
+                        &mut in_mask,
+                        &mut state,
+                        &mut worklist,
+                    );
+                    enqueue(
+                        pc + 1,
+                        pc,
+                        in_linear_pass,
+                        next,
+                        &mut in_mask,
+                        &mut state,
+                        &mut worklist,
+                    );
                 }
                 Op::EnterTry { catch, finally, .. } => {
                     let handler_mask = cur & always_init;
@@ -635,9 +670,9 @@ impl BindingPlan {
                             pc,
                             in_linear_pass,
                             handler_mask,
-                            in_mask,
-                            state,
-                            worklist,
+                            &mut in_mask,
+                            &mut state,
+                            &mut worklist,
                         );
                     }
                     if let Some(finally_pc) = finally {
@@ -646,29 +681,34 @@ impl BindingPlan {
                             pc,
                             in_linear_pass,
                             handler_mask,
-                            in_mask,
-                            state,
-                            worklist,
+                            &mut in_mask,
+                            &mut state,
+                            &mut worklist,
                         );
                     }
-                    enqueue(pc + 1, pc, in_linear_pass, next, in_mask, state, worklist);
+                    enqueue(
+                        pc + 1,
+                        pc,
+                        in_linear_pass,
+                        next,
+                        &mut in_mask,
+                        &mut state,
+                        &mut worklist,
+                    );
                 }
                 Op::Return | Op::Throw | Op::ThrowReferenceError(_) => {}
                 _ => {
-                    enqueue(pc + 1, pc, in_linear_pass, next, in_mask, state, worklist);
+                    enqueue(
+                        pc + 1,
+                        pc,
+                        in_linear_pass,
+                        next,
+                        &mut in_mask,
+                        &mut state,
+                        &mut worklist,
+                    );
                 }
             }
-        };
-
-        for pc in 0..len {
-            if (state[pc] & VISITED) != 0 {
-                step(pc, true, &mut in_mask, &mut state, &mut worklist);
-            }
-        }
-
-        while let Some(pc) = worklist.pop() {
-            state[pc] &= !IN_WORKLIST;
-            step(pc, false, &mut in_mask, &mut state, &mut worklist);
         }
 
         let mut tdz_observable = 0_u128;
