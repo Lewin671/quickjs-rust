@@ -40,15 +40,7 @@ impl ObjectData {
 
 impl Drop for ObjectData {
     fn drop(&mut self) {
-        if self.flag(super::flags::ORPHAN_SWEEP)
-            || (!self.flag(super::flags::GC_REGISTERED)
-                && self
-                    .properties
-                    .get_mut()
-                    .domain()
-                    .gc()
-                    .should_drop_unregistered_orphaned())
-        {
+        if self.flag(super::flags::ORPHAN_SWEEP) {
             self.drop_orphaned();
             return;
         }

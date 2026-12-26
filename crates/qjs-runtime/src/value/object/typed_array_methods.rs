@@ -17,7 +17,6 @@ impl ObjectRef {
         &self,
         slots: crate::typed_array::TypedArraySlots,
     ) -> bool {
-        self.ensure_gc_registered();
         self.mark_typed_array_exotic();
         if self.0.cold.get().is_none() {
             let set = self
@@ -77,7 +76,6 @@ impl ObjectRef {
     /// any realm's global object without chasing `Realm`.
     #[inline(always)]
     pub(crate) fn mark_global_object(&self) {
-        self.ensure_gc_registered();
         self.0.set_flag(super::flags::GLOBAL_OBJECT, true);
     }
 

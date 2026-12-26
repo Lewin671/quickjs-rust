@@ -290,7 +290,6 @@ fn collect_cycles_and_sweep_inner(
             if let Ok(mut roots) = gc.orphan_roots.try_borrow_mut() {
                 roots.clear();
             }
-            gc.set_orphaned(true);
             gc.debt_threshold.set(compute_next_debt_threshold(0));
             gc.retained_live_estimate.set(0);
             let (next_sync, next_streak) =
@@ -608,9 +607,6 @@ fn collect_cycles_and_sweep_inner(
     if arm_orphan_roots {
         // No embedder handle can observe WeakSet/WeakMap/FinalizationRegistry
         // cleanup jobs on an orphaned RuntimeGroup; avoid re-queuing jobs.
-        // Arm unregistered leaf objects so dropping a host-held leaf after
-        // `Runtime` teardown still triggers `sweep_orphaned_domain`.
-        gc.set_orphaned(true);
         drop(_busy_guard);
         if !foreign_domains.is_empty() {
             sweep_orphaned_foreign_domains(foreign_domains, visited_domains);

@@ -8,29 +8,22 @@ use std::rc::Rc;
 pub(crate) struct OrderedDataPropertyBuilder {
     properties: NamedStore,
     index_property_count: usize,
-    has_cycle_edge: bool,
 }
 impl OrderedDataPropertyBuilder {
     pub(crate) fn finish_sequence(
         sequence: crate::value::layout::DataSequence,
     ) -> (ObjectRef, Option<Rc<crate::value::layout::Layout>>) {
         let (properties, prediction, indices) = sequence.finish();
-        let register_gc = super::store_has_cycle_edge(&properties);
-        (
-            ObjectRef::from_ready_named(properties, indices, register_gc),
-            prediction,
-        )
+        (ObjectRef::from_ready_named(properties, indices), prediction)
     }
     pub(crate) fn finish_unobserved(sequence: crate::value::layout::DataSequence) -> ObjectRef {
         let (properties, indices) = sequence.finish_store();
-        let register_gc = super::store_has_cycle_edge(&properties);
-        ObjectRef::from_ready_named(properties, indices, register_gc)
+        ObjectRef::from_ready_named(properties, indices)
     }
     pub(crate) fn new(domain: &AtomDomain) -> Self {
         Self {
             properties: NamedStore::empty(domain),
             index_property_count: 0,
-            has_cycle_edge: false,
         }
     }
     pub(crate) fn with_capacity(capacity: usize, domain: &AtomDomain) -> Self {
@@ -48,13 +41,9 @@ impl OrderedDataPropertyBuilder {
         Self {
             properties,
             index_property_count: 0,
-            has_cycle_edge: false,
         }
     }
     pub(crate) fn insert_property(&mut self, key: Rc<str>, property: Property) {
-        if !self.has_cycle_edge && super::is_cycle_capable_property(&property) {
-            self.has_cycle_edge = true;
-        }
         if self.properties.insert_text(&key, property) && super::is_array_index_key(&key) {
             self.index_property_count += 1;
         }
@@ -63,9 +52,6 @@ impl OrderedDataPropertyBuilder {
         self.insert_property(key, Property::enumerable(value));
     }
     pub(crate) fn insert_js_property(&mut self, key: &crate::JsString, property: Property) {
-        if !self.has_cycle_edge && super::is_cycle_capable_property(&property) {
-            self.has_cycle_edge = true;
-        }
         if self.properties.insert_js_string(key, property) && super::is_js_array_index_key(key) {
             self.index_property_count += 1;
         }
@@ -77,12 +63,7 @@ impl OrderedDataPropertyBuilder {
         self.finish_slot(prototype.map(Prototype::Object))
     }
     pub(super) fn finish_slot(self, prototype: Option<Prototype>) -> ObjectRef {
-        ObjectRef::from_named(
-            self.properties,
-            prototype,
-            self.index_property_count,
-            self.has_cycle_edge,
-        )
+        ObjectRef::from_named(self.properties, prototype, self.index_property_count)
     }
 }
 

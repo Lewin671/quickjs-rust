@@ -559,52 +559,7 @@ mod flags {
     /// built-in globals. Cleared automatically once all families are realized
     /// or on global teardown.
     pub(super) const LAZY_BUILTINS: u16 = 1 << 12;
-    /// Set once this object has been registered in `GcWeakLists::objects`.
-    /// Pure primitive leaf objects defer registration until a cycle-capable
-    /// property, accessor, custom prototype mutation, or GC-edge internal slot
-    /// is attached, skipping `WeakBucket` churn and slab pinning.
-    pub(super) const GC_REGISTERED: u16 = 1 << 13;
     pub(super) const ORPHAN_SWEEP: u16 = 1 << 15;
-}
-
-/// Returns `true` iff `value` can participate in an ownership cycle
-/// (`Object`, `Array`, `Function`, `Map`, `Set`, `Proxy`).
-#[inline(always)]
-pub(super) fn is_cycle_capable_value(value: &Value) -> bool {
-    value.is_heap_value() && !value.is_string() && !value.is_bigint()
-}
-
-/// Returns `true` iff `property` carries an accessor pair or a cycle-capable
-/// data value.
-#[inline(always)]
-pub(super) fn is_cycle_capable_property(property: &Property) -> bool {
-    property.is_accessor() || is_cycle_capable_value(&property.value)
-}
-
-/// Scans slots `start..end` of a `NamedStore` to determine whether any slot
-/// holds a cycle-capable value or accessor pair.
-#[cold]
-#[inline(never)]
-pub(super) fn store_range_has_cycle_edge(store: &NamedStore, start: usize, end: usize) -> bool {
-    for slot in start..end {
-        let Some(v) = store.slot_value(slot) else {
-            return true;
-        };
-        if is_cycle_capable_value(v) {
-            return true;
-        }
-        if v.is_undefined() && store.accessor_at(slot).is_some() {
-            return true;
-        }
-    }
-    false
-}
-
-/// Scans a `NamedStore`'s own slots to determine whether any slot holds a
-/// cycle-capable value or accessor pair.
-#[inline]
-pub(super) fn store_has_cycle_edge(store: &NamedStore) -> bool {
-    store_range_has_cycle_edge(store, 0, store.len())
 }
 
 pub(crate) struct ObjectData {
@@ -734,145 +689,27 @@ impl fmt::Debug for ObjectRef {
 }
 
 impl ObjectRef {
-    #[inline(always)]
-    pub(super) fn maybe_register_gc_value_in(
-        &self,
-        value: &Value,
-        domain: &crate::property::atom::AtomDomain,
-    ) {
-        if value.is_heap_value() && !self.0.flag(flags::GC_REGISTERED) {
-            self.maybe_register_gc_heap_cold_in(value, domain);
-        }
-    }
-
-    #[cold]
-    #[inline(never)]
-    pub(super) fn maybe_register_gc_heap_cold_in(
-        &self,
-        value: &Value,
-        domain: &crate::property::atom::AtomDomain,
-    ) {
-        if is_cycle_capable_value(value) {
-            self.register_gc_cold_in(domain);
-        }
-    }
-
-    #[cold]
-    #[inline(never)]
-    pub(super) fn maybe_register_gc_slot_cold(&self, slot: usize) {
-        if self.0.flag(flags::GC_REGISTERED) {
-            return;
-        }
-        let store = self.0.properties.borrow();
-        if store.slot_value(slot).is_some_and(is_cycle_capable_value) {
-            self.register_gc_cold_in(store.domain());
-        }
-    }
-
-    #[cold]
-    #[inline(never)]
-    pub(super) fn maybe_register_gc_value_cold(&self, value: &Value) {
-        if is_cycle_capable_value(value) {
-            self.register_gc_cold();
-        }
-    }
-
-    #[inline(always)]
-    pub(super) fn ensure_gc_registered(&self) {
-        if !self.0.flag(flags::GC_REGISTERED) {
-            self.register_gc_cold();
-        }
-    }
-
-    #[cold]
-    #[inline(never)]
-    pub(super) fn register_gc_cold(&self) {
-        if !self.0.flag(flags::GC_REGISTERED) {
-            self.0.set_flag(flags::GC_REGISTERED, true);
-            self.0
-                .properties
-                .borrow()
-                .domain()
-                .gc()
-                .register_object_lazy(self);
-        }
-    }
-
-    #[cold]
-    #[inline(never)]
-    pub(super) fn register_gc_cold_in(&self, domain: &crate::property::atom::AtomDomain) {
-        if !self.0.flag(flags::GC_REGISTERED) {
-            self.0.set_flag(flags::GC_REGISTERED, true);
-            domain.gc().register_object_lazy(self);
-        }
-    }
-
-    #[cold]
-    #[inline(never)]
-    pub(super) fn maybe_register_gc_after_mut(&self, store: &NamedStore, before_len: usize) {
-        let after_len = store.len();
-        if after_len == before_len + 1
-            && let Some(v) = store.slot_value(before_len)
-        {
-            if is_cycle_capable_value(v)
-                || (v.is_undefined() && store.accessor_at(before_len).is_some())
-            {
-                self.0.set_flag(flags::GC_REGISTERED, true);
-                store.domain().gc().register_object_lazy(self);
-            }
-            return;
-        }
-        if store_range_has_cycle_edge(store, 0, after_len) {
-            self.0.set_flag(flags::GC_REGISTERED, true);
-            store.domain().gc().register_object_lazy(self);
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn is_gc_registered(&self) -> bool {
-        self.0.flag(flags::GC_REGISTERED)
-    }
-
     fn from_named(
         mut properties: NamedStore,
         prototype: Option<Prototype>,
         index_property_count: usize,
-        register_gc: bool,
     ) -> Self {
         Self::realize_lazy_prototype(prototype.as_ref());
         properties.set_prototype(prototype);
-        Self::from_ready_named(properties, index_property_count, register_gc)
+        Self::from_ready_named(properties, index_property_count)
     }
     /// The store already owns its final explicit prototype.
-    fn from_ready_named(
-        properties: NamedStore,
-        index_property_count: usize,
-        register_gc: bool,
-    ) -> Self {
-        if !register_gc {
-            properties.domain().gc().bump_untracked_object_debt();
-        }
+    fn from_ready_named(properties: NamedStore, index_property_count: usize) -> Self {
         let object = Self(HeapRc::new(ObjectData {
             properties: RefCell::new(properties),
             index_property_count: Cell::new(
                 u32::try_from(index_property_count).expect("index count bounded by key namespace"),
             ),
-            flags: Cell::new(if register_gc {
-                flags::EXTENSIBLE | flags::GC_REGISTERED
-            } else {
-                flags::EXTENSIBLE
-            }),
+
+            flags: Cell::new(flags::EXTENSIBLE),
             cold: OnceCell::new(),
         }));
-        if register_gc {
-            object
-                .0
-                .properties
-                .borrow()
-                .domain()
-                .gc()
-                .register_object(&object);
-        }
+        object.domain().gc().register_object(&object);
         object
     }
 
@@ -1029,14 +866,13 @@ impl ObjectRef {
             }
             values.truncate(shape.unique_len());
         }
-        let register_gc = values.iter().any(is_cycle_capable_value);
         let prototype = prototype.map(Prototype::Object);
         let store = NamedStore::from_data_layout(
             shape.linked_layout(domain, prototype.as_ref()),
             values,
             prototype,
         );
-        Self::from_ready_named(store, shape.index_property_count, register_gc)
+        Self::from_ready_named(store, shape.index_property_count)
     }
 
     pub(crate) fn with_literal_pair(
@@ -1048,21 +884,19 @@ impl ObjectRef {
         if shape.input_len() != 2 || shape.unique_len() != 2 {
             return Self::with_literal_properties(shape, Vec::from(values), prototype, domain);
         }
-        let register_gc = is_cycle_capable_value(&values[0]) || is_cycle_capable_value(&values[1]);
         let prototype = prototype.map(Prototype::Object);
         let store = NamedStore::from_data_pair(
             shape.linked_layout(domain, prototype.as_ref()),
             values,
             prototype,
         );
-        Self::from_ready_named(store, shape.index_property_count, register_gc)
+        Self::from_ready_named(store, shape.index_property_count)
     }
 
     /// The generator [[GeneratorState]] cell for this object. Non-generator
     /// objects hold `None`; generator objects store their resumable state here.
     #[inline(always)]
     pub(crate) fn generator_state(&self) -> &RefCell<Option<crate::bytecode::GeneratorState>> {
-        self.ensure_gc_registered();
         &self.0.cold().generator_state
     }
 
@@ -1081,13 +915,11 @@ impl ObjectRef {
     pub(crate) fn async_generator_state(
         &self,
     ) -> &RefCell<Option<crate::async_generator::AsyncGeneratorInternal>> {
-        self.ensure_gc_registered();
         &self.0.cold().async_generator_state
     }
 
     /// Returns the object's private-name storage, creating it on first use.
     pub(crate) fn private_storage(&self) -> PrivateStorage {
-        self.ensure_gc_registered();
         self.0
             .cold()
             .private_state
@@ -1099,7 +931,6 @@ impl ObjectRef {
 
     /// Sets the private environment carried by a class prototype object.
     pub(crate) fn set_private_environment(&self, environment: PrivateEnvironment) {
-        self.ensure_gc_registered();
         self.0.cold().private_state.borrow_mut().environment = Some(environment);
     }
 
@@ -1269,7 +1100,6 @@ impl ObjectRef {
     }
 
     pub(crate) fn set_module_namespace_bindings(&self, bindings: ModuleNamespaceBindings) {
-        self.ensure_gc_registered();
         *self.0.cold().module_namespace_bindings.borrow_mut() = Some(bindings);
     }
 
@@ -1396,11 +1226,7 @@ impl ObjectRef {
             return Err(());
         }
         Self::realize_lazy_prototype(prototype.as_ref());
-        let has_prototype = prototype.is_some();
         self.0.properties.borrow_mut().set_prototype(prototype);
-        if has_prototype {
-            self.ensure_gc_registered();
-        }
         Ok(())
     }
 
@@ -1554,14 +1380,6 @@ impl ObjectRef {
     }
 
     pub(crate) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
-        if !self.0.flag(flags::GC_REGISTERED) {
-            if let Ok(properties) = self.0.properties.try_borrow()
-                && let Some(prototype) = properties.prototype_ref()
-            {
-                visitor.visit_prototype(prototype);
-            }
-            return;
-        }
         if let Ok(properties) = self.0.properties.try_borrow() {
             properties.visit_gc_edges(visitor);
         }
@@ -1593,7 +1411,6 @@ impl ObjectRef {
         if self.0.flag(flags::LAZY_BUILTINS) {
             self.ensure_lazy_if_absent(key);
         }
-        let needs_gc = !self.0.flag(flags::GC_REGISTERED) && is_cycle_capable_property(&property);
         let domain = self.domain();
         let lease = domain.find(key).unwrap_or_else(|| domain.intern(key));
         let mut store = self.0.properties.borrow_mut();
@@ -1605,9 +1422,6 @@ impl ObjectRef {
             self.0
                 .index_property_count
                 .set(self.0.index_property_count.get() + 1);
-        }
-        if needs_gc {
-            self.register_gc_cold_in(&domain);
         }
     }
 
@@ -1622,10 +1436,6 @@ impl ObjectRef {
         if entries.is_empty() {
             return;
         }
-        let needs_gc = !self.0.flag(flags::GC_REGISTERED)
-            && entries
-                .iter()
-                .any(|(_, prop)| is_cycle_capable_property(prop));
         let domain = self.domain();
         let leased: Vec<_> = entries
             .into_iter()
@@ -1644,9 +1454,6 @@ impl ObjectRef {
             self.0
                 .index_property_count
                 .set(self.0.index_property_count.get() + delta);
-        }
-        if needs_gc {
-            self.register_gc_cold_in(&domain);
         }
     }
 }

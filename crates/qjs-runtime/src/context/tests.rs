@@ -618,13 +618,13 @@ fn sync_safepoint_gc_reclaims_cycles_mid_turn_while_preserving_es2025_semantics(
                     let localObj = { v: seed };
                     function makeCycle(i) {
                         let x = { i };
-                        let y = { x };
-                        x.y = y;
+                        let f = () => x;
+                        x.f = f;
                         return x;
                     }
-                    for (let i = 0; i < 90000; i++) {
+                    for (let i = 0; i < 75000; i++) {
                         makeCycle(i);
-                        if (i === 40000) yield localObj.v + readCaptured();
+                        if (i === 35000) yield localObj.v + readCaptured();
                     }
                     return localObj.v + readCaptured() + 1;
                 }

@@ -26,7 +26,7 @@ pub(crate) const AUTO_GC_MIN_DEBT_THRESHOLD: usize = 32_768;
 /// observes still-alive weak entries (so short-lived acyclic objects reclaimed
 /// by `Rc` never inflate it) and reset to the exact post-GC live bucket score
 /// after every collection.
-pub(crate) const SYNC_GC_MIN_LIVE_THRESHOLD: usize = 155_648;
+pub(crate) const SYNC_GC_MIN_LIVE_THRESHOLD: usize = 516_096;
 /// Each non-first realm adds `CHILD_REALM_DEBT` (`4_096`) to allocation debt, so
 /// `$262.createRealm`-heavy runs trigger a full GC roughly every 8 realms at
 /// quiescent boundaries (`32_768 / 4_096 = 8`).
@@ -34,21 +34,19 @@ const CHILD_REALM_DEBT: usize = 4_096;
 pub(super) const INITIAL_PRUNE_THRESHOLD: usize = 4_096;
 
 /// Weighted retention pressure for a primary bucket's live entry count:
-/// - `Function` closures retain `FunctionData` + upvalues + shared scope cells
-///   (~2× an ordinary `ObjectRef`).
-/// - `Object`/`Map`/`Set`/`Proxy` entries carry weight 1 (pure primitive leaf
-///   `ObjectRef`s are already excluded from `gc.objects`).
-/// - `Array` entries carry weight 1/2 (small primitive tuple arrays such as
-///   `[a, b]` and AST/row arrays still register in `gc.arrays` and carry lower
-///   per-entry weight).
+/// - `Function` closures retain `FunctionData` + upvalues + `BindingCell`s +
+///   `ScopeLease`s (~8× an ordinary `ObjectRef`).
+/// - `Array` entries own a heap `Vec<Value>` element buffer (~4× a bare leaf
+///   `ObjectRef`).
+/// - `Object`/`Map`/`Set`/`Proxy` entries carry weight 1.
 #[inline(always)]
 pub(super) const fn weighted_live_score(live: usize, shift_left: u32, shift_right: u32) -> usize {
     (live.saturating_mul(1usize << shift_left)) >> shift_right
 }
 
 pub(super) const WEIGHT_OBJECT: (u32, u32) = (0, 0);
-pub(super) const WEIGHT_ARRAY: (u32, u32) = (0, 1);
-pub(super) const WEIGHT_FUNCTION: (u32, u32) = (1, 0);
+pub(super) const WEIGHT_ARRAY: (u32, u32) = (2, 0);
+pub(super) const WEIGHT_FUNCTION: (u32, u32) = (3, 0);
 pub(super) const WEIGHT_CONTAINER: (u32, u32) = (0, 0);
 
 #[inline]
@@ -201,7 +199,6 @@ pub(super) struct OrphanRoot {
 
 pub(crate) struct GcWeakLists {
     pub(super) busy: Cell<bool>,
-    pub(super) orphaned: Cell<bool>,
     pub(super) allocation_debt: Cell<usize>,
     pub(super) debt_threshold: Cell<usize>,
     pub(super) retained_live_estimate: Cell<usize>,
@@ -231,7 +228,6 @@ impl Default for GcWeakLists {
     fn default() -> Self {
         Self {
             busy: Cell::new(false),
-            orphaned: Cell::new(false),
             allocation_debt: Cell::new(0),
             debt_threshold: Cell::new(AUTO_GC_MIN_DEBT_THRESHOLD),
             retained_live_estimate: Cell::new(0),
@@ -260,31 +256,12 @@ impl Default for GcWeakLists {
 }
 
 impl GcWeakLists {
-    #[inline(always)]
+    #[inline]
     fn bump_debt(&self) {
         if !self.busy.get() {
             self.allocation_debt
                 .set(self.allocation_debt.get().saturating_add(1));
         }
-    }
-
-    /// Accounts for a leaf `ObjectRef` that carries no cycle-capable edges and
-    /// therefore defers weak-bucket registration until a cycle-capable edge is
-    /// written to it. Keeps `allocation_debt` faithful for end-of-turn GC and
-    /// `FinalizationRegistry` drains without touching `WeakBucket` or `HeapWeak`.
-    #[inline(always)]
-    pub(crate) fn bump_untracked_object_debt(&self) {
-        self.bump_debt();
-    }
-
-    #[inline(always)]
-    pub(crate) fn set_orphaned(&self, value: bool) {
-        self.orphaned.set(value);
-    }
-
-    #[inline(always)]
-    pub(crate) fn should_drop_unregistered_orphaned(&self) -> bool {
-        self.orphaned.get() && !self.busy.get()
     }
 
     #[inline]
@@ -375,22 +352,6 @@ impl GcWeakLists {
     pub(crate) fn register_object(&self, object: &ObjectRef) {
         let can_prune = !self.busy.get();
         self.bump_debt();
-        self.objects.borrow_mut().push_tracked(
-            object.downgrade(),
-            can_prune,
-            self,
-            WEIGHT_OBJECT,
-            ObjectWeakRef::is_alive,
-        );
-    }
-
-    /// Registers a previously untracked `ObjectRef` once it acquires a
-    /// cycle-capable edge. Does not re-increment `allocation_debt` because
-    /// creation already called [`Self::bump_untracked_object_debt`].
-    #[cold]
-    #[inline(never)]
-    pub(crate) fn register_object_lazy(&self, object: &ObjectRef) {
-        let can_prune = !self.busy.get();
         self.objects.borrow_mut().push_tracked(
             object.downgrade(),
             can_prune,
@@ -554,27 +515,27 @@ mod tests {
         assert_eq!(compute_next_sync_live_threshold(0, 0, floor, 2), (floor, 0));
 
         // First low-yield sweep (< 10% reclaimed): max(surviving * 3, prev * 2, floor).
-        let (t1, s1) = compute_next_sync_live_threshold(200_000, 190_000, floor, 0);
+        let (t1, s1) = compute_next_sync_live_threshold(600_000, 570_000, floor, 0);
         assert_eq!(s1, 1);
-        assert_eq!(t1, 570_000);
+        assert_eq!(t1, 1_710_000);
 
         // Second consecutive low-yield sweep: max(surviving * 4, prev * 4, floor).
-        let (t2, s2) = compute_next_sync_live_threshold(580_000, 550_000, t1, s1);
+        let (t2, s2) = compute_next_sync_live_threshold(1_750_000, 1_650_000, t1, s1);
         assert_eq!(s2, 2);
-        assert_eq!(t2, 2_280_000);
+        assert_eq!(t2, 6_840_000);
 
         // Consecutive low-yield streak caps at 4 while threshold keeps backing off 4×.
-        let (t3, s3) = compute_next_sync_live_threshold(2_300_000, 2_200_000, t2, 4);
+        let (t3, s3) = compute_next_sync_live_threshold(6_900_000, 6_600_000, t2, 4);
         assert_eq!(s3, 4);
-        assert_eq!(t3, 9_120_000);
+        assert_eq!(t3, 27_360_000);
 
         // Exactly 10% reclaimed (surv * 10 == pre * 9) is NOT low yield: resets streak.
-        let (t_ok, s_ok) = compute_next_sync_live_threshold(200_000, 180_000, t2, s2);
+        let (t_ok, s_ok) = compute_next_sync_live_threshold(600_000, 540_000, t2, s2);
         assert_eq!(s_ok, 0);
-        assert_eq!(t_ok, 360_000);
+        assert_eq!(t_ok, 1_080_000);
 
         // High-yield cyclic reclaim resets streak and returns threshold to floor.
-        let (t_hi, s_hi) = compute_next_sync_live_threshold(200_000, 20_000, t2, s2);
+        let (t_hi, s_hi) = compute_next_sync_live_threshold(600_000, 20_000, t2, s2);
         assert_eq!(s_hi, 0);
         assert_eq!(t_hi, floor);
     }
