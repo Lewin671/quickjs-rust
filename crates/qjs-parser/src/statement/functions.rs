@@ -15,14 +15,17 @@ impl Parser {
     ) -> Result<Stmt, ParseError> {
         self.expect(&TokenKind::Function)?;
         let is_generator = self.match_kind(&TokenKind::Star);
-        let name_token = self.advance();
-        let TokenKind::Identifier(name) = name_token.kind else {
-            return Err(ParseError::new("expected function name", name_token.span));
+        let (name, name_span) = {
+            let name_token = self.advance_ref();
+            let TokenKind::Identifier(name) = &name_token.kind else {
+                return Err(ParseError::new("expected function name", name_token.span));
+            };
+            (name.clone(), name_token.span)
         };
         // The BindingIdentifier of a function declaration is checked against the
         // *enclosing* Yield/Await context and strict mode, not against whether
         // the function being declared is itself a generator/async function.
-        self.check_binding_identifier(&name, name_token.span)?;
+        self.check_binding_identifier(&name, name_span)?;
 
         let params = self.function_parameters_with_context(is_generator, is_async)?;
         let body_start = self
@@ -117,9 +120,12 @@ impl Parser {
             ..
         }) = self.peek()
         {
-            let token = self.advance();
-            let TokenKind::Identifier(name) = token.kind else {
-                unreachable!("peek checked identifier");
+            let (name, token_span) = {
+                let token = self.advance_ref();
+                let TokenKind::Identifier(name) = &token.kind else {
+                    unreachable!("peek checked identifier");
+                };
+                (name.clone(), token.span)
             };
             // A named function expression's BindingIdentifier is in the scope of
             // its own name, so `await`/`yield` are checked against the inner
@@ -127,13 +133,13 @@ impl Parser {
             if is_generator && name == "yield" {
                 return Err(ParseError::new(
                     "function expression may not be named `yield` in a generator",
-                    token.span,
+                    token_span,
                 ));
             }
             if is_async && name == "await" {
                 return Err(ParseError::new(
                     "function expression may not be named `await` in an async function",
-                    token.span,
+                    token_span,
                 ));
             }
             // The name binding lives inside the function expression, so the
@@ -148,7 +154,7 @@ impl Parser {
             self.in_generator = false;
             self.in_async = false;
             self.in_static_block = false;
-            let binding_check = self.check_binding_identifier(&name, token.span);
+            let binding_check = self.check_binding_identifier(&name, token_span);
             self.in_generator = previous_generator;
             self.in_async = previous_async;
             self.in_static_block = previous_static_block;

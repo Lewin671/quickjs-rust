@@ -21,11 +21,14 @@ impl Parser {
         let previous_strict = self.strict;
         self.strict = true;
         let result = (|| {
-            let name_token = self.advance();
-            let TokenKind::Identifier(name) = name_token.kind else {
-                return Err(ParseError::new("expected class name", name_token.span));
+            let (name, name_span) = {
+                let name_token = self.advance_ref();
+                let TokenKind::Identifier(name) = &name_token.kind else {
+                    return Err(ParseError::new("expected class name", name_token.span));
+                };
+                (name.clone(), name_token.span)
             };
-            self.validate_class_binding_name(&name, name_token.span)?;
+            self.validate_class_binding_name(&name, name_span)?;
             let heritage = self.class_heritage()?;
             let body = self.class_body(heritage)?;
             let span = Span::new(start, body.span.end);
@@ -46,11 +49,14 @@ impl Parser {
                 ..
             }) = self.peek()
             {
-                let token = self.advance();
-                let TokenKind::Identifier(name) = token.kind else {
-                    unreachable!("peek checked identifier");
+                let (name, span) = {
+                    let token = self.advance_ref();
+                    let TokenKind::Identifier(name) = &token.kind else {
+                        unreachable!("peek checked identifier");
+                    };
+                    (name.clone(), token.span)
                 };
-                self.validate_class_binding_name(&name, token.span)?;
+                self.validate_class_binding_name(&name, span)?;
                 Some(name)
             } else {
                 None
@@ -255,7 +261,7 @@ impl Parser {
         // start; `static() {}` or `static = 1` use `static` as the name.
         let is_static = is_static_keyword && self.token_starts_member_after_modifier(1);
         if is_static {
-            self.advance();
+            self.bump();
         }
 
         // `async` marks an async method when followed (no line terminator) by a
@@ -263,7 +269,7 @@ impl Parser {
         // Accessors may not be async (`get`/`set` cannot be async).
         let is_async = self.at_async_method_prefix();
         if is_async {
-            self.advance();
+            self.bump();
         }
 
         // A leading `*` marks a generator method; `static *m() {}`,
@@ -274,38 +280,39 @@ impl Parser {
         // `get`/`set` introduce an accessor only when followed by a member
         // name start; `get() {}` or `set = 1` use them as the name. A generator
         // or async marker rules out an accessor prefix.
-        let accessor_token = self
-            .peek()
-            .cloned()
-            .expect("parser should always have eof token");
         let accessor_kind = if is_generator || is_async {
             None
         } else {
-            match &accessor_token.kind {
-                TokenKind::Identifier(name)
-                    if !accessor_token.had_escape && (name == "get" || name == "set") =>
-                {
-                    // An accessor's name is a PropertyName; a getter/setter can
-                    // never be a generator, so a following `*` means `get`/`set`
-                    // is itself the member name (`get \n *gen() {}` is a field
-                    // `get` plus a generator method, via ASI).
-                    if self.token_starts_member_after_modifier(1)
-                        && !matches!(
-                            self.peek_nth(1).map(|token| &token.kind),
-                            Some(TokenKind::Star)
-                        )
+            let candidate = {
+                let accessor_token = self.peek().expect("parser should always have eof token");
+                match &accessor_token.kind {
+                    TokenKind::Identifier(name)
+                        if !accessor_token.had_escape && (name == "get" || name == "set") =>
                     {
-                        self.advance();
                         Some(if name == "get" {
                             MethodKind::Getter
                         } else {
                             MethodKind::Setter
                         })
-                    } else {
-                        None
                     }
+                    _ => None,
                 }
-                _ => None,
+            };
+            // An accessor's name is a PropertyName; a getter/setter can
+            // never be a generator, so a following `*` means `get`/`set`
+            // is itself the member name (`get \n *gen() {}` is a field
+            // `get` plus a generator method, via ASI).
+            if let Some(kind) = candidate
+                && self.token_starts_member_after_modifier(1)
+                && !matches!(
+                    self.peek_nth(1).map(|token| &token.kind),
+                    Some(TokenKind::Star)
+                )
+            {
+                self.bump();
+                Some(kind)
+            } else {
+                None
             }
         };
 
@@ -548,16 +555,16 @@ impl Parser {
         if self.at(&TokenKind::RightBrace) || self.at(&TokenKind::Eof) {
             return Ok(());
         }
-        let next = self
+        let next_span = self
             .peek()
             .expect("parser should always have eof token")
-            .clone();
-        if self.has_line_terminator_between(field_end, next.span.start) {
+            .span;
+        if self.has_line_terminator_between(field_end, next_span.start) {
             return Ok(());
         }
         Err(ParseError::new(
             "expected `;` or newline after class field",
-            next.span,
+            next_span,
         ))
     }
 
@@ -575,28 +582,26 @@ impl Parser {
     /// public name like `constructor`.
     fn class_member_key(&mut self) -> Result<(ClassMemberKey, Option<String>), ParseError> {
         if self.at(&TokenKind::LeftBracket) {
-            self.advance();
+            self.bump();
             let expr = self.assignment_allow_in()?;
             self.expect(&TokenKind::RightBracket)?;
             return Ok((ClassMemberKey::Computed(expr), None));
         }
-        let token = self
-            .peek()
-            .cloned()
-            .expect("parser should always have eof token");
+        let token = self.peek().expect("parser should always have eof token");
+        let span = token.span;
         if let TokenKind::PrivateName(name) = &token.kind {
             if name == "constructor" {
                 return Err(ParseError::new(
                     "private name `#constructor` is not allowed",
-                    token.span,
+                    span,
                 ));
             }
             let name = name.clone();
-            self.advance();
+            self.bump();
             return Ok((ClassMemberKey::Private(name), None));
         }
         let name = class_member_name(&token.kind)
-            .ok_or_else(|| ParseError::new("expected class member name", token.span))?;
+            .ok_or_else(|| ParseError::new("expected class member name", span))?;
         // A numeric-literal member key names the property `ToString(MV)`, so
         // `0b10() {}` defines the method `"2"`, matching object literals.
         let name = match &token.kind {
@@ -604,7 +609,7 @@ impl Parser {
             TokenKind::BigInt(raw) => crate::helpers::bigint_property_key(raw),
             _ => name,
         };
-        self.advance();
+        self.bump();
         Ok((ClassMemberKey::Literal(name.clone()), Some(name)))
     }
 

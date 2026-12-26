@@ -36,16 +36,21 @@ impl Parser {
     /// current token. Spread arguments, an empty argument list, and a third
     /// argument are early SyntaxErrors (ImportCall must not be extended).
     pub(crate) fn import_expression(&mut self) -> Result<Expr, ParseError> {
-        let import_token = self.advance();
-        let start = import_token.span.start;
+        let import_span = self.bump();
+        let start = import_span.start;
         if self.match_kind(&TokenKind::Dot) {
-            let property = self.advance();
-            if !matches!(&property.kind, TokenKind::Identifier(name) if name == "meta")
-                || property.had_escape
-            {
+            let (is_meta, property_span) = {
+                let property = self.advance_ref();
+                (
+                    matches!(&property.kind, TokenKind::Identifier(name) if name == "meta")
+                        && !property.had_escape,
+                    property.span,
+                )
+            };
+            if !is_meta {
                 return Err(ParseError::new(
                     "only `import.meta` is a valid `import.` meta-property",
-                    property.span,
+                    property_span,
                 ));
             }
             // `import.meta` is only legal when the syntactic goal is Module; it
@@ -54,24 +59,24 @@ impl Parser {
             if self.goal != Goal::Module {
                 return Err(ParseError::new(
                     "`import.meta` is only valid in a module",
-                    Span::new(start, property.span.end),
+                    Span::new(start, property_span.end),
                 ));
             }
             return Ok(Expr::ImportMeta {
-                span: Span::new(start, property.span.end),
+                span: Span::new(start, property_span.end),
             });
         }
         self.expect(&TokenKind::LeftParen)?;
         if self.at(&TokenKind::RightParen) {
             return Err(ParseError::new(
                 "import() requires a specifier argument",
-                import_token.span,
+                import_span,
             ));
         }
         if self.at(&TokenKind::DotDotDot) {
             return Err(ParseError::new(
                 "import() does not accept a spread argument",
-                import_token.span,
+                import_span,
             ));
         }
         let specifier = self.assignment_allow_in()?;
@@ -80,7 +85,7 @@ impl Parser {
             if self.at(&TokenKind::DotDotDot) {
                 return Err(ParseError::new(
                     "import() does not accept a spread argument",
-                    import_token.span,
+                    import_span,
                 ));
             }
             options = Some(Box::new(self.assignment_allow_in()?));
@@ -89,7 +94,7 @@ impl Parser {
             if self.match_kind(&TokenKind::Comma) && !self.at(&TokenKind::RightParen) {
                 return Err(ParseError::new(
                     "import() accepts at most two arguments",
-                    import_token.span,
+                    import_span,
                 ));
             }
         }

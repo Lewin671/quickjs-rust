@@ -92,20 +92,20 @@ impl Parser {
     }
 
     pub(super) fn debugger_statement(&mut self) -> Stmt {
-        let token = self.advance();
+        let span_start = self.bump().start;
         self.match_kind(&TokenKind::Semicolon);
         let end = self.tokens[self.cursor.saturating_sub(1)].span.end;
         Stmt::Debugger {
-            span: Span::new(token.span.start, end),
+            span: Span::new(span_start, end),
         }
     }
 
     pub(super) fn break_or_continue_statement(&mut self, kind: TokenKind) -> Stmt {
-        let token = self.advance();
+        let span_start = self.bump().start;
         let label = self.optional_label_identifier();
         self.match_kind(&TokenKind::Semicolon);
         let end = self.tokens[self.cursor.saturating_sub(1)].span.end;
-        let span = Span::new(token.span.start, end);
+        let span = Span::new(span_start, end);
         if kind == TokenKind::Break {
             Stmt::Break { label, span }
         } else {
@@ -124,7 +124,7 @@ impl Parser {
                 None
             }
             Some(token) => {
-                let TokenKind::Identifier(name) = token.kind.clone() else {
+                let TokenKind::Identifier(name) = &token.kind else {
                     return None;
                 };
                 let prev_end = self.tokens[self.cursor - 1].span.end;
@@ -137,6 +137,7 @@ impl Parser {
                 {
                     return None;
                 }
+                let name = name.clone();
                 self.cursor += 1;
                 Some(name)
             }

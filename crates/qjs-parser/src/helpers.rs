@@ -3,9 +3,9 @@ use qjs_lexer::TokenKind;
 
 use crate::ParseError;
 
-pub(crate) fn property_name(kind: TokenKind) -> Option<String> {
+pub(crate) fn property_name(kind: &TokenKind) -> Option<String> {
     match kind {
-        TokenKind::Identifier(name) => Some(name),
+        TokenKind::Identifier(name) => Some(name.clone()),
         TokenKind::True => Some("true".to_owned()),
         TokenKind::False => Some("false".to_owned()),
         TokenKind::Null => Some("null".to_owned()),

@@ -14,10 +14,10 @@ impl Parser {
             return Err(error);
         }
         if self.at_async_function_keyword() {
-            let async_token = self.advance();
+            let async_span = self.bump();
             self.expect(&TokenKind::Function)?;
             return self.with_depth(|parser| {
-                parser.function_expression_with_async(async_token.span.start, true)
+                parser.function_expression_with_async(async_span.start, true)
             });
         }
         // `import(...)` dynamic import and `import.meta` meta-property. `import`
@@ -26,13 +26,14 @@ impl Parser {
         if self.at_import_expression() {
             return self.import_expression();
         }
-        let token = self.advance();
-        match token.kind {
+        let token_idx = self.cursor;
+        let span = self.bump();
+        match &self.tokens[token_idx].kind {
             TokenKind::Identifier(name) => {
-                if crate::helpers::is_reserved_identifier_name(&name) {
+                if crate::helpers::is_reserved_identifier_name(name) {
                     return Err(ParseError::concat_parts(
-                        &["`", &name, "` is a reserved word"],
-                        token.span,
+                        &["`", name, "` is a reserved word"],
+                        span,
                     ));
                 }
                 // `import`/`export` are reserved words; the bare keyword forms
@@ -42,104 +43,86 @@ impl Parser {
                 // (`import`), which is an early error.
                 if name == "import" || name == "export" {
                     return Err(ParseError::concat_parts(
-                        &["`", &name, "` is a reserved word"],
-                        token.span,
+                        &["`", name, "` is a reserved word"],
+                        span,
                     ));
                 }
                 if (self.strict || self.in_generator) && name == "yield" {
                     return Err(ParseError::new(
                         "`yield` may not be used as an identifier here",
-                        token.span,
+                        span,
                     ));
                 }
                 if self.in_static_block && matches!(name.as_str(), "arguments" | "await" | "yield")
                 {
                     return Err(ParseError::concat_parts(
-                        &["`", &name, "` is not allowed in a class static block"],
-                        token.span,
+                        &["`", name, "` is not allowed in a class static block"],
+                        span,
                     ));
                 }
                 if self.in_field_initializer && name == "arguments" {
                     return Err(ParseError::new(
                         "'arguments' is not allowed in a class field initializer",
-                        token.span,
+                        span,
                     ));
                 }
                 Ok(Expr::Identifier {
-                    name,
-                    span: token.span,
+                    name: name.clone(),
+                    span,
                 })
             }
             TokenKind::Let => Ok(Expr::Identifier {
                 name: "let".to_owned(),
-                span: token.span,
+                span,
             }),
             TokenKind::Number(raw) => {
-                self.reject_strict_legacy_numeric_literal(&raw, token.span)?;
+                self.reject_strict_legacy_numeric_literal(raw, span)?;
                 Ok(Expr::Literal(Literal::Number {
-                    raw,
-                    span: token.span,
+                    raw: raw.clone(),
+                    span,
                 }))
             }
             TokenKind::BigInt(raw) => Ok(Expr::Literal(Literal::BigInt {
-                raw,
-                span: token.span,
+                raw: raw.clone(),
+                span,
             })),
             TokenKind::String(value) => {
-                self.reject_strict_legacy_octal_escape(
-                    &self.source[token.span.start..token.span.end],
-                    token.span,
-                )?;
+                self.reject_strict_legacy_octal_escape(&self.source[span.start..span.end], span)?;
                 Ok(Expr::Literal(Literal::String {
-                    value,
-                    span: token.span,
+                    value: value.clone(),
+                    span,
                 }))
             }
             TokenKind::TemplateNoSubstitution(segment) => {
-                let segment = *segment;
-                self.reject_template_legacy_octal_escape(&segment.raw, token.span)?;
-                let value = self.require_template_cooked(segment.cooked, token.span)?;
-                Ok(Expr::Literal(Literal::String {
-                    value,
-                    span: token.span,
-                }))
+                self.reject_template_legacy_octal_escape(&segment.raw, span)?;
+                let value = self.require_template_cooked(segment.cooked.as_deref(), span)?;
+                Ok(Expr::Literal(Literal::String { value, span }))
             }
             TokenKind::TemplateHead(segment) => {
-                self.with_depth(|parser| parser.template_literal(*segment, token.span.start))
+                let head = segment.as_ref().clone();
+                self.with_depth(|parser| parser.template_literal(head, span.start))
             }
-            TokenKind::True => Ok(Expr::Literal(Literal::Boolean {
-                value: true,
-                span: token.span,
-            })),
-            TokenKind::False => Ok(Expr::Literal(Literal::Boolean {
-                value: false,
-                span: token.span,
-            })),
-            TokenKind::Null => Ok(Expr::Literal(Literal::Null { span: token.span })),
-            TokenKind::This => Ok(Expr::This { span: token.span }),
-            TokenKind::Super => self.super_expression(token.span),
-            TokenKind::Function => {
-                self.with_depth(|parser| parser.function_expression(token.span.start))
-            }
-            TokenKind::Class => self.with_depth(|parser| parser.class_expression(token.span.start)),
+            TokenKind::True => Ok(Expr::Literal(Literal::Boolean { value: true, span })),
+            TokenKind::False => Ok(Expr::Literal(Literal::Boolean { value: false, span })),
+            TokenKind::Null => Ok(Expr::Literal(Literal::Null { span })),
+            TokenKind::This => Ok(Expr::This { span }),
+            TokenKind::Super => self.super_expression(span),
+            TokenKind::Function => self.with_depth(|parser| parser.function_expression(span.start)),
+            TokenKind::Class => self.with_depth(|parser| parser.class_expression(span.start)),
             TokenKind::RegularExpression(regexp) => Ok(regexp_constructor_expr(
-                token.span,
-                regexp.pattern,
-                regexp.flags,
+                span,
+                regexp.pattern.clone(),
+                regexp.flags.clone(),
             )),
-            TokenKind::Slash => self.regexp_literal(token.span.start),
-            TokenKind::LeftBracket => {
-                self.with_depth(|parser| parser.array_literal(token.span.start))
-            }
-            TokenKind::LeftBrace => {
-                self.with_depth(|parser| parser.object_literal(token.span.start))
-            }
+            TokenKind::Slash => self.regexp_literal(span.start),
+            TokenKind::LeftBracket => self.with_depth(|parser| parser.array_literal(span.start)),
+            TokenKind::LeftBrace => self.with_depth(|parser| parser.object_literal(span.start)),
             TokenKind::LeftParen => self.with_depth(|parser| {
                 let expr = parser.expression()?;
                 parser.expect(&TokenKind::RightParen)?;
                 Ok(expr)
             }),
-            _ => Err(ParseError::new("expected expression", token.span)),
+            _ => Err(ParseError::new("expected expression", span)),
         }
     }
 
@@ -181,13 +164,14 @@ impl Parser {
         let mut pattern = String::new();
         let mut previous_end = start + 1;
         loop {
-            let token = self.advance();
-            if token.span.start > previous_end {
-                pattern.push_str(&self.source[previous_end..token.span.start]);
+            let token_idx = self.cursor;
+            let token_span = self.bump();
+            if token_span.start > previous_end {
+                pattern.push_str(&self.source[previous_end..token_span.start]);
             }
-            match token.kind {
+            match &self.tokens[token_idx].kind {
                 TokenKind::Slash => {
-                    let end = token.span.end;
+                    let end = token_span.end;
                     let mut arguments = vec![CallArgument::Expr(Expr::Literal(Literal::String {
                         value: pattern,
                         span: Span::new(start, end),
@@ -213,39 +197,38 @@ impl Parser {
                 TokenKind::Dot => pattern.push('.'),
                 TokenKind::Backslash => {
                     pattern.push('\\');
-                    let escaped = self.advance();
+                    let escaped = self.advance_ref();
                     if escaped.kind == TokenKind::Eof {
                         return Err(ParseError::new(
                             "unterminated regular expression literal",
                             escaped.span,
                         ));
                     }
-                    match escaped.kind {
+                    match &escaped.kind {
                         TokenKind::Identifier(text)
                         | TokenKind::Number(text)
-                        | TokenKind::String(text) => pattern.push_str(&text),
-                        kind => pattern.push_str(regexp_token_text(&kind).ok_or(
-                            ParseError::new("unsupported regular expression escape", escaped.span),
-                        )?),
+                        | TokenKind::String(text) => pattern.push_str(text),
+                        kind => pattern.push_str(regexp_token_text(kind).ok_or_else(|| {
+                            ParseError::new("unsupported regular expression escape", escaped.span)
+                        })?),
                     }
                     previous_end = escaped.span.end;
                     continue;
                 }
                 TokenKind::Identifier(text) | TokenKind::Number(text) | TokenKind::String(text) => {
-                    pattern.push_str(&text);
+                    pattern.push_str(text);
                 }
                 TokenKind::Eof => {
                     return Err(ParseError::new(
                         "unterminated regular expression literal",
-                        token.span,
+                        token_span,
                     ));
                 }
-                kind => pattern.push_str(regexp_token_text(&kind).ok_or(ParseError::new(
-                    "unsupported regular expression literal",
-                    token.span,
-                ))?),
+                kind => pattern.push_str(regexp_token_text(kind).ok_or_else(|| {
+                    ParseError::new("unsupported regular expression literal", token_span)
+                })?),
             }
-            previous_end = token.span.end;
+            previous_end = token_span.end;
         }
     }
 
@@ -256,31 +239,33 @@ impl Parser {
         start: usize,
     ) -> Result<Expr, ParseError> {
         self.reject_template_legacy_octal_escape(&head.raw, Span::new(start, start))?;
-        let mut parts = vec![self.require_template_cooked(head.cooked, Span::new(start, start))?];
+        let mut parts =
+            vec![self.require_template_cooked(head.cooked.as_deref(), Span::new(start, start))?];
         let mut expressions = Vec::new();
         loop {
             expressions.push(self.assignment()?);
-            let token = self.advance();
-            match token.kind {
+            let token_idx = self.cursor;
+            let token_span = self.bump();
+            match &self.tokens[token_idx].kind {
                 TokenKind::TemplateMiddle(segment) => {
-                    let segment = *segment;
-                    self.reject_template_legacy_octal_escape(&segment.raw, token.span)?;
-                    parts.push(self.require_template_cooked(segment.cooked, token.span)?);
+                    self.reject_template_legacy_octal_escape(&segment.raw, token_span)?;
+                    parts
+                        .push(self.require_template_cooked(segment.cooked.as_deref(), token_span)?);
                 }
                 TokenKind::TemplateTail(segment) => {
-                    let segment = *segment;
-                    self.reject_template_legacy_octal_escape(&segment.raw, token.span)?;
-                    parts.push(self.require_template_cooked(segment.cooked, token.span)?);
+                    self.reject_template_legacy_octal_escape(&segment.raw, token_span)?;
+                    parts
+                        .push(self.require_template_cooked(segment.cooked.as_deref(), token_span)?);
                     return Ok(Expr::Template {
                         parts,
                         expressions,
-                        span: Span::new(start, token.span.end),
+                        span: Span::new(start, token_span.end),
                     });
                 }
                 _ => {
                     return Err(ParseError::new(
                         "expected template literal segment",
-                        token.span,
+                        token_span,
                     ));
                 }
             }
@@ -296,64 +281,63 @@ impl Parser {
 
     fn require_template_cooked(
         &self,
-        cooked: Option<String>,
+        cooked: Option<&str>,
         span: Span,
     ) -> Result<String, ParseError> {
-        cooked.ok_or_else(|| ParseError::new("invalid escape sequence in template literal", span))
+        cooked
+            .map(str::to_owned)
+            .ok_or_else(|| ParseError::new("invalid escape sequence in template literal", span))
     }
 
     #[inline(never)]
     pub(crate) fn finish_tagged_template_literal(&mut self, tag: Expr) -> Result<Expr, ParseError> {
-        let token = self.advance();
-        match token.kind {
+        let token_idx = self.cursor;
+        let token_span = self.bump();
+        match &self.tokens[token_idx].kind {
             TokenKind::TemplateNoSubstitution(segment) => {
-                let segment = *segment;
-                let span = Span::new(tag.span().start, token.span.end);
+                let span = Span::new(tag.span().start, token_span.end);
                 Ok(Expr::TaggedTemplate {
                     tag: Box::new(tag),
-                    cooked: vec![segment.cooked],
-                    raw: vec![segment.raw],
+                    cooked: vec![segment.cooked.clone()],
+                    raw: vec![segment.raw.clone()],
                     expressions: Vec::new(),
                     span,
                 })
             }
             TokenKind::TemplateHead(segment) => {
-                let segment = *segment;
                 let start = tag.span().start;
-                let mut cooked = vec![segment.cooked];
-                let mut raw = vec![segment.raw];
+                let mut cooked = vec![segment.cooked.clone()];
+                let mut raw = vec![segment.raw.clone()];
                 let mut expressions = Vec::new();
                 loop {
                     expressions.push(self.assignment()?);
-                    let token = self.advance();
-                    match token.kind {
+                    let next = self.advance_ref();
+                    match &next.kind {
                         TokenKind::TemplateMiddle(segment) => {
-                            let segment = *segment;
-                            cooked.push(segment.cooked);
-                            raw.push(segment.raw);
+                            cooked.push(segment.cooked.clone());
+                            raw.push(segment.raw.clone());
                         }
                         TokenKind::TemplateTail(segment) => {
-                            let segment = *segment;
-                            cooked.push(segment.cooked);
-                            raw.push(segment.raw);
+                            cooked.push(segment.cooked.clone());
+                            raw.push(segment.raw.clone());
                             return Ok(Expr::TaggedTemplate {
                                 tag: Box::new(tag),
                                 cooked,
                                 raw,
                                 expressions,
-                                span: Span::new(start, token.span.end),
+                                span: Span::new(start, next.span.end),
                             });
                         }
                         _ => {
                             return Err(ParseError::new(
                                 "expected template literal segment",
-                                token.span,
+                                next.span,
                             ));
                         }
                     }
                 }
             }
-            _ => Err(ParseError::new("expected template literal", token.span)),
+            _ => Err(ParseError::new("expected template literal", token_span)),
         }
     }
 
@@ -400,7 +384,7 @@ impl Parser {
             value: value.clone(),
             span: token.span,
         };
-        self.advance();
+        self.bump();
         Some(flags)
     }
 
@@ -411,7 +395,7 @@ impl Parser {
             loop {
                 if self.at(&TokenKind::Comma) {
                     elements.push(ArrayElement::Elision);
-                    self.advance();
+                    self.bump();
                     if self.at(&TokenKind::RightBracket) {
                         break;
                     }

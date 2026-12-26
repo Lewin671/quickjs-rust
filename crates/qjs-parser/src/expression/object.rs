@@ -18,13 +18,13 @@ impl Parser {
         if !self.at(&TokenKind::RightBrace) {
             loop {
                 let property = if self.at(&TokenKind::DotDotDot) {
-                    let spread_token = self.advance();
+                    let spread_span = self.bump();
                     let argument = self.assignment()?;
                     ObjectProperty {
                         key: ObjectPropertyKey::Literal(String::new()),
                         kind: ObjectPropertyKind::Spread,
                         is_proto_setter: false,
-                        span: Span::new(spread_token.span.start, argument.span().end),
+                        span: Span::new(spread_span.start, argument.span().end),
                         value: argument,
                     }
                 } else if self.at(&TokenKind::Star) {
@@ -33,9 +33,9 @@ impl Parser {
                     // `async m() {}` / `async *m() {}` async methods. `async` is a
                     // modifier only when it is followed (no line terminator) by a
                     // method-name start; otherwise it is a property name.
-                    let async_token = self.advance();
+                    let async_span = self.bump();
                     let is_generator = self.at(&TokenKind::Star);
-                    self.object_modifier_method(is_generator, true, Some(async_token.span.start))?
+                    self.object_modifier_method(is_generator, true, Some(async_span.start))?
                 } else {
                     self.object_named_property(&mut seen_proto_setter)?
                 };
@@ -61,18 +61,18 @@ impl Parser {
         &mut self,
         seen_proto_setter: &mut bool,
     ) -> Result<ObjectProperty, ParseError> {
-        let key_token = self.advance();
-        let key_span = key_token.span;
+        let key_idx = self.cursor;
+        let key_span = self.bump();
         // A `\u`-escaped `get`/`set` is never the accessor keyword (12.7.2):
         // it is treated as an ordinary property name, which makes `get m() {}`
         // a SyntaxError.
-        let accessor_kind = if !key_token.had_escape
+        let accessor_kind = if !self.tokens[key_idx].had_escape
             && !self.at(&TokenKind::Colon)
             && !self.at(&TokenKind::Comma)
             && !self.at(&TokenKind::LeftParen)
             && !self.at(&TokenKind::RightBrace)
         {
-            match &key_token.kind {
+            match &self.tokens[key_idx].kind {
                 TokenKind::Identifier(name) if name == "get" => Some(ObjectMethodKind::Getter),
                 TokenKind::Identifier(name) if name == "set" => Some(ObjectMethodKind::Setter),
                 _ => None,
@@ -82,9 +82,9 @@ impl Parser {
         };
 
         let (key, kind, is_proto_setter, value) = if let Some(method_kind) = accessor_kind {
-            let prop_token = self.advance();
-            let prop_span = prop_token.span;
-            let (key, _) = self.object_property_key(prop_token)?;
+            let prop_idx = self.cursor;
+            let prop_span = self.bump();
+            let (key, _) = self.object_property_key(prop_idx)?;
             let value = self.parse_object_method(
                 key_span.start,
                 prop_span,
@@ -100,7 +100,7 @@ impl Parser {
             };
             (key, prop_kind, false, value)
         } else {
-            let (key, shorthand_value) = self.object_property_key(key_token)?;
+            let (key, shorthand_value) = self.object_property_key(key_idx)?;
             let (value, is_colon_data) =
                 self.object_property_value(key_span, &key, shorthand_value)?;
             // `{ __proto__: expr }` sets [[Prototype]] only for the
@@ -135,14 +135,14 @@ impl Parser {
         async_start: Option<usize>,
     ) -> Result<ObjectProperty, ParseError> {
         let start = if is_generator {
-            let star = self.advance();
-            async_start.unwrap_or(star.span.start)
+            let star_span = self.bump();
+            async_start.unwrap_or(star_span.start)
         } else {
             async_start.expect("async method requires start offset")
         };
-        let key_token = self.advance();
-        let key_span = key_token.span;
-        let (key, _) = self.object_property_key(key_token)?;
+        let key_idx = self.cursor;
+        let key_span = self.bump();
+        let (key, _) = self.object_property_key(key_idx)?;
         if is_async && !is_generator && !self.at(&TokenKind::LeftParen) {
             return Err(ParseError::new(
                 "expected `(` after async method name",
@@ -169,15 +169,16 @@ impl Parser {
 
     fn object_property_key(
         &mut self,
-        key_token: qjs_lexer::Token,
+        key_idx: usize,
     ) -> Result<(ObjectPropertyKey, Option<Expr>), ParseError> {
-        match key_token.kind {
+        let key_span = self.tokens[key_idx].span;
+        match &self.tokens[key_idx].kind {
             TokenKind::Identifier(name) => {
                 let value = Expr::Identifier {
                     name: name.clone(),
-                    span: key_token.span,
+                    span: key_span,
                 };
-                Ok((ObjectPropertyKey::Literal(name), Some(value)))
+                Ok((ObjectPropertyKey::Literal(name.clone()), Some(value)))
             }
             TokenKind::Let => {
                 // `let` is a contextual keyword with a dedicated token. As an
@@ -187,20 +188,21 @@ impl Parser {
                 // (`{ let: 1 }`, `{ let() {} }`) through its literal key.
                 let value = Expr::Identifier {
                     name: "let".to_owned(),
-                    span: key_token.span,
+                    span: key_span,
                 };
                 Ok((ObjectPropertyKey::Literal("let".to_owned()), Some(value)))
             }
-            TokenKind::String(name) => Ok((ObjectPropertyKey::Literal(name), None)),
+            TokenKind::String(name) => Ok((ObjectPropertyKey::Literal(name.clone()), None)),
             TokenKind::Number(raw) => {
-                self.reject_strict_legacy_numeric_literal(&raw, key_token.span)?;
+                let raw = raw.clone();
+                self.reject_strict_legacy_numeric_literal(&raw, key_span)?;
                 Ok((
                     ObjectPropertyKey::Literal(crate::helpers::numeric_property_key(&raw)),
                     None,
                 ))
             }
             TokenKind::BigInt(raw) => Ok((
-                ObjectPropertyKey::Literal(crate::helpers::bigint_property_key(&raw)),
+                ObjectPropertyKey::Literal(crate::helpers::bigint_property_key(raw)),
                 None,
             )),
             TokenKind::True => Ok((ObjectPropertyKey::Literal("true".to_owned()), None)),
@@ -212,10 +214,10 @@ impl Parser {
                 Ok((ObjectPropertyKey::Computed(name), None))
             }
             kind => {
-                if let Some(name) = keyword_property_name(&kind) {
+                if let Some(name) = keyword_property_name(kind) {
                     Ok((ObjectPropertyKey::Literal(name.to_owned()), None))
                 } else {
-                    Err(ParseError::new("expected property name", key_token.span))
+                    Err(ParseError::new("expected property name", key_span))
                 }
             }
         }

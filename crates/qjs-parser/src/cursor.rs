@@ -117,13 +117,25 @@ impl Parser {
         self.tokens.get(self.cursor + offset)
     }
 
-    pub(crate) fn advance(&mut self) -> Token {
-        let token = self
+    /// Advances past the current token without cloning it, returning its span.
+    #[inline]
+    pub(crate) fn bump(&mut self) -> qjs_ast::Span {
+        let span = self
             .peek()
             .expect("parser should always have eof token")
-            .clone();
+            .span;
         self.cursor += 1;
-        token
+        span
+    }
+
+    /// Advances past the current token and returns a reference to it without cloning.
+    #[inline]
+    pub(crate) fn advance_ref(&mut self) -> &Token {
+        let index = self.cursor;
+        self.cursor += 1;
+        self.tokens
+            .get(index)
+            .expect("parser should always have eof token")
     }
 
     #[cold]

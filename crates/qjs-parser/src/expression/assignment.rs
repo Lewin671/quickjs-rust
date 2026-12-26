@@ -155,7 +155,7 @@ impl Parser {
 
         let start_cursor = self.cursor;
         let start = async_token.span.start;
-        self.advance(); // consume `async`
+        self.bump(); // consume `async`
 
         // Inside the parameter list and body, `await` is the keyword form.
         let previous_async = self.in_async;
@@ -183,29 +183,32 @@ impl Parser {
         } else {
             // `async ident =>`: a single identifier parameter, no line
             // terminator before the arrow.
-            let token = self.advance();
-            let TokenKind::Identifier(param) = token.kind else {
-                unreachable!("caller checked identifier");
+            let (param, token_span) = {
+                let token = self.advance_ref();
+                let TokenKind::Identifier(param) = &token.kind else {
+                    unreachable!("caller checked identifier");
+                };
+                (param.clone(), token.span)
             };
             if !self.at(&TokenKind::Arrow) {
                 self.cursor = start_cursor;
                 return Ok(None);
             }
-            self.reject_line_terminator_before_arrow(token.span)?;
+            self.reject_line_terminator_before_arrow(token_span)?;
             if param == "await" {
                 return Err(ParseError::new(
                     "`await` is not allowed as an async arrow parameter",
-                    token.span,
+                    token_span,
                 ));
             }
             if self.strict && restricted_strict_arrow_parameter(&param) {
                 return Err(ParseError::new(
                     "restricted arrow parameter name in strict mode",
-                    token.span,
+                    token_span,
                 ));
             }
             if reserved_arrow_parameter(&param, self.strict) {
-                return Err(ParseError::new("reserved arrow parameter name", token.span));
+                return Err(ParseError::new("reserved arrow parameter name", token_span));
             }
             FunctionParams::positional(vec![param])
         };
@@ -285,19 +288,22 @@ impl Parser {
                     .peek_nth(1)
                     .is_some_and(|token| token.kind == TokenKind::Arrow) =>
             {
-                let token = self.advance();
-                self.reject_line_terminator_before_arrow(token.span)?;
-                let TokenKind::Identifier(param) = token.kind else {
-                    unreachable!("peek checked identifier");
+                let (param, token_span) = {
+                    let token = self.advance_ref();
+                    let TokenKind::Identifier(param) = &token.kind else {
+                        unreachable!("peek checked identifier");
+                    };
+                    (param.clone(), token.span)
                 };
+                self.reject_line_terminator_before_arrow(token_span)?;
                 if self.strict && restricted_strict_arrow_parameter(&param) {
                     return Err(ParseError::new(
                         "restricted arrow parameter name in strict mode",
-                        token.span,
+                        token_span,
                     ));
                 }
                 if reserved_arrow_parameter(&param, self.strict) {
-                    return Err(ParseError::new("reserved arrow parameter name", token.span));
+                    return Err(ParseError::new("reserved arrow parameter name", token_span));
                 }
                 // `await` is reserved as a binding name inside an async function
                 // or a class static block, so `await => {}` is an early error
@@ -306,7 +312,7 @@ impl Parser {
                 if (self.in_async || self.in_static_block) && param == "await" {
                     return Err(ParseError::new(
                         "`await` may not be used as an arrow parameter here",
-                        token.span,
+                        token_span,
                     ));
                 }
                 Ok(Some(FunctionParams::positional(vec![param])))
@@ -431,28 +437,28 @@ impl Parser {
     /// `yield* AssignmentExpression` expression. The caller has already
     /// confirmed a generator context and a `yield` token.
     fn yield_expression(&mut self) -> Result<Expr, ParseError> {
-        let yield_token = self.advance();
-        let start = yield_token.span.start;
+        let yield_span = self.bump();
+        let start = yield_span.start;
 
         // A yield expression may not appear in a generator's parameter list.
         if self.in_generator_params {
             return Err(ParseError::new(
                 "`yield` is not allowed in generator parameters",
-                yield_token.span,
+                yield_span,
             ));
         }
 
         // `yield*` requires no line terminator between `yield` and `*`, and the
         // delegate form always has an operand.
         if self.at(&TokenKind::Star) {
-            let star = self.peek().expect("star lookahead should be present");
-            if self.has_line_terminator_between(yield_token.span.end, star.span.start) {
+            let star_span = self.peek().expect("star lookahead should be present").span;
+            if self.has_line_terminator_between(yield_span.end, star_span.start) {
                 return Err(ParseError::new(
                     "no line terminator allowed between `yield` and `*`",
-                    star.span,
+                    star_span,
                 ));
             }
-            self.advance();
+            self.bump();
             let argument = self.assignment()?;
             let span = Span::new(start, argument.span().end);
             return Ok(Expr::Yield {
@@ -465,13 +471,13 @@ impl Parser {
         // A bare `yield` has no operand when a line terminator follows or the
         // next token cannot begin an AssignmentExpression.
         let next = self.peek().expect("parser should always have eof token");
-        let no_operand = self.has_line_terminator_between(yield_token.span.end, next.span.start)
+        let no_operand = self.has_line_terminator_between(yield_span.end, next.span.start)
             || !token_can_begin_assignment(&next.kind);
         if no_operand {
             return Ok(Expr::Yield {
                 argument: None,
                 delegate: false,
-                span: yield_token.span,
+                span: yield_span,
             });
         }
 

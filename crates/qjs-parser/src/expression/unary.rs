@@ -6,12 +6,11 @@ use crate::{ParseError, Parser};
 
 impl Parser {
     pub(crate) fn unary(&mut self) -> Result<Expr, ParseError> {
-        let token = self
-            .peek()
-            .expect("parser should always have eof token")
-            .clone();
+        let token = self.peek().expect("parser should always have eof token");
+        let token_span = token.span;
         if let TokenKind::PrivateName(name) = &token.kind {
-            return self.private_in_expression(name.clone(), token.span);
+            let name = name.clone();
+            return self.private_in_expression(name, token_span);
         }
         // `await UnaryExpression` is only a keyword inside an async function
         // body. In an async parameter list it is an early error; an ordinary
@@ -21,13 +20,18 @@ impl Parser {
             if token.had_escape {
                 return Err(ParseError::new(
                     "`await` keyword may not contain escapes",
-                    token.span,
+                    token_span,
                 ));
             }
-            return self.with_depth(|parser| parser.await_expression(token.span));
+            return self.with_depth(|parser| parser.await_expression(token_span));
         }
-        if token.kind == TokenKind::PlusPlus || token.kind == TokenKind::MinusMinus {
-            self.advance();
+        if matches!(token.kind, TokenKind::PlusPlus | TokenKind::MinusMinus) {
+            let update_op = if token.kind == TokenKind::PlusPlus {
+                UpdateOp::Increment
+            } else {
+                UpdateOp::Decrement
+            };
+            self.bump();
             let operand = self.with_depth(Self::unary)?;
             let target = assignment_target(operand, false, self.strict, true)?;
             if self.strict {
@@ -44,14 +48,10 @@ impl Parser {
                     }
                 }
             }
-            let span = Span::new(token.span.start, target.span().end);
+            let span = Span::new(token_span.start, target.span().end);
             return Ok(Expr::Update {
                 target,
-                op: if token.kind == TokenKind::PlusPlus {
-                    UpdateOp::Increment
-                } else {
-                    UpdateOp::Decrement
-                },
+                op: update_op,
                 prefix: true,
                 span,
             });
@@ -66,7 +66,7 @@ impl Parser {
             TokenKind::Void => UnaryOp::Void,
             TokenKind::Delete => UnaryOp::Delete,
             TokenKind::New => {
-                return self.with_depth(|parser| parser.new_expression(token.span.start));
+                return self.with_depth(|parser| parser.new_expression(token_span.start));
             }
             _ => return self.postfix(),
         };
@@ -77,13 +77,13 @@ impl Parser {
                 Some(TokenKind::LeftParen | TokenKind::Dot)
             )
         {
-            let import_token = self.peek_nth(1).expect("checked import token").clone();
+            let import_span = self.peek_nth(1).expect("checked import token").span;
             return Err(ParseError::new(
                 "`import` must be followed by `(` or `.` after `typeof`",
-                import_token.span,
+                import_span,
             ));
         }
-        self.advance();
+        self.bump();
         let argument = self.with_depth(Self::unary)?;
         if op == UnaryOp::Delete {
             // `delete obj.#x` (a private member reference) is a syntax error.
@@ -96,18 +96,18 @@ impl Parser {
             ) {
                 return Err(ParseError::new(
                     "cannot delete a private member",
-                    Span::new(token.span.start, argument.span().end),
+                    Span::new(token_span.start, argument.span().end),
                 ));
             }
             // In strict mode, `delete identifier` is a SyntaxError.
             if self.strict && matches!(&argument, Expr::Identifier { .. }) {
                 return Err(ParseError::new(
                     "cannot delete an unqualified identifier in strict mode",
-                    Span::new(token.span.start, argument.span().end),
+                    Span::new(token_span.start, argument.span().end),
                 ));
             }
         }
-        let span = Span::new(token.span.start, argument.span().end);
+        let span = Span::new(token_span.start, argument.span().end);
         Ok(Expr::Unary {
             op,
             argument: Box::new(argument),
@@ -125,7 +125,7 @@ impl Parser {
                 await_span,
             ));
         }
-        self.advance();
+        self.bump();
         let argument = self.unary()?;
         let span = Span::new(await_span.start, argument.span().end);
         Ok(Expr::Await {
@@ -136,7 +136,7 @@ impl Parser {
 
     fn postfix(&mut self) -> Result<Expr, ParseError> {
         let expr = self.call()?;
-        let Some(token) = self.peek().cloned() else {
+        let Some(token) = self.peek() else {
             return Ok(expr);
         };
         let op = match token.kind {
@@ -144,10 +144,11 @@ impl Parser {
             TokenKind::MinusMinus => UpdateOp::Decrement,
             _ => return Ok(expr),
         };
-        if self.has_line_terminator_between(expr.span().end, token.span.start) {
+        let token_span = token.span;
+        if self.has_line_terminator_between(expr.span().end, token_span.start) {
             return Ok(expr);
         }
-        self.advance();
+        self.bump();
         let start = expr.span().start;
         let target = assignment_target(expr, false, self.strict, true)?;
         if self.strict {
@@ -168,14 +169,14 @@ impl Parser {
             target,
             op,
             prefix: false,
-            span: Span::new(start, token.span.end),
+            span: Span::new(start, token_span.end),
         })
     }
 
     /// Parses an ergonomic brand check `#name in ShiftExpression`. A private
     /// name in any other expression position is a syntax error.
     fn private_in_expression(&mut self, name: String, span: Span) -> Result<Expr, ParseError> {
-        self.advance();
+        self.bump();
         if !self.in_allowed() || !self.at(&TokenKind::In) {
             return Err(ParseError::concat_parts(
                 &[
@@ -217,26 +218,31 @@ impl Parser {
     fn new_expression(&mut self, start: usize) -> Result<Expr, ParseError> {
         self.expect(&TokenKind::New)?;
         if self.match_kind(&TokenKind::Dot) {
-            let property = self.advance();
-            if !matches!(&property.kind, TokenKind::Identifier(name) if name == "target")
-                || property.had_escape
-            {
+            let (is_target, property_span) = {
+                let property = self.advance_ref();
+                (
+                    matches!(&property.kind, TokenKind::Identifier(name) if name == "target")
+                        && !property.had_escape,
+                    property.span,
+                )
+            };
+            if !is_target {
                 return Err(ParseError::new(
                     "only `new.target` is a valid `new.` meta-property",
-                    property.span,
+                    property_span,
                 ));
             }
             if !self.in_function {
                 return Err(ParseError::new(
                     "`new.target` is only allowed inside functions",
-                    Span::new(start, property.span.end),
+                    Span::new(start, property_span.end),
                 ));
             }
             // `new.target` is a MetaProperty, i.e. a MemberExpression head, so
             // it can be followed by member access, calls, and optional chains
             // (`new.target?.()`, `new.target?.a`).
             let new_target = Expr::NewTarget {
-                span: Span::new(start, property.span.end),
+                span: Span::new(start, property_span.end),
             };
             return self.finish_call_member_chain(new_target);
         }

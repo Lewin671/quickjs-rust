@@ -91,44 +91,32 @@ impl Parser {
         &mut self,
         allow_lexical_declarations: bool,
     ) -> Result<Stmt, ParseError> {
-        if self.match_kind(&TokenKind::Semicolon) {
-            return Ok(Stmt::Empty);
-        }
-
-        if self.at(&TokenKind::LeftBrace) {
-            return self.block_statement();
-        }
-
-        if self.at(&TokenKind::If) {
-            return self.if_statement();
-        }
-
-        if self.at(&TokenKind::While) {
-            return self.while_statement();
-        }
-
-        if self.at(&TokenKind::Do) {
-            return self.do_while_statement();
-        }
-
-        if self.at(&TokenKind::For) {
-            return self.for_statement();
-        }
-
-        if self.at(&TokenKind::Switch) {
-            return self.switch_statement();
-        }
-
-        if self.at(&TokenKind::With) {
-            return self.with_statement();
-        }
-
-        if self.at(&TokenKind::Try) {
-            return self.try_statement();
-        }
-
-        if self.at(&TokenKind::Function) {
-            return self.function_declaration();
+        match self.peek().map(|token| &token.kind) {
+            Some(TokenKind::Semicolon) => {
+                self.bump();
+                return Ok(Stmt::Empty);
+            }
+            Some(TokenKind::LeftBrace) => return self.block_statement(),
+            Some(TokenKind::If) => return self.if_statement(),
+            Some(TokenKind::While) => return self.while_statement(),
+            Some(TokenKind::Do) => return self.do_while_statement(),
+            Some(TokenKind::For) => return self.for_statement(),
+            Some(TokenKind::Switch) => return self.switch_statement(),
+            Some(TokenKind::With) => return self.with_statement(),
+            Some(TokenKind::Try) => return self.try_statement(),
+            Some(TokenKind::Function) => return self.function_declaration(),
+            Some(TokenKind::Class) => return self.class_declaration(),
+            Some(TokenKind::Return) => return self.return_statement(),
+            Some(TokenKind::Throw) => return self.throw_statement(),
+            Some(TokenKind::Debugger) => return Ok(self.debugger_statement()),
+            Some(TokenKind::Break) => {
+                return Ok(self.break_or_continue_statement(TokenKind::Break));
+            }
+            Some(TokenKind::Continue) => {
+                return Ok(self.break_or_continue_statement(TokenKind::Continue));
+            }
+            Some(TokenKind::Var | TokenKind::Const) => return self.variable_declaration(),
+            _ => {}
         }
 
         if let Some(error) = self.escaped_async_function_keyword_error() {
@@ -139,41 +127,14 @@ impl Parser {
         // function declaration. `async` followed by anything else is a plain
         // identifier expression statement.
         if self.at_async_function_keyword() {
-            let async_token = self.advance();
-            return self.function_declaration_with_async(async_token.span.start, true);
-        }
-
-        if self.at(&TokenKind::Class) {
-            return self.class_declaration();
-        }
-
-        if self.at(&TokenKind::Return) {
-            return self.return_statement();
-        }
-
-        if self.at(&TokenKind::Throw) {
-            return self.throw_statement();
-        }
-
-        if self.at(&TokenKind::Debugger) {
-            return Ok(self.debugger_statement());
-        }
-
-        if self.at(&TokenKind::Break) {
-            return Ok(self.break_or_continue_statement(TokenKind::Break));
-        }
-
-        if self.at(&TokenKind::Continue) {
-            return Ok(self.break_or_continue_statement(TokenKind::Continue));
+            let async_span = self.bump();
+            return self.function_declaration_with_async(async_span.start, true);
         }
 
         if self.starts_labelled_statement() {
             return self.labelled_statement();
         }
 
-        if self.at(&TokenKind::Var) || self.at(&TokenKind::Const) {
-            return self.variable_declaration();
-        }
         if self.at(&TokenKind::Let) && self.let_is_declaration_start(allow_lexical_declarations) {
             return self.variable_declaration();
         }
@@ -255,9 +216,12 @@ impl Parser {
 
     #[inline(never)]
     fn labelled_statement(&mut self) -> Result<Stmt, ParseError> {
-        let label_token = self.advance();
-        let TokenKind::Identifier(label) = label_token.kind else {
-            unreachable!("caller should check label token")
+        let (label, label_span) = {
+            let label_token = self.advance_ref();
+            let TokenKind::Identifier(label) = &label_token.kind else {
+                unreachable!("caller should check label token")
+            };
+            (label.clone(), label_token.span)
         };
         // An escaped spelling of a reserved word (e.g. `false`) reaches
         // here as Identifier("false") with had_escape set. Per ECMA-262 12.1,
@@ -266,7 +230,7 @@ impl Parser {
         if crate::helpers::is_reserved_identifier_name(&label) {
             return Err(ParseError::concat_parts(
                 &["`", &label, "` is a reserved word"],
-                label_token.span,
+                label_span,
             ));
         }
         // `await` is reserved as a LabelIdentifier inside an async function and
@@ -275,13 +239,13 @@ impl Parser {
         if (self.in_async || self.in_static_block) && label == "await" {
             return Err(ParseError::new(
                 "`await` may not be used as a label here",
-                label_token.span,
+                label_span,
             ));
         }
         if (self.in_generator || self.strict) && label == "yield" {
             return Err(ParseError::new(
                 "`yield` may not be used as a label here",
-                label_token.span,
+                label_span,
             ));
         }
         self.expect(&TokenKind::Colon)?;
@@ -299,7 +263,7 @@ impl Parser {
         Ok(Stmt::Labelled {
             label,
             body: Box::new(body),
-            span: Span::new(label_token.span.start, end),
+            span: Span::new(label_span.start, end),
         })
     }
 

@@ -113,7 +113,7 @@ impl Parser {
     }
 
     fn array_assignment_pattern(&mut self) -> Result<AssignmentTarget, ParseError> {
-        let start = self.advance().span.start;
+        let start = self.bump().start;
         let mut elements = Vec::new();
         let mut rest = None;
         while !self.at(&TokenKind::RightBracket) {
@@ -162,7 +162,7 @@ impl Parser {
     }
 
     fn object_assignment_pattern(&mut self) -> Result<AssignmentTarget, ParseError> {
-        let start = self.advance().span.start;
+        let start = self.bump().start;
         let mut properties = Vec::new();
         let mut rest = None;
         while !self.at(&TokenKind::RightBrace) {
@@ -172,32 +172,32 @@ impl Parser {
                 break;
             }
 
-            let key_token = self.advance();
-            let key_span = key_token.span;
-            let shorthand = matches!(key_token.kind, TokenKind::Identifier(_));
-            let key = match key_token.kind {
+            let key_idx = self.cursor;
+            let key_span = self.bump();
+            let shorthand = matches!(self.tokens[key_idx].kind, TokenKind::Identifier(_));
+            let key = match &self.tokens[key_idx].kind {
                 TokenKind::LeftBracket => {
                     let expr = self.assignment_allow_in()?;
                     self.expect(&TokenKind::RightBracket)?;
                     AssignmentTargetPropertyKey::Computed(expr)
                 }
                 TokenKind::Identifier(key) | TokenKind::String(key) => {
-                    AssignmentTargetPropertyKey::Literal(key)
+                    AssignmentTargetPropertyKey::Literal(key.clone())
                 }
                 TokenKind::Number(key) => {
+                    let key = key.clone();
                     self.reject_strict_legacy_numeric_literal(&key, key_span)?;
                     AssignmentTargetPropertyKey::Literal(crate::helpers::numeric_property_key(&key))
                 }
                 TokenKind::BigInt(key) => {
-                    AssignmentTargetPropertyKey::Literal(crate::helpers::bigint_property_key(&key))
+                    AssignmentTargetPropertyKey::Literal(crate::helpers::bigint_property_key(key))
                 }
-                kind => keyword_property_name(&kind)
+                kind => keyword_property_name(kind)
                     .map(str::to_owned)
                     .map(AssignmentTargetPropertyKey::Literal)
-                    .ok_or(ParseError::new(
-                        "expected assignment property name",
-                        key_span,
-                    ))?,
+                    .ok_or_else(|| {
+                        ParseError::new("expected assignment property name", key_span)
+                    })?,
             };
 
             let target = if self.match_kind(&TokenKind::Colon) {

@@ -85,9 +85,9 @@ impl Parser {
             VarKind::Let
         } else if let Some(using_kind) = self.using_declaration_kind() {
             if using_kind == VarKind::AwaitUsing {
-                self.advance(); // `await`
+                self.bump(); // `await`
             }
-            self.advance(); // `using`
+            self.bump(); // `using`
             using_kind
         } else {
             self.expect(&TokenKind::Const)?;
@@ -156,10 +156,10 @@ impl Parser {
         kind: VarKind,
     ) -> Result<BindingPattern, ParseError> {
         if kind == VarKind::Var && !self.strict && self.at(&TokenKind::Let) {
-            let token = self.advance();
+            let span = self.bump();
             return Ok(BindingPattern::Identifier {
                 name: "let".to_owned(),
-                span: token.span,
+                span,
             });
         }
         // `using`/`await using` bind only simple identifiers; array/object
@@ -184,15 +184,15 @@ impl Parser {
             return self.with_depth(Self::object_binding_pattern);
         }
 
-        let token = self.advance();
-        let TokenKind::Identifier(name) = token.kind else {
-            return Err(ParseError::new("expected binding identifier", token.span));
+        let (name, span) = {
+            let token = self.advance_ref();
+            let TokenKind::Identifier(name) = &token.kind else {
+                return Err(ParseError::new("expected binding identifier", token.span));
+            };
+            (name.clone(), token.span)
         };
-        self.validate_binding_identifier_name(&name, token.span)?;
-        Ok(BindingPattern::Identifier {
-            name,
-            span: token.span,
-        })
+        self.validate_binding_identifier_name(&name, span)?;
+        Ok(BindingPattern::Identifier { name, span })
     }
 
     /// Validates that `name` (its StringValue, so escaped spellings are caught)
@@ -280,7 +280,7 @@ impl Parser {
     }
 
     fn array_binding_pattern(&mut self) -> Result<BindingPattern, ParseError> {
-        let start = self.advance().span.start;
+        let start = self.bump().start;
         let mut elements = Vec::new();
         let mut rest = None;
         while !self.at(&TokenKind::RightBracket) {
@@ -309,7 +309,7 @@ impl Parser {
             let token = self.peek().expect("parser should always have eof token");
             return Err(ParseError::new("expected `RightBracket`", token.span));
         }
-        let end = self.advance().span.end;
+        let end = self.bump().end;
         Ok(BindingPattern::Array {
             elements,
             rest,
@@ -318,46 +318,47 @@ impl Parser {
     }
 
     fn object_binding_pattern(&mut self) -> Result<BindingPattern, ParseError> {
-        let start = self.advance().span.start;
+        let start = self.bump().start;
         let mut properties = Vec::new();
         let mut rest = None;
         while !self.at(&TokenKind::RightBrace) {
             if self.match_kind(&TokenKind::DotDotDot) {
-                let token = self.advance();
-                let TokenKind::Identifier(name) = token.kind else {
-                    return Err(ParseError::new(
-                        "expected rest binding identifier",
-                        token.span,
-                    ));
+                let (name, span) = {
+                    let token = self.advance_ref();
+                    let TokenKind::Identifier(name) = &token.kind else {
+                        return Err(ParseError::new(
+                            "expected rest binding identifier",
+                            token.span,
+                        ));
+                    };
+                    (name.clone(), token.span)
                 };
-                self.validate_binding_identifier_name(&name, token.span)?;
-                rest = Some(Box::new(BindingPattern::Identifier {
-                    name,
-                    span: token.span,
-                }));
+                self.validate_binding_identifier_name(&name, span)?;
+                rest = Some(Box::new(BindingPattern::Identifier { name, span }));
                 break;
             }
-            let key_token = self.advance();
-            let key_span = key_token.span;
-            let shorthand = matches!(key_token.kind, TokenKind::Identifier(_));
-            let key = match key_token.kind {
+            let key_idx = self.cursor;
+            let key_span = self.bump();
+            let shorthand = matches!(self.tokens[key_idx].kind, TokenKind::Identifier(_));
+            let key = match &self.tokens[key_idx].kind {
                 TokenKind::LeftBracket => {
                     let expr = self.assignment_allow_in()?;
                     self.expect(&TokenKind::RightBracket)?;
                     ObjectBindingPropertyKey::Computed(expr)
                 }
                 TokenKind::Identifier(key) | TokenKind::String(key) => {
-                    ObjectBindingPropertyKey::Literal(key)
+                    ObjectBindingPropertyKey::Literal(key.clone())
                 }
                 TokenKind::Number(key) => {
+                    let key = key.clone();
                     self.reject_strict_legacy_numeric_literal(&key, key_span)?;
                     ObjectBindingPropertyKey::Literal(crate::helpers::numeric_property_key(&key))
                 }
                 TokenKind::BigInt(key) => {
-                    ObjectBindingPropertyKey::Literal(crate::helpers::bigint_property_key(&key))
+                    ObjectBindingPropertyKey::Literal(crate::helpers::bigint_property_key(key))
                 }
                 kind => {
-                    if let Some(key) = crate::expression::keyword_property_name(&kind) {
+                    if let Some(key) = crate::expression::keyword_property_name(kind) {
                         ObjectBindingPropertyKey::Literal(key.to_owned())
                     } else {
                         return Err(ParseError::new("expected binding property name", key_span));
@@ -409,7 +410,7 @@ impl Parser {
             let token = self.peek().expect("parser should always have eof token");
             return Err(ParseError::new("expected `RightBrace`", token.span));
         }
-        let end = self.advance().span.end;
+        let end = self.bump().end;
         Ok(BindingPattern::Object {
             properties,
             rest,

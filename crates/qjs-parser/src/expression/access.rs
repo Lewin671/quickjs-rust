@@ -130,30 +130,28 @@ impl Parser {
     }
 
     fn finish_named_member(&mut self, object: Expr) -> Result<Expr, ParseError> {
-        let property_token = self.advance();
-        if let TokenKind::PrivateName(name) = &property_token.kind {
+        let idx = self.cursor;
+        let property_span = self.bump();
+        if let TokenKind::PrivateName(name) = &self.tokens[idx].kind {
             if matches!(&object, Expr::Super { .. }) {
                 return Err(ParseError::new(
                     "private names are not valid on `super` property access",
-                    Span::new(object.span().start, property_token.span.end),
+                    Span::new(object.span().start, property_span.end),
                 ));
             }
             let name = name.clone();
-            self.note_private_reference(&name, property_token.span);
-            let span = Span::new(object.span().start, property_token.span.end);
+            self.note_private_reference(&name, property_span);
+            let span = Span::new(object.span().start, property_span.end);
             return Ok(Expr::Member {
                 object: Box::new(object),
                 property: MemberProperty::Private(name),
                 span,
             });
         }
-        let Some(name) = property_name(property_token.kind) else {
-            return Err(ParseError::new(
-                "expected property name",
-                property_token.span,
-            ));
+        let Some(name) = property_name(&self.tokens[idx].kind) else {
+            return Err(ParseError::new("expected property name", property_span));
         };
-        let span = Span::new(object.span().start, property_token.span.end);
+        let span = Span::new(object.span().start, property_span.end);
         Ok(Expr::Member {
             object: Box::new(object),
             property: MemberProperty::Named(name),
@@ -209,17 +207,18 @@ impl Parser {
             });
         }
 
-        let property_token = self.advance();
-        if let TokenKind::PrivateName(name) = &property_token.kind {
+        let idx = self.cursor;
+        let property_span = self.bump();
+        if let TokenKind::PrivateName(name) = &self.tokens[idx].kind {
             if matches!(&object, Expr::Super { .. }) {
                 return Err(ParseError::new(
                     "private names are not valid on `super` property access",
-                    Span::new(object.span().start, property_token.span.end),
+                    Span::new(object.span().start, property_span.end),
                 ));
             }
             let name = name.clone();
-            self.note_private_reference(&name, property_token.span);
-            let span = Span::new(object.span().start, property_token.span.end);
+            self.note_private_reference(&name, property_span);
+            let span = Span::new(object.span().start, property_span.end);
             return Ok(Expr::OptionalMember {
                 object: Box::new(object),
                 property: MemberProperty::Private(name),
@@ -227,13 +226,13 @@ impl Parser {
             });
         }
 
-        let Some(name) = property_name(property_token.kind) else {
+        let Some(name) = property_name(&self.tokens[idx].kind) else {
             return Err(ParseError::new(
                 "expected optional property name",
-                property_token.span,
+                property_span,
             ));
         };
-        let span = Span::new(object.span().start, property_token.span.end);
+        let span = Span::new(object.span().start, property_span.end);
         Ok(Expr::OptionalMember {
             object: Box::new(object),
             property: MemberProperty::Named(name),

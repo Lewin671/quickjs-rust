@@ -54,7 +54,7 @@ impl Parser {
     }
 
     fn import_declaration(&mut self) -> Result<ImportDecl, ParseError> {
-        let start = self.advance().span.start; // consume `import`
+        let start = self.bump().start; // consume `import`
 
         // Side-effect import: `import "mod";`
         if let Some(source) = self.try_string_literal() {
@@ -121,7 +121,7 @@ impl Parser {
     /// Parses `* as ns`, returning the local name and its span (including the
     /// star).
     fn namespace_clause(&mut self) -> Result<(String, Span), ParseError> {
-        let start = self.advance().span.start; // consume `*`
+        let start = self.bump().start; // consume `*`
         self.expect_contextual("as")?;
         let (local, span) = self.binding_name()?;
         Ok((local, Span::new(start, span.end)))
@@ -162,11 +162,11 @@ impl Parser {
     }
 
     fn export_declaration(&mut self) -> Result<ExportDecl, ParseError> {
-        let start = self.advance().span.start; // consume `export`
+        let start = self.bump().start; // consume `export`
 
         // `export * ...` / `export * as ns from "m"`.
         if self.at(&TokenKind::Star) {
-            self.advance();
+            self.bump();
             let exported = if self.match_contextual_keyword("as") {
                 Some(self.module_export_name()?.0)
             } else {
@@ -230,9 +230,9 @@ impl Parser {
                 let stmt = self.statement()?;
                 return Ok(DefaultExport::Declaration(Box::new(stmt)));
             }
-            let async_token = self.advance();
+            let async_span = self.bump();
             self.expect(&TokenKind::Function)?;
-            let expr = self.function_expression_with_async(async_token.span.start, true)?;
+            let expr = self.function_expression_with_async(async_span.start, true)?;
             return Self::anonymous_default_function_export(expr);
         }
         if self.at(&TokenKind::Function) {
@@ -240,7 +240,7 @@ impl Parser {
                 let stmt = self.statement()?;
                 return Ok(DefaultExport::Declaration(Box::new(stmt)));
             }
-            let start = self.advance().span.start;
+            let start = self.bump().start;
             let expr = self.function_expression(start)?;
             return Self::anonymous_default_function_export(expr);
         }
@@ -316,20 +316,22 @@ impl Parser {
 
     /// Parses a `ModuleExportName`: an identifier name or a string literal.
     fn module_export_name(&mut self) -> Result<(ModuleExportName, Span), ParseError> {
-        let token = self.advance();
-        match token.kind {
-            TokenKind::Identifier(name) => Ok((ModuleExportName::Identifier(name), token.span)),
+        let token = self.advance_ref();
+        match &token.kind {
+            TokenKind::Identifier(name) => {
+                Ok((ModuleExportName::Identifier(name.clone()), token.span))
+            }
             TokenKind::String(value) => {
-                if !is_well_formed_module_export_name(&value) {
+                if !is_well_formed_module_export_name(value) {
                     return Err(ParseError::new(
                         "module export name string must be well-formed Unicode",
                         token.span,
                     ));
                 }
-                Ok((ModuleExportName::String(value), token.span))
+                Ok((ModuleExportName::String(value.clone()), token.span))
             }
             kind => {
-                if let Some(name) = crate::expression::keyword_property_name(&kind) {
+                if let Some(name) = crate::expression::keyword_property_name(kind) {
                     Ok((ModuleExportName::Identifier(name.to_owned()), token.span))
                 } else {
                     Err(ParseError::new(
@@ -343,12 +345,15 @@ impl Parser {
 
     /// Parses a plain binding identifier, returning the name and span.
     fn binding_name(&mut self) -> Result<(String, Span), ParseError> {
-        let token = self.advance();
-        let TokenKind::Identifier(name) = token.kind else {
-            return Err(ParseError::new("expected a binding identifier", token.span));
+        let (name, span) = {
+            let token = self.advance_ref();
+            let TokenKind::Identifier(name) = &token.kind else {
+                return Err(ParseError::new("expected a binding identifier", token.span));
+            };
+            (name.clone(), token.span)
         };
-        self.check_binding_identifier(&name, token.span)?;
-        Ok((name, token.span))
+        self.check_binding_identifier(&name, span)?;
+        Ok((name, span))
     }
 
     fn expect_contextual(&mut self, keyword: &str) -> Result<(), ParseError> {
@@ -368,7 +373,7 @@ impl Parser {
             if let TokenKind::String(value) = &token.kind {
                 let value = value.clone();
                 let span = token.span;
-                self.advance();
+                self.bump();
                 return Some(StringLiteral { value, span });
             }
         }
@@ -425,7 +430,7 @@ impl Parser {
         ) {
             return Ok((ImportAttributes::default(), false));
         }
-        self.advance(); // `with`
+        self.bump(); // `with`
         self.expect(&TokenKind::LeftBrace)?;
         if self.match_kind(&TokenKind::RightBrace) {
             return Ok((ImportAttributes::default(), true));
@@ -457,10 +462,10 @@ impl Parser {
     }
 
     fn attribute_key(&mut self) -> Result<String, ParseError> {
-        let token = self.advance();
-        match token.kind {
-            TokenKind::Identifier(name) if !token.had_escape => Ok(name),
-            TokenKind::String(value) => Ok(value),
+        let token = self.advance_ref();
+        match &token.kind {
+            TokenKind::Identifier(name) if !token.had_escape => Ok(name.clone()),
+            TokenKind::String(value) => Ok(value.clone()),
             _ => Err(ParseError::new(
                 "expected an import attribute key",
                 token.span,

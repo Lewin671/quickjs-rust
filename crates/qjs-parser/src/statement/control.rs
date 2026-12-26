@@ -126,29 +126,13 @@ fn is_labelled_function(stmt: &Stmt) -> Option<(&'static str, Span)> {
 }
 
 pub(super) fn disallowed_labelled_body(stmt: &Stmt, strict: bool) -> Option<(&'static str, Span)> {
+    if matches!(stmt, Stmt::Labelled { .. }) {
+        return None;
+    }
+    if let Some(r) = disallowed_declaration(stmt) {
+        return Some(r);
+    }
     match stmt {
-        Stmt::ClassDecl { span, .. } => Some(("class declarations", *span)),
-        Stmt::VarDecl {
-            kind: VarKind::Let | VarKind::Const | VarKind::Using | VarKind::AwaitUsing,
-            span,
-            ..
-        } => Some(("lexical declarations", *span)),
-        Stmt::FunctionDecl {
-            is_generator: true,
-            is_async: true,
-            span,
-            ..
-        } => Some(("async generator declarations", *span)),
-        Stmt::FunctionDecl {
-            is_async: true,
-            span,
-            ..
-        } => Some(("async function declarations", *span)),
-        Stmt::FunctionDecl {
-            is_generator: true,
-            span,
-            ..
-        } => Some(("generator declarations", *span)),
         Stmt::FunctionDecl {
             is_generator: false,
             is_async: false,
@@ -479,8 +463,7 @@ impl Parser {
         let is_await = if self.in_async
             && matches!(self.peek(), Some(token) if matches!(&token.kind, TokenKind::Identifier(name) if name == "await"))
         {
-            let await_token = self.advance();
-            Some(await_token.span)
+            Some(self.bump())
         } else {
             None
         };
@@ -499,12 +482,12 @@ impl Parser {
             let head_start = self.peek().map_or(start, |token| token.span.start);
             let (kind, is_let_token) = if let Some(using_kind) = for_head_using {
                 if using_kind == VarKind::AwaitUsing {
-                    self.advance(); // `await`
+                    self.bump(); // `await`
                 }
-                self.advance(); // `using`
+                self.bump(); // `using`
                 (using_kind, false)
             } else {
-                let kind_token = self.advance();
+                let kind_token = self.advance_ref();
                 let kind = var_kind(&kind_token.kind).expect("token should be declaration kind");
                 (kind, kind_token.kind == TokenKind::Let)
             };
@@ -922,7 +905,7 @@ impl Parser {
             return Ok(None);
         }
         let span = token.span;
-        self.advance();
+        self.bump();
         Ok(Some(BindingPattern::Identifier { name, span }))
     }
 
