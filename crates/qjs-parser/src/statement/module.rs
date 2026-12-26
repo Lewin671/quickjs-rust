@@ -362,7 +362,7 @@ impl Parser {
         } else {
             let token = self.peek().expect("parser should always have eof token");
             Err(ParseError::concat_parts(
-                &["expected `", &keyword, "`"],
+                &["expected `", keyword, "`"],
                 token.span,
             ))
         }
@@ -502,7 +502,7 @@ fn validate_import_bound_names(specifiers: &[ImportSpecifier]) -> Result<(), Par
         let (local, span) = import_local_name_and_span(specifier);
         if names.contains(&local) {
             return Err(ParseError::concat_parts(
-                &["duplicate import binding `", &local, "`"],
+                &["duplicate import binding `", local, "`"],
                 span,
             ));
         }
@@ -537,7 +537,7 @@ fn validate_module_exported_names(body: &[Stmt]) -> Result<(), ParseError> {
         for (candidate, span) in &exported_names[index + 1..] {
             if candidate == name {
                 return Err(ParseError::concat_parts(
-                    &["duplicate exported name `", &name, "`"],
+                    &["duplicate exported name `", name, "`"],
                     *span,
                 ));
             }
@@ -593,7 +593,7 @@ fn validate_module_local_export_bindings(body: &[Stmt]) -> Result<(), ParseError
                 return Err(ParseError::concat_parts(
                     &[
                         "exported binding `",
-                        &specifier.local.as_str(),
+                        specifier.local.as_str(),
                         "` is not declared in this module",
                     ],
                     specifier.span,
@@ -698,7 +698,7 @@ fn validate_module_top_level_declarations(body: &[Stmt]) -> Result<(), ParseErro
         for (candidate, span) in &lexical_names[index + 1..] {
             if candidate == name {
                 return Err(ParseError::concat_parts(
-                    &["duplicate lexical declaration `", &name, "`"],
+                    &["duplicate lexical declaration `", name, "`"],
                     *span,
                 ));
             }
@@ -711,7 +711,7 @@ fn validate_module_top_level_declarations(body: &[Stmt]) -> Result<(), ParseErro
                 return Err(ParseError::concat_parts(
                     &[
                         "declaration `",
-                        &var_name,
+                        var_name,
                         "` conflicts with a lexical declaration",
                     ],
                     *span,
@@ -726,7 +726,7 @@ fn validate_module_top_level_declarations(body: &[Stmt]) -> Result<(), ParseErro
             .any(|(candidate, _)| candidate == name)
         {
             return Err(ParseError::concat_parts(
-                &["duplicate lexical declaration `", &name, "`"],
+                &["duplicate lexical declaration `", name, "`"],
                 *span,
             ));
         }
@@ -736,7 +736,7 @@ fn validate_module_top_level_declarations(body: &[Stmt]) -> Result<(), ParseErro
             return Err(ParseError::concat_parts(
                 &[
                     "declaration `",
-                    &name,
+                    name,
                     "` conflicts with a lexical declaration",
                 ],
                 *span,

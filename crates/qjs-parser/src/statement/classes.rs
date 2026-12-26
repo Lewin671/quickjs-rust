@@ -73,7 +73,7 @@ impl Parser {
     fn validate_class_binding_name(&self, name: &str, span: Span) -> Result<(), ParseError> {
         if matches!(name, "let" | "static" | "yield") || is_strict_reserved_word(name) {
             return Err(ParseError::concat_parts(
-                &["`", &name, "` is not allowed as a class binding name"],
+                &["`", name, "` is not allowed as a class binding name"],
                 span,
             ));
         }
@@ -186,7 +186,7 @@ impl Parser {
                 );
             if !pair_allowed {
                 return Err(ParseError::concat_parts(
-                    &["duplicate private name `#", &name, "`"],
+                    &["duplicate private name `#", name, "`"],
                     span,
                 ));
             }
@@ -754,7 +754,7 @@ fn validate_static_block_declarations(body: &[Stmt]) -> Result<(), ParseError> {
                 return Err(ParseError::concat_parts(
                     &[
                         "duplicate lexical declaration `",
-                        &name,
+                        name,
                         "` in class static block",
                     ],
                     *span,
@@ -769,7 +769,7 @@ fn validate_static_block_declarations(body: &[Stmt]) -> Result<(), ParseError> {
                 return Err(ParseError::concat_parts(
                     &[
                         "var declaration `",
-                        &var_name,
+                        var_name,
                         "` conflicts with a lexical declaration in class static block",
                     ],
                     *span,
@@ -890,7 +890,7 @@ fn validate_static_block_labels(
         Stmt::Labelled { label, body, span } => {
             if context.label_visible(label) {
                 return Err(ParseError::concat_parts(
-                    &["duplicate label `", &label, "` in class static block"],
+                    &["duplicate label `", label, "` in class static block"],
                     *span,
                 ));
             }
@@ -907,7 +907,7 @@ fn validate_static_block_labels(
             if let Some(label) = label {
                 if !context.label_visible(label) {
                     return Err(ParseError::concat_parts(
-                        &["undefined break label `", &label, "` in class static block"],
+                        &["undefined break label `", label, "` in class static block"],
                         *span,
                     ));
                 }
@@ -925,7 +925,7 @@ fn validate_static_block_labels(
                     return Err(ParseError::concat_parts(
                         &[
                             "undefined continue label `",
-                            &label,
+                            label,
                             "` in class static block",
                         ],
                         *span,
@@ -961,7 +961,7 @@ fn validate_static_block_for_init(init: &Option<ForInit>) -> Result<(), ParseErr
                     return Err(ParseError::concat_parts(
                         &[
                             "duplicate lexical declaration `",
-                            &name,
+                            name,
                             "` in class static block",
                         ],
                         *span,

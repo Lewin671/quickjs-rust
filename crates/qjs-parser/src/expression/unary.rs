@@ -40,7 +40,7 @@ impl Parser {
                         return Err(ParseError::concat_parts(
                             &[
                                 "`",
-                                &name,
+                                name,
                                 "` may not be an assignment target in strict mode",
                             ],
                             *span,
@@ -157,7 +157,7 @@ impl Parser {
                     return Err(ParseError::concat_parts(
                         &[
                             "`",
-                            &name,
+                            name,
                             "` may not be an assignment target in strict mode",
                         ],
                         *span,
@@ -200,7 +200,7 @@ impl Parser {
             return Err(ParseError::concat_parts(
                 &[
                     "private name `#",
-                    &rhs,
+                    rhs,
                     "` is only valid on the left of `in` or as a member access",
                 ],
                 token.span,

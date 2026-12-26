@@ -103,7 +103,7 @@ impl Parser {
             return Err(ParseError::concat_parts(
                 &[
                     "`",
-                    &name,
+                    name,
                     "` may not be a destructuring target in strict mode",
                 ],
                 *span,
@@ -254,7 +254,7 @@ impl Parser {
         if crate::helpers::is_reserved_identifier_name(name) || matches!(name, "export" | "import")
         {
             return Err(ParseError::concat_parts(
-                &["`", &name, "` is a reserved word"],
+                &["`", name, "` is a reserved word"],
                 span,
             ));
         }
@@ -268,7 +268,7 @@ impl Parser {
             return Err(ParseError::concat_parts(
                 &[
                     "`",
-                    &name,
+                    name,
                     "` may not be a destructuring target in strict mode",
                 ],
                 span,
@@ -276,7 +276,7 @@ impl Parser {
         }
         if self.strict && (name == "let" || is_strict_assignment_reserved_word(name)) {
             return Err(ParseError::concat_parts(
-                &["`", &name, "` is a reserved word in strict mode"],
+                &["`", name, "` is a reserved word in strict mode"],
                 span,
             ));
         }

@@ -253,7 +253,7 @@ impl Parser {
         if let Some((description, span)) = control::disallowed_labelled_body(&body, self.strict) {
             return Err(ParseError::concat_parts(
                 &[
-                    &description,
+                    description,
                     " are not allowed as the body of a labelled statement",
                 ],
                 span,
@@ -417,7 +417,7 @@ fn validate_statement_list_declarations(
         for (candidate, span) in &lexical_names[index + 1..] {
             if candidate == name {
                 return Err(ParseError::concat_parts(
-                    &["duplicate lexical declaration `", &name, "`"],
+                    &["duplicate lexical declaration `", name, "`"],
                     *span,
                 ));
             }
@@ -430,7 +430,7 @@ fn validate_statement_list_declarations(
                 return Err(ParseError::concat_parts(
                     &[
                         "declaration `",
-                        &var_name,
+                        var_name,
                         "` conflicts with a lexical declaration",
                     ],
                     *span,
@@ -448,7 +448,7 @@ fn validate_statement_list_declarations(
             for (candidate, span) in &block_function_names[index + 1..] {
                 if candidate == name {
                     return Err(ParseError::concat_parts(
-                        &["duplicate lexical declaration `", &name, "`"],
+                        &["duplicate lexical declaration `", name, "`"],
                         *span,
                     ));
                 }
@@ -468,7 +468,7 @@ fn validate_statement_list_declarations(
             return Err(ParseError::concat_parts(
                 &[
                     "declaration `",
-                    &function_name,
+                    function_name,
                     "` conflicts with a lexical declaration",
                 ],
                 *span,
@@ -653,7 +653,7 @@ fn validate_statement_labels(stmt: &Stmt, context: &mut LabelContext) -> Result<
                 .any(|candidate| candidate == label)
             {
                 return Err(ParseError::concat_parts(
-                    &["duplicate label `", &label, "`"],
+                    &["duplicate label `", label, "`"],
                     *span,
                 ));
             }
@@ -678,7 +678,7 @@ fn validate_statement_labels(stmt: &Stmt, context: &mut LabelContext) -> Result<
             .any(|candidate| candidate == label) =>
         {
             return Err(ParseError::concat_parts(
-                &["undefined break label `", &label, "`"],
+                &["undefined break label `", label, "`"],
                 *span,
             ));
         }
@@ -693,7 +693,7 @@ fn validate_statement_labels(stmt: &Stmt, context: &mut LabelContext) -> Result<
                     .any(|candidate| candidate == label) =>
             {
                 return Err(ParseError::concat_parts(
-                    &["undefined continue label `", &label, "`"],
+                    &["undefined continue label `", label, "`"],
                     *span,
                 ));
             }

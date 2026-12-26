@@ -205,7 +205,7 @@ impl Parser {
     ) -> Result<(), ParseError> {
         if crate::helpers::is_reserved_identifier_name(name) {
             return Err(ParseError::concat_parts(
-                &["`", &name, "` is a reserved word"],
+                &["`", name, "` is a reserved word"],
                 span,
             ));
         }
@@ -215,7 +215,7 @@ impl Parser {
         // `import(...)`/`import.meta` contextual forms, which never reach here.
         if matches!(name, "import" | "export") {
             return Err(ParseError::concat_parts(
-                &["`", &name, "` is a reserved word"],
+                &["`", name, "` is a reserved word"],
                 span,
             ));
         }
@@ -244,7 +244,7 @@ impl Parser {
         // for both plain and escaped forms.
         if self.strict && crate::statement::functions::is_strict_reserved_word(name) {
             return Err(ParseError::concat_parts(
-                &["`", &name, "` is a reserved word in strict mode"],
+                &["`", name, "` is a reserved word in strict mode"],
                 span,
             ));
         }
@@ -252,7 +252,7 @@ impl Parser {
             return Err(ParseError::concat_parts(
                 &[
                     "`",
-                    &name,
+                    name,
                     "` cannot be used as a binding name in strict mode",
                 ],
                 span,

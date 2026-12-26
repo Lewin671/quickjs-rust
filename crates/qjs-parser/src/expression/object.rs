@@ -242,19 +242,19 @@ impl Parser {
         }
         if self.strict && crate::statement::is_strict_reserved_word(name) {
             return Err(ParseError::concat_parts(
-                &["`", &name, "` is a reserved word in strict mode"],
+                &["`", name, "` is a reserved word in strict mode"],
                 span,
             ));
         }
         if (self.in_async || self.in_static_block) && name == "await" {
             return Err(ParseError::concat_parts(
-                &["`", &name, "` is not allowed as an identifier here"],
+                &["`", name, "` is not allowed as an identifier here"],
                 span,
             ));
         }
         if self.in_static_block && matches!(name, "arguments" | "yield") {
             return Err(ParseError::concat_parts(
-                &["`", &name, "` is not allowed in a class static block"],
+                &["`", name, "` is not allowed in a class static block"],
                 span,
             ));
         }

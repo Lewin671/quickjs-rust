@@ -86,13 +86,13 @@ impl Parser {
         {
             if matches!(name.as_str(), "eval" | "arguments") {
                 return Err(ParseError::concat_parts(
-                    &["`", &name, "` may not be assigned in strict mode"],
+                    &["`", name, "` may not be assigned in strict mode"],
                     *span,
                 ));
             }
             if crate::statement::is_strict_reserved_word(name) {
                 return Err(ParseError::concat_parts(
-                    &["`", &name, "` is a reserved word in strict mode"],
+                    &["`", name, "` is a reserved word in strict mode"],
                     *span,
                 ));
             }

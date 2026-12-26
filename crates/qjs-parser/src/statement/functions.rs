@@ -326,7 +326,7 @@ impl Parser {
     ) -> Result<(), ParseError> {
         if crate::helpers::is_reserved_identifier_name(name) {
             return Err(ParseError::concat_parts(
-                &["`", &name, "` is a reserved word"],
+                &["`", name, "` is a reserved word"],
                 span,
             ));
         }
@@ -334,7 +334,7 @@ impl Parser {
             return Err(ParseError::concat_parts(
                 &[
                     "`",
-                    &name,
+                    name,
                     "` may not be used as a binding name in strict mode",
                 ],
                 span,
@@ -354,7 +354,7 @@ impl Parser {
         }
         if self.strict && is_strict_reserved_word(name) {
             return Err(ParseError::concat_parts(
-                &["`", &name, "` is a reserved word in strict mode"],
+                &["`", name, "` is a reserved word in strict mode"],
                 span,
             ));
         }
@@ -421,7 +421,7 @@ fn reject_strict_function_name(
         return Err(crate::ParseError::concat_parts(
             &[
                 "`",
-                &name,
+                name,
                 "` may not be used as a function name in strict mode",
             ],
             qjs_ast::Span::new(span_start, span_start),

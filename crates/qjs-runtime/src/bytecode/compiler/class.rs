@@ -328,13 +328,15 @@ fn compile_member_key(key: &ClassMemberKey) -> (ClassMemberKeyDef, Option<JsStri
 /// name (a literal or private key), an anonymous function/class initializer
 /// takes that name via NamedEvaluation; computed-key fields keep the empty
 /// name.
+type CapturedLexical<'a> = (&'a str, &'a str, bool);
+
 impl Compiler {
     #[inline(never)]
     fn compile_with_class_captures(
         &self,
         class_name: Option<&str>,
         local_names: &[String],
-        compile: &mut dyn FnMut(&[(&str, &str, bool)]) -> Result<Bytecode, RuntimeError>,
+        compile: &mut dyn FnMut(&[CapturedLexical<'_>]) -> Result<Bytecode, RuntimeError>,
     ) -> Result<(Bytecode, Vec<(String, usize)>), RuntimeError> {
         let mut bytecode = compile(&[])?;
         let mut lexical_captures = self.active_lexical_captures(&bytecode, local_names, None);

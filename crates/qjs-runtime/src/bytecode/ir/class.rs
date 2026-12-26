@@ -166,6 +166,8 @@ impl ClassPrivateElementDef {
     }
 }
 
+type LexicalCaptureEntry = (String, usize);
+
 impl ClassDefinition {
     /// Visits each nested `Bytecode` (and its lexical capture list) once with
     /// unique ownership (`strong_count == 1`).
@@ -179,7 +181,7 @@ impl ClassDefinition {
     #[inline(never)]
     pub(in crate::bytecode) fn visit_child_bytecodes_mut(
         &mut self,
-        visit: &mut dyn FnMut(&mut Rc<Bytecode>, &[(String, usize)]),
+        visit: &mut dyn FnMut(&mut Rc<Bytecode>, &[LexicalCaptureEntry]),
     ) {
         visit(
             &mut self.constructor.bytecode,

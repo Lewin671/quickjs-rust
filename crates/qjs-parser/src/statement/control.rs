@@ -46,7 +46,7 @@ fn validate_catch_parameter(param: &BindingPattern, body: &[Stmt]) -> Result<(),
         for (candidate, span) in &bound[index + 1..] {
             if candidate == name {
                 return Err(ParseError::concat_parts(
-                    &["duplicate catch parameter binding `", &name, "`"],
+                    &["duplicate catch parameter binding `", name, "`"],
                     *span,
                 ));
             }
@@ -80,7 +80,7 @@ fn validate_catch_parameter(param: &BindingPattern, body: &[Stmt]) -> Result<(),
             return Err(ParseError::concat_parts(
                 &[
                     "catch parameter `",
-                    &name,
+                    name,
                     "` conflicts with a lexical declaration",
                 ],
                 *span,
@@ -146,7 +146,7 @@ pub(super) fn disallowed_labelled_body(stmt: &Stmt, strict: bool) -> Option<(&'s
 fn check_iteration_body(stmt: &Stmt, context: &str) -> Result<(), ParseError> {
     if let Some((description, span)) = disallowed_iteration_body(stmt) {
         return Err(ParseError::concat_parts(
-            &[&description, " are not allowed as the body of ", &context],
+            &[description, " are not allowed as the body of ", context],
             span,
         ));
     }
@@ -377,7 +377,7 @@ impl Parser {
         let consequent = self.statement()?;
         if let Some((desc, span)) = disallowed_if_body(&consequent, self.strict) {
             return Err(ParseError::concat_parts(
-                &[&desc, " are not allowed as the body of an if statement"],
+                &[desc, " are not allowed as the body of an if statement"],
                 span,
             ));
         }
@@ -385,7 +385,7 @@ impl Parser {
             let alt = self.statement()?;
             if let Some((desc, span)) = disallowed_if_body(&alt, self.strict) {
                 return Err(ParseError::concat_parts(
-                    &[&desc, " are not allowed as the body of an else clause"],
+                    &[desc, " are not allowed as the body of an else clause"],
                     span,
                 ));
             }
@@ -669,7 +669,7 @@ impl Parser {
         let body = self.statement()?;
         if let Some((desc, span)) = disallowed_iteration_body(&body) {
             return Err(ParseError::concat_parts(
-                &[&desc, " are not allowed as the body of a with statement"],
+                &[desc, " are not allowed as the body of a with statement"],
                 span,
             ));
         }
@@ -985,7 +985,7 @@ fn reject_for_of_lhs_keyword(
         return Err(ParseError::concat_parts(
             &[
                 "`",
-                &keyword,
+                keyword,
                 "` is not allowed as the left-hand side of a `for-of` loop",
             ],
             *span,
@@ -1034,7 +1034,7 @@ fn validate_lexical_for_head_bound_names(
         for (candidate, span) in &bound_names[index + 1..] {
             if candidate == name {
                 return Err(ParseError::concat_parts(
-                    &["duplicate ", &loop_kind, " binding `", &name, "`"],
+                    &["duplicate ", loop_kind, " binding `", name, "`"],
                     *span,
                 ));
             }
@@ -1046,7 +1046,7 @@ fn validate_lexical_for_head_bound_names(
             if &var_name == name {
                 return Err(ParseError::concat_parts(
                     &[
-                        &loop_kind,
+                        loop_kind,
                         " body declaration `",
                         &var_name,
                         "` conflicts with lexical head",
