@@ -293,16 +293,20 @@ fn collect_cycles_and_sweep_inner(
             gc.set_orphaned(true);
             gc.debt_threshold.set(compute_next_debt_threshold(0));
             gc.retained_live_estimate.set(0);
-            gc.sync_live_threshold
-                .set(compute_next_sync_live_threshold(0));
+            let (next_sync, next_streak) =
+                compute_next_sync_live_threshold(0, 0, gc.sync_live_threshold.get(), 0);
+            gc.sync_live_threshold.set(next_sync);
+            gc.low_yield_sync_sweeps.set(next_streak);
             group.prune_dead_realms();
             drop(_busy_guard);
             return 0;
         }
         gc.debt_threshold.set(compute_next_debt_threshold(0));
         gc.retained_live_estimate.set(0);
-        gc.sync_live_threshold
-            .set(compute_next_sync_live_threshold(0));
+        let (next_sync, next_streak) =
+            compute_next_sync_live_threshold(0, 0, gc.sync_live_threshold.get(), 0);
+        gc.sync_live_threshold.set(next_sync);
+        gc.low_yield_sync_sweeps.set(next_streak);
         group.prune_dead_realms();
     } else {
         let initial_cap = primary_seeds.len().saturating_mul(2);
@@ -586,8 +590,14 @@ fn collect_cycles_and_sweep_inner(
             live_primary_score
         };
         gc.retained_live_estimate.set(surviving_bucket_score);
-        gc.sync_live_threshold
-            .set(compute_next_sync_live_threshold(surviving_bucket_score));
+        let (next_sync, next_streak) = compute_next_sync_live_threshold(
+            live_primary_score,
+            surviving_bucket_score,
+            gc.sync_live_threshold.get(),
+            gc.low_yield_sync_sweeps.get(),
+        );
+        gc.sync_live_threshold.set(next_sync);
+        gc.low_yield_sync_sweeps.set(next_streak);
 
         // Sweep any cached layouts whose last receiver was part of a reclaimed cycle,
         // and prune dead realm entries from the communicating-realm registry.

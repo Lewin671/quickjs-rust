@@ -26,7 +26,7 @@ pub(crate) const AUTO_GC_MIN_DEBT_THRESHOLD: usize = 32_768;
 /// observes still-alive weak entries (so short-lived acyclic objects reclaimed
 /// by `Rc` never inflate it) and reset to the exact post-GC live bucket score
 /// after every collection.
-pub(crate) const SYNC_GC_MIN_LIVE_THRESHOLD: usize = 147_456;
+pub(crate) const SYNC_GC_MIN_LIVE_THRESHOLD: usize = 155_648;
 /// Each non-first realm adds `CHILD_REALM_DEBT` (`4_096`) to allocation debt, so
 /// `$262.createRealm`-heavy runs trigger a full GC roughly every 8 realms at
 /// quiescent boundaries (`32_768 / 4_096 = 8`).
@@ -34,13 +34,13 @@ const CHILD_REALM_DEBT: usize = 4_096;
 pub(super) const INITIAL_PRUNE_THRESHOLD: usize = 4_096;
 
 /// Weighted retention pressure for a primary bucket's live entry count:
-/// - `Function` closures retain `FunctionData` + `upvalues` + `BindingCell`s +
-///   `ScopeLease`s + `ActivationContext`/`CreationContext` (~8× heap/cycle-graph
-///   weight per entry).
+/// - `Function` closures retain `FunctionData` + upvalues + shared scope cells
+///   (~2× an ordinary `ObjectRef`).
 /// - `Object`/`Map`/`Set`/`Proxy` entries carry weight 1 (pure primitive leaf
 ///   `ObjectRef`s are already excluded from `gc.objects`).
 /// - `Array` entries carry weight 1/2 (small primitive tuple arrays such as
-///   `[a, b]` still register in `gc.arrays` and carry lower per-entry weight).
+///   `[a, b]` and AST/row arrays still register in `gc.arrays` and carry lower
+///   per-entry weight).
 #[inline(always)]
 pub(super) const fn weighted_live_score(live: usize, shift_left: u32, shift_right: u32) -> usize {
     (live.saturating_mul(1usize << shift_left)) >> shift_right
@@ -48,7 +48,7 @@ pub(super) const fn weighted_live_score(live: usize, shift_left: u32, shift_righ
 
 pub(super) const WEIGHT_OBJECT: (u32, u32) = (0, 0);
 pub(super) const WEIGHT_ARRAY: (u32, u32) = (0, 1);
-pub(super) const WEIGHT_FUNCTION: (u32, u32) = (3, 0);
+pub(super) const WEIGHT_FUNCTION: (u32, u32) = (1, 0);
 pub(super) const WEIGHT_CONTAINER: (u32, u32) = (0, 0);
 
 #[inline]
@@ -58,11 +58,44 @@ pub(crate) fn compute_next_debt_threshold(surviving_tracked: usize) -> usize {
         .max(AUTO_GC_MIN_DEBT_THRESHOLD)
 }
 
+/// Computes the next synchronous safepoint live-score threshold and updated
+/// consecutive low-yield streak after a cycle collection.
+///
+/// When a sweep reclaims `< 10%` of the pre-collection weighted live score
+/// (`surviving_score * 10 > pre_score * 9`), backs off aggressively (`3×` live
+/// / `2×` previous threshold on the first low-yield sweep, `4×` on consecutive
+/// low-yield sweeps) so large live heaps amortize scans instead of running
+/// repeated futile sweeps. Reclaiming `>= 10%` resets the streak to `0` and
+/// returns to `max(surviving * 2, SYNC_GC_MIN_LIVE_THRESHOLD)`.
 #[inline]
-pub(crate) fn compute_next_sync_live_threshold(surviving_registered: usize) -> usize {
-    surviving_registered
-        .saturating_mul(2)
-        .max(SYNC_GC_MIN_LIVE_THRESHOLD)
+pub(crate) fn compute_next_sync_live_threshold(
+    pre_score: usize,
+    surviving_score: usize,
+    prev_threshold: usize,
+    low_yield_streak: u8,
+) -> (usize, u8) {
+    let low_yield =
+        pre_score > 0 && surviving_score.saturating_mul(10) > pre_score.saturating_mul(9);
+    if low_yield {
+        let next_streak = low_yield_streak.saturating_add(1).min(4);
+        let next_threshold = if next_streak == 1 {
+            surviving_score
+                .saturating_mul(3)
+                .max(prev_threshold.saturating_mul(2))
+                .max(SYNC_GC_MIN_LIVE_THRESHOLD)
+        } else {
+            surviving_score
+                .saturating_mul(4)
+                .max(prev_threshold.saturating_mul(4))
+                .max(SYNC_GC_MIN_LIVE_THRESHOLD)
+        };
+        (next_threshold, next_streak)
+    } else {
+        let next_threshold = surviving_score
+            .saturating_mul(2)
+            .max(SYNC_GC_MIN_LIVE_THRESHOLD);
+        (next_threshold, 0)
+    }
 }
 
 pub(super) struct WeakBucket<W> {
@@ -173,6 +206,7 @@ pub(crate) struct GcWeakLists {
     pub(super) debt_threshold: Cell<usize>,
     pub(super) retained_live_estimate: Cell<usize>,
     pub(super) sync_live_threshold: Cell<usize>,
+    pub(super) low_yield_sync_sweeps: Cell<u8>,
     #[cfg(test)]
     pub(super) normal_collections: Cell<usize>,
     #[cfg(test)]
@@ -202,6 +236,7 @@ impl Default for GcWeakLists {
             debt_threshold: Cell::new(AUTO_GC_MIN_DEBT_THRESHOLD),
             retained_live_estimate: Cell::new(0),
             sync_live_threshold: Cell::new(SYNC_GC_MIN_LIVE_THRESHOLD),
+            low_yield_sync_sweeps: Cell::new(0),
             #[cfg(test)]
             normal_collections: Cell::new(0),
             #[cfg(test)]
@@ -504,5 +539,91 @@ pub(super) struct BusyGuard<'a>(pub(super) &'a Cell<bool>);
 impl Drop for BusyGuard<'_> {
     fn drop(&mut self) {
         self.0.set(false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sync_live_threshold_backs_off_on_low_yield_and_resets_on_reclaim() {
+        let floor = SYNC_GC_MIN_LIVE_THRESHOLD;
+
+        // Empty heap stays at floor with zero streak.
+        assert_eq!(compute_next_sync_live_threshold(0, 0, floor, 2), (floor, 0));
+
+        // First low-yield sweep (< 10% reclaimed): max(surviving * 3, prev * 2, floor).
+        let (t1, s1) = compute_next_sync_live_threshold(200_000, 190_000, floor, 0);
+        assert_eq!(s1, 1);
+        assert_eq!(t1, 570_000);
+
+        // Second consecutive low-yield sweep: max(surviving * 4, prev * 4, floor).
+        let (t2, s2) = compute_next_sync_live_threshold(580_000, 550_000, t1, s1);
+        assert_eq!(s2, 2);
+        assert_eq!(t2, 2_280_000);
+
+        // Consecutive low-yield streak caps at 4 while threshold keeps backing off 4×.
+        let (t3, s3) = compute_next_sync_live_threshold(2_300_000, 2_200_000, t2, 4);
+        assert_eq!(s3, 4);
+        assert_eq!(t3, 9_120_000);
+
+        // Exactly 10% reclaimed (surv * 10 == pre * 9) is NOT low yield: resets streak.
+        let (t_ok, s_ok) = compute_next_sync_live_threshold(200_000, 180_000, t2, s2);
+        assert_eq!(s_ok, 0);
+        assert_eq!(t_ok, 360_000);
+
+        // High-yield cyclic reclaim resets streak and returns threshold to floor.
+        let (t_hi, s_hi) = compute_next_sync_live_threshold(200_000, 20_000, t2, s2);
+        assert_eq!(s_hi, 0);
+        assert_eq!(t_hi, floor);
+    }
+
+    #[test]
+    fn sync_gc_live_heap_low_yield_backoff_end_to_end() {
+        let rt = crate::Runtime::new();
+        let realm = rt.main_realm();
+        let atoms = realm.raw_realm_for_test().atoms().clone();
+
+        // Keep a live graph (non-garbage) pinned in a global array.
+        realm
+            .eval(
+                r#"
+                var __liveHold = [];
+                for (let i = 0; i < 2000; i++) {
+                    let o = { id: i };
+                    o.self = o;
+                    __liveHold.push(o);
+                }
+                "#,
+            )
+            .unwrap();
+
+        // First low-yield collection backs off `sync_live_threshold` >= 2× floor.
+        let reclaimed1 = rt.collect_garbage();
+        assert_eq!(reclaimed1, 0);
+        let t1 = atoms.gc().sync_live_threshold();
+        assert!(
+            t1 >= SYNC_GC_MIN_LIVE_THRESHOLD * 2,
+            "expected first low-yield sweep to back off threshold, got {t1}"
+        );
+
+        // Second consecutive low-yield collection backs off 4× further.
+        let reclaimed2 = rt.collect_garbage();
+        assert_eq!(reclaimed2, 0);
+        let t2 = atoms.gc().sync_live_threshold();
+        assert!(
+            t2 >= t1 * 4,
+            "expected second consecutive low-yield sweep to back off 4x ({t1} -> {t2})"
+        );
+
+        // Releasing the cyclic graph produces a high-yield sweep that resets back to floor.
+        realm.eval("__liveHold = null;").unwrap();
+        let reclaimed3 = rt.collect_garbage();
+        assert!(
+            reclaimed3 >= 2000,
+            "expected cyclic graph reclaimed, got {reclaimed3}"
+        );
+        assert_eq!(atoms.gc().sync_live_threshold(), SYNC_GC_MIN_LIVE_THRESHOLD);
     }
 }
