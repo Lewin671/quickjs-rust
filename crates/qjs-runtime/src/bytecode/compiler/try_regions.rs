@@ -148,23 +148,18 @@ impl RegionPlan {
             .iter()
             .enumerate()
             .filter_map(|(enter, op)| {
-                let Op::EnterTry {
-                    catch,
-                    finally,
-                    end,
-                } = op
-                else {
+                let Op::EnterTry(try_op) = op else {
                     return None;
                 };
                 Some(Region {
                     enter,
-                    end: *end,
-                    catch: *catch,
-                    finalizer: finally.map(|finally| Exit::Finalizer {
+                    end: try_op.end,
+                    catch: try_op.catch,
+                    finalizer: try_op.finally.map(|finally| Exit::Finalizer {
                         target: finally.target,
                         completion: finally.completion,
                     }),
-                    end_finally: finally.and_then(|finally| {
+                    end_finally: try_op.finally.and_then(|finally| {
                         end_finally
                             .iter()
                             .find(|&&(c, _)| c == finally.completion)
@@ -233,7 +228,7 @@ impl RegionPlan {
             let top = stack.last().copied().unwrap_or(NO_SPAN);
             before[pc] = top;
             match &code[pc] {
-                Op::EnterTry { .. } => {
+                Op::EnterTry(_) => {
                     let handler = regions
                         .binary_search_by_key(&pc, |region| region.enter)
                         .expect("EnterTry pc registered in regions");
@@ -410,19 +405,19 @@ fn sort_completion_kinds(slice: &mut [CompletionKind]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bytecode::ir::Finalizer;
+    use crate::bytecode::ir::{EnterTryOp, Finalizer};
 
     const SLOTS: CompletionSlots = CompletionSlots(0);
 
     fn enter(catch: Option<usize>, finally: Option<usize>, end: usize) -> Op {
-        Op::EnterTry {
+        Op::EnterTry(Box::new(EnterTryOp {
             catch,
             finally: finally.map(|target| Finalizer {
                 target,
                 completion: SLOTS,
             }),
             end,
-        }
+        }))
     }
 
     fn through(target: usize) -> Exit {

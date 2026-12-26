@@ -12,7 +12,9 @@ use qjs_ast::{AssignmentOp, AssignmentTarget, Expr, Literal, UpdateOp};
 use crate::{RuntimeError, Value};
 
 use crate::bytecode::compiler::Compiler;
-use crate::bytecode::ir::{NamedPropertyCache, Op, PropertyNameId};
+use crate::bytecode::ir::{
+    AppendStringGlobalOp, NamedPropertyCache, Op, PropertyNameId, WithIdentOp,
+};
 use crate::bytecode::util::{
     assignment_binary_op, parse_number_literal, super_private_error, unsupported_target,
 };
@@ -81,21 +83,22 @@ impl Compiler {
                 let slot = self.resolve_local_slot(name);
                 if self.identifier_needs_with_resolution(slot) {
                     let object_slot = self.temp_local("with_assignment_object");
-                    self.emit(Op::ResolveIdentWith {
+                    self.emit(Op::ResolveIdentWith(Box::new(WithIdentOp {
                         name: name.clone(),
                         slot,
                         object_slot,
-                    });
+                        is_strict: false,
+                    })));
                     self.compile_assign_rhs(value, name, *parenthesized)?;
                     if produce_value {
                         self.emit(Op::Dup);
                     }
-                    self.emit(Op::StoreResolvedIdentWith {
+                    self.emit(Op::StoreResolvedIdentWith(Box::new(WithIdentOp {
                         name: name.clone(),
                         slot,
                         object_slot,
                         is_strict: self.strict,
-                    });
+                    })));
                     return Ok(());
                 }
                 let reference = self.begin_reference(name);
@@ -308,12 +311,14 @@ impl Compiler {
                         discard: !produce_value,
                     });
                 } else {
-                    self.emit(Op::AppendStringLiteralGlobal {
-                        name: name.clone(),
-                        value: crate::JsString::from_lexer_wtf16(value),
-                        is_strict: self.strict,
-                        discard: !produce_value,
-                    });
+                    self.emit(Op::AppendStringLiteralGlobal(Box::new(
+                        AppendStringGlobalOp {
+                            name: name.clone(),
+                            value: crate::JsString::from_lexer_wtf16(value),
+                            is_strict: self.strict,
+                            discard: !produce_value,
+                        },
+                    )));
                 }
                 if let Some(reference) = reference {
                     let pc = self.code.len() - 1;
@@ -397,18 +402,19 @@ impl Compiler {
         resolved_with_object_slot: Option<usize>,
     ) {
         if let Some(object_slot) = resolved_with_object_slot {
-            self.emit(Op::LoadResolvedIdentWith {
+            self.emit(Op::LoadResolvedIdentWith(Box::new(WithIdentOp {
                 name: name.to_owned(),
                 slot,
                 object_slot,
                 is_strict: self.strict,
-            });
+            })));
         } else if self.identifier_needs_with_resolution(slot) {
-            self.emit(Op::LoadIdentWith {
+            self.emit(Op::LoadIdentWith(Box::new(WithIdentOp {
                 name: name.to_owned(),
                 slot,
+                object_slot: 0,
                 is_strict: self.strict,
-            });
+            })));
         } else if let Some(slot) = slot {
             self.emit(Op::LoadLocal(slot));
         } else {
@@ -421,11 +427,12 @@ impl Compiler {
             return None;
         }
         let object_slot = self.temp_local("with_assignment_object");
-        self.emit(Op::ResolveIdentWith {
+        self.emit(Op::ResolveIdentWith(Box::new(WithIdentOp {
             name: name.to_owned(),
             slot,
             object_slot,
-        });
+            is_strict: false,
+        })));
         Some(object_slot)
     }
 
@@ -436,18 +443,19 @@ impl Compiler {
         resolved_with_object_slot: Option<usize>,
     ) {
         if let Some(object_slot) = resolved_with_object_slot {
-            self.emit(Op::StoreResolvedIdentWith {
+            self.emit(Op::StoreResolvedIdentWith(Box::new(WithIdentOp {
                 name: name.to_owned(),
                 slot,
                 object_slot,
                 is_strict: self.strict,
-            });
+            })));
         } else if self.identifier_needs_with_resolution(slot) {
-            self.emit(Op::StoreIdentWith {
+            self.emit(Op::StoreIdentWith(Box::new(WithIdentOp {
                 name: name.to_owned(),
                 slot,
+                object_slot: 0,
                 is_strict: self.strict,
-            });
+            })));
         } else {
             self.emit_store_unresolved_identifier(name, slot);
         }
@@ -463,13 +471,13 @@ impl Compiler {
         } else if self.strict {
             self.emit(Op::StoreGlobalStrict(name.to_owned()));
         } else if self.global_scope && self.global_hoisted.contains(name) {
-            let slot = self.assignment_slot(name);
+            let slot = self.assignment_slot(name) as u32;
             self.emit(Op::StoreGlobalSloppy {
                 slot,
                 name: name.to_owned(),
             });
         } else {
-            let slot = self.assignment_slot(name);
+            let slot = self.assignment_slot(name) as u32;
             self.emit(Op::StoreLocalOrGlobalSloppy {
                 slot,
                 name: name.to_owned(),
@@ -882,10 +890,12 @@ impl Compiler {
                 let reference_slot = self.resolve_local_slot(name);
                 let load_slot = self.resolve_identifier_load_slot(name);
                 if self.identifier_needs_with_resolution(reference_slot) {
-                    self.emit(Op::TypeofIdentWith {
+                    self.emit(Op::TypeofIdentWith(Box::new(WithIdentOp {
                         name: name.clone(),
                         slot: load_slot,
-                    });
+                        object_slot: 0,
+                        is_strict: false,
+                    })));
                     return Ok(());
                 } else if let Some(slot) = load_slot {
                     self.emit(Op::LoadLocal(slot));

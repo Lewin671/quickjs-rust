@@ -65,6 +65,60 @@ pub(super) fn decode_index_receiver(encoded: usize) -> (usize, Option<usize>) {
     }
 }
 
+/// Boxed payload for [`Op::NewFunction`] to keep [`Op`] compact (`<= 32 B`).
+#[derive(Clone, Debug)]
+pub(super) struct NewFunctionOp {
+    pub(super) name: Option<JsString>,
+    pub(super) has_name_binding: bool,
+    pub(super) params: Rc<FunctionParams>,
+    pub(super) local_names: Rc<Vec<String>>,
+    pub(super) lexical_captures: Vec<(String, usize)>,
+    pub(super) bytecode: Rc<Bytecode>,
+    pub(super) constructable: bool,
+    pub(super) is_strict: bool,
+    pub(super) lexical_this: bool,
+    pub(super) lexical_arguments: bool,
+    pub(super) is_generator: bool,
+    pub(super) is_async: bool,
+    /// The function's original source text (for `Function.prototype
+    /// .toString`), or `None` to fall back to the `[native code]` form.
+    pub(super) source_text: Option<JsString>,
+}
+
+/// Boxed payload for [`Op::NewTemplateObject`] to keep [`Op`] compact.
+#[derive(Clone, Debug)]
+pub(super) struct NewTemplateObjectOp {
+    pub(super) site: usize,
+    pub(super) cooked: Vec<Option<JsString>>,
+    pub(super) raw: Vec<JsString>,
+}
+
+/// Boxed payload for [`Op::EnterTry`] to keep [`Op`] compact.
+#[derive(Clone, Debug)]
+pub(super) struct EnterTryOp {
+    pub(super) catch: Option<usize>,
+    pub(super) finally: Option<Finalizer>,
+    pub(super) end: usize,
+}
+
+/// Boxed payload for [`Op::AppendStringLiteralGlobal`] to keep [`Op`] compact.
+#[derive(Clone, Debug)]
+pub(super) struct AppendStringGlobalOp {
+    pub(super) name: String,
+    pub(super) value: JsString,
+    pub(super) is_strict: bool,
+    pub(super) discard: bool,
+}
+
+/// Boxed payload shared by the cold `with`-scoped identifier [`Op`] variants.
+#[derive(Clone, Debug)]
+pub(super) struct WithIdentOp {
+    pub(super) name: String,
+    pub(super) slot: Option<usize>,
+    pub(super) object_slot: usize,
+    pub(super) is_strict: bool,
+}
+
 #[derive(Clone, Debug)]
 pub(super) enum Op {
     LoadConst(usize),
@@ -82,12 +136,7 @@ pub(super) enum Op {
         /// temporary is what lets the next append reuse the buffer in place.
         discard: bool,
     },
-    AppendStringLiteralGlobal {
-        name: String,
-        value: JsString,
-        is_strict: bool,
-        discard: bool,
-    },
+    AppendStringLiteralGlobal(Box<AppendStringGlobalOp>),
     StoreLocal(usize),
     AssignLocal(usize),
     ClearLocal(usize),
@@ -95,11 +144,11 @@ pub(super) enum Op {
     LoadGlobal(String),
     StoreGlobalStrict(String),
     StoreGlobalSloppy {
-        slot: usize,
+        slot: u32,
         name: String,
     },
     StoreLocalOrGlobalSloppy {
-        slot: usize,
+        slot: u32,
         name: String,
     },
     TypeofGlobal(String),
@@ -112,51 +161,22 @@ pub(super) enum Op {
     /// Loads an identifier from inside a `with` body: consults the with-object
     /// stack (honoring `Symbol.unscopables` and the prototype chain) first, then
     /// falls back to the local slot when present, otherwise the global scope.
-    LoadIdentWith {
-        name: String,
-        slot: Option<usize>,
-        /// Strict-mode flag of the reading code: GetBindingValue throws a
-        /// ReferenceError (rather than yielding undefined) when the with-object
-        /// no longer has the binding. Compile-time because a nested strict
-        /// function reads a binding from an enclosing sloppy `with`.
-        is_strict: bool,
-    },
+    LoadIdentWith(Box<WithIdentOp>),
     /// Resolves an identifier assignment target inside a `with` body before
     /// the RHS runs. Stores the selected with-object, or undefined when the
     /// assignment should fall back to the ordinary lexical/global target.
-    ResolveIdentWith {
-        name: String,
-        slot: Option<usize>,
-        object_slot: usize,
-    },
+    ResolveIdentWith(Box<WithIdentOp>),
     /// Loads from the target previously captured by `ResolveIdentWith`.
-    LoadResolvedIdentWith {
-        name: String,
-        slot: Option<usize>,
-        object_slot: usize,
-        is_strict: bool,
-    },
+    LoadResolvedIdentWith(Box<WithIdentOp>),
     /// Stores to an identifier from inside a `with` body, mirroring
     /// `LoadIdentWith` resolution. `is_strict` selects strict vs sloppy global
     /// store semantics for the fallback.
-    StoreIdentWith {
-        name: String,
-        slot: Option<usize>,
-        is_strict: bool,
-    },
+    StoreIdentWith(Box<WithIdentOp>),
     /// Stores to the target previously captured by `ResolveIdentWith`.
-    StoreResolvedIdentWith {
-        name: String,
-        slot: Option<usize>,
-        object_slot: usize,
-        is_strict: bool,
-    },
+    StoreResolvedIdentWith(Box<WithIdentOp>),
     /// `typeof name` from inside a `with` body, never throwing for an unresolved
     /// name. Mirrors `LoadIdentWith` resolution.
-    TypeofIdentWith {
-        name: String,
-        slot: Option<usize>,
-    },
+    TypeofIdentWith(Box<WithIdentOp>),
     Pop,
     Dup,
     NewArray {
@@ -166,11 +186,7 @@ pub(super) enum Op {
     ExtendArray {
         elements: Vec<ArrayElementKind>,
     },
-    NewTemplateObject {
-        site: usize,
-        cooked: Vec<Option<JsString>>,
-        raw: Vec<JsString>,
-    },
+    NewTemplateObject(Box<NewTemplateObjectOp>),
     /// Allocates a RegExp literal directly through the realm's `%RegExp%`
     /// intrinsic (`RegExpCreate`), never resolving the mutable global `RegExp`
     /// binding.
@@ -304,10 +320,7 @@ pub(super) enum Op {
     DeleteIdent(String),
     /// `delete identifier` inside a `with` body in non-strict mode: consults
     /// the with-object stack first, then falls back to global deletion.
-    DeleteIdentWith {
-        name: String,
-        slot: Option<usize>,
-    },
+    DeleteIdentWith(Box<WithIdentOp>),
     /// Throws a TypeError when the top stack value is not callable. Tagged
     /// templates use this after resolving the tag and before evaluating
     /// substitutions.
@@ -329,23 +342,7 @@ pub(super) enum Op {
     },
     New(usize),
     NewSpread,
-    NewFunction {
-        name: Option<JsString>,
-        has_name_binding: bool,
-        params: Rc<FunctionParams>,
-        local_names: Rc<Vec<String>>,
-        lexical_captures: Vec<(String, usize)>,
-        bytecode: Rc<Bytecode>,
-        constructable: bool,
-        is_strict: bool,
-        lexical_this: bool,
-        lexical_arguments: bool,
-        is_generator: bool,
-        is_async: bool,
-        /// The function's original source text (for `Function.prototype
-        /// .toString`), or `None` to fall back to the `[native code]` form.
-        source_text: Option<JsString>,
-    },
+    NewFunction(Box<NewFunctionOp>),
     /// Builds a class constructor function object, wires its `prototype` and
     /// `constructor` properties, and installs prototype methods. Pushes the
     /// constructor function value. The definition is shared so this cold,
@@ -449,11 +446,7 @@ pub(super) enum Op {
     /// Starts a protected region at the operand-stack depth it records.
     /// `end` is exclusive and includes its catch body; abrupt jumps retaining
     /// this region must not pop its handler. Regions nest properly.
-    EnterTry {
-        catch: Option<usize>,
-        finally: Option<Finalizer>,
-        end: usize,
-    },
+    EnterTry(Box<EnterTryOp>),
     ExitTry,
     /// Resumes the completion that the finalizer owning these slots
     /// interrupted; falls through when it was entered normally.
@@ -1493,11 +1486,13 @@ fn analyze_ops_single_pass(
                     uses_lexical_this = true;
                 }
             }
-            Op::StoreGlobalStrict(name)
-            | Op::StoreGlobalSloppy { name, .. }
-            | Op::AppendStringLiteralGlobal { name, .. } => {
+            Op::StoreGlobalStrict(name) | Op::StoreGlobalSloppy { name, .. } => {
                 global_names_raw.push(name.as_str());
                 written_raw.push(name.as_str());
+            }
+            Op::AppendStringLiteralGlobal(info) => {
+                global_names_raw.push(info.name.as_str());
+                written_raw.push(info.name.as_str());
             }
             Op::StoreLocalOrGlobalSloppy { name, .. } => {
                 global_names_raw.push(name.as_str());
@@ -1513,7 +1508,7 @@ fn analyze_ops_single_pass(
                     deletes_arguments = true;
                 }
             }
-            Op::DeleteIdentWith { name, .. } if name == "arguments" => {
+            Op::DeleteIdentWith(info) if info.name == "arguments" => {
                 deletes_arguments = true;
             }
             Op::StoreLocal(slot)
@@ -1528,48 +1523,41 @@ fn analyze_ops_single_pass(
             {
                 loads_arguments_slot = true;
             }
-            Op::LoadIdentWith { name, slot, .. }
-            | Op::LoadResolvedIdentWith { name, slot, .. }
-            | Op::TypeofIdentWith { name, slot } => {
-                if let Some(slot) = slot {
-                    if arguments_slot == Some(*slot) {
+            Op::LoadIdentWith(info)
+            | Op::LoadResolvedIdentWith(info)
+            | Op::TypeofIdentWith(info) => {
+                if let Some(slot) = info.slot {
+                    if arguments_slot == Some(slot) {
                         loads_arguments_slot = true;
                     }
                 } else {
-                    global_names_raw.push(name.as_str());
+                    global_names_raw.push(info.name.as_str());
                 }
             }
-            Op::ResolveIdentWith {
-                name, slot: None, ..
-            } => {
-                global_names_raw.push(name.as_str());
+            Op::ResolveIdentWith(info) if info.slot.is_none() => {
+                global_names_raw.push(info.name.as_str());
             }
-            Op::StoreIdentWith { name, slot, .. }
-            | Op::StoreResolvedIdentWith { name, slot, .. } => {
-                if let Some(slot) = slot {
-                    if let Some(local) = locals.get(*slot).filter(|local| !local.compiler_temporary)
+            Op::StoreIdentWith(info) | Op::StoreResolvedIdentWith(info) => {
+                if let Some(slot) = info.slot {
+                    if let Some(local) = locals.get(slot).filter(|local| !local.compiler_temporary)
                     {
                         written_raw.push(local.name.as_str());
                     }
                 } else {
-                    global_names_raw.push(name.as_str());
-                    written_raw.push(name.as_str());
+                    global_names_raw.push(info.name.as_str());
+                    written_raw.push(info.name.as_str());
                 }
             }
-            Op::NewFunction {
-                bytecode,
-                lexical_captures,
-                lexical_this,
-                ..
-            } => {
+            Op::NewFunction(func) => {
+                let bytecode = &func.bytecode;
                 creates_closures = true;
-                if *lexical_this || !lexical_captures.is_empty() {
+                if func.lexical_this || !func.lexical_captures.is_empty() {
                     creates_capturing_closures = true;
                 }
                 if bytecode.has_dynamic_scope_tree() {
                     nested_dynamic_scope_tree = true;
                 }
-                if *lexical_this {
+                if func.lexical_this {
                     if bytecode.needs_lexical_owner() {
                         nested_lexical_owner = true;
                     }
@@ -1744,6 +1732,11 @@ pub(super) enum ObjectRestExclusion {
     /// A local slot holding an already evaluated ToPropertyKey result.
     Local(usize),
 }
+
+// Guard against accidental enum bloat on stack-IR `Op` (cold/large variants
+// remain boxed so `Vec<Op>` stays compact at 32 bytes/op on 64-bit hosts).
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<Op>() <= 32);
 
 #[cfg(test)]
 mod tests;

@@ -676,21 +676,16 @@ pub(super) fn lower_with_operand_resolution(
         // Positional handler state: the markers execute nothing. Each handler
         // is recorded in emission order with unmapped op indices; spans map
         // them once `pc_start` is final.
-        if regions.positional && matches!(&code[pc], Op::EnterTry { .. } | Op::ExitTry) {
+        if regions.positional && matches!(&code[pc], Op::EnterTry(_) | Op::ExitTry) {
             if reachable.is_some() {
                 lowerer.flush_all(scope);
             }
-            if let Op::EnterTry {
-                catch,
-                finally,
-                end,
-            } = take_op(&mut code[pc])
-            {
+            if let Op::EnterTry(enter) = take_op(&mut code[pc]) {
                 let base = lowerer.num_locals + reachable.unwrap_or(0);
                 lowerer.tables.try_handlers.push(TryHandlerDef {
-                    catch,
-                    finally,
-                    end,
+                    catch: enter.catch,
+                    finally: enter.finally,
+                    end: enter.end,
                     start: pc + 1,
                     base_reg: u16::try_from(base).unwrap_or(0),
                 });
@@ -704,7 +699,7 @@ pub(super) fn lower_with_operand_resolution(
             let op = take_op(&mut code[pc]);
             let keep = matches!(
                 op,
-                Op::NewFunction { .. }
+                Op::NewFunction(_)
                     | Op::NewClass { .. }
                     | Op::GetPropNamed { .. }
                     | Op::SetPropNamed { .. }
@@ -712,7 +707,7 @@ pub(super) fn lower_with_operand_resolution(
                     | Op::CallDirectEvalSpread { .. }
                     | Op::FunctionPrologueEnd
                     | Op::BindingBoundary { .. }
-                    | Op::NewTemplateObject { .. }
+                    | Op::NewTemplateObject(_)
                     | Op::NewRegExp { .. }
             );
             let inst = if !keep {

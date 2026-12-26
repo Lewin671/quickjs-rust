@@ -305,11 +305,9 @@ impl BindingPlan {
 
             for op in code {
                 match op {
-                    Op::NewFunction {
-                        bytecode,
-                        lexical_captures,
-                        ..
-                    } => record_child(&mut escaping, bytecode, lexical_captures),
+                    Op::NewFunction(func) => {
+                        record_child(&mut escaping, &func.bytecode, &func.lexical_captures)
+                    }
                     Op::NewClass { definition } => {
                         if let Some(slot) = definition.name_slot {
                             escaping.push(slot);
@@ -479,7 +477,7 @@ impl BindingPlan {
         let mut visited_scopes: Vec<bool> = Vec::new();
         let track_scopes = !self.pc_scopes.is_empty() && !self.scopes.is_empty();
         for (pc, op) in code.iter().enumerate() {
-            if track_scopes && matches!(op, Op::NewFunction { .. } | Op::NewClass { .. }) {
+            if track_scopes && matches!(op, Op::NewFunction(_) | Op::NewClass { .. }) {
                 if visited_scopes.is_empty() {
                     visited_scopes.resize(self.scopes.len(), false);
                 }
@@ -662,11 +660,11 @@ impl BindingPlan {
                         &mut worklist,
                     );
                 }
-                Op::EnterTry { catch, finally, .. } => {
+                Op::EnterTry(enter) => {
                     let handler_mask = cur & always_init;
-                    if let Some(catch_pc) = catch {
+                    if let Some(catch_pc) = enter.catch {
                         enqueue(
-                            *catch_pc,
+                            catch_pc,
                             pc,
                             in_linear_pass,
                             handler_mask,
@@ -675,7 +673,7 @@ impl BindingPlan {
                             &mut worklist,
                         );
                     }
-                    if let Some(finally_pc) = finally {
+                    if let Some(finally_pc) = enter.finally {
                         enqueue(
                             finally_pc.target,
                             pc,

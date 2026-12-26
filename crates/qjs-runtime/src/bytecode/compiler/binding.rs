@@ -8,7 +8,7 @@ use qjs_ast::{BinaryOp, BindingPattern, ObjectBindingPropertyKey, VarKind};
 use crate::{RuntimeError, Value};
 
 use crate::bytecode::compiler::Compiler;
-use crate::bytecode::ir::{NamedPropertyCache, ObjectRestExclusion, Op};
+use crate::bytecode::ir::{EnterTryOp, NamedPropertyCache, ObjectRestExclusion, Op, WithIdentOp};
 use crate::bytecode::linked_code::PropertyNameId;
 
 /// Compiler state for one protected array-destructuring region driven by a
@@ -45,11 +45,12 @@ impl Compiler {
             return None;
         }
         let object_slot = self.temp_local("with_var_initializer_object");
-        self.emit(Op::ResolveIdentWith {
+        self.emit(Op::ResolveIdentWith(Box::new(WithIdentOp {
             name: name.clone(),
             slot,
             object_slot,
-        });
+            is_strict: false,
+        })));
         Some((name.clone(), slot, object_slot))
     }
 
@@ -87,12 +88,12 @@ impl Compiler {
             BindingPattern::Identifier { name, .. } => {
                 if let Some(prepared) = prepared {
                     if let Some(object_slot) = prepared.object_slot {
-                        self.emit(Op::StoreResolvedIdentWith {
+                        self.emit(Op::StoreResolvedIdentWith(Box::new(WithIdentOp {
                             name: prepared.name,
                             slot: prepared.slot,
                             object_slot,
                             is_strict: self.strict,
-                        });
+                        })));
                     } else {
                         let slot = self.declare_var_kind_slot(name, kind);
                         self.emit_store_var_initializer(slot, name, kind);
@@ -189,11 +190,12 @@ impl Compiler {
             });
         }
         let object_slot = self.temp_local("with_binding_target_object");
-        self.emit(Op::ResolveIdentWith {
+        self.emit(Op::ResolveIdentWith(Box::new(WithIdentOp {
             name: name.clone(),
             slot,
             object_slot,
-        });
+            is_strict: false,
+        })));
         Some(PreparedBindingTarget {
             name: name.clone(),
             slot,
@@ -298,12 +300,12 @@ impl Compiler {
                     self.resolve_var_initializer_with_target(&declaration.binding, kind)
                 {
                     self.compile_declaration_init(&declaration.binding, init)?;
-                    self.emit(Op::StoreResolvedIdentWith {
+                    self.emit(Op::StoreResolvedIdentWith(Box::new(WithIdentOp {
                         name,
                         slot,
                         object_slot,
                         is_strict: self.strict,
-                    });
+                    })));
                     continue;
                 }
                 if kind == VarKind::Var
@@ -391,11 +393,11 @@ impl Compiler {
         let false_slot = self.const_slot(Value::boolean(false));
         self.emit(Op::LoadConst(false_slot));
         self.emit(Op::StoreLocal(done_slot));
-        let enter = self.emit(Op::EnterTry {
+        let enter = self.emit(Op::EnterTry(Box::new(EnterTryOp {
             catch: None,
             finally: None,
             end: usize::MAX,
-        });
+        })));
         ArrayDestructuring {
             iterator_slot,
             next_slot,
@@ -447,9 +449,9 @@ impl Compiler {
         let after = self.code.len();
         self.patch_jump(over_catch, after);
         self.finish_try(destructuring.enter, finalizer.target);
-        if let Op::EnterTry { catch, finally, .. } = &mut self.code[destructuring.enter] {
-            *catch = Some(catch_target);
-            *finally = Some(finalizer);
+        if let Op::EnterTry(enter) = &mut self.code[destructuring.enter] {
+            enter.catch = Some(catch_target);
+            enter.finally = Some(finalizer);
         }
     }
 
@@ -505,7 +507,7 @@ impl Compiler {
     ) {
         if self.direct_eval_source && !self.strict && kind == VarKind::Var {
             self.emit(Op::StoreGlobalSloppy {
-                slot,
+                slot: slot as u32,
                 name: name.to_owned(),
             });
             return;

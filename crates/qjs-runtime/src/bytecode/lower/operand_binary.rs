@@ -166,7 +166,7 @@ impl Lowerer<'_> {
                         name,
                     },
                 ) = (self.vstack.last(), &code[pc + 2])
-                && usize::from(*slot) == *store_slot
+                && usize::from(*slot) == *store_slot as usize
                 && (pc_flags[pc + 2] & PC_REF_EVENT) == 0
                 && self
                     .locals
@@ -186,12 +186,12 @@ impl Lowerer<'_> {
                         Some((0_u8, 0_u16))
                     }
                     Op::StoreGlobalSloppy { slot, name }
-                        if name == load_name && *slot <= u16::MAX as usize =>
+                        if name == load_name && *slot <= u32::from(u16::MAX) =>
                     {
                         Some((1_u8, *slot as u16))
                     }
                     Op::StoreLocalOrGlobalSloppy { slot, name }
-                        if name == load_name && *slot <= u16::MAX as usize =>
+                        if name == load_name && *slot <= u32::from(u16::MAX) =>
                     {
                         Some((2_u8, *slot as u16))
                     }
@@ -444,7 +444,7 @@ impl Lowerer<'_> {
         let is_boundary = matches!(
             op,
             Op::BindingBoundary { .. }
-                | Op::EnterTry { .. }
+                | Op::EnterTry(_)
                 | Op::ExitTry
                 | Op::EndFinally(_)
                 | Op::Jump(_)
@@ -466,10 +466,11 @@ impl Lowerer<'_> {
         // Direct local writes in generic ops must materialize aliased virtual locals first.
         match &op {
             Op::AppendStringLiteralLocal { slot, .. }
-            | Op::StoreGlobalSloppy { slot, .. }
-            | Op::StoreLocalOrGlobalSloppy { slot, .. }
             | Op::AsyncIteratorComplete { done_slot: slot }
             | Op::IteratorRest { done_slot: slot } => {
+                self.materialize_local_slot(*slot as u16, d - effect.peek, scope);
+            }
+            Op::StoreGlobalSloppy { slot, .. } | Op::StoreLocalOrGlobalSloppy { slot, .. } => {
                 self.materialize_local_slot(*slot as u16, d - effect.peek, scope);
             }
             Op::IteratorStep {
@@ -481,9 +482,10 @@ impl Lowerer<'_> {
                 self.materialize_local_slot(*next_slot as u16, d, scope);
                 self.materialize_local_slot(*done_slot as u16, d, scope);
             }
-            Op::StoreIdentWith { slot: Some(s), .. }
-            | Op::StoreResolvedIdentWith { slot: Some(s), .. } => {
-                self.materialize_local_slot(*s as u16, d - effect.peek, scope);
+            Op::StoreIdentWith(info) | Op::StoreResolvedIdentWith(info) => {
+                if let Some(s) = info.slot {
+                    self.materialize_local_slot(s as u16, d - effect.peek, scope);
+                }
             }
             _ => {}
         }

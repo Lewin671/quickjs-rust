@@ -19,7 +19,7 @@ pub(in crate::bytecode) enum CaptureRoute {
 pub(in crate::bytecode) fn link_children(code: &mut [Op], locals: &[Local], global_scope: bool) {
     if !code
         .iter()
-        .any(|op| matches!(op, Op::NewFunction { .. } | Op::NewClass { .. }))
+        .any(|op| matches!(op, Op::NewFunction(_) | Op::NewClass { .. }))
     {
         return;
     }
@@ -41,12 +41,14 @@ pub(in crate::bytecode) fn link_children(code: &mut [Op], locals: &[Local], glob
     }
     for op in code {
         match op {
-            Op::NewFunction {
-                bytecode,
-                lexical_captures,
-                ..
-            } => {
-                link_child(bytecode, lexical_captures, locals, &slots, &received);
+            Op::NewFunction(func) => {
+                link_child(
+                    &mut func.bytecode,
+                    &func.lexical_captures,
+                    locals,
+                    &slots,
+                    &received,
+                );
             }
             Op::NewClass { definition } => {
                 let def = Rc::get_mut(definition)

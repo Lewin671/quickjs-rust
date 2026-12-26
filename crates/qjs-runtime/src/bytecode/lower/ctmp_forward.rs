@@ -69,7 +69,7 @@ fn is_block_ending_op(op: &Op) -> bool {
     matches!(
         op,
         Op::BindingBoundary { .. }
-            | Op::EnterTry { .. }
+            | Op::EnterTry(_)
             | Op::ExitTry
             | Op::EndFinally(_)
             | Op::Jump(_)
@@ -202,12 +202,15 @@ pub(super) fn analyze_ctmp_forwarding(
             Op::AssignLocal(slot)
             | Op::ClearLocal(slot)
             | Op::AppendStringLiteralLocal { slot, .. }
-            | Op::StoreGlobalSloppy { slot, .. }
-            | Op::StoreLocalOrGlobalSloppy { slot, .. }
             | Op::AsyncIteratorComplete { done_slot: slot }
             | Op::IteratorRest { done_slot: slot } => {
                 record_write(*slot, pc, &mut slot_writes);
                 disqualify(*slot, &mut states);
+            }
+            Op::StoreGlobalSloppy { slot, .. } | Op::StoreLocalOrGlobalSloppy { slot, .. } => {
+                let s = *slot as usize;
+                record_write(s, pc, &mut slot_writes);
+                disqualify(s, &mut states);
             }
             Op::IteratorStep {
                 iterator_slot,
@@ -222,39 +225,30 @@ pub(super) fn analyze_ctmp_forwarding(
             Op::LoadLocalOrUndefined(slot) => {
                 disqualify(*slot, &mut states);
             }
-            Op::LoadIdentWith { slot, .. }
-            | Op::TypeofIdentWith { slot, .. }
-            | Op::DeleteIdentWith { slot, .. } => {
-                if let Some(s) = *slot {
+            Op::LoadIdentWith(info) | Op::TypeofIdentWith(info) | Op::DeleteIdentWith(info) => {
+                if let Some(s) = info.slot {
                     disqualify(s, &mut states);
                 }
             }
-            Op::ResolveIdentWith {
-                slot, object_slot, ..
-            }
-            | Op::LoadResolvedIdentWith {
-                slot, object_slot, ..
-            } => {
-                if let Some(s) = *slot {
+            Op::ResolveIdentWith(info) | Op::LoadResolvedIdentWith(info) => {
+                if let Some(s) = info.slot {
                     disqualify(s, &mut states);
                 }
-                record_write(*object_slot, pc, &mut slot_writes);
-                disqualify(*object_slot, &mut states);
+                record_write(info.object_slot, pc, &mut slot_writes);
+                disqualify(info.object_slot, &mut states);
             }
-            Op::StoreIdentWith { slot, .. } => {
-                if let Some(s) = *slot {
+            Op::StoreIdentWith(info) => {
+                if let Some(s) = info.slot {
                     record_write(s, pc, &mut slot_writes);
                     disqualify(s, &mut states);
                 }
             }
-            Op::StoreResolvedIdentWith {
-                slot, object_slot, ..
-            } => {
-                if let Some(s) = *slot {
+            Op::StoreResolvedIdentWith(info) => {
+                if let Some(s) = info.slot {
                     record_write(s, pc, &mut slot_writes);
                     disqualify(s, &mut states);
                 }
-                disqualify(*object_slot, &mut states);
+                disqualify(info.object_slot, &mut states);
             }
             Op::ObjectRestExcluding { excluded } => {
                 for excl in excluded {
@@ -266,14 +260,18 @@ pub(super) fn analyze_ctmp_forwarding(
             Op::EndFinally(completion)
             | Op::DisposeScope(completion)
             | Op::DisposeAsyncStep(completion)
-            | Op::DisposeAsyncRejected(completion)
-            | Op::EnterTry {
-                finally: Some(Finalizer { completion, .. }),
-                ..
-            } => {
+            | Op::DisposeAsyncRejected(completion) => {
                 for s in [completion.kind(), completion.value()] {
                     record_write(s, pc, &mut slot_writes);
                     disqualify(s, &mut states);
+                }
+            }
+            Op::EnterTry(enter) => {
+                if let Some(Finalizer { completion, .. }) = enter.finally {
+                    for s in [completion.kind(), completion.value()] {
+                        record_write(s, pc, &mut slot_writes);
+                        disqualify(s, &mut states);
+                    }
                 }
             }
             Op::FreshIterationScope(slots) => {
@@ -300,7 +298,7 @@ pub(super) fn analyze_ctmp_forwarding(
             | Op::LoadThis
             | Op::LoadNewTarget
             | Op::LoadRestArguments
-            | Op::AppendStringLiteralGlobal { .. }
+            | Op::AppendStringLiteralGlobal(_)
             | Op::DefineGlobalVar(_)
             | Op::LoadGlobal(_)
             | Op::StoreGlobalStrict(_)
@@ -311,7 +309,7 @@ pub(super) fn analyze_ctmp_forwarding(
             | Op::NewArray { .. }
             | Op::NewConstArray(_)
             | Op::ExtendArray { .. }
-            | Op::NewTemplateObject { .. }
+            | Op::NewTemplateObject(_)
             | Op::NewRegExp { .. }
             | Op::NewObjectLiteral
             | Op::NewObjectDataLiteral { .. }
@@ -342,7 +340,7 @@ pub(super) fn analyze_ctmp_forwarding(
             | Op::IteratorClose { .. }
             | Op::New(_)
             | Op::NewSpread
-            | Op::NewFunction { .. }
+            | Op::NewFunction(_)
             | Op::NewClass { .. }
             | Op::BeginClass { .. }
             | Op::DefineClassElement { .. }
@@ -372,7 +370,6 @@ pub(super) fn analyze_ctmp_forwarding(
             | Op::JumpIfTrue(_)
             | Op::JumpIfNotNullish(_)
             | Op::AbruptJump(_)
-            | Op::EnterTry { .. }
             | Op::ExitTry
             | Op::Return
             | Op::Throw

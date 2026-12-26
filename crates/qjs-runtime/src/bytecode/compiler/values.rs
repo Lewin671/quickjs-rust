@@ -21,8 +21,8 @@ use crate::{
 
 use crate::bytecode::compiler::Compiler;
 use crate::bytecode::ir::{
-    ArrayElementKind, ComputedNameKind, ObjectPropertyMeta, Op, PropertyNameId,
-    encode_index_receiver,
+    ArrayElementKind, ComputedNameKind, NewFunctionOp, ObjectPropertyMeta, Op, PropertyNameId,
+    WithIdentOp, encode_index_receiver,
 };
 use crate::bytecode::util::{
     compile_error, parse_number_literal, super_private_error, unsupported_stmt,
@@ -410,10 +410,12 @@ impl Compiler {
                 }
                 let slot = self.resolve_local_slot(name);
                 if self.identifier_needs_with_resolution(slot) {
-                    self.emit(Op::DeleteIdentWith {
+                    self.emit(Op::DeleteIdentWith(Box::new(WithIdentOp {
                         name: name.clone(),
                         slot,
-                    });
+                        object_slot: 0,
+                        is_strict: false,
+                    })));
                 } else {
                     self.emit(Op::DeleteIdent(name.clone()));
                 }
@@ -440,18 +442,19 @@ impl Compiler {
             return false;
         }
         let object_slot = self.temp_local("with_call_object");
-        self.emit(Op::ResolveIdentWith {
+        self.emit(Op::ResolveIdentWith(Box::new(WithIdentOp {
             name: name.clone(),
             slot,
             object_slot,
-        });
+            is_strict: false,
+        })));
         self.emit(Op::LoadLocal(object_slot));
-        self.emit(Op::LoadResolvedIdentWith {
+        self.emit(Op::LoadResolvedIdentWith(Box::new(WithIdentOp {
             name: name.clone(),
             slot,
             object_slot,
             is_strict: self.strict,
-        });
+        })));
         true
     }
 
@@ -770,7 +773,7 @@ impl Compiler {
             true,
             None,
         )?;
-        self.emit(Op::NewFunction {
+        self.emit(Op::NewFunction(Box::new(NewFunctionOp {
             name: Some(JsString::from(function_name)),
             has_name_binding: false,
             params: Rc::new(params.clone()),
@@ -785,7 +788,7 @@ impl Compiler {
             is_generator: *is_generator,
             is_async: *is_async,
             source_text,
-        });
+        })));
         if blocked_arguments {
             let slot = self.declare_lexical_slot(name, true);
             self.emit(Op::StoreLocal(slot));
@@ -847,7 +850,7 @@ impl Compiler {
             true,
             None,
         )?;
-        self.emit(Op::NewFunction {
+        self.emit(Op::NewFunction(Box::new(NewFunctionOp {
             name: Some(JsString::from(name)),
             has_name_binding: false,
             params: Rc::new(params.clone()),
@@ -863,7 +866,7 @@ impl Compiler {
             // The block-scoped Annex B path does not carry the source span;
             // toString falls back to the [native code] form.
             source_text: None,
-        });
+        })));
         // BlockDeclarationInstantiation initializes only the lexical binding.
         // Annex B's outer-var copy belongs to evaluation of the declaration
         // statement, which may never be reached after an abrupt completion.

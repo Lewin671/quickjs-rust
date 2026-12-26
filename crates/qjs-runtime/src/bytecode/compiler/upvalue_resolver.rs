@@ -70,9 +70,7 @@ pub(in crate::bytecode) fn resolve_upvalues(locals: &[Local], code: &[Op]) -> Up
     let children: Vec<&[(String, usize)]> = code
         .iter()
         .filter_map(|op| match op {
-            Op::NewFunction {
-                lexical_captures, ..
-            } => Some(lexical_captures.as_slice()),
+            Op::NewFunction(func) => Some(func.lexical_captures.as_slice()),
             _ => None,
         })
         .collect();

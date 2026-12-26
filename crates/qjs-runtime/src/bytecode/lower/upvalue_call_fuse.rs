@@ -201,8 +201,8 @@ fn collect_descendant_written_parent_locals(code: &[Op]) -> Option<u128> {
     let mut written_parent_locals = 0_u128;
     for op in code {
         match op {
-            Op::NewFunction { bytecode, .. } => {
-                let (l, _) = collect_child_written_parent_slots(bytecode)?;
+            Op::NewFunction(func) => {
+                let (l, _) = collect_child_written_parent_slots(&func.bytecode)?;
                 written_parent_locals |= l;
             }
             Op::NewClass { definition } => {
@@ -246,7 +246,7 @@ fn compute_stable_local_pcs(
     }
     if !code
         .iter()
-        .any(|op| matches!(op, Op::NewFunction { .. } | Op::NewClass { .. }))
+        .any(|op| matches!(op, Op::NewFunction(_) | Op::NewClass { .. }))
     {
         return None;
     }
@@ -294,7 +294,7 @@ fn compute_stable_local_pcs(
     let mut hoisted_prologue_end = 0_usize;
     for (pc, op) in code.iter().enumerate() {
         let allowed = match op {
-            Op::FunctionPrologueEnd | Op::BindingBoundary { .. } | Op::NewFunction { .. } => true,
+            Op::FunctionPrologueEnd | Op::BindingBoundary { .. } | Op::NewFunction(_) => true,
             Op::StoreLocal(slot) => locals.get(*slot).is_some_and(|l| l.hoisted_function),
             _ => false,
         };
@@ -319,7 +319,7 @@ fn compute_stable_local_pcs(
                 | Op::JumpIfTrue(_)
                 | Op::JumpIfNotNullish(_)
                 | Op::AbruptJump(_)
-                | Op::EnterTry { .. }
+                | Op::EnterTry(_)
                 | Op::ExitTry
                 | Op::EndFinally(_)
                 | Op::Return
@@ -341,27 +341,22 @@ fn compute_stable_local_pcs(
     }
     if entry_straight_line_end > 0 {
         for op in code {
-            match *op {
+            match op {
                 Op::Jump(t)
                 | Op::JumpIfFalse(t)
                 | Op::JumpIfTrue(t)
                 | Op::JumpIfNotNullish(t)
                 | Op::AbruptJump(t) => {
-                    entry_straight_line_end = entry_straight_line_end.min(t);
+                    entry_straight_line_end = entry_straight_line_end.min(*t);
                 }
-                Op::EnterTry {
-                    catch,
-                    finally,
-                    end,
-                    ..
-                } => {
-                    if let Some(c) = catch {
+                Op::EnterTry(enter) => {
+                    if let Some(c) = enter.catch {
                         entry_straight_line_end = entry_straight_line_end.min(c);
                     }
-                    if let Some(f) = finally {
+                    if let Some(f) = enter.finally {
                         entry_straight_line_end = entry_straight_line_end.min(f.target);
                     }
-                    entry_straight_line_end = entry_straight_line_end.min(end);
+                    entry_straight_line_end = entry_straight_line_end.min(enter.end);
                 }
                 _ => {}
             }
@@ -441,8 +436,8 @@ fn compute_stable_local_pcs(
                     && (!cleared || max_clear_pc[slot] < init_pc)
                     && matches!(
                         &code[init_pc - 1],
-                        Op::NewFunction { bytecode, .. }
-                            if bytecode.frame_template().is_some_and(|tpl| !tpl.uses_this())
+                        Op::NewFunction(func)
+                            if func.bytecode.frame_template().is_some_and(|tpl| !tpl.uses_this())
                     )
                 {
                     if local.hoisted && !cleared {
@@ -496,7 +491,7 @@ pub(super) fn fuse_child_hoisted_readonly_calls(
     let delayed = &delayed[..delayed_len];
     for (op_pc, op) in code.iter_mut().enumerate() {
         match op {
-            Op::NewFunction { bytecode, .. } => {
+            Op::NewFunction(func) => {
                 let mut parent_stable = base_stable;
                 for &(from_pc, bit) in delayed {
                     if from_pc <= op_pc {
@@ -504,7 +499,7 @@ pub(super) fn fuse_child_hoisted_readonly_calls(
                     }
                 }
                 if parent_stable != 0 {
-                    propagate_stable_upvalues_into_child(bytecode, parent_stable, 0);
+                    propagate_stable_upvalues_into_child(&mut func.bytecode, parent_stable, 0);
                 }
             }
             Op::NewClass { definition } => {

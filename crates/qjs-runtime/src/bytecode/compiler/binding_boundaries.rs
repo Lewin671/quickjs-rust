@@ -82,8 +82,8 @@ pub(in crate::bytecode) fn lower(
                     cleanup_points[*target] = true;
                 }
             }
-            Op::EnterTry { catch, finally, .. } => {
-                for target in [*catch, finally.map(|finally| finally.target)]
+            Op::EnterTry(enter) => {
+                for target in [enter.catch, enter.finally.map(|finally| finally.target)]
                     .into_iter()
                     .flatten()
                 {
@@ -160,15 +160,10 @@ fn relocate_op(op: &mut Op, _old_pc: usize, boundary: &[usize]) {
         | Op::JumpIfTrue(target)
         | Op::JumpIfNotNullish(target)
         | Op::AbruptJump(target) => *target = boundary[*target],
-        Op::EnterTry {
-            catch,
-            finally,
-            end,
-            ..
-        } => {
-            *end = boundary[*end];
-            *catch = catch.map(|pc| boundary[pc]);
-            if let Some(finally) = finally {
+        Op::EnterTry(enter) => {
+            enter.end = boundary[enter.end];
+            enter.catch = enter.catch.map(|pc| boundary[pc]);
+            if let Some(finally) = &mut enter.finally {
                 finally.target = boundary[finally.target];
             }
         }
@@ -191,7 +186,7 @@ fn operation_pc(boundary: &[usize], pc: usize) -> usize {
 fn compute_needs_checkpoint(raw_code: &[Op], plan: &BindingPlan) -> Vec<bool> {
     let has_delete_ident = raw_code
         .iter()
-        .any(|op| matches!(op, Op::DeleteIdent(_) | Op::DeleteIdentWith { .. }));
+        .any(|op| matches!(op, Op::DeleteIdent(_) | Op::DeleteIdentWith(_)));
     let force_all_non_empty = plan.dynamic_scope_tree || has_delete_ident;
     let mut marked = vec![false; plan.scopes.len()];
     for scope in plan.scopes.iter() {

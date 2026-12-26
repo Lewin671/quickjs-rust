@@ -16,11 +16,12 @@ pub(in crate::bytecode) fn route_jumps(code: &mut [Op]) {
         while open.last().is_some_and(|region| region.end <= pc) {
             open.pop();
         }
-        match code[pc] {
-            Op::AbruptJump(target) if open.last().is_none_or(|region| region.contains(&target)) => {
-                code[pc] = Op::Jump(target);
+        match &code[pc] {
+            Op::AbruptJump(target) if open.last().is_none_or(|region| region.contains(target)) => {
+                code[pc] = Op::Jump(*target);
             }
-            Op::EnterTry { end, .. } => {
+            Op::EnterTry(enter) => {
+                let end = enter.end;
                 debug_assert!(end != usize::MAX && end <= code.len());
                 debug_assert!(
                     open.last().is_none_or(|outer| end <= outer.end),
@@ -38,16 +39,16 @@ pub(in crate::bytecode) fn route_jumps(code: &mut [Op]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bytecode::ir::CompletionSlots;
+    use crate::bytecode::ir::{CompletionSlots, EnterTryOp};
 
     #[test]
     fn jump_routing_depends_only_on_emitted_region_bounds() {
         let mut code = vec![
-            Op::EnterTry {
+            Op::EnterTry(Box::new(EnterTryOp {
                 catch: None,
                 finally: None,
                 end: 4,
-            },
+            })),
             Op::AbruptJump(3),
             Op::AbruptJump(7),
             Op::ExitTry,
@@ -64,10 +65,12 @@ mod tests {
 
     #[test]
     fn jumps_route_by_their_innermost_region() {
-        let enter = |end| Op::EnterTry {
-            catch: None,
-            finally: None,
-            end,
+        let enter = |end| {
+            Op::EnterTry(Box::new(EnterTryOp {
+                catch: None,
+                finally: None,
+                end,
+            }))
         };
         let mut code = vec![
             enter(9),

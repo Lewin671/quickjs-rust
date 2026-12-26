@@ -308,60 +308,40 @@ impl Op {
                 slot,
                 value: _,
                 discard: _,
+            } => visit(*slot, ObserveWrite),
+            Self::StoreGlobalSloppy { slot, name: _ }
+            | Self::StoreLocalOrGlobalSloppy { slot, name: _ } => {
+                visit(*slot as usize, ObserveWrite)
             }
-            | Self::StoreGlobalSloppy { slot, name: _ }
-            | Self::StoreLocalOrGlobalSloppy { slot, name: _ } => visit(*slot, ObserveWrite),
-            Self::LoadIdentWith {
-                name: _,
-                slot,
-                is_strict: _,
-            }
-            | Self::TypeofIdentWith { name: _, slot }
-            | Self::DeleteIdentWith { name: _, slot } => {
-                if let Some(slot) = *slot {
+            Self::LoadIdentWith(info)
+            | Self::TypeofIdentWith(info)
+            | Self::DeleteIdentWith(info) => {
+                if let Some(slot) = info.slot {
                     visit(slot, ObserveRead);
                 }
             }
-            Self::ResolveIdentWith {
-                name: _,
-                slot,
-                object_slot,
-            } => {
-                if let Some(slot) = *slot {
+            Self::ResolveIdentWith(info) => {
+                if let Some(slot) = info.slot {
                     visit(slot, ObserveRead);
                 }
-                visit(*object_slot, ObserveWrite);
+                visit(info.object_slot, ObserveWrite);
             }
-            Self::LoadResolvedIdentWith {
-                name: _,
-                slot,
-                object_slot,
-                is_strict: _,
-            } => {
-                if let Some(slot) = *slot {
+            Self::LoadResolvedIdentWith(info) => {
+                if let Some(slot) = info.slot {
                     visit(slot, ObserveRead);
                 }
-                visit(*object_slot, ObserveRead);
+                visit(info.object_slot, ObserveRead);
             }
-            Self::StoreIdentWith {
-                name: _,
-                slot,
-                is_strict: _,
-            } => {
-                if let Some(slot) = *slot {
+            Self::StoreIdentWith(info) => {
+                if let Some(slot) = info.slot {
                     visit(slot, ObserveWrite);
                 }
             }
-            Self::StoreResolvedIdentWith {
-                name: _,
-                slot,
-                object_slot,
-                is_strict: _,
-            } => {
-                if let Some(slot) = *slot {
+            Self::StoreResolvedIdentWith(info) => {
+                if let Some(slot) = info.slot {
                     visit(slot, ObserveWrite);
                 }
-                visit(*object_slot, ObserveRead);
+                visit(info.object_slot, ObserveRead);
             }
             Self::GetPropNamed {
                 key: _,
@@ -421,12 +401,8 @@ impl Op {
                 visit(completion.kind(), ObserveWrite);
                 visit(completion.value(), ObserveWrite);
             }
-            Self::EnterTry {
-                catch: _,
-                finally,
-                end: _,
-            } => {
-                if let Some(finally) = finally {
+            Self::EnterTry(enter) => {
+                if let Some(finally) = enter.finally {
                     visit(finally.completion.kind(), ObserveWrite);
                     visit(finally.completion.value(), ObserveWrite);
                 }
@@ -440,12 +416,7 @@ impl Op {
             | Self::LoadThis
             | Self::LoadNewTarget
             | Self::LoadRestArguments
-            | Self::AppendStringLiteralGlobal {
-                name: _,
-                value: _,
-                is_strict: _,
-                discard: _,
-            }
+            | Self::AppendStringLiteralGlobal(_)
             | Self::DefineGlobalVar(_)
             | Self::LoadGlobal(_)
             | Self::StoreGlobalStrict(_)
@@ -457,11 +428,7 @@ impl Op {
             | Self::NewArray { elements: _ }
             | Self::NewConstArray(_)
             | Self::ExtendArray { elements: _ }
-            | Self::NewTemplateObject {
-                site: _,
-                cooked: _,
-                raw: _,
-            }
+            | Self::NewTemplateObject(_)
             | Self::NewRegExp {
                 pattern: _,
                 flags: _,
@@ -497,21 +464,7 @@ impl Op {
             | Self::IteratorClose { swallow: _ }
             | Self::New(_)
             | Self::NewSpread
-            | Self::NewFunction {
-                name: _,
-                has_name_binding: _,
-                params: _,
-                local_names: _,
-                lexical_captures: _,
-                bytecode: _,
-                constructable: _,
-                is_strict: _,
-                lexical_this: _,
-                lexical_arguments: _,
-                is_generator: _,
-                is_async: _,
-                source_text: _,
-            }
+            | Self::NewFunction(_)
             | Self::NewClass { definition: _ }
             | Self::BeginClass { has_heritage: _ }
             | Self::DefineClassElement {

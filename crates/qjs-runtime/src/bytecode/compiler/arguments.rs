@@ -2,7 +2,10 @@
 //! Ordinary children, fields and static blocks own separate argument boundaries;
 //! an unrelated child's eval never creates an arguments object in its parent.
 
-use crate::bytecode::{compiler::Compiler, ir::Op};
+use crate::bytecode::{
+    compiler::Compiler,
+    ir::{Op, WithIdentOp},
+};
 
 impl Compiler {
     pub(in crate::bytecode) fn arguments_demand(&self) -> bool {
@@ -13,12 +16,13 @@ impl Compiler {
                 | Op::TypeofGlobal(name)
                 | Op::StoreGlobalStrict(name)
                 | Op::DeleteIdent(name) => name == "arguments",
-                Op::StoreGlobalSloppy { name, .. }
-                | Op::StoreLocalOrGlobalSloppy { name, .. }
-                | Op::LoadIdentWith { name, .. }
-                | Op::LoadResolvedIdentWith { name, .. }
-                | Op::TypeofIdentWith { name, .. }
-                | Op::DeleteIdentWith { name, .. } => name == "arguments",
+                Op::StoreGlobalSloppy { name, .. } | Op::StoreLocalOrGlobalSloppy { name, .. } => {
+                    name == "arguments"
+                }
+                Op::LoadIdentWith(info)
+                | Op::LoadResolvedIdentWith(info)
+                | Op::TypeofIdentWith(info)
+                | Op::DeleteIdentWith(info) => info.name == "arguments",
                 Op::LoadLocal(slot)
                 | Op::LoadLocalOrUndefined(slot)
                 | Op::StoreLocal(slot)
@@ -26,11 +30,9 @@ impl Compiler {
                     .locals
                     .get(*slot)
                     .is_some_and(|local| local.name == "arguments"),
-                Op::NewFunction {
-                    lexical_arguments: true,
-                    bytecode,
-                    ..
-                } => bytecode.binding_plan.needs_lexical_arguments,
+                Op::NewFunction(func) if func.lexical_arguments => {
+                    func.bytecode.binding_plan.needs_lexical_arguments
+                }
                 _ => false,
             };
             observes && self.arguments_reaches_owner(pc)
@@ -66,16 +68,20 @@ impl Compiler {
             match op {
                 Op::LoadGlobal(name) if name == "arguments" => *op = Op::LoadLocal(slot.0),
                 Op::TypeofGlobal(name) if name == "arguments" => {
-                    *op = Op::TypeofIdentWith {
+                    *op = Op::TypeofIdentWith(Box::new(WithIdentOp {
                         name: name.clone(),
                         slot: Some(slot.0),
-                    };
+                        object_slot: 0,
+                        is_strict: false,
+                    }));
                 }
                 Op::DeleteIdent(name) if name == "arguments" => {
-                    *op = Op::DeleteIdentWith {
+                    *op = Op::DeleteIdentWith(Box::new(WithIdentOp {
                         name: name.clone(),
                         slot: Some(slot.0),
-                    };
+                        object_slot: 0,
+                        is_strict: false,
+                    }));
                 }
                 Op::StoreGlobalStrict(name) if name == "arguments" => *op = Op::AssignLocal(slot.0),
                 Op::StoreGlobalSloppy { name, .. } | Op::StoreLocalOrGlobalSloppy { name, .. }
@@ -83,24 +89,16 @@ impl Compiler {
                 {
                     *op = Op::AssignLocal(slot.0)
                 }
-                Op::LoadIdentWith {
-                    name, slot: target, ..
-                }
-                | Op::LoadResolvedIdentWith {
-                    name, slot: target, ..
-                }
-                | Op::StoreIdentWith {
-                    name, slot: target, ..
-                }
-                | Op::StoreResolvedIdentWith {
-                    name, slot: target, ..
-                }
-                | Op::TypeofIdentWith { name, slot: target }
-                | Op::DeleteIdentWith { name, slot: target }
-                | Op::ResolveIdentWith {
-                    name, slot: target, ..
-                } if name == "arguments" && target.is_none() => {
-                    *target = Some(slot.0);
+                Op::LoadIdentWith(info)
+                | Op::LoadResolvedIdentWith(info)
+                | Op::StoreIdentWith(info)
+                | Op::StoreResolvedIdentWith(info)
+                | Op::TypeofIdentWith(info)
+                | Op::DeleteIdentWith(info)
+                | Op::ResolveIdentWith(info)
+                    if info.name == "arguments" && info.slot.is_none() =>
+                {
+                    info.slot = Some(slot.0);
                 }
                 _ => {}
             }

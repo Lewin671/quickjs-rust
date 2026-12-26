@@ -16,7 +16,7 @@ use crate::bytecode::compiler::{Compiler, LoopIterator};
 use crate::bytecode::compiler_lexical::{
     for_in_left_lexical_names, switch_annex_b_blocked_names, switch_lexical_declared_bindings,
 };
-use crate::bytecode::ir::{NamedPropertyCache, Op};
+use crate::bytecode::ir::{EnterTryOp, NamedPropertyCache, Op};
 use crate::bytecode::linked_code::PropertyNameId;
 use crate::bytecode::util::stmt_writes_completion_first;
 
@@ -124,11 +124,11 @@ impl Compiler {
         let false_slot = self.const_slot(Value::boolean(false));
         self.emit(Op::LoadConst(false_slot));
         self.emit(Op::StoreLocal(done_slot));
-        let enter = self.emit(Op::EnterTry {
+        let enter = self.emit(Op::EnterTry(Box::new(EnterTryOp {
             catch: None,
             finally: None,
             end: usize::MAX,
-        });
+        })));
 
         let loop_start = self.code.len();
         if let Some(body_active_slot) = body_active_slot {
@@ -342,9 +342,9 @@ impl Compiler {
         let done = self.code.len();
         self.patch_jump(normal_done, done);
         self.finish_try(enter, finalizer.target);
-        if let Op::EnterTry { catch, finally, .. } = &mut self.code[enter] {
-            *catch = Some(catch_target);
-            *finally = Some(finalizer);
+        if let Op::EnterTry(try_op) = &mut self.code[enter] {
+            try_op.catch = Some(catch_target);
+            try_op.finally = Some(finalizer);
         }
     }
 
@@ -571,11 +571,11 @@ impl Compiler {
         // operand-stack depth is the statement's own; EnterWith consumes the
         // object, and an abrupt exit truncates the with stack to the depth
         // recorded here.
-        let enter = self.emit(Op::EnterTry {
+        let enter = self.emit(Op::EnterTry(Box::new(EnterTryOp {
             catch: None,
             finally: None,
             end: usize::MAX,
-        });
+        })));
         self.compile_expr(object)?;
         self.emit(Op::EnterWith);
         // The completion is UpdateEmpty(C, undefined) (ES2025 14.11.2).

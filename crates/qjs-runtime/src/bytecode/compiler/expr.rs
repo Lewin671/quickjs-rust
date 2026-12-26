@@ -16,7 +16,7 @@ use crate::{
 
 use crate::bytecode::compiler::Compiler;
 use crate::bytecode::compiler_lexical::{for_init_lexical_names, stmt_declares_capturable_lexical};
-use crate::bytecode::ir::{Op, PropertyNameId};
+use crate::bytecode::ir::{NewFunctionOp, NewTemplateObjectOp, Op, PropertyNameId, WithIdentOp};
 use crate::bytecode::util::{
     compile_error, parse_number_literal, stmt_writes_completion_first, super_private_error,
 };
@@ -151,7 +151,7 @@ impl Compiler {
             && self.code[body_start..].iter().any(|op| {
                 matches!(
                     op,
-                    Op::NewFunction { .. }
+                    Op::NewFunction(_)
                         | Op::NewClass { .. }
                         | Op::CallDirectEval { .. }
                         | Op::CallDirectEvalSpread { .. }
@@ -237,7 +237,7 @@ impl Compiler {
             init_created_closure = self.code[init_start..].iter().any(|op| {
                 matches!(
                     op,
-                    Op::NewFunction { .. }
+                    Op::NewFunction(_)
                         | Op::NewClass { .. }
                         | Op::CallDirectEval { .. }
                         | Op::CallDirectEvalSpread { .. }
@@ -394,12 +394,12 @@ impl Compiler {
                             self.resolve_var_initializer_with_target(&declaration.binding, *kind)
                         {
                             self.compile_declaration_init(&declaration.binding, init)?;
-                            self.emit(Op::StoreResolvedIdentWith {
+                            self.emit(Op::StoreResolvedIdentWith(Box::new(WithIdentOp {
                                 name,
                                 slot,
                                 object_slot,
                                 is_strict: self.strict,
-                            });
+                            })));
                             continue;
                         }
                         let reference = if *kind == VarKind::Var {
@@ -450,11 +450,12 @@ impl Compiler {
                 let reference_slot = self.resolve_local_slot(name);
                 let load_slot = self.resolve_identifier_load_slot(name);
                 if self.identifier_needs_with_resolution(reference_slot) {
-                    self.emit(Op::LoadIdentWith {
+                    self.emit(Op::LoadIdentWith(Box::new(WithIdentOp {
                         name: name.clone(),
                         slot: load_slot,
+                        object_slot: 0,
                         is_strict: self.strict,
-                    });
+                    })));
                 } else if let Some(slot) = load_slot {
                     self.emit(Op::LoadLocal(slot));
                 } else {
@@ -584,7 +585,7 @@ impl Compiler {
                         .as_ref()
                         .map(|name| crate::binding::FunctionNamePlan::compile(name.clone()));
                 }
-                self.emit(Op::NewFunction {
+                self.emit(Op::NewFunction(Box::new(NewFunctionOp {
                     name: name.as_deref().map(JsString::from),
                     has_name_binding: needs_name_binding,
                     params: Rc::new(params.clone()),
@@ -599,7 +600,7 @@ impl Compiler {
                     is_generator: *is_generator,
                     is_async: *is_async,
                     source_text,
-                });
+                })));
                 Ok(())
             }
             Expr::Class { name, body, .. } => self.compile_class_expression(name.as_deref(), body),
@@ -755,7 +756,7 @@ impl Compiler {
             None,
         )?;
 
-        self.emit(Op::NewFunction {
+        self.emit(Op::NewFunction(Box::new(NewFunctionOp {
             name: Some(display_name),
             has_name_binding: false,
             params: Rc::new(params.clone()),
@@ -769,7 +770,7 @@ impl Compiler {
             is_generator: *is_generator,
             is_async: *is_async,
             source_text,
-        });
+        })));
         Ok(())
     }
 
@@ -878,11 +879,11 @@ impl Compiler {
             .map(|part| JsString::from_lexer_wtf16(part))
             .collect();
         self.emit(Op::RequireCallable);
-        self.emit(Op::NewTemplateObject {
+        self.emit(Op::NewTemplateObject(Box::new(NewTemplateObjectOp {
             site,
             cooked: cooked_js,
             raw: raw_js,
-        });
+        })));
         for expression in expressions {
             self.compile_expr(expression)?;
         }
@@ -1399,11 +1400,11 @@ impl Compiler {
             self.emit(Op::Dup);
             self.compile_member_get(property)?;
             self.emit(Op::RequireCallable);
-            self.emit(Op::NewTemplateObject {
+            self.emit(Op::NewTemplateObject(Box::new(NewTemplateObjectOp {
                 site,
                 cooked: cooked_js,
                 raw: raw_js,
-            });
+            })));
             for expression in expressions {
                 self.compile_expr(expression)?;
             }
@@ -1416,11 +1417,11 @@ impl Compiler {
             self.compile_expr(tag)?;
         }
         self.emit(Op::RequireCallable);
-        self.emit(Op::NewTemplateObject {
+        self.emit(Op::NewTemplateObject(Box::new(NewTemplateObjectOp {
             site,
             cooked: cooked_js,
             raw: raw_js,
-        });
+        })));
         for expression in expressions {
             self.compile_expr(expression)?;
         }

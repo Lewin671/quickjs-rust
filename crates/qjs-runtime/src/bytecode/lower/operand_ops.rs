@@ -816,7 +816,7 @@ impl Lowerer<'_> {
                 Op::StoreGlobalSloppy {
                     slot: s,
                     name: store_name,
-                } => *s == slot as usize && store_name == &local.name,
+                } => *s as usize == slot as usize && store_name == &local.name,
                 Op::StoreGlobalStrict(store_name) => store_name == &local.name,
                 _ => false,
             } {
@@ -888,12 +888,12 @@ impl Lowerer<'_> {
                         Some((2_u32, NO_REG))
                     }
                     Op::StoreGlobalSloppy { slot, name }
-                        if name == lhs_name && *slot <= u16::MAX as usize =>
+                        if name == lhs_name && *slot <= u32::from(u16::MAX) =>
                     {
                         Some((3_u32, *slot as u16))
                     }
                     Op::StoreLocalOrGlobalSloppy { slot, name }
-                        if !hoisted_inplace && name == lhs_name && *slot <= u16::MAX as usize =>
+                        if !hoisted_inplace && name == lhs_name && *slot <= u32::from(u16::MAX) =>
                     {
                         Some((4_u32, *slot as u16))
                     }

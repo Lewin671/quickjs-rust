@@ -4,7 +4,7 @@ use crate::{RuntimeError, Value};
 
 use crate::bytecode::compiler::Compiler;
 use crate::bytecode::compiler_lexical::{annex_b_blocked_names, catch_param_annex_b_blocked_names};
-use crate::bytecode::ir::{CompletionSlots, Finalizer, Op};
+use crate::bytecode::ir::{CompletionSlots, EnterTryOp, Finalizer, Op};
 use crate::bytecode::util::{stmts_contain_break_or_continue, stmts_write_completion_first};
 
 /// Whether a block directly declares a `using`/`await using` resource (so its
@@ -35,8 +35,8 @@ pub(in crate::bytecode) fn block_has_await_using(body: &[Stmt]) -> bool {
 
 impl Compiler {
     pub(in crate::bytecode) fn finish_try(&mut self, enter: usize, region_end: usize) {
-        if let Op::EnterTry { end, .. } = &mut self.code[enter] {
-            *end = region_end;
+        if let Op::EnterTry(try_op) = &mut self.code[enter] {
+            try_op.end = region_end;
         }
     }
 
@@ -108,11 +108,11 @@ impl Compiler {
     #[inline(never)]
     fn begin_disposal_region(&mut self) -> usize {
         self.emit(Op::EnterDisposableScope);
-        let enter = self.emit(Op::EnterTry {
+        let enter = self.emit(Op::EnterTry(Box::new(EnterTryOp {
             catch: None,
             finally: None,
             end: usize::MAX,
-        });
+        })));
         self.disposable_scope_depth += 1;
         enter
     }
@@ -128,8 +128,8 @@ impl Compiler {
             self.emit(Op::DisposeScope(finalizer.completion));
         }
         self.end_finalizer(finalizer);
-        if let Op::EnterTry { finally, .. } = &mut self.code[enter] {
-            *finally = Some(finalizer);
+        if let Op::EnterTry(try_op) = &mut self.code[enter] {
+            try_op.finally = Some(finalizer);
         }
         self.finish_try(enter, region_end);
     }
@@ -171,11 +171,11 @@ impl Compiler {
         let done = self.emit(Op::JumpIfFalse(usize::MAX));
         self.emit(Op::Pop);
         self.emit(Op::StoreLocal(awaited));
-        let enter = self.emit(Op::EnterTry {
+        let enter = self.emit(Op::EnterTry(Box::new(EnterTryOp {
             catch: None,
             finally: None,
             end: usize::MAX,
-        });
+        })));
         self.emit(Op::LoadLocal(awaited));
         self.emit(Op::Await);
         self.emit(Op::Pop);
@@ -188,8 +188,8 @@ impl Compiler {
         let done_target = self.code.len();
         self.emit(Op::Pop);
         self.emit(Op::Pop);
-        if let Op::EnterTry { catch, .. } = &mut self.code[enter] {
-            *catch = Some(catch_target);
+        if let Op::EnterTry(try_op) = &mut self.code[enter] {
+            try_op.catch = Some(catch_target);
         }
         self.finish_try(enter, done_target);
         self.patch_jump(done, done_target);
@@ -208,11 +208,11 @@ impl Compiler {
         if !stmts_write_completion_first(block) {
             self.reset_completion();
         }
-        let enter = self.emit(Op::EnterTry {
+        let enter = self.emit(Op::EnterTry(Box::new(EnterTryOp {
             catch: None,
             finally: None,
             end: usize::MAX,
-        });
+        })));
         if block_has_using(block) {
             self.compile_disposable_block(block)?;
         } else {
@@ -234,9 +234,9 @@ impl Compiler {
             None => None,
         };
 
-        if let Op::EnterTry { catch, finally, .. } = &mut self.code[enter] {
-            *catch = catch_target;
-            *finally = finalizer;
+        if let Op::EnterTry(try_op) = &mut self.code[enter] {
+            try_op.catch = catch_target;
+            try_op.finally = finalizer;
         }
         self.patch_jump(normal_jump, completed);
         self.finish_try(enter, completed);

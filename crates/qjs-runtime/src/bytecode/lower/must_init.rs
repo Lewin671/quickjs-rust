@@ -218,11 +218,11 @@ pub(super) fn compute_must_init(
                     );
                 }
             }
-            Op::EnterTry { catch, finally, .. } => {
+            Op::EnterTry(enter) => {
                 let handler_mask = cur & always_init;
-                if let Some(catch_pc) = catch {
+                if let Some(catch_pc) = enter.catch {
                     propagate(
-                        *catch_pc,
+                        catch_pc,
                         pc,
                         in_linear_pass,
                         handler_mask,
@@ -231,7 +231,7 @@ pub(super) fn compute_must_init(
                         &mut worklist,
                     );
                 }
-                if let Some(finally_pc) = finally {
+                if let Some(finally_pc) = enter.finally {
                     propagate(
                         finally_pc.target,
                         pc,

@@ -167,8 +167,13 @@ impl Compiler {
         }
         let mut default_tests = unbound.clone();
         for op in &self.code {
-            if let Op::NewFunction { bytecode, .. } = op {
-                for local in bytecode.locals.iter().filter(|l| l.is_received_upvalue()) {
+            if let Op::NewFunction(func) = op {
+                for local in func
+                    .bytecode
+                    .locals
+                    .iter()
+                    .filter(|l| l.is_received_upvalue())
+                {
                     assert!(
                         !unbound.values().any(|name| *name == local.name),
                         "a parameter initializer captured the unbound parameter {}",

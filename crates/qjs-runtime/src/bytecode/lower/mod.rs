@@ -80,12 +80,12 @@ fn stack_effect(op: &Op) -> OpStackEffect {
         Op::BindingBoundary { .. }
         | Op::ClearLocal(_)
         | Op::ExitWith
-        | Op::ResolveIdentWith { .. }
+        | Op::ResolveIdentWith(_)
         | Op::EnterDisposableScope
         | Op::DisposeScope(_)
         | Op::NewClass { .. }
         | Op::FreshIterationScope(_)
-        | Op::EnterTry { .. }
+        | Op::EnterTry(_)
         | Op::ExitTry
         | Op::EndFinally(_)
         | Op::FunctionPrologueEnd => (0, 0, 0, true),
@@ -99,15 +99,15 @@ fn stack_effect(op: &Op) -> OpStackEffect {
         | Op::LoadGlobal(_)
         | Op::TypeofGlobal(_)
         | Op::DeleteIdent(_)
-        | Op::LoadIdentWith { .. }
-        | Op::LoadResolvedIdentWith { .. }
-        | Op::TypeofIdentWith { .. }
-        | Op::DeleteIdentWith { .. }
-        | Op::NewTemplateObject { .. }
+        | Op::LoadIdentWith(_)
+        | Op::LoadResolvedIdentWith(_)
+        | Op::TypeofIdentWith(_)
+        | Op::DeleteIdentWith(_)
+        | Op::NewTemplateObject(_)
         | Op::NewRegExp { .. }
         | Op::NewConstArray(_)
         | Op::NewObjectLiteral
-        | Op::NewFunction { .. }
+        | Op::NewFunction(_)
         | Op::FinishClass
         | Op::SuperGet { .. }
         | Op::IteratorStep { .. }
@@ -115,8 +115,8 @@ fn stack_effect(op: &Op) -> OpStackEffect {
 
         Op::SuperReference | Op::SuperMethod { .. } | Op::DisposeAsyncStep(_) => (0, 0, 2, true),
 
-        Op::AppendStringLiteralLocal { discard, .. }
-        | Op::AppendStringLiteralGlobal { discard, .. } => (0, 0, usize::from(!*discard), true),
+        Op::AppendStringLiteralLocal { discard, .. } => (0, 0, usize::from(!*discard), true),
+        Op::AppendStringLiteralGlobal(info) => (0, 0, usize::from(!info.discard), true),
 
         Op::StoreLocal(_)
         | Op::AssignLocal(_)
@@ -125,8 +125,8 @@ fn stack_effect(op: &Op) -> OpStackEffect {
         | Op::StoreGlobalSloppy { .. }
         | Op::StoreLocalOrGlobalSloppy { .. }
         | Op::EnterWith
-        | Op::StoreIdentWith { .. }
-        | Op::StoreResolvedIdentWith { .. }
+        | Op::StoreIdentWith(_)
+        | Op::StoreResolvedIdentWith(_)
         | Op::DisposeAsyncRejected(_)
         | Op::IteratorClose { .. }
         | Op::Pop => (1, 1, 0, true),
@@ -357,11 +357,11 @@ fn verify_stack_depths(code: &[Op], num_locals: usize, num_constants: usize) -> 
                     &mut worklist,
                 );
             }
-            Op::EnterTry { catch, finally, .. } => {
-                if let Some(catch_pc) = catch {
+            Op::EnterTry(enter) => {
+                if let Some(catch_pc) = enter.catch {
                     max_depth = max_depth.max(depth + 1);
                     seed(
-                        *catch_pc,
+                        catch_pc,
                         pc,
                         in_linear_pass,
                         depth + 1,
@@ -369,7 +369,7 @@ fn verify_stack_depths(code: &[Op], num_locals: usize, num_constants: usize) -> 
                         &mut worklist,
                     );
                 }
-                if let Some(finally_pc) = finally {
+                if let Some(finally_pc) = enter.finally {
                     seed(
                         finally_pc.target,
                         pc,
@@ -423,10 +423,11 @@ fn validate_operands(op: &Op, num_locals: usize, num_constants: usize, code_len:
         | Op::AssignLocal(slot)
         | Op::ClearLocal(slot)
         | Op::AppendStringLiteralLocal { slot, .. }
-        | Op::StoreGlobalSloppy { slot, .. }
-        | Op::StoreLocalOrGlobalSloppy { slot, .. }
         | Op::AsyncIteratorComplete { done_slot: slot }
         | Op::IteratorRest { done_slot: slot } => *slot < num_locals,
+        Op::StoreGlobalSloppy { slot, .. } | Op::StoreLocalOrGlobalSloppy { slot, .. } => {
+            (*slot as usize) < num_locals
+        }
         Op::IteratorStep {
             iterator_slot,
             next_slot,
@@ -437,7 +438,7 @@ fn validate_operands(op: &Op, num_locals: usize, num_constants: usize, code_len:
             next_slot,
             ..
         } => *iterator_slot < num_locals && *next_slot < num_locals,
-        Op::EnterTry { end, .. } => *end <= code_len,
+        Op::EnterTry(enter) => enter.end <= code_len,
         _ => true,
     };
     #[cfg(debug_assertions)]
@@ -506,17 +507,12 @@ pub(super) fn verify_and_lower(
             | Op::JumpIfTrue(t)
             | Op::JumpIfNotNullish(t)
             | Op::AbruptJump(t) => pc_flags[*t] |= PC_PINNED,
-            Op::EnterTry {
-                catch,
-                finally,
-                end,
-                ..
-            } => {
-                pc_flags[*end] |= PC_PINNED;
-                if let Some(c) = catch {
-                    pc_flags[*c] |= PC_PINNED;
+            Op::EnterTry(enter) => {
+                pc_flags[enter.end] |= PC_PINNED;
+                if let Some(c) = enter.catch {
+                    pc_flags[c] |= PC_PINNED;
                 }
-                if let Some(f) = finally {
+                if let Some(f) = enter.finally {
                     pc_flags[f.target] |= PC_PINNED;
                 }
             }

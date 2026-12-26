@@ -940,7 +940,7 @@ impl Compiler {
         self.scope_plan.record_pc(self.code.len());
         if matches!(
             op,
-            Op::NewFunction { .. }
+            Op::NewFunction(_)
                 | Op::NewClass { .. }
                 | Op::CallDirectEval { .. }
                 | Op::CallDirectEvalSpread { .. }

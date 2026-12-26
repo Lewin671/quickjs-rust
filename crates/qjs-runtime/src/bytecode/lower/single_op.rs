@@ -177,12 +177,13 @@ pub(super) fn lower_single_op(
                 str_idx,
             )
         }
-        Op::AppendStringLiteralGlobal {
-            name,
-            value,
-            is_strict,
-            discard,
-        } => {
+        Op::AppendStringLiteralGlobal(info) => {
+            let crate::bytecode::ir::AppendStringGlobalOp {
+                name,
+                value,
+                is_strict,
+                discard,
+            } = *info;
             let idx = push_table(&mut tables.append_globals, AppendGlobalSite { name, value });
             RegInst::full(
                 RegOp::AppendStringLiteralGlobal,
@@ -224,61 +225,39 @@ pub(super) fn lower_single_op(
         }
         Op::EnterWith => RegInst::op_a(RegOp::EnterWith, t(d - 1)),
         Op::ExitWith => RegInst::new(RegOp::ExitWith),
-        Op::LoadIdentWith {
-            name,
-            slot,
-            is_strict,
-        } => RegInst::op_a_imm(
+        Op::LoadIdentWith(info) => RegInst::op_a_imm(
             RegOp::LoadIdentWith,
             t(d),
-            tables.push_with_site(name, slot, 0, is_strict),
+            tables.push_with_site(info.name, info.slot, 0, info.is_strict),
         ),
-        Op::ResolveIdentWith {
-            name,
-            slot,
-            object_slot,
-        } => RegInst::op_imm(
+        Op::ResolveIdentWith(info) => RegInst::op_imm(
             RegOp::ResolveIdentWith,
-            tables.push_with_site(name, slot, object_slot, false),
+            tables.push_with_site(info.name, info.slot, info.object_slot, false),
         ),
-        Op::LoadResolvedIdentWith {
-            name,
-            slot,
-            object_slot,
-            is_strict,
-        } => RegInst::op_a_imm(
+        Op::LoadResolvedIdentWith(info) => RegInst::op_a_imm(
             RegOp::LoadResolvedIdentWith,
             t(d),
-            tables.push_with_site(name, slot, object_slot, is_strict),
+            tables.push_with_site(info.name, info.slot, info.object_slot, info.is_strict),
         ),
-        Op::StoreIdentWith {
-            name,
-            slot,
-            is_strict,
-        } => RegInst::op_a_imm(
+        Op::StoreIdentWith(info) => RegInst::op_a_imm(
             RegOp::StoreIdentWith,
             t(d - 1),
-            tables.push_with_site(name, slot, 0, is_strict),
+            tables.push_with_site(info.name, info.slot, 0, info.is_strict),
         ),
-        Op::StoreResolvedIdentWith {
-            name,
-            slot,
-            object_slot,
-            is_strict,
-        } => RegInst::op_a_imm(
+        Op::StoreResolvedIdentWith(info) => RegInst::op_a_imm(
             RegOp::StoreResolvedIdentWith,
             t(d - 1),
-            tables.push_with_site(name, slot, object_slot, is_strict),
+            tables.push_with_site(info.name, info.slot, info.object_slot, info.is_strict),
         ),
-        Op::TypeofIdentWith { name, slot } => RegInst::op_a_imm(
+        Op::TypeofIdentWith(info) => RegInst::op_a_imm(
             RegOp::TypeofIdentWith,
             t(d),
-            tables.push_with_site(name, slot, 0, false),
+            tables.push_with_site(info.name, info.slot, 0, false),
         ),
-        Op::DeleteIdentWith { name, slot } => RegInst::op_a_imm(
+        Op::DeleteIdentWith(info) => RegInst::op_a_imm(
             RegOp::DeleteIdentWith,
             t(d),
-            tables.push_with_site(name, slot, 0, false),
+            tables.push_with_site(info.name, info.slot, 0, false),
         ),
         Op::NewArray { elements } => {
             let count = elements
@@ -305,7 +284,8 @@ pub(super) fn lower_single_op(
                 idx,
             )
         }
-        Op::NewTemplateObject { site, cooked, raw } => {
+        Op::NewTemplateObject(tpl) => {
+            let crate::bytecode::ir::NewTemplateObjectOp { site, cooked, raw } = *tpl;
             let idx = push_table(
                 &mut tables.templates,
                 TemplateSite {
@@ -546,21 +526,22 @@ pub(super) fn lower_single_op(
             checked_u32(argc),
         ),
         Op::SuperCallSpread => RegInst::op_ab(RegOp::SuperCallSpread, t(d - 1), t(d - 1)),
-        Op::NewFunction {
-            name,
-            has_name_binding,
-            params,
-            local_names,
-            lexical_captures,
-            bytecode,
-            constructable,
-            is_strict,
-            lexical_this,
-            lexical_arguments,
-            is_generator,
-            is_async,
-            source_text,
-        } => {
+        Op::NewFunction(func) => {
+            let crate::bytecode::ir::NewFunctionOp {
+                name,
+                has_name_binding,
+                params,
+                local_names,
+                lexical_captures,
+                bytecode,
+                constructable,
+                is_strict,
+                lexical_this,
+                lexical_arguments,
+                is_generator,
+                is_async,
+                source_text,
+            } = *func;
             let static_no_capture_call_plan =
                 crate::bytecode::vm_call_fast::compute_static_no_capture_call_plan(
                     &bytecode,
@@ -688,17 +669,13 @@ pub(super) fn lower_single_op(
             let idx = push_table(&mut tables.iter_scopes, slots.into_boxed_slice());
             RegInst::op_imm(RegOp::FreshIterationScope, idx)
         }
-        Op::EnterTry {
-            catch,
-            finally,
-            end,
-        } => {
+        Op::EnterTry(enter) => {
             let idx = push_table(
                 &mut tables.try_handlers,
                 TryHandlerDef {
-                    catch,
-                    finally,
-                    end,
+                    catch: enter.catch,
+                    finally: enter.finally,
+                    end: enter.end,
                     start: 0,
                     base_reg: t(d),
                 },

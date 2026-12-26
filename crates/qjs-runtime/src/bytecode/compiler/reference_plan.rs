@@ -202,7 +202,7 @@ impl ReferencePlan {
             });
             let append = matches!(
                 code[store],
-                Op::AppendStringLiteralLocal { .. } | Op::AppendStringLiteralGlobal { .. }
+                Op::AppendStringLiteralLocal { .. } | Op::AppendStringLiteralGlobal(_)
             );
             event_at(&mut events, draft.start).starts.push(index);
             if let Some(read) = draft.read {
@@ -223,37 +223,38 @@ impl ReferencePlan {
         let mut consumers: Vec<(Option<usize>, Option<usize>)> = Vec::new();
         for (pc, op) in code.iter().enumerate() {
             match op {
-                Op::LoadResolvedIdentWith { object_slot, .. } => {
-                    if consumers.len() <= *object_slot {
-                        consumers.resize(*object_slot + 1, (None, None));
+                Op::LoadResolvedIdentWith(info) => {
+                    if consumers.len() <= info.object_slot {
+                        consumers.resize(info.object_slot + 1, (None, None));
                     }
-                    consumers[*object_slot].0 = Some(pc);
+                    consumers[info.object_slot].0 = Some(pc);
                 }
-                Op::StoreResolvedIdentWith { object_slot, .. } => {
-                    if consumers.len() <= *object_slot {
-                        consumers.resize(*object_slot + 1, (None, None));
+                Op::StoreResolvedIdentWith(info) => {
+                    if consumers.len() <= info.object_slot {
+                        consumers.resize(info.object_slot + 1, (None, None));
                     }
-                    consumers[*object_slot].1 = Some(pc);
+                    consumers[info.object_slot].1 = Some(pc);
                 }
                 _ => {}
             }
         }
         for (pc, op) in code.iter().enumerate() {
-            let Op::ResolveIdentWith { object_slot, .. } = op else {
+            let Op::ResolveIdentWith(info) = op else {
                 continue;
             };
-            let (read, store) = consumers[*object_slot];
+            let object_slot = info.object_slot;
+            let (read, store) = consumers[object_slot];
             let end = store.or(read).expect("explicit reference has a consumer") + 1;
-            if plan.explicit.len() <= *object_slot {
-                plan.explicit.resize(*object_slot + 1, None);
+            if plan.explicit.len() <= object_slot {
+                plan.explicit.resize(object_slot + 1, None);
             }
             let lifetime = plan.lifetimes.len();
-            plan.explicit[*object_slot] = Some(lifetime);
+            plan.explicit[object_slot] = Some(lifetime);
             plan.lifetimes.push(ReferenceLifetime {
-                bank: *object_slot,
+                bank: object_slot,
                 start: pc,
                 end,
-                temporary: Some(*object_slot),
+                temporary: Some(object_slot),
             });
         }
         plan.dynamic = !plan.explicit.is_empty()
@@ -278,7 +279,7 @@ fn target_kind(
     store: usize,
 ) -> Option<ReferenceTarget> {
     let slot = match &code[store] {
-        Op::StoreIdentWith { .. } | Op::StoreResolvedIdentWith { .. } => {
+        Op::StoreIdentWith(_) | Op::StoreResolvedIdentWith(_) => {
             return Some(ReferenceTarget::With);
         }
         Op::StoreLocal(slot)
