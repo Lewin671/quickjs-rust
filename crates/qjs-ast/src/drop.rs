@@ -113,7 +113,6 @@ fn c_var_decls(decls: &[VarDeclarator]) -> bool {
 /// Returns `true` when `expr` contains at least one non-leaf child that could
 /// extend drop recursion. Leaves and depth-1 compound nodes (e.g. `a + 1`,
 /// `o.x`, `f(1, 2)`) return `false` and drop directly without heap allocation.
-#[inline]
 fn expr_has_compound_child(expr: &Expr) -> bool {
     match expr {
         Expr::Literal(_)
@@ -177,7 +176,6 @@ fn expr_has_compound_child(expr: &Expr) -> bool {
 
 /// Returns `true` when `stmt` contains at least one non-leaf child that could
 /// extend drop recursion. Leaves and shallow statements drop without allocating.
-#[inline]
 fn stmt_has_compound_child(stmt: &Stmt) -> bool {
     match stmt {
         Stmt::Empty | Stmt::Debugger { .. } | Stmt::Break { .. } | Stmt::Continue { .. } => false,
@@ -262,39 +260,49 @@ fn stmt_has_compound_child(stmt: &Stmt) -> bool {
     }
 }
 
-#[inline]
+#[inline(never)]
 fn push_expr(work: &mut Vec<Work>, expr: &mut Expr) {
     if expr_has_compound_child(expr) {
         work.push(Work::Expr(std::mem::replace(expr, empty_expr())));
     }
 }
 
-#[inline]
+#[inline(never)]
 fn push_opt_expr(work: &mut Vec<Work>, expr: Option<&mut Expr>) {
     if let Some(expr) = expr {
         push_expr(work, expr);
     }
 }
 
+#[inline(never)]
 fn push_exprs(work: &mut Vec<Work>, exprs: &mut Vec<Expr>) {
     for mut expr in std::mem::take(exprs) {
         push_expr(work, &mut expr);
     }
 }
 
-#[inline]
+#[inline(never)]
 fn push_stmt(work: &mut Vec<Work>, stmt: &mut Stmt) {
     if stmt_has_compound_child(stmt) {
         work.push(Work::Stmt(Box::new(std::mem::replace(stmt, Stmt::Empty))));
     }
 }
 
+#[inline(never)]
+fn push_opt_stmt(work: &mut Vec<Work>, stmt: Option<&mut Stmt>) {
+    if let Some(stmt) = stmt {
+        push_stmt(work, stmt);
+    }
+}
+
+#[inline(never)]
 fn push_stmts(work: &mut Vec<Work>, stmts: &mut Vec<Stmt>) {
     for mut stmt in std::mem::take(stmts) {
         push_stmt(work, &mut stmt);
     }
 }
 
+#[inline(never)]
 fn push_target(work: &mut Vec<Work>, target: &mut AssignmentTarget) {
     if c_target(target) {
         let dummy = AssignmentTarget::Identifier {
@@ -306,6 +314,14 @@ fn push_target(work: &mut Vec<Work>, target: &mut AssignmentTarget) {
     }
 }
 
+#[inline(never)]
+fn push_target_owned(work: &mut Vec<Work>, target: AssignmentTarget) {
+    if c_target(&target) {
+        work.push(Work::Target(target));
+    }
+}
+
+#[inline(never)]
 fn push_pattern(work: &mut Vec<Work>, pattern: &mut BindingPattern) {
     if c_pattern(pattern) {
         let dummy = BindingPattern::Identifier {
@@ -316,16 +332,25 @@ fn push_pattern(work: &mut Vec<Work>, pattern: &mut BindingPattern) {
     }
 }
 
-fn push_params(work: &mut Vec<Work>, params: &mut FunctionParams) {
-    for mut element in std::mem::take(&mut params.positional) {
-        work.push(Work::Pattern(element.binding));
-        push_opt_expr(work, element.default.as_mut());
-    }
-    if let Some(rest) = params.rest.take() {
-        work.push(Work::Pattern(*rest));
+#[inline(never)]
+fn push_pattern_owned(work: &mut Vec<Work>, pattern: BindingPattern) {
+    if c_pattern(&pattern) {
+        work.push(Work::Pattern(pattern));
     }
 }
 
+#[inline(never)]
+fn push_params(work: &mut Vec<Work>, params: &mut FunctionParams) {
+    for mut element in std::mem::take(&mut params.positional) {
+        push_pattern_owned(work, element.binding);
+        push_opt_expr(work, element.default.as_mut());
+    }
+    if let Some(rest) = params.rest.take() {
+        push_pattern_owned(work, *rest);
+    }
+}
+
+#[inline(never)]
 fn push_class_body(work: &mut Vec<Work>, body: &mut ClassBody) {
     push_opt_expr(work, body.heritage.as_deref_mut());
     for mut element in std::mem::take(&mut body.elements) {
@@ -347,9 +372,10 @@ fn push_class_body(work: &mut Vec<Work>, body: &mut ClassBody) {
     }
 }
 
+#[inline(never)]
 fn push_var_decls(work: &mut Vec<Work>, declarations: &mut Vec<VarDeclarator>) {
     for mut decl in std::mem::take(declarations) {
-        work.push(Work::Pattern(decl.binding));
+        push_pattern_owned(work, decl.binding);
         push_opt_expr(work, decl.init.as_mut());
     }
 }
@@ -362,34 +388,35 @@ macro_rules! push_all {
 
 macro_rules! drain_destructuring {
     (
-        $work:expr, $variant:ident, $key_computed:path,
+        $work:expr, $push_owned:ident, $key_computed:path,
         array($elements:expr, $rest:expr, $field:ident)
     ) => {{
         for mut element in $elements.into_iter().flatten() {
-            $work.push(Work::$variant(element.$field));
+            $push_owned($work, element.$field);
             push_opt_expr($work, element.default.as_mut());
         }
         if let Some(rest) = $rest {
-            $work.push(Work::$variant(*rest));
+            $push_owned($work, *rest);
         }
     }};
     (
-        $work:expr, $variant:ident, $key_computed:path,
+        $work:expr, $push_owned:ident, $key_computed:path,
         object($properties:expr, $rest:expr, $field:ident)
     ) => {{
         for mut prop in $properties {
             if let $key_computed(key) = &mut prop.key {
                 push_expr($work, key);
             }
-            $work.push(Work::$variant(prop.$field));
+            $push_owned($work, prop.$field);
             push_opt_expr($work, prop.default.as_mut());
         }
         if let Some(rest) = $rest {
-            $work.push(Work::$variant(*rest));
+            $push_owned($work, *rest);
         }
     }};
 }
 
+#[inline(never)]
 fn drain_expr(expr: &mut Expr, work: &mut Vec<Work>) {
     match expr {
         Expr::Literal(_)
@@ -479,6 +506,7 @@ fn drain_expr(expr: &mut Expr, work: &mut Vec<Work>) {
     }
 }
 
+#[inline(never)]
 fn drain_stmt(stmt: &mut Stmt, work: &mut Vec<Work>) {
     match stmt {
         Stmt::Empty | Stmt::Debugger { .. } | Stmt::Break { .. } | Stmt::Continue { .. } => {}
@@ -492,9 +520,7 @@ fn drain_stmt(stmt: &mut Stmt, work: &mut Vec<Work>) {
         } => {
             push_expr(work, test);
             push_stmt(work, consequent);
-            if let Some(alternate) = alternate {
-                push_stmt(work, alternate);
-            }
+            push_opt_stmt(work, alternate.as_deref_mut());
         }
         Stmt::While { test, body, .. } | Stmt::DoWhile { body, test, .. } => {
             push_expr(work, test);
@@ -553,7 +579,7 @@ fn drain_stmt(stmt: &mut Stmt, work: &mut Vec<Work>) {
             push_stmts(work, block);
             if let Some(mut handler) = handler.take() {
                 if let Some(param) = handler.param {
-                    work.push(Work::Pattern(param));
+                    push_pattern_owned(work, param);
                 }
                 push_stmts(work, &mut handler.body);
             }
@@ -587,6 +613,7 @@ fn drain_stmt(stmt: &mut Stmt, work: &mut Vec<Work>) {
     }
 }
 
+#[inline(never)]
 fn drain_target(target: AssignmentTarget, work: &mut Vec<Work>) {
     match target {
         AssignmentTarget::Identifier { .. } => {}
@@ -604,7 +631,7 @@ fn drain_target(target: AssignmentTarget, work: &mut Vec<Work>) {
         AssignmentTarget::ArrayPattern { elements, rest, .. } => {
             drain_destructuring!(
                 work,
-                Target,
+                push_target_owned,
                 AssignmentTargetPropertyKey::Computed,
                 array(elements, rest, target)
             );
@@ -614,7 +641,7 @@ fn drain_target(target: AssignmentTarget, work: &mut Vec<Work>) {
         } => {
             drain_destructuring!(
                 work,
-                Target,
+                push_target_owned,
                 AssignmentTargetPropertyKey::Computed,
                 object(properties, rest, target)
             );
@@ -622,13 +649,14 @@ fn drain_target(target: AssignmentTarget, work: &mut Vec<Work>) {
     }
 }
 
+#[inline(never)]
 fn drain_pattern(pattern: BindingPattern, work: &mut Vec<Work>) {
     match pattern {
         BindingPattern::Identifier { .. } => {}
         BindingPattern::Array { elements, rest, .. } => {
             drain_destructuring!(
                 work,
-                Pattern,
+                push_pattern_owned,
                 ObjectBindingPropertyKey::Computed,
                 array(elements, rest, binding)
             );
@@ -638,7 +666,7 @@ fn drain_pattern(pattern: BindingPattern, work: &mut Vec<Work>) {
         } => {
             drain_destructuring!(
                 work,
-                Pattern,
+                push_pattern_owned,
                 ObjectBindingPropertyKey::Computed,
                 object(properties, rest, binding)
             );
@@ -660,24 +688,45 @@ fn drain_worklist(mut work: Vec<Work>) {
 }
 
 macro_rules! impl_iterative_drop {
-    ($ty:ty, $has_compound:ident, $drain:ident) => {
+    ($ty:ty, $is_leaf:ident, $has_compound:ident, $drain:ident, $drop_slow:ident) => {
+        #[cold]
+        #[inline(never)]
+        fn $drop_slow(node: &mut $ty) {
+            if !$has_compound(node) {
+                return;
+            }
+            let mut work = Vec::new();
+            $drain(node, &mut work);
+            if !work.is_empty() {
+                drain_worklist(work);
+            }
+        }
+
         impl Drop for $ty {
+            #[inline]
             fn drop(&mut self) {
-                if !$has_compound(self) {
-                    return;
-                }
-                let mut work = Vec::new();
-                $drain(self, &mut work);
-                if !work.is_empty() {
-                    drain_worklist(work);
+                if !$is_leaf(self) {
+                    $drop_slow(self);
                 }
             }
         }
     };
 }
 
-impl_iterative_drop!(Expr, expr_has_compound_child, drain_expr);
-impl_iterative_drop!(Stmt, stmt_has_compound_child, drain_stmt);
+impl_iterative_drop!(
+    Expr,
+    is_leaf_expr,
+    expr_has_compound_child,
+    drain_expr,
+    drop_expr_compound
+);
+impl_iterative_drop!(
+    Stmt,
+    is_leaf_stmt,
+    stmt_has_compound_child,
+    drain_stmt,
+    drop_stmt_compound
+);
 
 #[cfg(test)]
 mod tests {
