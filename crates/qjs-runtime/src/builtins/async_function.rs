@@ -77,8 +77,13 @@ pub(crate) fn call_async_function(
         .clone()
         .expect("async function has a bytecode body");
     let outcome = run_async_start(function, bytecode, function_env, inputs, env.runtime);
-    let result_promise = promise::new_pending_promise_in_realm(function.creation_realm());
-    settle_async_outcome(outcome, None, result_promise.clone(), env);
+    let async_realm = function.creation_realm();
+    let result_promise = promise::new_pending_promise_in_realm(async_realm);
+    if std::rc::Rc::ptr_eq(async_realm, env.realm()) {
+        settle_async_outcome(outcome, None, result_promise.clone(), env);
+    } else {
+        settle_async_outcome_in_realm(outcome, None, result_promise.clone(), async_realm, env);
+    }
     Value::object(result_promise)
 }
 
@@ -93,14 +98,32 @@ pub(crate) fn drive_async_module(
     context: &ObjectRef,
     env: &mut crate::context::Context<'_>,
 ) -> ObjectRef {
-    let result_promise = promise::new_pending_promise(env);
     let Some(activation) = take_suspended_activation(context) else {
+        let result_promise = promise::new_pending_promise(env);
         promise::resolve_promise_capability(&result_promise, Value::undefined(), env);
         return result_promise;
     };
-    let outcome = run_async_activation_from_start(activation, env.runtime);
-    settle_async_outcome(outcome, Some(context.clone()), result_promise.clone(), env);
-    result_promise
+    let same_realm = activation
+        .realm()
+        .is_none_or(|realm| std::rc::Rc::ptr_eq(realm, env.realm()));
+    if same_realm {
+        let result_promise = promise::new_pending_promise(env);
+        let outcome = run_async_activation_from_start(activation, env.runtime);
+        settle_async_outcome(outcome, Some(context.clone()), result_promise.clone(), env);
+        result_promise
+    } else {
+        let async_realm = activation.realm().expect("checked cross-realm").clone();
+        let result_promise = promise::new_pending_promise_in_realm(&async_realm);
+        let outcome = run_async_activation_from_start(activation, env.runtime);
+        settle_async_outcome_in_realm(
+            outcome,
+            Some(context.clone()),
+            result_promise.clone(),
+            &async_realm,
+            env,
+        );
+        result_promise
+    }
 }
 
 /// Resumes an async activation carried directly by `PromiseJob::AsyncResume`.
@@ -113,8 +136,37 @@ pub(crate) fn drive_resumed_activation(
     is_throw: bool,
     env: &mut crate::context::Context<'_>,
 ) {
+    let same_realm = activation
+        .realm()
+        .is_none_or(|realm| std::rc::Rc::ptr_eq(realm, env.realm()));
+    if same_realm {
+        let outcome = resume_async_activation(activation, value, is_throw, env.runtime);
+        settle_async_outcome(outcome, reusable_context, result_promise, env);
+    } else {
+        drive_resumed_activation_cross_realm(
+            activation,
+            reusable_context,
+            result_promise,
+            value,
+            is_throw,
+            env,
+        );
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn drive_resumed_activation_cross_realm(
+    activation: SuspendedActivation,
+    reusable_context: Option<ObjectRef>,
+    result_promise: ObjectRef,
+    value: Value,
+    is_throw: bool,
+    env: &mut crate::context::Context<'_>,
+) {
+    let async_realm = activation.realm().expect("checked cross-realm").clone();
     let outcome = resume_async_activation(activation, value, is_throw, env.runtime);
-    settle_async_outcome(outcome, reusable_context, result_promise, env);
+    settle_async_outcome_in_realm(outcome, reusable_context, result_promise, &async_realm, env);
 }
 
 /// Resumes an async activation triggered by a zero-closure pending-promise
@@ -138,6 +190,27 @@ pub(crate) fn drive_from_pending_await(
         is_throw,
         env,
     );
+}
+
+#[cold]
+#[inline(never)]
+fn settle_async_outcome_in_realm(
+    outcome: Result<AsyncRunOutcome, RuntimeError>,
+    reusable_context: Option<ObjectRef>,
+    result_promise: ObjectRef,
+    realm: &crate::function::Realm,
+    env: &mut crate::context::Context<'_>,
+) {
+    let mut realm_activation = crate::context::ActivationContext::new(
+        crate::context::CreationContext::root(realm.clone()),
+        crate::context::ExecutionMode::Function,
+    );
+    let mut realm_env = crate::context::Context {
+        runtime: env.runtime,
+        activation: (&mut realm_activation).into(),
+        native: None,
+    };
+    settle_async_outcome(outcome, reusable_context, result_promise, &mut realm_env);
 }
 
 #[inline(never)]
@@ -417,6 +490,60 @@ mod tests {
             js_str(
                 "[object Promise]|[object Object]|true|true|true|true|then:0|native:9|cross:42|bad:caught:ctor-boom"
             )
+        );
+    }
+
+    #[test]
+    fn direct_async_await_cross_realm_uses_async_function_realm() {
+        let rt = Runtime::new();
+        let realm = rt.main_realm();
+        realm.install_test262_host();
+        realm
+            .eval(
+                r#"
+                const other = __quickjsRustCreateRealm().global;
+                let thenCalls = 0;
+                const origOtherThen = other.Promise.prototype.then;
+                other.Promise.prototype.then = function(a, b) {
+                    thenCalls++;
+                    return origOtherThen.call(this, a, b);
+                };
+
+                // (1) Child-realm multi-await on child-realm Promises: neither the 1st nor
+                //     2nd await may call `other.Promise.prototype.then` (ECMA-262 27.7.5.3).
+                const childMulti = other.eval('(async function(p1, p2) { return (await p1) + (await p2); })');
+                let r1 = 0;
+                const p1 = other.Promise.resolve(10);
+                const p2 = other.Promise.resolve(32);
+                origOtherThen.call(childMulti(p1, p2), v => { r1 = v; });
+
+                // (2) Main-realm call to child-realm async function awaiting a child-realm
+                //     Promise (1st await) and then a pending child-realm Promise (2nd await).
+                let resolvePending;
+                const pendingChild = new other.Promise(r => { resolvePending = r; });
+                const childSingleAndPending = other.eval('(async function(a, b) { const x = await a; const y = await b; return x + y; })');
+                let r2 = 0;
+                origOtherThen.call(childSingleAndPending(other.Promise.resolve(40), pendingChild), v => { r2 = v; });
+                resolvePending(2);
+
+                // (3) Unthrown RuntimeError inside child-realm async function rejects with
+                //     child realm's TypeError (both synchronously and after await).
+                const childSyncErr = other.eval('(async function() { return null.x; })');
+                const childAsyncErr = other.eval('(async function(p) { await p; return null.x; })');
+                let syncErrChild = false;
+                let asyncErrChild = false;
+                origOtherThen.call(childSyncErr(), null, e => { syncErrChild = e instanceof other.TypeError; });
+                origOtherThen.call(childAsyncErr(other.Promise.resolve(1)), null, e => { asyncErrChild = e instanceof other.TypeError; });
+
+                globalThis.getCrossRealmResult = () =>
+                    `then:${thenCalls}|r1:${r1}|r2:${r2}|syncErr:${syncErrChild}|asyncErr:${asyncErrChild}`;
+                "#,
+            )
+            .expect("script runs");
+        let summary = realm.eval("getCrossRealmResult()").expect("summary");
+        assert_eq!(
+            summary,
+            js_str("then:0|r1:42|r2:42|syncErr:true|asyncErr:true")
         );
     }
 

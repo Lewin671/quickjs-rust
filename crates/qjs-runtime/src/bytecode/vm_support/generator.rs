@@ -51,6 +51,11 @@ impl GeneratorState {
 }
 
 impl SuspendedActivation {
+    #[inline]
+    pub(crate) fn realm(&self) -> Option<&crate::function::Realm> {
+        self.0.root_env.as_deref().map(|env| env.realm())
+    }
+
     pub(crate) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
         self.0.storage.visit_gc_edges(visitor);
         if let Some(root_env) = &self.0.root_env {
