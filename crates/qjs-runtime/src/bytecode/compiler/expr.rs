@@ -17,7 +17,18 @@ use crate::{
 use crate::bytecode::compiler::Compiler;
 use crate::bytecode::compiler_lexical::{for_init_lexical_names, stmt_declares_capturable_lexical};
 use crate::bytecode::ir::{Op, PropertyNameId};
-use crate::bytecode::util::{parse_number_literal, stmt_writes_completion_first};
+use crate::bytecode::util::{
+    compile_error, parse_number_literal, stmt_writes_completion_first, super_private_error,
+};
+
+#[cold]
+#[inline(never)]
+fn unexpected_super_error(offset: usize) -> RuntimeError {
+    RuntimeError {
+        thrown: None,
+        message: format!("SyntaxError: 'super' keyword unexpected at byte {offset}"),
+    }
+}
 
 enum PostfixChainStep<'a> {
     Member(&'a qjs_ast::MemberProperty),
@@ -677,13 +688,7 @@ impl Compiler {
                 self.emit(Op::ImportMeta);
                 Ok(())
             }
-            Expr::Super { span } => Err(RuntimeError {
-                thrown: None,
-                message: format!(
-                    "SyntaxError: 'super' keyword unexpected at byte {}",
-                    span.start
-                ),
-            }),
+            Expr::Super { span } => Err(unexpected_super_error(span.start)),
         }
     }
 
@@ -707,49 +712,8 @@ impl Compiler {
         name: &JsString,
     ) -> Result<(), RuntimeError> {
         match expr {
-            Expr::Function {
-                name: None,
-                params,
-                body,
-                constructable,
-                lexical_this,
-                lexical_arguments,
-                is_generator,
-                is_async,
-                span,
-                ..
-            } => {
-                let source_text = self.function_source_text(*span);
-                let is_strict = self.strict || is_strict_function_body(body);
-                let local_names =
-                    collect_function_local_names(None, params, body, !lexical_arguments);
-                let (bytecode, lexical_captures) = self.compile_nested_function_body(
-                    params,
-                    body,
-                    is_strict,
-                    *is_generator,
-                    *is_async,
-                    &local_names,
-                    !*lexical_arguments,
-                    None,
-                )?;
-
-                self.emit(Op::NewFunction {
-                    name: Some(name.clone()),
-                    has_name_binding: false,
-                    params: Rc::new(params.clone()),
-                    local_names: Rc::new(local_names),
-                    lexical_captures,
-                    bytecode: Rc::new(bytecode),
-                    constructable: *constructable && !*is_generator && !*is_async,
-                    is_strict,
-                    lexical_this: *lexical_this,
-                    lexical_arguments: *lexical_arguments,
-                    is_generator: *is_generator,
-                    is_async: *is_async,
-                    source_text,
-                });
-                Ok(())
+            Expr::Function { name: None, .. } => {
+                self.compile_function_without_name_binding(expr, name.clone())
             }
             Expr::Class {
                 name: None, body, ..
@@ -827,10 +791,7 @@ impl Compiler {
                 self.emit(Op::SuperGetComputed);
             }
             qjs_ast::MemberProperty::Private(name) => {
-                return Err(RuntimeError {
-                    thrown: None,
-                    message: format!("SyntaxError: super.#{name} is not allowed"),
-                });
+                return Err(super_private_error(name));
             }
         }
         Ok(())
@@ -894,10 +855,7 @@ impl Compiler {
         if !has_spread
             && arguments.len() > crate::bytecode::compiler_values::MAX_INLINE_CALL_ARGUMENTS
         {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "SyntaxError: too many call arguments".to_owned(),
-            });
+            return Err(compile_error("SyntaxError: too many call arguments"));
         }
         Ok(has_spread)
     }

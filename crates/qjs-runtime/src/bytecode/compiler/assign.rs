@@ -13,10 +13,34 @@ use crate::{RuntimeError, Value};
 
 use crate::bytecode::compiler::Compiler;
 use crate::bytecode::ir::{NamedPropertyCache, Op, PropertyNameId};
-use crate::bytecode::util::{assignment_binary_op, parse_number_literal, unsupported_target};
+use crate::bytecode::util::{
+    assignment_binary_op, parse_number_literal, super_private_error, unsupported_target,
+};
 use crate::bytecode::vm_props::array_index_from_number;
 
+fn logical_short_circuit_jump(op: AssignmentOp) -> Option<Op> {
+    match op {
+        AssignmentOp::LogicalAndAssign => Some(Op::JumpIfFalse(usize::MAX)),
+        AssignmentOp::LogicalOrAssign => Some(Op::JumpIfTrue(usize::MAX)),
+        AssignmentOp::NullishAssign => Some(Op::JumpIfNotNullish(usize::MAX)),
+        _ => None,
+    }
+}
+
 impl Compiler {
+    fn compile_assign_rhs(
+        &mut self,
+        value: &Expr,
+        name: &str,
+        parenthesized: bool,
+    ) -> Result<(), RuntimeError> {
+        if parenthesized {
+            self.compile_expr(value)
+        } else {
+            self.compile_named_expr(value, name)
+        }
+    }
+
     pub(in crate::bytecode) fn compile_assign(
         &mut self,
         target: &AssignmentTarget,
@@ -62,11 +86,7 @@ impl Compiler {
                         slot,
                         object_slot,
                     });
-                    if *parenthesized {
-                        self.compile_expr(value)?;
-                    } else {
-                        self.compile_named_expr(value, name)?;
-                    }
+                    self.compile_assign_rhs(value, name, *parenthesized)?;
                     if produce_value {
                         self.emit(Op::Dup);
                     }
@@ -79,28 +99,11 @@ impl Compiler {
                     return Ok(());
                 }
                 let reference = self.begin_reference(name);
-                let Some(slot) = slot else {
-                    if *parenthesized {
-                        self.compile_expr(value)?;
-                    } else {
-                        self.compile_named_expr(value, name)?;
-                    }
-                    if produce_value {
-                        self.emit(Op::Dup);
-                    }
-                    self.emit_store_unresolved_identifier(name, None);
-                    self.finish_reference(reference, None, self.code.len() - 1);
-                    return Ok(());
-                };
-                if *parenthesized {
-                    self.compile_expr(value)?;
-                } else {
-                    self.compile_named_expr(value, name)?;
-                }
+                self.compile_assign_rhs(value, name, *parenthesized)?;
                 if produce_value {
                     self.emit(Op::Dup);
                 }
-                self.emit_store_unresolved_identifier(name, Some(slot));
+                self.emit_store_unresolved_identifier(name, slot);
                 self.finish_reference(reference, None, self.code.len() - 1);
                 Ok(())
             }
@@ -136,10 +139,7 @@ impl Compiler {
                     });
                     Ok(())
                 }
-                qjs_ast::MemberProperty::Private(name) => Err(RuntimeError {
-                    thrown: None,
-                    message: format!("SyntaxError: super.#{name} is not allowed"),
-                }),
+                qjs_ast::MemberProperty::Private(name) => Err(super_private_error(name)),
             },
             AssignmentTarget::Member {
                 object,
@@ -285,84 +285,49 @@ impl Compiler {
             .is_none()
             .then(|| self.begin_reference(name));
         let read = self.code.len();
-        match op {
-            AssignmentOp::LogicalAndAssign => {
-                self.emit_load_identifier(name, load_slot, resolved_with_object_slot);
-                let end_jump = self.emit(Op::JumpIfFalse(usize::MAX));
-                self.emit(Op::Pop);
-                // `f &&= <anon>` names the anonymous value after the target
-                // identifier (ES2023 §13.15.2); arithmetic compounds do not.
-                if *parenthesized {
-                    self.compile_expr(value)?;
+        if let Some(jump_op) = logical_short_circuit_jump(op) {
+            self.emit_load_identifier(name, load_slot, resolved_with_object_slot);
+            let end_jump = self.emit(jump_op);
+            self.emit(Op::Pop);
+            // `f &&= <anon>` names the anonymous value after the target
+            // identifier (ES2023 §13.15.2); arithmetic compounds do not.
+            self.compile_assign_rhs(value, name, *parenthesized)?;
+            self.emit(Op::Dup);
+            self.emit_store_identifier(name, store_slot, resolved_with_object_slot);
+            let end = self.code.len();
+            self.patch_jump(end_jump, end);
+        } else {
+            if op == AssignmentOp::AddAssign
+                && !self.inside_with()
+                && let Expr::Literal(Literal::String { value, .. }) = value
+            {
+                if let Some(slot) = store_slot {
+                    self.emit(Op::AppendStringLiteralLocal {
+                        slot,
+                        value: crate::JsString::from_lexer_wtf16(value),
+                        discard: !produce_value,
+                    });
                 } else {
-                    self.compile_named_expr(value, name)?;
+                    self.emit(Op::AppendStringLiteralGlobal {
+                        name: name.clone(),
+                        value: crate::JsString::from_lexer_wtf16(value),
+                        is_strict: self.strict,
+                        discard: !produce_value,
+                    });
                 }
+                if let Some(reference) = reference {
+                    let pc = self.code.len() - 1;
+                    self.finish_reference(reference, Some(pc), pc);
+                }
+                return Ok(());
+            }
+            self.emit_load_identifier(name, load_slot, resolved_with_object_slot);
+            self.compile_expr(value)?;
+            self.emit(Op::Binary(assignment_binary_op(op)?));
+            if produce_value {
                 self.emit(Op::Dup);
-                self.emit_store_identifier(name, store_slot, resolved_with_object_slot);
-                let end = self.code.len();
-                self.patch_jump(end_jump, end);
             }
-            AssignmentOp::LogicalOrAssign => {
-                self.emit_load_identifier(name, load_slot, resolved_with_object_slot);
-                let end_jump = self.emit(Op::JumpIfTrue(usize::MAX));
-                self.emit(Op::Pop);
-                if *parenthesized {
-                    self.compile_expr(value)?;
-                } else {
-                    self.compile_named_expr(value, name)?;
-                }
-                self.emit(Op::Dup);
-                self.emit_store_identifier(name, store_slot, resolved_with_object_slot);
-                let end = self.code.len();
-                self.patch_jump(end_jump, end);
-            }
-            AssignmentOp::NullishAssign => {
-                self.emit_load_identifier(name, load_slot, resolved_with_object_slot);
-                let end_jump = self.emit(Op::JumpIfNotNullish(usize::MAX));
-                self.emit(Op::Pop);
-                if *parenthesized {
-                    self.compile_expr(value)?;
-                } else {
-                    self.compile_named_expr(value, name)?;
-                }
-                self.emit(Op::Dup);
-                self.emit_store_identifier(name, store_slot, resolved_with_object_slot);
-                let end = self.code.len();
-                self.patch_jump(end_jump, end);
-            }
-            _ => {
-                if op == AssignmentOp::AddAssign
-                    && !self.inside_with()
-                    && let Expr::Literal(Literal::String { value, .. }) = value
-                {
-                    if let Some(slot) = store_slot {
-                        self.emit(Op::AppendStringLiteralLocal {
-                            slot,
-                            value: crate::JsString::from_lexer_wtf16(value),
-                            discard: !produce_value,
-                        });
-                    } else {
-                        self.emit(Op::AppendStringLiteralGlobal {
-                            name: name.clone(),
-                            value: crate::JsString::from_lexer_wtf16(value),
-                            is_strict: self.strict,
-                            discard: !produce_value,
-                        });
-                    }
-                    if let Some(reference) = reference {
-                        let pc = self.code.len() - 1;
-                        self.finish_reference(reference, Some(pc), pc);
-                    }
-                    return Ok(());
-                }
-                self.emit_load_identifier(name, load_slot, resolved_with_object_slot);
-                self.compile_expr(value)?;
-                self.emit(Op::Binary(assignment_binary_op(op)?));
-                if produce_value {
-                    self.emit(Op::Dup);
-                }
-                self.emit_store_identifier(name, store_slot, resolved_with_object_slot);
-            }
+            self.emit_store_identifier(name, store_slot, resolved_with_object_slot);
         }
         if let Some(reference) = reference {
             self.finish_reference(reference, Some(read), self.code.len() - 1);
@@ -512,6 +477,51 @@ impl Compiler {
         }
     }
 
+    #[inline(never)]
+    fn finish_member_compound_assign(
+        &mut self,
+        op: AssignmentOp,
+        value: &Expr,
+        value_slot: usize,
+        emit_store: &mut dyn FnMut(&mut Self, usize),
+    ) -> Result<(), RuntimeError> {
+        if let Some(jump_op) = logical_short_circuit_jump(op) {
+            let jump = self.emit(jump_op);
+            self.emit(Op::Pop);
+            self.compile_expr(value)?;
+            self.emit(Op::StoreLocal(value_slot));
+            emit_store(self, value_slot);
+            let end = self.code.len();
+            self.patch_jump(jump, end);
+        } else {
+            self.compile_expr(value)?;
+            self.emit(Op::Binary(assignment_binary_op(op)?));
+            self.emit(Op::StoreLocal(value_slot));
+            emit_store(self, value_slot);
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn finish_member_update(
+        &mut self,
+        op: UpdateOp,
+        prefix: bool,
+        old_slot: usize,
+        new_slot: usize,
+        emit_store: &mut dyn FnMut(&mut Self, usize),
+    ) {
+        self.emit(Op::ToNumeric);
+        self.emit(Op::StoreLocal(old_slot));
+        self.emit(Op::LoadLocal(old_slot));
+        self.emit(Op::Update(op));
+        self.emit(Op::StoreLocal(new_slot));
+        emit_store(self, new_slot);
+        self.emit(Op::Pop);
+        self.emit(Op::LoadLocal(if prefix { new_slot } else { old_slot }));
+    }
+
+    #[inline(never)]
     fn compile_member_compound_assign(
         &mut self,
         target: &AssignmentTarget,
@@ -548,31 +558,9 @@ impl Compiler {
         self.emit(Op::LoadLocal(object_slot));
         self.emit(Op::LoadLocal(key_slot));
         self.emit(Op::GetProp);
-        match op {
-            AssignmentOp::LogicalAndAssign
-            | AssignmentOp::LogicalOrAssign
-            | AssignmentOp::NullishAssign => {
-                let jump = match op {
-                    AssignmentOp::LogicalAndAssign => self.emit(Op::JumpIfFalse(usize::MAX)),
-                    AssignmentOp::LogicalOrAssign => self.emit(Op::JumpIfTrue(usize::MAX)),
-                    AssignmentOp::NullishAssign => self.emit(Op::JumpIfNotNullish(usize::MAX)),
-                    _ => unreachable!(),
-                };
-                self.emit(Op::Pop);
-                self.compile_expr(value)?;
-                self.emit(Op::StoreLocal(value_slot));
-                self.emit_member_store(object_slot, key_slot, value_slot);
-                let end = self.code.len();
-                self.patch_jump(jump, end);
-            }
-            _ => {
-                self.compile_expr(value)?;
-                self.emit(Op::Binary(assignment_binary_op(op)?));
-                self.emit(Op::StoreLocal(value_slot));
-                self.emit_member_store(object_slot, key_slot, value_slot);
-            }
-        }
-        Ok(())
+        self.finish_member_compound_assign(op, value, value_slot, &mut |compiler, slot| {
+            compiler.emit_member_store(object_slot, key_slot, slot);
+        })
     }
 
     /// Compiles `obj.name <op>= value` without materializing a static key.
@@ -599,31 +587,9 @@ impl Compiler {
             name: PropertyNameId::UNASSIGNED,
             cache: cache.clone(),
         });
-        match op {
-            AssignmentOp::LogicalAndAssign
-            | AssignmentOp::LogicalOrAssign
-            | AssignmentOp::NullishAssign => {
-                let jump = match op {
-                    AssignmentOp::LogicalAndAssign => self.emit(Op::JumpIfFalse(usize::MAX)),
-                    AssignmentOp::LogicalOrAssign => self.emit(Op::JumpIfTrue(usize::MAX)),
-                    AssignmentOp::NullishAssign => self.emit(Op::JumpIfNotNullish(usize::MAX)),
-                    _ => unreachable!(),
-                };
-                self.emit(Op::Pop);
-                self.compile_expr(value)?;
-                self.emit(Op::StoreLocal(value_slot));
-                self.emit_named_member_store(object_slot, name, value_slot, Some(cache.clone()));
-                let end = self.code.len();
-                self.patch_jump(jump, end);
-            }
-            _ => {
-                self.compile_expr(value)?;
-                self.emit(Op::Binary(assignment_binary_op(op)?));
-                self.emit(Op::StoreLocal(value_slot));
-                self.emit_named_member_store(object_slot, name, value_slot, Some(cache.clone()));
-            }
-        }
-        Ok(())
+        self.finish_member_compound_assign(op, value, value_slot, &mut |compiler, slot| {
+            compiler.emit_named_member_store(object_slot, name, slot, Some(cache.clone()));
+        })
     }
 
     /// Compiles `obj.#x <op>= value` (including `&&=`, `||=`, `??=`). The object
@@ -642,31 +608,9 @@ impl Compiler {
         self.emit(Op::StoreLocal(object_slot));
         self.emit(Op::LoadLocal(object_slot));
         self.emit(Op::GetPrivate(name.to_owned()));
-        match op {
-            AssignmentOp::LogicalAndAssign
-            | AssignmentOp::LogicalOrAssign
-            | AssignmentOp::NullishAssign => {
-                let jump = match op {
-                    AssignmentOp::LogicalAndAssign => self.emit(Op::JumpIfFalse(usize::MAX)),
-                    AssignmentOp::LogicalOrAssign => self.emit(Op::JumpIfTrue(usize::MAX)),
-                    AssignmentOp::NullishAssign => self.emit(Op::JumpIfNotNullish(usize::MAX)),
-                    _ => unreachable!(),
-                };
-                self.emit(Op::Pop);
-                self.compile_expr(value)?;
-                self.emit(Op::StoreLocal(value_slot));
-                self.emit_private_member_store(object_slot, name, value_slot);
-                let end = self.code.len();
-                self.patch_jump(jump, end);
-            }
-            _ => {
-                self.compile_expr(value)?;
-                self.emit(Op::Binary(assignment_binary_op(op)?));
-                self.emit(Op::StoreLocal(value_slot));
-                self.emit_private_member_store(object_slot, name, value_slot);
-            }
-        }
-        Ok(())
+        self.finish_member_compound_assign(op, value, value_slot, &mut |compiler, slot| {
+            compiler.emit_private_member_store(object_slot, name, slot);
+        })
     }
 
     pub(in crate::bytecode) fn emit_private_member_store(
@@ -696,17 +640,13 @@ impl Compiler {
         self.emit(Op::StoreLocal(object_slot));
         self.emit(Op::LoadLocal(object_slot));
         self.emit(Op::GetPrivate(name.to_owned()));
-        self.emit(Op::ToNumeric);
-        self.emit(Op::StoreLocal(old_slot));
-        self.emit(Op::LoadLocal(old_slot));
-        self.emit(Op::Update(op));
-        self.emit(Op::StoreLocal(new_slot));
-        self.emit_private_member_store(object_slot, name, new_slot);
-        self.emit(Op::Pop);
-        self.emit(Op::LoadLocal(if prefix { new_slot } else { old_slot }));
+        self.finish_member_update(op, prefix, old_slot, new_slot, &mut |compiler, slot| {
+            compiler.emit_private_member_store(object_slot, name, slot);
+        });
         Ok(())
     }
 
+    #[inline(never)]
     fn compile_member_update(
         &mut self,
         target: &AssignmentTarget,
@@ -744,14 +684,9 @@ impl Compiler {
         self.emit(Op::LoadLocal(object_slot));
         self.emit(Op::LoadLocal(key_slot));
         self.emit(Op::GetProp);
-        self.emit(Op::ToNumeric);
-        self.emit(Op::StoreLocal(old_slot));
-        self.emit(Op::LoadLocal(old_slot));
-        self.emit(Op::Update(op));
-        self.emit(Op::StoreLocal(new_slot));
-        self.emit_member_store(object_slot, key_slot, new_slot);
-        self.emit(Op::Pop);
-        self.emit(Op::LoadLocal(if prefix { new_slot } else { old_slot }));
+        self.finish_member_update(op, prefix, old_slot, new_slot, &mut |compiler, slot| {
+            compiler.emit_member_store(object_slot, key_slot, slot);
+        });
         Ok(())
     }
 
@@ -774,14 +709,9 @@ impl Compiler {
             name: PropertyNameId::UNASSIGNED,
             cache: cache.clone(),
         });
-        self.emit(Op::ToNumeric);
-        self.emit(Op::StoreLocal(old_slot));
-        self.emit(Op::LoadLocal(old_slot));
-        self.emit(Op::Update(op));
-        self.emit(Op::StoreLocal(new_slot));
-        self.emit_named_member_store(object_slot, name, new_slot, Some(cache));
-        self.emit(Op::Pop);
-        self.emit(Op::LoadLocal(if prefix { new_slot } else { old_slot }));
+        self.finish_member_update(op, prefix, old_slot, new_slot, &mut |compiler, slot| {
+            compiler.emit_named_member_store(object_slot, name, slot, Some(cache.clone()));
+        });
         Ok(())
     }
 
@@ -816,129 +746,33 @@ impl Compiler {
         });
     }
 
-    /// Compiles `super.x <op>= value` / `super[k] <op>= value` (including the
-    /// short-circuiting `&&=`, `||=`, `??=`). For the computed form the key is
-    /// evaluated exactly once and reused for the read and the write-back.
-    fn compile_super_member_compound_assign(
+    fn prepare_super_property_key(
         &mut self,
         property: &qjs_ast::MemberProperty,
-        op: AssignmentOp,
-        value: &Expr,
-    ) -> Result<(), RuntimeError> {
-        let is_strict = self.strict;
-        // `key_slot` only used by the computed form; named uses the op's key.
-        let key_slot = match property {
-            qjs_ast::MemberProperty::Named(_) => None,
+        key_temp: &str,
+    ) -> Result<Option<(usize, usize, usize)>, RuntimeError> {
+        match property {
+            qjs_ast::MemberProperty::Named(_) => Ok(None),
             qjs_ast::MemberProperty::Computed(expr) => {
                 let receiver_slot = self.temp_local("super_receiver");
                 let base_slot = self.temp_local("super_base");
-                let slot = self.temp_local("assign_key");
+                let slot = self.temp_local(key_temp);
                 self.emit(Op::SuperReference);
                 self.emit(Op::StoreLocal(base_slot));
                 self.emit(Op::StoreLocal(receiver_slot));
                 self.compile_expr(expr)?;
                 self.emit(Op::StoreLocal(slot));
-                Some((receiver_slot, base_slot, slot))
+                Ok(Some((receiver_slot, base_slot, slot)))
             }
-            qjs_ast::MemberProperty::Private(name) => {
-                return Err(RuntimeError {
-                    thrown: None,
-                    message: format!("SyntaxError: super.#{name} is not allowed"),
-                });
-            }
-        };
-        let emit_get = |compiler: &mut Self| match property {
-            qjs_ast::MemberProperty::Named(name) => {
-                compiler.emit(Op::SuperGet {
-                    key: Rc::from(name.as_str()),
-                    name: PropertyNameId::UNASSIGNED,
-                });
-            }
-            _ => {
-                let (receiver_slot, base_slot, slot) = key_slot.unwrap();
-                compiler.emit(Op::LoadLocal(receiver_slot));
-                compiler.emit(Op::LoadLocal(base_slot));
-                compiler.emit(Op::LoadLocal(slot));
-                compiler.emit(Op::SuperGetComputed);
-            }
-        };
-        let emit_set = |compiler: &mut Self, value_slot: usize| match property {
-            qjs_ast::MemberProperty::Named(name) => {
-                compiler.emit(Op::LoadLocal(value_slot));
-                compiler.emit(Op::SuperSet {
-                    key: name.clone(),
-                    is_strict,
-                });
-            }
-            _ => {
-                let (receiver_slot, base_slot, slot) = key_slot.unwrap();
-                compiler.emit(Op::LoadLocal(receiver_slot));
-                compiler.emit(Op::LoadLocal(base_slot));
-                compiler.emit(Op::LoadLocal(slot));
-                compiler.emit(Op::LoadLocal(value_slot));
-                compiler.emit(Op::SuperSetComputed { is_strict });
-            }
-        };
-        let value_slot = self.temp_local("assign_value");
-        emit_get(self);
-        match op {
-            AssignmentOp::LogicalAndAssign
-            | AssignmentOp::LogicalOrAssign
-            | AssignmentOp::NullishAssign => {
-                let jump = match op {
-                    AssignmentOp::LogicalAndAssign => self.emit(Op::JumpIfFalse(usize::MAX)),
-                    AssignmentOp::LogicalOrAssign => self.emit(Op::JumpIfTrue(usize::MAX)),
-                    AssignmentOp::NullishAssign => self.emit(Op::JumpIfNotNullish(usize::MAX)),
-                    _ => unreachable!(),
-                };
-                self.emit(Op::Pop);
-                self.compile_expr(value)?;
-                self.emit(Op::StoreLocal(value_slot));
-                emit_set(self, value_slot);
-                let end = self.code.len();
-                self.patch_jump(jump, end);
-            }
-            _ => {
-                self.compile_expr(value)?;
-                self.emit(Op::Binary(assignment_binary_op(op)?));
-                self.emit(Op::StoreLocal(value_slot));
-                emit_set(self, value_slot);
-            }
+            qjs_ast::MemberProperty::Private(name) => Err(super_private_error(name)),
         }
-        Ok(())
     }
 
-    /// Compiles `super.x++` / `++super[k]` (and `--`). Evaluates to the numeric
-    /// value before (postfix) or after (prefix) the update.
-    fn compile_super_member_update(
+    fn emit_super_property_get(
         &mut self,
         property: &qjs_ast::MemberProperty,
-        op: UpdateOp,
-        prefix: bool,
-    ) -> Result<(), RuntimeError> {
-        let is_strict = self.strict;
-        let key_slot = match property {
-            qjs_ast::MemberProperty::Named(_) => None,
-            qjs_ast::MemberProperty::Computed(expr) => {
-                let receiver_slot = self.temp_local("super_receiver");
-                let base_slot = self.temp_local("super_base");
-                let slot = self.temp_local("update_key");
-                self.emit(Op::SuperReference);
-                self.emit(Op::StoreLocal(base_slot));
-                self.emit(Op::StoreLocal(receiver_slot));
-                self.compile_expr(expr)?;
-                self.emit(Op::StoreLocal(slot));
-                Some((receiver_slot, base_slot, slot))
-            }
-            qjs_ast::MemberProperty::Private(name) => {
-                return Err(RuntimeError {
-                    thrown: None,
-                    message: format!("SyntaxError: super.#{name} is not allowed"),
-                });
-            }
-        };
-        let old_slot = self.temp_local("update_old");
-        let new_slot = self.temp_local("update_new");
+        key_slot: Option<(usize, usize, usize)>,
+    ) {
         match property {
             qjs_ast::MemberProperty::Named(name) => {
                 self.emit(Op::SuperGet {
@@ -954,14 +788,18 @@ impl Compiler {
                 self.emit(Op::SuperGetComputed);
             }
         }
-        self.emit(Op::ToNumeric);
-        self.emit(Op::StoreLocal(old_slot));
-        self.emit(Op::LoadLocal(old_slot));
-        self.emit(Op::Update(op));
-        self.emit(Op::StoreLocal(new_slot));
+    }
+
+    fn emit_super_property_set(
+        &mut self,
+        property: &qjs_ast::MemberProperty,
+        key_slot: Option<(usize, usize, usize)>,
+        value_slot: usize,
+    ) {
+        let is_strict = self.strict;
         match property {
             qjs_ast::MemberProperty::Named(name) => {
-                self.emit(Op::LoadLocal(new_slot));
+                self.emit(Op::LoadLocal(value_slot));
                 self.emit(Op::SuperSet {
                     key: name.clone(),
                     is_strict,
@@ -972,13 +810,45 @@ impl Compiler {
                 self.emit(Op::LoadLocal(receiver_slot));
                 self.emit(Op::LoadLocal(base_slot));
                 self.emit(Op::LoadLocal(slot));
-                self.emit(Op::LoadLocal(new_slot));
+                self.emit(Op::LoadLocal(value_slot));
                 self.emit(Op::SuperSetComputed { is_strict });
             }
         }
+    }
+
+    /// Compiles `super.x <op>= value` / `super[k] <op>= value` (including the
+    /// short-circuiting `&&=`, `||=`, `??=`). For the computed form the key is
+    /// evaluated exactly once and reused for the read and the write-back.
+    fn compile_super_member_compound_assign(
+        &mut self,
+        property: &qjs_ast::MemberProperty,
+        op: AssignmentOp,
+        value: &Expr,
+    ) -> Result<(), RuntimeError> {
+        let key_slot = self.prepare_super_property_key(property, "assign_key")?;
+        let value_slot = self.temp_local("assign_value");
+        self.emit_super_property_get(property, key_slot);
+        self.finish_member_compound_assign(op, value, value_slot, &mut |compiler, slot| {
+            compiler.emit_super_property_set(property, key_slot, slot);
+        })
+    }
+
+    /// Compiles `super.x++` / `++super[k]` (and `--`). Evaluates to the numeric
+    /// value before (postfix) or after (prefix) the update.
+    fn compile_super_member_update(
+        &mut self,
+        property: &qjs_ast::MemberProperty,
+        op: UpdateOp,
+        prefix: bool,
+    ) -> Result<(), RuntimeError> {
+        let key_slot = self.prepare_super_property_key(property, "update_key")?;
+        let old_slot = self.temp_local("update_old");
+        let new_slot = self.temp_local("update_new");
+        self.emit_super_property_get(property, key_slot);
         // SuperSet/SuperSetComputed leave the stored value on the stack.
-        self.emit(Op::Pop);
-        self.emit(Op::LoadLocal(if prefix { new_slot } else { old_slot }));
+        self.finish_member_update(op, prefix, old_slot, new_slot, &mut |compiler, slot| {
+            compiler.emit_super_property_set(property, key_slot, slot);
+        });
         Ok(())
     }
 

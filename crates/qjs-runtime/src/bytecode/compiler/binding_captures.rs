@@ -4,7 +4,7 @@
 //! activation setup must never compress away a missing route and shift cells.
 
 use crate::binding::LocalSlot;
-use crate::bytecode::ir::{Bytecode, ClassElementDef, ClassPrivateElementDef, Local, Op};
+use crate::bytecode::ir::{Bytecode, Local, Op};
 use crate::value::name_hash::NameMap;
 use std::rc::Rc;
 
@@ -15,7 +15,14 @@ pub(in crate::bytecode) enum CaptureRoute {
     Named,
 }
 
+#[inline(never)]
 pub(in crate::bytecode) fn link_children(code: &mut [Op], locals: &[Local], global_scope: bool) {
+    if !code
+        .iter()
+        .any(|op| matches!(op, Op::NewFunction { .. } | Op::NewClass { .. }))
+    {
+        return;
+    }
     // Match Bytecode::local_slot: lexical captures take precedence below,
     // otherwise the first same-named local supplies the existing fallback.
     let mut slots = NameMap::default();
@@ -24,13 +31,14 @@ pub(in crate::bytecode) fn link_children(code: &mut [Op], locals: &[Local], glob
             slots.entry(local.name.as_str()).or_insert(slot);
         }
     }
-    let received: NameMap<_, _> = locals
-        .iter()
-        .enumerate()
-        .filter(|(_, local)| local.is_received_upvalue())
-        .enumerate()
-        .map(|(received, (slot, _))| (slot, received))
-        .collect();
+    let mut received = vec![u32::MAX; locals.len()];
+    let mut received_idx = 0_u32;
+    for (slot, local) in locals.iter().enumerate() {
+        if local.is_received_upvalue() {
+            received[slot] = received_idx;
+            received_idx += 1;
+        }
+    }
     for op in code {
         match op {
             Op::NewFunction {
@@ -43,81 +51,12 @@ pub(in crate::bytecode) fn link_children(code: &mut [Op], locals: &[Local], glob
             Op::NewClass { definition } => {
                 let def = Rc::get_mut(definition)
                     .expect("class definition is uniquely owned during compilation");
-                link_child(
-                    &mut def.constructor.bytecode,
-                    &def.constructor.lexical_captures,
-                    locals,
-                    &slots,
-                    &received,
-                );
-                for element in &mut def.elements {
-                    match element {
-                        ClassElementDef::Method(def) => link_child(
-                            &mut def.bytecode,
-                            &def.lexical_captures,
-                            locals,
-                            &slots,
-                            &received,
-                        ),
-                        ClassElementDef::Field(def) => {
-                            if let Some(init) = &mut def.initializer {
-                                link_child(
-                                    &mut init.bytecode,
-                                    &init.lexical_captures,
-                                    locals,
-                                    &slots,
-                                    &received,
-                                );
-                            }
-                        }
-                        ClassElementDef::StaticBlock(def) => link_child(
-                            &mut def.bytecode,
-                            &def.lexical_captures,
-                            locals,
-                            &slots,
-                            &received,
-                        ),
-                        ClassElementDef::Private(def) => {
-                            link_private(def, locals, &slots, &received)
-                        }
-                    }
-                }
-                for def in &mut def.private_elements {
-                    link_private(def, locals, &slots, &received);
-                }
+                def.visit_child_bytecodes_mut(&mut |bytecode, lexical_captures| {
+                    link_child(bytecode, lexical_captures, locals, &slots, &received);
+                });
             }
             _ => {}
         }
-    }
-}
-
-fn link_private(
-    def: &mut ClassPrivateElementDef,
-    locals: &[Local],
-    slots: &NameMap<&str, usize>,
-    received: &NameMap<usize, usize>,
-) {
-    match def {
-        ClassPrivateElementDef::Field { initializer, .. } => {
-            if let Some(init) = initializer {
-                link_child(
-                    &mut init.bytecode,
-                    &init.lexical_captures,
-                    locals,
-                    slots,
-                    received,
-                );
-            }
-        }
-        ClassPrivateElementDef::Method { def, .. }
-        | ClassPrivateElementDef::Getter { def, .. }
-        | ClassPrivateElementDef::Setter { def, .. } => link_child(
-            &mut def.bytecode,
-            &def.lexical_captures,
-            locals,
-            slots,
-            received,
-        ),
     }
 }
 
@@ -126,9 +65,9 @@ fn link_child(
     captures: &[(String, usize)],
     locals: &[Local],
     slots: &NameMap<&str, usize>,
-    received: &NameMap<usize, usize>,
+    received: &[u32],
 ) {
-    let child = Rc::make_mut(child);
+    let child = Rc::get_mut(child).expect("child bytecode is uniquely owned during compilation");
     child.binding_plan.received = child
         .received_upvalue_slots()
         .iter()
@@ -145,11 +84,14 @@ fn link_child(
                         .filter(|&slot| !locals[slot].compiler_temporary)
                 });
             match parent {
-                Some(slot) => received
-                    .get(&slot)
-                    .map_or(CaptureRoute::ParentLocal(LocalSlot(slot)), |&index| {
-                        CaptureRoute::ParentUpvalue(index)
-                    }),
+                Some(slot) => {
+                    let index = received.get(slot).copied().unwrap_or(u32::MAX);
+                    if index == u32::MAX {
+                        CaptureRoute::ParentLocal(LocalSlot(slot))
+                    } else {
+                        CaptureRoute::ParentUpvalue(index as usize)
+                    }
+                }
                 None => CaptureRoute::Named,
             }
         })

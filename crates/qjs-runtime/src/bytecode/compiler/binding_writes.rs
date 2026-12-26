@@ -1,7 +1,7 @@
 //! Compiler provenance for initialized mutable captures. A value observed at
 //! runtime never creates this proof; named/dynamic/import routes stay checked.
 use crate::binding::{BindingCell, BindingKind, WritePolicy};
-use crate::bytecode::{binding_captures::CaptureRoute, ir::Bytecode, ir_class::*};
+use crate::bytecode::{binding_captures::CaptureRoute, ir::Bytecode};
 use std::rc::Rc;
 
 pub(in crate::bytecode) fn finish(body: &mut Bytecode) {
@@ -17,7 +17,11 @@ pub(in crate::bytecode) fn finish(body: &mut Bytecode) {
         .binding_plan
         .arguments_body_copy
         .map(|(_, target)| target);
-    for meta in Rc::make_mut(&mut body.binding_plan.bindings).0.iter_mut() {
+    for meta in Rc::get_mut(&mut body.binding_plan.bindings)
+        .expect("binding metadata is uniquely owned during compilation")
+        .0
+        .iter_mut()
+    {
         if !meta.deletable
             && meta.mutable
             && meta.strict_write == WritePolicy::Mutable
@@ -64,7 +68,7 @@ fn propagate(parent: &mut Bytecode) {
         .collect();
     let received = parent.binding_plan.received_writes;
     let static_parent = !parent.binding_plan.dynamic_scope_tree;
-    children(parent, |child| {
+    children(parent, &mut |child| {
         let writes = child
             .binding_plan
             .received
@@ -88,7 +92,8 @@ fn propagate(parent: &mut Bytecode) {
         // A child already linked its own declarations while being compiled.
         // Only changed incoming proofs can affect its forwarded descendants.
         if writes != child.binding_plan.received_writes {
-            let child = Rc::make_mut(child);
+            let child =
+                Rc::get_mut(child).expect("child bytecode is uniquely owned during compilation");
             child.binding_plan.received_writes = writes;
             let received_cells = child
                 .received_upvalue_slots()
@@ -187,40 +192,13 @@ impl Bytecode {
     }
 }
 
-fn children(parent: &mut Bytecode, mut visit: impl FnMut(&mut Rc<Bytecode>)) {
+fn children(parent: &mut Bytecode, visit: &mut dyn FnMut(&mut Rc<Bytecode>)) {
     for func in parent.reg_code.functions.iter_mut() {
         visit(&mut func.bytecode);
     }
     for definition in parent.reg_code.classes.iter_mut() {
         let def =
             Rc::get_mut(definition).expect("class definition is uniquely owned during compilation");
-        visit(&mut def.constructor.bytecode);
-        for element in &mut def.elements {
-            match element {
-                ClassElementDef::Method(d) => visit(&mut d.bytecode),
-                ClassElementDef::Field(d) => {
-                    if let Some(d) = &mut d.initializer {
-                        visit(&mut d.bytecode);
-                    }
-                }
-                ClassElementDef::StaticBlock(d) => visit(&mut d.bytecode),
-                ClassElementDef::Private(d) => private(d, &mut visit),
-            }
-        }
-        for d in &mut def.private_elements {
-            private(d, &mut visit);
-        }
-    }
-}
-fn private(def: &mut ClassPrivateElementDef, visit: &mut impl FnMut(&mut Rc<Bytecode>)) {
-    match def {
-        ClassPrivateElementDef::Field { initializer, .. } => {
-            if let Some(d) = initializer {
-                visit(&mut d.bytecode);
-            }
-        }
-        ClassPrivateElementDef::Method { def, .. }
-        | ClassPrivateElementDef::Getter { def, .. }
-        | ClassPrivateElementDef::Setter { def, .. } => visit(&mut def.bytecode),
+        def.visit_child_bytecodes_mut(&mut |bytecode, _| visit(bytecode));
     }
 }

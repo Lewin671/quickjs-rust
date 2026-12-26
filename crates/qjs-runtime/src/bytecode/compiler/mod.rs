@@ -1076,15 +1076,7 @@ impl Compiler {
             self.break_context_index(label)
         };
         let Some(index) = index else {
-            let kw = if is_continue { "continue" } else { "break" };
-            let message = match label {
-                Some(label) => format!("SyntaxError: undefined {kw} label: {label}"),
-                None => format!("SyntaxError: Illegal {kw} statement"),
-            };
-            return Err(RuntimeError {
-                thrown: None,
-                message,
-            });
+            return Err(Self::invalid_jump_target_error(is_continue, label));
         };
         let jump = self.emit(Op::AbruptJump(usize::MAX));
         let carried = self.carried_completion(index);
@@ -1096,6 +1088,20 @@ impl Compiler {
             (false, None) => context.breaks.push(jump),
         }
         Ok(())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn invalid_jump_target_error(is_continue: bool, label: Option<&str>) -> RuntimeError {
+        let kw = if is_continue { "continue" } else { "break" };
+        let message = match label {
+            Some(label) => format!("SyntaxError: undefined {kw} label: {label}"),
+            None => format!("SyntaxError: Illegal {kw} statement"),
+        };
+        RuntimeError {
+            thrown: None,
+            message,
+        }
     }
 
     pub(super) fn compile_break(&mut self, label: Option<&str>) -> Result<(), RuntimeError> {

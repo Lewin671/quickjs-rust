@@ -21,10 +21,9 @@ pub(in crate::bytecode) fn assignment_binary_op(
         AssignmentOp::Assign
         | AssignmentOp::LogicalAndAssign
         | AssignmentOp::LogicalOrAssign
-        | AssignmentOp::NullishAssign => Err(RuntimeError {
-            thrown: None,
-            message: "assignment operator has no binary equivalent".to_owned(),
-        }),
+        | AssignmentOp::NullishAssign => Err(compile_error(
+            "assignment operator has no binary equivalent",
+        )),
     }
 }
 
@@ -51,10 +50,9 @@ pub(in crate::bytecode) fn parse_number_literal(raw: &str) -> Result<f64, Runtim
     {
         Ok(parse_radix_number(&cleaned[1..], 8))
     } else {
-        cleaned.parse::<f64>().map_err(|_| RuntimeError {
-            thrown: None,
-            message: format!("invalid number literal `{raw}`"),
-        })
+        cleaned
+            .parse::<f64>()
+            .map_err(|_| invalid_number_literal_error(raw))
     }
 }
 
@@ -171,11 +169,37 @@ pub(in crate::bytecode) fn sort_dedup_usize(vec: &mut Vec<usize>) {
     vec.dedup();
 }
 
-pub(in crate::bytecode) fn stack_underflow() -> RuntimeError {
+#[cold]
+#[inline(never)]
+pub(in crate::bytecode) fn compile_error(message: &str) -> RuntimeError {
     RuntimeError {
         thrown: None,
-        message: "bytecode stack underflow".to_owned(),
+        message: message.to_owned(),
     }
+}
+
+#[cold]
+#[inline(never)]
+pub(in crate::bytecode) fn super_private_error(name: &str) -> RuntimeError {
+    RuntimeError {
+        thrown: None,
+        message: format!("SyntaxError: super.#{name} is not allowed"),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn invalid_number_literal_error(raw: &str) -> RuntimeError {
+    RuntimeError {
+        thrown: None,
+        message: format!("invalid number literal `{raw}`"),
+    }
+}
+
+#[cold]
+#[inline(never)]
+pub(in crate::bytecode) fn stack_underflow() -> RuntimeError {
+    compile_error("bytecode stack underflow")
 }
 
 #[cold]
@@ -196,11 +220,10 @@ pub(in crate::bytecode) fn unsupported_stmt(stmt: &Stmt) -> RuntimeError {
 
 /// The error for a module `import`/`export` item reaching the script
 /// statement compiler. Modules compile through `compiler::compile_module`.
+#[cold]
+#[inline(never)]
 pub(in crate::bytecode) fn unsupported_module_item() -> RuntimeError {
-    RuntimeError {
-        thrown: None,
-        message: "modules are not yet supported".to_owned(),
-    }
+    compile_error("modules are not yet supported")
 }
 
 /// Whether evaluating `stmt` stores a value in the completion register before

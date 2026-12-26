@@ -21,6 +21,7 @@ use crate::bytecode::ir::{
     ClassFieldInitializerDef, ClassMemberKeyDef, ClassMethodDef, ClassMethodKind,
     ClassPrivateElementDef, ClassStaticBlockDef, Op,
 };
+use crate::bytecode::util::compile_error;
 
 impl Compiler {
     pub(in crate::bytecode) fn compile_class_expression(
@@ -100,10 +101,7 @@ impl Compiler {
                         ..
                     } = &member.value
                     else {
-                        return Err(RuntimeError {
-                            thrown: None,
-                            message: "class member is not a method".to_owned(),
-                        });
+                        return Err(compile_error("class member is not a method"));
                     };
                     let is_generator = *is_generator;
                     let is_async = *is_async;
@@ -149,22 +147,33 @@ impl Compiler {
                     };
                     let source_text = self.class_method_source_text(member.span, member.is_static);
 
+                    let (key, method_name, private_name) = match &member.key {
+                        ClassMemberKey::Private(private_name) => (
+                            ClassMemberKeyDef::Computed,
+                            Some(JsString::from(format!("#{private_name}"))),
+                            Some(private_name),
+                        ),
+                        other => {
+                            let (key, method_name) = compile_member_key(other);
+                            (key, method_name, None)
+                        }
+                    };
+                    let def = ClassMethodDef {
+                        key,
+                        method_kind,
+                        is_static: member.is_static,
+                        name: method_name,
+                        params: params.clone(),
+                        local_names,
+                        lexical_captures,
+                        bytecode: Rc::new(bytecode),
+                        source_text,
+                        is_generator,
+                        is_async,
+                    };
                     // Private methods and accessors are not ordinary properties:
                     // route them to the private-element list keyed by name.
-                    if let ClassMemberKey::Private(private_name) = &member.key {
-                        let def = ClassMethodDef {
-                            key: ClassMemberKeyDef::Computed,
-                            method_kind,
-                            is_static: member.is_static,
-                            name: Some(JsString::from(format!("#{private_name}"))),
-                            params: params.clone(),
-                            local_names,
-                            lexical_captures,
-                            bytecode: Rc::new(bytecode),
-                            source_text,
-                            is_generator,
-                            is_async,
-                        };
+                    if let Some(private_name) = private_name {
                         let private_element = match member.kind {
                             MethodKind::Getter => ClassPrivateElementDef::Getter {
                                 name: private_name.clone(),
@@ -184,23 +193,9 @@ impl Compiler {
                         };
                         elements.push(ClassElementDef::Private(private_element.clone()));
                         private_elements.push(private_element);
-                        continue;
+                    } else {
+                        elements.push(ClassElementDef::Method(def));
                     }
-
-                    let (key, method_name) = compile_member_key(&member.key);
-                    elements.push(ClassElementDef::Method(ClassMethodDef {
-                        key,
-                        method_kind,
-                        is_static: member.is_static,
-                        name: method_name,
-                        params: params.clone(),
-                        local_names,
-                        lexical_captures,
-                        bytecode: Rc::new(bytecode),
-                        source_text,
-                        is_generator,
-                        is_async,
-                    }));
                 }
                 ClassElement::Field(field) => {
                     let initializer = self.compile_field_initializer(
@@ -334,6 +329,34 @@ fn compile_member_key(key: &ClassMemberKey) -> (ClassMemberKeyDef, Option<JsStri
 /// takes that name via NamedEvaluation; computed-key fields keep the empty
 /// name.
 impl Compiler {
+    #[inline(never)]
+    fn compile_with_class_captures(
+        &self,
+        class_name: Option<&str>,
+        local_names: &[String],
+        compile: &mut dyn FnMut(&[(&str, &str, bool)]) -> Result<Bytecode, RuntimeError>,
+    ) -> Result<(Bytecode, Vec<(String, usize)>), RuntimeError> {
+        let mut bytecode = compile(&[])?;
+        let mut lexical_captures = self.active_lexical_captures(&bytecode, local_names, None);
+        lexical_captures.retain(|capture| Some(capture.name.as_str()) != class_name);
+        if !lexical_captures.is_empty() {
+            let captured = lexical_captures
+                .iter()
+                .map(|capture| {
+                    (
+                        capture.name.as_str(),
+                        capture.storage_name.as_str(),
+                        self.locals[capture.slot].mutable,
+                    )
+                })
+                .collect::<Vec<_>>();
+            bytecode = compile(&captured)?;
+            lexical_captures = self.active_lexical_captures(&bytecode, local_names, None);
+            lexical_captures.retain(|capture| Some(capture.name.as_str()) != class_name);
+        }
+        Ok((bytecode, runtime_lexical_captures(lexical_captures)))
+    }
+
     fn compile_field_initializer(
         &self,
         class_name: Option<&str>,
@@ -351,39 +374,19 @@ impl Compiler {
         // A field initializer thunk has no parameters or top-level var/function
         // declarations; only its own implicit `arguments` slot exists.
         let local_names = vec!["arguments".to_owned()];
-        let mut bytecode = compile_class_field_initializer(
-            class_name,
-            expr,
-            inferred_name.as_ref(),
-            &local_names,
-            &[],
-        )?;
-        let mut lexical_captures = self.active_lexical_captures(&bytecode, &local_names, None);
-        lexical_captures.retain(|capture| Some(capture.name.as_str()) != class_name);
-        if !lexical_captures.is_empty() {
-            let captured = lexical_captures
-                .iter()
-                .map(|capture| {
-                    (
-                        capture.name.as_str(),
-                        capture.storage_name.as_str(),
-                        self.locals[capture.slot].mutable,
-                    )
-                })
-                .collect::<Vec<_>>();
-            bytecode = compile_class_field_initializer(
-                class_name,
-                expr,
-                inferred_name.as_ref(),
-                &local_names,
-                &captured,
-            )?;
-            lexical_captures = self.active_lexical_captures(&bytecode, &local_names, None);
-            lexical_captures.retain(|capture| Some(capture.name.as_str()) != class_name);
-        }
+        let (bytecode, lexical_captures) =
+            self.compile_with_class_captures(class_name, &local_names, &mut |captured| {
+                compile_class_field_initializer(
+                    class_name,
+                    expr,
+                    inferred_name.as_ref(),
+                    &local_names,
+                    captured,
+                )
+            })?;
         Ok(Some(ClassFieldInitializerDef {
             local_names,
-            lexical_captures: runtime_lexical_captures(lexical_captures),
+            lexical_captures,
             bytecode: Rc::new(bytecode),
         }))
     }
@@ -397,47 +400,23 @@ impl Compiler {
     ) -> Result<ClassStaticBlockDef, RuntimeError> {
         let params = FunctionParams::positional(Vec::new());
         let local_names = collect_function_local_names(None, &params, &block.body, true);
-        let mut bytecode = compile_class_function_body_with_captures(
-            class_name,
-            &params,
-            &block.body,
-            &local_names,
-            false,
-            false,
-            false,
-            false,
-            &[],
-        )?;
-        let mut lexical_captures = self.active_lexical_captures(&bytecode, &local_names, None);
-        lexical_captures.retain(|capture| Some(capture.name.as_str()) != class_name);
-        if !lexical_captures.is_empty() {
-            let captured = lexical_captures
-                .iter()
-                .map(|capture| {
-                    (
-                        capture.name.as_str(),
-                        capture.storage_name.as_str(),
-                        self.locals[capture.slot].mutable,
-                    )
-                })
-                .collect::<Vec<_>>();
-            bytecode = compile_class_function_body_with_captures(
-                class_name,
-                &params,
-                &block.body,
-                &local_names,
-                false,
-                false,
-                false,
-                false,
-                &captured,
-            )?;
-            lexical_captures = self.active_lexical_captures(&bytecode, &local_names, None);
-            lexical_captures.retain(|capture| Some(capture.name.as_str()) != class_name);
-        }
+        let (bytecode, lexical_captures) =
+            self.compile_with_class_captures(class_name, &local_names, &mut |captured| {
+                compile_class_function_body_with_captures(
+                    class_name,
+                    &params,
+                    &block.body,
+                    &local_names,
+                    false,
+                    false,
+                    false,
+                    false,
+                    captured,
+                )
+            })?;
         Ok(ClassStaticBlockDef {
             local_names,
-            lexical_captures: runtime_lexical_captures(lexical_captures),
+            lexical_captures,
             bytecode: Rc::new(bytecode),
         })
     }
@@ -462,31 +441,8 @@ impl Compiler {
         is_async: bool,
         maybe_uninitialized_this: bool,
     ) -> Result<(crate::bytecode::ir::Bytecode, Vec<(String, usize)>), RuntimeError> {
-        let mut bytecode = compile_class_function_body_with_captures(
-            class_name,
-            params,
-            body,
-            local_names,
-            is_generator,
-            is_generator && is_async,
-            true,
-            maybe_uninitialized_this,
-            &[],
-        )?;
-        let mut lexical_captures = self.active_lexical_captures(&bytecode, local_names, None);
-        lexical_captures.retain(|capture| Some(capture.name.as_str()) != class_name);
-        if !lexical_captures.is_empty() {
-            let captured_lexicals = lexical_captures
-                .iter()
-                .map(|capture| {
-                    (
-                        capture.name.as_str(),
-                        capture.storage_name.as_str(),
-                        self.locals[capture.slot].mutable,
-                    )
-                })
-                .collect::<Vec<_>>();
-            bytecode = compile_class_function_body_with_captures(
+        self.compile_with_class_captures(class_name, local_names, &mut |captured| {
+            compile_class_function_body_with_captures(
                 class_name,
                 params,
                 body,
@@ -495,12 +451,27 @@ impl Compiler {
                 is_generator && is_async,
                 true,
                 maybe_uninitialized_this,
-                &captured_lexicals,
-            )?;
-            lexical_captures = self.active_lexical_captures(&bytecode, local_names, None);
-            lexical_captures.retain(|capture| Some(capture.name.as_str()) != class_name);
-        }
-        Ok((bytecode, runtime_lexical_captures(lexical_captures)))
+                captured,
+            )
+        })
+    }
+}
+
+fn seed_class_captured_lexicals(
+    compiler: &mut Compiler,
+    class_name: Option<&str>,
+    local_names: &[String],
+    captured_lexicals: &[(&str, &str, bool)],
+) {
+    for (name, storage_name, mutable) in captured_lexicals {
+        compiler.declare_captured_lexical_slot_with_storage_name(name, storage_name, *mutable);
+    }
+    if let Some(name) = class_name
+        && local_names
+            .binary_search_by(|local| local.as_str().cmp(name))
+            .is_err()
+    {
+        compiler.declare_captured_lexical_slot(name, false);
     }
 }
 
@@ -521,16 +492,7 @@ fn compile_class_function_body_with_captures(
     compiler.async_generator_body = async_generator;
     compiler.arguments_owner = arguments_owner;
     compiler.maybe_uninitialized_this = maybe_uninitialized_this;
-    for (name, storage_name, mutable) in captured_lexicals {
-        compiler.declare_captured_lexical_slot_with_storage_name(name, storage_name, *mutable);
-    }
-    if let Some(name) = class_name
-        && local_names
-            .binary_search_by(|local| local.as_str().cmp(name))
-            .is_err()
-    {
-        compiler.declare_captured_lexical_slot(name, false);
-    }
+    seed_class_captured_lexicals(&mut compiler, class_name, local_names, captured_lexicals);
     compiler.compile_function(params, body)
 }
 
@@ -543,16 +505,7 @@ fn compile_class_field_initializer(
 ) -> Result<crate::bytecode::ir::Bytecode, RuntimeError> {
     let mut compiler = Compiler::strict_function_compiler();
     compiler.arguments_owner = false;
-    for (name, storage_name, mutable) in captured_lexicals {
-        compiler.declare_captured_lexical_slot_with_storage_name(name, storage_name, *mutable);
-    }
-    if let Some(name) = class_name
-        && local_names
-            .binary_search_by(|local| local.as_str().cmp(name))
-            .is_err()
-    {
-        compiler.declare_captured_lexical_slot(name, false);
-    }
+    seed_class_captured_lexicals(&mut compiler, class_name, local_names, captured_lexicals);
     match inferred_name {
         Some(name) => compiler.compile_named_js_expr(init, name)?,
         None => compiler.compile_expr(init)?,

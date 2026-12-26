@@ -167,6 +167,62 @@ impl ClassPrivateElementDef {
 }
 
 impl ClassDefinition {
+    /// Visits each nested `Bytecode` (and its lexical capture list) once with
+    /// unique ownership (`strong_count == 1`).
+    ///
+    /// Private elements appear in lockstep in both `elements` and
+    /// `private_elements`, which temporarily gives their `Rc<Bytecode>` handles
+    /// a refcount of 2. Clearing `private_elements` before walking `elements`
+    /// restores unique ownership so callers can mutate every child in place
+    /// via `Rc::get_mut` without cloning any `Bytecode`, then rebuilds
+    /// `private_elements` from the updated private entries.
+    #[inline(never)]
+    pub(in crate::bytecode) fn visit_child_bytecodes_mut(
+        &mut self,
+        visit: &mut dyn FnMut(&mut Rc<Bytecode>, &[(String, usize)]),
+    ) {
+        visit(
+            &mut self.constructor.bytecode,
+            &self.constructor.lexical_captures,
+        );
+        let had_private = !self.private_elements.is_empty();
+        if had_private {
+            self.private_elements.clear();
+        }
+        for element in &mut self.elements {
+            match element {
+                ClassElementDef::Method(def) => {
+                    visit(&mut def.bytecode, &def.lexical_captures);
+                }
+                ClassElementDef::Field(field) => {
+                    if let Some(init) = &mut field.initializer {
+                        visit(&mut init.bytecode, &init.lexical_captures);
+                    }
+                }
+                ClassElementDef::StaticBlock(block) => {
+                    visit(&mut block.bytecode, &block.lexical_captures);
+                }
+                ClassElementDef::Private(private) => {
+                    match private {
+                        ClassPrivateElementDef::Field { initializer, .. } => {
+                            if let Some(init) = initializer {
+                                visit(&mut init.bytecode, &init.lexical_captures);
+                            }
+                        }
+                        ClassPrivateElementDef::Method { def, .. }
+                        | ClassPrivateElementDef::Getter { def, .. }
+                        | ClassPrivateElementDef::Setter { def, .. } => {
+                            visit(&mut def.bytecode, &def.lexical_captures);
+                        }
+                    }
+                    if had_private {
+                        self.private_elements.push(private.clone());
+                    }
+                }
+            }
+        }
+    }
+
     pub(crate) fn visit_gc_edges(&self, visitor: &mut crate::gc::GcVisitor<'_>) {
         visitor.visit_bytecode(&self.constructor.bytecode);
         for element in &self.elements {

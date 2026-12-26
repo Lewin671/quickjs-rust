@@ -536,79 +536,9 @@ fn propagate_into_class_def(
 ) {
     let def =
         Rc::get_mut(definition).expect("class definition is uniquely owned during compilation");
-    propagate_stable_upvalues_into_child(
-        &mut def.constructor.bytecode,
-        parent_local_stable,
-        parent_upvalue_stable,
-    );
-    let mut priv_idx = 0_usize;
-    for element in &mut def.elements {
-        match element {
-            ClassElementDef::Method(m) => {
-                propagate_stable_upvalues_into_child(
-                    &mut m.bytecode,
-                    parent_local_stable,
-                    parent_upvalue_stable,
-                );
-            }
-            ClassElementDef::StaticBlock(s) => {
-                propagate_stable_upvalues_into_child(
-                    &mut s.bytecode,
-                    parent_local_stable,
-                    parent_upvalue_stable,
-                );
-            }
-            ClassElementDef::Field(f) => {
-                if let Some(init) = &mut f.initializer {
-                    propagate_stable_upvalues_into_child(
-                        &mut init.bytecode,
-                        parent_local_stable,
-                        parent_upvalue_stable,
-                    );
-                }
-            }
-            ClassElementDef::Private(p) => {
-                // `compiler_class.rs` pushes every private element into both
-                // `elements` and `private_elements` in lockstep order. Rewrite
-                // once and mirror the updated `Rc<Bytecode>` into `private_elements`.
-                propagate_into_private(p, parent_local_stable, parent_upvalue_stable);
-                if let Some(slot) = def.private_elements.get_mut(priv_idx) {
-                    *slot = p.clone();
-                }
-                priv_idx += 1;
-            }
-        }
-    }
-    for p in def.private_elements.iter_mut().skip(priv_idx) {
-        propagate_into_private(p, parent_local_stable, parent_upvalue_stable);
-    }
-}
-
-fn propagate_into_private(
-    def: &mut ClassPrivateElementDef,
-    parent_local_stable: u128,
-    parent_upvalue_stable: u128,
-) {
-    match def {
-        ClassPrivateElementDef::Field { initializer, .. } => {
-            if let Some(init) = initializer {
-                propagate_stable_upvalues_into_child(
-                    &mut init.bytecode,
-                    parent_local_stable,
-                    parent_upvalue_stable,
-                );
-            }
-        }
-        ClassPrivateElementDef::Method { def, .. }
-        | ClassPrivateElementDef::Getter { def, .. }
-        | ClassPrivateElementDef::Setter { def, .. } => {
-            propagate_stable_upvalues_into_child(
-                &mut def.bytecode,
-                parent_local_stable,
-                parent_upvalue_stable,
-            );
-        }
-    }
+    def.visit_child_bytecodes_mut(&mut |bytecode, _| {
+        propagate_stable_upvalues_into_child(bytecode, parent_local_stable, parent_upvalue_stable);
+    });
 }
 
 fn propagate_stable_upvalues_into_child(
@@ -653,7 +583,7 @@ fn propagate_stable_upvalues_into_child(
     if child_slot_stable == 0 && child_received_stable == 0 {
         return;
     }
-    let child = Rc::make_mut(child_rc);
+    let child = Rc::get_mut(child_rc).expect("child bytecode is uniquely owned during compilation");
     if child_slot_stable != 0 {
         child.stable_readonly_upvalue_slots |= child_slot_stable as u64;
         rewrite_child_reg_code_for_stable_callees(child, child_slot_stable);

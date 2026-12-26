@@ -24,7 +24,27 @@ use crate::bytecode::ir::{
     ArrayElementKind, ComputedNameKind, ObjectPropertyMeta, Op, PropertyNameId,
     encode_index_receiver,
 };
-use crate::bytecode::util::{parse_number_literal, unsupported_stmt};
+use crate::bytecode::util::{
+    compile_error, parse_number_literal, super_private_error, unsupported_stmt,
+};
+
+#[cold]
+#[inline(never)]
+fn private_member_key_error(name: &str) -> RuntimeError {
+    RuntimeError {
+        thrown: None,
+        message: format!("private member #{name} used as an ordinary property key"),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn strict_delete_identifier_error(name: &str) -> RuntimeError {
+    RuntimeError {
+        thrown: None,
+        message: format!("SyntaxError: cannot delete identifier `{name}` in strict mode"),
+    }
+}
 use crate::bytecode::vm_props::array_index_from_number;
 
 const ARRAY_LITERAL_CHUNK: usize = 512;
@@ -305,10 +325,7 @@ impl Compiler {
             MemberProperty::Computed(expr) => self.compile_expr(expr),
             // Private members never reach the ordinary key path; callers route
             // them to dedicated private ops. Reaching here is a compiler bug.
-            MemberProperty::Private(name) => Err(RuntimeError {
-                thrown: None,
-                message: format!("private member #{name} used as an ordinary property key"),
-            }),
+            MemberProperty::Private(name) => Err(private_member_key_error(name)),
         }
     }
 
@@ -389,12 +406,7 @@ impl Compiler {
             }
             Expr::Identifier { name, .. } => {
                 if self.strict {
-                    return Err(RuntimeError {
-                        thrown: None,
-                        message: format!(
-                            "SyntaxError: cannot delete identifier `{name}` in strict mode"
-                        ),
-                    });
+                    return Err(strict_delete_identifier_error(name));
                 }
                 let slot = self.resolve_local_slot(name);
                 if self.identifier_needs_with_resolution(slot) {
@@ -452,10 +464,7 @@ impl Compiler {
             .iter()
             .any(|argument| matches!(argument, CallArgument::Spread(_)));
         if !has_spread && arguments.len() > MAX_INLINE_CALL_ARGUMENTS {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "SyntaxError: too many call arguments".to_owned(),
-            });
+            return Err(compile_error("SyntaxError: too many call arguments"));
         }
 
         // `obj?.method(...)` / `a?.b.c(...)`: the callee is an optional member
@@ -633,10 +642,7 @@ impl Compiler {
             return Ok(());
         }
         if arguments.len() > MAX_INLINE_CALL_ARGUMENTS {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "SyntaxError: too many constructor arguments".to_owned(),
-            });
+            return Err(compile_error("SyntaxError: too many constructor arguments"));
         }
         for argument in arguments {
             let CallArgument::Expr(argument) = argument else {
@@ -667,10 +673,7 @@ impl Compiler {
                 self.emit(Op::SuperMethodComputed);
             }
             MemberProperty::Private(name) => {
-                return Err(RuntimeError {
-                    thrown: None,
-                    message: format!("SyntaxError: super.#{name} is not allowed"),
-                });
+                return Err(super_private_error(name));
             }
         }
         Ok(())
