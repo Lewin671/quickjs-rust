@@ -52,6 +52,18 @@ fn cli_one_shot_flushes_print_and_preserves_error_exit_code() {
 
 #[test]
 fn cli_boot_arena_handles_startup_and_slab_spillover() {
+    let version = Command::new(env!("CARGO_BIN_EXE_qjs"))
+        .arg("--version")
+        .output()
+        .expect("qjs --version runs");
+    assert!(version.status.success(), "{version:?}");
+    #[cfg(feature = "alloc-counters")]
+    assert!(
+        String::from_utf8_lossy(&version.stderr).contains("system_page_allocs=0 "),
+        "--version should stay inside BOOT_ARENA: {}",
+        String::from_utf8_lossy(&version.stderr)
+    );
+
     let empty = Command::new(env!("CARGO_BIN_EXE_qjs"))
         .args(["--raw", "-e", ""])
         .output()
@@ -75,6 +87,19 @@ fn cli_boot_arena_handles_startup_and_slab_spillover() {
         String::from_utf8_lossy(&trivial.stderr).contains("system_page_allocs=0 "),
         "trivial startup should stay inside BOOT_ARENA: {}",
         String::from_utf8_lossy(&trivial.stderr)
+    );
+
+    let small_json = Command::new(env!("CARGO_BIN_EXE_qjs"))
+        .args(["--raw", "-e", "JSON.parse('{\"a\":1,\"b\":[2,3]}').b[1]"])
+        .output()
+        .expect("qjs small_json runs");
+    assert!(small_json.status.success(), "{small_json:?}");
+    assert_eq!(String::from_utf8_lossy(&small_json.stdout).trim(), "3");
+    #[cfg(feature = "alloc-counters")]
+    assert!(
+        String::from_utf8_lossy(&small_json.stderr).contains("system_page_allocs=0 "),
+        "small JSON startup should stay inside BOOT_ARENA: {}",
+        String::from_utf8_lossy(&small_json.stderr)
     );
 
     let spill = Command::new(env!("CARGO_BIN_EXE_qjs"))

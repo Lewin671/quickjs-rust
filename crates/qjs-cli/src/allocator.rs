@@ -11,18 +11,21 @@
 //! - 32 size classes: 16-byte steps through 128 bytes, then four equal classes
 //!   per power of two through 8 KiB. A block is always aligned to at least 16
 //!   bytes and holds at least the requested size.
-//! - Demand-paged bootstrap arena (`BOOT_ARENA`, 144 KiB in `.bss`, `0 B` on
-//!   disk): the first thread to allocate claims ownership via a one-time
-//!   compare-exchange and serves cold-start allocations across all 32 classes
-//!   from contiguous OS pages (with 64-byte alignment for 64-byte-multiple
-//!   classes and 16-byte alignment for all others) while recycling every freed
-//!   block onto per-class free lists (`boot_free` locally, `BOOT_REMOTE`
-//!   across threads). Short-lived CLI invocations (`--version`, `-e ""`,
-//!   `-e "1+2"`) need zero 64-KiB `System` slabs and zero kernel VM alignment
-//!   syscalls; larger scripts and benchmark working sets fill the cold-start
-//!   arena immediately during startup and spill seamlessly onto Wave 4's
-//!   32-color 64-KiB pages with zero extra instructions on the steady-state
-//!   allocation fast path.
+//! - Demand-paged bootstrap arena (`BOOT_ARENA`, 360 KiB in `.bss`, `0 B` on
+//!   disk): partitioned into 32 per-class 4 KiB-aligned mini-slabs. The first
+//!   thread to allocate claims ownership via a one-time compare-exchange and
+//!   serves cold-start allocations for each class `c` from class `c`'s own
+//!   homogeneous mini-slab starting at `base[c] + c * COLOR_STEP` (`0..3968`,
+//!   spanning the full 4 KiB anti-aliasing range while preserving 64-byte L1
+//!   cache-line alignment for every 64-byte-multiple class and 16-byte
+//!   alignment for all others). Freed blocks recycle onto per-class free lists
+//!   (`boot_free` locally, `BOOT_REMOTE` across threads). Unused classes touch
+//!   zero OS pages; short-lived CLI invocations (`--version`, `-e ""`,
+//!   `-e "1+2"`, small JSON one-liners) need zero 64-KiB `System` slabs and
+//!   zero kernel VM alignment syscalls; larger workloads spill per class
+//!   seamlessly onto Wave 4's 32-color 64-KiB pages while preserving
+//!   same-class spatial locality and 128-byte coloring across both tiers with
+//!   zero extra instructions on the steady-state allocation fast path.
 //! - Pages: one 64-KiB, 64-KiB-aligned System allocation per page. The page
 //!   header sits at the page base, so `block & !(PAGE_SIZE - 1)` recovers it
 //!   for every slab block (blocks outside `BOOT_ARENA`). Each page serves
@@ -188,13 +191,85 @@ const COLOR_COUNT: usize = 32;
 const COLOR_STEP: usize = 128;
 /// Empty pages a thread keeps for reuse; the rest go back to System.
 const EMPTY_PAGES: usize = 128;
-/// Demand-paged zero-fill bootstrap arena for the first thread's cold-start
-/// allocations (`0 B` on disk in `.bss`). Sized for cold-start CLI invocations
-/// (`--version`, `-e ""`, `-e "1+2"`, small one-liners) to stay at zero
-/// `System` slabs while ensuring larger scripts and benchmark working sets
-/// spill immediately onto 32-color 64-KiB pages rather than remaining packed
-/// linearly inside uncolored `.bss`.
-const BOOT_SIZE: usize = 144 * 1024;
+/// Per-class demand-paged zero-fill `.bss` mini-slab capacities (`0 B` on
+/// disk, each a 4 KiB OS-page multiple). Sized from cold-start (`--version`,
+/// `-e ""`, `-e "1+2"`, small JSON) working sets so every class gets its own
+/// homogeneous, 128-byte-colored slice without spilling 64-KiB `System` slabs,
+/// while untouched classes fault zero OS pages and larger workloads spill
+/// seamlessly onto Wave 4's 32-color 64-KiB pages.
+const BOOT_CLASS_SIZES: [usize; CLASS_COUNT] = [
+    8 * 1024,
+    8 * 1024,
+    12 * 1024,
+    8 * 1024, // 16..=64 B
+    28 * 1024,
+    12 * 1024,
+    8 * 1024,
+    8 * 1024, // 80..=128 B
+    16 * 1024,
+    8 * 1024,
+    8 * 1024,
+    36 * 1024, // 160..=256 B
+    8 * 1024,
+    8 * 1024,
+    8 * 1024,
+    8 * 1024, // 320..=512 B
+    8 * 1024,
+    8 * 1024,
+    8 * 1024,
+    12 * 1024, // 640..=1024 B
+    8 * 1024,
+    8 * 1024,
+    8 * 1024,
+    8 * 1024, // 1280..=2048 B
+    8 * 1024,
+    16 * 1024,
+    12 * 1024,
+    12 * 1024, // 2560..=4096 B
+    12 * 1024,
+    12 * 1024,
+    12 * 1024,
+    16 * 1024, // 5120..=8192 B
+];
+
+/// Starting byte offset of each class's colored block area inside `BOOT_ARENA`:
+/// 4 KiB-aligned mini-slab base plus `index * COLOR_STEP` (`0..3968`, spanning
+/// the full 4 KiB anti-aliasing range across all 32 classes while preserving
+/// 64-byte cache-line alignment for 64-byte-multiple classes).
+const BOOT_CLASS_STARTS: [u32; CLASS_COUNT] = {
+    let mut starts = [0u32; CLASS_COUNT];
+    let mut base = 0usize;
+    let mut i = 0;
+    while i < CLASS_COUNT {
+        starts[i] = (base + i * COLOR_STEP) as u32;
+        base += BOOT_CLASS_SIZES[i];
+        i += 1;
+    }
+    starts
+};
+
+/// Usable byte capacity after the per-class color offset inside each class's
+/// `.bss` mini-slab.
+const BOOT_CLASS_USABLE: [u32; CLASS_COUNT] = {
+    let mut usable = [0u32; CLASS_COUNT];
+    let mut i = 0;
+    while i < CLASS_COUNT {
+        usable[i] = (BOOT_CLASS_SIZES[i] - i * COLOR_STEP) as u32;
+        i += 1;
+    }
+    usable
+};
+
+const BOOT_SIZE: usize = {
+    let mut total = 0usize;
+    let mut i = 0;
+    while i < CLASS_COUNT {
+        total += BOOT_CLASS_SIZES[i];
+        i += 1;
+    }
+    total
+};
+
 const BOOT_ROLE_UNKNOWN: u8 = 0;
 const BOOT_ROLE_OWNER: u8 = 1;
 const BOOT_ROLE_OTHER: u8 = 2;
@@ -203,15 +278,16 @@ const BOOT_ROLE_OTHER: u8 = 2;
 struct BootArena(UnsafeCell<[u8; BOOT_SIZE]>);
 
 // SAFETY: Only the single thread that wins the `BOOT_OWNER` compare-exchange
-// bumps `BOOT_ARENA` (handing out disjoint blocks). Freed boot blocks owned by
-// that thread go onto its thread-local `boot_free` list; cross-thread frees
-// push onto `BOOT_REMOTE[index]` via `Release` CAS and are drained by the owner
-// with `AcqRel` swap before reuse.
+// bumps `BOOT_ARENA` (handing out disjoint blocks from per-class mini-slabs via
+// `BOOT_BUMP[index]`). Freed boot blocks owned by that thread go onto its
+// thread-local `boot_free` list; cross-thread frees push onto
+// `BOOT_REMOTE[index]` via `Release` CAS and are drained by the owner with
+// `AcqRel` swap before reuse.
 unsafe impl Sync for BootArena {}
 
 static BOOT_ARENA: BootArena = BootArena(UnsafeCell::new([0; BOOT_SIZE]));
 static BOOT_OWNER: AtomicUsize = AtomicUsize::new(0);
-static BOOT_BUMP: AtomicUsize = AtomicUsize::new(0);
+static BOOT_BUMP: [AtomicUsize; CLASS_COUNT] = [const { AtomicUsize::new(0) }; CLASS_COUNT];
 static BOOT_REMOTE: [AtomicPtr<u8>; CLASS_COUNT] =
     [const { AtomicPtr::new(ptr::null_mut()) }; CLASS_COUNT];
 
@@ -272,7 +348,25 @@ const _: () = assert!(
     (PAGE_SIZE - (HEADER_SIZE + (COLOR_COUNT - 1) * COLOR_STEP)) / MAX_CLASS
         == (PAGE_SIZE - HEADER_SIZE) / MAX_CLASS
 );
-const _: () = assert!(BOOT_SIZE % 4096 == 0 && BOOT_SIZE >= MAX_CLASS);
+const _: () = {
+    assert!(BOOT_SIZE % 4096 == 0);
+    assert!(BOOT_SIZE <= u32::MAX as usize);
+    let mut i = 0;
+    let mut base = 0usize;
+    while i < CLASS_COUNT {
+        let size = BOOT_CLASS_SIZES[i];
+        let color = i * COLOR_STEP;
+        assert!(size % 4096 == 0);
+        assert!(color < 4096);
+        assert!(BOOT_CLASS_STARTS[i] as usize == base + color);
+        assert!(BOOT_CLASS_STARTS[i] as usize % 64 == 0);
+        assert!(BOOT_CLASS_USABLE[i] as usize == size - color);
+        assert!(BOOT_CLASS_USABLE[i] as usize >= CLASS_SIZES[i]);
+        base += size;
+        i += 1;
+    }
+    assert!(base == BOOT_SIZE);
+};
 
 /// Header at the base of every page. Only the owning thread touches all fields
 /// except `owner` and `remote`; remote frees touch exactly those two.
@@ -441,47 +535,45 @@ fn is_boot_block(block: *mut u8) -> bool {
     (block as usize).wrapping_sub(base) < BOOT_SIZE
 }
 
-/// Aligns a 16-byte-multiple bootstrap bump offset to 64 bytes for every
-/// 64-byte-multiple size class and leaves all other classes 16-byte aligned.
-#[inline(always)]
-const fn boot_align_offset(raw: usize, block_size: usize) -> usize {
-    if (block_size & 63) == 0 {
-        (raw + 63) & !63
-    } else {
-        raw
-    }
-}
-
-/// Monotonically bumps `BOOT_BUMP` to carve one disjoint slice of `block_size`
-/// bytes from `BOOT_ARENA`, preserving 64B cache-line alignment for 64B-multiple
-/// classes and 16B alignment for all others. Lock-free so pre-guard CLI arg
-/// parsing on TLS `POOL` and guarded `MAIN_POOL` share one contiguous arena.
+/// Monotonically bumps `BOOT_BUMP[index]` to carve one disjoint block of
+/// `CLASS_SIZES[index]` bytes from class `index`'s colored `.bss` mini-slab.
+/// Each mini-slab begins at a 4 KiB-aligned base plus `index * COLOR_STEP`
+/// (128-byte aligned), so every 64-byte-multiple class stays 64-byte L1
+/// cache-line aligned and every other class stays 16-byte aligned with zero
+/// mixed-class interleaving. Lock-free so pre-guard CLI arg parsing on TLS
+/// `POOL` and guarded `MAIN_POOL` share the same per-class mini-slabs cleanly.
 #[cold]
 #[inline(never)]
-unsafe fn boot_bump_alloc(block_size: usize) -> Option<*mut u8> {
-    let mut raw = BOOT_BUMP.load(Ordering::Relaxed);
+unsafe fn boot_bump_alloc(index: usize) -> Option<*mut u8> {
+    let block_size = CLASS_SIZES[index];
+    let usable = BOOT_CLASS_USABLE[index] as usize;
+    let bump = &BOOT_BUMP[index];
+    let mut rel = bump.load(Ordering::Relaxed);
     loop {
-        let offset = boot_align_offset(raw, block_size);
-        let next = offset.checked_add(block_size)?;
-        if next > BOOT_SIZE {
+        let next = rel.checked_add(block_size)?;
+        if next > usable {
             return None;
         }
-        match BOOT_BUMP.compare_exchange_weak(raw, next, Ordering::AcqRel, Ordering::Relaxed) {
+        match bump.compare_exchange_weak(rel, next, Ordering::AcqRel, Ordering::Relaxed) {
             Ok(_) => {
                 stats::block_alloc();
-                // SAFETY: `offset + block_size <= BOOT_SIZE`, `BOOT_ARENA` is
-                // 4096-byte aligned, and the winning CAS reserves `[offset..next)`
-                // exclusively for this allocation.
+                let offset = BOOT_CLASS_STARTS[index] as usize + rel;
+                // SAFETY: `BOOT_CLASS_STARTS[index] + rel + block_size <=
+                // BOOT_SIZE` (compile-time asserted), `BOOT_ARENA` is
+                // 4096-byte aligned, and the winning CAS reserves
+                // `[offset..offset + block_size)` exclusively for class
+                // `index`.
                 return Some(unsafe { BOOT_ARENA.0.get().cast::<u8>().add(offset) });
             }
-            Err(observed) => raw = observed,
+            Err(observed) => rel = observed,
         }
     }
 }
 
 /// Carve a block of `CLASS_SIZES[index]` from `BOOT_ARENA` if this pool owns
-/// the bootstrap arena and enough contiguous space remains. Outlined as cold so
-/// steady-state `allocate` keeps zero extra register pressure.
+/// the bootstrap arena and enough contiguous space remains in class `index`'s
+/// mini-slab. Outlined as cold so steady-state `allocate` keeps zero extra
+/// register pressure.
 #[cold]
 #[inline(never)]
 unsafe fn try_boot_alloc(pool: &Pool, index: usize) -> Option<*mut u8> {
@@ -501,8 +593,8 @@ unsafe fn try_boot_alloc(pool: &Pool, index: usize) -> Option<*mut u8> {
         }
         _ => {}
     }
-    // SAFETY: `index < CLASS_COUNT`, so `CLASS_SIZES[index]` is a valid size.
-    unsafe { boot_bump_alloc(CLASS_SIZES[index]) }
+    // SAFETY: `index < CLASS_COUNT`.
+    unsafe { boot_bump_alloc(index) }
 }
 
 /// Drain remotely freed `BOOT_ARENA` blocks for `index` onto the owner's local
@@ -969,7 +1061,7 @@ unsafe fn st_allocate_slow(pool: &Pool, index: usize) -> *mut u8 {
             continue;
         }
         // SAFETY: `index < CLASS_COUNT` and `pool` has `BOOT_ROLE_OWNER`.
-        if let Some(block) = unsafe { boot_bump_alloc(CLASS_SIZES[index]) } {
+        if let Some(block) = unsafe { boot_bump_alloc(index) } {
             return block;
         }
         // SAFETY: `pool` is exclusively accessed and `index` is a valid class.

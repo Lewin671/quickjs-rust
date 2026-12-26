@@ -101,35 +101,93 @@ fn on_slab_thread<F: FnOnce() + Send + 'static>(f: F) {
 }
 
 #[test]
-fn boot_align_offset_preserves_cache_line_and_16b_alignment() {
-    for &size in &CLASS_SIZES {
-        for raw in [0usize, 16, 32, 48, 64, 80, 96, 112, 128] {
-            let offset = boot_align_offset(raw, size);
-            assert!(offset >= raw);
-            assert_eq!(offset % 16, 0);
-            if size % 64 == 0 {
-                assert_eq!(offset % 64, 0, "64B class {size} misaligned from {raw}");
-                assert!(offset - raw < 64);
-            } else {
-                assert_eq!(offset, raw);
+fn boot_mini_slabs_are_disjoint_colored_and_aligned() {
+    use std::collections::BTreeSet;
+
+    let arena_base = BOOT_ARENA.0.get() as usize;
+    assert_eq!(arena_base % 4096, 0, "BOOT_ARENA must be 4 KiB aligned");
+
+    let mut colors = BTreeSet::new();
+    let mut cursor = 0usize;
+    for index in 0..CLASS_COUNT {
+        let slab_size = BOOT_CLASS_SIZES[index];
+        let start = BOOT_CLASS_STARTS[index] as usize;
+        let usable = BOOT_CLASS_USABLE[index] as usize;
+        let block_size = CLASS_SIZES[index];
+
+        assert_eq!(slab_size % 4096, 0);
+        assert_eq!(start, cursor + index * COLOR_STEP);
+        assert_eq!(start + usable, cursor + slab_size);
+        assert!(usable >= block_size);
+
+        let first_addr = arena_base + start;
+        let color = first_addr & 0xfff;
+        assert_eq!(color, index * COLOR_STEP);
+        assert!(
+            colors.insert(color),
+            "duplicate boot mini-slab color {color}"
+        );
+
+        let blocks = usable / block_size;
+        assert!(blocks >= 1);
+        for b in 0..blocks.min(8) {
+            let addr = first_addr + b * block_size;
+            assert!(is_boot_block(addr as *mut u8));
+            assert_eq!(addr % 16, 0);
+            if block_size % 64 == 0 {
+                assert_eq!(
+                    addr % 64,
+                    0,
+                    "64B class {block_size} misaligned at block {b}"
+                );
             }
         }
+        cursor += slab_size;
     }
+    assert_eq!(cursor, BOOT_SIZE);
+    assert_eq!(colors.len(), COLOR_COUNT);
+    assert!(!is_boot_block((arena_base + BOOT_SIZE) as *mut u8));
 }
 
 #[test]
 fn boot_arena_blocks_recycle_locally_and_across_threads() {
     // When run on the `BOOT_OWNER` thread (e.g. `--test-threads=1` or Miri),
-    // directly exercise `BOOT_ARENA` allocation, 64B alignment, local LIFO
-    // recycling, `alloc_zeroed`, and cross-thread `BOOT_REMOTE` draining.
-    // On worker threads (parallel `cargo test`), `ALLOC` exercises the slab
-    // path identically and the CLI integration test covers `BOOT_OWNER`.
+    // directly exercise per-class `BOOT_ARENA` allocation, 64B alignment,
+    // 128B cross-class color separation, local LIFO recycling, `alloc_zeroed`,
+    // and cross-thread `BOOT_REMOTE` draining. On worker threads (parallel
+    // `cargo test`), `ALLOC` exercises the slab path identically and the CLI
+    // integration test covers `BOOT_OWNER`.
     let block_layout = layout(128, 16);
+    let other_layout = layout(64, 16);
     // SAFETY: test-only allocation with a valid layout.
     let first = unsafe { ALLOC.alloc(block_layout) };
-    assert!(!first.is_null());
+    // SAFETY: test-only allocation with a valid layout.
+    let other = unsafe { ALLOC.alloc(other_layout) };
+    assert!(!first.is_null() && !other.is_null());
     assert_eq!(first as usize % 64, 0);
+    assert_eq!(other as usize % 64, 0);
+    if is_boot_block(first) && is_boot_block(other) {
+        let idx128 = class_index(128).expect("128B class");
+        let idx64 = class_index(64).expect("64B class");
+        let base = BOOT_ARENA.0.get() as usize;
+        let first_off = first as usize - base;
+        let other_off = other as usize - base;
+        assert!(
+            first_off >= BOOT_CLASS_STARTS[idx128] as usize
+                && first_off
+                    < BOOT_CLASS_STARTS[idx128] as usize + BOOT_CLASS_USABLE[idx128] as usize,
+            "128B boot block outside its dedicated mini-slab"
+        );
+        assert!(
+            other_off >= BOOT_CLASS_STARTS[idx64] as usize
+                && other_off
+                    < BOOT_CLASS_STARTS[idx64] as usize + BOOT_CLASS_USABLE[idx64] as usize,
+            "64B boot block outside its dedicated mini-slab"
+        );
+    }
     fill(first, 128, 0xa5);
+    // SAFETY: `other` came from `ALLOC` with `other_layout`.
+    unsafe { ALLOC.dealloc(other, other_layout) };
     // SAFETY: `first` came from `ALLOC` with `block_layout`.
     unsafe { ALLOC.dealloc(first, block_layout) };
 
