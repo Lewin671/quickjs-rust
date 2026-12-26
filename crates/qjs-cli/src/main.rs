@@ -121,6 +121,23 @@ fn run_action(action: CliAction) -> Result<(), CliError> {
 }
 
 fn execute(action: CliAction) -> Result<(), CliError> {
+    #[cfg(not(test))]
+    let _single_threaded = match &action {
+        CliAction::ExitOk => None,
+        CliAction::Repl(options)
+        | CliAction::Module { options, .. }
+        | CliAction::Script { options, .. }
+            if !options.test262_host && !options.agent_mode =>
+        {
+            // SAFETY: Neither `$262.agent` nor any other worker thread can
+            // spawn when `test262_host` and `agent_mode` are false; on
+            // non-macOS the spawning thread is blocked in `handle.join()` until
+            // `execute` returns and drops this guard.
+            #[allow(unsafe_code)]
+            Some(unsafe { allocator::SingleThreadedGuard::enter() })
+        }
+        _ => None,
+    };
     match action {
         CliAction::ExitOk => Ok(()),
         CliAction::Repl(options) => run_repl(options),

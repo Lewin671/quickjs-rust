@@ -81,4 +81,17 @@ fn cli_boot_arena_handles_startup_and_slab_spillover() {
         "large allocation must spill from BOOT_ARENA into 64 KiB slabs: {}",
         String::from_utf8_lossy(&spill.stderr)
     );
+
+    // Exercise single-threaded hot_free churn + overflow + slab recycling +
+    // guard drop flush across repeated object/array allocation waves.
+    let churn = Command::new(env!("CARGO_BIN_EXE_qjs"))
+        .args([
+            "--raw",
+            "-e",
+            "let sum = 0; for (let r = 0; r < 10; r++) { let b = []; for (let i = 0; i < 1500; i++) b.push({a: i, b: i + r}); sum += b[1499].b; } sum;",
+        ])
+        .output()
+        .expect("qjs churn runs");
+    assert!(churn.status.success(), "{churn:?}");
+    assert_eq!(String::from_utf8_lossy(&churn.stdout).trim(), "15035");
 }
