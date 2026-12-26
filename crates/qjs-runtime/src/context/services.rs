@@ -93,6 +93,7 @@ impl RuntimeGroup {
     #[inline]
     fn increment_live_services(&self) {
         if self.0.orphaned_registered.replace(false) {
+            self.0.atoms.gc().set_orphaned(false);
             let _ = ORPHANED_LIVE_GROUPS.try_with(|count| {
                 count.set(count.get().saturating_sub(1));
             });

@@ -79,6 +79,9 @@ impl ObjectRef {
         let lookup = store.lookup(key).expect("normalized receiver key");
         let lookup = match lookup.write_existing(value) {
             Ok((result, slot)) => {
+                if matches!(result, OwnDataPropertyWrite::Written) {
+                    self.maybe_register_gc_value_in(value, store.domain());
+                }
                 return OrdinaryDataWrite {
                     cache_slot: matches!(result, OwnDataPropertyWrite::Written).then_some(slot),
                     result,
@@ -133,6 +136,7 @@ impl ObjectRef {
                 .index_property_count
                 .set(self.0.index_property_count.get() + 1);
         }
+        self.maybe_register_gc_value_in(value, store.domain());
         drop(store);
 
         OrdinaryDataWrite {

@@ -5,6 +5,8 @@ use crate::property::atom::KeyLease;
 
 impl ObjectRef {
     fn define_key(&self, key: &KeyLease, property: Property) {
+        let needs_gc = !self.0.flag(super::flags::GC_REGISTERED)
+            && super::is_cycle_capable_property(&property);
         let mut store = self.0.properties.borrow_mut();
         let lookup = store
             .lookup(key)
@@ -15,6 +17,9 @@ impl ObjectRef {
             self.0
                 .index_property_count
                 .set(self.0.index_property_count.get() + 1);
+        }
+        if needs_gc {
+            self.register_gc_cold_in(store.domain());
         }
         drop(store);
     }
@@ -53,6 +58,8 @@ impl ObjectRef {
         self.set_lease(&lease, value);
     }
     fn set_lease(&self, lease: &KeyLease, value: Value) {
+        let needs_gc =
+            !self.0.flag(super::flags::GC_REGISTERED) && super::is_cycle_capable_value(&value);
         let mut store = self.0.properties.borrow_mut();
         let lookup = store.lookup(lease).expect("own domain");
         let property = match lookup.descriptor() {
@@ -76,6 +83,9 @@ impl ObjectRef {
             }
         };
         lookup.define(property);
+        if needs_gc {
+            self.register_gc_cold_in(store.domain());
+        }
     }
     #[inline(never)]
     pub(crate) fn define_property(&self, key: String, property: Property) {
@@ -336,10 +346,16 @@ impl ObjectRef {
         {
             return early;
         }
-        self.0
+        let res = self
+            .0
             .properties
             .borrow_mut()
-            .write_existing_data(key, value, guard)
+            .write_existing_data(key, value, guard);
+        if matches!(res, OwnDataPropertyWrite::Written) && !self.0.flag(super::flags::GC_REGISTERED)
+        {
+            self.maybe_register_gc_value_cold(value);
+        }
+        res
     }
 
     pub(crate) fn write_existing_own_data_property_js_if(
@@ -357,10 +373,16 @@ impl ObjectRef {
         {
             return early;
         }
-        self.0
+        let res = self
+            .0
             .properties
             .borrow_mut()
-            .write_existing_js_data(key, value, guard)
+            .write_existing_js_data(key, value, guard);
+        if matches!(res, OwnDataPropertyWrite::Written) && !self.0.flag(super::flags::GC_REGISTERED)
+        {
+            self.maybe_register_gc_value_cold(value);
+        }
+        res
     }
     pub(crate) fn own_symbol_property(&self, symbol: &ObjectRef) -> Option<Property> {
         let store = self.0.properties.borrow();

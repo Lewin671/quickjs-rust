@@ -52,12 +52,14 @@ impl ObjectRef {
             && recipe.apply(&mut store, value.clone())
         {
             self.note_cached_append(recipe.is_index());
+            self.maybe_register_gc_value_in(value, store.domain());
             return true;
         }
         if store.get_js_string(key).is_some() {
             return false;
         }
         self.note_cached_append(define_field(&mut store, key, value, plan));
+        self.maybe_register_gc_value_in(value, store.domain());
         true
     }
     /// Only observer-free primitive segments may share a borrow/reservation.
@@ -82,6 +84,14 @@ impl ObjectRef {
             self.0
                 .index_property_count
                 .set(self.0.index_property_count.get() + indices as u32);
+            if !self.0.flag(super::flags::GC_REGISTERED) {
+                for (_, value, _) in fields {
+                    if super::is_cycle_capable_value(value) {
+                        self.register_gc_cold_in(store.domain());
+                        break;
+                    }
+                }
+            }
             return true;
         }
         if fields.clone().any(|(key, _, _)| special(key))
@@ -95,6 +105,7 @@ impl ObjectRef {
         store.reserve(width);
         for (key, value, plan) in fields {
             self.note_cached_append(define_field(&mut store, key, value, plan));
+            self.maybe_register_gc_value_in(value, store.domain());
         }
         if store.domain().ic_policy().enabled {
             first.borrow_mut().segment = store.append_batch_recipe(before, start, width);

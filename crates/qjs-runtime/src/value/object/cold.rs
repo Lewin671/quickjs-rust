@@ -315,7 +315,7 @@ impl ObjectRef {
     }
     /// The caller prepared the final String flavor and own length descriptor.
     pub(crate) fn from_string_named(properties: NamedStore, text: crate::JsString) -> Self {
-        let object = Self::from_ready_named(properties, 0);
+        let object = Self::from_ready_named(properties, 0, false);
         object.set_string_data(text);
         object.0.set_flag(flags::STRING_INDICES, true);
         object

@@ -93,6 +93,7 @@ pub(super) struct OrphanRoot {
 
 pub(crate) struct GcWeakLists {
     pub(super) busy: Cell<bool>,
+    pub(super) orphaned: Cell<bool>,
     pub(super) allocation_debt: Cell<usize>,
     pub(super) debt_threshold: Cell<usize>,
     #[cfg(test)]
@@ -118,6 +119,7 @@ impl Default for GcWeakLists {
     fn default() -> Self {
         Self {
             busy: Cell::new(false),
+            orphaned: Cell::new(false),
             allocation_debt: Cell::new(0),
             debt_threshold: Cell::new(AUTO_GC_MIN_DEBT_THRESHOLD),
             #[cfg(test)]
@@ -142,12 +144,31 @@ impl Default for GcWeakLists {
 }
 
 impl GcWeakLists {
-    #[inline]
+    #[inline(always)]
     fn bump_debt(&self) {
         if !self.busy.get() {
             self.allocation_debt
                 .set(self.allocation_debt.get().saturating_add(1));
         }
+    }
+
+    /// Accounts for a leaf `ObjectRef` that carries no cycle-capable edges and
+    /// therefore defers weak-bucket registration until a cycle-capable edge is
+    /// written to it. Keeps `allocation_debt` faithful for end-of-turn GC and
+    /// `FinalizationRegistry` drains without touching `WeakBucket` or `HeapWeak`.
+    #[inline(always)]
+    pub(crate) fn bump_untracked_object_debt(&self) {
+        self.bump_debt();
+    }
+
+    #[inline(always)]
+    pub(crate) fn set_orphaned(&self, value: bool) {
+        self.orphaned.set(value);
+    }
+
+    #[inline(always)]
+    pub(crate) fn should_drop_unregistered_orphaned(&self) -> bool {
+        self.orphaned.get() && !self.busy.get()
     }
 
     #[inline]
@@ -207,6 +228,18 @@ impl GcWeakLists {
     pub(crate) fn register_object(&self, object: &ObjectRef) {
         let can_prune = !self.busy.get();
         self.bump_debt();
+        self.objects
+            .borrow_mut()
+            .push(object.downgrade(), can_prune, ObjectWeakRef::is_alive);
+    }
+
+    /// Registers a previously untracked `ObjectRef` once it acquires a
+    /// cycle-capable edge. Does not re-increment `allocation_debt` because
+    /// creation already called [`Self::bump_untracked_object_debt`].
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn register_object_lazy(&self, object: &ObjectRef) {
+        let can_prune = !self.busy.get();
         self.objects
             .borrow_mut()
             .push(object.downgrade(), can_prune, ObjectWeakRef::is_alive);

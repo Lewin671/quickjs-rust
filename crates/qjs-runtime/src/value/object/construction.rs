@@ -6,7 +6,7 @@ impl ObjectRef {
         domain: &crate::property::atom::AtomDomain,
         prototype: Option<Prototype>,
     ) -> Self {
-        Self::from_ready_named(NamedStore::empty_cached(cache, domain, prototype), 0)
+        Self::from_ready_named(NamedStore::empty_cached(cache, domain, prototype), 0, false)
     }
 }
 

@@ -518,6 +518,30 @@ impl BuiltinSlot {
         }
     }
 
+    pub(super) fn may_hold_gc_edges(&self) -> bool {
+        match self {
+            Self::Boolean(_)
+            | Self::Number(_)
+            | Self::BigInt(_)
+            | Self::RegExp(_)
+            | Self::StringIterator(_)
+            | Self::WeakSet(_)
+            | Self::WeakRef(_) => false,
+            Self::Symbol(slots) => slots.wrapped.is_some(),
+            Self::DataView(_)
+            | Self::WeakMap(_)
+            | Self::FinalizationRegistry(_)
+            | Self::DisposableStack(_)
+            | Self::Promise(_)
+            | Self::ArrayIterator(_)
+            | Self::MapIterator(_)
+            | Self::SetIterator(_)
+            | Self::RegExpStringIterator(_)
+            | Self::WrapForValidIterator(_)
+            | Self::IteratorHelper(_) => true,
+        }
+    }
+
     pub(super) fn clear_cycle_edges(&mut self, pending: &mut Vec<Value>) {
         self.defer_children(pending);
         *self = Self::Boolean(false);
@@ -526,6 +550,9 @@ impl BuiltinSlot {
 
 impl ObjectRef {
     fn set_builtin_slot(&self, slot: BuiltinSlot) {
+        if slot.may_hold_gc_edges() {
+            self.ensure_gc_registered();
+        }
         match self.0.cold.get() {
             None => {
                 let _ = self.0.cold.set(ColdPayload::new_slot(slot));
