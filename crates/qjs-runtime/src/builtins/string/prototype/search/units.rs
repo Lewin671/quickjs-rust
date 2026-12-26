@@ -255,57 +255,29 @@ pub(in super::super) fn split_code_units(
     }
     if let (StringUnits::Latin1(hay), StringUnits::Latin1(sep)) = (input.units(), separator.units())
     {
-        if sep.len() == 1 {
-            let delim = sep[0];
-            let mut parts = Vec::new();
-            let mut start = 0;
-            while parts.len() < limit {
-                let Some(offset) = hay[start..].iter().position(|&b| b == delim) else {
-                    break;
-                };
-                let position = start + offset;
-                let piece = match position - start {
-                    0 => JsString::default(),
-                    1 => JsString::from_code_unit(u16::from(hay[start])),
-                    _ => input.slice_units(start, position),
-                };
-                parts.push(Value::string(piece));
-                start = position + 1;
-            }
-            if parts.len() < limit {
-                let piece = match hay.len() - start {
-                    0 => JsString::default(),
-                    1 => JsString::from_code_unit(u16::from(hay[start])),
-                    _ if start == 0 => input.clone(),
-                    _ => input.slice_units(start, hay.len()),
-                };
-                parts.push(Value::string(piece));
-            }
-            return parts;
-        }
+        let latin1_piece = |start: usize, end: usize| match end - start {
+            0 => JsString::default(),
+            1 => JsString::from_code_unit(u16::from(hay[start])),
+            _ if start == 0 && end == hay.len() => input.clone(),
+            _ => input.slice_units(start, end),
+        };
         let mut parts = Vec::new();
         let mut start = 0;
+        let single_delim = (sep.len() == 1).then(|| sep[0]);
         while parts.len() < limit {
-            let Some(offset) = find_latin1_bytes(&hay[start..], sep) else {
+            let offset = match single_delim {
+                Some(delim) => hay[start..].iter().position(|&b| b == delim),
+                None => find_latin1_bytes(&hay[start..], sep),
+            };
+            let Some(offset) = offset else {
                 break;
             };
             let position = start + offset;
-            let piece = match position - start {
-                0 => JsString::default(),
-                1 => JsString::from_code_unit(u16::from(hay[start])),
-                _ => input.slice_units(start, position),
-            };
-            parts.push(Value::string(piece));
+            parts.push(Value::string(latin1_piece(start, position)));
             start = position + sep.len();
         }
         if parts.len() < limit {
-            let piece = match hay.len() - start {
-                0 => JsString::default(),
-                1 => JsString::from_code_unit(u16::from(hay[start])),
-                _ if start == 0 => input.clone(),
-                _ => input.slice_units(start, hay.len()),
-            };
-            parts.push(Value::string(piece));
+            parts.push(Value::string(latin1_piece(start, hay.len())));
         }
         return parts;
     }
@@ -453,8 +425,9 @@ pub(super) fn replace_matches(
                         matched.start,
                         input_len,
                         &matched.captures,
-                    )
-                    .ok_or_else(super::invalid_string_length)?;
+                        false,
+                    )?
+                    .expect("static substitution length without named captures");
                     // Check before expanding potentially large prefix/suffix substitutions.
                     length = super::checked_string_length(length, added)?;
                     super::push_substitution(
@@ -462,10 +435,10 @@ pub(super) fn replace_matches(
                         replacement,
                         &matched.matched,
                         matched.start,
-                        input_units,
-                        input_len,
+                        &input,
                         &matched.captures,
-                    );
+                        None,
+                    )?;
                 }
             }
         }

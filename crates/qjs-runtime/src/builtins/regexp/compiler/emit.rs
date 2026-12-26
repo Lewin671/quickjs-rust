@@ -21,13 +21,22 @@ pub(super) struct Emitter {
     pub(super) depth: usize,
 }
 
+#[cold]
+#[inline(never)]
+fn regexp_oom_error() -> RuntimeError {
+    RuntimeError::msg("InternalError: out of memory in regexp execution")
+}
+
+#[cold]
+#[inline(never)]
+fn regexp_stack_overflow_error() -> RuntimeError {
+    RuntimeError::range_error(crate::stack_policy::STACK_OVERFLOW_MESSAGE)
+}
+
 impl Emitter {
     fn check_size(&self) -> Result<(), RuntimeError> {
         if self.code.len() > MAX_BYTECODE_BYTES {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "InternalError: out of memory in regexp execution".to_owned(),
-            });
+            return Err(regexp_oom_error());
         }
         Ok(())
     }
@@ -73,10 +82,7 @@ impl Emitter {
     fn add_class(&mut self, cls: CompiledClass) -> Result<u32, RuntimeError> {
         let idx = self.classes.len();
         if idx >= u32::MAX as usize {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "InternalError: out of memory in regexp execution".to_owned(),
-            });
+            return Err(regexp_oom_error());
         }
         self.classes.push(cls);
         Ok(idx as u32)
@@ -105,13 +111,7 @@ impl Emitter {
                 .abs_diff(crate::stack_policy::current_stack_addr())
                 >= window.max_bytes
         {
-            return Err(RuntimeError {
-                thrown: None,
-                message: format!(
-                    "RangeError: {}",
-                    crate::stack_policy::STACK_OVERFLOW_MESSAGE
-                ),
-            });
+            return Err(regexp_stack_overflow_error());
         }
         self.depth += 1;
         let result = self.emit_inner(node, backward);

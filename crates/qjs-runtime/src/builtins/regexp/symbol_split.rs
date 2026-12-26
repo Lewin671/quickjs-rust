@@ -1,28 +1,11 @@
+use crate::conversion::arg;
 use crate::string::advance_js_string_index;
 use crate::value::JsStringBuilder;
 use crate::{
-    ArrayRef, Function, JsString, NativeFunction, ObjectRef, Property, PropertyKey, RuntimeError,
-    Value, construct_function, property_value, reflect, symbol, to_js_string_with_env,
-    to_length_with_env, to_number_with_env, to_uint32_number, to_uint32_with_env,
+    ArrayRef, JsString, RuntimeError, Value, construct_function, property_value,
+    to_js_string_with_env, to_length_with_env, to_number_with_env, to_uint32_number,
+    to_uint32_with_env,
 };
-
-pub(crate) fn install_regexp_prototype_split(
-    env: &crate::context::Context<'_>,
-    prototype: &ObjectRef,
-) {
-    if let Some(symbol) = symbol::split_symbol(env) {
-        prototype.define_symbol_property(
-            symbol,
-            Property::non_enumerable(Value::function(Function::new_native(
-                Some("[Symbol.split]"),
-                2,
-                NativeFunction::RegExpPrototypeSplit,
-                false,
-                env.realm(),
-            ))),
-        );
-    }
-}
 
 pub(crate) fn native_regexp_prototype_split(
     this_value: Value,
@@ -30,23 +13,13 @@ pub(crate) fn native_regexp_prototype_split(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     if !this_value.is_object() {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "RegExp.prototype[Symbol.split] requires an object receiver".to_owned(),
-        });
+        return Err(RuntimeError::msg(
+            "RegExp.prototype[Symbol.split] requires an object receiver",
+        ));
     }
 
-    let input = crate::to_js_string_value_with_env(
-        argument_values
-            .first()
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
-    let limit_arg = argument_values
-        .get(1)
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let input = crate::to_js_string_value_with_env(arg(argument_values, 0), env)?;
+    let limit_arg = arg(argument_values, 1);
     let limit_is_pure_primitive = matches!(
         limit_arg.view(),
         crate::ValueView::Undefined
@@ -62,6 +35,17 @@ pub(crate) fn native_regexp_prototype_split(
         return fast_native_split(&source, &flags, &input, limit, env);
     }
 
+    generic_regexp_split(this_value, &input, limit_arg, env)
+}
+
+#[cold]
+#[inline(never)]
+fn generic_regexp_split(
+    this_value: Value,
+    input: &JsString,
+    limit_arg: Value,
+    env: &mut crate::context::Context<'_>,
+) -> Result<Value, RuntimeError> {
     let (splitter, unicode_matching) = split_regexp_clone(this_value, env)?;
     let limit = split_limit(limit_arg, env)?;
     let mut parts = Vec::new();
@@ -71,8 +55,8 @@ pub(crate) fn native_regexp_prototype_split(
 
     let input_len = input.len_units();
     if input_len == 0 {
-        set_last_index(splitter.clone(), Value::number(0.0), env)?;
-        let result = super::exec::regexp_exec(splitter, &input, env)?;
+        super::exec::set_last_index(splitter.clone(), Value::number(0.0), "split", env)?;
+        let result = super::exec::regexp_exec(splitter, input, env)?;
         if matches!(result.view(), crate::ValueView::Null) {
             parts.push(Value::string(JsString::default()));
         }
@@ -82,16 +66,21 @@ pub(crate) fn native_regexp_prototype_split(
     let mut segment_start = 0usize;
     let mut search_index = 0usize;
     while search_index < input_len {
-        set_last_index(splitter.clone(), Value::number(search_index as f64), env)?;
-        let match_result = super::exec::regexp_exec(splitter.clone(), &input, env)?;
+        super::exec::set_last_index(
+            splitter.clone(),
+            Value::number(search_index as f64),
+            "split",
+            env,
+        )?;
+        let match_result = super::exec::regexp_exec(splitter.clone(), input, env)?;
         if matches!(match_result.view(), crate::ValueView::Null) {
-            search_index = advance_js_string_index(&input, search_index, unicode_matching);
+            search_index = advance_js_string_index(input, search_index, unicode_matching);
             continue;
         }
 
         let match_end = regexp_last_index(splitter.clone(), env)?.min(input_len);
         if match_end == segment_start {
-            search_index = advance_js_string_index(&input, search_index, unicode_matching);
+            search_index = advance_js_string_index(input, search_index, unicode_matching);
             continue;
         }
 
@@ -156,9 +145,10 @@ fn fast_native_split(
 
         let mut segment_start = 0usize;
         let mut search_index = 0usize;
-        if program.capture_count == 0 {
-            while search_index < input_len {
-                let Some((match_start, match_end)) = super::vm::exec_test(
+        let has_captures = program.capture_count > 0;
+        while search_index < input_len {
+            let (match_start, match_end, captures) = if !has_captures {
+                let Some((s, e)) = super::vm::exec_test(
                     &program,
                     input,
                     search_index,
@@ -169,47 +159,34 @@ fn fast_native_split(
                 else {
                     break;
                 };
-                if match_start == input_len {
+                (s, e, None)
+            } else {
+                let Some(m) = super::vm::exec_match(
+                    &program,
+                    input,
+                    search_index,
+                    false,
+                    &mut scratch,
+                    stack_policy,
+                )?
+                else {
                     break;
-                }
-                if match_end == segment_start {
-                    search_index = advance_js_string_index(input, match_start, unicode);
-                    continue;
-                }
-                parts.push(Value::string(input.slice_units(segment_start, match_start)));
-                if parts.len() == limit {
-                    return Ok(());
-                }
-                segment_start = match_end;
-                search_index = match_end;
+                };
+                (m.start, m.end, Some(m.captures))
+            };
+            if match_start == input_len {
+                break;
             }
-        } else {
-            while search_index < input_len {
-                let Some(match_result) = super::vm::exec_match(
-                    &program,
-                    input,
-                    search_index,
-                    false,
-                    &mut scratch,
-                    stack_policy,
-                )?
-                else {
-                    break;
-                };
-                if match_result.start == input_len {
-                    break;
-                }
-                if match_result.end == segment_start {
-                    search_index = advance_js_string_index(input, match_result.start, unicode);
-                    continue;
-                }
-                parts.push(Value::string(
-                    input.slice_units(segment_start, match_result.start),
-                ));
-                if parts.len() == limit {
-                    return Ok(());
-                }
-                for capture in &match_result.captures {
+            if match_end == segment_start {
+                search_index = advance_js_string_index(input, match_start, unicode);
+                continue;
+            }
+            parts.push(Value::string(input.slice_units(segment_start, match_start)));
+            if parts.len() == limit {
+                return Ok(());
+            }
+            if let Some(captures) = captures {
+                for capture in &captures {
                     let val = capture
                         .map(|(s, e)| Value::string(input.slice_units(s, e)))
                         .unwrap_or(Value::undefined());
@@ -218,9 +195,9 @@ fn fast_native_split(
                         return Ok(());
                     }
                 }
-                segment_start = match_result.end;
-                search_index = match_result.end;
             }
+            segment_start = match_end;
+            search_index = match_end;
         }
         parts.push(Value::string(input.slice_units(segment_start, input_len)));
         Ok(())
@@ -296,26 +273,5 @@ fn split_limit(value: Value, env: &mut crate::context::Context<'_>) -> Result<us
             let value = value.into_value();
             Ok(to_uint32_with_env(value, env)? as usize)
         }
-    }
-}
-
-fn set_last_index(
-    receiver: Value,
-    value: Value,
-    env: &mut crate::context::Context<'_>,
-) -> Result<(), RuntimeError> {
-    if reflect::ordinary_set(
-        receiver.clone(),
-        &PropertyKey::String(JsString::from("lastIndex")),
-        value,
-        receiver,
-        env,
-    )? {
-        Ok(())
-    } else {
-        Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: RegExp.prototype[Symbol.split] cannot set lastIndex".to_owned(),
-        })
     }
 }

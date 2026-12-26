@@ -41,7 +41,8 @@ pub(crate) fn define_array_prototype_property(
                 .filter_map(|key| key.as_ascii().and_then(crate::array_index_property_key))
                 .filter(|&index| index >= length)
                 .collect();
-            indices.sort_unstable_by(|a, b| b.cmp(a));
+            indices.sort_unstable();
+            indices.reverse();
             for index in indices {
                 let deleted = u32::try_from(index).map_or_else(
                     |_| object.delete_own_property(&index.to_string()),

@@ -294,9 +294,66 @@ fn sort_values(
                 crate::array::sort_with_comparator(std::mem::take(values), comparator, env)?;
             *values = sorted;
         }
-        None => values.sort_by(default_numeric_order),
+        None => sort_values_by(values, default_numeric_order),
     }
     Ok(())
+}
+
+/// Compact O(n log n) stable bottom-up merge sort avoiding `core::slice::sort`'s
+/// large driftsort monomorphization for `Value`.
+fn sort_values_by(values: &mut [Value], cmp: fn(&Value, &Value) -> Ordering) {
+    let len = values.len();
+    if len <= 1 {
+        return;
+    }
+    const RUN: usize = 16;
+    for start in (0..len).step_by(RUN) {
+        let end = (start + RUN).min(len);
+        for i in (start + 1)..end {
+            let mut j = i;
+            while j > start && cmp(&values[j - 1], &values[j]) == Ordering::Greater {
+                values.swap(j - 1, j);
+                j -= 1;
+            }
+        }
+    }
+    if len <= RUN {
+        return;
+    }
+    let mut scratch = vec![Value::undefined(); len];
+    let mut width = RUN;
+    while width < len {
+        for start in (0..len).step_by(width * 2) {
+            let mid = (start + width).min(len);
+            let end = (start + width * 2).min(len);
+            if mid >= end || cmp(&values[mid - 1], &values[mid]) != Ordering::Greater {
+                continue;
+            }
+            let (mut l, mut r, mut out) = (start, mid, start);
+            while l < mid && r < end {
+                if cmp(&values[l], &values[r]) != Ordering::Greater {
+                    scratch[out] = std::mem::replace(&mut values[l], Value::undefined());
+                    l += 1;
+                } else {
+                    scratch[out] = std::mem::replace(&mut values[r], Value::undefined());
+                    r += 1;
+                }
+                out += 1;
+            }
+            while l < mid {
+                scratch[out] = std::mem::replace(&mut values[l], Value::undefined());
+                l += 1;
+                out += 1;
+            }
+            while r < end {
+                scratch[out] = std::mem::replace(&mut values[r], Value::undefined());
+                r += 1;
+                out += 1;
+            }
+            values[start..end].swap_with_slice(&mut scratch[start..end]);
+        }
+        width *= 2;
+    }
 }
 
 /// Default TypedArray numeric ordering: ascending, NaN sorts to the end, and

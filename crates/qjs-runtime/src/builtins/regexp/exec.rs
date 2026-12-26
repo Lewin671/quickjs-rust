@@ -1,4 +1,30 @@
-use crate::{JsString, NativeFunction, RuntimeError, Value, call_function, property_value};
+use crate::{
+    JsString, NativeFunction, PropertyKey, RuntimeError, Value, call_function, property_value,
+    reflect,
+};
+
+#[cold]
+#[inline(never)]
+pub(super) fn set_last_index(
+    receiver: Value,
+    value: Value,
+    method: &str,
+    env: &mut crate::context::Context<'_>,
+) -> Result<(), RuntimeError> {
+    if reflect::ordinary_set(
+        receiver.clone(),
+        &PropertyKey::String(JsString::from("lastIndex")),
+        value,
+        receiver,
+        env,
+    )? {
+        Ok(())
+    } else {
+        Err(RuntimeError::type_error_fmt(format_args!(
+            "RegExp.prototype[Symbol.{method}] cannot set lastIndex"
+        )))
+    }
+}
 
 /// ES2025 22.2.7.1 `RegExpExec ( R, S )`.
 ///
@@ -17,10 +43,9 @@ pub(super) fn regexp_exec(
         if matches!(result.view(), crate::ValueView::Null) || result.is_object() {
             return Ok(result);
         }
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: RegExp exec must return an object or null".to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "RegExp exec must return an object or null",
+        ));
     }
     super::native_regexp_prototype_exec(regexp, &[Value::string(input.clone())], env)
 }
@@ -55,17 +80,15 @@ pub(super) fn regexp_exec_test(
         } else if result.is_object() {
             Ok(true)
         } else {
-            Err(RuntimeError {
-                thrown: None,
-                message: "TypeError: RegExp exec must return an object or null".to_owned(),
-            })
+            Err(RuntimeError::type_error(
+                "RegExp exec must return an object or null",
+            ))
         };
     }
     let crate::ValueOwned::Object(object) = regexp.clone().into_owned() else {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: RegExp.prototype.exec requires a RegExp receiver".to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "RegExp.prototype.exec requires a RegExp receiver",
+        ));
     };
     super::regexp_builtin_exec_test(&object, &regexp, input, env)
 }

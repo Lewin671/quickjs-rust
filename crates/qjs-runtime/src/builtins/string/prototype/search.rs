@@ -17,7 +17,9 @@ mod substitution;
 mod symbol_method;
 mod units;
 use errors::string_method_null_error;
-use substitution::{push_substitution, substitution_length};
+pub(crate) use substitution::{
+    checked_string_length, invalid_string_length, push_substitution, substitution_length,
+};
 use symbol_method::{
     symbol_match_all_method, symbol_match_method, symbol_replace_method, symbol_search_method,
 };
@@ -37,8 +39,6 @@ pub(crate) fn starts_with_code_units(input: &JsString, search: &JsString, start:
 pub(crate) fn ends_with_code_units(input: &JsString, search: &JsString, end: usize) -> bool {
     units::ends_with(input, search, end)
 }
-
-use super::MAX_STRING_LENGTH;
 
 pub(crate) fn native_string_prototype_ends_with(
     this_value: Value,
@@ -251,13 +251,12 @@ pub(crate) fn native_string_prototype_replace(
     }
     let input = this_js_string_value(this_value, env)?;
     let matches = if regexp::regexp_is_regexp(&search_value) {
-        if regexp::regexp_is_global(&search_value) {
-            regexp_match_positions(&input, search_value, env)?
-        } else {
-            regexp_first_match_position(&input, search_value, env)?
-                .into_iter()
-                .collect()
-        }
+        regexp_match_positions(
+            &input,
+            search_value.clone(),
+            !regexp::regexp_is_global(&search_value),
+            env,
+        )?
     } else {
         let search = to_js_string_with_env(search_value, env)?;
         units::match_positions(&input, &search, true)
@@ -345,13 +344,14 @@ fn regexp_replace_all(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let replacement = to_replacement(replacement_value, env)?;
-    let matches = regexp_match_positions(&input, regexp, env)?;
+    let matches = regexp_match_positions(&input, regexp, false, env)?;
     units::replace_matches(input, matches, replacement, env)
 }
 
 fn regexp_match_positions(
     input: &JsString,
     regexp: Value,
+    first_only: bool,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Vec<StringMatch>, RuntimeError> {
     regexp::regexp_set_last_index(&regexp, 0);
@@ -384,55 +384,14 @@ fn regexp_match_positions(
             matched,
             captures,
         });
+        if first_only {
+            break;
+        }
         if empty {
             regexp::regexp_set_last_index(&regexp, end.saturating_add(1));
         }
     }
     Ok(matches)
-}
-
-fn regexp_first_match_position(
-    input: &JsString,
-    regexp: Value,
-    env: &mut crate::context::Context<'_>,
-) -> Result<Option<StringMatch>, RuntimeError> {
-    regexp::regexp_set_last_index(&regexp, 0);
-    let exec = property_value(regexp.clone(), "exec", env)?;
-    let result = call_function(
-        exec,
-        regexp.clone(),
-        vec![Value::string(input.clone())],
-        env,
-        false,
-    )?;
-    let crate::ValueOwned::Array(array) = result.into_owned() else {
-        return Ok(None);
-    };
-    let Some(crate::ValueOwned::String(matched)) = array.get(0).map(crate::Value::into_owned)
-    else {
-        return Ok(None);
-    };
-    let start = regexp_match_index(&Value::array(array.clone()), env)?;
-    let end = start + matched.len_units();
-    let captures = (1..array.len())
-        .map(|index| array.get(index).unwrap_or(Value::undefined()))
-        .collect();
-    Ok(Some(StringMatch {
-        start,
-        end,
-        matched,
-        captures,
-    }))
-}
-
-fn checked_string_length(current: usize, added: usize) -> Result<usize, RuntimeError> {
-    let length = current
-        .checked_add(added)
-        .ok_or_else(invalid_string_length)?;
-    if length > MAX_STRING_LENGTH {
-        return Err(invalid_string_length());
-    }
-    Ok(length)
 }
 
 fn preflight_literal_replacement_length(
@@ -451,10 +410,6 @@ fn preflight_literal_replacement_length(
         .ok_or_else(invalid_string_length)?;
     checked_string_length(kept_len, replaced_len)?;
     Ok(())
-}
-
-fn invalid_string_length() -> RuntimeError {
-    RuntimeError::range_error("invalid string length")
 }
 
 fn functional_replacement(

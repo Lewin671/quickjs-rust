@@ -1,28 +1,11 @@
 use std::collections::HashMap;
 
+use crate::conversion::arg;
 use crate::{
-    Function, JsString, NativeFunction, ObjectRef, Property, PropertyKey, RuntimeError, Value,
-    construct_function, property_value, reflect, symbol, to_js_string_value_with_env,
-    to_js_string_with_env, to_length_with_env, value::RegExpStringIteratorSlots,
+    JsString, ObjectRef, RuntimeError, Value, construct_function, property_value,
+    to_js_string_value_with_env, to_js_string_with_env, to_length_with_env,
+    value::RegExpStringIteratorSlots,
 };
-
-pub(crate) fn install_regexp_prototype_match_all(
-    env: &crate::context::Context<'_>,
-    prototype: &ObjectRef,
-) {
-    if let Some(symbol) = symbol::match_all_symbol(env) {
-        prototype.define_symbol_property(
-            symbol,
-            Property::non_enumerable(Value::function(Function::new_native(
-                Some("[Symbol.matchAll]"),
-                1,
-                NativeFunction::RegExpPrototypeMatchAll,
-                false,
-                env.realm(),
-            ))),
-        );
-    }
-}
 
 pub(crate) fn native_regexp_prototype_match_all(
     this_value: Value,
@@ -30,19 +13,12 @@ pub(crate) fn native_regexp_prototype_match_all(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     if !this_value.is_object() {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "RegExp.prototype[Symbol.matchAll] requires an object receiver".to_owned(),
-        });
+        return Err(RuntimeError::msg(
+            "RegExp.prototype[Symbol.matchAll] requires an object receiver",
+        ));
     }
 
-    let input = to_js_string_value_with_env(
-        argument_values
-            .first()
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
+    let input = to_js_string_value_with_env(arg(argument_values, 0), env)?;
     let constructor = super::regexp_species_constructor(this_value.clone(), env)?;
     let flags = to_js_string_with_env(property_value(this_value.clone(), "flags", env)?, env)?;
     let global = flags.contains_ascii(b'g');
@@ -54,7 +30,12 @@ pub(crate) fn native_regexp_prototype_match_all(
         env,
     )?;
     let last_index = to_length_with_env(property_value(this_value, "lastIndex", env)?, env)?;
-    set_last_index(matcher.clone(), Value::number(last_index as f64), env)?;
+    super::exec::set_last_index(
+        matcher.clone(),
+        Value::number(last_index as f64),
+        "matchAll",
+        env,
+    )?;
 
     let prototype = crate::iterator::builtin_iterator_prototype(
         env,
@@ -76,16 +57,14 @@ pub(crate) fn native_regexp_string_iterator_next(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let crate::ValueOwned::Object(iterator) = this_value.into_owned() else {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "RegExp String iterator next called on non-object".to_owned(),
-        });
+        return Err(RuntimeError::msg(
+            "RegExp String iterator next called on non-object",
+        ));
     };
     let Some(slots) = iterator.regexp_string_iterator_slots() else {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "RegExp String iterator is missing internal state".to_owned(),
-        });
+        return Err(RuntimeError::msg(
+            "RegExp String iterator is missing internal state",
+        ));
     };
     if slots.done {
         return Ok(iterator_result(
@@ -114,8 +93,14 @@ pub(crate) fn native_regexp_string_iterator_next(
     if match_string.is_empty() {
         let last_index =
             to_length_with_env(property_value(slots.regexp.clone(), "lastIndex", env)?, env)?;
-        let next_index = advance_string_index(&slots.string, last_index, slots.unicode);
-        set_last_index(slots.regexp, Value::number(next_index as f64), env)?;
+        let next_index =
+            crate::string::advance_js_string_index(&slots.string, last_index, slots.unicode);
+        super::exec::set_last_index(
+            slots.regexp,
+            Value::number(next_index as f64),
+            "matchAll",
+            env,
+        )?;
     }
     Ok(iterator_result(match_result, false, env.realm().atoms()))
 }
@@ -125,31 +110,6 @@ fn match_result_value(
     env: &mut crate::context::Context<'_>,
 ) -> Result<JsString, RuntimeError> {
     to_js_string_value_with_env(property_value(value, "0", env)?, env)
-}
-
-fn set_last_index(
-    receiver: Value,
-    value: Value,
-    env: &mut crate::context::Context<'_>,
-) -> Result<(), RuntimeError> {
-    if reflect::ordinary_set(
-        receiver.clone(),
-        &PropertyKey::String(JsString::from("lastIndex")),
-        value,
-        receiver,
-        env,
-    )? {
-        Ok(())
-    } else {
-        Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: RegExp.prototype[Symbol.matchAll] cannot set lastIndex".to_owned(),
-        })
-    }
-}
-
-fn advance_string_index(input: &JsString, index: usize, unicode: bool) -> usize {
-    crate::string::advance_js_string_index(input, index, unicode)
 }
 
 fn iterator_result(value: Value, done: bool, domain: &crate::property::atom::AtomDomain) -> Value {

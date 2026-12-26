@@ -66,6 +66,17 @@ impl ProgramCache {
                 return Ok(hit);
             }
         }
+        self.lookup_or_compile(source, flags, stack_window)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn lookup_or_compile(
+        &mut self,
+        source: &JsString,
+        flags: RegExpFlags,
+        stack_window: Option<qjs_parser::StackWindow>,
+    ) -> Result<Rc<CompiledRegexp>, RuntimeError> {
         let table = &mut self.programs[flags.table_index()];
         let program = if let Some(program) = table.get(source) {
             Rc::clone(program)

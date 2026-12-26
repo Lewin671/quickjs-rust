@@ -26,6 +26,8 @@ pub(super) const MAX_CAPTURES: usize = 65_535;
 
 /// Compiles a validated RegExp pattern and compile-time flags into an immutable
 /// `CompiledRegexp` under an optional host stack window.
+#[cold]
+#[inline(never)]
 pub(crate) fn compile_with_stack_window(
     source: &JsString,
     flags: RegExpFlags,

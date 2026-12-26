@@ -144,8 +144,8 @@ fn validate_regexp_pattern(
     if capture_count > super::compiler::MAX_CAPTURES {
         return Err(regexp_syntax_error("too many capturing groups"));
     }
-    validate_named_group_definitions(&pattern)?;
-    validate_named_group_references(&pattern, unicode)?;
+    let named_groups = validate_named_group_definitions(&pattern)?;
+    validate_named_group_references(&pattern, unicode, &named_groups)?;
     validate_pattern_range(
         &pattern,
         0,
@@ -239,7 +239,7 @@ fn validate_pattern_range_step(
         match pattern[index] {
             0x005C => {
                 if index + 1 >= end {
-                    return Err(regexp_syntax_error("invalid regular expression pattern"));
+                    return Err(invalid_pattern());
                 }
                 if pattern[index + 1] == u('u') && pattern.get(index + 2) == Some(&u('{')) {
                     if unicode {
@@ -277,18 +277,18 @@ fn validate_pattern_range_step(
             }
             0x005B => {
                 let Some(end) = class_end(pattern, index) else {
-                    return Err(regexp_syntax_error("invalid regular expression pattern"));
+                    return Err(invalid_pattern());
                 };
                 validate_class_ranges(pattern, index + 1, end, unicode, unicode_sets)?;
                 index = end + 1;
                 has_atom = true;
             }
             0x005D if unicode => {
-                return Err(regexp_syntax_error("invalid regular expression pattern"));
+                return Err(invalid_pattern());
             }
             0x0028 => {
                 let Some(end) = group_end(pattern, index) else {
-                    return Err(regexp_syntax_error("invalid regular expression pattern"));
+                    return Err(invalid_pattern());
                 };
                 let body_start = group_body_start(pattern, index)?;
                 work.push((body_start, end, depth + 1));
@@ -298,19 +298,19 @@ fn validate_pattern_range_step(
                         .get(end + 1)
                         .is_some_and(|&next| matches!(next, 0x002A | 0x002B | 0x003F | 0x007B))
                 {
-                    return Err(regexp_syntax_error("invalid regular expression pattern"));
+                    return Err(invalid_pattern());
                 }
                 index = end + 1;
                 has_atom = true;
             }
             0x0029 if unicode => {
-                return Err(regexp_syntax_error("invalid regular expression pattern"));
+                return Err(invalid_pattern());
             }
             0x007D if unicode => {
-                return Err(regexp_syntax_error("invalid regular expression pattern"));
+                return Err(invalid_pattern());
             }
             0x003F | 0x002A | 0x002B if !has_atom => {
-                return Err(regexp_syntax_error("invalid regular expression pattern"));
+                return Err(invalid_pattern());
             }
             0x003F | 0x002A | 0x002B => {
                 index += 1;
@@ -321,7 +321,7 @@ fn validate_pattern_range_step(
             }
             0x007B => match counted_quantifier_bounds(pattern, index) {
                 Some((min, Some(max), _)) if min > max => {
-                    return Err(regexp_syntax_error("invalid regular expression pattern"));
+                    return Err(invalid_pattern());
                 }
                 Some((_min, _max, next)) if has_atom => {
                     index = next;
@@ -331,10 +331,10 @@ fn validate_pattern_range_step(
                     has_atom = false;
                 }
                 Some(_) => {
-                    return Err(regexp_syntax_error("invalid regular expression pattern"));
+                    return Err(invalid_pattern());
                 }
                 None if unicode => {
-                    return Err(regexp_syntax_error("invalid regular expression pattern"));
+                    return Err(invalid_pattern());
                 }
                 None => {
                     index += 1;
@@ -420,7 +420,7 @@ fn validate_class_ranges(
             && pattern[index] == pattern[index + 1]
             && is_unicode_sets_double_punctuator_char(pattern[index])
         {
-            return Err(regexp_syntax_error("invalid regular expression pattern"));
+            return Err(invalid_pattern());
         }
 
         let member = class_member(pattern, index, unicode, unicode_sets)?;
@@ -430,13 +430,13 @@ fn validate_class_ranges(
             match (member.value, range.value) {
                 (Some(low), Some(high)) => {
                     if low > high {
-                        return Err(regexp_syntax_error("invalid regular expression pattern"));
+                        return Err(invalid_pattern());
                     }
                     index = range.end;
                     continue;
                 }
                 _ if unicode => {
-                    return Err(regexp_syntax_error("invalid regular expression pattern"));
+                    return Err(invalid_pattern());
                 }
                 _ => {}
             }
@@ -460,7 +460,7 @@ fn class_member(
 ) -> Result<ClassMember, RuntimeError> {
     if pattern[index] != u('\\') {
         if unicode_sets && is_unicode_sets_reserved_class_char(pattern[index]) {
-            return Err(regexp_syntax_error("invalid regular expression pattern"));
+            return Err(invalid_pattern());
         }
         return Ok(ClassMember {
             end: index + 1,
@@ -589,7 +589,7 @@ fn validate_unicode_decimal_escape(
     }
     if first == u('0') {
         if pattern.get(start + 2).copied().is_some_and(is_ascii_digit) {
-            return Err(regexp_syntax_error("invalid regular expression pattern"));
+            return Err(invalid_pattern());
         }
         return Ok(Some(start + 2));
     }
@@ -607,7 +607,7 @@ fn validate_unicode_decimal_escape(
     if allow_backreference && value <= capture_count {
         return Ok(Some(index));
     }
-    Err(regexp_syntax_error("invalid regular expression pattern"))
+    Err(invalid_pattern())
 }
 
 fn validate_property_escape(
@@ -616,15 +616,15 @@ fn validate_property_escape(
     unicode_sets: bool,
 ) -> Result<usize, RuntimeError> {
     if pattern.get(start + 2) != Some(&u('{')) {
-        return Err(regexp_syntax_error("invalid regular expression pattern"));
+        return Err(invalid_pattern());
     }
     let Some(close) = braced_escape_end(pattern, start + 2) else {
-        return Err(regexp_syntax_error("invalid regular expression pattern"));
+        return Err(invalid_pattern());
     };
     let mut body = String::with_capacity(close - (start + 3));
     for &cp in &pattern[start + 3..close] {
         if cp >= 0x80 {
-            return Err(regexp_syntax_error("invalid regular expression pattern"));
+            return Err(invalid_pattern());
         }
         body.push(cp as u8 as char);
     }
@@ -632,7 +632,7 @@ fn validate_property_escape(
         return Ok(close + 1);
     }
     if unicode::resolve_property(&body).is_none() {
-        return Err(regexp_syntax_error("invalid regular expression pattern"));
+        return Err(invalid_pattern());
     }
     Ok(close + 1)
 }
@@ -682,6 +682,12 @@ fn validate_braced_unicode_escape(
     pattern: &[u32],
     brace_index: usize,
 ) -> Result<usize, RuntimeError> {
+    parse_braced_unicode_escape(pattern, brace_index)
+        .map(|(_, next)| next)
+        .ok_or_else(|| regexp_syntax_error("invalid Unicode escape in regular expression"))
+}
+
+fn parse_braced_unicode_escape(pattern: &[u32], brace_index: usize) -> Option<(u32, usize)> {
     let mut cursor = brace_index + 1;
     let mut value: u32 = 0;
     let mut digits = 0;
@@ -689,26 +695,18 @@ fn validate_braced_unicode_escape(
         if cp == u('}') {
             break;
         }
-        let Some(digit) = to_digit(cp, 16) else {
-            return Err(regexp_syntax_error(
-                "invalid Unicode escape in regular expression",
-            ));
-        };
-        value = value.saturating_mul(16).saturating_add(digit);
+        let digit = to_digit(cp, 16)?;
+        value = value.checked_mul(16)?.checked_add(digit)?;
         if value > 0x10_FFFF {
-            return Err(regexp_syntax_error(
-                "invalid Unicode escape in regular expression",
-            ));
+            return None;
         }
         digits += 1;
         cursor += 1;
     }
     if digits == 0 || pattern.get(cursor) != Some(&u('}')) {
-        return Err(regexp_syntax_error(
-            "invalid Unicode escape in regular expression",
-        ));
+        return None;
     }
-    Ok(cursor + 1)
+    Some((value, cursor + 1))
 }
 
 fn braced_escape_end(pattern: &[u32], start: usize) -> Option<usize> {
@@ -820,7 +818,7 @@ fn validate_unicode_escape(
             .copied()
             .filter(|&cp| is_ascii_alphabetic(cp))
             .map(|_| index + 3)
-            .ok_or_else(|| regexp_syntax_error("invalid regular expression pattern")),
+            .ok_or_else(|| invalid_pattern()),
         Some(0x0078) => {
             if pattern
                 .get(index + 2)
@@ -833,7 +831,7 @@ fn validate_unicode_escape(
             {
                 Ok(index + 4)
             } else {
-                Err(regexp_syntax_error("invalid regular expression pattern"))
+                Err(invalid_pattern())
             }
         }
         Some(0x0075) if pattern.get(index + 2) == Some(&u('{')) => {
@@ -848,15 +846,15 @@ fn validate_unicode_escape(
             }) {
                 Ok(index + 6)
             } else {
-                Err(regexp_syntax_error("invalid regular expression pattern"))
+                Err(invalid_pattern())
             }
         }
         Some(0x006B) if !in_class => Ok(index + 2),
-        _ => Err(regexp_syntax_error("invalid regular expression pattern")),
+        _ => Err(invalid_pattern()),
     }
 }
 
-fn validate_named_group_definitions(pattern: &[u32]) -> Result<(), RuntimeError> {
+fn validate_named_group_definitions(pattern: &[u32]) -> Result<Vec<JsString>, RuntimeError> {
     let mut index = 0;
     let mut in_class = false;
     let mut seen_names: Vec<JsString> = Vec::new();
@@ -887,7 +885,7 @@ fn validate_named_group_definitions(pattern: &[u32]) -> Result<(), RuntimeError>
             _ => index += 1,
         }
     }
-    Ok(())
+    Ok(seen_names)
 }
 
 fn validate_group_name(pattern: &[u32], start: usize) -> Result<(usize, JsString), RuntimeError> {
@@ -950,32 +948,13 @@ fn group_name_unicode_escape(pattern: &[u32], index: usize) -> Result<(u32, usiz
         return Err(invalid_group_name());
     }
     if pattern.get(index + 2) == Some(&u('{')) {
-        let mut cursor = index + 3;
-        let mut value: u32 = 0;
-        let mut digits = 0;
-        while let Some(&cp) = pattern.get(cursor) {
-            if cp == u('}') {
-                break;
-            }
-            let digit = to_digit(cp, 16).ok_or_else(invalid_group_name)?;
-            value = value
-                .checked_mul(16)
-                .and_then(|value| value.checked_add(digit))
-                .filter(|value| *value <= 0x10_ffff)
-                .ok_or_else(invalid_group_name)?;
-            digits += 1;
-            cursor += 1;
-        }
-        if digits == 0 || pattern.get(cursor) != Some(&u('}')) {
-            return Err(invalid_group_name());
-        }
-        return Ok((value, cursor + 1));
+        return parse_braced_unicode_escape(pattern, index + 2).ok_or_else(invalid_group_name);
     }
-    let high = read_four_hex(pattern, index + 2)?;
+    let high = hex_code_units(pattern, index + 2, 4).ok_or_else(invalid_group_name)?;
     if (0xd800..=0xdbff).contains(&high)
         && pattern.get(index + 6) == Some(&u('\\'))
         && pattern.get(index + 7) == Some(&u('u'))
-        && let Ok(low) = read_four_hex(pattern, index + 8)
+        && let Some(low) = hex_code_units(pattern, index + 8, 4)
         && (0xdc00..=0xdfff).contains(&low)
     {
         let code_point = 0x10000 + ((high - 0xd800) << 10) + (low - 0xdc00);
@@ -984,26 +963,18 @@ fn group_name_unicode_escape(pattern: &[u32], index: usize) -> Result<(u32, usiz
     Ok((high, index + 6))
 }
 
-fn read_four_hex(pattern: &[u32], start: usize) -> Result<u32, RuntimeError> {
-    let mut value = 0u32;
-    for offset in 0..4 {
-        let digit = pattern
-            .get(start + offset)
-            .and_then(|&cp| to_digit(cp, 16))
-            .ok_or_else(invalid_group_name)?;
-        value = value * 16 + digit;
-    }
-    Ok(value)
-}
-
+#[cold]
+#[inline(never)]
 fn invalid_group_name() -> RuntimeError {
     regexp_syntax_error("invalid regular expression group name")
 }
 
-fn validate_named_group_references(pattern: &[u32], unicode: bool) -> Result<(), RuntimeError> {
-    let names = collect_named_group_names(pattern);
-    let treat_k_as_reference = unicode || !names.is_empty();
-    if !treat_k_as_reference {
+fn validate_named_group_references(
+    pattern: &[u32],
+    unicode: bool,
+    names: &[JsString],
+) -> Result<(), RuntimeError> {
+    if !unicode && names.is_empty() {
         return Ok(());
     }
 
@@ -1013,12 +984,12 @@ fn validate_named_group_references(pattern: &[u32], unicode: bool) -> Result<(),
         match pattern[index] {
             0x005C if !in_class && pattern.get(index + 1) == Some(&u('k')) => {
                 if pattern.get(index + 2) != Some(&u('<')) {
-                    return Err(regexp_syntax_error("invalid regular expression pattern"));
+                    return Err(invalid_pattern());
                 }
-                let (next, name) = validate_group_name(pattern, index + 3)
-                    .map_err(|_| regexp_syntax_error("invalid regular expression pattern"))?;
+                let (next, name) =
+                    validate_group_name(pattern, index + 3).map_err(|_| invalid_pattern())?;
                 if !names.contains(&name) {
-                    return Err(regexp_syntax_error("invalid regular expression pattern"));
+                    return Err(invalid_pattern());
                 }
                 index = next;
             }
@@ -1037,45 +1008,16 @@ fn validate_named_group_references(pattern: &[u32], unicode: bool) -> Result<(),
     Ok(())
 }
 
-fn collect_named_group_names(pattern: &[u32]) -> Vec<JsString> {
-    let mut names = Vec::new();
-    let mut index = 0;
-    let mut in_class = false;
-    while index < pattern.len() {
-        match pattern[index] {
-            0x005C => index += 2,
-            0x005B => {
-                in_class = true;
-                index += 1;
-            }
-            0x005D => {
-                in_class = false;
-                index += 1;
-            }
-            0x0028
-                if !in_class
-                    && pattern.get(index + 1) == Some(&u('?'))
-                    && pattern.get(index + 2) == Some(&u('<'))
-                    && !matches!(pattern.get(index + 3).copied(), Some(0x003D | 0x0021)) =>
-            {
-                if let Ok((next, name)) = validate_group_name(pattern, index + 3) {
-                    names.push(name);
-                    index = next;
-                } else {
-                    index += 1;
-                }
-            }
-            _ => index += 1,
-        }
-    }
-    names
+#[cold]
+#[inline(never)]
+fn invalid_pattern() -> RuntimeError {
+    regexp_syntax_error("invalid regular expression pattern")
 }
 
+#[cold]
+#[inline(never)]
 fn regexp_syntax_error(message: &str) -> RuntimeError {
-    RuntimeError {
-        thrown: None,
-        message: format!("SyntaxError: {message}"),
-    }
+    RuntimeError::syntax_error(message)
 }
 
 #[cfg(test)]

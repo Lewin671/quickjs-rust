@@ -151,22 +151,51 @@ pub(crate) fn install_regexp(
     }
     regexp_prototype.define_builtin_properties(proto_entries);
 
-    if let Some(symbol) = symbol::search_symbol(env) {
-        regexp_prototype.define_symbol_property(
-            symbol,
-            Property::non_enumerable(Value::function(Function::new_native_static(
-                Some("[Symbol.search]"),
-                1,
-                NativeFunction::RegExpPrototypeSearch,
-                false,
-                env.realm(),
-            ))),
-        );
+    for (symbol, name, length, native) in [
+        (
+            symbol::search_symbol(env),
+            "[Symbol.search]",
+            1,
+            NativeFunction::RegExpPrototypeSearch,
+        ),
+        (
+            symbol::match_symbol(env),
+            "[Symbol.match]",
+            1,
+            NativeFunction::RegExpPrototypeMatch,
+        ),
+        (
+            symbol::match_all_symbol(env),
+            "[Symbol.matchAll]",
+            1,
+            NativeFunction::RegExpPrototypeMatchAll,
+        ),
+        (
+            symbol::replace_symbol(env),
+            "[Symbol.replace]",
+            2,
+            NativeFunction::RegExpPrototypeReplace,
+        ),
+        (
+            symbol::split_symbol(env),
+            "[Symbol.split]",
+            2,
+            NativeFunction::RegExpPrototypeSplit,
+        ),
+    ] {
+        if let Some(symbol) = symbol {
+            regexp_prototype.define_symbol_property(
+                symbol,
+                Property::non_enumerable(Value::function(Function::new_native_static(
+                    Some(name),
+                    length,
+                    native,
+                    false,
+                    env.realm(),
+                ))),
+            );
+        }
     }
-    symbol_match::install_regexp_prototype_match(env, &regexp_prototype);
-    match_all::install_regexp_prototype_match_all(env, &regexp_prototype);
-    symbol_replace::install_regexp_prototype_replace(env, &regexp_prototype);
-    symbol_split::install_regexp_prototype_split(env, &regexp_prototype);
 
     install_function_methods_with_extras(
         &regexp_function,
