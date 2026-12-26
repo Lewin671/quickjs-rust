@@ -140,7 +140,7 @@ impl Bytecode {
         use crate::binding::{
             BindingId, BindingKind, BindingMeta, InitPolicy, LocalSlot, WritePolicy,
         };
-        let mut bindings = Vec::new();
+        let mut bindings = Vec::with_capacity(self.locals.len());
         let mut slots = vec![None; self.locals.len()];
         let mut declarations = vec![Vec::new(); builder.scopes.len()];
         for (slot, local) in self.locals.iter().enumerate() {
@@ -196,7 +196,6 @@ impl Bytecode {
             if kind == BindingKind::Arguments {
                 self.binding_plan.arguments_slot = Some(slot);
                 self.binding_plan.cell_slots.push(slot);
-                self.binding_plan.dynamic_cell_slots.push(slot);
                 self.binding_plan.initial_slots[slot] =
                     crate::bytecode::binding_plan::InitialSlot::Arguments;
             }
@@ -226,7 +225,6 @@ impl Bytecode {
             });
         }
         crate::bytecode::util::sort_dedup_usize(&mut self.binding_plan.cell_slots);
-        crate::bytecode::util::sort_dedup_usize(&mut self.binding_plan.dynamic_cell_slots);
         let mut root_ordinals = vec![None; self.locals.len()];
         for (ordinal, id) in declarations[0].iter().enumerate() {
             root_ordinals[bindings[id.0].slot.0] = Some(ordinal);
@@ -236,9 +234,6 @@ impl Bytecode {
             std::rc::Rc::new(crate::binding::BindingMetadata(bindings.into_boxed_slice()));
         self.binding_plan.local_bindings = slots.into_boxed_slice();
         self.binding_plan.cell_slots.retain(|&slot| {
-            self.binding_plan.local_bindings[slot].is_some() || self.locals[slot].name == "this"
-        });
-        self.binding_plan.dynamic_cell_slots.retain(|&slot| {
             self.binding_plan.local_bindings[slot].is_some() || self.locals[slot].name == "this"
         });
         for (scope, bindings) in builder.scopes.iter_mut().zip(declarations) {

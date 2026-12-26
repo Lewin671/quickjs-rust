@@ -85,7 +85,6 @@ pub(in crate::bytecode) struct BindingPlan {
     /// `Op::ClearLocal` resets are elided so declaration stores retain
     /// `FLAG_LOCAL_OP_STATIC`.
     pub(in crate::bytecode) preinit_non_tdz_mask: u128,
-    pub(in crate::bytecode) dynamic_cell_slots: Vec<usize>,
     pub(in crate::bytecode) sloppy_global_slots: Vec<usize>,
     pub(in crate::bytecode) module_live_candidates: Vec<usize>,
     pub(in crate::bytecode) parameters: ParameterInfo,
@@ -100,8 +99,22 @@ pub(in crate::bytecode) struct BindingPlan {
     pub(in crate::bytecode) prologue_end: Option<usize>,
 }
 
+#[derive(Clone, Copy)]
+pub(in crate::bytecode) struct BindingCodeSummary {
+    pub(in crate::bytecode) dynamic_scope_tree: bool,
+    pub(in crate::bytecode) reads_new_target: bool,
+    pub(in crate::bytecode) nested_lexical_owner: bool,
+    pub(in crate::bytecode) nested_receiver: bool,
+    pub(in crate::bytecode) prologue_end: Option<usize>,
+}
+
 impl BindingPlan {
-    pub(in crate::bytecode) fn compile(bytecode: &Bytecode, code: &[Op]) -> Self {
+    pub(in crate::bytecode) fn compile(
+        bytecode: &Bytecode,
+        code: &[Op],
+        summary: BindingCodeSummary,
+        module_live_candidates: Vec<usize>,
+    ) -> Self {
         let initial_slots = bytecode
             .locals
             .iter()
@@ -131,20 +144,13 @@ impl BindingPlan {
                 }
             })
             .collect();
-        let mut cell_slots =
-            crate::bytecode::upvalue_resolver::resolve_upvalues(&bytecode.locals, code).cell_slots;
+        let mut cell_slots = if bytecode.creates_closures() {
+            crate::bytecode::upvalue_resolver::resolve_upvalues(&bytecode.locals, code).cell_slots
+        } else {
+            Vec::new()
+        };
         crate::bytecode::util::sort_dedup_usize(&mut cell_slots);
-        let mut dynamic_cell_slots = cell_slots.clone();
-        dynamic_cell_slots.extend(bytecode.locals.iter().enumerate().filter_map(
-            |(slot, local)| {
-                (!(local.compiler_temporary
-                    || local.sloppy_global_fallback
-                    || bytecode.global_scope && local.hoisted))
-                    .then_some(slot)
-            },
-        ));
-        crate::bytecode::util::sort_dedup_usize(&mut dynamic_cell_slots);
-        let dynamic_scope_tree = dynamic_code(code);
+        let dynamic_scope_tree = summary.dynamic_scope_tree;
         Self {
             references: crate::bytecode::reference_plan::ReferencePlan::default(),
             self_name: None,
@@ -176,7 +182,6 @@ impl BindingPlan {
             cell_slots,
             escaping_slots: Vec::new(),
             preinit_non_tdz_mask: 0,
-            dynamic_cell_slots,
             sloppy_global_slots: bytecode
                 .locals
                 .iter()
@@ -185,15 +190,7 @@ impl BindingPlan {
                     (!local.compiler_temporary && local.sloppy_global_fallback).then_some(slot)
                 })
                 .collect(),
-            module_live_candidates: bytecode
-                .locals
-                .iter()
-                .enumerate()
-                .filter_map(|(slot, local)| {
-                    (!local.compiler_temporary && bytecode.local_slot(&local.name) == Some(slot))
-                        .then_some(slot)
-                })
-                .collect(),
+            module_live_candidates,
             // Expression thunks (notably field initializers) have no parameter
             // AST. Their empty list still satisfies the existing leaf contract.
             arguments_slot: None,
@@ -207,56 +204,25 @@ impl BindingPlan {
             needs_lexical_owner: bytecode.uses_lexical_this()
                 || bytecode.contains_super_operation()
                 || bytecode.contains_direct_eval()
-                || code.iter().any(|op| {
-                    matches!(op, Op::LoadNewTarget)
-                        || matches!(op, Op::NewFunction { lexical_this: true, bytecode, .. }
-                        if bytecode.needs_lexical_owner())
-                }),
+                || summary.reads_new_target
+                || summary.nested_lexical_owner,
             needs_receiver: bytecode.uses_lexical_this()
                 || bytecode.contains_super_operation()
-                || nested_receiver(code)
+                || summary.nested_receiver
                 || dynamic_scope_tree,
             maybe_uninitialized_this: false,
-            prologue_end: code
-                .iter()
-                .position(|op| matches!(op, Op::FunctionPrologueEnd)),
-            reads_new_target: code.iter().any(|op| matches!(op, Op::LoadNewTarget)),
+            prologue_end: summary.prologue_end,
+            reads_new_target: summary.reads_new_target,
         }
     }
 }
 
-/// Only these children execute with the enclosing receiver. Ordinary functions,
-/// methods, field initializers and static blocks establish their own receiver;
-/// their own plans account for any deferred keys or arrows nested inside them.
-fn nested_receiver(code: &[Op]) -> bool {
-    code.iter().any(|op| match op {
-        Op::NewFunction {
-            lexical_this: true,
-            bytecode,
-            ..
-        } => bytecode.needs_call_receiver(),
-        _ => false,
-    })
-}
-
-pub(in crate::bytecode) fn dynamic_code(code: &[Op]) -> bool {
-    code.iter().any(|op| {
-        matches!(
-            op,
-            Op::CallDirectEval { .. }
-                | Op::CallDirectEvalSpread { .. }
-                | Op::EnterWith
-                | Op::ExitWith
-        )
-    }) || code.iter().any(|op| match op {
-        Op::NewFunction { bytecode, .. } => bytecode.has_dynamic_scope_tree(),
-        Op::NewClass { definition } => {
-            definition.constructor.bytecode.has_dynamic_scope_tree()
-                || definition.elements.iter().any(element_dynamic)
-                || definition.private_elements.iter().any(private_dynamic)
-        }
-        _ => false,
-    })
+pub(in crate::bytecode) fn class_has_dynamic_scope_tree(
+    definition: &crate::bytecode::ir::ClassDefinition,
+) -> bool {
+    definition.constructor.bytecode.has_dynamic_scope_tree()
+        || definition.elements.iter().any(element_dynamic)
+        || definition.private_elements.iter().any(private_dynamic)
 }
 
 fn element_dynamic(element: &ClassElementDef) -> bool {
@@ -304,75 +270,89 @@ impl BindingPlan {
         locals: &[Local],
         is_function_body: bool,
         is_direct_eval_source: bool,
+        creates_closures: bool,
     ) {
         use crate::bytecode::binding_captures::CaptureRoute;
 
         let mut escaping = self.cell_slots.clone();
-        let record_child =
-            |escaping: &mut Vec<usize>, child: &Bytecode, lexical_captures: &[(String, usize)]| {
-                for &(_, slot) in lexical_captures {
-                    escaping.push(slot);
-                }
-                for route in &child.binding_plan.received {
-                    if let CaptureRoute::ParentLocal(slot) = *route {
-                        escaping.push(slot.0);
-                    }
-                }
-            };
-        let record_private = |escaping: &mut Vec<usize>, def: &ClassPrivateElementDef| match def {
-            ClassPrivateElementDef::Field { initializer, .. } => {
-                if let Some(init) = initializer {
-                    record_child(escaping, &init.bytecode, &init.lexical_captures);
-                }
-            }
-            ClassPrivateElementDef::Method { def, .. }
-            | ClassPrivateElementDef::Getter { def, .. }
-            | ClassPrivateElementDef::Setter { def, .. } => {
-                record_child(escaping, &def.bytecode, &def.lexical_captures);
-            }
-        };
-
-        for op in code {
-            match op {
-                Op::NewFunction {
-                    bytecode,
-                    lexical_captures,
-                    ..
-                } => record_child(&mut escaping, bytecode, lexical_captures),
-                Op::NewClass { definition } => {
-                    if let Some(slot) = definition.name_slot {
+        if creates_closures {
+            let record_child =
+                |escaping: &mut Vec<usize>,
+                 child: &Bytecode,
+                 lexical_captures: &[(String, usize)]| {
+                    for &(_, slot) in lexical_captures {
                         escaping.push(slot);
                     }
-                    record_child(
-                        &mut escaping,
-                        &definition.constructor.bytecode,
-                        &definition.constructor.lexical_captures,
-                    );
-                    for element in &definition.elements {
-                        match element {
-                            ClassElementDef::Method(def) => {
-                                record_child(&mut escaping, &def.bytecode, &def.lexical_captures);
-                            }
-                            ClassElementDef::Field(def) => {
-                                if let Some(init) = &def.initializer {
-                                    record_child(
-                                        &mut escaping,
-                                        &init.bytecode,
-                                        &init.lexical_captures,
-                                    );
-                                }
-                            }
-                            ClassElementDef::StaticBlock(def) => {
-                                record_child(&mut escaping, &def.bytecode, &def.lexical_captures);
-                            }
-                            ClassElementDef::Private(def) => record_private(&mut escaping, def),
+                    for route in &child.binding_plan.received {
+                        if let CaptureRoute::ParentLocal(slot) = *route {
+                            escaping.push(slot.0);
                         }
                     }
-                    for def in &definition.private_elements {
-                        record_private(&mut escaping, def);
+                };
+            let record_private = |escaping: &mut Vec<usize>, def: &ClassPrivateElementDef| match def
+            {
+                ClassPrivateElementDef::Field { initializer, .. } => {
+                    if let Some(init) = initializer {
+                        record_child(escaping, &init.bytecode, &init.lexical_captures);
                     }
                 }
-                _ => {}
+                ClassPrivateElementDef::Method { def, .. }
+                | ClassPrivateElementDef::Getter { def, .. }
+                | ClassPrivateElementDef::Setter { def, .. } => {
+                    record_child(escaping, &def.bytecode, &def.lexical_captures);
+                }
+            };
+
+            for op in code {
+                match op {
+                    Op::NewFunction {
+                        bytecode,
+                        lexical_captures,
+                        ..
+                    } => record_child(&mut escaping, bytecode, lexical_captures),
+                    Op::NewClass { definition } => {
+                        if let Some(slot) = definition.name_slot {
+                            escaping.push(slot);
+                        }
+                        record_child(
+                            &mut escaping,
+                            &definition.constructor.bytecode,
+                            &definition.constructor.lexical_captures,
+                        );
+                        for element in &definition.elements {
+                            match element {
+                                ClassElementDef::Method(def) => {
+                                    record_child(
+                                        &mut escaping,
+                                        &def.bytecode,
+                                        &def.lexical_captures,
+                                    );
+                                }
+                                ClassElementDef::Field(def) => {
+                                    if let Some(init) = &def.initializer {
+                                        record_child(
+                                            &mut escaping,
+                                            &init.bytecode,
+                                            &init.lexical_captures,
+                                        );
+                                    }
+                                }
+                                ClassElementDef::StaticBlock(def) => {
+                                    record_child(
+                                        &mut escaping,
+                                        &def.bytecode,
+                                        &def.lexical_captures,
+                                    );
+                                }
+                                ClassElementDef::Private(def) => record_private(&mut escaping, def),
+                            }
+                        }
+                        for def in &definition.private_elements {
+                            record_private(&mut escaping, def);
+                        }
+                    }
+                    _ => {}
+                }
             }
         }
 
@@ -454,12 +434,71 @@ impl BindingPlan {
             return;
         }
 
+        // Fast check: skip scanning `code` and allocating any tables when no
+        // local `< 128` is a non-escaping `InitialSlot::Empty` lexical binding.
+        let mut base_candidates = 0_u128;
+        let mut entry_init = 0_u128;
+        for (slot, local) in locals.iter().enumerate().take(128) {
+            let bit = 1_u128 << slot;
+            if matches!(
+                self.initial_slots.get(slot),
+                Some(
+                    InitialSlot::Undefined
+                        | InitialSlot::IncomingOrUndefined
+                        | InitialSlot::ReceiverOrUndefined
+                )
+            ) {
+                entry_init |= bit;
+            } else if !local.hoisted
+                && !local.parameter
+                && !local.compiler_temporary
+                && local.name != "this"
+                && matches!(self.initial_slots.get(slot), Some(InitialSlot::Empty))
+                && !self.slot_may_escape_to_cell(slot, local)
+                && !self
+                    .local_bindings
+                    .get(slot)
+                    .and_then(|id| *id)
+                    .is_some_and(|id| {
+                        self.bindings[id.0].kind == crate::binding::BindingKind::FunctionName
+                    })
+            {
+                base_candidates |= bit;
+            }
+        }
+        if base_candidates == 0 {
+            return;
+        }
+
         use crate::bytecode::ir::LocalSlotAccess;
         let mut scope_cleared = 0_u128;
         let mut cleared_anywhere = 0_u128;
         let mut store_once = 0_u128;
         let mut multi_store_or_write = 0_u128;
-        for op in code {
+        let mut closure_or_class_visible = 0_u128;
+        let mut visited_scopes: Vec<bool> = Vec::new();
+        let track_scopes = !self.pc_scopes.is_empty() && !self.scopes.is_empty();
+        for (pc, op) in code.iter().enumerate() {
+            if track_scopes && matches!(op, Op::NewFunction { .. } | Op::NewClass { .. }) {
+                if visited_scopes.is_empty() {
+                    visited_scopes.resize(self.scopes.len(), false);
+                }
+                let mut cur_scope = self.pc_scopes.get(pc).copied();
+                while let Some(id) = cur_scope {
+                    if visited_scopes[id.0] {
+                        break;
+                    }
+                    visited_scopes[id.0] = true;
+                    let descriptor = &self.scopes[id.0];
+                    for &binding_id in &descriptor.declarations {
+                        let slot = self.bindings[binding_id.0].slot.0;
+                        if slot < 128 {
+                            closure_or_class_visible |= 1_u128 << slot;
+                        }
+                    }
+                    cur_scope = descriptor.parent;
+                }
+            }
             let is_non_local_clear = matches!(op, Op::FreshIterationScope(_));
             op.for_each_local_slot_access(|slot, access| {
                 if slot >= 128 {
@@ -488,65 +527,15 @@ impl BindingPlan {
             });
         }
 
-        let mut closure_or_class_visible = 0_u128;
-        if !self.pc_scopes.is_empty() && !self.scopes.is_empty() {
-            let mut visited_scopes = vec![false; self.scopes.len()];
-            for (pc, op) in code.iter().enumerate() {
-                if !matches!(op, Op::NewFunction { .. } | Op::NewClass { .. }) {
-                    continue;
+        let mut candidates = base_candidates & !closure_or_class_visible & !scope_cleared;
+        if candidates != 0 {
+            let mut rem = candidates & multi_store_or_write;
+            while rem != 0 {
+                let slot = rem.trailing_zeros() as usize;
+                rem &= rem - 1;
+                if !locals[slot].mutable {
+                    candidates &= !(1_u128 << slot);
                 }
-                let mut cur_scope = self.pc_scopes.get(pc).copied();
-                while let Some(id) = cur_scope {
-                    if visited_scopes[id.0] {
-                        break;
-                    }
-                    visited_scopes[id.0] = true;
-                    let descriptor = &self.scopes[id.0];
-                    for &binding_id in &descriptor.declarations {
-                        let slot = self.bindings[binding_id.0].slot.0;
-                        if slot < 128 {
-                            closure_or_class_visible |= 1_u128 << slot;
-                        }
-                    }
-                    cur_scope = descriptor.parent;
-                }
-            }
-        }
-
-        let mut candidates = 0_u128;
-        let mut entry_init = 0_u128;
-        for (slot, local) in locals.iter().enumerate().take(128) {
-            let bit = 1_u128 << slot;
-            if matches!(
-                self.initial_slots.get(slot),
-                Some(
-                    InitialSlot::Undefined
-                        | InitialSlot::IncomingOrUndefined
-                        | InitialSlot::ReceiverOrUndefined
-                )
-            ) {
-                entry_init |= bit;
-            }
-            let is_const_reassigned = !local.mutable && (multi_store_or_write & bit) != 0;
-            let is_function_name = self
-                .local_bindings
-                .get(slot)
-                .and_then(|id| *id)
-                .is_some_and(|id| {
-                    self.bindings[id.0].kind == crate::binding::BindingKind::FunctionName
-                });
-            if !local.hoisted
-                && !local.parameter
-                && !local.compiler_temporary
-                && local.name != "this"
-                && !is_const_reassigned
-                && !is_function_name
-                && (closure_or_class_visible & bit) == 0
-                && !self.slot_may_escape_to_cell(slot, local)
-                && matches!(self.initial_slots.get(slot), Some(InitialSlot::Empty))
-                && (scope_cleared & bit) == 0
-            {
-                candidates |= bit;
             }
         }
         if candidates == 0 {
@@ -555,47 +544,53 @@ impl BindingPlan {
 
         let always_init = entry_init & !cleared_anywhere;
         let len = code.len();
-        let mut in_mask: Vec<Option<u128>> = vec![None; len];
-        let mut worklist = Vec::with_capacity(len.min(64));
-        let mut in_worklist = vec![false; len];
-        in_mask[0] = Some(entry_init);
-        worklist.push(0);
-        in_worklist[0] = true;
+        const VISITED: u8 = 1;
+        const IN_WORKLIST: u8 = 2;
+        let mut in_mask: Vec<u128> = vec![0; len];
+        let mut state: Vec<u8> = vec![0; len];
+        let mut worklist: Vec<usize> = Vec::new();
+        in_mask[0] = entry_init;
+        state[0] = VISITED;
 
         let enqueue = |target: usize,
+                       cur_pc: usize,
+                       in_linear_pass: bool,
                        mask: u128,
-                       in_mask: &mut [Option<u128>],
-                       worklist: &mut Vec<usize>,
-                       in_worklist: &mut [bool]| {
+                       in_mask: &mut [u128],
+                       state: &mut [u8],
+                       worklist: &mut Vec<usize>| {
             if target >= len {
                 return;
             }
-            let changed = match in_mask[target] {
-                None => {
-                    in_mask[target] = Some(mask);
+            let changed = if (state[target] & VISITED) == 0 {
+                in_mask[target] = mask;
+                state[target] |= VISITED;
+                true
+            } else {
+                let prev = in_mask[target];
+                let merged = prev & mask;
+                if merged != prev {
+                    in_mask[target] = merged;
                     true
-                }
-                Some(prev) => {
-                    let merged = prev & mask;
-                    if merged != prev {
-                        in_mask[target] = Some(merged);
-                        true
-                    } else {
-                        false
-                    }
+                } else {
+                    false
                 }
             };
-            if changed && !in_worklist[target] {
+            if changed
+                && (!in_linear_pass || target <= cur_pc)
+                && (state[target] & IN_WORKLIST) == 0
+            {
+                state[target] |= IN_WORKLIST;
                 worklist.push(target);
-                in_worklist[target] = true;
             }
         };
 
-        while let Some(pc) = worklist.pop() {
-            in_worklist[pc] = false;
-            let Some(cur) = in_mask[pc] else {
-                continue;
-            };
+        let step = |pc: usize,
+                    in_linear_pass: bool,
+                    in_mask: &mut [u128],
+                    state: &mut [u8],
+                    worklist: &mut Vec<usize>| {
+            let cur = in_mask[pc];
             let mut next = cur;
             match &code[pc] {
                 Op::StoreLocal(slot) if *slot < 128 => {
@@ -615,55 +610,73 @@ impl BindingPlan {
             }
             match &code[pc] {
                 Op::Jump(target) => {
-                    enqueue(*target, next, &mut in_mask, &mut worklist, &mut in_worklist);
+                    enqueue(*target, pc, in_linear_pass, next, in_mask, state, worklist);
                 }
                 Op::AbruptJump(target) => {
                     enqueue(
                         *target,
+                        pc,
+                        in_linear_pass,
                         next & !cleared_anywhere,
-                        &mut in_mask,
-                        &mut worklist,
-                        &mut in_worklist,
+                        in_mask,
+                        state,
+                        worklist,
                     );
                 }
                 Op::JumpIfFalse(target) | Op::JumpIfTrue(target) | Op::JumpIfNotNullish(target) => {
-                    enqueue(*target, next, &mut in_mask, &mut worklist, &mut in_worklist);
-                    enqueue(pc + 1, next, &mut in_mask, &mut worklist, &mut in_worklist);
+                    enqueue(*target, pc, in_linear_pass, next, in_mask, state, worklist);
+                    enqueue(pc + 1, pc, in_linear_pass, next, in_mask, state, worklist);
                 }
                 Op::EnterTry { catch, finally, .. } => {
                     let handler_mask = cur & always_init;
                     if let Some(catch_pc) = catch {
                         enqueue(
                             *catch_pc,
+                            pc,
+                            in_linear_pass,
                             handler_mask,
-                            &mut in_mask,
-                            &mut worklist,
-                            &mut in_worklist,
+                            in_mask,
+                            state,
+                            worklist,
                         );
                     }
                     if let Some(finally_pc) = finally {
                         enqueue(
                             finally_pc.target,
+                            pc,
+                            in_linear_pass,
                             handler_mask,
-                            &mut in_mask,
-                            &mut worklist,
-                            &mut in_worklist,
+                            in_mask,
+                            state,
+                            worklist,
                         );
                     }
-                    enqueue(pc + 1, next, &mut in_mask, &mut worklist, &mut in_worklist);
+                    enqueue(pc + 1, pc, in_linear_pass, next, in_mask, state, worklist);
                 }
                 Op::Return | Op::Throw | Op::ThrowReferenceError(_) => {}
                 _ => {
-                    enqueue(pc + 1, next, &mut in_mask, &mut worklist, &mut in_worklist);
+                    enqueue(pc + 1, pc, in_linear_pass, next, in_mask, state, worklist);
                 }
             }
+        };
+
+        for pc in 0..len {
+            if (state[pc] & VISITED) != 0 {
+                step(pc, true, &mut in_mask, &mut state, &mut worklist);
+            }
+        }
+
+        while let Some(pc) = worklist.pop() {
+            state[pc] &= !IN_WORKLIST;
+            step(pc, false, &mut in_mask, &mut state, &mut worklist);
         }
 
         let mut tdz_observable = 0_u128;
         for (pc, op) in code.iter().enumerate() {
-            let Some(cur) = in_mask[pc] else {
+            if (state[pc] & VISITED) == 0 {
                 continue;
-            };
+            }
+            let cur = in_mask[pc];
             op.for_each_local_slot_access(|slot, access| {
                 if slot < 128
                     && matches!(

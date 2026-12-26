@@ -584,6 +584,7 @@ fn compute_private_unaliased_mask(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 pub(super) fn lower_with_operand_resolution(
     mut code: Vec<Op>,
     plan: &mut BindingPlan,
@@ -594,6 +595,7 @@ pub(super) fn lower_with_operand_resolution(
     num_registers: u16,
     elide_prologue_end: bool,
     pc_flags: &[u8],
+    hoisted_readonly_mask: u128,
     regions: &RegionPlan,
 ) -> LoweredStream {
     let len = code.len();
@@ -617,12 +619,6 @@ pub(super) fn lower_with_operand_resolution(
     let old_scopes = &plan.pc_scopes;
     let default_scope = old_scopes.first().copied().unwrap_or(ScopeId(0));
 
-    let hoisted_readonly_mask = super::upvalue_call_fuse::compute_hoisted_readonly_locals_mask(
-        &code,
-        plan,
-        locals,
-        global_scope,
-    );
     let mut lowerer = Lowerer {
         locals,
         constants,

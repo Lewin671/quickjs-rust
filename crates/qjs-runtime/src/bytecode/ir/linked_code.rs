@@ -88,6 +88,10 @@ impl PropertyNameId {
     }
 }
 
+thread_local! {
+    static EMPTY_PROPERTY_NAMES: Rc<[Rc<str>]> = Rc::from([]);
+}
+
 /// The distinct symbolic names of one body's named property operands.
 #[derive(Clone, Debug, Default)]
 pub(in crate::bytecode) struct PropertyNamePool(Rc<[Rc<str>]>);
@@ -96,8 +100,9 @@ impl PropertyNamePool {
     /// Assigns every named property operand in `code` its pool index and
     /// returns the pool. Equal texts share one entry.
     pub(in crate::bytecode) fn assign(code: &mut [Op]) -> Self {
-        let mut ids: NameMap<Rc<str>, PropertyNameId> = NameMap::default();
+        const LINEAR_LIMIT: usize = 16;
         let mut names: Vec<Rc<str>> = Vec::new();
+        let mut ids: Option<NameMap<Rc<str>, PropertyNameId>> = None;
         for op in code {
             let (Op::GetPropNamed { key, name, .. }
             | Op::SetPropNamed { key, name, .. }
@@ -106,19 +111,43 @@ impl PropertyNamePool {
             else {
                 continue;
             };
-            *name = match ids.get(key.as_ref()) {
-                Some(id) => *id,
-                None => {
-                    let id = PropertyNameId(
-                        u32::try_from(names.len()).expect("a name pool is smaller than its code"),
-                    );
-                    names.push(Rc::clone(key));
-                    ids.insert(Rc::clone(key), id);
-                    id
+            let key_str = key.as_ref();
+            if let Some(map) = ids.as_mut() {
+                *name = match map.get(key_str) {
+                    Some(id) => *id,
+                    None => {
+                        let id = PropertyNameId(
+                            u32::try_from(names.len())
+                                .expect("a name pool is smaller than its code"),
+                        );
+                        names.push(Rc::clone(key));
+                        map.insert(Rc::clone(key), id);
+                        id
+                    }
+                };
+            } else if let Some(pos) = names.iter().position(|n| n.as_ref() == key_str) {
+                *name = PropertyNameId(pos as u32);
+            } else {
+                let id = PropertyNameId(
+                    u32::try_from(names.len()).expect("a name pool is smaller than its code"),
+                );
+                names.push(Rc::clone(key));
+                *name = id;
+                if names.len() > LINEAR_LIMIT {
+                    let mut map =
+                        NameMap::with_capacity_and_hasher(names.len() * 2, Default::default());
+                    for (idx, existing) in names.iter().enumerate() {
+                        map.insert(Rc::clone(existing), PropertyNameId(idx as u32));
+                    }
+                    ids = Some(map);
                 }
-            };
+            }
         }
-        Self(names.into())
+        if names.is_empty() {
+            Self(EMPTY_PROPERTY_NAMES.with(Rc::clone))
+        } else {
+            Self(names.into())
+        }
     }
 
     pub(in crate::bytecode) fn names(&self) -> &[Rc<str>] {

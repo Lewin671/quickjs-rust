@@ -450,7 +450,8 @@ pub(super) fn verify_and_lower(
     elide_prologue_end: bool,
     static_proof: &StaticLocalProof,
 ) -> RegCode {
-    upvalue_call_fuse::fuse_child_hoisted_readonly_calls(&mut code, plan, locals, global_scope);
+    let hoisted_readonly_mask =
+        upvalue_call_fuse::fuse_child_hoisted_readonly_calls(&mut code, plan, locals, global_scope);
     let mut regions = RegionPlan::compute(&code);
     regions.intern_completion_kinds(&mut constants);
     let num_constants = constants.len();
@@ -535,6 +536,7 @@ pub(super) fn verify_and_lower(
         num_registers,
         elide_prologue_end,
         &pc_flags,
+        hoisted_readonly_mask,
         &regions,
     );
     let mut insts = lowered.insts;

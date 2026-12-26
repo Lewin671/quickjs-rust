@@ -807,7 +807,7 @@ impl Bytecode {
             .iter()
             .any(|local| local.is_received_upvalue() || local.sloppy_global_fallback);
         let property_names = PropertyNamePool::assign(&mut code);
-        let local_slots = collect_local_slots(&locals);
+        let (local_slots, module_live_candidates) = collect_local_slots(&locals);
         let constant_return = match code.as_slice() {
             [Op::LoadConst(index), Op::Return] => constants.get(*index).cloned(),
             _ => None,
@@ -855,6 +855,15 @@ impl Bytecode {
         } else {
             analysis.readonly_received_upvalue_slots
         };
+        let binding_summary = super::binding_plan::BindingCodeSummary {
+            dynamic_scope_tree: analysis.contains_direct_eval
+                || analysis.contains_with
+                || analysis.nested_dynamic_scope_tree,
+            reads_new_target: analysis.reads_new_target,
+            nested_lexical_owner: analysis.nested_lexical_owner,
+            nested_receiver: analysis.nested_receiver,
+            prologue_end: analysis.prologue_end,
+        };
         let mut bytecode = Self {
             local_slots,
             constant_return,
@@ -899,16 +908,24 @@ impl Bytecode {
             frame_template: None,
             direct_eval_code: false,
         };
-        *bytecode.binding_plan = super::binding_plan::BindingPlan::compile(&bytecode, &code);
+        *bytecode.binding_plan = super::binding_plan::BindingPlan::compile(
+            &bytecode,
+            &code,
+            binding_summary,
+            module_live_candidates,
+        );
         let (scopes, eval) = scope_plan.unwrap_or_default();
         bytecode.install_scope_plan(scopes, eval, code.len());
-        super::binding_captures::link_children(&mut code, &bytecode.locals, global_scope);
+        if bytecode.cached_creates_closures {
+            super::binding_captures::link_children(&mut code, &bytecode.locals, global_scope);
+        }
         finalize_ops(&mut bytecode, &mut code);
         bytecode.binding_plan.compute_escaping_slots(
             &code,
             &bytecode.locals,
             is_function_body,
             is_direct_eval_source,
+            bytecode.cached_creates_closures,
         );
         for op in &mut code {
             if let Op::FreshIterationScope(slots) = op {
@@ -1322,12 +1339,25 @@ impl Bytecode {
 }
 
 #[inline(never)]
-fn collect_local_slots(locals: &[Local]) -> crate::value::name_hash::NameMap<String, usize> {
-    let mut slots = crate::value::name_hash::NameMap::default();
+fn collect_local_slots(
+    locals: &[Local],
+) -> (crate::value::name_hash::NameMap<String, usize>, Vec<usize>) {
+    let mut slots = crate::value::name_hash::NameMap::with_capacity_and_hasher(
+        locals.len(),
+        Default::default(),
+    );
+    let mut module_live_candidates = Vec::with_capacity(locals.len());
     for (slot, local) in locals.iter().enumerate() {
-        slots.entry(local.name.clone()).or_insert(slot);
+        let mut inserted = false;
+        slots.entry(local.name.clone()).or_insert_with(|| {
+            inserted = true;
+            slot
+        });
+        if inserted && !local.compiler_temporary {
+            module_live_candidates.push(slot);
+        }
     }
-    slots
+    (slots, module_live_candidates)
 }
 
 struct SinglePassAnalysis {
@@ -1346,6 +1376,11 @@ struct SinglePassAnalysis {
     contains_with: bool,
     contains_super_operation: bool,
     uses_lexical_this: bool,
+    reads_new_target: bool,
+    prologue_end: Option<usize>,
+    nested_dynamic_scope_tree: bool,
+    nested_lexical_owner: bool,
+    nested_receiver: bool,
     used_local_slots: Box<[bool]>,
     readonly_received_upvalue_slots: u128,
 }
@@ -1428,9 +1463,14 @@ fn analyze_ops_single_pass(
     let mut contains_with = false;
     let mut contains_super_operation = false;
     let mut uses_lexical_this = false;
+    let mut reads_new_target = false;
+    let mut prologue_end: Option<usize> = None;
+    let mut nested_dynamic_scope_tree = false;
+    let mut nested_lexical_owner = false;
+    let mut nested_receiver = false;
     let mut writes_or_rebinds_received = false;
 
-    for op in code {
+    for (pc, op) in code.iter().enumerate() {
         op.for_each_local_slot_access(|slot, access| {
             if let Some(used) = used_local_slots.get_mut(slot) {
                 *used = true;
@@ -1525,6 +1565,17 @@ fn analyze_ops_single_pass(
                 if *lexical_this || !lexical_captures.is_empty() {
                     creates_capturing_closures = true;
                 }
+                if bytecode.has_dynamic_scope_tree() {
+                    nested_dynamic_scope_tree = true;
+                }
+                if *lexical_this {
+                    if bytecode.needs_lexical_owner() {
+                        nested_lexical_owner = true;
+                    }
+                    if bytecode.needs_call_receiver() {
+                        nested_receiver = true;
+                    }
+                }
                 global_names_raw.extend(bytecode.global_names().iter().map(String::as_str));
                 nested_global_raw.extend(
                     bytecode
@@ -1542,6 +1593,11 @@ fn analyze_ops_single_pass(
             Op::NewClass { definition } => {
                 creates_closures = true;
                 creates_capturing_closures = true;
+                if !nested_dynamic_scope_tree
+                    && super::binding_plan::class_has_dynamic_scope_tree(definition)
+                {
+                    nested_dynamic_scope_tree = true;
+                }
                 super::ir_names::extend_class_global_names(definition, &mut global_names_raw);
                 super::ir_names::extend_class_nested_closure_names(
                     definition,
@@ -1551,6 +1607,14 @@ fn analyze_ops_single_pass(
             }
             Op::LoadThis => {
                 uses_lexical_this = true;
+            }
+            Op::LoadNewTarget => {
+                reads_new_target = true;
+            }
+            Op::FunctionPrologueEnd => {
+                if prologue_end.is_none() {
+                    prologue_end = Some(pc);
+                }
             }
             Op::CallDirectEval { .. } | Op::CallDirectEvalSpread { .. } => {
                 contains_direct_eval = true;
@@ -1661,6 +1725,11 @@ fn analyze_ops_single_pass(
         contains_with,
         contains_super_operation,
         uses_lexical_this,
+        reads_new_target,
+        prologue_end,
+        nested_dynamic_scope_tree,
+        nested_lexical_owner,
+        nested_receiver,
         used_local_slots,
         readonly_received_upvalue_slots,
     }

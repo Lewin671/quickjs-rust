@@ -130,12 +130,21 @@ fn collect_child_written_parent_slots(bc: &Bytecode) -> Option<(u128, u128)> {
         return None;
     }
 
-    let mut written_locals = vec![false; bc.locals.len()];
+    let mut written_mask = 0_u128;
+    let mut written_extra: Vec<bool> = Vec::new();
+    let use_mask = bc.locals.len() <= 128;
+    if !use_mask {
+        written_extra.resize(bc.locals.len(), false);
+    }
     for &inst in bc.reg_code.insts.iter() {
-        if let Some(slot) = reg_inst_written_local_slot(inst)?
-            && let Some(flag) = written_locals.get_mut(slot)
-        {
-            *flag = true;
+        if let Some(slot) = reg_inst_written_local_slot(inst)? {
+            if use_mask {
+                if slot < 128 {
+                    written_mask |= 1_u128 << slot;
+                }
+            } else if let Some(flag) = written_extra.get_mut(slot) {
+                *flag = true;
+            }
         }
     }
 
@@ -159,7 +168,11 @@ fn collect_child_written_parent_slots(bc: &Bytecode) -> Option<(u128, u128)> {
         .zip(bc.binding_plan.received.iter())
         .enumerate()
     {
-        let written_self = written_locals.get(child_slot).copied().unwrap_or(true);
+        let written_self = if use_mask {
+            child_slot >= 128 || (written_mask & (1_u128 << child_slot)) != 0
+        } else {
+            written_extra.get(child_slot).copied().unwrap_or(true)
+        };
         let written_desc = upval_idx >= 128
             || (gc_written_upvals & (1_u128 << upval_idx)) != 0
             || (child_slot < 128 && (gc_written_locals & (1_u128 << child_slot)) != 0);
@@ -451,42 +464,23 @@ fn compute_stable_local_pcs(
     any_stable.then_some(stable_from_pc)
 }
 
-/// Computes the bitmask of local slots (`< 128`) in the current function that
-/// are globally read-only from `pc = 0` (hoisted functions, parameters, and
-/// non-TDZ `var` bindings with at most one entry-block initialization and zero
-/// writes/clears anywhere in this function or its descendants).
-#[inline(never)]
-pub(super) fn compute_hoisted_readonly_locals_mask(
-    code: &[Op],
-    plan: &BindingPlan,
-    locals: &[Local],
-    global_scope: bool,
-) -> u128 {
-    let Some(stable_from_pc) = compute_stable_local_pcs(code, plan, locals, global_scope) else {
-        return 0;
-    };
-    let mut mask = 0_u128;
-    for (slot, &from_pc) in stable_from_pc.iter().enumerate() {
-        if from_pc == 0 {
-            mask |= 1_u128 << slot;
-        }
-    }
-    mask
-}
-
 /// Propagates the current function's stable read-only local mask into nested
 /// child functions and class bodies after `link_children`, fusing flushed
 /// received-upvalue `LoadLocal(t, slot) + <args> + Call(t, t, argc)` sequences
 /// into `CallLocal`.
+///
+/// Returns the bitmask of local slots (`< 128`) in the current function that
+/// are globally read-only from `pc = 0` so `lower_with_operand_resolution` can
+/// reuse it without recomputing `compute_stable_local_pcs`.
 #[inline(never)]
 pub(super) fn fuse_child_hoisted_readonly_calls(
     code: &mut [Op],
     plan: &BindingPlan,
     locals: &[Local],
     global_scope: bool,
-) {
+) -> u128 {
     let Some(stable_from_pc) = compute_stable_local_pcs(code, plan, locals, global_scope) else {
-        return;
+        return 0;
     };
     let mut base_stable = 0_u128;
     let mut delayed = [(0_usize, 0_u128); 128];
@@ -527,6 +521,7 @@ pub(super) fn fuse_child_hoisted_readonly_calls(
             _ => {}
         }
     }
+    base_stable
 }
 
 fn propagate_into_class_def(
