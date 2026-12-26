@@ -10,14 +10,13 @@
 //! lowerer elides `StoreLocal(ctmp)` and forwards every read to the source
 //! operand directly.
 
-use std::collections::HashMap;
-
 use crate::bytecode::ir::{Finalizer, Local, ObjectRestExclusion, Op, decode_index_receiver};
 
 pub(super) struct CtmpForwardPlan {
-    /// Maps `def_pc` (where `code[def_pc]` is `Op::StoreLocal(ctmp)`) to the
-    /// `last_use_pc` of `ctmp` in the same basic block.
-    def_last_use: HashMap<usize, usize>,
+    /// Indexed by `def_pc` (where `code[def_pc]` is `Op::StoreLocal(ctmp)`),
+    /// storing `last_use_pc as u32` or `u32::MAX` when absent; empty when no
+    /// definitions qualify.
+    def_last_use: Vec<u32>,
     /// Per-slot sorted list of PCs where an instruction writes or clears that
     /// local slot (for slots `< 128`).
     slot_writes: Vec<Vec<usize>>,
@@ -25,7 +24,11 @@ pub(super) struct CtmpForwardPlan {
 
 impl CtmpForwardPlan {
     pub(super) fn last_use_for_def(&self, def_pc: usize) -> Option<usize> {
-        self.def_last_use.get(&def_pc).copied()
+        self.def_last_use
+            .get(def_pc)
+            .copied()
+            .filter(|&v| v != u32::MAX)
+            .map(|v| v as usize)
     }
 
     pub(super) fn is_slot_written_in(&self, slot: usize, start_pc: usize, end_pc: usize) -> bool {
@@ -369,14 +372,19 @@ pub(super) fn analyze_ctmp_forwarding(
             !reachable || hard_barrier[pc] || has_reference_event[pc] || is_block_ending_op(op);
     }
 
-    let mut def_last_use = HashMap::new();
+    let mut def_last_use: Vec<u32> = Vec::new();
     for st in states {
         if let SlotState::SingleDef {
             def_pc, last_use, ..
         } = st
             && last_use > def_pc
+            && let Ok(last_u32) = u32::try_from(last_use)
+            && last_u32 != u32::MAX
         {
-            def_last_use.insert(def_pc, last_use);
+            if def_last_use.is_empty() {
+                def_last_use.resize(code.len(), u32::MAX);
+            }
+            def_last_use[def_pc] = last_u32;
         }
     }
 

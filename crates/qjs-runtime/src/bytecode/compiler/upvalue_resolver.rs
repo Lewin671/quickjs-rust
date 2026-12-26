@@ -116,7 +116,7 @@ fn resolve_from_parts(locals: &[Local], children: &[&[(String, usize)]]) -> Upva
         }
         child_sources.push(sources);
     }
-    cell_slots.sort_unstable();
+    crate::bytecode::util::sort_dedup_usize(&mut cell_slots);
 
     UpvaluePlan {
         upvalue_slots,

@@ -34,8 +34,6 @@
 //! Only a throw, and a `return` injected into a suspended generator, need the
 //! unwinder.
 
-use std::collections::HashMap;
-
 use crate::Value;
 
 use crate::bytecode::ir::{CompletionSlots, Op};
@@ -84,12 +82,12 @@ pub(in crate::bytecode) struct RegionPlan {
     /// True when every handler frame is a function of the program counter.
     pub(in crate::bytecode) positional: bool,
     pub(in crate::bytecode) spans: Vec<OpSpan>,
-    /// Keyed by the pc of each `Return` and `AbruptJump`.
-    pub(in crate::bytecode) exits: HashMap<usize, Exit>,
-    /// Keyed by the pc of each `EndFinally`.
-    pub(in crate::bytecode) finalizer_ends: HashMap<usize, FinalizerEnd>,
-    /// Constant-pool index of each completion kind the exits store.
-    kinds: HashMap<CompletionKind, u32>,
+    /// Sorted by the pc of each `Return` and `AbruptJump`.
+    exits: Vec<(usize, Exit)>,
+    /// Sorted by the pc of each `EndFinally`.
+    finalizer_ends: Vec<(usize, FinalizerEnd)>,
+    /// Sorted by `CompletionKind`; constant-pool index of each completion kind.
+    kinds: Vec<(CompletionKind, u32)>,
 }
 
 /// One `EnterTry`, by ordinal.
@@ -102,11 +100,48 @@ struct Region {
 }
 
 impl RegionPlan {
+    pub(in crate::bytecode) fn exit_at(&self, pc: usize) -> Option<Exit> {
+        self.exits
+            .binary_search_by_key(&pc, |&(entry_pc, _)| entry_pc)
+            .ok()
+            .map(|idx| self.exits[idx].1)
+    }
+
+    pub(in crate::bytecode) fn finalizer_end(&self, pc: usize) -> &FinalizerEnd {
+        let idx = self
+            .finalizer_ends
+            .binary_search_by_key(&pc, |&(entry_pc, _)| entry_pc)
+            .expect("finalizer end pc registered");
+        &self.finalizer_ends[idx].1
+    }
+
+    pub(in crate::bytecode) fn finalizer_end_pcs(&self) -> impl Iterator<Item = usize> + '_ {
+        self.finalizer_ends.iter().map(|&(pc, _)| pc)
+    }
+
+    fn finalizer_end_mut(&mut self, pc: usize) -> &mut FinalizerEnd {
+        match self
+            .finalizer_ends
+            .binary_search_by_key(&pc, |&(entry_pc, _)| entry_pc)
+        {
+            Ok(idx) => &mut self.finalizer_ends[idx].1,
+            Err(idx) => {
+                self.finalizer_ends
+                    .insert(idx, (pc, FinalizerEnd::default()));
+                &mut self.finalizer_ends[idx].1
+            }
+        }
+    }
+
     pub(in crate::bytecode) fn compute(code: &[Op]) -> Self {
-        let mut end_finally: HashMap<CompletionSlots, usize> = HashMap::new();
+        let mut end_finally: Vec<(CompletionSlots, usize)> = Vec::new();
         for (pc, op) in code.iter().enumerate() {
             if let Op::EndFinally(completion) = op {
-                end_finally.insert(*completion, pc);
+                if let Some(entry) = end_finally.iter_mut().find(|(c, _)| c == completion) {
+                    entry.1 = pc;
+                } else {
+                    end_finally.push((*completion, pc));
+                }
             }
         }
         let regions: Vec<Region> = code
@@ -129,8 +164,12 @@ impl RegionPlan {
                         target: finally.target,
                         completion: finally.completion,
                     }),
-                    end_finally: finally
-                        .and_then(|finally| end_finally.get(&finally.completion).copied()),
+                    end_finally: finally.and_then(|finally| {
+                        end_finally
+                            .iter()
+                            .find(|&&(c, _)| c == finally.completion)
+                            .map(|&(_, pc)| pc)
+                    }),
                 })
             })
             .collect();
@@ -151,16 +190,16 @@ impl RegionPlan {
         {
             return None;
         }
-        let mut opened_at: HashMap<usize, usize> = HashMap::new();
-        let mut catch_at: HashMap<usize, usize> = HashMap::new();
+        let mut catch_at: Vec<(usize, usize)> = Vec::new();
         for (handler, region) in regions.iter().enumerate() {
-            opened_at.insert(region.enter, handler);
-            if let Some(target) = region.catch
-                && (target <= region.enter
+            if let Some(target) = region.catch {
+                if target <= region.enter
                     || target >= len
-                    || catch_at.insert(target, handler).is_some())
-            {
-                return None;
+                    || catch_at.iter().any(|&(t, _)| t == target)
+                {
+                    return None;
+                }
+                catch_at.push((target, handler));
             }
             if let Some(Exit::Finalizer { completion, .. }) = region.finalizer {
                 // The exits below read the slots as fast local operands.
@@ -177,7 +216,7 @@ impl RegionPlan {
         // Innermost span when each region was opened.
         let mut outer_of = vec![None; regions.len()];
         for pc in 0..len {
-            if let Some(&handler) = catch_at.get(&pc) {
+            if let Some(&(_, handler)) = catch_at.iter().find(|&&(t, _)| t == pc) {
                 let outer = outer_of[handler]?;
                 if stack.last().copied().unwrap_or(NO_SPAN) != outer {
                     return None;
@@ -195,7 +234,9 @@ impl RegionPlan {
             before[pc] = top;
             match &code[pc] {
                 Op::EnterTry { .. } => {
-                    let handler = opened_at[&pc];
+                    let handler = regions
+                        .binary_search_by_key(&pc, |region| region.enter)
+                        .expect("EnterTry pc registered in regions");
                     outer_of[handler] = Some(top);
                     stack.push(spans.len());
                     spans.push(OpSpan {
@@ -241,14 +282,14 @@ impl RegionPlan {
                 }
                 Op::AbruptJump(target) => {
                     let exit = plan.route(regions, &before, pc, Some(*target))?;
-                    plan.exits.insert(pc, exit);
+                    plan.exits.push((pc, exit));
                 }
                 Op::Return => {
                     let exit = plan.route(regions, &before, pc, None)?;
-                    plan.exits.insert(pc, exit);
+                    plan.exits.push((pc, exit));
                 }
                 Op::EndFinally(_) => {
-                    plan.finalizer_ends.entry(pc).or_default();
+                    plan.finalizer_end_mut(pc);
                 }
                 _ => {}
             }
@@ -273,7 +314,7 @@ impl RegionPlan {
                 break;
             }
             if let (Some(exit), Some(end)) = (region.finalizer, region.end_finally) {
-                let known = self.finalizer_ends.entry(end).or_default();
+                let known = self.finalizer_end_mut(end);
                 let is_new = match target {
                     None => known.returns.is_none(),
                     Some(target) => known.jumps.iter().all(|&(known, _)| known != target),
@@ -282,7 +323,7 @@ impl RegionPlan {
                     // A finalizer lies outside its own region, so this recursion
                     // climbs one region per step.
                     let onward = self.route(regions, before, end, target)?;
-                    let known = self.finalizer_ends.entry(end).or_default();
+                    let known = self.finalizer_end_mut(end);
                     match target {
                         None => known.returns = Some(onward),
                         Some(target) => known.jumps.push((target, onward)),
@@ -303,7 +344,7 @@ impl RegionPlan {
     /// the run-time stack.
     pub(in crate::bytecode) fn intern_completion_kinds(&mut self, constants: &mut Vec<Value>) {
         let mut kinds: Vec<CompletionKind> = Vec::new();
-        for end in self.finalizer_ends.values() {
+        for (_, end) in &self.finalizer_ends {
             kinds.extend(end.returns.map(|_| CompletionKind::Return));
             kinds.extend(
                 end.jumps
@@ -320,14 +361,19 @@ impl RegionPlan {
             *self = Self::default();
             return;
         }
+        self.kinds.clear();
         for kind in kinds {
-            self.kinds.insert(kind, constants.len() as u32);
+            self.kinds.push((kind, constants.len() as u32));
             constants.push(kind.to_value());
         }
     }
 
     pub(in crate::bytecode) fn kind_constant(&self, kind: CompletionKind) -> u32 {
-        self.kinds[&kind]
+        let idx = self
+            .kinds
+            .binary_search_by_key(&kind, |&(k, _)| k)
+            .expect("completion kind interned");
+        self.kinds[idx].1
     }
 }
 
@@ -405,7 +451,7 @@ mod tests {
         assert!(!plan.spans[0].catch_active);
         assert_eq!((plan.spans[1].start, plan.spans[1].end), (4, 5));
         assert!(plan.spans[1].catch_active);
-        assert_eq!(plan.exits[&6], Exit::Direct);
+        assert_eq!(plan.exit_at(6), Some(Exit::Direct));
     }
 
     #[test]
@@ -445,11 +491,11 @@ mod tests {
         let plan = RegionPlan::compute(&code);
         assert!(plan.positional);
         for exit in [1, 2, 3] {
-            assert_eq!(plan.exits[&exit], through(6), "{exit}");
+            assert_eq!(plan.exit_at(exit), Some(through(6)), "{exit}");
         }
-        assert_eq!(plan.exits[&8], Exit::Direct);
+        assert_eq!(plan.exit_at(8), Some(Exit::Direct));
         assert_eq!(
-            plan.finalizer_ends[&7],
+            *plan.finalizer_end(7),
             FinalizerEnd {
                 returns: Some(Exit::Direct),
                 jumps: vec![(9, Exit::Direct), (8, Exit::Direct)],
@@ -471,7 +517,7 @@ mod tests {
         ];
         let plan = RegionPlan::compute(&code);
         assert!(plan.positional);
-        assert!(plan.exits.values().all(|&exit| exit == Exit::Direct));
+        assert!(plan.exits.iter().all(|&(_, exit)| exit == Exit::Direct));
     }
 
     #[test]

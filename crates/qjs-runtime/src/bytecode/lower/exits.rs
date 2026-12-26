@@ -119,7 +119,7 @@ impl<'a> ExitLowerer<'a> {
         scope: ScopeId,
     ) {
         let regions = self.regions;
-        let end = &regions.finalizer_ends[&pc];
+        let end = regions.finalizer_end(pc);
         let kind_slot = completion.kind() as u16;
         // Entered normally: the kind is `false`.
         lowerer.emit(

@@ -38,8 +38,7 @@ impl Bytecode {
                 if let Some((source, target)) = arguments_body_copy {
                     bytecode.binding_plan.arguments_body_copy = Some((source, target));
                     bytecode.binding_plan.cell_slots.push(target);
-                    bytecode.binding_plan.cell_slots.sort_unstable();
-                    bytecode.binding_plan.cell_slots.dedup();
+                    crate::bytecode::util::sort_dedup_usize(&mut bytecode.binding_plan.cell_slots);
                 }
                 if let Some(params) = params {
                     bytecode.binding_plan.parameters =
@@ -226,10 +225,8 @@ impl Bytecode {
                 slot: LocalSlot(slot),
             });
         }
-        self.binding_plan.cell_slots.sort_unstable();
-        self.binding_plan.cell_slots.dedup();
-        self.binding_plan.dynamic_cell_slots.sort_unstable();
-        self.binding_plan.dynamic_cell_slots.dedup();
+        crate::bytecode::util::sort_dedup_usize(&mut self.binding_plan.cell_slots);
+        crate::bytecode::util::sort_dedup_usize(&mut self.binding_plan.dynamic_cell_slots);
         let mut root_ordinals = vec![None; self.locals.len()];
         for (ordinal, id) in declarations[0].iter().enumerate() {
             root_ordinals[bindings[id.0].slot.0] = Some(ordinal);

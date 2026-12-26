@@ -534,7 +534,8 @@ fn propagate_into_class_def(
     parent_local_stable: u128,
     parent_upvalue_stable: u128,
 ) {
-    let def = Rc::make_mut(definition);
+    let def =
+        Rc::get_mut(definition).expect("class definition is uniquely owned during compilation");
     propagate_stable_upvalues_into_child(
         &mut def.constructor.bytecode,
         parent_local_stable,

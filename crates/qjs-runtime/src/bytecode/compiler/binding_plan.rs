@@ -133,8 +133,7 @@ impl BindingPlan {
             .collect();
         let mut cell_slots =
             crate::bytecode::upvalue_resolver::resolve_upvalues(&bytecode.locals, code).cell_slots;
-        cell_slots.sort_unstable();
-        cell_slots.dedup();
+        crate::bytecode::util::sort_dedup_usize(&mut cell_slots);
         let mut dynamic_cell_slots = cell_slots.clone();
         dynamic_cell_slots.extend(bytecode.locals.iter().enumerate().filter_map(
             |(slot, local)| {
@@ -144,8 +143,7 @@ impl BindingPlan {
                     .then_some(slot)
             },
         ));
-        dynamic_cell_slots.sort_unstable();
-        dynamic_cell_slots.dedup();
+        crate::bytecode::util::sort_dedup_usize(&mut dynamic_cell_slots);
         let dynamic_scope_tree = dynamic_code(code);
         Self {
             references: crate::bytecode::reference_plan::ReferencePlan::default(),
@@ -416,8 +414,7 @@ impl BindingPlan {
                 escaping.push(slot);
             }
         }
-        escaping.sort_unstable();
-        escaping.dedup();
+        crate::bytecode::util::sort_dedup_usize(&mut escaping);
         self.escaping_slots = escaping;
     }
 

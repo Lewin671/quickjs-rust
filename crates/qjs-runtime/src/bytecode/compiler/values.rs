@@ -676,18 +676,44 @@ impl Compiler {
         Ok(())
     }
 
+    fn compile_argument_chunk(
+        &mut self,
+        chunk: &[CallArgument],
+    ) -> Result<Vec<ArrayElementKind>, RuntimeError> {
+        let mut kinds = Vec::with_capacity(chunk.len());
+        for argument in chunk {
+            match argument {
+                CallArgument::Expr(expr) => {
+                    self.compile_expr(expr)?;
+                    kinds.push(ArrayElementKind::Expr);
+                }
+                CallArgument::Spread(expr) => {
+                    self.compile_expr(expr)?;
+                    kinds.push(ArrayElementKind::Spread);
+                }
+            }
+        }
+        Ok(kinds)
+    }
+
     pub(in crate::bytecode) fn compile_argument_array(
         &mut self,
         arguments: &[CallArgument],
     ) -> Result<(), RuntimeError> {
-        let elements = arguments
-            .iter()
-            .map(|argument| match argument {
-                CallArgument::Spread(expr) => ArrayElement::Spread(expr.clone()),
-                CallArgument::Expr(expr) => ArrayElement::Expr(expr.clone()),
-            })
-            .collect::<Vec<_>>();
-        self.compile_array(&elements)
+        if arguments.len() <= ARRAY_LITERAL_CHUNK {
+            let elements = self.compile_argument_chunk(arguments)?;
+            self.emit(Op::NewArray { elements });
+            return Ok(());
+        }
+        let mut chunks = arguments.chunks(ARRAY_LITERAL_CHUNK);
+        let first = chunks.next().expect("non-empty argument chunks");
+        let elements = self.compile_argument_chunk(first)?;
+        self.emit(Op::NewArray { elements });
+        for chunk in chunks {
+            let elements = self.compile_argument_chunk(chunk)?;
+            self.emit(Op::ExtendArray { elements });
+        }
+        Ok(())
     }
 
     pub(in crate::bytecode) fn compile_function_decl(

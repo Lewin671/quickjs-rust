@@ -41,7 +41,8 @@ pub(in crate::bytecode) fn link_children(code: &mut [Op], locals: &[Local], glob
                 link_child(bytecode, lexical_captures, locals, &slots, &received);
             }
             Op::NewClass { definition } => {
-                let def = Rc::make_mut(definition);
+                let def = Rc::get_mut(definition)
+                    .expect("class definition is uniquely owned during compilation");
                 link_child(
                     &mut def.constructor.bytecode,
                     &def.constructor.lexical_captures,

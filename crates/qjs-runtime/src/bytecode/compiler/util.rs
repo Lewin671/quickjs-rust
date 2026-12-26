@@ -127,6 +127,50 @@ pub(in crate::bytecode) fn is_object_value(value: &Value) -> bool {
     )
 }
 
+#[inline(never)]
+pub(in crate::bytecode) fn sort_dedup_usize(vec: &mut Vec<usize>) {
+    let len = vec.len();
+    if len <= 1 {
+        return;
+    }
+    if len <= 32 {
+        for i in 1..len {
+            let key = vec[i];
+            let mut j = i;
+            while j > 0 && vec[j - 1] > key {
+                vec[j] = vec[j - 1];
+                j -= 1;
+            }
+            vec[j] = key;
+        }
+    } else {
+        fn sift_down(slice: &mut [usize], mut root: usize, end: usize) {
+            loop {
+                let mut child = root * 2 + 1;
+                if child >= end {
+                    break;
+                }
+                if child + 1 < end && slice[child] < slice[child + 1] {
+                    child += 1;
+                }
+                if slice[root] >= slice[child] {
+                    break;
+                }
+                slice.swap(root, child);
+                root = child;
+            }
+        }
+        for start in (0..len / 2).rev() {
+            sift_down(vec, start, len);
+        }
+        for end in (1..len).rev() {
+            vec.swap(0, end);
+            sift_down(vec, 0, end);
+        }
+    }
+    vec.dedup();
+}
+
 pub(in crate::bytecode) fn stack_underflow() -> RuntimeError {
     RuntimeError {
         thrown: None,

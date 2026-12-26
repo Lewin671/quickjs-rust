@@ -137,7 +137,22 @@ impl ReferencePlan {
             static_simple_context,
             ..Self::default()
         };
-        let mut events = std::collections::BTreeMap::<usize, ReferenceEvent>::new();
+        let mut events: Vec<ReferenceEvent> = Vec::new();
+        fn event_at(events: &mut Vec<ReferenceEvent>, pc: usize) -> &mut ReferenceEvent {
+            match events.binary_search_by_key(&pc, |event| event.pc) {
+                Ok(idx) => &mut events[idx],
+                Err(idx) => {
+                    events.insert(
+                        idx,
+                        ReferenceEvent {
+                            pc,
+                            ..ReferenceEvent::default()
+                        },
+                    );
+                    &mut events[idx]
+                }
+            }
+        }
         for draft in drafts {
             let store = draft.store.expect("finished reference site");
             let Some(target) = target_kind(bytecode, code, &draft, store) else {
@@ -189,11 +204,11 @@ impl ReferencePlan {
                 code[store],
                 Op::AppendStringLiteralLocal { .. } | Op::AppendStringLiteralGlobal { .. }
             );
-            events.entry(draft.start).or_default().starts.push(index);
+            event_at(&mut events, draft.start).starts.push(index);
             if let Some(read) = draft.read {
-                events.entry(read).or_default().read = Some(index);
+                event_at(&mut events, read).read = Some(index);
             }
-            events.entry(store).or_default().store = Some(index);
+            event_at(&mut events, store).store = Some(index);
             plan.sites.push(ReferenceSite {
                 name: draft.name,
                 start: draft.start,
@@ -205,15 +220,20 @@ impl ReferencePlan {
                 checked,
             });
         }
-        let mut consumers =
-            std::collections::BTreeMap::<usize, (Option<usize>, Option<usize>)>::new();
+        let mut consumers: Vec<(Option<usize>, Option<usize>)> = Vec::new();
         for (pc, op) in code.iter().enumerate() {
             match op {
                 Op::LoadResolvedIdentWith { object_slot, .. } => {
-                    consumers.entry(*object_slot).or_default().0 = Some(pc)
+                    if consumers.len() <= *object_slot {
+                        consumers.resize(*object_slot + 1, (None, None));
+                    }
+                    consumers[*object_slot].0 = Some(pc);
                 }
                 Op::StoreResolvedIdentWith { object_slot, .. } => {
-                    consumers.entry(*object_slot).or_default().1 = Some(pc)
+                    if consumers.len() <= *object_slot {
+                        consumers.resize(*object_slot + 1, (None, None));
+                    }
+                    consumers[*object_slot].1 = Some(pc);
                 }
                 _ => {}
             }
@@ -222,7 +242,7 @@ impl ReferencePlan {
             let Op::ResolveIdentWith { object_slot, .. } = op else {
                 continue;
             };
-            let (read, store) = consumers[object_slot];
+            let (read, store) = consumers[*object_slot];
             let end = store.or(read).expect("explicit reference has a consumer") + 1;
             if plan.explicit.len() <= *object_slot {
                 plan.explicit.resize(*object_slot + 1, None);
@@ -246,13 +266,7 @@ impl ReferencePlan {
                 )
             });
         plan.has_checked = plan.sites.iter().any(|site| site.checked);
-        plan.events = events
-            .into_iter()
-            .map(|(pc, mut event)| {
-                event.pc = pc;
-                event
-            })
-            .collect();
+        plan.events = events;
         plan
     }
 }

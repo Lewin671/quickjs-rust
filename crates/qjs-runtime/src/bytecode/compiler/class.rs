@@ -343,17 +343,14 @@ impl Compiler {
         let Some(expr) = initializer else {
             return Ok(None);
         };
-        let params = FunctionParams::positional(Vec::new());
         let inferred_name = match key {
             ClassMemberKey::Literal(name) => Some(JsString::from_lexer_wtf16(name)),
             ClassMemberKey::Private(name) => Some(JsString::from(format!("#{name}"))),
             ClassMemberKey::Computed(_) => None,
         };
-        let body = vec![Stmt::Return {
-            argument: Some(expr.clone()),
-            span: expr.span(),
-        }];
-        let local_names = collect_function_local_names(None, &params, &body, true);
+        // A field initializer thunk has no parameters or top-level var/function
+        // declarations; only its own implicit `arguments` slot exists.
+        let local_names = vec!["arguments".to_owned()];
         let mut bytecode = compile_class_field_initializer(
             class_name,
             expr,

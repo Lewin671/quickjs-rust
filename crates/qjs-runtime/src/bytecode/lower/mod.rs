@@ -454,7 +454,7 @@ pub(super) fn verify_and_lower(
         pinned[span.start] = true;
         pinned[span.end] = true;
     }
-    for &end_finally in regions.finalizer_ends.keys() {
+    for end_finally in regions.finalizer_end_pcs() {
         pinned[end_finally + 1] = true;
     }
     for site in &plan.references.sites {

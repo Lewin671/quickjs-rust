@@ -192,7 +192,8 @@ fn children(parent: &mut Bytecode, mut visit: impl FnMut(&mut Rc<Bytecode>)) {
         visit(&mut func.bytecode);
     }
     for definition in parent.reg_code.classes.iter_mut() {
-        let def = Rc::make_mut(definition);
+        let def =
+            Rc::get_mut(definition).expect("class definition is uniquely owned during compilation");
         visit(&mut def.constructor.bytecode);
         for element in &mut def.elements {
             match element {

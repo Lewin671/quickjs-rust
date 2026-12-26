@@ -46,7 +46,6 @@
 //!    write ordering inside each VM handler is enforced by handler structure
 //!    and verified differentially.
 
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::binding::ScopeId;
@@ -130,7 +129,7 @@ pub(super) struct Lowerer<'a> {
     pub(super) vstack: Vec<VirtualOp>,
     /// Active same-block `compiler_temporary` copy aliases (`ctmp -> src`).
     /// Cleared at every block reset.
-    pub(super) ctmp_aliases: HashMap<usize, CtmpAlias>,
+    pub(super) ctmp_aliases: Vec<(usize, CtmpAlias)>,
     /// `(inst_idx, reg)` when the very last emitted instruction in the current
     /// basic block was `ClearReg(reg)` and may be overwritten in place by an
     /// immediate unconditional temp write.
@@ -140,7 +139,22 @@ pub(super) struct Lowerer<'a> {
 
 impl<'a> Lowerer<'a> {
     pub(super) fn ctmp_alias(&self, slot: usize) -> Option<CtmpAlias> {
-        self.ctmp_aliases.get(&slot).copied()
+        self.ctmp_aliases
+            .iter()
+            .find(|&&(entry_slot, _)| entry_slot == slot)
+            .map(|&(_, alias)| alias)
+    }
+
+    pub(super) fn insert_ctmp_alias(&mut self, slot: usize, alias: CtmpAlias) {
+        if let Some(entry) = self
+            .ctmp_aliases
+            .iter_mut()
+            .find(|(entry_slot, _)| *entry_slot == slot)
+        {
+            entry.1 = alias;
+        } else {
+            self.ctmp_aliases.push((slot, alias));
+        }
     }
 
     pub(super) fn can_store_as_assign(&self, slot: usize, must_init: u128) -> bool {
@@ -652,7 +666,7 @@ pub(super) fn lower_with_operand_resolution(
         new_pc_scopes: Vec::with_capacity(len),
         tables: SideTables::default(),
         vstack: Vec::with_capacity(16),
-        ctmp_aliases: HashMap::new(),
+        ctmp_aliases: Vec::new(),
         last_clear_reg: None,
         pending_math_binary: Vec::new(),
     };
@@ -941,14 +955,12 @@ pub(super) fn lower_with_operand_resolution(
                             fast_local: true,
                             non_sloppy: true,
                         } if !ctmp_plan.is_slot_written_in(src_slot as usize, pc + 1, last_use) => {
-                            lowerer
-                                .ctmp_aliases
-                                .insert(slot, CtmpAlias::Local(src_slot));
+                            lowerer.insert_ctmp_alias(slot, CtmpAlias::Local(src_slot));
                             pc += 1;
                             continue;
                         }
                         VirtualOp::This { stable: true } => {
-                            lowerer.ctmp_aliases.insert(slot, CtmpAlias::This);
+                            lowerer.insert_ctmp_alias(slot, CtmpAlias::This);
                             pc += 1;
                             continue;
                         }
@@ -1170,7 +1182,7 @@ pub(super) fn lower_with_operand_resolution(
             Op::Return => {
                 let val = lowerer.vstack.pop().expect("Return value");
                 lowerer.flush_all(scope);
-                let exit = regions.exits.get(&pc).copied().unwrap_or(Exit::Direct);
+                let exit = regions.exit_at(pc).unwrap_or(Exit::Direct);
                 match val {
                     VirtualOp::Local {
                         slot,
@@ -1188,7 +1200,12 @@ pub(super) fn lower_with_operand_resolution(
             }
             Op::AbruptJump(target) if regions.positional => {
                 lowerer.flush_all(scope);
-                exits.emit_jump(&mut lowerer, regions.exits[&pc], *target, scope);
+                exits.emit_jump(
+                    &mut lowerer,
+                    regions.exit_at(pc).expect("abrupt jump exit registered"),
+                    *target,
+                    scope,
+                );
                 in_block = false;
                 pc += 1;
             }
