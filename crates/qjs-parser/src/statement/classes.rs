@@ -10,6 +10,7 @@ use crate::{ParseError, Parser, PrivateDeclKind, PrivateDeclaration, PrivateScop
 
 impl Parser {
     /// Parses a `class Name { ... }` declaration.
+    #[inline(never)]
     pub(super) fn class_declaration(&mut self) -> Result<Stmt, ParseError> {
         let start = self
             .peek()
@@ -22,10 +23,7 @@ impl Parser {
         let result = (|| {
             let name_token = self.advance();
             let TokenKind::Identifier(name) = name_token.kind else {
-                return Err(ParseError {
-                    message: "expected class name".to_owned(),
-                    span: name_token.span,
-                });
+                return Err(ParseError::new("expected class name", name_token.span));
             };
             self.validate_class_binding_name(&name, name_token.span)?;
             let heritage = self.class_heritage()?;
@@ -38,6 +36,7 @@ impl Parser {
     }
 
     /// Parses a `class` or `class Name` expression.
+    #[inline(never)]
     pub(crate) fn class_expression(&mut self, start: usize) -> Result<Expr, ParseError> {
         let previous_strict = self.strict;
         self.strict = true;
@@ -67,16 +66,16 @@ impl Parser {
 
     fn validate_class_binding_name(&self, name: &str, span: Span) -> Result<(), ParseError> {
         if matches!(name, "let" | "static" | "yield") || is_strict_reserved_word(name) {
-            return Err(ParseError {
-                message: format!("`{name}` is not allowed as a class binding name"),
+            return Err(ParseError::concat_parts(
+                &["`", &name, "` is not allowed as a class binding name"],
                 span,
-            });
+            ));
         }
         if (self.in_async || self.in_static_block) && name == "await" {
-            return Err(ParseError {
-                message: "`await` is not allowed as a class binding name here".to_owned(),
+            return Err(ParseError::new(
+                "`await` is not allowed as a class binding name here",
                 span,
-            });
+            ));
         }
         Ok(())
     }
@@ -180,10 +179,10 @@ impl Parser {
                         | (PrivateDeclKind::Setter, PrivateDeclKind::Getter)
                 );
             if !pair_allowed {
-                return Err(ParseError {
-                    message: format!("duplicate private name `#{name}`"),
+                return Err(ParseError::concat_parts(
+                    &["duplicate private name `#", &name, "`"],
                     span,
-                });
+                ));
             }
         }
         scope.declarations.push(PrivateDeclaration {
@@ -212,10 +211,10 @@ impl Parser {
                 && member.kind == MethodKind::Constructor
             {
                 if seen_constructor {
-                    return Err(ParseError {
-                        message: "a class may only have one constructor".to_owned(),
-                        span: member.span,
-                    });
+                    return Err(ParseError::new(
+                        "a class may only have one constructor",
+                        member.span,
+                    ));
                 }
                 seen_constructor = true;
             }
@@ -235,17 +234,14 @@ impl Parser {
     }
 
     fn class_element(&mut self, has_heritage: bool) -> Result<ClassElement, ParseError> {
-        let start_token = self
-            .peek()
-            .cloned()
-            .expect("parser should always have eof token");
-        let member_start = start_token.span.start;
-
-        // `static { ... }` is a static initialization block. `static` here is
-        // not the modifier-then-member form, so detect the block before the
-        // `static`-as-modifier check below.
-        let is_static_keyword = !start_token.had_escape
-            && matches!(&start_token.kind, TokenKind::Identifier(name) if name == "static");
+        let (member_start, is_static_keyword) = {
+            let start_token = self.peek().expect("parser should always have eof token");
+            (
+                start_token.span.start,
+                !start_token.had_escape
+                    && matches!(&start_token.kind, TokenKind::Identifier(name) if name == "static"),
+            )
+        };
         if is_static_keyword
             && matches!(
                 self.peek_nth(1).map(|t| &t.kind),
@@ -320,22 +316,22 @@ impl Parser {
             // `get`/`set` accessor prefix requires a method body, so a field
             // here would be a malformed accessor.
             if accessor_kind.is_some() {
-                return Err(ParseError {
-                    message: "expected `(` after accessor name".to_owned(),
-                    span: Span::new(member_start, self.previous_end()),
-                });
+                return Err(ParseError::new(
+                    "expected `(` after accessor name",
+                    Span::new(member_start, self.previous_end()),
+                ));
             }
             if is_generator {
-                return Err(ParseError {
-                    message: "generator method requires a parameter list".to_owned(),
-                    span: Span::new(member_start, self.previous_end()),
-                });
+                return Err(ParseError::new(
+                    "generator method requires a parameter list",
+                    Span::new(member_start, self.previous_end()),
+                ));
             }
             if is_async {
-                return Err(ParseError {
-                    message: "async method requires a parameter list".to_owned(),
-                    span: Span::new(member_start, self.previous_end()),
-                });
+                return Err(ParseError::new(
+                    "async method requires a parameter list",
+                    Span::new(member_start, self.previous_end()),
+                ));
             }
             return self.class_field(is_static, key, key_text.as_deref(), member_start);
         }
@@ -344,16 +340,16 @@ impl Parser {
             && accessor_kind.is_none()
             && matches!(key_text.as_deref(), Some("constructor"));
         if is_generator && is_constructor {
-            return Err(ParseError {
-                message: "class constructor may not be a generator".to_owned(),
-                span: Span::new(member_start, self.previous_end()),
-            });
+            return Err(ParseError::new(
+                "class constructor may not be a generator",
+                Span::new(member_start, self.previous_end()),
+            ));
         }
         if is_async && is_constructor {
-            return Err(ParseError {
-                message: "class constructor may not be async".to_owned(),
-                span: Span::new(member_start, self.previous_end()),
-            });
+            return Err(ParseError::new(
+                "class constructor may not be async",
+                Span::new(member_start, self.previous_end()),
+            ));
         }
 
         // Class method parameter initializers run in the method's home-object
@@ -407,19 +403,19 @@ impl Parser {
         let kind = match accessor_kind {
             Some(MethodKind::Getter) => {
                 if !params.is_empty() {
-                    return Err(ParseError {
-                        message: "getter must not have parameters".to_owned(),
-                        span: Span::new(member_start, end),
-                    });
+                    return Err(ParseError::new(
+                        "getter must not have parameters",
+                        Span::new(member_start, end),
+                    ));
                 }
                 MethodKind::Getter
             }
             Some(MethodKind::Setter) => {
                 if params.positional.len() != 1 || params.rest.is_some() {
-                    return Err(ParseError {
-                        message: "setter must have exactly one parameter".to_owned(),
-                        span: Span::new(member_start, end),
-                    });
+                    return Err(ParseError::new(
+                        "setter must have exactly one parameter",
+                        Span::new(member_start, end),
+                    ));
                 }
                 MethodKind::Setter
             }
@@ -559,10 +555,10 @@ impl Parser {
         if self.has_line_terminator_between(field_end, next.span.start) {
             return Ok(());
         }
-        Err(ParseError {
-            message: "expected `;` or newline after class field".to_owned(),
-            span: next.span,
-        })
+        Err(ParseError::new(
+            "expected `;` or newline after class field",
+            next.span,
+        ))
     }
 
     /// Reports whether the source between two byte offsets contains a line
@@ -590,19 +586,17 @@ impl Parser {
             .expect("parser should always have eof token");
         if let TokenKind::PrivateName(name) = &token.kind {
             if name == "constructor" {
-                return Err(ParseError {
-                    message: "private name `#constructor` is not allowed".to_owned(),
-                    span: token.span,
-                });
+                return Err(ParseError::new(
+                    "private name `#constructor` is not allowed",
+                    token.span,
+                ));
             }
             let name = name.clone();
             self.advance();
             return Ok((ClassMemberKey::Private(name), None));
         }
-        let name = class_member_name(&token.kind).ok_or_else(|| ParseError {
-            message: "expected class member name".to_owned(),
-            span: token.span,
-        })?;
+        let name = class_member_name(&token.kind)
+            .ok_or_else(|| ParseError::new("expected class member name", token.span))?;
         // A numeric-literal member key names the property `ToString(MV)`, so
         // `0b10() {}` defines the method `"2"`, matching object literals.
         let name = match &token.kind {
@@ -651,16 +645,16 @@ impl Parser {
             Some("constructor")
                 if !is_static && matches!(kind, MethodKind::Getter | MethodKind::Setter) =>
             {
-                return Err(ParseError {
-                    message: "class constructor may not be an accessor".to_owned(),
+                return Err(ParseError::new(
+                    "class constructor may not be an accessor",
                     span,
-                });
+                ));
             }
             Some("prototype") if is_static => {
-                return Err(ParseError {
-                    message: "classes may not have a static property named `prototype`".to_owned(),
+                return Err(ParseError::new(
+                    "classes may not have a static property named `prototype`",
                     span,
-                });
+                ));
             }
             _ => {}
         }
@@ -680,16 +674,16 @@ impl Parser {
             // `prototype` are both syntax errors; a static `constructor` field
             // is likewise forbidden.
             Some("constructor") => {
-                return Err(ParseError {
-                    message: "class fields may not be named `constructor`".to_owned(),
+                return Err(ParseError::new(
+                    "class fields may not be named `constructor`",
                     span,
-                });
+                ));
             }
             Some("prototype") if is_static => {
-                return Err(ParseError {
-                    message: "static class fields may not be named `prototype`".to_owned(),
+                return Err(ParseError::new(
+                    "static class fields may not be named `prototype`",
                     span,
-                });
+                ));
             }
             _ => {}
         }
@@ -752,12 +746,14 @@ fn validate_static_block_declarations(body: &[Stmt]) -> Result<(), ParseError> {
     for (index, (name, _)) in lexical_names.iter().enumerate() {
         for (candidate, span) in &lexical_names[index + 1..] {
             if candidate == name {
-                return Err(ParseError {
-                    message: format!(
-                        "duplicate lexical declaration `{name}` in class static block"
-                    ),
-                    span: *span,
-                });
+                return Err(ParseError::concat_parts(
+                    &[
+                        "duplicate lexical declaration `",
+                        &name,
+                        "` in class static block",
+                    ],
+                    *span,
+                ));
             }
         }
     }
@@ -765,12 +761,14 @@ fn validate_static_block_declarations(body: &[Stmt]) -> Result<(), ParseError> {
     for (lexical_name, _) in &lexical_names {
         for (var_name, span) in &var_names {
             if var_name == lexical_name {
-                return Err(ParseError {
-                    message: format!(
-                        "var declaration `{var_name}` conflicts with a lexical declaration in class static block"
-                    ),
-                    span: *span,
-                });
+                return Err(ParseError::concat_parts(
+                    &[
+                        "var declaration `",
+                        &var_name,
+                        "` conflicts with a lexical declaration in class static block",
+                    ],
+                    *span,
+                ));
             }
         }
     }
@@ -886,10 +884,10 @@ fn validate_static_block_labels(
         }
         Stmt::Labelled { label, body, span } => {
             if context.label_visible(label) {
-                return Err(ParseError {
-                    message: format!("duplicate label `{label}` in class static block"),
-                    span: *span,
-                });
+                return Err(ParseError::concat_parts(
+                    &["duplicate label `", &label, "` in class static block"],
+                    *span,
+                ));
             }
             let is_continuable_target = stmt_is_iteration(body);
             context.labels.push(StaticBlockLabel {
@@ -903,34 +901,36 @@ fn validate_static_block_labels(
         Stmt::Break { label, span } => {
             if let Some(label) = label {
                 if !context.label_visible(label) {
-                    return Err(ParseError {
-                        message: format!("undefined break label `{label}` in class static block"),
-                        span: *span,
-                    });
+                    return Err(ParseError::concat_parts(
+                        &["undefined break label `", &label, "` in class static block"],
+                        *span,
+                    ));
                 }
             } else if context.breakable_depth == 0 {
-                return Err(ParseError {
-                    message: "`break` has no target in class static block".to_owned(),
-                    span: *span,
-                });
+                return Err(ParseError::new(
+                    "`break` has no target in class static block",
+                    *span,
+                ));
             }
             Ok(())
         }
         Stmt::Continue { label, span } => {
             if let Some(label) = label {
                 if !context.label_is_continuable_target(label) {
-                    return Err(ParseError {
-                        message: format!(
-                            "undefined continue label `{label}` in class static block"
-                        ),
-                        span: *span,
-                    });
+                    return Err(ParseError::concat_parts(
+                        &[
+                            "undefined continue label `",
+                            &label,
+                            "` in class static block",
+                        ],
+                        *span,
+                    ));
                 }
             } else if context.continuable_depth == 0 {
-                return Err(ParseError {
-                    message: "`continue` has no target in class static block".to_owned(),
-                    span: *span,
-                });
+                return Err(ParseError::new(
+                    "`continue` has no target in class static block",
+                    *span,
+                ));
             }
             Ok(())
         }
@@ -953,12 +953,14 @@ fn validate_static_block_for_init(init: &Option<ForInit>) -> Result<(), ParseErr
         for (index, (name, _)) in names.iter().enumerate() {
             for (candidate, span) in &names[index + 1..] {
                 if candidate == name {
-                    return Err(ParseError {
-                        message: format!(
-                            "duplicate lexical declaration `{name}` in class static block"
-                        ),
-                        span: *span,
-                    });
+                    return Err(ParseError::concat_parts(
+                        &[
+                            "duplicate lexical declaration `",
+                            &name,
+                            "` in class static block",
+                        ],
+                        *span,
+                    ));
                 }
             }
         }
@@ -979,10 +981,7 @@ fn stmt_is_iteration(stmt: &Stmt) -> bool {
 
 fn reject_duplicate_method_parameters(params: &FunctionParams) -> Result<(), ParseError> {
     if let Some(span) = duplicate_parameter_span(params) {
-        return Err(ParseError {
-            message: "duplicate parameter name".to_owned(),
-            span,
-        });
+        return Err(ParseError::new("duplicate parameter name", span));
     }
     Ok(())
 }

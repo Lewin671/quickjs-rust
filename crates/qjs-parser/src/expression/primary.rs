@@ -30,10 +30,10 @@ impl Parser {
         match token.kind {
             TokenKind::Identifier(name) => {
                 if crate::helpers::is_reserved_identifier_name(&name) {
-                    return Err(ParseError {
-                        message: format!("`{name}` is a reserved word"),
-                        span: token.span,
-                    });
+                    return Err(ParseError::concat_parts(
+                        &["`", &name, "` is a reserved word"],
+                        token.span,
+                    ));
                 }
                 // `import`/`export` are reserved words; the bare keyword forms
                 // (`import(...)`, `import.meta`, module `import`/`export`) are
@@ -41,30 +41,29 @@ impl Parser {
                 // `import`/`export` only arrives via an escape sequence
                 // (`import`), which is an early error.
                 if name == "import" || name == "export" {
-                    return Err(ParseError {
-                        message: format!("`{name}` is a reserved word"),
-                        span: token.span,
-                    });
+                    return Err(ParseError::concat_parts(
+                        &["`", &name, "` is a reserved word"],
+                        token.span,
+                    ));
                 }
                 if (self.strict || self.in_generator) && name == "yield" {
-                    return Err(ParseError {
-                        message: "`yield` may not be used as an identifier here".to_owned(),
-                        span: token.span,
-                    });
+                    return Err(ParseError::new(
+                        "`yield` may not be used as an identifier here",
+                        token.span,
+                    ));
                 }
                 if self.in_static_block && matches!(name.as_str(), "arguments" | "await" | "yield")
                 {
-                    return Err(ParseError {
-                        message: format!("`{name}` is not allowed in a class static block"),
-                        span: token.span,
-                    });
+                    return Err(ParseError::concat_parts(
+                        &["`", &name, "` is not allowed in a class static block"],
+                        token.span,
+                    ));
                 }
                 if self.in_field_initializer && name == "arguments" {
-                    return Err(ParseError {
-                        message: "'arguments' is not allowed in a class field initializer"
-                            .to_owned(),
-                        span: token.span,
-                    });
+                    return Err(ParseError::new(
+                        "'arguments' is not allowed in a class field initializer",
+                        token.span,
+                    ));
                 }
                 Ok(Expr::Identifier {
                     name,
@@ -97,6 +96,7 @@ impl Parser {
                 }))
             }
             TokenKind::TemplateNoSubstitution(segment) => {
+                let segment = *segment;
                 self.reject_template_legacy_octal_escape(&segment.raw, token.span)?;
                 let value = self.require_template_cooked(segment.cooked, token.span)?;
                 Ok(Expr::Literal(Literal::String {
@@ -105,7 +105,7 @@ impl Parser {
                 }))
             }
             TokenKind::TemplateHead(segment) => {
-                self.with_depth(|parser| parser.template_literal(segment, token.span.start))
+                self.with_depth(|parser| parser.template_literal(*segment, token.span.start))
             }
             TokenKind::True => Ok(Expr::Literal(Literal::Boolean {
                 value: true,
@@ -122,9 +122,11 @@ impl Parser {
                 self.with_depth(|parser| parser.function_expression(token.span.start))
             }
             TokenKind::Class => self.with_depth(|parser| parser.class_expression(token.span.start)),
-            TokenKind::RegularExpression { pattern, flags } => {
-                Ok(regexp_constructor_expr(token.span, pattern, flags))
-            }
+            TokenKind::RegularExpression(regexp) => Ok(regexp_constructor_expr(
+                token.span,
+                regexp.pattern,
+                regexp.flags,
+            )),
             TokenKind::Slash => self.regexp_literal(token.span.start),
             TokenKind::LeftBracket => {
                 self.with_depth(|parser| parser.array_literal(token.span.start))
@@ -137,10 +139,7 @@ impl Parser {
                 parser.expect(&TokenKind::RightParen)?;
                 Ok(expr)
             }),
-            _ => Err(ParseError {
-                message: "expected expression".to_owned(),
-                span: token.span,
-            }),
+            _ => Err(ParseError::new("expected expression", token.span)),
         }
     }
 
@@ -148,35 +147,36 @@ impl Parser {
     /// legal context. `super.x`/`super[x]` require a method or accessor body;
     /// `super(...)` requires a derived-class constructor body. A bare `super`
     /// (not followed by `.`, `[`, or `(`) is always a syntax error.
+    #[inline(never)]
     fn super_expression(&mut self, span: Span) -> Result<Expr, ParseError> {
         match self.peek().map(|token| &token.kind) {
             Some(TokenKind::Dot | TokenKind::LeftBracket) => {
                 if !self.in_method {
-                    return Err(ParseError {
-                        message: "'super' property access is only allowed in methods".to_owned(),
+                    return Err(ParseError::new(
+                        "'super' property access is only allowed in methods",
                         span,
-                    });
+                    ));
                 }
             }
             Some(TokenKind::LeftParen) => {
                 if !self.in_derived_constructor {
-                    return Err(ParseError {
-                        message: "'super' calls are only allowed in derived class constructors"
-                            .to_owned(),
+                    return Err(ParseError::new(
+                        "'super' calls are only allowed in derived class constructors",
                         span,
-                    });
+                    ));
                 }
             }
             _ => {
-                return Err(ParseError {
-                    message: "'super' must be followed by '.', '[', or '('".to_owned(),
+                return Err(ParseError::new(
+                    "'super' must be followed by '.', '[', or '('",
                     span,
-                });
+                ));
             }
         }
         Ok(Expr::Super { span })
     }
 
+    #[inline(never)]
     fn regexp_literal(&mut self, start: usize) -> Result<Expr, ParseError> {
         let mut pattern = String::new();
         let mut previous_end = start + 1;
@@ -215,19 +215,18 @@ impl Parser {
                     pattern.push('\\');
                     let escaped = self.advance();
                     if escaped.kind == TokenKind::Eof {
-                        return Err(ParseError {
-                            message: "unterminated regular expression literal".to_owned(),
-                            span: escaped.span,
-                        });
+                        return Err(ParseError::new(
+                            "unterminated regular expression literal",
+                            escaped.span,
+                        ));
                     }
                     match escaped.kind {
                         TokenKind::Identifier(text)
                         | TokenKind::Number(text)
                         | TokenKind::String(text) => pattern.push_str(&text),
-                        kind => pattern.push_str(regexp_token_text(&kind).ok_or(ParseError {
-                            message: "unsupported regular expression escape".to_owned(),
-                            span: escaped.span,
-                        })?),
+                        kind => pattern.push_str(regexp_token_text(&kind).ok_or(
+                            ParseError::new("unsupported regular expression escape", escaped.span),
+                        )?),
                     }
                     previous_end = escaped.span.end;
                     continue;
@@ -236,20 +235,21 @@ impl Parser {
                     pattern.push_str(&text);
                 }
                 TokenKind::Eof => {
-                    return Err(ParseError {
-                        message: "unterminated regular expression literal".to_owned(),
-                        span: token.span,
-                    });
+                    return Err(ParseError::new(
+                        "unterminated regular expression literal",
+                        token.span,
+                    ));
                 }
-                kind => pattern.push_str(regexp_token_text(&kind).ok_or(ParseError {
-                    message: "unsupported regular expression literal".to_owned(),
-                    span: token.span,
-                })?),
+                kind => pattern.push_str(regexp_token_text(&kind).ok_or(ParseError::new(
+                    "unsupported regular expression literal",
+                    token.span,
+                ))?),
             }
             previous_end = token.span.end;
         }
     }
 
+    #[inline(never)]
     pub(crate) fn template_literal(
         &mut self,
         head: TemplateSegment,
@@ -263,10 +263,12 @@ impl Parser {
             let token = self.advance();
             match token.kind {
                 TokenKind::TemplateMiddle(segment) => {
+                    let segment = *segment;
                     self.reject_template_legacy_octal_escape(&segment.raw, token.span)?;
                     parts.push(self.require_template_cooked(segment.cooked, token.span)?);
                 }
                 TokenKind::TemplateTail(segment) => {
+                    let segment = *segment;
                     self.reject_template_legacy_octal_escape(&segment.raw, token.span)?;
                     parts.push(self.require_template_cooked(segment.cooked, token.span)?);
                     return Ok(Expr::Template {
@@ -276,10 +278,10 @@ impl Parser {
                     });
                 }
                 _ => {
-                    return Err(ParseError {
-                        message: "expected template literal segment".to_owned(),
-                        span: token.span,
-                    });
+                    return Err(ParseError::new(
+                        "expected template literal segment",
+                        token.span,
+                    ));
                 }
             }
         }
@@ -297,20 +299,15 @@ impl Parser {
         cooked: Option<String>,
         span: Span,
     ) -> Result<String, ParseError> {
-        cooked.ok_or_else(|| ParseError {
-            message: "invalid escape sequence in template literal".to_owned(),
-            span,
-        })
+        cooked.ok_or_else(|| ParseError::new("invalid escape sequence in template literal", span))
     }
 
+    #[inline(never)]
     pub(crate) fn finish_tagged_template_literal(&mut self, tag: Expr) -> Result<Expr, ParseError> {
-        let token = self
-            .peek()
-            .cloned()
-            .expect("parser should always have eof token");
+        let token = self.advance();
         match token.kind {
             TokenKind::TemplateNoSubstitution(segment) => {
-                self.advance();
+                let segment = *segment;
                 let span = Span::new(tag.span().start, token.span.end);
                 Ok(Expr::TaggedTemplate {
                     tag: Box::new(tag),
@@ -321,8 +318,8 @@ impl Parser {
                 })
             }
             TokenKind::TemplateHead(segment) => {
+                let segment = *segment;
                 let start = tag.span().start;
-                self.advance();
                 let mut cooked = vec![segment.cooked];
                 let mut raw = vec![segment.raw];
                 let mut expressions = Vec::new();
@@ -331,10 +328,12 @@ impl Parser {
                     let token = self.advance();
                     match token.kind {
                         TokenKind::TemplateMiddle(segment) => {
+                            let segment = *segment;
                             cooked.push(segment.cooked);
                             raw.push(segment.raw);
                         }
                         TokenKind::TemplateTail(segment) => {
+                            let segment = *segment;
                             cooked.push(segment.cooked);
                             raw.push(segment.raw);
                             return Ok(Expr::TaggedTemplate {
@@ -346,18 +345,15 @@ impl Parser {
                             });
                         }
                         _ => {
-                            return Err(ParseError {
-                                message: "expected template literal segment".to_owned(),
-                                span: token.span,
-                            });
+                            return Err(ParseError::new(
+                                "expected template literal segment",
+                                token.span,
+                            ));
                         }
                     }
                 }
             }
-            _ => Err(ParseError {
-                message: "expected template literal".to_owned(),
-                span: token.span,
-            }),
+            _ => Err(ParseError::new("expected template literal", token.span)),
         }
     }
 
@@ -365,20 +361,20 @@ impl Parser {
         if !has_legacy_octal_escape(raw) {
             return Ok(());
         }
-        Err(ParseError {
-            message: "legacy octal escape sequence is not allowed in template literals".to_owned(),
+        Err(ParseError::new(
+            "legacy octal escape sequence is not allowed in template literals",
             span,
-        })
+        ))
     }
 
     fn reject_strict_legacy_octal_escape(&self, raw: &str, span: Span) -> Result<(), ParseError> {
         if !self.strict || !has_legacy_octal_escape(raw) {
             return Ok(());
         }
-        Err(ParseError {
-            message: "legacy octal escape sequence is not allowed in strict mode".to_owned(),
+        Err(ParseError::new(
+            "legacy octal escape sequence is not allowed in strict mode",
             span,
-        })
+        ))
     }
 
     pub(crate) fn reject_strict_legacy_numeric_literal(
@@ -389,10 +385,10 @@ impl Parser {
         if !self.strict || !is_legacy_octal_or_non_octal_decimal_literal(raw) {
             return Ok(());
         }
-        Err(ParseError {
-            message: "legacy numeric literal is not allowed in strict mode".to_owned(),
+        Err(ParseError::new(
+            "legacy numeric literal is not allowed in strict mode",
             span,
-        })
+        ))
     }
 
     fn regexp_flags(&mut self) -> Option<RegexpFlags> {
@@ -408,6 +404,7 @@ impl Parser {
         Some(flags)
     }
 
+    #[inline(never)]
     fn array_literal(&mut self, start: usize) -> Result<Expr, ParseError> {
         let mut elements = Vec::new();
         if !self.at(&TokenKind::RightBracket) {

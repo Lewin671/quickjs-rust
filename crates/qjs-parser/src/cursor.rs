@@ -106,10 +106,7 @@ impl Parser {
     #[inline(never)]
     fn expected_token_error(&self, kind: &TokenKind) -> ParseError {
         let token = self.peek().expect("parser should always have eof token");
-        ParseError {
-            message: ["expected `", kind.label(), "`"].concat(),
-            span: token.span,
-        }
+        ParseError::concat_parts(&["expected `", kind.label(), "`"], token.span)
     }
 
     pub(crate) fn peek(&self) -> Option<&Token> {
@@ -141,10 +138,10 @@ impl Parser {
             let span = self
                 .peek()
                 .map_or_else(|| qjs_ast::Span::new(0, 0), |token| token.span);
-            return Err(ParseError {
-                message: "maximum parser nesting depth exceeded".to_owned(),
+            return Err(ParseError::new(
+                "maximum parser nesting depth exceeded",
                 span,
-            });
+            ));
         }
         if let Some(window) = self.external_stack_window
             && window.anchor.abs_diff(current_stack_addr()) >= window.max_bytes
@@ -153,10 +150,7 @@ impl Parser {
             let span = self
                 .peek()
                 .map_or_else(|| qjs_ast::Span::new(0, 0), |token| token.span);
-            return Err(ParseError {
-                message: crate::STACK_OVERFLOW_PARSE_MESSAGE.to_owned(),
-                span,
-            });
+            return Err(ParseError::new(crate::STACK_OVERFLOW_PARSE_MESSAGE, span));
         }
         Ok(())
     }

@@ -1,6 +1,6 @@
 use qjs_ast::Span;
 
-use crate::{LexError, TokenKind};
+use crate::{LexError, RegExpToken, TokenKind};
 
 use super::{
     Lexer,
@@ -18,37 +18,37 @@ impl Lexer<'_> {
         self.skip_line_comment_tail();
     }
 
+    #[inline]
     pub(super) fn html_open_comment(&mut self) -> bool {
-        if !self.options.html_comments
-            || self.peek() != Some('<')
-            || self.peek_nth(1) != Some('!')
-            || self.peek_nth(2) != Some('-')
-            || self.peek_nth(3) != Some('-')
-        {
+        if !self.options.html_comments || !self.source[self.cursor..].starts_with("<!--") {
             return false;
         }
-
-        self.advance();
-        self.advance();
-        self.advance();
-        self.advance();
-        self.skip_line_comment_tail();
+        self.consume_html_open_comment();
         true
     }
 
+    #[cold]
+    #[inline(never)]
+    fn consume_html_open_comment(&mut self) {
+        self.cursor += 4;
+        self.skip_line_comment_tail();
+    }
+
+    #[inline]
     pub(super) fn html_close_comment(&mut self) -> bool {
-        if !self.options.html_comments
-            || self.peek() != Some('-')
-            || self.peek_nth(1) != Some('-')
-            || self.peek_nth(2) != Some('>')
-            || !self.html_close_comment_allowed()
-        {
+        if !self.options.html_comments || !self.source[self.cursor..].starts_with("-->") {
             return false;
         }
+        self.try_consume_html_close_comment()
+    }
 
-        self.advance();
-        self.advance();
-        self.advance();
+    #[cold]
+    #[inline(never)]
+    fn try_consume_html_close_comment(&mut self) -> bool {
+        if !self.html_close_comment_allowed() {
+            return false;
+        }
+        self.cursor += 3;
         self.skip_line_comment_tail();
         true
     }
@@ -94,7 +94,7 @@ impl Lexer<'_> {
                 | TokenKind::String(_)
                 | TokenKind::TemplateNoSubstitution(_)
                 | TokenKind::TemplateTail(_)
-                | TokenKind::RegularExpression { .. }
+                | TokenKind::RegularExpression(_)
                 | TokenKind::True
                 | TokenKind::False
                 | TokenKind::Null
@@ -105,6 +105,7 @@ impl Lexer<'_> {
         )
     }
 
+    #[inline(never)]
     fn regexp_literal(&mut self, start: usize) -> Result<(), LexError> {
         let mut pattern = String::new();
         let mut escaped = false;
@@ -112,10 +113,10 @@ impl Lexer<'_> {
 
         while let Some(ch) = self.peek() {
             if is_line_terminator(ch) {
-                return Err(LexError {
-                    message: "unterminated regular expression literal".to_owned(),
-                    span: Span::new(start, self.cursor),
-                });
+                return Err(LexError::new(
+                    "unterminated regular expression literal",
+                    Span::new(start, self.cursor),
+                ));
             }
 
             if escaped {
@@ -148,11 +149,10 @@ impl Lexer<'_> {
                         self.advance();
                     }
                     let flags = self.source[flags_start..self.cursor].to_owned();
-                    self.tokens.push(crate::Token {
-                        kind: TokenKind::RegularExpression { pattern, flags },
-                        span: Span::new(start, self.cursor),
-                        had_escape: false,
-                    });
+                    self.push(
+                        TokenKind::RegularExpression(Box::new(RegExpToken { pattern, flags })),
+                        start,
+                    );
                     return Ok(());
                 }
                 _ => {
@@ -162,12 +162,13 @@ impl Lexer<'_> {
             }
         }
 
-        Err(LexError {
-            message: "unterminated regular expression literal".to_owned(),
-            span: Span::new(start, self.cursor),
-        })
+        Err(LexError::new(
+            "unterminated regular expression literal",
+            Span::new(start, self.cursor),
+        ))
     }
 
+    #[inline(never)]
     fn block_comment(&mut self, start: usize) -> Result<(), LexError> {
         while let Some(ch) = self.advance() {
             if ch == '*' && self.peek() == Some('/') {
@@ -176,10 +177,10 @@ impl Lexer<'_> {
             }
         }
 
-        Err(LexError {
-            message: "unterminated block comment".to_owned(),
-            span: Span::new(start, self.cursor),
-        })
+        Err(LexError::new(
+            "unterminated block comment",
+            Span::new(start, self.cursor),
+        ))
     }
 
     fn skip_line_comment_tail(&mut self) {

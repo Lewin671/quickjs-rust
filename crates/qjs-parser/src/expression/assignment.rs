@@ -85,16 +85,16 @@ impl Parser {
             && let qjs_ast::AssignmentTarget::Identifier { name, span, .. } = &target
         {
             if matches!(name.as_str(), "eval" | "arguments") {
-                return Err(ParseError {
-                    message: format!("`{name}` may not be assigned in strict mode"),
-                    span: *span,
-                });
+                return Err(ParseError::concat_parts(
+                    &["`", &name, "` may not be assigned in strict mode"],
+                    *span,
+                ));
             }
             if crate::statement::is_strict_reserved_word(name) {
-                return Err(ParseError {
-                    message: format!("`{name}` is a reserved word in strict mode"),
-                    span: *span,
-                });
+                return Err(ParseError::concat_parts(
+                    &["`", &name, "` is a reserved word in strict mode"],
+                    *span,
+                ));
             }
         }
 
@@ -193,22 +193,19 @@ impl Parser {
             }
             self.reject_line_terminator_before_arrow(token.span)?;
             if param == "await" {
-                return Err(ParseError {
-                    message: "`await` is not allowed as an async arrow parameter".to_owned(),
-                    span: token.span,
-                });
+                return Err(ParseError::new(
+                    "`await` is not allowed as an async arrow parameter",
+                    token.span,
+                ));
             }
             if self.strict && restricted_strict_arrow_parameter(&param) {
-                return Err(ParseError {
-                    message: "restricted arrow parameter name in strict mode".to_owned(),
-                    span: token.span,
-                });
+                return Err(ParseError::new(
+                    "restricted arrow parameter name in strict mode",
+                    token.span,
+                ));
             }
             if reserved_arrow_parameter(&param, self.strict) {
-                return Err(ParseError {
-                    message: "reserved arrow parameter name".to_owned(),
-                    span: token.span,
-                });
+                return Err(ParseError::new("reserved arrow parameter name", token.span));
             }
             FunctionParams::positional(vec![param])
         };
@@ -294,26 +291,23 @@ impl Parser {
                     unreachable!("peek checked identifier");
                 };
                 if self.strict && restricted_strict_arrow_parameter(&param) {
-                    return Err(ParseError {
-                        message: "restricted arrow parameter name in strict mode".to_owned(),
-                        span: token.span,
-                    });
+                    return Err(ParseError::new(
+                        "restricted arrow parameter name in strict mode",
+                        token.span,
+                    ));
                 }
                 if reserved_arrow_parameter(&param, self.strict) {
-                    return Err(ParseError {
-                        message: "reserved arrow parameter name".to_owned(),
-                        span: token.span,
-                    });
+                    return Err(ParseError::new("reserved arrow parameter name", token.span));
                 }
                 // `await` is reserved as a binding name inside an async function
                 // or a class static block, so `await => {}` is an early error
                 // there (the parenthesized form is already rejected through the
                 // binding-pattern path).
                 if (self.in_async || self.in_static_block) && param == "await" {
-                    return Err(ParseError {
-                        message: "`await` may not be used as an arrow parameter here".to_owned(),
-                        span: token.span,
-                    });
+                    return Err(ParseError::new(
+                        "`await` may not be used as an arrow parameter here",
+                        token.span,
+                    ));
                 }
                 Ok(Some(FunctionParams::positional(vec![param])))
             }
@@ -389,34 +383,28 @@ impl Parser {
         let params = FunctionParams::new(positional, rest);
         let named = params.named_spans();
         if let Some(span) = duplicate_arrow_parameter_span(&named) {
-            return Err(ParseError {
-                message: "duplicate arrow parameter name".to_owned(),
-                span,
-            });
+            return Err(ParseError::new("duplicate arrow parameter name", span));
         }
         if self.strict {
             for (name, span) in &named {
                 if restricted_strict_arrow_parameter(name) {
-                    return Err(ParseError {
-                        message: "restricted arrow parameter name in strict mode".to_owned(),
-                        span: *span,
-                    });
+                    return Err(ParseError::new(
+                        "restricted arrow parameter name in strict mode",
+                        *span,
+                    ));
                 }
             }
         }
         for (name, span) in &named {
             if reserved_arrow_parameter(name, self.strict) {
-                return Err(ParseError {
-                    message: "reserved arrow parameter name".to_owned(),
-                    span: *span,
-                });
+                return Err(ParseError::new("reserved arrow parameter name", *span));
             }
         }
         if self.in_generator && arrow_parameters_contain_yield(&params) {
-            return Err(ParseError {
-                message: "`yield` is not allowed in arrow parameters".to_owned(),
-                span: close_paren_span,
-            });
+            return Err(ParseError::new(
+                "`yield` is not allowed in arrow parameters",
+                close_paren_span,
+            ));
         }
         Ok(Some(params))
     }
@@ -427,10 +415,7 @@ impl Parser {
             .chars()
             .any(is_line_terminator)
         {
-            return Err(ParseError {
-                message: "line terminator before arrow".to_owned(),
-                span: arrow.span,
-            });
+            return Err(ParseError::new("line terminator before arrow", arrow.span));
         }
         Ok(())
     }
@@ -451,10 +436,10 @@ impl Parser {
 
         // A yield expression may not appear in a generator's parameter list.
         if self.in_generator_params {
-            return Err(ParseError {
-                message: "`yield` is not allowed in generator parameters".to_owned(),
-                span: yield_token.span,
-            });
+            return Err(ParseError::new(
+                "`yield` is not allowed in generator parameters",
+                yield_token.span,
+            ));
         }
 
         // `yield*` requires no line terminator between `yield` and `*`, and the
@@ -462,10 +447,10 @@ impl Parser {
         if self.at(&TokenKind::Star) {
             let star = self.peek().expect("star lookahead should be present");
             if self.has_line_terminator_between(yield_token.span.end, star.span.start) {
-                return Err(ParseError {
-                    message: "no line terminator allowed between `yield` and `*`".to_owned(),
-                    span: star.span,
-                });
+                return Err(ParseError::new(
+                    "no line terminator allowed between `yield` and `*`",
+                    star.span,
+                ));
             }
             self.advance();
             let argument = self.assignment()?;

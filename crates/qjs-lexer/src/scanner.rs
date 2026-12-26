@@ -119,19 +119,15 @@ impl<'src> Lexer<'src> {
                 _ => {
                     let start = self.cursor;
                     self.advance();
-                    return Err(LexError {
-                        message: format!("unsupported character `{ch}`"),
-                        span: Span::new(start, self.cursor),
-                    });
+                    return Err(LexError::unsupported_char(
+                        ch,
+                        Span::new(start, self.cursor),
+                    ));
                 }
             }
         }
 
-        self.tokens.push(Token {
-            kind: TokenKind::Eof,
-            span: Span::new(self.cursor, self.cursor),
-            had_escape: false,
-        });
+        self.push(TokenKind::Eof, self.cursor);
         Ok(self.tokens)
     }
 
@@ -141,11 +137,26 @@ impl<'src> Lexer<'src> {
         self.push(kind, start);
     }
 
+    #[inline(never)]
     pub(in crate::scanner) fn push(&mut self, kind: TokenKind, start: usize) {
         self.tokens.push(Token {
             kind,
             span: Span::new(start, self.cursor),
             had_escape: false,
+        });
+    }
+
+    #[inline(never)]
+    pub(in crate::scanner) fn push_with_escape(
+        &mut self,
+        kind: TokenKind,
+        start: usize,
+        had_escape: bool,
+    ) {
+        self.tokens.push(Token {
+            kind,
+            span: Span::new(start, self.cursor),
+            had_escape,
         });
     }
 

@@ -599,10 +599,10 @@ fn lexes_legacy_octal_escape_sequences() {
     );
     assert_eq!(
         lex("`\\07\\141`").unwrap()[0].kind,
-        TokenKind::TemplateNoSubstitution(TemplateSegment {
+        TokenKind::TemplateNoSubstitution(Box::new(TemplateSegment {
             cooked: None,
             raw: r"\07\141".to_owned(),
-        })
+        }))
     );
 }
 
@@ -728,11 +728,14 @@ fn preserves_sentinel_range_scalars_in_template_and_regexp_tokens() {
 
     let regexp_source = format!("/{}/u", '\u{F0000}');
     let regexp_tokens = lex(&regexp_source).expect("regexp should lex");
-    let TokenKind::RegularExpression { pattern, flags } = &regexp_tokens[0].kind else {
+    let TokenKind::RegularExpression(regexp) = &regexp_tokens[0].kind else {
         panic!("expected regexp token");
     };
-    assert_eq!(internal_string_code_units(pattern), vec![0xDB80, 0xDC00]);
-    assert_eq!(flags, "u");
+    assert_eq!(
+        internal_string_code_units(&regexp.pattern),
+        vec![0xDB80, 0xDC00]
+    );
+    assert_eq!(regexp.flags, "u");
 }
 
 #[test]
@@ -795,10 +798,10 @@ fn lexes_invalid_template_escape_sequences_with_missing_cooked_value() {
         let tokens = lex(source).expect("source should lex");
         assert_eq!(
             tokens[0].kind,
-            TokenKind::TemplateNoSubstitution(TemplateSegment {
+            TokenKind::TemplateNoSubstitution(Box::new(TemplateSegment {
                 cooked: None,
                 raw: raw.to_owned(),
-            }),
+            })),
             "unexpected template token for {source}"
         );
     }
@@ -896,11 +899,11 @@ fn rejects_bare_hash() {
     );
 }
 
-fn template_segment(cooked: &str, raw: &str) -> TemplateSegment {
-    TemplateSegment {
+fn template_segment(cooked: &str, raw: &str) -> Box<TemplateSegment> {
+    Box::new(TemplateSegment {
         cooked: Some(cooked.to_owned()),
         raw: raw.to_owned(),
-    }
+    })
 }
 
 #[test]
@@ -1002,10 +1005,10 @@ fn lexes_regexp_escaped_parens_with_spans() {
         actual,
         vec![
             (
-                TokenKind::RegularExpression {
+                TokenKind::RegularExpression(Box::new(crate::RegExpToken {
                     pattern: r#"\(\)"#.to_owned(),
                     flags: String::new(),
-                },
+                })),
                 Span::new(0, 6)
             ),
             (TokenKind::Semicolon, Span::new(6, 7)),
@@ -1025,18 +1028,18 @@ fn lexes_regexp_literal_with_escaped_slash_and_braced_unicode_escape() {
         actual,
         vec![
             (
-                TokenKind::RegularExpression {
+                TokenKind::RegularExpression(Box::new(crate::RegExpToken {
                     pattern: r#"\/"#.to_owned(),
                     flags: String::new(),
-                },
+                })),
                 Span::new(0, 4)
             ),
             (TokenKind::Plus, Span::new(5, 6)),
             (
-                TokenKind::RegularExpression {
+                TokenKind::RegularExpression(Box::new(crate::RegExpToken {
                     pattern: r#"\u{1d306}"#.to_owned(),
                     flags: "u".to_owned(),
-                },
+                })),
                 Span::new(7, 19)
             ),
             (TokenKind::Eof, Span::new(19, 19)),

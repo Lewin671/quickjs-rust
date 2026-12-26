@@ -26,6 +26,26 @@ impl ParseError {
     pub fn is_stack_overflow(&self) -> bool {
         self.message == STACK_OVERFLOW_PARSE_MESSAGE
     }
+
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn new(message: &'static str, span: Span) -> Self {
+        Self {
+            message: message.to_owned(),
+            span,
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn concat_parts(parts: &[&str], span: Span) -> Self {
+        let len = parts.iter().map(|part| part.len()).sum();
+        let mut message = String::with_capacity(len);
+        for part in parts {
+            message.push_str(part);
+        }
+        Self { message, span }
+    }
 }
 
 /// Caller-provided native stack budget window inherited from a host runtime.

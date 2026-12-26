@@ -115,22 +115,22 @@ impl Parser {
                 Some(self.assignment()?)
             } else {
                 if !matches!(binding, BindingPattern::Identifier { .. }) {
-                    return Err(ParseError {
-                        message: "destructuring declarations require an initializer".to_owned(),
-                        span: binding.span(),
-                    });
+                    return Err(ParseError::new(
+                        "destructuring declarations require an initializer",
+                        binding.span(),
+                    ));
                 }
                 if kind == VarKind::Const {
-                    return Err(ParseError {
-                        message: "const declarations require an initializer".to_owned(),
-                        span: binding.span(),
-                    });
+                    return Err(ParseError::new(
+                        "const declarations require an initializer",
+                        binding.span(),
+                    ));
                 }
                 if kind.is_using() {
-                    return Err(ParseError {
-                        message: "`using` declarations require an initializer".to_owned(),
-                        span: binding.span(),
-                    });
+                    return Err(ParseError::new(
+                        "`using` declarations require an initializer",
+                        binding.span(),
+                    ));
                 }
                 None
             };
@@ -168,10 +168,10 @@ impl Parser {
             && !matches!(self.peek(), Some(token) if matches!(token.kind, TokenKind::Identifier(_)))
         {
             let span = self.peek().map_or(Span::new(0, 0), |token| token.span);
-            return Err(ParseError {
-                message: "`using` declarations may only bind identifiers".to_owned(),
+            return Err(ParseError::new(
+                "`using` declarations may only bind identifiers",
                 span,
-            });
+            ));
         }
         self.binding_pattern()
     }
@@ -186,10 +186,7 @@ impl Parser {
 
         let token = self.advance();
         let TokenKind::Identifier(name) = token.kind else {
-            return Err(ParseError {
-                message: "expected binding identifier".to_owned(),
-                span: token.span,
-            });
+            return Err(ParseError::new("expected binding identifier", token.span));
         };
         self.validate_binding_identifier_name(&name, token.span)?;
         Ok(BindingPattern::Identifier {
@@ -207,55 +204,59 @@ impl Parser {
         span: Span,
     ) -> Result<(), ParseError> {
         if crate::helpers::is_reserved_identifier_name(name) {
-            return Err(ParseError {
-                message: format!("`{name}` is a reserved word"),
+            return Err(ParseError::concat_parts(
+                &["`", &name, "` is a reserved word"],
                 span,
-            });
+            ));
         }
         // `import` and `export` are reserved words and may not name a binding
         // (including their escaped spellings, which reach the parser as plain
         // Identifier tokens). They stay valid as property names and as the
         // `import(...)`/`import.meta` contextual forms, which never reach here.
         if matches!(name, "import" | "export") {
-            return Err(ParseError {
-                message: format!("`{name}` is a reserved word"),
+            return Err(ParseError::concat_parts(
+                &["`", &name, "` is a reserved word"],
                 span,
-            });
+            ));
         }
         // `await` may not be used as a binding identifier inside an async
         // function (parameters or local bindings). Ordinary nested functions
         // reset the async context, so `await` is a legal binding name there.
         if (self.in_async || self.in_static_block) && name == "await" {
-            return Err(ParseError {
-                message: "`await` is not allowed as a binding identifier here".to_owned(),
+            return Err(ParseError::new(
+                "`await` is not allowed as a binding identifier here",
                 span,
-            });
+            ));
         }
         // `yield` may not be used as a binding identifier inside a generator
         // (parameters or local bindings), a class static block, or anywhere in
         // strict mode. Ordinary nested functions reset the generator context,
         // so `yield` is a legal binding name there in sloppy code.
         if (self.strict || self.in_generator || self.in_static_block) && name == "yield" {
-            return Err(ParseError {
-                message: "`yield` is not allowed as a binding identifier here".to_owned(),
+            return Err(ParseError::new(
+                "`yield` is not allowed as a binding identifier here",
                 span,
-            });
+            ));
         }
         // Strict-mode reserved words (including escaped spellings such as
         // `package`) may not name a binding. The lexer keeps escaped
         // spellings as Identifier tokens, so this StringValue check is reached
         // for both plain and escaped forms.
         if self.strict && crate::statement::functions::is_strict_reserved_word(name) {
-            return Err(ParseError {
-                message: format!("`{name}` is a reserved word in strict mode"),
+            return Err(ParseError::concat_parts(
+                &["`", &name, "` is a reserved word in strict mode"],
                 span,
-            });
+            ));
         }
         if self.strict && matches!(name, "eval" | "arguments") {
-            return Err(ParseError {
-                message: format!("`{name}` cannot be used as a binding name in strict mode"),
+            return Err(ParseError::concat_parts(
+                &[
+                    "`",
+                    &name,
+                    "` cannot be used as a binding name in strict mode",
+                ],
                 span,
-            });
+            ));
         }
         Ok(())
     }
@@ -290,10 +291,10 @@ impl Parser {
             if self.match_kind(&TokenKind::DotDotDot) {
                 let pattern = self.binding_pattern()?;
                 if self.at(&TokenKind::Equal) {
-                    return Err(ParseError {
-                        message: "rest element must not have a default".to_owned(),
-                        span: pattern.span(),
-                    });
+                    return Err(ParseError::new(
+                        "rest element must not have a default",
+                        pattern.span(),
+                    ));
                 }
                 rest = Some(Box::new(pattern));
                 break;
@@ -306,10 +307,7 @@ impl Parser {
         }
         if !self.at(&TokenKind::RightBracket) {
             let token = self.peek().expect("parser should always have eof token");
-            return Err(ParseError {
-                message: "expected `RightBracket`".to_owned(),
-                span: token.span,
-            });
+            return Err(ParseError::new("expected `RightBracket`", token.span));
         }
         let end = self.advance().span.end;
         Ok(BindingPattern::Array {
@@ -327,10 +325,10 @@ impl Parser {
             if self.match_kind(&TokenKind::DotDotDot) {
                 let token = self.advance();
                 let TokenKind::Identifier(name) = token.kind else {
-                    return Err(ParseError {
-                        message: "expected rest binding identifier".to_owned(),
-                        span: token.span,
-                    });
+                    return Err(ParseError::new(
+                        "expected rest binding identifier",
+                        token.span,
+                    ));
                 };
                 self.validate_binding_identifier_name(&name, token.span)?;
                 rest = Some(Box::new(BindingPattern::Identifier {
@@ -362,10 +360,7 @@ impl Parser {
                     if let Some(key) = crate::expression::keyword_property_name(&kind) {
                         ObjectBindingPropertyKey::Literal(key.to_owned())
                     } else {
-                        return Err(ParseError {
-                            message: "expected binding property name".to_owned(),
-                            span: key_span,
-                        });
+                        return Err(ParseError::new("expected binding property name", key_span));
                     }
                 }
             };
@@ -386,10 +381,10 @@ impl Parser {
                     span: key_span,
                 }
             } else {
-                return Err(ParseError {
-                    message: "expected `:` after binding property name".to_owned(),
-                    span: key_span,
-                });
+                return Err(ParseError::new(
+                    "expected `:` after binding property name",
+                    key_span,
+                ));
             };
             let default = if self.match_kind(&TokenKind::Equal) {
                 Some(self.assignment()?)
@@ -412,10 +407,7 @@ impl Parser {
         }
         if !self.at(&TokenKind::RightBrace) {
             let token = self.peek().expect("parser should always have eof token");
-            return Err(ParseError {
-                message: "expected `RightBrace`".to_owned(),
-                span: token.span,
-            });
+            return Err(ParseError::new("expected `RightBrace`", token.span));
         }
         let end = self.advance().span.end;
         Ok(BindingPattern::Object {

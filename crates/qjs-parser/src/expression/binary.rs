@@ -19,11 +19,10 @@ impl Parser {
             if starts_with_logical_operator(&expr)
                 && !self.expression_range_is_parenthesized(left_start, operator)
             {
-                return Err(ParseError {
-                    message: "`??` cannot be mixed with `&&` or `||` without parentheses"
-                        .to_owned(),
-                    span: expr.span(),
-                });
+                return Err(ParseError::new(
+                    "`??` cannot be mixed with `&&` or `||` without parentheses",
+                    expr.span(),
+                ));
             }
 
             self.expect(&TokenKind::QuestionQuestion)?;
@@ -32,11 +31,10 @@ impl Parser {
             if starts_with_logical_operator(&right)
                 && !self.expression_range_is_parenthesized(right_start, self.cursor)
             {
-                return Err(ParseError {
-                    message: "`??` cannot be mixed with `&&` or `||` without parentheses"
-                        .to_owned(),
-                    span: right.span(),
-                });
+                return Err(ParseError::new(
+                    "`??` cannot be mixed with `&&` or `||` without parentheses",
+                    right.span(),
+                ));
             }
 
             let span = Span::new(expr.span().start, right.span().end);
@@ -144,11 +142,10 @@ impl Parser {
                 )
             });
             if is_direct_unary {
-                return Err(crate::ParseError {
-                    message: "unary expression cannot be the left operand of `**`; use parentheses"
-                        .to_owned(),
-                    span: left.span(),
-                });
+                return Err(crate::ParseError::new(
+                    "unary expression cannot be the left operand of `**`; use parentheses",
+                    left.span(),
+                ));
             }
         }
 

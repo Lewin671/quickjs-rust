@@ -35,12 +35,10 @@ impl Parser {
                     ..
                 } = stmt
                 {
-                    return Err(ParseError {
-                        message:
-                            "`using` declarations are not allowed at the top level of a script"
-                                .to_owned(),
-                        span: *span,
-                    });
+                    return Err(ParseError::new(
+                        "`using` declarations are not allowed at the top level of a script",
+                        *span,
+                    ));
                 }
             }
         }
@@ -56,13 +54,14 @@ impl Parser {
         // Any private-name reference that never resolved to an enclosing class
         // is a syntax error.
         if let Some(reference) = self.pending_private_refs.first() {
-            return Err(ParseError {
-                message: format!(
-                    "private name `#{}` is not declared in scope",
-                    reference.name
-                ),
-                span: reference.span,
-            });
+            return Err(ParseError::concat_parts(
+                &[
+                    "private name `#",
+                    &reference.name,
+                    "` is not declared in scope",
+                ],
+                reference.span,
+            ));
         }
         Ok(Script {
             body,
@@ -186,10 +185,10 @@ impl Parser {
             && matches!(self.peek_nth(1), Some(token) if token.kind == TokenKind::LeftBracket)
         {
             let token = self.peek().expect("parser should always have eof token");
-            return Err(ParseError {
-                message: "expression statements may not start with `let [`".to_owned(),
-                span: token.span,
-            });
+            return Err(ParseError::new(
+                "expression statements may not start with `let [`",
+                token.span,
+            ));
         }
 
         let expr = self.expression()?;
@@ -208,17 +207,17 @@ impl Parser {
         if self.at(&TokenKind::RightBrace) || self.at(&TokenKind::Eof) {
             return Ok(());
         }
-        let next = self
+        let next_span = self
             .peek()
             .expect("parser should always have eof token")
-            .clone();
-        if self.has_line_terminator_between(statement_end, next.span.start) {
+            .span;
+        if self.has_line_terminator_between(statement_end, next_span.start) {
             return Ok(());
         }
-        Err(ParseError {
-            message: "expected `;` or newline after statement".to_owned(),
-            span: next.span,
-        })
+        Err(ParseError::new(
+            "expected `;` or newline after statement",
+            next_span,
+        ))
     }
 
     fn let_is_declaration_start(&self, allow_line_terminator_before_identifier: bool) -> bool {
@@ -254,6 +253,7 @@ impl Parser {
             && matches!(self.peek_nth(1), Some(token) if token.kind == TokenKind::Colon)
     }
 
+    #[inline(never)]
     fn labelled_statement(&mut self) -> Result<Stmt, ParseError> {
         let label_token = self.advance();
         let TokenKind::Identifier(label) = label_token.kind else {
@@ -264,35 +264,36 @@ impl Parser {
         // the StringValue of such a token still matches a reserved word, so it
         // cannot serve as a LabelIdentifier.
         if crate::helpers::is_reserved_identifier_name(&label) {
-            return Err(ParseError {
-                message: format!("`{label}` is a reserved word"),
-                span: label_token.span,
-            });
+            return Err(ParseError::concat_parts(
+                &["`", &label, "` is a reserved word"],
+                label_token.span,
+            ));
         }
         // `await` is reserved as a LabelIdentifier inside an async function and
         // `yield` inside a generator (or in strict mode), so they may not be
         // used as labels there.
         if (self.in_async || self.in_static_block) && label == "await" {
-            return Err(ParseError {
-                message: "`await` may not be used as a label here".to_owned(),
-                span: label_token.span,
-            });
+            return Err(ParseError::new(
+                "`await` may not be used as a label here",
+                label_token.span,
+            ));
         }
         if (self.in_generator || self.strict) && label == "yield" {
-            return Err(ParseError {
-                message: "`yield` may not be used as a label here".to_owned(),
-                span: label_token.span,
-            });
+            return Err(ParseError::new(
+                "`yield` may not be used as a label here",
+                label_token.span,
+            ));
         }
         self.expect(&TokenKind::Colon)?;
         let body = self.statement()?;
         if let Some((description, span)) = control::disallowed_labelled_body(&body, self.strict) {
-            return Err(ParseError {
-                message: format!(
-                    "{description} are not allowed as the body of a labelled statement"
-                ),
+            return Err(ParseError::concat_parts(
+                &[
+                    &description,
+                    " are not allowed as the body of a labelled statement",
+                ],
                 span,
-            });
+            ));
         }
         let end = crate::helpers::stmt_end(&body);
         Ok(Stmt::Labelled {
@@ -451,10 +452,10 @@ fn validate_statement_list_declarations(
     for (index, (name, _)) in lexical_names.iter().enumerate() {
         for (candidate, span) in &lexical_names[index + 1..] {
             if candidate == name {
-                return Err(ParseError {
-                    message: format!("duplicate lexical declaration `{name}`"),
-                    span: *span,
-                });
+                return Err(ParseError::concat_parts(
+                    &["duplicate lexical declaration `", &name, "`"],
+                    *span,
+                ));
             }
         }
     }
@@ -462,12 +463,14 @@ fn validate_statement_list_declarations(
     for (lexical_name, _) in &lexical_names {
         for (var_name, span) in &var_names {
             if var_name == lexical_name {
-                return Err(ParseError {
-                    message: format!(
-                        "declaration `{var_name}` conflicts with a lexical declaration"
-                    ),
-                    span: *span,
-                });
+                return Err(ParseError::concat_parts(
+                    &[
+                        "declaration `",
+                        &var_name,
+                        "` conflicts with a lexical declaration",
+                    ],
+                    *span,
+                ));
             }
         }
     }
@@ -480,10 +483,10 @@ fn validate_statement_list_declarations(
         for (index, (name, _)) in block_function_names.iter().enumerate() {
             for (candidate, span) in &block_function_names[index + 1..] {
                 if candidate == name {
-                    return Err(ParseError {
-                        message: format!("duplicate lexical declaration `{name}`"),
-                        span: *span,
-                    });
+                    return Err(ParseError::concat_parts(
+                        &["duplicate lexical declaration `", &name, "`"],
+                        *span,
+                    ));
                 }
             }
         }
@@ -498,12 +501,14 @@ fn validate_statement_list_declarations(
         let conflicts_with_var =
             is_block && var_names.iter().any(|(name, _)| name == function_name);
         if conflicts_with_lexical || conflicts_with_var {
-            return Err(ParseError {
-                message: format!(
-                    "declaration `{function_name}` conflicts with a lexical declaration"
-                ),
-                span: *span,
-            });
+            return Err(ParseError::concat_parts(
+                &[
+                    "declaration `",
+                    &function_name,
+                    "` conflicts with a lexical declaration",
+                ],
+                *span,
+            ));
         }
     }
 
@@ -683,10 +688,10 @@ fn validate_statement_labels(stmt: &Stmt, context: &mut LabelContext) -> Result<
                 .iter()
                 .any(|candidate| candidate == label)
             {
-                return Err(ParseError {
-                    message: format!("duplicate label `{label}`"),
-                    span: *span,
-                });
+                return Err(ParseError::concat_parts(
+                    &["duplicate label `", &label, "`"],
+                    *span,
+                ));
             }
             context.break_labels.push(label.clone());
             let is_continue_target = statement_is_iteration_target(body);
@@ -708,16 +713,13 @@ fn validate_statement_labels(stmt: &Stmt, context: &mut LabelContext) -> Result<
             .iter()
             .any(|candidate| candidate == label) =>
         {
-            return Err(ParseError {
-                message: format!("undefined break label `{label}`"),
-                span: *span,
-            });
+            return Err(ParseError::concat_parts(
+                &["undefined break label `", &label, "`"],
+                *span,
+            ));
         }
         Stmt::Break { label: None, span } if context.breakable_depth == 0 => {
-            return Err(ParseError {
-                message: "`break` has no target".to_owned(),
-                span: *span,
-            });
+            return Err(ParseError::new("`break` has no target", *span));
         }
         Stmt::Continue { label, span } => match label {
             Some(label)
@@ -726,16 +728,13 @@ fn validate_statement_labels(stmt: &Stmt, context: &mut LabelContext) -> Result<
                     .iter()
                     .any(|candidate| candidate == label) =>
             {
-                return Err(ParseError {
-                    message: format!("undefined continue label `{label}`"),
-                    span: *span,
-                });
+                return Err(ParseError::concat_parts(
+                    &["undefined continue label `", &label, "`"],
+                    *span,
+                ));
             }
             None if context.loop_depth == 0 => {
-                return Err(ParseError {
-                    message: "`continue` has no target".to_owned(),
-                    span: *span,
-                });
+                return Err(ParseError::new("`continue` has no target", *span));
             }
             _ => {}
         },

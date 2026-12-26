@@ -1,5 +1,3 @@
-use std::collections::HashSet;
-
 use qjs_ast::{
     DEFAULT_EXPORT_BINDING, DefaultExport, ExportDecl, ExportSpecifier, Expr, ImportAttributes,
     ImportDecl, ImportSpecifier, ModuleDecl, ModuleExportName, Span, Stmt,
@@ -112,10 +110,10 @@ impl Parser {
             self.named_import_clause(specifiers)?;
         } else {
             let token = self.peek().expect("parser should always have eof token");
-            return Err(ParseError {
-                message: "expected `*` or `{` in import clause".to_owned(),
-                span: token.span,
-            });
+            return Err(ParseError::new(
+                "expected `*` or `{` in import clause",
+                token.span,
+            ));
         }
         Ok(())
     }
@@ -142,10 +140,10 @@ impl Parser {
                 self.binding_name()?
             } else {
                 let ModuleExportName::Identifier(name) = &imported.0 else {
-                    return Err(ParseError {
-                        message: "a string-named import requires `as`".to_owned(),
-                        span: imported.1,
-                    });
+                    return Err(ParseError::new(
+                        "a string-named import requires `as`",
+                        imported.1,
+                    ));
                 };
                 self.check_binding_identifier(name, imported.1)?;
                 (name.clone(), imported.1)
@@ -214,10 +212,10 @@ impl Parser {
         // `export var/let/const/function/class ...`.
         let declaration = self.statement()?;
         if !is_exportable_declaration(&declaration) {
-            return Err(ParseError {
-                message: "`export` expects a declaration, `{...}`, `*`, or `default`".to_owned(),
-                span: Span::new(start, crate::helpers::stmt_end(&declaration)),
-            });
+            return Err(ParseError::new(
+                "`export` expects a declaration, `{...}`, `*`, or `default`",
+                Span::new(start, crate::helpers::stmt_end(&declaration)),
+            ));
         }
         let end = crate::helpers::stmt_end(&declaration);
         Ok(ExportDecl::Declaration {
@@ -323,10 +321,10 @@ impl Parser {
             TokenKind::Identifier(name) => Ok((ModuleExportName::Identifier(name), token.span)),
             TokenKind::String(value) => {
                 if !is_well_formed_module_export_name(&value) {
-                    return Err(ParseError {
-                        message: "module export name string must be well-formed Unicode".to_owned(),
-                        span: token.span,
-                    });
+                    return Err(ParseError::new(
+                        "module export name string must be well-formed Unicode",
+                        token.span,
+                    ));
                 }
                 Ok((ModuleExportName::String(value), token.span))
             }
@@ -334,10 +332,10 @@ impl Parser {
                 if let Some(name) = crate::expression::keyword_property_name(&kind) {
                     Ok((ModuleExportName::Identifier(name.to_owned()), token.span))
                 } else {
-                    Err(ParseError {
-                        message: "expected an import/export name".to_owned(),
-                        span: token.span,
-                    })
+                    Err(ParseError::new(
+                        "expected an import/export name",
+                        token.span,
+                    ))
                 }
             }
         }
@@ -347,10 +345,7 @@ impl Parser {
     fn binding_name(&mut self) -> Result<(String, Span), ParseError> {
         let token = self.advance();
         let TokenKind::Identifier(name) = token.kind else {
-            return Err(ParseError {
-                message: "expected a binding identifier".to_owned(),
-                span: token.span,
-            });
+            return Err(ParseError::new("expected a binding identifier", token.span));
         };
         self.check_binding_identifier(&name, token.span)?;
         Ok((name, token.span))
@@ -361,10 +356,10 @@ impl Parser {
             Ok(())
         } else {
             let token = self.peek().expect("parser should always have eof token");
-            Err(ParseError {
-                message: format!("expected `{keyword}`"),
-                span: token.span,
-            })
+            Err(ParseError::concat_parts(
+                &["expected `", &keyword, "`"],
+                token.span,
+            ))
         }
     }
 
@@ -383,10 +378,7 @@ impl Parser {
     fn expect_string_literal(&mut self) -> Result<StringLiteral, ParseError> {
         self.try_string_literal().ok_or_else(|| {
             let token = self.peek().expect("parser should always have eof token");
-            ParseError {
-                message: "expected a module specifier string".to_owned(),
-                span: token.span,
-            }
+            ParseError::new("expected a module specifier string", token.span)
         })
     }
 
@@ -420,10 +412,10 @@ impl Parser {
         if self.has_line_terminator_between(declaration_end, next.span.start) {
             return Ok(());
         }
-        Err(ParseError {
-            message: "expected `;` or newline after module declaration".to_owned(),
-            span: next.span,
-        })
+        Err(ParseError::new(
+            "expected `;` or newline after module declaration",
+            next.span,
+        ))
     }
 
     fn consume_import_attributes(&mut self) -> Result<(ImportAttributes, bool), ParseError> {
@@ -439,21 +431,19 @@ impl Parser {
             return Ok((ImportAttributes::default(), true));
         }
         let mut module_type = None;
-        let mut keys = HashSet::new();
+        let mut keys: Vec<String> = Vec::new();
         loop {
             let key = self.attribute_key()?;
-            if !keys.insert(key.clone()) {
+            if keys.iter().any(|existing| existing == &key) {
                 let span = self.previous_span();
-                return Err(ParseError {
-                    message: "duplicate import attribute key".to_owned(),
-                    span,
-                });
+                return Err(ParseError::new("duplicate import attribute key", span));
             }
             self.expect(&TokenKind::Colon)?;
             let value = self.expect_string_literal()?;
             if key == "type" {
                 module_type = Some(value.value);
             }
+            keys.push(key);
             if self.match_kind(&TokenKind::Comma) {
                 if self.match_kind(&TokenKind::RightBrace) {
                     break;
@@ -471,10 +461,10 @@ impl Parser {
         match token.kind {
             TokenKind::Identifier(name) if !token.had_escape => Ok(name),
             TokenKind::String(value) => Ok(value),
-            _ => Err(ParseError {
-                message: "expected an import attribute key".to_owned(),
-                span: token.span,
-            }),
+            _ => Err(ParseError::new(
+                "expected an import attribute key",
+                token.span,
+            )),
         }
     }
 
@@ -506,10 +496,10 @@ fn validate_import_bound_names(specifiers: &[ImportSpecifier]) -> Result<(), Par
     for specifier in specifiers {
         let (local, span) = import_local_name_and_span(specifier);
         if names.contains(&local) {
-            return Err(ParseError {
-                message: format!("duplicate import binding `{local}`"),
+            return Err(ParseError::concat_parts(
+                &["duplicate import binding `", &local, "`"],
                 span,
-            });
+            ));
         }
         names.push(local);
     }
@@ -541,10 +531,10 @@ fn validate_module_exported_names(body: &[Stmt]) -> Result<(), ParseError> {
     for (index, (name, _)) in exported_names.iter().enumerate() {
         for (candidate, span) in &exported_names[index + 1..] {
             if candidate == name {
-                return Err(ParseError {
-                    message: format!("duplicate exported name `{name}`"),
-                    span: *span,
-                });
+                return Err(ParseError::concat_parts(
+                    &["duplicate exported name `", &name, "`"],
+                    *span,
+                ));
             }
         }
     }
@@ -586,22 +576,23 @@ fn validate_module_local_export_bindings(body: &[Stmt]) -> Result<(), ParseError
         };
         for specifier in specifiers {
             if matches!(specifier.local, ModuleExportName::String(_)) {
-                return Err(ParseError {
-                    message: "local export binding must be an identifier".to_owned(),
-                    span: specifier.span,
-                });
+                return Err(ParseError::new(
+                    "local export binding must be an identifier",
+                    specifier.span,
+                ));
             }
             if !declared_names
                 .iter()
                 .any(|name| name == specifier.local.as_str())
             {
-                return Err(ParseError {
-                    message: format!(
-                        "exported binding `{}` is not declared in this module",
-                        specifier.local.as_str()
-                    ),
-                    span: specifier.span,
-                });
+                return Err(ParseError::concat_parts(
+                    &[
+                        "exported binding `",
+                        &specifier.local.as_str(),
+                        "` is not declared in this module",
+                    ],
+                    specifier.span,
+                ));
             }
         }
     }
@@ -701,10 +692,10 @@ fn validate_module_top_level_declarations(body: &[Stmt]) -> Result<(), ParseErro
     for (index, (name, _)) in lexical_names.iter().enumerate() {
         for (candidate, span) in &lexical_names[index + 1..] {
             if candidate == name {
-                return Err(ParseError {
-                    message: format!("duplicate lexical declaration `{name}`"),
-                    span: *span,
-                });
+                return Err(ParseError::concat_parts(
+                    &["duplicate lexical declaration `", &name, "`"],
+                    *span,
+                ));
             }
         }
     }
@@ -712,12 +703,14 @@ fn validate_module_top_level_declarations(body: &[Stmt]) -> Result<(), ParseErro
     for (lexical_name, _) in &lexical_names {
         for (var_name, span) in &var_names {
             if var_name == lexical_name {
-                return Err(ParseError {
-                    message: format!(
-                        "declaration `{var_name}` conflicts with a lexical declaration"
-                    ),
-                    span: *span,
-                });
+                return Err(ParseError::concat_parts(
+                    &[
+                        "declaration `",
+                        &var_name,
+                        "` conflicts with a lexical declaration",
+                    ],
+                    *span,
+                ));
             }
         }
     }
@@ -727,18 +720,22 @@ fn validate_module_top_level_declarations(body: &[Stmt]) -> Result<(), ParseErro
             .iter()
             .any(|(candidate, _)| candidate == name)
         {
-            return Err(ParseError {
-                message: format!("duplicate lexical declaration `{name}`"),
-                span: *span,
-            });
+            return Err(ParseError::concat_parts(
+                &["duplicate lexical declaration `", &name, "`"],
+                *span,
+            ));
         }
         if lexical_names.iter().any(|(candidate, _)| candidate == name)
             || var_names.iter().any(|(candidate, _)| candidate == name)
         {
-            return Err(ParseError {
-                message: format!("declaration `{name}` conflicts with a lexical declaration"),
-                span: *span,
-            });
+            return Err(ParseError::concat_parts(
+                &[
+                    "declaration `",
+                    &name,
+                    "` conflicts with a lexical declaration",
+                ],
+                *span,
+            ));
         }
     }
     Ok(())

@@ -44,13 +44,12 @@ impl Parser {
 
             if self.at_template_literal() {
                 if chain_is_optional {
-                    return Err(ParseError {
-                        message: "template literal cannot appear in an optional chain".to_owned(),
-                        span: self
-                            .peek()
+                    return Err(ParseError::new(
+                        "template literal cannot appear in an optional chain",
+                        self.peek()
                             .expect("parser should always have eof token")
                             .span,
-                    });
+                    ));
                 }
                 expr = self.finish_tagged_template_literal(expr)?;
                 continue;
@@ -134,10 +133,10 @@ impl Parser {
         let property_token = self.advance();
         if let TokenKind::PrivateName(name) = &property_token.kind {
             if matches!(&object, Expr::Super { .. }) {
-                return Err(ParseError {
-                    message: "private names are not valid on `super` property access".to_owned(),
-                    span: Span::new(object.span().start, property_token.span.end),
-                });
+                return Err(ParseError::new(
+                    "private names are not valid on `super` property access",
+                    Span::new(object.span().start, property_token.span.end),
+                ));
             }
             let name = name.clone();
             self.note_private_reference(&name, property_token.span);
@@ -149,10 +148,10 @@ impl Parser {
             });
         }
         let Some(name) = property_name(property_token.kind) else {
-            return Err(ParseError {
-                message: "expected property name".to_owned(),
-                span: property_token.span,
-            });
+            return Err(ParseError::new(
+                "expected property name",
+                property_token.span,
+            ));
         };
         let span = Span::new(object.span().start, property_token.span.end);
         Ok(Expr::Member {
@@ -213,10 +212,10 @@ impl Parser {
         let property_token = self.advance();
         if let TokenKind::PrivateName(name) = &property_token.kind {
             if matches!(&object, Expr::Super { .. }) {
-                return Err(ParseError {
-                    message: "private names are not valid on `super` property access".to_owned(),
-                    span: Span::new(object.span().start, property_token.span.end),
-                });
+                return Err(ParseError::new(
+                    "private names are not valid on `super` property access",
+                    Span::new(object.span().start, property_token.span.end),
+                ));
             }
             let name = name.clone();
             self.note_private_reference(&name, property_token.span);
@@ -229,10 +228,10 @@ impl Parser {
         }
 
         let Some(name) = property_name(property_token.kind) else {
-            return Err(ParseError {
-                message: "expected optional property name".to_owned(),
-                span: property_token.span,
-            });
+            return Err(ParseError::new(
+                "expected optional property name",
+                property_token.span,
+            ));
         };
         let span = Span::new(object.span().start, property_token.span.end);
         Ok(Expr::OptionalMember {

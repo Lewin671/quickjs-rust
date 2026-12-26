@@ -29,15 +29,15 @@ pub enum TokenKind {
     /// String literal value.
     String(String),
     /// Template literal without substitutions.
-    TemplateNoSubstitution(TemplateSegment),
+    TemplateNoSubstitution(Box<TemplateSegment>),
     /// Template literal head before the first substitution.
-    TemplateHead(TemplateSegment),
+    TemplateHead(Box<TemplateSegment>),
     /// Template literal middle segment between substitutions.
-    TemplateMiddle(TemplateSegment),
+    TemplateMiddle(Box<TemplateSegment>),
     /// Template literal tail after the last substitution.
-    TemplateTail(TemplateSegment),
+    TemplateTail(Box<TemplateSegment>),
     /// Regular expression literal raw pattern and flags.
-    RegularExpression { pattern: String, flags: String },
+    RegularExpression(Box<RegExpToken>),
     /// `true`.
     True,
     /// `false`.
@@ -240,7 +240,7 @@ impl TokenKind {
             | Self::TemplateHead(_)
             | Self::TemplateMiddle(_)
             | Self::TemplateTail(_) => "template literal",
-            Self::RegularExpression { .. } => "regular expression",
+            Self::RegularExpression(_) => "regular expression",
             Self::True => "true",
             Self::False => "false",
             Self::Null => "null",
@@ -338,6 +338,15 @@ impl TokenKind {
     }
 }
 
+/// Raw pattern and flags for a regular expression literal token.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RegExpToken {
+    /// Raw pattern source between the delimiting slashes.
+    pub pattern: String,
+    /// Flags suffix immediately following the closing slash.
+    pub flags: String,
+}
+
 /// Cooked and raw text for a template literal segment.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TemplateSegment {
@@ -347,3 +356,9 @@ pub struct TemplateSegment {
     /// Raw template value.
     pub raw: String,
 }
+
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(std::mem::size_of::<TokenKind>() <= 32);
+    assert!(std::mem::size_of::<Token>() <= 56);
+};

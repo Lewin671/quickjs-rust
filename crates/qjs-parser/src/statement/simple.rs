@@ -11,16 +11,16 @@ impl Parser {
             .span
             .start;
         if self.in_static_block {
-            return Err(ParseError {
-                message: "`return` is not allowed in a class static block".to_owned(),
-                span: Span::new(start, start + "return".len()),
-            });
+            return Err(ParseError::new(
+                "`return` is not allowed in a class static block",
+                Span::new(start, start + "return".len()),
+            ));
         }
         if !self.allow_return {
-            return Err(ParseError {
-                message: "`return` is only allowed inside functions".to_owned(),
-                span: Span::new(start, start + "return".len()),
-            });
+            return Err(ParseError::new(
+                "`return` is only allowed inside functions",
+                Span::new(start, start + "return".len()),
+            ));
         }
         let return_token_end = self
             .peek()
@@ -66,10 +66,10 @@ impl Parser {
         self.expect(&TokenKind::Throw)?;
         let next_start = self.peek().map(|t| t.span.start).unwrap_or(throw_end);
         if self.has_line_terminator_between(throw_end, next_start) {
-            return Err(ParseError {
-                message: "no line terminator allowed after `throw`".to_owned(),
-                span: Span::new(start, throw_end),
-            });
+            return Err(ParseError::new(
+                "no line terminator allowed after `throw`",
+                Span::new(start, throw_end),
+            ));
         }
         let argument = if self.at(&TokenKind::Semicolon)
             || self.at(&TokenKind::RightBrace)

@@ -17,10 +17,7 @@ impl Parser {
         let is_generator = self.match_kind(&TokenKind::Star);
         let name_token = self.advance();
         let TokenKind::Identifier(name) = name_token.kind else {
-            return Err(ParseError {
-                message: "expected function name".to_owned(),
-                span: name_token.span,
-            });
+            return Err(ParseError::new("expected function name", name_token.span));
         };
         // The BindingIdentifier of a function declaration is checked against the
         // *enclosing* Yield/Await context and strict mode, not against whether
@@ -84,10 +81,10 @@ impl Parser {
         if function_token.kind == TokenKind::Function
             && !self.has_line_terminator_between(async_token.span.end, function_token.span.start)
         {
-            return Some(ParseError {
-                message: "`async` function keyword must not contain escape sequences".to_owned(),
-                span: async_token.span,
-            });
+            return Some(ParseError::new(
+                "`async` function keyword must not contain escape sequences",
+                async_token.span,
+            ));
         }
         None
     }
@@ -128,18 +125,16 @@ impl Parser {
             // its own name, so `await`/`yield` are checked against the inner
             // generator/async context as well as the enclosing one.
             if is_generator && name == "yield" {
-                return Err(ParseError {
-                    message: "function expression may not be named `yield` in a generator"
-                        .to_owned(),
-                    span: token.span,
-                });
+                return Err(ParseError::new(
+                    "function expression may not be named `yield` in a generator",
+                    token.span,
+                ));
             }
             if is_async && name == "await" {
-                return Err(ParseError {
-                    message: "function expression may not be named `await` in an async function"
-                        .to_owned(),
-                    span: token.span,
-                });
+                return Err(ParseError::new(
+                    "function expression may not be named `await` in an async function",
+                    token.span,
+                ));
             }
             // The name binding lives inside the function expression, so the
             // enclosing Yield/Await/static-block context does not apply to it
@@ -264,10 +259,10 @@ impl Parser {
                 if self.match_kind(&TokenKind::DotDotDot) {
                     let pattern = self.binding_pattern()?;
                     if self.at(&TokenKind::Equal) {
-                        return Err(ParseError {
-                            message: "rest parameter must not have a default".to_owned(),
-                            span: pattern.span(),
-                        });
+                        return Err(ParseError::new(
+                            "rest parameter must not have a default",
+                            pattern.span(),
+                        ));
                     }
                     rest = Some(pattern);
                     break;
@@ -286,10 +281,7 @@ impl Parser {
         if !params.is_simple()
             && let Some(span) = duplicate_parameter_span(&params)
         {
-            return Err(ParseError {
-                message: "duplicate parameter name".to_owned(),
-                span,
-            });
+            return Err(ParseError::new("duplicate parameter name", span));
         }
         Ok(params)
     }
@@ -327,34 +319,38 @@ impl Parser {
         span: Span,
     ) -> Result<(), ParseError> {
         if crate::helpers::is_reserved_identifier_name(name) {
-            return Err(ParseError {
-                message: format!("`{name}` is a reserved word"),
+            return Err(ParseError::concat_parts(
+                &["`", &name, "` is a reserved word"],
                 span,
-            });
+            ));
         }
         if self.strict && matches!(name, "eval" | "arguments") {
-            return Err(ParseError {
-                message: format!("`{name}` may not be used as a binding name in strict mode"),
+            return Err(ParseError::concat_parts(
+                &[
+                    "`",
+                    &name,
+                    "` may not be used as a binding name in strict mode",
+                ],
                 span,
-            });
+            ));
         }
         if (self.strict || self.in_generator) && name == "yield" {
-            return Err(ParseError {
-                message: "`yield` may not be used as a binding name here".to_owned(),
+            return Err(ParseError::new(
+                "`yield` may not be used as a binding name here",
                 span,
-            });
+            ));
         }
         if (self.in_async || self.in_static_block) && name == "await" {
-            return Err(ParseError {
-                message: "`await` may not be used as a binding name here".to_owned(),
+            return Err(ParseError::new(
+                "`await` may not be used as a binding name here",
                 span,
-            });
+            ));
         }
         if self.strict && is_strict_reserved_word(name) {
-            return Err(ParseError {
-                message: format!("`{name}` is a reserved word in strict mode"),
+            return Err(ParseError::concat_parts(
+                &["`", &name, "` is a reserved word in strict mode"],
                 span,
-            });
+            ));
         }
         Ok(())
     }
@@ -367,26 +363,23 @@ impl Parser {
     ) -> Result<(), ParseError> {
         let strict_body = body_has_strict_directive(body);
         if !params.is_simple() && strict_body {
-            return Err(ParseError {
-                message: "strict directive not allowed with non-simple parameters".to_owned(),
-                span: Span::new(span_start, span_start),
-            });
+            return Err(ParseError::new(
+                "strict directive not allowed with non-simple parameters",
+                Span::new(span_start, span_start),
+            ));
         }
         if (self.strict || strict_body)
             && let Some(span) = duplicate_parameter_span(params)
         {
-            return Err(ParseError {
-                message: "duplicate parameter name".to_owned(),
-                span,
-            });
+            return Err(ParseError::new("duplicate parameter name", span));
         }
         if self.strict || strict_body {
             for (name, span) in params.named_spans() {
                 if matches!(name.as_str(), "eval" | "arguments") {
-                    return Err(ParseError {
-                        message: "restricted parameter name in strict mode".to_owned(),
+                    return Err(ParseError::new(
+                        "restricted parameter name in strict mode",
                         span,
-                    });
+                    ));
                 }
             }
         }
@@ -396,12 +389,14 @@ impl Parser {
         let lexical_names = body_lexically_declared_names(body);
         for (name, span) in params.named_spans() {
             if lexical_names.contains(&name) {
-                return Err(ParseError {
-                    message: format!(
-                        "parameter `{name}` conflicts with a lexical declaration in the body"
-                    ),
+                return Err(ParseError::concat_parts(
+                    &[
+                        "parameter `",
+                        &name,
+                        "` conflicts with a lexical declaration in the body",
+                    ],
                     span,
-                });
+                ));
             }
         }
         Ok(())
@@ -417,10 +412,14 @@ fn reject_strict_function_name(
     span_start: usize,
 ) -> Result<(), crate::ParseError> {
     if matches!(name, "eval" | "arguments") && body_has_strict_directive(body) {
-        return Err(crate::ParseError {
-            message: format!("`{name}` may not be used as a function name in strict mode"),
-            span: qjs_ast::Span::new(span_start, span_start),
-        });
+        return Err(crate::ParseError::concat_parts(
+            &[
+                "`",
+                &name,
+                "` may not be used as a function name in strict mode",
+            ],
+            qjs_ast::Span::new(span_start, span_start),
+        ));
     }
     Ok(())
 }

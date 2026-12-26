@@ -100,10 +100,14 @@ impl Parser {
             && let AssignmentTarget::Identifier { name, span, .. } = &target
             && matches!(name.as_str(), "eval" | "arguments")
         {
-            return Err(ParseError {
-                message: format!("`{name}` may not be a destructuring target in strict mode"),
-                span: *span,
-            });
+            return Err(ParseError::concat_parts(
+                &[
+                    "`",
+                    &name,
+                    "` may not be a destructuring target in strict mode",
+                ],
+                *span,
+            ));
         }
         Ok(target)
     }
@@ -120,10 +124,10 @@ impl Parser {
             if self.match_kind(&TokenKind::DotDotDot) {
                 let target = self.assignment_pattern()?;
                 if self.at(&TokenKind::Equal) {
-                    return Err(ParseError {
-                        message: "rest element must not have a default".to_owned(),
-                        span: target.span(),
-                    });
+                    return Err(ParseError::new(
+                        "rest element must not have a default",
+                        target.span(),
+                    ));
                 }
                 rest = Some(Box::new(target));
                 break;
@@ -190,10 +194,10 @@ impl Parser {
                 kind => keyword_property_name(&kind)
                     .map(str::to_owned)
                     .map(AssignmentTargetPropertyKey::Literal)
-                    .ok_or(ParseError {
-                        message: "expected assignment property name".to_owned(),
-                        span: key_span,
-                    })?,
+                    .ok_or(ParseError::new(
+                        "expected assignment property name",
+                        key_span,
+                    ))?,
             };
 
             let target = if self.match_kind(&TokenKind::Colon) {
@@ -210,10 +214,10 @@ impl Parser {
                     parenthesized: false,
                 }
             } else {
-                return Err(ParseError {
-                    message: "expected `:` after assignment property name".to_owned(),
-                    span: key_span,
-                });
+                return Err(ParseError::new(
+                    "expected `:` after assignment property name",
+                    key_span,
+                ));
             };
             let default = if self.match_kind(&TokenKind::Equal) {
                 Some(self.assignment()?)
@@ -249,28 +253,32 @@ impl Parser {
     ) -> Result<(), ParseError> {
         if crate::helpers::is_reserved_identifier_name(name) || matches!(name, "export" | "import")
         {
-            return Err(ParseError {
-                message: format!("`{name}` is a reserved word"),
+            return Err(ParseError::concat_parts(
+                &["`", &name, "` is a reserved word"],
                 span,
-            });
+            ));
         }
         if (self.strict || self.in_generator) && name == "yield" {
-            return Err(ParseError {
-                message: "`yield` may not be used as an identifier here".to_owned(),
+            return Err(ParseError::new(
+                "`yield` may not be used as an identifier here",
                 span,
-            });
+            ));
         }
         if self.strict && matches!(name, "eval" | "arguments") {
-            return Err(ParseError {
-                message: format!("`{name}` may not be a destructuring target in strict mode"),
+            return Err(ParseError::concat_parts(
+                &[
+                    "`",
+                    &name,
+                    "` may not be a destructuring target in strict mode",
+                ],
                 span,
-            });
+            ));
         }
         if self.strict && (name == "let" || is_strict_assignment_reserved_word(name)) {
-            return Err(ParseError {
-                message: format!("`{name}` is a reserved word in strict mode"),
+            return Err(ParseError::concat_parts(
+                &["`", &name, "` is a reserved word in strict mode"],
                 span,
-            });
+            ));
         }
         Ok(())
     }

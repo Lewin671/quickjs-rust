@@ -19,10 +19,10 @@ impl Parser {
         // there again.
         if self.in_async && matches!(&token.kind, TokenKind::Identifier(name) if name == "await") {
             if token.had_escape {
-                return Err(ParseError {
-                    message: "`await` keyword may not contain escapes".to_owned(),
-                    span: token.span,
-                });
+                return Err(ParseError::new(
+                    "`await` keyword may not contain escapes",
+                    token.span,
+                ));
             }
             return self.with_depth(|parser| parser.await_expression(token.span));
         }
@@ -33,12 +33,14 @@ impl Parser {
             if self.strict {
                 if let AssignmentTarget::Identifier { name, span, .. } = &target {
                     if matches!(name.as_str(), "eval" | "arguments") {
-                        return Err(ParseError {
-                            message: format!(
-                                "`{name}` may not be an assignment target in strict mode"
-                            ),
-                            span: *span,
-                        });
+                        return Err(ParseError::concat_parts(
+                            &[
+                                "`",
+                                &name,
+                                "` may not be an assignment target in strict mode",
+                            ],
+                            *span,
+                        ));
                     }
                 }
             }
@@ -76,10 +78,10 @@ impl Parser {
             )
         {
             let import_token = self.peek_nth(1).expect("checked import token").clone();
-            return Err(ParseError {
-                message: "`import` must be followed by `(` or `.` after `typeof`".to_owned(),
-                span: import_token.span,
-            });
+            return Err(ParseError::new(
+                "`import` must be followed by `(` or `.` after `typeof`",
+                import_token.span,
+            ));
         }
         self.advance();
         let argument = self.with_depth(Self::unary)?;
@@ -92,17 +94,17 @@ impl Parser {
                     ..
                 }
             ) {
-                return Err(ParseError {
-                    message: "cannot delete a private member".to_owned(),
-                    span: Span::new(token.span.start, argument.span().end),
-                });
+                return Err(ParseError::new(
+                    "cannot delete a private member",
+                    Span::new(token.span.start, argument.span().end),
+                ));
             }
             // In strict mode, `delete identifier` is a SyntaxError.
             if self.strict && matches!(&argument, Expr::Identifier { .. }) {
-                return Err(ParseError {
-                    message: "cannot delete an unqualified identifier in strict mode".to_owned(),
-                    span: Span::new(token.span.start, argument.span().end),
-                });
+                return Err(ParseError::new(
+                    "cannot delete an unqualified identifier in strict mode",
+                    Span::new(token.span.start, argument.span().end),
+                ));
             }
         }
         let span = Span::new(token.span.start, argument.span().end);
@@ -118,10 +120,10 @@ impl Parser {
     fn await_expression(&mut self, await_span: Span) -> Result<Expr, ParseError> {
         // `await` is an early error in an async function's parameter list.
         if self.in_async_params {
-            return Err(ParseError {
-                message: "`await` is not allowed in async function parameters".to_owned(),
-                span: await_span,
-            });
+            return Err(ParseError::new(
+                "`await` is not allowed in async function parameters",
+                await_span,
+            ));
         }
         self.advance();
         let argument = self.unary()?;
@@ -151,10 +153,14 @@ impl Parser {
         if self.strict {
             if let AssignmentTarget::Identifier { name, span, .. } = &target {
                 if matches!(name.as_str(), "eval" | "arguments") {
-                    return Err(ParseError {
-                        message: format!("`{name}` may not be an assignment target in strict mode"),
-                        span: *span,
-                    });
+                    return Err(ParseError::concat_parts(
+                        &[
+                            "`",
+                            &name,
+                            "` may not be an assignment target in strict mode",
+                        ],
+                        *span,
+                    ));
                 }
             }
         }
@@ -171,13 +177,15 @@ impl Parser {
     fn private_in_expression(&mut self, name: String, span: Span) -> Result<Expr, ParseError> {
         self.advance();
         if !self.in_allowed() || !self.at(&TokenKind::In) {
-            return Err(ParseError {
-                message: format!(
-                    "private name `#{name}` is only valid on the left of `in` or as a member \
-                     access"
-                ),
+            return Err(ParseError::concat_parts(
+                &[
+                    "private name `#",
+                    &name,
+                    "` is only valid on the left of `in` or as a member \
+                     access",
+                ],
                 span,
-            });
+            ));
         }
         self.note_private_reference(&name, span);
         self.expect(&TokenKind::In)?;
@@ -188,12 +196,14 @@ impl Parser {
         if let Some(token) = self.peek()
             && let TokenKind::PrivateName(rhs) = &token.kind
         {
-            return Err(ParseError {
-                message: format!(
-                    "private name `#{rhs}` is only valid on the left of `in` or as a member access"
-                ),
-                span: token.span,
-            });
+            return Err(ParseError::concat_parts(
+                &[
+                    "private name `#",
+                    &rhs,
+                    "` is only valid on the left of `in` or as a member access",
+                ],
+                token.span,
+            ));
         }
         let object = self.shift_expression()?;
         let full = Span::new(span.start, object.span().end);
@@ -211,16 +221,16 @@ impl Parser {
             if !matches!(&property.kind, TokenKind::Identifier(name) if name == "target")
                 || property.had_escape
             {
-                return Err(ParseError {
-                    message: "only `new.target` is a valid `new.` meta-property".to_owned(),
-                    span: property.span,
-                });
+                return Err(ParseError::new(
+                    "only `new.target` is a valid `new.` meta-property",
+                    property.span,
+                ));
             }
             if !self.in_function {
-                return Err(ParseError {
-                    message: "`new.target` is only allowed inside functions".to_owned(),
-                    span: Span::new(start, property.span.end),
-                });
+                return Err(ParseError::new(
+                    "`new.target` is only allowed inside functions",
+                    Span::new(start, property.span.end),
+                ));
             }
             // `new.target` is a MetaProperty, i.e. a MemberExpression head, so
             // it can be followed by member access, calls, and optional chains
@@ -235,10 +245,10 @@ impl Parser {
             && matches!(self.peek().map(|token| &token.kind), Some(TokenKind::Identifier(name)) if name == "await")
         {
             let await_span = self.peek().expect("checked await token").span;
-            return Err(ParseError {
-                message: "`await` is not a valid direct `new` operand".to_owned(),
-                span: await_span,
-            });
+            return Err(ParseError::new(
+                "`await` is not a valid direct `new` operand",
+                await_span,
+            ));
         }
         // `new NewExpression`: the operand of `new` may itself be a `new`
         // expression (`new new X`), which recurses rather than parsing as a
@@ -258,10 +268,10 @@ impl Parser {
         // reaches runtime. `import.meta` is a valid NewExpression operand and
         // fails later because the meta object is not a constructor.
         if matches!(callee, Expr::ImportCall { .. }) && !callee_parenthesized {
-            return Err(ParseError {
-                message: "`import` is not a valid `new` operand".to_owned(),
-                span: callee.span(),
-            });
+            return Err(ParseError::new(
+                "`import` is not a valid `new` operand",
+                callee.span(),
+            ));
         }
         let mut expr = if self.match_kind(&TokenKind::LeftParen) {
             let mut call = self.finish_call(callee)?;

@@ -270,10 +270,7 @@ pub(crate) fn assignment_target(
                 span,
             })
         }
-        other => Err(ParseError {
-            message: "invalid assignment target".to_owned(),
-            span: other.span(),
-        }),
+        other => Err(ParseError::new("invalid assignment target", other.span())),
     }
 }
 

@@ -109,10 +109,10 @@ impl Parser {
                 && matches!(&key, ObjectPropertyKey::Literal(name) if name == "__proto__");
             if is_proto_setter {
                 if *seen_proto_setter {
-                    return Err(ParseError {
-                        message: "duplicate __proto__ property in object literal".to_owned(),
-                        span: key_span,
-                    });
+                    return Err(ParseError::new(
+                        "duplicate __proto__ property in object literal",
+                        key_span,
+                    ));
                 }
                 *seen_proto_setter = true;
             }
@@ -144,10 +144,10 @@ impl Parser {
         let key_span = key_token.span;
         let (key, _) = self.object_property_key(key_token)?;
         if is_async && !is_generator && !self.at(&TokenKind::LeftParen) {
-            return Err(ParseError {
-                message: "expected `(` after async method name".to_owned(),
-                span: key_span,
-            });
+            return Err(ParseError::new(
+                "expected `(` after async method name",
+                key_span,
+            ));
         }
         let value = self.parse_object_method(
             start,
@@ -215,10 +215,7 @@ impl Parser {
                 if let Some(name) = keyword_property_name(&kind) {
                     Ok((ObjectPropertyKey::Literal(name.to_owned()), None))
                 } else {
-                    Err(ParseError {
-                        message: "expected property name".to_owned(),
-                        span: key_token.span,
-                    })
+                    Err(ParseError::new("expected property name", key_token.span))
                 }
             }
         }
@@ -236,28 +233,28 @@ impl Parser {
         span: Span,
     ) -> Result<(), ParseError> {
         if (self.strict || self.in_generator) && name == "yield" {
-            return Err(ParseError {
-                message: "`yield` may not be used as an identifier here".to_owned(),
+            return Err(ParseError::new(
+                "`yield` may not be used as an identifier here",
                 span,
-            });
+            ));
         }
         if self.strict && crate::statement::is_strict_reserved_word(name) {
-            return Err(ParseError {
-                message: format!("`{name}` is a reserved word in strict mode"),
+            return Err(ParseError::concat_parts(
+                &["`", &name, "` is a reserved word in strict mode"],
                 span,
-            });
+            ));
         }
         if (self.in_async || self.in_static_block) && name == "await" {
-            return Err(ParseError {
-                message: format!("`{name}` is not allowed as an identifier here"),
+            return Err(ParseError::concat_parts(
+                &["`", &name, "` is not allowed as an identifier here"],
                 span,
-            });
+            ));
         }
         if self.in_static_block && matches!(name, "arguments" | "yield") {
-            return Err(ParseError {
-                message: format!("`{name}` is not allowed in a class static block"),
+            return Err(ParseError::concat_parts(
+                &["`", &name, "` is not allowed in a class static block"],
                 span,
-            });
+            ));
         }
         Ok(())
     }
@@ -294,13 +291,13 @@ impl Parser {
             return Ok((value, false));
         }
 
-        Err(ParseError {
-            message: "expected `:` after property name".to_owned(),
-            span: match key {
+        Err(ParseError::new(
+            "expected `:` after property name",
+            match key {
                 ObjectPropertyKey::Literal(_) => key_span,
                 ObjectPropertyKey::Computed(expr) => expr.span(),
             },
-        })
+        ))
     }
 
     fn parse_object_method(
@@ -333,18 +330,18 @@ impl Parser {
                 match kind {
                     ObjectMethodKind::Getter => {
                         if !params.is_empty() {
-                            return Err(ParseError {
-                                message: "getter must not have parameters".to_owned(),
-                                span: key_span,
-                            });
+                            return Err(ParseError::new(
+                                "getter must not have parameters",
+                                key_span,
+                            ));
                         }
                     }
                     ObjectMethodKind::Setter => {
                         if params.positional.len() != 1 || params.rest.is_some() {
-                            return Err(ParseError {
-                                message: "setter must have exactly one parameter".to_owned(),
-                                span: key_span,
-                            });
+                            return Err(ParseError::new(
+                                "setter must have exactly one parameter",
+                                key_span,
+                            ));
                         }
                         reject_duplicate_method_parameters(&params)?;
                     }
@@ -437,10 +434,7 @@ fn token_starts_async_method_name(kind: &TokenKind) -> bool {
 
 fn reject_duplicate_method_parameters(params: &qjs_ast::FunctionParams) -> Result<(), ParseError> {
     if let Some(span) = crate::statement::duplicate_parameter_span(params) {
-        return Err(ParseError {
-            message: "duplicate parameter name".to_owned(),
-            span,
-        });
+        return Err(ParseError::new("duplicate parameter name", span));
     }
     Ok(())
 }

@@ -1,6 +1,6 @@
 use qjs_ast::Span;
 
-use crate::{LexError, TemplateSegment, Token, TokenKind};
+use crate::{LexError, TemplateSegment, TokenKind};
 
 use super::{
     Lexer, TemplateState,
@@ -57,11 +57,7 @@ impl Lexer<'_> {
             Some(value) => TokenKind::Identifier(value),
             None => identifier_or_keyword(&self.source[start..self.cursor]),
         };
-        self.tokens.push(Token {
-            kind,
-            span: Span::new(start, self.cursor),
-            had_escape,
-        });
+        self.push_with_escape(kind, start, had_escape);
         Ok(())
     }
 
@@ -90,11 +86,10 @@ impl Lexer<'_> {
                         is_identifier_continue(code_point)
                     };
                     if !valid {
-                        return Err(LexError {
-                            message: "escaped code point is not a valid identifier character"
-                                .to_owned(),
-                            span: Span::new(escape_start, self.cursor),
-                        });
+                        return Err(LexError::new(
+                            "escaped code point is not a valid identifier character",
+                            Span::new(escape_start, self.cursor),
+                        ));
                     }
                     buffer.push(code_point);
                 }
@@ -120,6 +115,8 @@ impl Lexer<'_> {
     /// a lone surrogate is invalid here (it cannot name an identifier
     /// character), so this rejects `D800..=DFFF` rather than producing the
     /// surrogate sentinel.
+    #[cold]
+    #[inline(never)]
     fn identifier_unicode_escape(&mut self, escape_start: usize) -> Result<char, LexError> {
         let value = if self.peek() == Some('{') {
             self.advance();
@@ -148,11 +145,13 @@ impl Lexer<'_> {
         char::from_u32(value).ok_or_else(|| self.invalid_identifier_escape(escape_start))
     }
 
+    #[cold]
+    #[inline(never)]
     fn invalid_identifier_escape(&self, escape_start: usize) -> LexError {
-        LexError {
-            message: "invalid Unicode escape sequence in identifier".to_owned(),
-            span: Span::new(escape_start, self.cursor),
-        }
+        LexError::new(
+            "invalid Unicode escape sequence in identifier",
+            Span::new(escape_start, self.cursor),
+        )
     }
 
     pub(super) fn private_name(&mut self) -> Result<(), LexError> {
@@ -163,18 +162,14 @@ impl Lexer<'_> {
         let starts_private_name = matches!(self.peek(), Some(ch) if is_identifier_start(ch))
             || (self.peek() == Some('\\') && self.peek_nth(1) == Some('u'));
         if !starts_private_name {
-            return Err(LexError {
-                message: "`#` must be followed by a private name identifier".to_owned(),
-                span: Span::new(start, self.cursor),
-            });
+            return Err(LexError::new(
+                "`#` must be followed by a private name identifier",
+                Span::new(start, self.cursor),
+            ));
         }
         let (decoded, had_escape) = self.identifier_name_from(name_start)?;
         let name = decoded.unwrap_or_else(|| self.source[name_start..self.cursor].to_owned());
-        self.tokens.push(Token {
-            kind: TokenKind::PrivateName(name),
-            span: Span::new(start, self.cursor),
-            had_escape,
-        });
+        self.push_with_escape(TokenKind::PrivateName(name), start, had_escape);
         Ok(())
     }
 
@@ -191,32 +186,30 @@ impl Lexer<'_> {
                 }
                 let digits = &self.source[digits_start..self.cursor];
                 if digits.is_empty() {
-                    return Err(LexError {
-                        message: "expected digits after numeric literal prefix".to_owned(),
-                        span: Span::new(start, self.cursor),
-                    });
+                    return Err(LexError::new(
+                        "expected digits after numeric literal prefix",
+                        Span::new(start, self.cursor),
+                    ));
                 }
                 validate_numeric_separators(digits, start + 2, radix)?;
                 if self.peek() == Some('n') {
                     self.advance();
-                    self.tokens.push(Token {
-                        kind: TokenKind::BigInt(self.source[start..self.cursor - 1].to_owned()),
-                        span: Span::new(start, self.cursor),
-                        had_escape: false,
-                    });
+                    self.push(
+                        TokenKind::BigInt(self.source[start..self.cursor - 1].to_owned()),
+                        start,
+                    );
                     return Ok(());
                 }
                 if matches!(self.peek(), Some(ch) if is_identifier_continue(ch)) {
-                    return Err(LexError {
-                        message: "invalid digit in numeric literal".to_owned(),
-                        span: Span::new(start, self.cursor + self.peek().map_or(0, char::len_utf8)),
-                    });
+                    return Err(LexError::new(
+                        "invalid digit in numeric literal",
+                        Span::new(start, self.cursor + self.peek().map_or(0, char::len_utf8)),
+                    ));
                 }
-                self.tokens.push(Token {
-                    kind: TokenKind::Number(self.source[start..self.cursor].to_owned()),
-                    span: Span::new(start, self.cursor),
-                    had_escape: false,
-                });
+                self.push(
+                    TokenKind::Number(self.source[start..self.cursor].to_owned()),
+                    start,
+                );
                 return Ok(());
             }
         }
@@ -228,11 +221,7 @@ impl Lexer<'_> {
             let digits = &self.source[start..self.cursor];
             validate_decimal_bigint_literal(digits, start)?;
             self.advance();
-            self.tokens.push(Token {
-                kind: TokenKind::BigInt(digits.to_owned()),
-                span: Span::new(start, self.cursor),
-                had_escape: false,
-            });
+            self.push(TokenKind::BigInt(digits.to_owned()), start);
             return Ok(());
         }
         validate_decimal_number_integer_part(&self.source[start..self.cursor], start)?;
@@ -249,11 +238,10 @@ impl Lexer<'_> {
         }
         self.exponent_part(start)?;
         self.reject_identifier_continue_after_number(start)?;
-        self.tokens.push(Token {
-            kind: TokenKind::Number(self.source[start..self.cursor].to_owned()),
-            span: Span::new(start, self.cursor),
-            had_escape: false,
-        });
+        self.push(
+            TokenKind::Number(self.source[start..self.cursor].to_owned()),
+            start,
+        );
         Ok(())
     }
 
@@ -267,11 +255,10 @@ impl Lexer<'_> {
         validate_numeric_separators(&self.source[digits_start..self.cursor], digits_start, 10)?;
         self.exponent_part(start)?;
         self.reject_identifier_continue_after_number(start)?;
-        self.tokens.push(Token {
-            kind: TokenKind::Number(self.source[start..self.cursor].to_owned()),
-            span: Span::new(start, self.cursor),
-            had_escape: false,
-        });
+        self.push(
+            TokenKind::Number(self.source[start..self.cursor].to_owned()),
+            start,
+        );
         Ok(())
     }
 
@@ -297,10 +284,10 @@ impl Lexer<'_> {
             self.advance();
         }
         if self.cursor == digits_start {
-            return Err(LexError {
-                message: "expected digits in numeric literal exponent".to_owned(),
-                span: Span::new(start, self.cursor),
-            });
+            return Err(LexError::new(
+                "expected digits in numeric literal exponent",
+                Span::new(start, self.cursor),
+            ));
         }
         validate_numeric_separators(&self.source[digits_start..self.cursor], digits_start, 10)?;
         Ok(())
@@ -310,10 +297,10 @@ impl Lexer<'_> {
         if matches!(self.peek(), Some(ch) if is_identifier_continue(ch))
             || (self.peek() == Some('\\') && self.peek_nth(1) == Some('u'))
         {
-            return Err(LexError {
-                message: "invalid identifier after numeric literal".to_owned(),
-                span: Span::new(start, self.cursor + self.peek().map_or(0, char::len_utf8)),
-            });
+            return Err(LexError::new(
+                "invalid identifier after numeric literal",
+                Span::new(start, self.cursor + self.peek().map_or(0, char::len_utf8)),
+            ));
         }
         Ok(())
     }
@@ -325,11 +312,7 @@ impl Lexer<'_> {
         while let Some(ch) = self.peek() {
             if ch == quote {
                 self.advance();
-                self.tokens.push(Token {
-                    kind: TokenKind::String(value),
-                    span: Span::new(start, self.cursor),
-                    had_escape: false,
-                });
+                self.push(TokenKind::String(value), start);
                 return Ok(());
             }
             if ch == '\\' {
@@ -339,19 +322,19 @@ impl Lexer<'_> {
                 continue;
             }
             if matches!(ch, '\n' | '\r') {
-                return Err(LexError {
-                    message: "unterminated string literal".to_owned(),
-                    span: Span::new(start, self.cursor),
-                });
+                return Err(LexError::new(
+                    "unterminated string literal",
+                    Span::new(start, self.cursor),
+                ));
             }
             self.push_source_character(&mut value, ch);
             self.advance();
         }
 
-        Err(LexError {
-            message: "unterminated string literal".to_owned(),
-            span: Span::new(start, self.cursor),
-        })
+        Err(LexError::new(
+            "unterminated string literal",
+            Span::new(start, self.cursor),
+        ))
     }
 
     pub(super) fn template_literal(&mut self) -> Result<(), LexError> {
@@ -362,6 +345,7 @@ impl Lexer<'_> {
         self.scan_template_segment(false)
     }
 
+    #[inline(never)]
     fn scan_template_segment(&mut self, is_head: bool) -> Result<(), LexError> {
         let start = self.cursor;
         self.advance();
@@ -370,35 +354,27 @@ impl Lexer<'_> {
         while let Some(ch) = self.peek() {
             if ch == '`' {
                 self.advance();
-                let segment = TemplateSegment { cooked: value, raw };
+                let segment = Box::new(TemplateSegment { cooked: value, raw });
                 let kind = if is_head {
                     TokenKind::TemplateNoSubstitution(segment)
                 } else {
                     self.template_stack.pop();
                     TokenKind::TemplateTail(segment)
                 };
-                self.tokens.push(Token {
-                    kind,
-                    span: Span::new(start, self.cursor),
-                    had_escape: false,
-                });
+                self.push(kind, start);
                 return Ok(());
             }
             if ch == '$' && self.peek_nth(1) == Some('{') {
                 self.advance();
                 self.advance();
-                let segment = TemplateSegment { cooked: value, raw };
+                let segment = Box::new(TemplateSegment { cooked: value, raw });
                 let kind = if is_head {
                     self.template_stack.push(TemplateState { brace_depth: 0 });
                     TokenKind::TemplateHead(segment)
                 } else {
                     TokenKind::TemplateMiddle(segment)
                 };
-                self.tokens.push(Token {
-                    kind,
-                    span: Span::new(start, self.cursor),
-                    had_escape: false,
-                });
+                self.push(kind, start);
                 return Ok(());
             }
             if ch == '\\' {
@@ -428,10 +404,10 @@ impl Lexer<'_> {
             self.advance();
         }
 
-        Err(LexError {
-            message: "unterminated template literal".to_owned(),
-            span: Span::new(start, self.cursor),
-        })
+        Err(LexError::new(
+            "unterminated template literal",
+            Span::new(start, self.cursor),
+        ))
     }
 
     fn template_line_continuation(&mut self, raw: &mut String) -> bool {
@@ -480,10 +456,10 @@ impl Lexer<'_> {
     ) -> Result<Option<StringCharacter>, LexError> {
         self.advance();
         let Some(ch) = self.advance() else {
-            return Err(LexError {
-                message: "unterminated escape sequence".to_owned(),
-                span: Span::new(literal_start, self.cursor),
-            });
+            return Err(LexError::new(
+                "unterminated escape sequence",
+                Span::new(literal_start, self.cursor),
+            ));
         };
 
         let escaped = match ch {
@@ -504,9 +480,11 @@ impl Lexer<'_> {
                 let value = self.scan_legacy_octal_value(ch);
                 match mode {
                     EscapeMode::String => {
-                        let ch = char::from_u32(value).ok_or_else(|| LexError {
-                            message: "invalid legacy octal escape sequence".to_owned(),
-                            span: Span::new(literal_start, self.cursor),
+                        let ch = char::from_u32(value).ok_or_else(|| {
+                            LexError::new(
+                                "invalid legacy octal escape sequence",
+                                Span::new(literal_start, self.cursor),
+                            )
                         })?;
                         Some(StringCharacter::Scalar(ch))
                     }
@@ -567,22 +545,26 @@ impl Lexer<'_> {
             match mode {
                 EscapeMode::String => {
                     if self.cursor == digits_start || self.peek() != Some('}') {
-                        return Err(LexError {
-                            message: "invalid unicode escape sequence".to_owned(),
-                            span: Span::new(literal_start, self.cursor),
-                        });
+                        return Err(LexError::new(
+                            "invalid unicode escape sequence",
+                            Span::new(literal_start, self.cursor),
+                        ));
                     }
                     let value = u32::from_str_radix(&self.source[digits_start..self.cursor], 16)
-                        .map_err(|_| LexError {
-                            message: "invalid unicode escape sequence".to_owned(),
-                            span: Span::new(literal_start, self.cursor),
+                        .map_err(|_| {
+                            LexError::new(
+                                "invalid unicode escape sequence",
+                                Span::new(literal_start, self.cursor),
+                            )
                         })?;
                     self.advance();
                     return StringCharacter::from_code_point(value)
                         .map(Some)
-                        .ok_or_else(|| LexError {
-                            message: "invalid unicode escape sequence".to_owned(),
-                            span: Span::new(literal_start, self.cursor),
+                        .ok_or_else(|| {
+                            LexError::new(
+                                "invalid unicode escape sequence",
+                                Span::new(literal_start, self.cursor),
+                            )
                         });
                 }
                 EscapeMode::Template => {
@@ -617,10 +599,10 @@ impl Lexer<'_> {
                 }
                 other => match mode {
                     EscapeMode::String => {
-                        return Err(LexError {
-                            message: "invalid escape sequence".to_owned(),
-                            span: Span::new(literal_start, self.cursor),
-                        });
+                        return Err(LexError::new(
+                            "invalid escape sequence",
+                            Span::new(literal_start, self.cursor),
+                        ));
                     }
                     EscapeMode::Template => {
                         if matches!(other, Some(ch) if !Self::template_escape_boundary(ch)) {
@@ -637,10 +619,10 @@ impl Lexer<'_> {
         match (mode, parsed) {
             (_, Some(ch)) => Ok(Some(ch)),
             (EscapeMode::Template, None) => Ok(None),
-            (EscapeMode::String, None) => Err(LexError {
-                message: "invalid escape sequence".to_owned(),
-                span: Span::new(literal_start, self.cursor),
-            }),
+            (EscapeMode::String, None) => Err(LexError::new(
+                "invalid escape sequence",
+                Span::new(literal_start, self.cursor),
+            )),
         }
     }
 
@@ -652,10 +634,10 @@ impl Lexer<'_> {
 fn validate_decimal_bigint_literal(digits: &str, start: usize) -> Result<(), LexError> {
     validate_numeric_separators(digits, start, 10)?;
     if digits.len() > 1 && digits.starts_with('0') {
-        return Err(LexError {
-            message: "invalid BigInt literal with leading zero".to_owned(),
-            span: Span::new(start, start + digits.len()),
-        });
+        return Err(LexError::new(
+            "invalid BigInt literal with leading zero",
+            Span::new(start, start + digits.len()),
+        ));
     }
     Ok(())
 }
@@ -682,10 +664,10 @@ fn validate_numeric_separators(digits: &str, start: usize, radix: u32) -> Result
             continue;
         }
         if !is_digit_for_radix(ch, radix) {
-            return Err(LexError {
-                message: "invalid digit in numeric literal".to_owned(),
-                span: Span::new(start + offset, start + offset + ch.len_utf8()),
-            });
+            return Err(LexError::new(
+                "invalid digit in numeric literal",
+                Span::new(start + offset, start + offset + ch.len_utf8()),
+            ));
         }
         previous_separator = false;
     }
@@ -695,11 +677,13 @@ fn validate_numeric_separators(digits: &str, start: usize, radix: u32) -> Result
     Ok(())
 }
 
+#[cold]
+#[inline(never)]
 fn invalid_numeric_separator(position: usize) -> LexError {
-    LexError {
-        message: "invalid numeric separator".to_owned(),
-        span: Span::new(position, position + 1),
-    }
+    LexError::new(
+        "invalid numeric separator",
+        Span::new(position, position + 1),
+    )
 }
 
 fn is_digit_for_radix(ch: char, radix: u32) -> bool {

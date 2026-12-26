@@ -45,41 +45,46 @@ fn validate_catch_parameter(param: &BindingPattern, body: &[Stmt]) -> Result<(),
     for (index, (name, _)) in bound.iter().enumerate() {
         for (candidate, span) in &bound[index + 1..] {
             if candidate == name {
-                return Err(ParseError {
-                    message: format!("duplicate catch parameter binding `{name}`"),
-                    span: *span,
-                });
+                return Err(ParseError::concat_parts(
+                    &["duplicate catch parameter binding `", &name, "`"],
+                    *span,
+                ));
             }
         }
     }
 
-    let block_lexical: Vec<(String, Span)> = body
-        .iter()
-        .flat_map(|stmt| match stmt {
+    let mut block_lexical: Vec<(String, Span)> = Vec::new();
+    for stmt in body {
+        match stmt {
             Stmt::ClassDecl { name, span, .. } | Stmt::FunctionDecl { name, span, .. } => {
-                vec![(name.clone(), *span)]
+                block_lexical.push((name.clone(), *span));
             }
             Stmt::VarDecl {
                 kind: VarKind::Let | VarKind::Const | VarKind::Using | VarKind::AwaitUsing,
                 declarations,
                 ..
-            } => declarations
-                .iter()
-                .flat_map(|declarator| declarator.binding.named_spans())
-                .collect(),
-            _ => Vec::new(),
-        })
-        .collect();
+            } => {
+                for declarator in declarations {
+                    block_lexical.extend(declarator.binding.named_spans());
+                }
+            }
+            _ => {}
+        }
+    }
 
     for (name, _) in &bound {
         if let Some((_, span)) = block_lexical
             .iter()
             .find(|(candidate, _)| candidate == name)
         {
-            return Err(ParseError {
-                message: format!("catch parameter `{name}` conflicts with a lexical declaration"),
-                span: *span,
-            });
+            return Err(ParseError::concat_parts(
+                &[
+                    "catch parameter `",
+                    &name,
+                    "` conflicts with a lexical declaration",
+                ],
+                *span,
+            ));
         }
     }
     Ok(())
@@ -156,99 +161,133 @@ pub(super) fn disallowed_labelled_body(stmt: &Stmt, strict: bool) -> Option<(&'s
 
 fn check_iteration_body(stmt: &Stmt, context: &str) -> Result<(), ParseError> {
     if let Some((description, span)) = disallowed_iteration_body(stmt) {
-        return Err(ParseError {
-            message: format!("{description} are not allowed as the body of {context}"),
+        return Err(ParseError::concat_parts(
+            &[&description, " are not allowed as the body of ", &context],
             span,
-        });
+        ));
     }
     Ok(())
 }
 
+fn collect_binding_names<'a>(pattern: &'a BindingPattern, out: &mut Vec<&'a str>) {
+    match pattern {
+        BindingPattern::Identifier { name, .. } => out.push(name.as_str()),
+        BindingPattern::Array { elements, rest, .. } => {
+            for elem in elements.iter().flatten() {
+                collect_binding_names(&elem.binding, out);
+            }
+            if let Some(rest) = rest {
+                collect_binding_names(rest, out);
+            }
+        }
+        BindingPattern::Object {
+            properties, rest, ..
+        } => {
+            for prop in properties {
+                collect_binding_names(&prop.binding, out);
+            }
+            if let Some(rest) = rest {
+                collect_binding_names(rest, out);
+            }
+        }
+    }
+}
+
 fn validate_switch_lexical_names(cases: &[SwitchCase], strict: bool) -> Result<(), ParseError> {
-    use std::collections::HashMap;
-    let mut lexical: HashMap<String, Span> = HashMap::new();
-    let mut var_names: HashMap<String, Span> = HashMap::new();
-    let mut sloppy_fns: HashMap<String, Span> = HashMap::new();
+    let mut lexical: Vec<&str> = Vec::new();
+    let mut var_names: Vec<&str> = Vec::new();
+    let mut sloppy_fns: Vec<&str> = Vec::new();
+    let mut tmp: Vec<&str> = Vec::new();
+
     for case in cases {
         for stmt in &case.consequent {
-            for (name, span) in lexical_names_of(stmt, strict) {
-                if lexical.contains_key(&name) {
-                    return Err(ParseError {
-                        message: format!("duplicate lexical declaration '{name}'"),
-                        span,
-                    });
+            tmp.clear();
+            let (kind, span) = match stmt {
+                Stmt::ClassDecl { name, span, .. } => {
+                    tmp.push(name.as_str());
+                    (0u8, *span)
                 }
-                if var_names.contains_key(&name) || sloppy_fns.contains_key(&name) {
-                    return Err(ParseError {
-                        message: format!("'{name}' conflicts with lexical declaration"),
-                        span,
-                    });
-                }
-                lexical.insert(name, span);
-            }
-            for (name, span) in var_names_of(stmt) {
-                if lexical.contains_key(&name) || sloppy_fns.contains_key(&name) {
-                    return Err(ParseError {
-                        message: format!("variable '{name}' conflicts with lexical declaration"),
-                        span,
-                    });
-                }
-                var_names.insert(name, span);
-            }
-            if !strict {
-                for (name, span) in sloppy_function_names_of(stmt) {
-                    if lexical.contains_key(&name) || var_names.contains_key(&name) {
-                        return Err(ParseError {
-                            message: format!(
-                                "function '{name}' conflicts with lexical declaration"
-                            ),
-                            span,
-                        });
+                Stmt::VarDecl {
+                    kind: VarKind::Let | VarKind::Const | VarKind::Using | VarKind::AwaitUsing,
+                    declarations,
+                    span,
+                    ..
+                } => {
+                    for decl in declarations {
+                        collect_binding_names(&decl.binding, &mut tmp);
                     }
-                    sloppy_fns.insert(name, span);
+                    (0u8, *span)
+                }
+                Stmt::VarDecl {
+                    kind: VarKind::Var,
+                    declarations,
+                    span,
+                    ..
+                } => {
+                    for decl in declarations {
+                        collect_binding_names(&decl.binding, &mut tmp);
+                    }
+                    (1u8, *span)
+                }
+                Stmt::FunctionDecl {
+                    name,
+                    is_generator,
+                    is_async,
+                    span,
+                    ..
+                } => {
+                    tmp.push(name.as_str());
+                    (
+                        if *is_generator || *is_async || strict {
+                            0u8
+                        } else {
+                            2u8
+                        },
+                        *span,
+                    )
+                }
+                _ => continue,
+            };
+            for &name in &tmp {
+                match kind {
+                    0 => {
+                        if lexical.contains(&name) {
+                            return Err(ParseError::concat_parts(
+                                &["duplicate lexical declaration '", name, "'"],
+                                span,
+                            ));
+                        }
+                        if var_names.contains(&name) || sloppy_fns.contains(&name) {
+                            return Err(ParseError::concat_parts(
+                                &["'", name, "' conflicts with lexical declaration"],
+                                span,
+                            ));
+                        }
+                        lexical.push(name);
+                    }
+                    1 => {
+                        if lexical.contains(&name) || sloppy_fns.contains(&name) {
+                            return Err(ParseError::concat_parts(
+                                &["variable '", name, "' conflicts with lexical declaration"],
+                                span,
+                            ));
+                        }
+                        var_names.push(name);
+                    }
+                    _ => {
+                        if lexical.contains(&name) || var_names.contains(&name) {
+                            return Err(ParseError::concat_parts(
+                                &["function '", name, "' conflicts with lexical declaration"],
+                                span,
+                            ));
+                        }
+                        sloppy_fns.push(name);
+                    }
                 }
             }
         }
     }
     Ok(())
-}
-
-fn lexical_names_of(stmt: &Stmt, strict: bool) -> Vec<(String, Span)> {
-    match stmt {
-        Stmt::ClassDecl { name, span, .. } => vec![(name.clone(), *span)],
-        Stmt::VarDecl {
-            kind: VarKind::Let | VarKind::Const | VarKind::Using | VarKind::AwaitUsing,
-            declarations,
-            span,
-            ..
-        } => declarations
-            .iter()
-            .flat_map(|d| d.binding.names().into_iter().map(|n| (n.to_owned(), *span)))
-            .collect(),
-        Stmt::FunctionDecl {
-            name,
-            is_generator,
-            is_async,
-            span,
-            ..
-        } if *is_generator || *is_async || strict => vec![(name.clone(), *span)],
-        _ => vec![],
-    }
-}
-
-fn var_names_of(stmt: &Stmt) -> Vec<(String, Span)> {
-    match stmt {
-        Stmt::VarDecl {
-            kind: VarKind::Var,
-            declarations,
-            span,
-            ..
-        } => declarations
-            .iter()
-            .flat_map(|d| d.binding.names().into_iter().map(|n| (n.to_owned(), *span)))
-            .collect(),
-        _ => vec![],
-    }
 }
 
 fn var_declared_names_of(stmt: &Stmt) -> Vec<(String, Span)> {
@@ -340,19 +379,6 @@ fn collect_var_declared_names(stmt: &Stmt, names: &mut Vec<(String, Span)>) {
     }
 }
 
-fn sloppy_function_names_of(stmt: &Stmt) -> Vec<(String, Span)> {
-    match stmt {
-        Stmt::FunctionDecl {
-            name,
-            is_generator: false,
-            is_async: false,
-            span,
-            ..
-        } => vec![(name.clone(), *span)],
-        _ => vec![],
-    }
-}
-
 impl Parser {
     pub(super) fn if_statement(&mut self) -> Result<Stmt, ParseError> {
         let start = self
@@ -366,18 +392,18 @@ impl Parser {
         self.expect(&TokenKind::RightParen)?;
         let consequent = self.statement()?;
         if let Some((desc, span)) = disallowed_if_body(&consequent, self.strict) {
-            return Err(ParseError {
-                message: format!("{desc} are not allowed as the body of an if statement"),
+            return Err(ParseError::concat_parts(
+                &[&desc, " are not allowed as the body of an if statement"],
                 span,
-            });
+            ));
         }
         let alternate = if self.match_kind(&TokenKind::Else) {
             let alt = self.statement()?;
             if let Some((desc, span)) = disallowed_if_body(&alt, self.strict) {
-                return Err(ParseError {
-                    message: format!("{desc} are not allowed as the body of an else clause"),
+                return Err(ParseError::concat_parts(
+                    &[&desc, " are not allowed as the body of an else clause"],
                     span,
-                });
+                ));
             }
             Some(Box::new(alt))
         } else {
@@ -494,22 +520,18 @@ impl Parser {
                 let left_span = Span::new(head_start, binding.span().end);
                 if self.match_kind(&TokenKind::In) {
                     if kind.is_using() {
-                        return Err(ParseError {
-                            message: "`using` declarations may not appear in a for-in loop head"
-                                .to_owned(),
-                            span: left_span,
-                        });
+                        return Err(ParseError::new(
+                            "`using` declarations may not appear in a for-in loop head",
+                            left_span,
+                        ));
                     }
                     if self.strict && init.is_some() {
-                        return Err(ParseError {
-                            message:
-                                "for-in variable declarations cannot have initializers in strict mode"
-                                    .to_owned(),
-                            span: self
-                                .peek()
+                        return Err(ParseError::new(
+                            "for-in variable declarations cannot have initializers in strict mode",
+                            self.peek()
                                 .expect("parser should always have eof token")
                                 .span,
-                        });
+                        ));
                     }
                     let left = ForInLeft::VarDecl {
                         kind,
@@ -596,10 +618,10 @@ impl Parser {
         // A `for await` head that did not resolve to a for-of loop is a syntax
         // error: `for await` requires the async iteration `of` form.
         if let Some(await_span) = is_await {
-            return Err(ParseError {
-                message: "`for await` requires a `for await (... of ...)` loop".to_owned(),
-                span: await_span,
-            });
+            return Err(ParseError::new(
+                "`for await` requires a `for await (... of ...)` loop",
+                await_span,
+            ));
         }
 
         let init = if self.match_kind(&TokenKind::Semicolon) {
@@ -652,10 +674,10 @@ impl Parser {
             .start;
         // `with` is a SyntaxError in strict-mode code (ECMA-262 14.11.1).
         if self.strict {
-            return Err(ParseError {
-                message: "`with` statements are not allowed in strict mode".to_owned(),
-                span: Span::new(start, start + "with".len()),
-            });
+            return Err(ParseError::new(
+                "`with` statements are not allowed in strict mode",
+                Span::new(start, start + "with".len()),
+            ));
         }
         self.expect(&TokenKind::With)?;
         self.expect(&TokenKind::LeftParen)?;
@@ -663,10 +685,10 @@ impl Parser {
         self.expect(&TokenKind::RightParen)?;
         let body = self.statement()?;
         if let Some((desc, span)) = disallowed_iteration_body(&body) {
-            return Err(ParseError {
-                message: format!("{desc} are not allowed as the body of a with statement"),
+            return Err(ParseError::concat_parts(
+                &[&desc, " are not allowed as the body of a with statement"],
                 span,
-            });
+            ));
         }
         let end = stmt_end(&body);
         Ok(Stmt::With {
@@ -702,20 +724,20 @@ impl Parser {
                 Some(test)
             } else if self.match_kind(&TokenKind::Default) {
                 if seen_default {
-                    return Err(ParseError {
-                        message: "switch statement cannot have multiple default clauses".to_owned(),
-                        span: Span::new(clause_start, clause_start + "default".len()),
-                    });
+                    return Err(ParseError::new(
+                        "switch statement cannot have multiple default clauses",
+                        Span::new(clause_start, clause_start + "default".len()),
+                    ));
                 }
                 seen_default = true;
                 self.expect(&TokenKind::Colon)?;
                 None
             } else {
                 let token = self.peek().expect("parser should always have eof token");
-                return Err(ParseError {
-                    message: "expected switch case or default clause".to_owned(),
-                    span: token.span,
-                });
+                return Err(ParseError::new(
+                    "expected switch case or default clause",
+                    token.span,
+                ));
             };
 
             let mut consequent = Vec::new();
@@ -731,11 +753,10 @@ impl Parser {
                     ..
                 } = &stmt
                 {
-                    return Err(ParseError {
-                        message: "`using` declarations are not allowed directly in switch clauses"
-                            .to_owned(),
-                        span: *span,
-                    });
+                    return Err(ParseError::new(
+                        "`using` declarations are not allowed directly in switch clauses",
+                        *span,
+                    ));
                 }
                 consequent.push(stmt);
             }
@@ -829,10 +850,10 @@ impl Parser {
 
         if handler.is_none() && finalizer.is_none() {
             let token = self.peek().expect("parser should always have eof token");
-            return Err(ParseError {
-                message: "try statement requires catch or finally".to_owned(),
-                span: token.span,
-            });
+            return Err(ParseError::new(
+                "try statement requires catch or finally",
+                token.span,
+            ));
         }
 
         let end = finalizer
@@ -916,10 +937,10 @@ impl Parser {
         if kind == ForKind::In
             && let Some(await_span) = is_await
         {
-            return Err(ParseError {
-                message: "`for await` may not be used with a for-in loop".to_owned(),
-                span: await_span,
-            });
+            return Err(ParseError::new(
+                "`for await` may not be used with a for-in loop",
+                await_span,
+            ));
         }
         let right = if kind == ForKind::In {
             self.expression()?
@@ -978,10 +999,14 @@ fn reject_for_of_lhs_keyword(
     } = left
         && name == keyword
     {
-        return Err(ParseError {
-            message: format!("`{keyword}` is not allowed as the left-hand side of a `for-of` loop"),
-            span: *span,
-        });
+        return Err(ParseError::concat_parts(
+            &[
+                "`",
+                &keyword,
+                "` is not allowed as the left-hand side of a `for-of` loop",
+            ],
+            *span,
+        ));
     }
     Ok(())
 }
@@ -1025,10 +1050,10 @@ fn validate_lexical_for_head_bound_names(
     for (index, (name, _)) in bound_names.iter().enumerate() {
         for (candidate, span) in &bound_names[index + 1..] {
             if candidate == name {
-                return Err(ParseError {
-                    message: format!("duplicate {loop_kind} binding `{name}`"),
-                    span: *span,
-                });
+                return Err(ParseError::concat_parts(
+                    &["duplicate ", &loop_kind, " binding `", &name, "`"],
+                    *span,
+                ));
             }
         }
     }
@@ -1036,12 +1061,15 @@ fn validate_lexical_for_head_bound_names(
     for (name, _) in bound_names {
         for (var_name, span) in var_declared_names_of(body) {
             if &var_name == name {
-                return Err(ParseError {
-                    message: format!(
-                        "{loop_kind} body declaration `{var_name}` conflicts with lexical head"
-                    ),
+                return Err(ParseError::concat_parts(
+                    &[
+                        &loop_kind,
+                        " body declaration `",
+                        &var_name,
+                        "` conflicts with lexical head",
+                    ],
                     span,
-                });
+                ));
             }
         }
     }
