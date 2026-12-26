@@ -11,10 +11,22 @@
 //! - 32 size classes: 16-byte steps through 128 bytes, then four equal classes
 //!   per power of two through 8 KiB. A block is always aligned to at least 16
 //!   bytes and holds at least the requested size.
+//! - Demand-paged bootstrap arena (`BOOT_ARENA`, 384 KiB in `.bss`, `0 B` on
+//!   disk): the first thread to allocate claims ownership via a one-time
+//!   compare-exchange and serves cold-start allocations across all 32 classes
+//!   from contiguous OS pages (with 64-byte alignment for 64-byte-multiple
+//!   classes and 16-byte alignment for all others) while recycling every freed
+//!   block onto per-class free lists (`boot_free` locally, `BOOT_REMOTE`
+//!   across threads). Short-lived CLI invocations (`--version`, `-e "1+2"`,
+//!   resource probes) need zero 64-KiB `System` slabs and zero kernel VM
+//!   alignment syscalls; once `BOOT_ARENA` fills, classes spill seamlessly to
+//!   colored 64-KiB pages with zero extra instructions on the steady-state
+//!   allocation fast path.
 //! - Pages: one 64-KiB, 64-KiB-aligned System allocation per page. The page
-//!   header sits at the page base, so `block & !(PAGE_SIZE - 1)` recovers it.
-//!   Each page serves exactly one class, keeps its own free list, bump area and
-//!   live count, and is linked into its owning thread's class list.
+//!   header sits at the page base, so `block & !(PAGE_SIZE - 1)` recovers it
+//!   for every slab block (blocks outside `BOOT_ARENA`). Each page serves
+//!   exactly one class, keeps its own free list, bump area and live count, and
+//!   is linked into its owning thread's class list.
 //! - Per-thread state: the class lists, a queue of pages with free blocks (most
 //!   recently freed first), at most one page per class with bump space, and a
 //!   bounded pool of at most `EMPTY_PAGES` empty pages reusable by any class.
@@ -71,7 +83,7 @@
 
 use std::{
     alloc::{GlobalAlloc, Layout, System},
-    cell::Cell,
+    cell::{Cell, UnsafeCell},
     ptr,
     sync::atomic::{AtomicPtr, AtomicUsize, Ordering},
 };
@@ -175,6 +187,30 @@ const COLOR_COUNT: usize = 32;
 const COLOR_STEP: usize = 128;
 /// Empty pages a thread keeps for reuse; the rest go back to System.
 const EMPTY_PAGES: usize = 128;
+/// Demand-paged zero-fill bootstrap arena for the first thread's cold-start
+/// allocations (`0 B` on disk in `.bss`). Packs small startup working sets
+/// across all 32 size classes into contiguous OS pages instead of faulting a
+/// separate 64-KiB `System` slab per class, while recycling every freed block
+/// into per-class free lists before any class spills to colored 64-KiB pages.
+const BOOT_SIZE: usize = 384 * 1024;
+const BOOT_ROLE_UNKNOWN: u8 = 0;
+const BOOT_ROLE_OWNER: u8 = 1;
+const BOOT_ROLE_OTHER: u8 = 2;
+
+#[repr(C, align(4096))]
+struct BootArena(UnsafeCell<[u8; BOOT_SIZE]>);
+
+// SAFETY: Only the single thread that wins the `BOOT_OWNER` compare-exchange
+// bumps `BOOT_ARENA` (handing out disjoint blocks). Freed boot blocks owned by
+// that thread go onto its thread-local `boot_free` list; cross-thread frees
+// push onto `BOOT_REMOTE[index]` via `Release` CAS and are drained by the owner
+// with `AcqRel` swap before reuse.
+unsafe impl Sync for BootArena {}
+
+static BOOT_ARENA: BootArena = BootArena(UnsafeCell::new([0; BOOT_SIZE]));
+static BOOT_OWNER: AtomicUsize = AtomicUsize::new(0);
+static BOOT_REMOTE: [AtomicPtr<u8>; CLASS_COUNT] =
+    [const { AtomicPtr::new(ptr::null_mut()) }; CLASS_COUNT];
 
 /// Upper bound of each class, strictly increasing from 16 through 8192.
 const CLASS_SIZES: [usize; CLASS_COUNT] = [
@@ -190,6 +226,7 @@ const _: () = assert!(
     (PAGE_SIZE - (HEADER_SIZE + (COLOR_COUNT - 1) * COLOR_STEP)) / MAX_CLASS
         == (PAGE_SIZE - HEADER_SIZE) / MAX_CLASS
 );
+const _: () = assert!(BOOT_SIZE % 4096 == 0 && BOOT_SIZE >= MAX_CLASS);
 
 /// Header at the base of every page. Only the owning thread touches all fields
 /// except `owner` and `remote`; remote frees touch exactly those two.
@@ -226,6 +263,8 @@ struct ClassState {
     free_pages: Cell<*mut PageHeader>,
     /// The one page of this class with bump space left, if any.
     bump_page: Cell<*mut PageHeader>,
+    /// Freed blocks belonging to `BOOT_ARENA` for this class; owner-only.
+    boot_free: Cell<*mut u8>,
     /// Remote-free epoch already drained into this thread's queues.
     seen_epoch: Cell<usize>,
 }
@@ -236,6 +275,7 @@ impl ClassState {
             pages: const { Cell::new(ptr::null_mut()) },
             free_pages: const { Cell::new(ptr::null_mut()) },
             bump_page: const { Cell::new(ptr::null_mut()) },
+            boot_free: const { Cell::new(ptr::null_mut()) },
             seen_epoch: const { Cell::new(0) },
         }
     }
@@ -246,6 +286,11 @@ struct Pool {
     id: Cell<usize>,
     /// Pages this thread has created; selects each new page's color.
     pages_created: Cell<usize>,
+    /// Cached ownership of `BOOT_ARENA` (`BOOT_ROLE_*`).
+    boot_role: Cell<u8>,
+    /// Monotone bump offset inside `BOOT_ARENA`; touched only when
+    /// `boot_role == BOOT_ROLE_OWNER`.
+    boot_bump: Cell<usize>,
     classes: [ClassState; CLASS_COUNT],
     empty: [Cell<*mut PageHeader>; EMPTY_PAGES],
     empty_len: Cell<usize>,
@@ -256,6 +301,8 @@ impl Pool {
         Self {
             id: const { Cell::new(0) },
             pages_created: const { Cell::new(0) },
+            boot_role: const { Cell::new(BOOT_ROLE_UNKNOWN) },
+            boot_bump: const { Cell::new(0) },
             classes: [const { ClassState::new() }; CLASS_COUNT],
             empty: [const { Cell::new(ptr::null_mut()) }; EMPTY_PAGES],
             empty_len: const { Cell::new(0) },
@@ -326,6 +373,121 @@ fn page_layout() -> Layout {
 #[inline]
 const fn page_blocks(block_size: usize) -> usize {
     (PAGE_SIZE - HEADER_SIZE) / block_size
+}
+
+/// Whether `block` lies inside the static bootstrap arena.
+#[inline(always)]
+fn is_boot_block(block: *mut u8) -> bool {
+    let base = BOOT_ARENA.0.get() as usize;
+    (block as usize).wrapping_sub(base) < BOOT_SIZE
+}
+
+/// Aligns a 16-byte-multiple bootstrap bump offset to 64 bytes for every
+/// 64-byte-multiple size class and leaves all other classes 16-byte aligned.
+#[inline(always)]
+const fn boot_align_offset(raw: usize, block_size: usize) -> usize {
+    if (block_size & 63) == 0 {
+        (raw + 63) & !63
+    } else {
+        raw
+    }
+}
+
+/// Carve a block of `CLASS_SIZES[index]` from `BOOT_ARENA` if this thread owns
+/// the bootstrap arena and enough contiguous space remains. Preserves 64-byte
+/// L1 cache-line alignment for every 64-byte-multiple size class and 16-byte
+/// alignment for all others. Outlined as cold so steady-state `allocate` keeps
+/// zero extra register pressure.
+#[cold]
+#[inline(never)]
+unsafe fn try_boot_alloc(pool: &Pool, index: usize) -> Option<*mut u8> {
+    match pool.boot_role.get() {
+        BOOT_ROLE_OTHER => return None,
+        BOOT_ROLE_UNKNOWN => {
+            let tid = pool.thread_id();
+            if BOOT_OWNER
+                .compare_exchange(0, tid, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                pool.boot_role.set(BOOT_ROLE_OWNER);
+            } else {
+                pool.boot_role.set(BOOT_ROLE_OTHER);
+                return None;
+            }
+        }
+        _ => {}
+    }
+    let block_size = CLASS_SIZES[index];
+    let offset = boot_align_offset(pool.boot_bump.get(), block_size);
+    let next = offset.checked_add(block_size)?;
+    if next > BOOT_SIZE {
+        return None;
+    }
+    pool.boot_bump.set(next);
+    stats::block_alloc();
+    // SAFETY: `offset + block_size <= BOOT_SIZE`, `BOOT_ARENA` is 4096-byte
+    // aligned, and only the single `BOOT_OWNER` thread advances `boot_bump`, so
+    // the returned slice `[offset..next)` is disjoint from every other live
+    // allocation and meets the class's alignment (64B for 64B multiples, 16B
+    // for all others).
+    Some(unsafe { BOOT_ARENA.0.get().cast::<u8>().add(offset) })
+}
+
+/// Drain remotely freed `BOOT_ARENA` blocks for `index` onto the owner's local
+/// `boot_free` list. Owner-only.
+#[cold]
+#[inline(never)]
+unsafe fn drain_boot_remote(pool: &Pool, index: usize) {
+    let mut cursor = BOOT_REMOTE[index].swap(ptr::null_mut(), Ordering::AcqRel);
+    let state = &pool.classes[index];
+    while !cursor.is_null() {
+        // SAFETY: every entry in `BOOT_REMOTE[index]` is a freed `BOOT_ARENA`
+        // block of size `CLASS_SIZES[index] >= 16` whose first word links to
+        // the next queued block.
+        unsafe {
+            let next = cursor.cast::<*mut u8>().read();
+            cursor.cast::<*mut u8>().write(state.boot_free.get());
+            state.boot_free.set(cursor);
+            cursor = next;
+        }
+    }
+}
+
+/// Return a `BOOT_ARENA` block to its class free list (locally when owned by
+/// this thread, via `BOOT_REMOTE[index]` otherwise). Outlined as cold so
+/// steady-state `SizeClassAllocator::dealloc` only pays a single range check.
+#[cold]
+#[inline(never)]
+unsafe fn release_boot(index: usize, block: *mut u8) {
+    POOL.with(|pool| {
+        // SAFETY: `block` came from `BOOT_ARENA` with class `index` (>= 16
+        // bytes, >= 16-byte aligned), so its first word can store the free
+        // list link. `BOOT_ROLE_OWNER` is set only on the sole owning thread
+        // before any boot block is returned.
+        unsafe {
+            if pool.boot_role.get() == BOOT_ROLE_OWNER {
+                let state = &pool.classes[index];
+                block.cast::<*mut u8>().write(state.boot_free.get());
+                state.boot_free.set(block);
+                stats::block_free();
+                return;
+            }
+            let mut head = BOOT_REMOTE[index].load(Ordering::Relaxed);
+            loop {
+                block.cast::<*mut u8>().write(head);
+                match BOOT_REMOTE[index].compare_exchange_weak(
+                    head,
+                    block,
+                    Ordering::Release,
+                    Ordering::Relaxed,
+                ) {
+                    Ok(_) => break,
+                    Err(observed) => head = observed,
+                }
+            }
+            REMOTE_EPOCH[index].fetch_add(1, Ordering::Release);
+        }
+    });
 }
 
 /// Page that owns `block`. The page base is aligned to `PAGE_SIZE`, so masking
@@ -547,6 +709,13 @@ unsafe fn recycle_page(pool: &Pool, index: usize, page: *mut PageHeader) {
 /// Only called after a remote-free epoch change.
 #[inline]
 unsafe fn scan_remote(pool: &Pool, index: usize) {
+    if pool.boot_role.get() == BOOT_ROLE_OWNER
+        && !BOOT_REMOTE[index].load(Ordering::Relaxed).is_null()
+    {
+        // SAFETY: this thread owns `BOOT_ARENA`, so it is the sole consumer of
+        // `BOOT_REMOTE[index]` and sole writer of `state.boot_free`.
+        unsafe { drain_boot_remote(pool, index) };
+    }
     let state = &pool.classes[index];
     let mut cursor = state.pages.get();
     while !cursor.is_null() {
@@ -599,12 +768,25 @@ unsafe fn allocate(index: usize) -> *mut u8 {
                 state.bump_page.set(ptr::null_mut());
                 continue;
             }
+            let boot = state.boot_free.get();
+            if !boot.is_null() {
+                // SAFETY: `boot` is a freed `BOOT_ARENA` block of `index` owned
+                // by this thread; its first word holds the next free link.
+                let next = unsafe { boot.cast::<*mut u8>().read() };
+                state.boot_free.set(next);
+                stats::block_alloc();
+                return boot;
+            }
             let epoch = REMOTE_EPOCH[index].load(Ordering::Acquire);
             if epoch != state.seen_epoch.get() {
                 // SAFETY: the pool belongs to this thread and `index` a class.
                 unsafe { scan_remote(pool, index) };
                 state.seen_epoch.set(epoch);
                 continue;
+            }
+            // SAFETY: `pool` belongs to this thread and `index` is a valid class.
+            if let Some(block) = unsafe { try_boot_alloc(pool, index) } {
+                return block;
             }
             // SAFETY: the pool belongs to this thread and `index` is a class.
             let page = unsafe { new_page(pool, index) };
@@ -621,6 +803,11 @@ unsafe fn allocate(index: usize) -> *mut u8 {
 /// through the atomic list otherwise.
 #[inline]
 unsafe fn release(index: usize, block: *mut u8) {
+    if is_boot_block(block) {
+        // SAFETY: `block` lies within `BOOT_ARENA` and was allocated in `index`.
+        unsafe { release_boot(index, block) };
+        return;
+    }
     // SAFETY: `block` came from this allocator with `index`'s class, so masking
     // finds its live page header.
     let page = page_of(block);
@@ -868,39 +1055,120 @@ mod tests {
         }
     }
 
+    /// Runs `f` on a fresh worker thread guaranteed to allocate from colored
+    /// 64-KiB `PageHeader` slabs (never `BOOT_ARENA`), even under
+    /// `--test-threads=1`.
+    fn on_slab_thread<F: FnOnce() + Send + 'static>(f: F) {
+        let probe_layout = layout(16, 16);
+        // Ensure `BOOT_OWNER` is already claimed before spawning the worker.
+        // SAFETY: test-only allocation and immediate deallocation.
+        let probe = unsafe { ALLOC.alloc(probe_layout) };
+        assert!(!probe.is_null());
+        // SAFETY: `probe` came from `ALLOC` with `probe_layout`.
+        unsafe { ALLOC.dealloc(probe, probe_layout) };
+        std::thread::spawn(f)
+            .join()
+            .expect("slab-thread test panicked");
+    }
+
+    #[test]
+    fn boot_align_offset_preserves_cache_line_and_16b_alignment() {
+        for &size in &CLASS_SIZES {
+            for raw in [0usize, 16, 32, 48, 64, 80, 96, 112, 128] {
+                let offset = boot_align_offset(raw, size);
+                assert!(offset >= raw);
+                assert_eq!(offset % 16, 0);
+                if size % 64 == 0 {
+                    assert_eq!(offset % 64, 0, "64B class {size} misaligned from {raw}");
+                    assert!(offset - raw < 64);
+                } else {
+                    assert_eq!(offset, raw);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn boot_arena_blocks_recycle_locally_and_across_threads() {
+        // When run on the `BOOT_OWNER` thread (e.g. `--test-threads=1` or Miri),
+        // directly exercise `BOOT_ARENA` allocation, 64B alignment, local LIFO
+        // recycling, `alloc_zeroed`, and cross-thread `BOOT_REMOTE` draining.
+        // On worker threads (parallel `cargo test`), `ALLOC` exercises the slab
+        // path identically and the CLI integration test covers `BOOT_OWNER`.
+        let block_layout = layout(128, 16);
+        // SAFETY: test-only allocation with a valid layout.
+        let first = unsafe { ALLOC.alloc(block_layout) };
+        assert!(!first.is_null());
+        assert_eq!(first as usize % 64, 0);
+        fill(first, 128, 0xa5);
+        // SAFETY: `first` came from `ALLOC` with `block_layout`.
+        unsafe { ALLOC.dealloc(first, block_layout) };
+
+        // SAFETY: test-only zeroed allocation with a valid layout.
+        let reused = unsafe { ALLOC.alloc_zeroed(block_layout) };
+        assert!(!reused.is_null());
+        assert_eq!(reused as usize % 64, 0);
+        check_fill(reused, 128, 0);
+        if is_boot_block(first) {
+            assert_eq!(reused, first, "freed boot block must recycle via boot_free");
+        }
+
+        // Cross-thread free returns the block cleanly whether boot or slab.
+        let addr = reused as usize;
+        std::thread::spawn(move || {
+            // SAFETY: `addr` was allocated with `block_layout` and transferred here.
+            unsafe { ALLOC.dealloc(addr as *mut u8, block_layout) };
+        })
+        .join()
+        .expect("cross-thread boot free worker panicked");
+
+        // Trigger remote drain and reuse.
+        // SAFETY: test-only allocation with a valid layout.
+        let after_remote = unsafe { ALLOC.alloc(block_layout) };
+        assert!(!after_remote.is_null());
+        assert_eq!(after_remote as usize % 64, 0);
+        fill(after_remote, 128, 0x5a);
+        check_fill(after_remote, 128, 0x5a);
+        // SAFETY: `after_remote` came from `ALLOC` with `block_layout`.
+        unsafe { ALLOC.dealloc(after_remote, block_layout) };
+    }
+
     #[test]
     fn consecutive_pages_have_different_colors() {
-        let block_layout = layout(8192, 16);
-        let mut blocks = Vec::new();
-        let mut first_blocks = Vec::new();
-        let mut previous: *mut PageHeader = ptr::null_mut();
-        for _ in 0..(page_blocks(8192) * 4) {
-            // SAFETY: test-only allocation with a valid layout.
-            let block = unsafe { ALLOC.alloc(block_layout) };
-            assert!(!block.is_null());
-            let page = page_of(block);
-            if !previous.is_null() && page != previous {
-                first_blocks.push(block as usize);
+        on_slab_thread(|| {
+            let block_layout = layout(8192, 16);
+            let mut blocks = Vec::new();
+            let mut first_blocks = Vec::new();
+            let mut previous: *mut PageHeader = ptr::null_mut();
+            for _ in 0..(page_blocks(8192) * 4) {
+                // SAFETY: test-only allocation with a valid layout.
+                let block = unsafe { ALLOC.alloc(block_layout) };
+                assert!(!block.is_null());
+                assert!(!is_boot_block(block));
+                let page = page_of(block);
+                if !previous.is_null() && page != previous {
+                    first_blocks.push(block as usize);
+                }
+                previous = page;
+                blocks.push(block);
             }
-            previous = page;
-            blocks.push(block);
-        }
-        assert!(
-            first_blocks.len() >= 3,
-            "pages seen: {}",
-            first_blocks.len()
-        );
-        for pair in first_blocks.windows(2) {
-            assert_ne!(
-                pair[0] & 0xfff,
-                pair[1] & 0xfff,
-                "consecutive pages start at the same low address bits"
+            assert!(
+                first_blocks.len() >= 3,
+                "pages seen: {}",
+                first_blocks.len()
             );
-        }
-        for block in blocks {
-            // SAFETY: every block came from this allocator with this layout.
-            unsafe { ALLOC.dealloc(block, block_layout) };
-        }
+            for pair in first_blocks.windows(2) {
+                assert_ne!(
+                    pair[0] & 0xfff,
+                    pair[1] & 0xfff,
+                    "consecutive pages start at the same low address bits"
+                );
+            }
+            for block in blocks {
+                // SAFETY: every block came from this allocator with this layout.
+                unsafe { ALLOC.dealloc(block, block_layout) };
+            }
+        });
     }
 
     #[test]
@@ -993,25 +1261,28 @@ mod tests {
 
     #[test]
     fn live_count_tracks_local_allocations_and_frees() {
-        let block_layout = layout(64, 8);
-        // SAFETY: test-only allocation with a valid layout.
-        let first = unsafe { ALLOC.alloc(block_layout) };
-        let page = page_of(first);
-        // The test thread's pool already served harness allocations, so work
-        // from the page's current count instead of assuming a fresh page.
-        // SAFETY: `first` is live and belongs to `page`, owned by this thread.
-        let base = unsafe { (*page).live };
-        // SAFETY: test-only allocation with a valid layout.
-        let second = unsafe { ALLOC.alloc(block_layout) };
-        // SAFETY: both blocks are live on the same page.
-        assert_eq!(unsafe { (*page).live }, base + 1);
-        // SAFETY: `first` came from this allocator with this layout.
-        unsafe { ALLOC.dealloc(first, block_layout) };
-        // SAFETY: `page` still has live blocks, so it is not recycled.
-        assert_eq!(unsafe { (*page).live }, base);
-        // SAFETY: `second` came from this allocator with this layout. If it was
-        // the page's last live block the page is recycled, so do not inspect it.
-        unsafe { ALLOC.dealloc(second, block_layout) };
+        on_slab_thread(|| {
+            let block_layout = layout(64, 8);
+            // SAFETY: test-only allocation with a valid layout.
+            let first = unsafe { ALLOC.alloc(block_layout) };
+            assert!(!is_boot_block(first));
+            let page = page_of(first);
+            // The test thread's pool already served harness allocations, so work
+            // from the page's current count instead of assuming a fresh page.
+            // SAFETY: `first` is live and belongs to `page`, owned by this thread.
+            let base = unsafe { (*page).live };
+            // SAFETY: test-only allocation with a valid layout.
+            let second = unsafe { ALLOC.alloc(block_layout) };
+            // SAFETY: both blocks are live on the same page.
+            assert_eq!(unsafe { (*page).live }, base + 1);
+            // SAFETY: `first` came from this allocator with this layout.
+            unsafe { ALLOC.dealloc(first, block_layout) };
+            // SAFETY: `page` still has live blocks, so it is not recycled.
+            assert_eq!(unsafe { (*page).live }, base);
+            // SAFETY: `second` came from this allocator with this layout. If it was
+            // the page's last live block the page is recycled, so do not inspect it.
+            unsafe { ALLOC.dealloc(second, block_layout) };
+        });
     }
 
     #[test]
@@ -1132,34 +1403,38 @@ mod tests {
 
     #[test]
     fn non_current_free_blocks_are_reused_before_bump() {
-        let block_layout = layout(8192, 16);
-        let blocks_per_page = page_blocks(8192);
-        let mut blocks = Vec::new();
-        // Fill the first page and start a second one, so the first page is no
-        // longer the current page.
-        for _ in 0..(blocks_per_page + 1) {
+        on_slab_thread(|| {
+            let block_layout = layout(8192, 16);
+            let blocks_per_page = page_blocks(8192);
+            let mut blocks = Vec::new();
+            // Fill the first page and start a second one, so the first page is no
+            // longer the current page.
+            for _ in 0..(blocks_per_page + 1) {
+                // SAFETY: test-only allocation with a valid layout.
+                let block = unsafe { ALLOC.alloc(block_layout) };
+                assert!(!is_boot_block(block));
+                blocks.push(block);
+            }
+            let first = blocks[0];
+            let second_page = blocks[blocks_per_page];
+            assert_ne!(page_of(first), page_of(second_page));
+            // SAFETY: `first` came from this allocator with this layout.
+            unsafe { ALLOC.dealloc(first, block_layout) };
+            // Reuse before extend: the freed block on the non-current page must come
+            // back before the current page's bump space is touched.
             // SAFETY: test-only allocation with a valid layout.
-            blocks.push(unsafe { ALLOC.alloc(block_layout) });
-        }
-        let first = blocks[0];
-        let second_page = blocks[blocks_per_page];
-        assert_ne!(page_of(first), page_of(second_page));
-        // SAFETY: `first` came from this allocator with this layout.
-        unsafe { ALLOC.dealloc(first, block_layout) };
-        // Reuse before extend: the freed block on the non-current page must come
-        // back before the current page's bump space is touched.
-        // SAFETY: test-only allocation with a valid layout.
-        let reused = unsafe { ALLOC.alloc(block_layout) };
-        assert_eq!(
-            reused, first,
-            "freed block on a non-current page was skipped"
-        );
-        // SAFETY: `reused` came from this allocator with this layout.
-        unsafe { ALLOC.dealloc(reused, block_layout) };
-        for block in blocks.into_iter().skip(1) {
-            // SAFETY: every remaining block is live and freed once here.
-            unsafe { ALLOC.dealloc(block, block_layout) };
-        }
+            let reused = unsafe { ALLOC.alloc(block_layout) };
+            assert_eq!(
+                reused, first,
+                "freed block on a non-current page was skipped"
+            );
+            // SAFETY: `reused` came from this allocator with this layout.
+            unsafe { ALLOC.dealloc(reused, block_layout) };
+            for block in blocks.into_iter().skip(1) {
+                // SAFETY: every remaining block is live and freed once here.
+                unsafe { ALLOC.dealloc(block, block_layout) };
+            }
+        });
     }
 
     #[test]

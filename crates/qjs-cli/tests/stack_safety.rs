@@ -49,3 +49,36 @@ fn cli_one_shot_flushes_print_and_preserves_error_exit_code() {
     assert!(!err.status.success(), "{err:?}");
     assert!(String::from_utf8_lossy(&err.stderr).contains("TypeError: boom"));
 }
+
+#[test]
+fn cli_boot_arena_handles_startup_and_slab_spillover() {
+    let trivial = Command::new(env!("CARGO_BIN_EXE_qjs"))
+        .args(["--raw", "-e", "1 + 2"])
+        .output()
+        .expect("qjs trivial runs");
+    assert!(trivial.status.success(), "{trivial:?}");
+    assert_eq!(String::from_utf8_lossy(&trivial.stdout).trim(), "3");
+    #[cfg(feature = "alloc-counters")]
+    assert!(
+        String::from_utf8_lossy(&trivial.stderr).contains("system_page_allocs=0 "),
+        "trivial startup should stay inside BOOT_ARENA: {}",
+        String::from_utf8_lossy(&trivial.stderr)
+    );
+
+    let spill = Command::new(env!("CARGO_BIN_EXE_qjs"))
+        .args([
+            "--raw",
+            "-e",
+            "let a = []; for (let i = 0; i < 4000; i++) a.push({x: i, y: i + 1}); a.length + a[3999].y;",
+        ])
+        .output()
+        .expect("qjs spillover runs");
+    assert!(spill.status.success(), "{spill:?}");
+    assert_eq!(String::from_utf8_lossy(&spill.stdout).trim(), "8000");
+    #[cfg(feature = "alloc-counters")]
+    assert!(
+        !String::from_utf8_lossy(&spill.stderr).contains("system_page_allocs=0 "),
+        "large allocation must spill from BOOT_ARENA into 64 KiB slabs: {}",
+        String::from_utf8_lossy(&spill.stderr)
+    );
+}
