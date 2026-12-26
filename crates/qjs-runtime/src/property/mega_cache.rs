@@ -35,9 +35,10 @@ use crate::property::atom::{AtomDomain, KeyId, LayoutId};
 use crate::value::layout::{Layout, StructuralDependency};
 use crate::{ObjectRef, Value};
 
-/// Fixed direct-mapped table capacity per `AtomDomain` (power of two).
-pub(crate) const MEGA_TABLE_LEN: usize = 4096;
-const MEGA_INDEX_SHIFT: u32 = 52;
+/// Fixed direct-mapped table capacity per `AtomDomain` (power of two;
+/// `1024 * 24 B = 24 KiB` keeps the hot table resident inside a 32 KiB L1D).
+pub(crate) const MEGA_TABLE_LEN: usize = 1024;
+const MEGA_INDEX_SHIFT: u32 = 54;
 const _: () = assert!(MEGA_TABLE_LEN == 1 << (64 - MEGA_INDEX_SHIFT));
 
 const MEGA_KIND_SHIFT: u32 = 30;
