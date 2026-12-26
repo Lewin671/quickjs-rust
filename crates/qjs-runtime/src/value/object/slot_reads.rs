@@ -191,8 +191,11 @@ impl ObjectRef {
             return false;
         };
         let cloned = crate::bytecode::frame_bank::clone_value_fast(value);
+        let is_heap = cloned.is_heap_value();
         let old = std::mem::replace(target, cloned);
-        self.maybe_register_gc_value_in(value, store.domain());
+        if is_heap && !self.0.flag(super::flags::GC_REGISTERED) {
+            self.maybe_register_gc_heap_cold_in(value, store.domain());
+        }
         if !old.is_heap_value() {
             std::mem::forget(old);
             return true;
@@ -540,15 +543,19 @@ impl ObjectRef {
         }
         if (raw & POLY_WRITABLE_BIT) != 0 {
             store.prepare_guarded_write();
-            let target = store.slot_value_mut((raw & POLY_SLOT_MASK) as usize)?;
+            let slot = (raw & POLY_SLOT_MASK) as usize;
+            let target = store.slot_value_mut(slot)?;
+            let is_heap = value.is_heap_value();
             let cloned = crate::bytecode::frame_bank::clone_value_fast(value);
             let old = std::mem::replace(target, cloned);
-            self.maybe_register_gc_value_in(value, domain);
+            drop(store);
+            if is_heap && !self.0.flag(super::flags::GC_REGISTERED) {
+                self.maybe_register_gc_value_cold(value);
+            }
             if !old.is_heap_value() {
                 std::mem::forget(old);
                 return Some(crate::value::OwnDataPropertyWrite::Written);
             }
-            drop(store);
             crate::bytecode::frame_bank::drop_heap_value_cold(old);
             return Some(crate::value::OwnDataPropertyWrite::Written);
         }
@@ -585,16 +592,20 @@ impl ObjectRef {
             return Err(value);
         }
         store.prepare_guarded_write();
-        let Some(target) = store.slot_value_mut((raw & POLY_SLOT_MASK) as usize) else {
+        let slot = (raw & POLY_SLOT_MASK) as usize;
+        let Some(target) = store.slot_value_mut(slot) else {
             return Err(value);
         };
-        self.maybe_register_gc_value_in(&value, domain);
+        let is_heap = value.is_heap_value();
         let old = std::mem::replace(target, value);
+        drop(store);
+        if is_heap && !self.0.flag(super::flags::GC_REGISTERED) {
+            self.maybe_register_gc_slot_cold(slot);
+        }
         if !old.is_heap_value() {
             std::mem::forget(old);
             return Ok(());
         }
-        drop(store);
         crate::bytecode::frame_bank::drop_heap_value_cold(old);
         Ok(())
     }
@@ -617,13 +628,16 @@ impl ObjectRef {
         let Some(target) = store.slot_value_mut(slot) else {
             return Err(value);
         };
-        self.maybe_register_gc_value_in(&value, domain);
+        let is_heap = value.is_heap_value();
         let old = std::mem::replace(target, value);
+        drop(store);
+        if is_heap && !self.0.flag(super::flags::GC_REGISTERED) {
+            self.maybe_register_gc_slot_cold(slot);
+        }
         if !old.is_heap_value() {
             std::mem::forget(old);
             return Ok(());
         }
-        drop(store);
         crate::bytecode::frame_bank::drop_heap_value_cold(old);
         Ok(())
     }
@@ -646,14 +660,17 @@ impl ObjectRef {
         let Some(target) = store.slot_value_mut(slot) else {
             return false;
         };
+        let is_heap = value.is_heap_value();
         let cloned = crate::bytecode::frame_bank::clone_value_fast(value);
         let old = std::mem::replace(target, cloned);
-        self.maybe_register_gc_value_in(value, domain);
+        drop(store);
+        if is_heap && !self.0.flag(super::flags::GC_REGISTERED) {
+            self.maybe_register_gc_value_cold(value);
+        }
         if !old.is_heap_value() {
             std::mem::forget(old);
             return true;
         }
-        drop(store);
         crate::bytecode::frame_bank::drop_heap_value_cold(old);
         true
     }

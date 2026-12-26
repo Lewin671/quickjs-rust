@@ -341,21 +341,19 @@ impl ObjectRef {
             | super::flags::MODULE_NAMESPACE
             | super::flags::ARRAY_PROTOTYPE
             | super::flags::STRING_INDICES;
-        if (self.0.flags.get() & SPECIAL_MASK) != 0
+        let flags = self.0.flags.get();
+        if (flags & SPECIAL_MASK) != 0
             && let Some(early) = self.check_special_existing_write(key)
         {
             return early;
         }
-        let res = self
-            .0
-            .properties
-            .borrow_mut()
-            .write_existing_data(key, value, guard);
-        if matches!(res, OwnDataPropertyWrite::Written) && !self.0.flag(super::flags::GC_REGISTERED)
-        {
+        if (flags & super::flags::GC_REGISTERED) == 0 && value.is_heap_value() {
             self.maybe_register_gc_value_cold(value);
         }
-        res
+        self.0
+            .properties
+            .borrow_mut()
+            .write_existing_data(key, value, guard)
     }
 
     pub(crate) fn write_existing_own_data_property_js_if(
@@ -368,21 +366,19 @@ impl ObjectRef {
             | super::flags::MODULE_NAMESPACE
             | super::flags::ARRAY_PROTOTYPE
             | super::flags::STRING_INDICES;
-        if (self.0.flags.get() & SPECIAL_MASK) != 0
+        let flags = self.0.flags.get();
+        if (flags & SPECIAL_MASK) != 0
             && let Some(early) = self.check_special_existing_write_js(key)
         {
             return early;
         }
-        let res = self
-            .0
-            .properties
-            .borrow_mut()
-            .write_existing_js_data(key, value, guard);
-        if matches!(res, OwnDataPropertyWrite::Written) && !self.0.flag(super::flags::GC_REGISTERED)
-        {
+        if (flags & super::flags::GC_REGISTERED) == 0 && value.is_heap_value() {
             self.maybe_register_gc_value_cold(value);
         }
-        res
+        self.0
+            .properties
+            .borrow_mut()
+            .write_existing_js_data(key, value, guard)
     }
     pub(crate) fn own_symbol_property(&self, symbol: &ObjectRef) -> Option<Property> {
         let store = self.0.properties.borrow();
@@ -517,5 +513,119 @@ impl ObjectRef {
             .iter()
             .filter_map(|key| key.symbol().cloned())
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn existing_and_slot_writes_skip_gc_registration_for_primitives_and_register_for_objects() {
+        let rt = crate::Runtime::new();
+        let realm = rt.main_realm();
+        let domain = realm.raw_realm_for_test().atoms().clone();
+
+        let make_leaf = || {
+            let v = realm.eval("({ a: 0, b: 1 })").unwrap();
+            let obj = v.as_object().expect("leaf object").clone();
+            assert!(!obj.is_gc_registered());
+            obj
+        };
+
+        // 1. `write_existing_own_data_property` & `_js` skip registration for
+        //    non-cycle-capable values and register on cycle-capable objects.
+        let o1 = make_leaf();
+        let key_a = crate::JsString::from("a");
+        for prim in [
+            Value::number(42.0),
+            Value::boolean(true),
+            Value::null(),
+            Value::undefined(),
+            Value::string_from_utf8("plain"),
+            Value::bigint(7.into()),
+        ] {
+            assert!(matches!(
+                o1.write_existing_own_data_property("a", &prim),
+                OwnDataPropertyWrite::Written
+            ));
+            assert!(!o1.is_gc_registered());
+            assert!(matches!(
+                o1.write_existing_own_data_property_js(&key_a, &prim),
+                OwnDataPropertyWrite::Written
+            ));
+            assert!(!o1.is_gc_registered());
+        }
+        let target = Value::object(make_leaf());
+        assert!(matches!(
+            o1.write_existing_own_data_property("a", &target),
+            OwnDataPropertyWrite::Written
+        ));
+        assert!(o1.is_gc_registered());
+
+        let o1_js = make_leaf();
+        assert!(matches!(
+            o1_js.write_existing_own_data_property_js(&key_a, &target),
+            OwnDataPropertyWrite::Written
+        ));
+        assert!(o1_js.is_gc_registered());
+
+        // 2. Shared/poly slot fast paths (ref & owned) keep leaf objects
+        //    unregistered across primitive/string overwrites and lazily
+        //    register once a cycle-capable object is stored.
+        let o2 = make_leaf();
+        let layout_id = o2.with_named(|s| s.layout_id().get());
+        let layout_ids = [layout_id, 0, 0, 0];
+        let slots = [POLY_WRITABLE_BIT, 0, 0, 0];
+
+        assert!(o2.write_shared_slot_by_id_ref(&domain, layout_id, 0, &Value::number(9.0)));
+        assert!(!o2.is_gc_registered());
+        assert!(
+            o2.write_shared_slot_by_id_owned(&domain, layout_id, 0, Value::string_from_utf8("s"))
+                .is_ok()
+        );
+        assert!(!o2.is_gc_registered());
+        assert!(matches!(
+            o2.write_poly_shared_slot_by_id_ref(
+                &domain,
+                &layout_ids,
+                &slots,
+                &Value::boolean(false)
+            ),
+            Some(OwnDataPropertyWrite::Written)
+        ));
+        assert!(!o2.is_gc_registered());
+        assert!(
+            o2.write_poly_shared_slot_by_id_owned(&domain, &layout_ids, &slots, Value::null())
+                .is_ok()
+        );
+        assert!(!o2.is_gc_registered());
+
+        // Owned mono write with a cycle-capable value registers lazily and
+        // forms a cycle that `Runtime::collect_garbage` reclaims cleanly.
+        let o2_self = Value::object(o2.clone());
+        assert!(
+            o2.write_shared_slot_by_id_owned(&domain, layout_id, 0, o2_self)
+                .is_ok()
+        );
+        assert!(o2.is_gc_registered());
+        let o2_weak = o2.downgrade();
+        drop(o2);
+        let reclaimed = rt.collect_garbage();
+        assert!(reclaimed >= 1);
+        assert!(!o2_weak.is_alive());
+
+        // Ref mono write with a cycle-capable value also registers lazily.
+        let o3 = make_leaf();
+        assert!(o3.write_shared_slot_by_id_ref(&domain, layout_id, 0, &target));
+        assert!(o3.is_gc_registered());
+
+        // Poly owned write with a cycle-capable value also registers lazily.
+        let o4 = make_leaf();
+        assert!(
+            o4.write_poly_shared_slot_by_id_owned(&domain, &layout_ids, &slots, target)
+                .is_ok()
+        );
+        assert!(o4.is_gc_registered());
     }
 }

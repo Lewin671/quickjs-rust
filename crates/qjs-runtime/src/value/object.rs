@@ -740,8 +740,32 @@ impl ObjectRef {
         value: &Value,
         domain: &crate::property::atom::AtomDomain,
     ) {
-        if !self.0.flag(flags::GC_REGISTERED) && is_cycle_capable_value(value) {
+        if value.is_heap_value() && !self.0.flag(flags::GC_REGISTERED) {
+            self.maybe_register_gc_heap_cold_in(value, domain);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(super) fn maybe_register_gc_heap_cold_in(
+        &self,
+        value: &Value,
+        domain: &crate::property::atom::AtomDomain,
+    ) {
+        if is_cycle_capable_value(value) {
             self.register_gc_cold_in(domain);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(super) fn maybe_register_gc_slot_cold(&self, slot: usize) {
+        if self.0.flag(flags::GC_REGISTERED) {
+            return;
+        }
+        let store = self.0.properties.borrow();
+        if store.slot_value(slot).is_some_and(is_cycle_capable_value) {
+            self.register_gc_cold_in(store.domain());
         }
     }
 
