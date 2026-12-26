@@ -45,6 +45,47 @@ impl CacheData {
             && let Some(domain) = site_domain
         {
             misses::record_mega_resolution(domain, target, key, &resolution);
+            if created
+                && target.policy().enabled
+                && object.is_ordinary_named()
+                && !object.is_global_object_flagged()
+                && object.with_named(|s| s.domain().ptr_eq(domain))
+                && let Some((before_id, after, is_index)) =
+                    object.with_named(|s| s.mega_append_plan(key, slot))
+            {
+                // The entry shares the `Missing` kind, so megamorphic reads of
+                // the before-layout also hit it: admit it only on the same proof
+                // as a `Missing` admission, i.e. the key is absent from the whole
+                // prototype chain under a structural dependency token.
+                let (proven_missing, validity) = match target.prototype() {
+                    None => (true, None),
+                    Some(proto) => {
+                        let validity = target.chain_dependency();
+                        let missing = validity.is_some()
+                            && matches!(
+                                super::resolve_prototype_chain(proto, key.js_string(), Some(key)),
+                                Some(Resolution {
+                                    probe: Probe::Missing,
+                                    ..
+                                })
+                            );
+                        (missing, validity)
+                    }
+                };
+                if proven_missing {
+                    domain.mega_record(
+                        before_id,
+                        0,
+                        key,
+                        crate::property::mega_cache::MegaAdmission::MissingAppend {
+                            slot: slot as u32,
+                            after,
+                            is_index,
+                            validity,
+                        },
+                    );
+                }
+            }
         }
         if !created
             || self.mono_layout_id.get() == MONO_MEGA_SENTINEL

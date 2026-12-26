@@ -289,3 +289,42 @@ fn wide_property_keys_remain_visible_across_reintern_and_typeof_atom_equality() 
     .expect("evaluates");
     assert_eq!(value, crate::Value::string("0|true|7|true".into()));
 }
+
+#[test]
+fn find_symbol_fast_and_negative_caches_respect_interning_collisions_and_weak_expiry() {
+    let domain = AtomDomain::new();
+    let s1 = crate::ObjectRef::new(std::collections::HashMap::new(), &domain);
+    let s2 = crate::ObjectRef::new(std::collections::HashMap::new(), &domain);
+    // Before any symbol is interned: fast empty miss.
+    assert!(domain.find_symbol(&s1).is_none());
+    assert!(domain.find_symbol(&s2).is_none());
+    // Intern s1: s1 hits fast cache, s2 populates negative miss cache.
+    let l1 = domain.intern_symbol(&s1);
+    assert_eq!(domain.find_symbol(&s1), Some(l1.clone()));
+    assert!(domain.find_symbol(&s2).is_none());
+    assert!(domain.find_symbol(&s2).is_none());
+    // Interning s2 must invalidate the negative miss cache immediately.
+    let l2 = domain.intern_symbol(&s2);
+    assert_eq!(domain.find_symbol(&s2), Some(l2.clone()));
+    assert_eq!(domain.find_symbol(&s1), Some(l1.clone()));
+    // Create > SYMBOL_FAST_LEN symbols to force direct-mapped collisions and
+    // verify fallback + promotion both return exact leases.
+    let mut extras = Vec::new();
+    for _ in 0..32 {
+        let sym = crate::ObjectRef::new(std::collections::HashMap::new(), &domain);
+        let lease = domain.intern_symbol(&sym);
+        extras.push((sym, lease));
+    }
+    for (sym, lease) in &extras {
+        assert_eq!(domain.find_symbol(sym), Some(lease.clone()));
+        assert_eq!(domain.find_symbol(sym), Some(lease.clone()));
+    }
+    // Dropping a lease must cause find_symbol to return None (no pinning).
+    drop(l1);
+    assert!(domain.find_symbol(&s1).is_none());
+    assert!(domain.find_symbol(&s1).is_none());
+    let l1_again = domain.intern_symbol(&s1);
+    assert_eq!(domain.find_symbol(&s1), Some(l1_again));
+    drop(l2);
+    assert!(domain.find_symbol(&s2).is_none());
+}

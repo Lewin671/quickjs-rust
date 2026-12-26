@@ -35,10 +35,13 @@ use std::{
 };
 mod constants;
 mod misses;
+mod non_object;
 mod stores;
 pub(crate) use constants::Constant;
 #[cfg(test)]
 mod constant_tests;
+#[cfg(test)]
+mod mega_append_tests;
 #[cfg(test)]
 mod tests;
 use stores::AddEntry;
@@ -881,142 +884,6 @@ impl CacheData {
             ),
         }
     }
-    /// Direct monomorphic own-data / prototype-constant read for `Function`
-    /// receivers (`moment.fn`, `fn.call`, etc.), avoiding `NamedTarget` enum
-    /// dispatch and `Option<Value>` `sret` copies while staying outside
-    /// `Vm::dispatch`.
-    #[inline(never)]
-    pub(in crate::bytecode) fn get_function_into(
-        &self,
-        func: &crate::Function,
-        dst: &mut Value,
-    ) -> bool {
-        let target = NamedTarget::Function(func);
-        if let Some(entry) = self.hot_mono() {
-            if (entry.flags & 7) == ACCESSOR {
-                return false;
-            }
-            let kind_own = entry.flags & (7 | OWN);
-            if kind_own == DATA | OWN {
-                let hit = func.load_own_version_slot_into(&entry.version, entry.slot as usize, dst);
-                #[cfg(debug_assertions)]
-                if hit {
-                    self.verify_hot(entry, target);
-                }
-                if !hit {
-                    crate::diagnostics::count!(ic_misses_mono_site);
-                }
-                count_event(target, if hit { Event::Hit } else { Event::Miss });
-                return hit;
-            }
-            if kind_own == DATA
-                && let Some(chain) = entry.chain.as_deref()
-                && let Some(constant) = chain.constant.as_ref()
-            {
-                let hit = func.named_matches(&entry.version)
-                    && chain.validity.is_valid()
-                    && constant.copy_data_into(dst);
-                #[cfg(debug_assertions)]
-                if hit {
-                    self.verify_hot(entry, target);
-                }
-                if !hit {
-                    crate::diagnostics::count!(ic_misses_mono_site);
-                }
-                count_event(target, if hit { Event::Hit } else { Event::Miss });
-                return hit;
-            }
-            if (entry.flags & 7) == MISSING {
-                if entry.matches(target) {
-                    #[cfg(debug_assertions)]
-                    self.verify_hot(entry, target);
-                    crate::bytecode::frame_bank::clear_slot(dst);
-                    count_event(target, Event::Hit);
-                    return true;
-                }
-                crate::diagnostics::count!(ic_misses_mono_site);
-                count_event(target, Event::Miss);
-                return false;
-            }
-        }
-        if let Some(val) = self.data_value_other(target) {
-            crate::bytecode::frame_bank::store_slot(dst, val);
-            true
-        } else {
-            false
-        }
-    }
-
-    /// Writes a cached data value for non-ordinary receivers (`Array`,
-    /// `Function`, `Map`, `Set`) directly into `dst`, avoiding `Option<Value>`
-    /// `sret` copies on hot prototype-constant method lookups while staying
-    /// out-of-line so `try_fast_get_method_named` stays compact.
-    #[inline(never)]
-    pub(in crate::bytecode) fn get_value_into(&self, value: &Value, dst: &mut Value) -> bool {
-        value
-            .with_named_target(|target| {
-                if let Some(entry) = self.hot_mono() {
-                    if (entry.flags & 7) == ACCESSOR {
-                        return false;
-                    }
-                    let kind_own = entry.flags & (7 | OWN);
-                    if kind_own == DATA
-                        && let Some(chain) = entry.chain.as_deref()
-                        && let Some(constant) = chain.constant.as_ref()
-                    {
-                        let hit = entry.matches(target) && constant.copy_data_into(dst);
-                        #[cfg(debug_assertions)]
-                        if hit {
-                            self.verify_hot(entry, target);
-                        }
-                        if !hit {
-                            crate::diagnostics::count!(ic_misses_mono_site);
-                        }
-                        count_event(target, if hit { Event::Hit } else { Event::Miss });
-                        return hit;
-                    }
-                    if kind_own == DATA | OWN {
-                        if let Some(val) = self.versioned_own_value(entry, target) {
-                            crate::bytecode::frame_bank::store_slot(dst, val);
-                            return true;
-                        }
-                        return false;
-                    }
-                    if (entry.flags & 7) == MISSING {
-                        if entry.matches(target) {
-                            #[cfg(debug_assertions)]
-                            self.verify_hot(entry, target);
-                            crate::bytecode::frame_bank::clear_slot(dst);
-                            count_event(target, Event::Hit);
-                            return true;
-                        }
-                        crate::diagnostics::count!(ic_misses_mono_site);
-                        count_event(target, Event::Miss);
-                        return false;
-                    }
-                    if entry.flags & (7 | FIRST_HOLDER) == DATA | FIRST_HOLDER
-                        && entry
-                            .chain
-                            .as_deref()
-                            .is_some_and(|c| c.validity.is_valid())
-                        && let Some(val) = target.first_prototype_data(&entry.version, entry.slot)
-                    {
-                        #[cfg(debug_assertions)]
-                        self.verify_hot(entry, target);
-                        count_event(target, Event::Hit);
-                        crate::bytecode::frame_bank::store_slot(dst, val);
-                        return true;
-                    }
-                }
-                if let Some(val) = self.data_value_other(target) {
-                    crate::bytecode::frame_bank::store_slot(dst, val);
-                    true
-                } else {
-                    false
-                }
-            })
-            .unwrap_or(false)
-    }
 
     /// Minimal inline monomorphic own-shared data read for `Vm::dispatch`.
     /// Keyed by never-reused `LayoutId` + live `AtomDomain`, returning the
@@ -1753,7 +1620,7 @@ fn resolve(
             first_holder: false,
         });
     }
-    let Some(mut proto) = target.prototype() else {
+    let Some(proto) = target.prototype() else {
         return Some(Resolution {
             probe: Probe::Missing,
             holder: None,
@@ -1761,6 +1628,15 @@ fn resolve(
             first_holder: false,
         });
     };
+    resolve_prototype_chain(proto, name, key)
+}
+/// The prototype-chain half of [`resolve`], under the same purity rules.
+/// `None` means the walk met an exotic holder or exceeded the depth bound.
+fn resolve_prototype_chain(
+    mut proto: crate::Prototype,
+    name: &crate::JsString,
+    key: Option<&KeyLease>,
+) -> Option<Resolution> {
     for depth in 0..64 {
         let value = proto.to_value();
         let (probe, holder, next) = value.with_named_target(|t| {

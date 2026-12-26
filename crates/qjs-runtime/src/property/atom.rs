@@ -185,10 +185,32 @@ impl fmt::Debug for KeyLease {
     }
 }
 
+/// Direct-mapped fast cache capacity for live interned symbol lookups
+/// (lazily allocated on first `try_intern_symbol`, 0 B on startup).
+const SYMBOL_FAST_LEN: usize = 16;
+/// Direct-mapped negative cache capacity for absent symbol lookups.
+const SYMBOL_MISS_LEN: usize = 4;
+
+type SymbolFastTable = [(usize, Weak<KeyRecord>); SYMBOL_FAST_LEN];
+
+#[inline(always)]
+fn symbol_fast_index(addr: usize) -> usize {
+    ((addr >> 5) ^ (addr >> 11)) & (SYMBOL_FAST_LEN - 1)
+}
+
+#[inline(always)]
+fn symbol_miss_index(addr: usize) -> usize {
+    ((addr >> 5) ^ (addr >> 10)) & (SYMBOL_MISS_LEN - 1)
+}
+
 struct AtomTable {
     latin1_entries: NameMap<Box<[u8]>, Weak<KeyRecord>>,
     wide_entries: NameMap<Box<[u16]>, Weak<KeyRecord>>,
     symbols: NameMap<usize, Weak<KeyRecord>>,
+    /// Lazily allocated direct-mapped weak cache for hot symbol probes
+    /// (`Symbol.iterator`, `Symbol.toStringTag`, etc.), bypassing `NameMap`
+    /// hashing on hits while never pinning dead `KeyRecord`s.
+    symbol_fast: Option<Box<SymbolFastTable>>,
     /// Direct O(1) lookup by `KeyId` (`by_id[id.get() as usize]`) so cached
     /// `KeyId`s on `JsString` can upgrade to a `KeyLease` without hashing.
     by_id: Vec<Weak<KeyRecord>>,
@@ -202,6 +224,15 @@ struct AtomTable {
 }
 
 impl AtomTable {
+    #[cold]
+    #[inline(never)]
+    fn cache_symbol_fast(&mut self, addr: usize, weak: Weak<KeyRecord>) {
+        let fast = self
+            .symbol_fast
+            .get_or_insert_with(|| Box::new(std::array::from_fn(|_| (0, Weak::new()))));
+        fast[symbol_fast_index(addr)] = (addr, weak);
+    }
+
     fn total_len(&self) -> usize {
         self.latin1_entries.len() + self.wide_entries.len() + self.symbols.len()
     }
@@ -233,6 +264,13 @@ impl AtomTable {
         self.wide_entries
             .retain(|_, entry| entry.strong_count() > 0);
         self.symbols.retain(|_, entry| entry.strong_count() > 0);
+        if let Some(fast) = self.symbol_fast.as_deref_mut() {
+            for slot in fast.iter_mut() {
+                if slot.0 != 0 && slot.1.strong_count() == 0 {
+                    *slot = (0, Weak::new());
+                }
+            }
+        }
         #[cfg(test)]
         self.directory.retain(|_, entry| entry.strong_count() > 0);
         self.sweep_at = (self.total_len() * 2).max(MIN_SWEEP_LEN);
@@ -255,6 +293,13 @@ struct DomainState {
     /// Incremented (saturating at `u32::MAX`) whenever a new atom is interned.
     /// Guards negative (`Absent`) key caches on [`JsString`].
     intern_gen: Cell<u32>,
+    /// Incremented whenever a new symbol atom is interned (`0` means no symbol
+    /// has been interned in this domain yet). Guards `symbol_miss_*`.
+    symbol_intern_gen: Cell<u32>,
+    /// Direct-mapped negative cache `(symbol_addr, symbol_intern_gen)` avoiding
+    /// `RefCell` borrows and `NameMap` probes on repeated uninterned symbol lookups.
+    symbol_miss_addr: [Cell<usize>; SYMBOL_MISS_LEN],
+    symbol_miss_gen: [Cell<u32>; SYMBOL_MISS_LEN],
     /// Bumped whenever any extensible variable holder in the domain gains or
     /// loses a binding (`binding::VarHolder`); scope proofs cache it.
     holder_epoch: Cell<u64>,
@@ -453,7 +498,7 @@ impl AtomDomain {
     }
 
     /// Inserts a verified pure megamorphic resolution into this domain's
-    /// bounded cache (lazily allocating the 1,024-entry table on first use).
+    /// bounded cache (lazily allocating the `MEGA_TABLE_LEN`-entry table on first use).
     pub(crate) fn mega_record(
         &self,
         layout_id: LayoutId,
@@ -546,6 +591,9 @@ impl AtomDomain {
             next_layout_id: Cell::new(1),
             key_recycle_gen: Cell::new(0),
             intern_gen: Cell::new(1),
+            symbol_intern_gen: Cell::new(0),
+            symbol_miss_addr: std::array::from_fn(|_| Cell::new(0)),
+            symbol_miss_gen: std::array::from_fn(|_| Cell::new(0)),
             holder_epoch: Cell::new(0),
             runtime_group: RefCell::new(Weak::new()),
             gc: crate::gc::GcWeakLists::default(),
@@ -564,6 +612,7 @@ impl AtomDomain {
                 latin1_entries: NameMap::default(),
                 wide_entries: NameMap::default(),
                 symbols: NameMap::default(),
+                symbol_fast: None,
                 by_id: Vec::new(),
                 #[cfg(test)]
                 directory: HashMap::new(),
@@ -736,15 +785,65 @@ impl AtomDomain {
         }
     }
 
+    #[inline]
+    fn bump_symbol_intern_gen(&self) {
+        let next = self.0.symbol_intern_gen.get().wrapping_add(1);
+        if next == 0 {
+            for slot in &self.0.symbol_miss_gen {
+                slot.set(0);
+            }
+            self.0.symbol_intern_gen.set(1);
+        } else {
+            self.0.symbol_intern_gen.set(next);
+        }
+    }
+
     pub(crate) fn find_symbol(&self, symbol: &ObjectRef) -> Option<KeyLease> {
         crate::diagnostics::count!(property_symbol_probes);
-        self.0
+        let sym_gen = self.0.symbol_intern_gen.get();
+        if sym_gen == 0 {
+            return None;
+        }
+        let addr = symbol.address();
+        let miss_idx = symbol_miss_index(addr);
+        if self.0.symbol_miss_addr[miss_idx].get() == addr
+            && self.0.symbol_miss_gen[miss_idx].get() == sym_gen
+        {
+            return None;
+        }
+        {
+            let table = self.0.table.borrow();
+            if let Some(fast) = table.symbol_fast.as_deref() {
+                let (cached_addr, ref weak) = fast[symbol_fast_index(addr)];
+                if cached_addr == addr
+                    && let Some(entry) = weak.upgrade()
+                {
+                    return Some(KeyLease(entry));
+                }
+            }
+        }
+        self.find_symbol_slow(addr, sym_gen, miss_idx)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn find_symbol_slow(&self, addr: usize, sym_gen: u32, miss_idx: usize) -> Option<KeyLease> {
+        let found = self
+            .0
             .table
             .borrow()
             .symbols
-            .get(&symbol.address())
-            .and_then(Weak::upgrade)
-            .map(KeyLease)
+            .get(&addr)
+            .and_then(Weak::upgrade);
+        if let Some(entry) = found {
+            if let Ok(mut table) = self.0.table.try_borrow_mut() {
+                table.cache_symbol_fast(addr, Rc::downgrade(&entry));
+            }
+            return Some(KeyLease(entry));
+        }
+        self.0.symbol_miss_addr[miss_idx].set(addr);
+        self.0.symbol_miss_gen[miss_idx].set(sym_gen);
+        None
     }
 
     /// Symbols are interned by identity, never by description. A live lease
@@ -757,8 +856,10 @@ impl AtomDomain {
     fn try_intern_symbol(&self, symbol: &ObjectRef) -> Result<KeyLease, AtomDomainExhausted> {
         crate::diagnostics::count!(property_key_interns);
         crate::diagnostics::count!(property_symbol_probes);
+        let addr = symbol.address();
         let mut table = self.0.table.borrow_mut();
-        if let Some(entry) = table.symbols.get(&symbol.address()).and_then(Weak::upgrade) {
+        if let Some(entry) = table.symbols.get(&addr).and_then(Weak::upgrade) {
+            table.cache_symbol_fast(addr, Rc::downgrade(&entry));
             return Ok(KeyLease(entry));
         }
         let id = match self.pop_recycled_id() {
@@ -772,14 +873,15 @@ impl AtomDomain {
             domain: Rc::downgrade(&self.0),
         });
         table.sweep_if_due();
-        table
-            .symbols
-            .insert(symbol.address(), Rc::downgrade(&entry));
+        let weak = Rc::downgrade(&entry);
+        table.symbols.insert(addr, weak.clone());
+        table.cache_symbol_fast(addr, weak);
         table.record_by_id(id, &entry);
         #[cfg(test)]
         table.directory.insert(id, Rc::downgrade(&entry));
         table.created += 1;
         self.bump_intern_gen();
+        self.bump_symbol_intern_gen();
         crate::diagnostics::count!(property_atoms_created);
         Ok(KeyLease(entry))
     }
