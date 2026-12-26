@@ -6,10 +6,12 @@
 
 use super::AfterPc;
 use super::exec_frame::{
-    ExecCtx, ExecFramePtr, ExecFrameRef, PROMOTED_CALL_GUARD, exec_frame_callee_fn_raw,
-    exec_frame_realm, fast_read_slot_128, plain_call_admits_in_dispatch,
+    ExecCtx, ExecFramePtr, ExecFrameRef, PROMOTED_CALL_GUARD, exec_frame_realm, fast_read_slot_128,
+    plain_call_admits_in_dispatch,
 };
-use super::exec_frame_calls::{clear_extra_args_cold, move_args_5_to_8, move_args_many_cold};
+use super::exec_frame_calls::{
+    clear_extra_args_cold, move_args_5_to_8, move_args_many_cold, resolve_captured_caller_owner,
+};
 use crate::bytecode::frame_bank::{
     BORROWED_ANCESTOR_DELTA_MASK, BORROWED_ANCESTOR_FLAG, BORROWED_CALLER_UPVALUE_FLAG,
     BORROWED_GLOBAL_CACHE_FLAG, BORROWED_PAYLOAD_MASK, CONSTRUCT, EXEC_ENTRY_FRAME,
@@ -17,7 +19,7 @@ use crate::bytecode::frame_bank::{
     FAST_CAPTURED_CELLS, HAS_INLINE_CELLS, HAS_OWNER, INLINE_CELL_BASE_MASK, LAZY_ARGUMENTS,
     NO_AUX, PREFIX, PROMOTED_GLOBALS, RECEIVER, TARGET, pack_exec_tail, store_into_undefined_slot,
 };
-use crate::bytecode::global_binding_cache::{BorrowedStaticCallee, borrowed_static_callee_of};
+use crate::bytecode::global_binding_cache::{BorrowedStaticCallee, is_borrowed_static_eligible};
 use crate::bytecode::ir::{Bytecode, FrameTemplate};
 use crate::bytecode::reg_code::{CALL_CONTIGUOUS_ARGS_TAG, NO_REG, RegInst};
 use crate::bytecode::vm::frame_access::ALL_LOCALS_FAST_READ;
@@ -78,9 +80,59 @@ unsafe fn move_contiguous_args(
     }
 }
 
+/// Leaf-safe contiguous argument move when `argc <= param_count` and
+/// `argc <= 8` (zero out-of-line calls, zero surplus argument clears).
+///
+/// # Safety
+/// `src_args..src_args.add(argc)` and `dst_args..dst_args.add(argc)` must be
+/// non-overlapping valid `Value` ranges, `argc <= 8`, and destination slots
+/// must hold `Value::undefined()`.
+#[inline(always)]
+unsafe fn move_contiguous_args_exact_le8(src_args: *mut Value, dst_args: *mut Value, argc: usize) {
+    debug_assert!(argc <= 8);
+    // SAFETY: Caller verified non-overlapping valid ranges and `Undefined` dst slots.
+    unsafe {
+        let mut k = 0;
+        while k < argc {
+            let v = std::ptr::replace(src_args.add(k), Value::undefined());
+            store_into_undefined_slot(&mut *dst_args.add(k), v);
+            k += 1;
+        }
+    }
+}
+
 impl<'c> ExecCtx<'c> {
+    /// Cold tail-callable first-call warmer for `PLAN_UNKNOWN` contiguous calls
+    /// so `try_fast_call_local_contiguous` stays free of non-tail `bl` calls.
+    ///
+    /// # Safety
+    /// Same preconditions as [`Self::push_owned_contiguous`] except `func`'s
+    /// `frame_call_plan` may be `PLAN_UNKNOWN`.
+    #[cold]
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn resolve_plan_and_push_contiguous<'s>(
+        &self,
+        frame_ptr: *mut ExecFrame,
+        after_pc: AfterPc<'s>,
+        func: Function,
+        arg_start: usize,
+        argc: usize,
+        dst: u16,
+    ) -> Option<ExecFrameRef<'s, 'c>> {
+        let plan = resolve_frame_call_plan(&func);
+        // SAFETY: Caller verified `frame_ptr` is live and operand bounds are valid.
+        unsafe {
+            if plain_call_admits_in_dispatch(&func, plan, (*frame_ptr).flags) {
+                return self
+                    .push_owned_contiguous(frame_ptr, after_pc, func, plan, arg_start, argc, dst);
+            }
+        }
+        None
+    }
+
     /// Zero-`Rc::clone` / zero-`Rc::drop` push for a `CALL_CONTIGUOUS_ARGS_TAG`
-    /// `CallLocal` or `CallGlobal` targeting a rooted [`BorrowedStaticCallee`].
+    /// `CallGlobal` targeting a rooted [`BorrowedStaticCallee`].
     ///
     /// # Safety
     /// Caller verified `frame_ptr.add(1) < self.frame_limit`, `arg_start + argc <= cur.width`,
@@ -150,7 +202,8 @@ impl<'c> ExecCtx<'c> {
     }
 
     /// Push for a `CALL_CONTIGUOUS_ARGS_TAG` self-recursive call (`CallLocal`
-    /// or `CallGlobal`) borrowing the ancestor `Function` via `borrowed_slot`.
+    /// overflow fallback or `CallGlobal`) borrowing the ancestor `Function` via
+    /// `borrowed_slot`.
     ///
     /// # Safety
     /// Caller verified `frame_ptr.add(1) < self.frame_limit`, `cur` is a
@@ -377,9 +430,16 @@ impl<'c> ExecCtx<'c> {
                 if func.native_entry.is_some() {
                     return None;
                 }
-                let mut plan = func.frame_call_plan.get();
+                let plan = func.frame_call_plan.get();
                 if plan == PLAN_UNKNOWN {
-                    plan = resolve_frame_call_plan(func);
+                    return self.resolve_plan_and_push_contiguous(
+                        frame_ptr,
+                        after_pc,
+                        func.clone(),
+                        arg_start,
+                        argc,
+                        dst,
+                    );
                 }
                 if (plan & PLAN_PLAIN_NO_RECV_FAST) == 0 {
                     if plain_call_admits_in_dispatch(func, plan, cur.flags) {
@@ -407,37 +467,42 @@ impl<'c> ExecCtx<'c> {
                 if callee_rel + callee_width > avail_slots {
                     return None;
                 }
-                self.flush_caller_active_before_push(frame_ptr);
-                let callee_regs_ptr = regs_base.add(callee_rel);
-                let (callee_flags, callee_active_ptr) =
-                    self.install_callee_active_and_flags(callee_regs_ptr, func, tpl, plan);
-                (*frame_ptr).resume_pc = after_pc.0;
-                let aux_or_written = if (callee_flags & EXEC_STATIC_ACTIVE) != 0 {
-                    callee_slot as u32
-                } else {
-                    store_into_undefined_slot(
-                        &mut *callee_regs_ptr.sub(PREFIX),
-                        clone_local_value(&*callee_val_ptr),
+                let callee_active_ptr = func.fast_active_ptr.get();
+                let callee_flags = func.fast_exec_flags.get();
+                let param_count = usize::from(tpl.param_count);
+                if (cur.flags & (EXEC_STATIC_ACTIVE | EXEC_ENTRY_FRAME)) == 0
+                    || callee_active_ptr.is_null()
+                    || argc > param_count
+                    || argc > 8
+                {
+                    return self.push_owned_contiguous(
+                        frame_ptr,
+                        after_pc,
+                        func.clone(),
+                        plan,
+                        arg_start,
+                        argc,
+                        dst,
                     );
-                    tpl.local_init_mask as u32
-                };
-                let copy_count = argc.min(usize::from(tpl.param_count));
+                }
+                let callee_regs_ptr = regs_base.add(callee_rel);
+                (*frame_ptr).resume_pc = after_pc.0;
                 let param_base = usize::from(tpl.contiguous_param_base);
-                debug_assert!(copy_count == 0 || param_base + copy_count <= callee_width);
-                move_contiguous_args(
+                debug_assert!(argc == 0 || param_base + argc <= callee_width);
+                move_contiguous_args_exact_le8(
                     regs_base.add(arg_start),
                     callee_regs_ptr.add(param_base),
                     argc,
-                    copy_count,
                 );
                 let realm = func.creation_realm();
+                debug_assert_ne!(callee_flags & EXEC_STATIC_ACTIVE, 0);
                 next_ptr.write(ExecFrame {
                     regs_ptr: callee_regs_ptr,
                     active_ptr: callee_active_ptr,
                     resume_pc: bc.reg_code.insts.as_ptr(),
                     bytecode: bc as *const Bytecode,
                     realm: realm as *const Realm,
-                    tail: pack_exec_tail(tpl.written_ranges_hi, aux_or_written),
+                    tail: pack_exec_tail(tpl.written_ranges_hi, callee_slot as u32),
                     base: 0,
                     pc: 0,
                     flags: callee_flags,
@@ -454,10 +519,9 @@ impl<'c> ExecCtx<'c> {
             if (cur.flags & FAST_CAPTURED_CELLS) != 0
                 && let Some(&idx) = (&*cur.bytecode).fast_received_index.get(callee_slot)
                 && idx != u8::MAX
-                && let Some(owner) = exec_frame_callee_fn_raw(frame_ptr)
+                && let Some((owner, next_self_rec_slot)) = resolve_captured_caller_owner(frame_ptr)
                 && let Some(cell) = owner.upvalues.get(usize::from(idx))
             {
-                let cur_bc = &*cur.bytecode;
                 const SELF_REC_MASK: u32 = EXEC_STATIC_ACTIVE
                     | EXEC_ENTRY_FRAME
                     | EXEC_HAS_COLD_ENV
@@ -466,98 +530,152 @@ impl<'c> ExecCtx<'c> {
                     | CONSTRUCT
                     | HAS_OWNER
                     | PROMOTED_CALL_GUARD;
-                enum FastCapturedContiguous {
-                    None,
-                    SelfRecursive(u32),
-                    BorrowedStatic(BorrowedStaticCallee),
-                    Owned(Function, u16),
-                }
-                let is_stable_upvalue = callee_slot < 64
-                    && (cur_bc.stable_readonly_upvalue_slots & (1_u64 << callee_slot)) != 0;
-                let is_immutable_upvalue = is_stable_upvalue || cell.is_permanently_immutable();
-                let can_self_rec = (cur.flags & SELF_REC_MASK) == EXEC_STATIC_ACTIVE;
-                let resolved = {
-                    let guard = cell.borrow_state();
-                    if let crate::binding::BindingState::Initialized(val) = &*guard
-                        && let Some(f) = val.as_function()
-                    {
-                        let mut plan = f.frame_call_plan.get();
-                        if plan == PLAN_UNKNOWN {
-                            plan = resolve_frame_call_plan(f);
-                        }
-                        let self_borrowed_slot = if can_self_rec
-                            && f.address() == owner.address()
-                            && (plan & PLAN_PLAIN_NO_RECV_FAST) != 0
-                        {
-                            let fn_addr = f.address();
-                            let cur_slot = cur.aux_or_written();
-                            if cur_slot == NO_AUX {
-                                (*cur.regs_ptr.sub(PREFIX))
-                                    .as_function()
-                                    .is_some_and(|anc| anc.address() == fn_addr)
-                                    .then_some(BORROWED_ANCESTOR_FLAG | 1)
-                            } else if (cur_slot & BORROWED_ANCESTOR_FLAG) != 0 {
-                                let d = cur_slot & BORROWED_ANCESTOR_DELTA_MASK;
-                                let next_d = d + 1;
-                                if next_d <= BORROWED_ANCESTOR_DELTA_MASK {
-                                    let anc = &*frame_ptr.sub(d as usize);
-                                    (*anc.regs_ptr.sub(PREFIX))
-                                        .as_function()
-                                        .is_some_and(|af| af.address() == fn_addr)
-                                        .then_some(BORROWED_ANCESTOR_FLAG | next_d)
-                                } else {
-                                    None
-                                }
-                            } else {
-                                None
-                            }
-                        } else {
-                            None
-                        };
-                        if let Some(borrowed_slot) = self_borrowed_slot {
-                            FastCapturedContiguous::SelfRecursive(borrowed_slot)
-                        } else if (is_immutable_upvalue || (plan & PLAN_GLOBAL_ISOLATED) != 0)
-                            && let Some(desc) = borrowed_static_callee_of(f)
-                        {
-                            FastCapturedContiguous::BorrowedStatic(desc)
-                        } else if plain_call_admits_in_dispatch(f, plan, cur.flags) {
-                            FastCapturedContiguous::Owned(f.clone(), plan)
-                        } else {
-                            FastCapturedContiguous::None
-                        }
-                    } else {
-                        FastCapturedContiguous::None
+                let guard = cell.borrow_state();
+                if let crate::binding::BindingState::Initialized(val) = &*guard
+                    && let Some(f) = val.as_function()
+                {
+                    let plan = f.frame_call_plan.get();
+                    if plan == PLAN_UNKNOWN {
+                        let func = f.clone();
+                        drop(guard);
+                        return self.resolve_plan_and_push_contiguous(
+                            frame_ptr, after_pc, func, arg_start, argc, dst,
+                        );
                     }
-                };
-                match resolved {
-                    FastCapturedContiguous::SelfRecursive(borrowed_slot) => {
+                    let cur_bc = &*cur.bytecode;
+                    let regs_base = cur.regs_ptr;
+                    let avail_slots = self.regs_end.offset_from(regs_base) as usize;
+                    let callee_rel = cur_width + PREFIX;
+                    if next_self_rec_slot != NO_AUX
+                        && (cur.flags & SELF_REC_MASK) == EXEC_STATIC_ACTIVE
+                        && f.address() == owner.address()
+                        && (plan & PLAN_PLAIN_NO_RECV_FAST) != 0
+                    {
+                        let tpl = cur_bc.frame_template().unwrap_unchecked();
+                        let param_count = usize::from(tpl.param_count);
+                        if callee_rel + cur_width > avail_slots {
+                            drop(guard);
+                            return None;
+                        }
+                        if argc <= param_count && argc <= 8 {
+                            drop(guard);
+                            let callee_regs_ptr = regs_base.add(callee_rel);
+                            (*frame_ptr).resume_pc = after_pc.0;
+                            let param_base = usize::from(tpl.contiguous_param_base);
+                            debug_assert!(argc == 0 || param_base + argc <= cur_width);
+                            move_contiguous_args_exact_le8(
+                                regs_base.add(arg_start),
+                                callee_regs_ptr.add(param_base),
+                                argc,
+                            );
+                            debug_assert_eq!(cur.flags & EXEC_ENTRY_FRAME, 0);
+                            let wr_hi = (cur.tail.addr() as u64) & !0xFFFF_FFFF_u64;
+                            next_ptr.write(ExecFrame {
+                                regs_ptr: callee_regs_ptr,
+                                active_ptr: cur.active_ptr,
+                                resume_pc: cur_bc.reg_code.insts.as_ptr(),
+                                bytecode: cur.bytecode,
+                                realm: cur.realm,
+                                tail: pack_exec_tail(wr_hi, next_self_rec_slot),
+                                base: 0,
+                                pc: 0,
+                                flags: cur.flags & !(EXEC_IS_ROOT | RECEIVER | TARGET),
+                                width: cur.width,
+                                dst,
+                            });
+                            crate::diagnostics::count!(ordinary_call_attempts);
+                            crate::diagnostics::count!(direct_leaf_frames);
+                            crate::diagnostics::count!(same_vm_frame_entries);
+                            crate::diagnostics::count!(in_dispatch_fast_calls);
+                            return Some(ExecFrameRef::from_ptr(next_ptr));
+                        }
+                        drop(guard);
                         return self.push_self_recursive_contiguous(
                             frame_ptr,
                             after_pc,
-                            borrowed_slot,
+                            next_self_rec_slot,
                             arg_start,
                             argc,
                             dst,
                         );
                     }
-                    FastCapturedContiguous::BorrowedStatic(desc) => {
-                        return self.push_borrowed_static_contiguous(
-                            frame_ptr,
-                            after_pc,
-                            &desc,
-                            BORROWED_CALLER_UPVALUE_FLAG | u32::from(idx),
-                            arg_start,
-                            argc,
-                            dst,
-                        );
-                    }
-                    FastCapturedContiguous::Owned(func, plan) => {
+                    if plain_call_admits_in_dispatch(f, plan, cur.flags) {
+                        if (plan & (PLAN_HAS_INLINE_CELLS | PLAN_LAZY_ARGUMENTS)) == 0 {
+                            let callee_active_ptr = f.fast_active_ptr.get();
+                            let callee_flags = f.fast_exec_flags.get();
+                            let bc = f.bytecode.as_deref().unwrap_unchecked();
+                            let tpl = bc.frame_template().unwrap_unchecked();
+                            let callee_width = usize::from(tpl.num_registers);
+                            let param_count = usize::from(tpl.param_count);
+                            if callee_rel + callee_width > avail_slots {
+                                drop(guard);
+                                return None;
+                            }
+                            if (cur.flags & (EXEC_STATIC_ACTIVE | EXEC_ENTRY_FRAME)) != 0
+                                && !callee_active_ptr.is_null()
+                                && argc <= param_count
+                                && argc <= 8
+                            {
+                                let callee_regs_ptr = regs_base.add(callee_rel);
+                                let can_borrow =
+                                    is_borrowed_static_eligible(plan, callee_flags, tpl)
+                                        && ((plan & PLAN_GLOBAL_ISOLATED) != 0
+                                            || (callee_slot < 64
+                                                && (cur_bc.stable_readonly_upvalue_slots
+                                                    & (1_u64 << callee_slot))
+                                                    != 0)
+                                            || cell.is_permanently_immutable());
+                                let aux_tag = if can_borrow {
+                                    BORROWED_CALLER_UPVALUE_FLAG | u32::from(idx)
+                                } else {
+                                    store_into_undefined_slot(
+                                        &mut *callee_regs_ptr.sub(PREFIX),
+                                        Value::function(f.clone()),
+                                    );
+                                    NO_AUX
+                                };
+                                let bc_ptr = bc as *const Bytecode;
+                                let resume_pc = bc.reg_code.insts.as_ptr();
+                                let realm_ptr = f.creation_realm() as *const Realm;
+                                let param_base = usize::from(tpl.contiguous_param_base);
+                                let written_ranges_hi = tpl.written_ranges_hi;
+                                drop(guard);
+                                (*frame_ptr).resume_pc = after_pc.0;
+                                debug_assert!(argc == 0 || param_base + argc <= callee_width);
+                                move_contiguous_args_exact_le8(
+                                    regs_base.add(arg_start),
+                                    callee_regs_ptr.add(param_base),
+                                    argc,
+                                );
+                                debug_assert_ne!(callee_flags & EXEC_STATIC_ACTIVE, 0);
+                                next_ptr.write(ExecFrame {
+                                    regs_ptr: callee_regs_ptr,
+                                    active_ptr: callee_active_ptr,
+                                    resume_pc,
+                                    bytecode: bc_ptr,
+                                    realm: realm_ptr,
+                                    tail: pack_exec_tail(written_ranges_hi, aux_tag),
+                                    base: 0,
+                                    pc: 0,
+                                    flags: callee_flags,
+                                    width: callee_width as u16,
+                                    dst,
+                                });
+                                crate::diagnostics::count!(ordinary_call_attempts);
+                                crate::diagnostics::count!(direct_leaf_frames);
+                                crate::diagnostics::count!(same_vm_frame_entries);
+                                crate::diagnostics::count!(in_dispatch_fast_calls);
+                                return Some(ExecFrameRef::from_ptr(next_ptr));
+                            }
+                        }
+                        let func = f.clone();
+                        drop(guard);
                         return self.push_owned_contiguous(
                             frame_ptr, after_pc, func, plan, arg_start, argc, dst,
                         );
                     }
-                    FastCapturedContiguous::None => {}
                 }
+                drop(guard);
             }
             None
         }
@@ -696,5 +814,52 @@ impl<'c> ExecCtx<'c> {
                 BorrowedCalleeAction::Native(_) | BorrowedCalleeAction::NotFast => None,
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Value;
+
+    #[test]
+    fn flattened_captured_calls_cover_self_rec_borrowed_owned_native_and_surplus_args() {
+        let out = crate::eval(
+            r#"
+            (function () {
+                const fl = Math.floor;
+                const mx = Math.max;
+                function add2(a, b) { return a + b; }
+                function add6(a, b, c, d, e, f) { return add2(a + b + c, d + e + f); }
+                function add7(a, b, c, d, e, f, g) { return add6(a + g, b, c, d, e, f); }
+                function ack(m, n) {
+                    if (m === 0) return n + 1;
+                    if (n === 0) return ack(m - 1, 1);
+                    return ack(m - 1, ack(m, n - 1));
+                }
+                function tak(x, y, z) {
+                    if (y >= x) return z;
+                    return tak(tak(x - 1, y, z), tak(y - 1, z, x), tak(z - 1, x, y));
+                }
+                function oneParam(a) { return a * 3; }
+                let acc = 0;
+                for (let i = 0; i < 40; i++) {
+                    acc += fl(i + 0.7) + mx(i, 10);
+                    acc += add2(i, i + 1);
+                    acc += add7(1, 2, 3, 4, 5, 6, i);
+                    // Surplus temp arguments (argc > param_count) on both 2-arg and contiguous paths.
+                    acc += oneParam(i + 1, i + 2);
+                    acc += oneParam(i + 1, i + 2, i + 3, i + 4);
+                }
+                const a = ack(3, 4);
+                const t = tak(12, 8, 4);
+                // Direct local-register contiguous call warming PLAN_UNKNOWN on first invocation.
+                const local4 = function (a, b, c, d) { return (a ^ b) + (c ^ d); };
+                let loc = 0;
+                for (let i = 0; i < 20; i++) loc += local4(i, i + 1, i + 2, i + 3);
+                return [acc, a, t, loc].join("|");
+            })();
+            "#,
+        );
+        assert_eq!(out, Ok(Value::string("9755|125|5|184".into())));
     }
 }

@@ -381,7 +381,7 @@ pub(in crate::bytecode) struct BorrowedStaticCallee {
     pub(in crate::bytecode) written_ranges_hi: u64,
 }
 
-const BORROWED_STATIC_REQUIRED_MASK: u32 = EXEC_STATIC_ACTIVE
+pub(in crate::bytecode) const BORROWED_STATIC_REQUIRED_MASK: u32 = EXEC_STATIC_ACTIVE
     | READONLY_UPVALUES
     | DIRECT_MUTABLE_UPVALUES
     | FAST_CAPTURED_CELLS
@@ -389,6 +389,21 @@ const BORROWED_STATIC_REQUIRED_MASK: u32 = EXEC_STATIC_ACTIVE
     | LAZY_ARGUMENTS
     | HAS_OWNER
     | HAS_AUX;
+
+/// Returns `true` iff `(plan, callee_flags, tpl)` satisfies the static-active,
+/// non-capturing, non-closure-creating requirements for a borrowed callee frame
+/// (caller already verified `!active_ptr.is_null()`).
+#[inline(always)]
+pub(in crate::bytecode) fn is_borrowed_static_eligible(
+    plan: u16,
+    callee_flags: u32,
+    tpl: &crate::bytecode::ir::FrameTemplate,
+) -> bool {
+    (plan & (PLAN_PLAIN_NO_RECV_FAST | PLAN_UPVALUE_KIND_MASK))
+        == (PLAN_PLAIN_NO_RECV_FAST | PLAN_NO_UPVALUES)
+        && (callee_flags & BORROWED_STATIC_REQUIRED_MASK) == EXEC_STATIC_ACTIVE
+        && !tpl.creates_closures()
+}
 
 /// Returns a `BorrowedStaticCallee` descriptor iff `func` is a warmed
 /// `PLAN_NO_UPVALUES | PLAN_PLAIN_NO_RECV_FAST` static-active leaf function
