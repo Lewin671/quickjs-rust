@@ -52,6 +52,18 @@ fn cli_one_shot_flushes_print_and_preserves_error_exit_code() {
 
 #[test]
 fn cli_boot_arena_handles_startup_and_slab_spillover() {
+    let empty = Command::new(env!("CARGO_BIN_EXE_qjs"))
+        .args(["--raw", "-e", ""])
+        .output()
+        .expect("qjs empty runs");
+    assert!(empty.status.success(), "{empty:?}");
+    #[cfg(feature = "alloc-counters")]
+    assert!(
+        String::from_utf8_lossy(&empty.stderr).contains("system_page_allocs=0 "),
+        "empty startup should stay inside BOOT_ARENA: {}",
+        String::from_utf8_lossy(&empty.stderr)
+    );
+
     let trivial = Command::new(env!("CARGO_BIN_EXE_qjs"))
         .args(["--raw", "-e", "1 + 2"])
         .output()

@@ -11,16 +11,17 @@
 //! - 32 size classes: 16-byte steps through 128 bytes, then four equal classes
 //!   per power of two through 8 KiB. A block is always aligned to at least 16
 //!   bytes and holds at least the requested size.
-//! - Demand-paged bootstrap arena (`BOOT_ARENA`, 384 KiB in `.bss`, `0 B` on
+//! - Demand-paged bootstrap arena (`BOOT_ARENA`, 144 KiB in `.bss`, `0 B` on
 //!   disk): the first thread to allocate claims ownership via a one-time
 //!   compare-exchange and serves cold-start allocations across all 32 classes
 //!   from contiguous OS pages (with 64-byte alignment for 64-byte-multiple
 //!   classes and 16-byte alignment for all others) while recycling every freed
 //!   block onto per-class free lists (`boot_free` locally, `BOOT_REMOTE`
-//!   across threads). Short-lived CLI invocations (`--version`, `-e "1+2"`,
-//!   resource probes) need zero 64-KiB `System` slabs and zero kernel VM
-//!   alignment syscalls; once `BOOT_ARENA` fills, classes spill seamlessly to
-//!   colored 64-KiB pages with zero extra instructions on the steady-state
+//!   across threads). Short-lived CLI invocations (`--version`, `-e ""`,
+//!   `-e "1+2"`) need zero 64-KiB `System` slabs and zero kernel VM alignment
+//!   syscalls; larger scripts and benchmark working sets fill the cold-start
+//!   arena immediately during startup and spill seamlessly onto Wave 4's
+//!   32-color 64-KiB pages with zero extra instructions on the steady-state
 //!   allocation fast path.
 //! - Pages: one 64-KiB, 64-KiB-aligned System allocation per page. The page
 //!   header sits at the page base, so `block & !(PAGE_SIZE - 1)` recovers it
@@ -188,11 +189,12 @@ const COLOR_STEP: usize = 128;
 /// Empty pages a thread keeps for reuse; the rest go back to System.
 const EMPTY_PAGES: usize = 128;
 /// Demand-paged zero-fill bootstrap arena for the first thread's cold-start
-/// allocations (`0 B` on disk in `.bss`). Packs small startup working sets
-/// across all 32 size classes into contiguous OS pages instead of faulting a
-/// separate 64-KiB `System` slab per class, while recycling every freed block
-/// into per-class free lists before any class spills to colored 64-KiB pages.
-const BOOT_SIZE: usize = 384 * 1024;
+/// allocations (`0 B` on disk in `.bss`). Sized for cold-start CLI invocations
+/// (`--version`, `-e ""`, `-e "1+2"`, small one-liners) to stay at zero
+/// `System` slabs while ensuring larger scripts and benchmark working sets
+/// spill immediately onto 32-color 64-KiB pages rather than remaining packed
+/// linearly inside uncolored `.bss`.
+const BOOT_SIZE: usize = 144 * 1024;
 const BOOT_ROLE_UNKNOWN: u8 = 0;
 const BOOT_ROLE_OWNER: u8 = 1;
 const BOOT_ROLE_OTHER: u8 = 2;
