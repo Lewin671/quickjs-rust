@@ -7,36 +7,24 @@ mod legacy;
 mod mutation;
 mod value;
 
-use accessors::{DateGetter, fast_date_get};
-pub(crate) use accessors::{
-    native_date_prototype_get_time, native_date_prototype_get_timezone_offset,
-    native_date_prototype_get_utc_date, native_date_prototype_get_utc_day,
-    native_date_prototype_get_utc_full_year, native_date_prototype_get_utc_hours,
-    native_date_prototype_get_utc_milliseconds, native_date_prototype_get_utc_minutes,
-    native_date_prototype_get_utc_month, native_date_prototype_get_utc_seconds,
-    native_date_prototype_get_year, native_date_prototype_value_of,
-};
+use accessors::fast_date_get;
+pub(crate) use accessors::{DateGetter, native_date_get};
 pub(crate) use constructor::{
     fast_construct_date_from_number, fast_date_utc, native_date, native_date_now,
     native_date_parse, native_date_utc,
 };
 pub(crate) use format::{
-    fast_date_to_date_string, fast_date_to_iso_string, fast_date_to_string,
-    fast_date_to_time_string, fast_date_to_utc_string, native_date_prototype_to_date_string,
-    native_date_prototype_to_iso_string, native_date_prototype_to_json,
-    native_date_prototype_to_primitive, native_date_prototype_to_string,
-    native_date_prototype_to_time_string, native_date_prototype_to_utc_string,
+    DateFormatKind, fast_date_to_date_string, fast_date_to_iso_string, fast_date_to_string,
+    fast_date_to_time_string, fast_date_to_utc_string, native_date_format,
+    native_date_prototype_to_json, native_date_prototype_to_primitive,
 };
 pub(crate) use install::install_date;
 use mutation::{
     fast_date_set_time, fast_date_set_year, fast_set_utc_date_fields, fast_set_utc_time_fields,
 };
 pub(crate) use mutation::{
-    native_date_prototype_set_time, native_date_prototype_set_utc_date,
-    native_date_prototype_set_utc_full_year, native_date_prototype_set_utc_hours,
-    native_date_prototype_set_utc_milliseconds, native_date_prototype_set_utc_minutes,
-    native_date_prototype_set_utc_month, native_date_prototype_set_utc_seconds,
-    native_date_prototype_set_year,
+    native_date_prototype_set_time, native_date_prototype_set_year, set_utc_date_fields,
+    set_utc_time_fields,
 };
 pub(crate) use value::is_date_object;
 

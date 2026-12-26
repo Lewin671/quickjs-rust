@@ -9,7 +9,7 @@ enum ParsedSequenceKey<'a> {
 }
 
 impl<'a> JsonParser<'a> {
-    pub(super) fn object_sequence(&mut self) -> Result<JsonNode, RuntimeError> {
+    pub(super) fn object_sequence(&mut self) -> Result<Value, RuntimeError> {
         self.expect_byte(b'{')?;
         let depth = self.object_depth;
         self.object_depth += 1;
@@ -45,13 +45,13 @@ impl<'a> JsonParser<'a> {
                 };
                 self.skip_whitespace();
                 self.expect_byte(b':')?;
-                let child = self.value::<false>()?;
+                let value = self.parse_value()?;
                 match &key {
                     ParsedSequenceKey::BorrowedLatin1(bytes) => {
-                        properties.insert_latin1(bytes, child.value);
+                        properties.insert_latin1(bytes, value);
                     }
                     ParsedSequenceKey::Owned(js) => {
-                        properties.insert_js(js, child.value);
+                        properties.insert_js(js, value);
                     }
                 }
                 self.skip_whitespace();
@@ -64,7 +64,7 @@ impl<'a> JsonParser<'a> {
         let (object, prediction) = OrderedDataPropertyBuilder::finish_sequence(properties);
         self.sequences[depth] = prediction;
         self.object_depth -= 1;
-        Ok(empty_node(Value::object(object)))
+        Ok(Value::object(object))
     }
 }
 

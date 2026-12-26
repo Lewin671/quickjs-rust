@@ -446,6 +446,86 @@ pub(super) fn math_sum_precise(
     math::native_math_sum_precise(args.first().cloned().unwrap_or(Value::undefined()), env)
 }
 
+pub(super) fn date_get(
+    _env: &mut crate::context::Context<'_>,
+    info: CallInfo<'_>,
+    _args: &[Value],
+) -> Result<Value, RuntimeError> {
+    use crate::date::DateGetter;
+    let getter = match info.callee.native_kind() {
+        Some(NativeFunction::DatePrototypeGetTime | NativeFunction::DatePrototypeValueOf) => {
+            DateGetter::Time
+        }
+        Some(NativeFunction::DatePrototypeGetTimezoneOffset) => DateGetter::TimezoneOffset,
+        Some(NativeFunction::DatePrototypeGetYear) => DateGetter::Year,
+        Some(NativeFunction::DatePrototypeGetUtcDate) => DateGetter::UtcDate,
+        Some(NativeFunction::DatePrototypeGetUtcDay) => DateGetter::UtcDay,
+        Some(NativeFunction::DatePrototypeGetUtcFullYear) => DateGetter::UtcFullYear,
+        Some(NativeFunction::DatePrototypeGetUtcHours) => DateGetter::UtcHours,
+        Some(NativeFunction::DatePrototypeGetUtcMilliseconds) => DateGetter::UtcMilliseconds,
+        Some(NativeFunction::DatePrototypeGetUtcMinutes) => DateGetter::UtcMinutes,
+        Some(NativeFunction::DatePrototypeGetUtcMonth) => DateGetter::UtcMonth,
+        Some(NativeFunction::DatePrototypeGetUtcSeconds) => DateGetter::UtcSeconds,
+        _ => unreachable!("unexpected Date getter native kind"),
+    };
+    crate::date::native_date_get(info.this_value.clone(), getter)
+}
+
+pub(super) fn date_set(
+    env: &mut crate::context::Context<'_>,
+    info: CallInfo<'_>,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    let this = info.this_value.clone();
+    match info.callee.native_kind() {
+        Some(NativeFunction::DatePrototypeSetTime) => {
+            crate::date::native_date_prototype_set_time(this, args, env)
+        }
+        Some(NativeFunction::DatePrototypeSetYear) => {
+            crate::date::native_date_prototype_set_year(this, args, env)
+        }
+        Some(NativeFunction::DatePrototypeSetUtcFullYear) => {
+            crate::date::set_utc_date_fields(this, args, 0, env)
+        }
+        Some(NativeFunction::DatePrototypeSetUtcMonth) => {
+            crate::date::set_utc_date_fields(this, args, 1, env)
+        }
+        Some(NativeFunction::DatePrototypeSetUtcDate) => {
+            crate::date::set_utc_date_fields(this, args, 2, env)
+        }
+        Some(NativeFunction::DatePrototypeSetUtcHours) => {
+            crate::date::set_utc_time_fields(this, args, 0, env)
+        }
+        Some(NativeFunction::DatePrototypeSetUtcMinutes) => {
+            crate::date::set_utc_time_fields(this, args, 1, env)
+        }
+        Some(NativeFunction::DatePrototypeSetUtcSeconds) => {
+            crate::date::set_utc_time_fields(this, args, 2, env)
+        }
+        Some(NativeFunction::DatePrototypeSetUtcMilliseconds) => {
+            crate::date::set_utc_time_fields(this, args, 3, env)
+        }
+        _ => unreachable!("unexpected Date setter native kind"),
+    }
+}
+
+pub(super) fn date_format(
+    _env: &mut crate::context::Context<'_>,
+    info: CallInfo<'_>,
+    _args: &[Value],
+) -> Result<Value, RuntimeError> {
+    use crate::date::DateFormatKind;
+    let kind = match info.callee.native_kind() {
+        Some(NativeFunction::DatePrototypeToISOString) => DateFormatKind::Iso,
+        Some(NativeFunction::DatePrototypeToUtcString) => DateFormatKind::Utc,
+        Some(NativeFunction::DatePrototypeToDateString) => DateFormatKind::Date,
+        Some(NativeFunction::DatePrototypeToString) => DateFormatKind::Local,
+        Some(NativeFunction::DatePrototypeToTimeString) => DateFormatKind::Time,
+        _ => unreachable!("unexpected Date format native kind"),
+    };
+    crate::date::native_date_format(info.this_value.clone(), kind)
+}
+
 pub(super) fn date_to_json(
     env: &mut crate::context::Context<'_>,
     info: CallInfo<'_>,

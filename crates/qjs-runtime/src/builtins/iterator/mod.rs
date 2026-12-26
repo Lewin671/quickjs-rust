@@ -17,7 +17,7 @@ mod helpers;
 mod protocol;
 mod zip;
 
-pub(crate) use protocol::for_each_sync_iterable_with_method;
+pub(crate) use protocol::{create_iter_result_object, for_each_sync_iterable_with_method};
 pub(crate) use zip::ZipState;
 
 use std::collections::HashMap;
@@ -426,69 +426,16 @@ pub(crate) fn iterator_prototype_dispose(
     native_iterator_dispose(info.this_value.clone(), env)
 }
 
-pub(crate) fn iterator_prototype_map(
+pub(crate) fn iterator_prototype_lazy_helper(
     env: &mut crate::context::Context<'_>,
     info: CallInfo<'_>,
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
-    helpers::native_lazy_helper(
-        NativeFunction::IteratorPrototypeMap,
-        info.this_value.clone(),
-        argument_values,
-        env,
-    )
-}
-
-pub(crate) fn iterator_prototype_filter(
-    env: &mut crate::context::Context<'_>,
-    info: CallInfo<'_>,
-    argument_values: &[Value],
-) -> Result<Value, RuntimeError> {
-    helpers::native_lazy_helper(
-        NativeFunction::IteratorPrototypeFilter,
-        info.this_value.clone(),
-        argument_values,
-        env,
-    )
-}
-
-pub(crate) fn iterator_prototype_take(
-    env: &mut crate::context::Context<'_>,
-    info: CallInfo<'_>,
-    argument_values: &[Value],
-) -> Result<Value, RuntimeError> {
-    helpers::native_lazy_helper(
-        NativeFunction::IteratorPrototypeTake,
-        info.this_value.clone(),
-        argument_values,
-        env,
-    )
-}
-
-pub(crate) fn iterator_prototype_drop(
-    env: &mut crate::context::Context<'_>,
-    info: CallInfo<'_>,
-    argument_values: &[Value],
-) -> Result<Value, RuntimeError> {
-    helpers::native_lazy_helper(
-        NativeFunction::IteratorPrototypeDrop,
-        info.this_value.clone(),
-        argument_values,
-        env,
-    )
-}
-
-pub(crate) fn iterator_prototype_flat_map(
-    env: &mut crate::context::Context<'_>,
-    info: CallInfo<'_>,
-    argument_values: &[Value],
-) -> Result<Value, RuntimeError> {
-    helpers::native_lazy_helper(
-        NativeFunction::IteratorPrototypeFlatMap,
-        info.this_value.clone(),
-        argument_values,
-        env,
-    )
+    let native = info
+        .callee
+        .native_kind()
+        .expect("iterator lazy helper native kind");
+    helpers::native_lazy_helper(native, info.this_value.clone(), argument_values, env)
 }
 
 pub(crate) fn iterator_helper_prototype_next(
@@ -523,82 +470,16 @@ pub(crate) fn wrap_for_valid_iterator_prototype_return(
     from::native_wrap_return(info.this_value.clone(), env)
 }
 
-pub(crate) fn iterator_prototype_reduce(
+pub(crate) fn iterator_prototype_eager_helper(
     env: &mut crate::context::Context<'_>,
     info: CallInfo<'_>,
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
-    eager::native_eager_helper(
-        NativeFunction::IteratorPrototypeReduce,
-        info.this_value.clone(),
-        argument_values,
-        env,
-    )
-}
-
-pub(crate) fn iterator_prototype_to_array(
-    env: &mut crate::context::Context<'_>,
-    info: CallInfo<'_>,
-    argument_values: &[Value],
-) -> Result<Value, RuntimeError> {
-    eager::native_eager_helper(
-        NativeFunction::IteratorPrototypeToArray,
-        info.this_value.clone(),
-        argument_values,
-        env,
-    )
-}
-
-pub(crate) fn iterator_prototype_for_each(
-    env: &mut crate::context::Context<'_>,
-    info: CallInfo<'_>,
-    argument_values: &[Value],
-) -> Result<Value, RuntimeError> {
-    eager::native_eager_helper(
-        NativeFunction::IteratorPrototypeForEach,
-        info.this_value.clone(),
-        argument_values,
-        env,
-    )
-}
-
-pub(crate) fn iterator_prototype_some(
-    env: &mut crate::context::Context<'_>,
-    info: CallInfo<'_>,
-    argument_values: &[Value],
-) -> Result<Value, RuntimeError> {
-    eager::native_eager_helper(
-        NativeFunction::IteratorPrototypeSome,
-        info.this_value.clone(),
-        argument_values,
-        env,
-    )
-}
-
-pub(crate) fn iterator_prototype_every(
-    env: &mut crate::context::Context<'_>,
-    info: CallInfo<'_>,
-    argument_values: &[Value],
-) -> Result<Value, RuntimeError> {
-    eager::native_eager_helper(
-        NativeFunction::IteratorPrototypeEvery,
-        info.this_value.clone(),
-        argument_values,
-        env,
-    )
-}
-
-pub(crate) fn iterator_prototype_find(
-    env: &mut crate::context::Context<'_>,
-    info: CallInfo<'_>,
-    argument_values: &[Value],
-) -> Result<Value, RuntimeError> {
-    eager::native_eager_helper(
-        NativeFunction::IteratorPrototypeFind,
-        info.this_value.clone(),
-        argument_values,
-        env,
-    )
+    let native = info
+        .callee
+        .native_kind()
+        .expect("iterator eager helper native kind");
+    eager::native_eager_helper(native, info.this_value.clone(), argument_values, env)
 }
 
 fn native_iterator_dispose(

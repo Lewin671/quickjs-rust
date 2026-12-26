@@ -157,63 +157,7 @@ pub(crate) fn native_date_prototype_set_year(
     Ok(Value::number(apply_set_year(&object, millis, year)))
 }
 
-pub(crate) fn native_date_prototype_set_utc_full_year(
-    this_value: Value,
-    argument_values: &[Value],
-    env: &mut crate::context::Context<'_>,
-) -> Result<Value, RuntimeError> {
-    set_utc_date_fields(this_value, argument_values, 0, env)
-}
-
-pub(crate) fn native_date_prototype_set_utc_month(
-    this_value: Value,
-    argument_values: &[Value],
-    env: &mut crate::context::Context<'_>,
-) -> Result<Value, RuntimeError> {
-    set_utc_date_fields(this_value, argument_values, 1, env)
-}
-
-pub(crate) fn native_date_prototype_set_utc_date(
-    this_value: Value,
-    argument_values: &[Value],
-    env: &mut crate::context::Context<'_>,
-) -> Result<Value, RuntimeError> {
-    set_utc_date_fields(this_value, argument_values, 2, env)
-}
-
-pub(crate) fn native_date_prototype_set_utc_hours(
-    this_value: Value,
-    argument_values: &[Value],
-    env: &mut crate::context::Context<'_>,
-) -> Result<Value, RuntimeError> {
-    set_utc_time_fields(this_value, argument_values, 0, env)
-}
-
-pub(crate) fn native_date_prototype_set_utc_minutes(
-    this_value: Value,
-    argument_values: &[Value],
-    env: &mut crate::context::Context<'_>,
-) -> Result<Value, RuntimeError> {
-    set_utc_time_fields(this_value, argument_values, 1, env)
-}
-
-pub(crate) fn native_date_prototype_set_utc_seconds(
-    this_value: Value,
-    argument_values: &[Value],
-    env: &mut crate::context::Context<'_>,
-) -> Result<Value, RuntimeError> {
-    set_utc_time_fields(this_value, argument_values, 2, env)
-}
-
-pub(crate) fn native_date_prototype_set_utc_milliseconds(
-    this_value: Value,
-    argument_values: &[Value],
-    env: &mut crate::context::Context<'_>,
-) -> Result<Value, RuntimeError> {
-    set_utc_time_fields(this_value, argument_values, 3, env)
-}
-
-fn set_utc_date_fields(
+pub(crate) fn set_utc_date_fields(
     this_value: Value,
     argument_values: &[Value],
     first_field: usize,
@@ -247,7 +191,7 @@ fn set_utc_date_fields(
     Ok(Value::number(updated))
 }
 
-fn set_utc_time_fields(
+pub(crate) fn set_utc_time_fields(
     this_value: Value,
     argument_values: &[Value],
     first_field: usize,

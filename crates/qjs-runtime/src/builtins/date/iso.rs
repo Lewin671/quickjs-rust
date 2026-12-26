@@ -124,16 +124,16 @@ const MONTH_BYTES: [&[u8; 3]; 12] = [
     b"Jan", b"Feb", b"Mar", b"Apr", b"May", b"Jun", b"Jul", b"Aug", b"Sep", b"Oct", b"Nov", b"Dec",
 ];
 
-struct AsciiBuf<const N: usize> {
-    buf: [u8; N],
+struct AsciiBuf {
+    buf: [u8; 48],
     len: usize,
 }
 
-impl<const N: usize> AsciiBuf<N> {
+impl AsciiBuf {
     #[inline(always)]
     fn new() -> Self {
         Self {
-            buf: [0u8; N],
+            buf: [0u8; 48],
             len: 0,
         }
     }
@@ -231,6 +231,17 @@ impl<const N: usize> AsciiBuf<N> {
     }
 
     #[inline(always)]
+    fn push_date_prefix(&mut self, day: usize, month: usize, date: i32, year: i32) {
+        self.push_bytes(WEEKDAY_BYTES[day]);
+        self.push_byte(b' ');
+        self.push_bytes(MONTH_BYTES[month]);
+        self.push_byte(b' ');
+        self.push_2(date as u32);
+        self.push_byte(b' ');
+        self.push_local_year(year);
+    }
+
+    #[inline(always)]
     fn into_js_string(self) -> crate::JsString {
         let text = std::str::from_utf8(&self.buf[..self.len]).expect("ASCII date format");
         crate::JsString::from_utf8_str(text)
@@ -239,7 +250,7 @@ impl<const N: usize> AsciiBuf<N> {
 
 pub(super) fn format_iso_string(millis: f64) -> crate::JsString {
     let c = utc_date_time(millis);
-    let mut out = AsciiBuf::<36>::new();
+    let mut out = AsciiBuf::new();
     out.push_iso_year(c.year);
     out.push_byte(b'-');
     out.push_2((c.month + 1) as u32);
@@ -255,7 +266,7 @@ pub(super) fn format_iso_string(millis: f64) -> crate::JsString {
 
 pub(super) fn format_utc_string(millis: f64) -> crate::JsString {
     let c = utc_date_time(millis);
-    let mut out = AsciiBuf::<40>::new();
+    let mut out = AsciiBuf::new();
     out.push_bytes(WEEKDAY_BYTES[c.day as usize]);
     out.push_bytes(b", ");
     out.push_2(c.date as u32);
@@ -273,14 +284,8 @@ pub(super) fn format_date_string(millis: f64) -> crate::JsString {
     let days = (millis.trunc() as i64).div_euclid(MS_PER_DAY_I64);
     let (year, month, date) = civil_from_days(days);
     let day = (days + 4).rem_euclid(7) as usize;
-    let mut out = AsciiBuf::<28>::new();
-    out.push_bytes(WEEKDAY_BYTES[day]);
-    out.push_byte(b' ');
-    out.push_bytes(MONTH_BYTES[(month - 1) as usize]);
-    out.push_byte(b' ');
-    out.push_2(date as u32);
-    out.push_byte(b' ');
-    out.push_local_year(year);
+    let mut out = AsciiBuf::new();
+    out.push_date_prefix(day, (month - 1) as usize, date, year);
     out.into_js_string()
 }
 
@@ -291,7 +296,7 @@ pub(super) fn format_time_string(millis: f64) -> crate::JsString {
     let total_min = total_sec / 60;
     let minutes = (total_min % 60) as i32;
     let hours = (total_min / 60) as i32;
-    let mut out = AsciiBuf::<20>::new();
+    let mut out = AsciiBuf::new();
     out.push_hms(hours, minutes, seconds);
     out.push_bytes(b" GMT+0000");
     out.into_js_string()
@@ -299,20 +304,16 @@ pub(super) fn format_time_string(millis: f64) -> crate::JsString {
 
 pub(super) fn format_local_string(millis: f64) -> crate::JsString {
     let c = utc_date_time(millis);
-    let mut out = AsciiBuf::<48>::new();
-    out.push_bytes(WEEKDAY_BYTES[c.day as usize]);
-    out.push_byte(b' ');
-    out.push_bytes(MONTH_BYTES[c.month as usize]);
-    out.push_byte(b' ');
-    out.push_2(c.date as u32);
-    out.push_byte(b' ');
-    out.push_local_year(c.year);
+    let mut out = AsciiBuf::new();
+    out.push_date_prefix(c.day as usize, c.month as usize, c.date, c.year);
     out.push_byte(b' ');
     out.push_hms(c.hours, c.minutes, c.seconds);
     out.push_bytes(b" GMT+0000");
     out.into_js_string()
 }
 
+#[cold]
+#[inline(never)]
 pub(super) fn parse_formatted_string(source: &str) -> Option<f64> {
     parse_utc_string(source).or_else(|| parse_local_string(source))
 }
@@ -419,27 +420,39 @@ fn parse_iso_year(source: &str) -> Option<(i32, usize)> {
     }
 }
 
-fn parse_utc_string(source: &str) -> Option<f64> {
-    let parts: Vec<&str> = source.split(' ').collect();
-    if parts.len() != 6 || !parts[0].ends_with(',') || parts[5] != "GMT" {
+fn split_exact<const N: usize>(source: &str, delim: char) -> Option<[&str; N]> {
+    let mut iter = source.split(delim);
+    let mut parts = [""; N];
+    for slot in &mut parts {
+        *slot = iter.next()?;
+    }
+    if iter.next().is_some() {
         return None;
     }
-    let day = parse_i32(parts[1])?;
-    let month = parse_month(parts[2])?;
-    let year = parse_i32(parts[3])?;
-    let (hours, minutes, seconds) = parse_time(parts[4])?;
+    Some(parts)
+}
+
+fn parse_utc_string(source: &str) -> Option<f64> {
+    let [weekday, day, month, year, time, tz] = split_exact::<6>(source, ' ')?;
+    if !weekday.ends_with(',') || tz != "GMT" {
+        return None;
+    }
+    let day = parse_i32(day)?;
+    let month = parse_month(month)?;
+    let year = parse_i32(year)?;
+    let (hours, minutes, seconds) = parse_time(time)?;
     parse_formatted_components(year, month, day, hours, minutes, seconds)
 }
 
 fn parse_local_string(source: &str) -> Option<f64> {
-    let parts: Vec<&str> = source.split(' ').collect();
-    if parts.len() != 6 || parts[5] != "GMT+0000" {
+    let [_weekday, month, day, year, time, tz] = split_exact::<6>(source, ' ')?;
+    if tz != "GMT+0000" {
         return None;
     }
-    let month = parse_month(parts[1])?;
-    let day = parse_i32(parts[2])?;
-    let year = parse_i32(parts[3])?;
-    let (hours, minutes, seconds) = parse_time(parts[4])?;
+    let month = parse_month(month)?;
+    let day = parse_i32(day)?;
+    let year = parse_i32(year)?;
+    let (hours, minutes, seconds) = parse_time(time)?;
     parse_formatted_components(year, month, day, hours, minutes, seconds)
 }
 
@@ -468,15 +481,8 @@ fn parse_formatted_components(
 }
 
 fn parse_time(source: &str) -> Option<(i32, i32, i32)> {
-    let parts: Vec<&str> = source.split(':').collect();
-    if parts.len() != 3 {
-        return None;
-    }
-    Some((
-        parse_i32(parts[0])?,
-        parse_i32(parts[1])?,
-        parse_i32(parts[2])?,
-    ))
+    let [h, m, s] = split_exact::<3>(source, ':')?;
+    Some((parse_i32(h)?, parse_i32(m)?, parse_i32(s)?))
 }
 
 fn parse_month(source: &str) -> Option<i32> {

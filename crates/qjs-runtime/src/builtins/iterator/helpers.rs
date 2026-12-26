@@ -13,14 +13,16 @@
 use std::{collections::HashMap, rc::Rc};
 
 use crate::{
-    NativeFunction, ObjectRef, Property, PropertyKey, RuntimeError, Value, call_function,
+    NativeFunction, ObjectRef, PropertyKey, RuntimeError, Value, call_function,
     conversion::{arg, is_object_like},
     function::is_callable_value,
-    is_truthy, object_prototype, property_value, property_value_key, symbol, to_number_with_env,
+    is_truthy, property_value, property_value_key, symbol, to_number_with_env,
     value::{IteratorHelperSlots, IteratorHelperState},
 };
 
-use super::protocol::{iterator_close_on_throw, iterator_step, iterator_value};
+use super::protocol::{
+    create_iter_result_object, iterator_close_on_throw, iterator_step, iterator_value,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HelperKind {
@@ -195,21 +197,6 @@ fn number_to_integer_or_infinity(
     Ok(number.trunc())
 }
 
-fn iterator_result(
-    value: Value,
-    done: bool,
-    env: &crate::context::Context<'_>,
-    domain: &crate::property::atom::AtomDomain,
-) -> Value {
-    let object = ObjectRef::with_prototype(HashMap::new(), object_prototype(env), domain);
-    object.define_property("value".to_owned(), Property::enumerable(value));
-    object.define_property(
-        "done".to_owned(),
-        Property::enumerable(Value::boolean(done)),
-    );
-    Value::object(object)
-}
-
 /// `%IteratorHelperPrototype%.next`.
 pub(super) fn native_helper_next(
     this_value: Value,
@@ -222,12 +209,7 @@ pub(super) fn native_helper_next(
         return Err(not_a_helper());
     };
     if slots.done.get() {
-        return Ok(iterator_result(
-            Value::undefined(),
-            true,
-            env,
-            env.realm().atoms(),
-        ));
+        return Ok(create_iter_result_object(Value::undefined(), true, env));
     }
     if slots.executing.get() {
         return Err(RuntimeError::type_error(
@@ -240,15 +222,10 @@ pub(super) fn native_helper_next(
     slots.executing.set(false);
 
     match advanced {
-        Ok(Some(value)) => Ok(iterator_result(value, false, env, env.realm().atoms())),
+        Ok(Some(value)) => Ok(create_iter_result_object(value, false, env)),
         Ok(None) => {
             slots.done.set(true);
-            Ok(iterator_result(
-                Value::undefined(),
-                true,
-                env,
-                env.realm().atoms(),
-            ))
+            Ok(create_iter_result_object(Value::undefined(), true, env))
         }
         Err(error) => {
             slots.done.set(true);
@@ -295,6 +272,7 @@ fn advance(
     }
 }
 
+#[inline(never)]
 fn advance_concat(
     slots: &Rc<IteratorHelperSlots>,
     env: &mut crate::context::Context<'_>,
@@ -338,6 +316,38 @@ fn advance_concat(
     }
 }
 
+fn next_counter(slots: &Rc<IteratorHelperSlots>) -> f64 {
+    match &mut *slots.state.borrow_mut() {
+        IteratorHelperState::Map { counter, .. }
+        | IteratorHelperState::Filter { counter, .. }
+        | IteratorHelperState::FlatMap { counter, .. } => {
+            let current = *counter as f64;
+            *counter += 1;
+            current
+        }
+        _ => 0.0,
+    }
+}
+
+fn call_helper_callback(
+    iterator: &Value,
+    callback: Value,
+    value: Value,
+    slots: &Rc<IteratorHelperSlots>,
+    env: &mut crate::context::Context<'_>,
+) -> Result<Value, RuntimeError> {
+    let index = next_counter(slots);
+    call_function(
+        callback,
+        Value::undefined(),
+        vec![value, Value::number(index)],
+        env,
+        false,
+    )
+    .map_err(|error| iterator_close_on_throw(iterator, error, env))
+}
+
+#[inline(never)]
 fn advance_map(
     slots: &Rc<IteratorHelperSlots>,
     env: &mut crate::context::Context<'_>,
@@ -355,27 +365,10 @@ fn advance_map(
         return Ok(None);
     };
     let value = iterator_value(result, env)?;
-    let index = match &mut *slots.state.borrow_mut() {
-        IteratorHelperState::Map { counter, .. } => {
-            let current = *counter as f64;
-            *counter += 1;
-            current
-        }
-        _ => 0.0,
-    };
-    let mapped = call_function(
-        callback,
-        Value::undefined(),
-        vec![value, Value::number(index)],
-        env,
-        false,
-    );
-    match mapped {
-        Ok(value) => Ok(Some(value)),
-        Err(error) => Err(iterator_close_on_throw(&iterator, error, env)),
-    }
+    call_helper_callback(&iterator, callback, value, slots, env).map(Some)
 }
 
+#[inline(never)]
 fn advance_filter(
     slots: &Rc<IteratorHelperSlots>,
     env: &mut crate::context::Context<'_>,
@@ -394,32 +387,15 @@ fn advance_filter(
             return Ok(None);
         };
         let value = iterator_value(result, env)?;
-        let index = match &mut *slots.state.borrow_mut() {
-            IteratorHelperState::Filter { counter, .. } => {
-                let current = *counter as f64;
-                *counter += 1;
-                current
-            }
-            _ => 0.0,
-        };
-        let selected = call_function(
-            callback.clone(),
-            Value::undefined(),
-            vec![value.clone(), Value::number(index)],
-            env,
-            false,
-        );
-        match selected {
-            Ok(selected) => {
-                if is_truthy(&selected) {
-                    return Ok(Some(value));
-                }
-            }
-            Err(error) => return Err(iterator_close_on_throw(&iterator, error, env)),
+        let selected =
+            call_helper_callback(&iterator, callback.clone(), value.clone(), slots, env)?;
+        if is_truthy(&selected) {
+            return Ok(Some(value));
         }
     }
 }
 
+#[inline(never)]
 fn advance_take(
     slots: &Rc<IteratorHelperSlots>,
     env: &mut crate::context::Context<'_>,
@@ -449,6 +425,7 @@ fn advance_take(
     Ok(Some(iterator_value(result, env)?))
 }
 
+#[inline(never)]
 fn advance_drop(
     slots: &Rc<IteratorHelperSlots>,
     env: &mut crate::context::Context<'_>,
@@ -477,6 +454,7 @@ fn advance_drop(
     Ok(Some(iterator_value(result, env)?))
 }
 
+#[inline(never)]
 fn advance_flat_map(
     slots: &Rc<IteratorHelperSlots>,
     env: &mut crate::context::Context<'_>,
@@ -523,25 +501,7 @@ fn advance_flat_map(
             return Ok(None);
         };
         let value = iterator_value(result, env)?;
-        let index = match &mut *slots.state.borrow_mut() {
-            IteratorHelperState::FlatMap { counter, .. } => {
-                let current = *counter as f64;
-                *counter += 1;
-                current
-            }
-            _ => 0.0,
-        };
-        let mapped = call_function(
-            callback,
-            Value::undefined(),
-            vec![value, Value::number(index)],
-            env,
-            false,
-        );
-        let mapped = match mapped {
-            Ok(mapped) => mapped,
-            Err(error) => return Err(iterator_close_on_throw(&iterator, error, env)),
-        };
+        let mapped = call_helper_callback(&iterator, callback, value, slots, env)?;
         // GetIteratorFlattenable(mapped, reject-primitives): the mapped value
         // must be an object; get its iterator.
         let inner_pair = match get_iterator_flattenable(mapped, env) {
@@ -561,14 +521,7 @@ fn get_iterator_flattenable(
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<(Value, Value), RuntimeError> {
-    if !matches!(
-        value.view(),
-        crate::ValueView::Object(_)
-            | crate::ValueView::Array(_)
-            | crate::ValueView::Function(_)
-            | crate::ValueView::Map(_)
-            | crate::ValueView::Set(_)
-    ) {
+    if !is_object_like(&value) {
         return Err(RuntimeError::type_error(
             "flatMap callback must return an object",
         ));
@@ -584,14 +537,7 @@ fn get_iterator_flattenable(
         value
     } else if is_callable_value(&method) {
         let iterator = call_function(method, value, Vec::new(), env, false)?;
-        if !matches!(
-            iterator.view(),
-            crate::ValueView::Object(_)
-                | crate::ValueView::Array(_)
-                | crate::ValueView::Function(_)
-                | crate::ValueView::Map(_)
-                | crate::ValueView::Set(_)
-        ) {
+        if !is_object_like(&iterator) {
             return Err(RuntimeError::type_error(
                 "iterator method must return an object",
             ));
@@ -637,12 +583,7 @@ pub(super) fn native_helper_return(
         }
         closed?;
     }
-    Ok(iterator_result(
-        Value::undefined(),
-        true,
-        env,
-        env.realm().atoms(),
-    ))
+    Ok(create_iter_result_object(Value::undefined(), true, env))
 }
 
 fn close_helper_iterators(
@@ -689,6 +630,8 @@ fn close_helper_iterators(
     Ok(())
 }
 
+#[cold]
+#[inline(never)]
 fn not_a_helper() -> RuntimeError {
     RuntimeError::type_error("method called on a non-iterator-helper object")
 }

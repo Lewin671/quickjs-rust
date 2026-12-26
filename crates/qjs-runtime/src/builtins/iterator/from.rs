@@ -9,11 +9,13 @@
 use std::collections::HashMap;
 
 use crate::{
-    NativeFunction, ObjectRef, Property, PropertyKey, RuntimeError, Value, call_function,
+    NativeFunction, ObjectRef, PropertyKey, RuntimeError, Value, call_function,
     conversion::{arg, is_object_like},
-    object_prototype, property_value, property_value_key, symbol,
+    property_value, property_value_key, symbol,
     value::WrapForValidIteratorSlots,
 };
+
+use super::protocol::create_iter_result_object;
 
 /// `Iterator.from(O)`.
 pub(super) fn native_iterator_from(
@@ -173,7 +175,7 @@ pub(super) fn native_wrap_return(
         return_method.view(),
         crate::ValueView::Null | crate::ValueView::Undefined
     ) {
-        return Ok(done_result(env));
+        return Ok(create_iter_result_object(Value::undefined(), true, env));
     }
     if !crate::function::is_callable_value(&return_method) {
         return Err(RuntimeError::type_error(
@@ -183,17 +185,8 @@ pub(super) fn native_wrap_return(
     call_function(return_method, slots.iterator, Vec::new(), env, false)
 }
 
-fn done_result(env: &crate::context::Context<'_>) -> Value {
-    let object =
-        ObjectRef::with_prototype(HashMap::new(), object_prototype(env), env.realm().atoms());
-    object.define_property("value".to_owned(), Property::enumerable(Value::undefined()));
-    object.define_property(
-        "done".to_owned(),
-        Property::enumerable(Value::boolean(true)),
-    );
-    Value::object(object)
-}
-
+#[cold]
+#[inline(never)]
 fn not_a_wrapper() -> RuntimeError {
     RuntimeError::type_error("method called on a non-wrapper object")
 }

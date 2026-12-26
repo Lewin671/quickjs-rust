@@ -642,17 +642,17 @@ pub(super) fn bind(native: N) -> NativeEntry {
         N::IteratorPrototypeToStringTagSet => crate::iterator::iterator_prototype_to_string_tag_set,
         N::IteratorPrototypeConstructorGet => crate::iterator::iterator_prototype_constructor_get,
         N::IteratorPrototypeConstructorSet => crate::iterator::iterator_prototype_constructor_set,
-        N::IteratorPrototypeMap => crate::iterator::iterator_prototype_map,
-        N::IteratorPrototypeFilter => crate::iterator::iterator_prototype_filter,
-        N::IteratorPrototypeTake => crate::iterator::iterator_prototype_take,
-        N::IteratorPrototypeDrop => crate::iterator::iterator_prototype_drop,
-        N::IteratorPrototypeFlatMap => crate::iterator::iterator_prototype_flat_map,
-        N::IteratorPrototypeReduce => crate::iterator::iterator_prototype_reduce,
-        N::IteratorPrototypeToArray => crate::iterator::iterator_prototype_to_array,
-        N::IteratorPrototypeForEach => crate::iterator::iterator_prototype_for_each,
-        N::IteratorPrototypeSome => crate::iterator::iterator_prototype_some,
-        N::IteratorPrototypeEvery => crate::iterator::iterator_prototype_every,
-        N::IteratorPrototypeFind => crate::iterator::iterator_prototype_find,
+        N::IteratorPrototypeMap
+        | N::IteratorPrototypeFilter
+        | N::IteratorPrototypeTake
+        | N::IteratorPrototypeDrop
+        | N::IteratorPrototypeFlatMap => crate::iterator::iterator_prototype_lazy_helper,
+        N::IteratorPrototypeReduce
+        | N::IteratorPrototypeToArray
+        | N::IteratorPrototypeForEach
+        | N::IteratorPrototypeSome
+        | N::IteratorPrototypeEvery
+        | N::IteratorPrototypeFind => crate::iterator::iterator_prototype_eager_helper,
         N::IteratorPrototypeDispose => crate::iterator::iterator_prototype_dispose,
         N::IteratorHelperPrototypeNext => crate::iterator::iterator_helper_prototype_next,
         N::IteratorHelperPrototypeReturn => crate::iterator::iterator_helper_prototype_return,
@@ -673,57 +673,34 @@ pub(super) fn bind(native: N) -> NativeEntry {
         N::DateNow => adapt!(unit, date::native_date_now),
         N::DateParse => adapt!(args_env, date::native_date_parse),
         N::DateUtc => adapt!(args_env, date::native_date_utc),
-        N::DatePrototypeGetTimezoneOffset => {
-            adapt!(this, date::native_date_prototype_get_timezone_offset)
-        }
-        N::DatePrototypeGetYear => adapt!(this, date::native_date_prototype_get_year),
-        N::DatePrototypeGetUtcDate => adapt!(this, date::native_date_prototype_get_utc_date),
-        N::DatePrototypeGetUtcDay => adapt!(this, date::native_date_prototype_get_utc_day),
-        N::DatePrototypeGetUtcFullYear => {
-            adapt!(this, date::native_date_prototype_get_utc_full_year)
-        }
-        N::DatePrototypeGetUtcHours => adapt!(this, date::native_date_prototype_get_utc_hours),
-        N::DatePrototypeGetUtcMilliseconds => {
-            adapt!(this, date::native_date_prototype_get_utc_milliseconds)
-        }
-        N::DatePrototypeGetUtcMinutes => adapt!(this, date::native_date_prototype_get_utc_minutes),
-        N::DatePrototypeGetUtcMonth => adapt!(this, date::native_date_prototype_get_utc_month),
-        N::DatePrototypeGetUtcSeconds => adapt!(this, date::native_date_prototype_get_utc_seconds),
-        N::DatePrototypeGetTime => adapt!(this, date::native_date_prototype_get_time),
-        N::DatePrototypeSetYear => adapt!(this_args_env, date::native_date_prototype_set_year),
-        N::DatePrototypeSetTime => adapt!(this_args_env, date::native_date_prototype_set_time),
-        N::DatePrototypeSetUtcDate => {
-            adapt!(this_args_env, date::native_date_prototype_set_utc_date)
-        }
-        N::DatePrototypeSetUtcFullYear => {
-            adapt!(this_args_env, date::native_date_prototype_set_utc_full_year)
-        }
-        N::DatePrototypeSetUtcHours => {
-            adapt!(this_args_env, date::native_date_prototype_set_utc_hours)
-        }
-        N::DatePrototypeSetUtcMilliseconds => {
-            adapt!(
-                this_args_env,
-                date::native_date_prototype_set_utc_milliseconds
-            )
-        }
-        N::DatePrototypeSetUtcMinutes => {
-            adapt!(this_args_env, date::native_date_prototype_set_utc_minutes)
-        }
-        N::DatePrototypeSetUtcMonth => {
-            adapt!(this_args_env, date::native_date_prototype_set_utc_month)
-        }
-        N::DatePrototypeSetUtcSeconds => {
-            adapt!(this_args_env, date::native_date_prototype_set_utc_seconds)
-        }
-        N::DatePrototypeToDateString => adapt!(this, date::native_date_prototype_to_date_string),
-        N::DatePrototypeToISOString => adapt!(this, date::native_date_prototype_to_iso_string),
+        N::DatePrototypeGetTimezoneOffset
+        | N::DatePrototypeGetYear
+        | N::DatePrototypeGetUtcDate
+        | N::DatePrototypeGetUtcDay
+        | N::DatePrototypeGetUtcFullYear
+        | N::DatePrototypeGetUtcHours
+        | N::DatePrototypeGetUtcMilliseconds
+        | N::DatePrototypeGetUtcMinutes
+        | N::DatePrototypeGetUtcMonth
+        | N::DatePrototypeGetUtcSeconds
+        | N::DatePrototypeGetTime
+        | N::DatePrototypeValueOf => families::date_get,
+        N::DatePrototypeSetYear
+        | N::DatePrototypeSetTime
+        | N::DatePrototypeSetUtcDate
+        | N::DatePrototypeSetUtcFullYear
+        | N::DatePrototypeSetUtcHours
+        | N::DatePrototypeSetUtcMilliseconds
+        | N::DatePrototypeSetUtcMinutes
+        | N::DatePrototypeSetUtcMonth
+        | N::DatePrototypeSetUtcSeconds => families::date_set,
+        N::DatePrototypeToDateString
+        | N::DatePrototypeToISOString
+        | N::DatePrototypeToString
+        | N::DatePrototypeToTimeString
+        | N::DatePrototypeToUtcString => families::date_format,
         N::DatePrototypeToJson => families::date_to_json,
         N::DatePrototypeToPrimitive => families::date_to_primitive,
-        N::DatePrototypeToString => adapt!(this, date::native_date_prototype_to_string),
-        N::DatePrototypeToTimeString => adapt!(this, date::native_date_prototype_to_time_string),
-        N::DatePrototypeToUtcString => adapt!(this, date::native_date_prototype_to_utc_string),
-        N::DatePrototypeValueOf => adapt!(this, date::native_date_prototype_value_of),
 
         // Error
         N::Error

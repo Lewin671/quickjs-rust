@@ -42,6 +42,8 @@ enum Meridiem {
     Pm,
 }
 
+#[cold]
+#[inline(never)]
 pub(super) fn parse_legacy_string(source: &str) -> Option<f64> {
     let stripped = strip_comments(source);
     let mut parts = Parts::default();
@@ -119,29 +121,38 @@ fn set_meridiem(parts: &mut Parts, meridiem: Meridiem) -> bool {
     true
 }
 
+#[inline(never)]
 fn consume_slashed_date(word: &str, parts: &mut Parts) -> bool {
     if parts.month.is_some() || parts.day.is_some() {
         return false;
     }
-    let fields: Vec<&str> = word.split('/').collect();
-    if fields.len() != 3 && fields.len() != 2 {
+    let mut fields = word.split('/');
+    let (Some(f0), Some(f1)) = (fields.next(), fields.next()) else {
+        return false;
+    };
+    let f2 = fields.next();
+    if fields.next().is_some() {
         return false;
     }
-    let mut numbers = Vec::with_capacity(fields.len());
-    for field in &fields {
-        match parse_unsigned(field) {
-            Some(value) => numbers.push(value),
+    let (Some(month), Some(day)) = (parse_unsigned(f0), parse_unsigned(f1)) else {
+        return false;
+    };
+    let year = match f2 {
+        Some(field) => match parse_unsigned(field) {
+            Some(value) => Some(expand_two_digit_year(value, field.len())),
             None => return false,
-        }
-    }
-    parts.month = Some(numbers[0]);
-    parts.day = Some(numbers[1]);
-    if let Some(year) = numbers.get(2) {
-        parts.year = Some(expand_two_digit_year(*year, fields[2].len()));
+        },
+        None => None,
+    };
+    parts.month = Some(month);
+    parts.day = Some(day);
+    if let Some(year) = year {
+        parts.year = Some(year);
     }
     true
 }
 
+#[inline(never)]
 fn consume_time(word: &str, parts: &mut Parts) -> bool {
     if parts.hours.is_some() {
         return false;
@@ -150,17 +161,18 @@ fn consume_time(word: &str, parts: &mut Parts) -> bool {
         Some((clock, fraction)) => (clock, Some(fraction)),
         None => (word, None),
     };
-    let fields: Vec<&str> = clock.split(':').collect();
-    if fields.len() < 2 || fields.len() > 3 {
+    let mut fields = clock.split(':');
+    let (Some(h), Some(m)) = (fields.next(), fields.next()) else {
+        return false;
+    };
+    let s = fields.next();
+    if fields.next().is_some() {
         return false;
     }
-    let Some(hours) = parse_unsigned(fields[0]) else {
+    let (Some(hours), Some(minutes)) = (parse_unsigned(h), parse_unsigned(m)) else {
         return false;
     };
-    let Some(minutes) = parse_unsigned(fields[1]) else {
-        return false;
-    };
-    let seconds = match fields.get(2) {
+    let seconds = match s {
         Some(field) => match parse_unsigned(field) {
             Some(value) => value,
             None => return false,
@@ -229,6 +241,7 @@ fn parse_unsigned(source: &str) -> Option<i32> {
     source.parse::<i32>().ok()
 }
 
+#[inline(never)]
 fn zone_from_word(word: &str) -> Option<i32> {
     if word.eq_ignore_ascii_case("z")
         || word.eq_ignore_ascii_case("ut")
@@ -260,6 +273,18 @@ fn zone_from_word(word: &str) -> Option<i32> {
     Some(sign * (hours * 60 + minutes))
 }
 
+#[inline(never)]
+fn matches_name_prefix(word: &str, table: &[&str]) -> Option<usize> {
+    let trimmed = word.trim_end_matches('.');
+    if trimmed.len() < 3 {
+        return None;
+    }
+    table.iter().position(|entry| {
+        entry.len() >= trimmed.len()
+            && entry.as_bytes()[..trimmed.len()].eq_ignore_ascii_case(trimmed.as_bytes())
+    })
+}
+
 fn month_from_name(word: &str) -> Option<i32> {
     const MONTHS: [&str; 12] = [
         "january",
@@ -275,14 +300,7 @@ fn month_from_name(word: &str) -> Option<i32> {
         "november",
         "december",
     ];
-    if word.len() < 3 {
-        return None;
-    }
-    let lowered = word.trim_end_matches('.').to_ascii_lowercase();
-    MONTHS
-        .iter()
-        .position(|month| month.starts_with(&lowered) && lowered.len() >= 3)
-        .map(|index| index as i32 + 1)
+    matches_name_prefix(word, &MONTHS).map(|index| index as i32 + 1)
 }
 
 fn is_weekday_name(word: &str) -> bool {
@@ -295,11 +313,7 @@ fn is_weekday_name(word: &str) -> bool {
         "friday",
         "saturday",
     ];
-    if word.len() < 3 {
-        return false;
-    }
-    let lowered = word.trim_end_matches('.').to_ascii_lowercase();
-    DAYS.iter().any(|day| day.starts_with(&lowered))
+    matches_name_prefix(word, &DAYS).is_some()
 }
 
 fn build(parts: Parts) -> Option<f64> {

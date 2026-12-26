@@ -3,9 +3,29 @@
 //! `IteratorClose` variants (swallowing for a normal completion, preserving the
 //! pending error for an abrupt one).
 
+use std::collections::HashMap;
+
 use crate::{
-    RuntimeError, Value, call_function_slice, conversion::is_object_like, is_truthy, property_value,
+    ObjectRef, Property, RuntimeError, Value, call_function_slice, conversion::is_object_like,
+    is_truthy, object_prototype, property_value,
 };
+
+/// ES2025 `CreateIterResultObject(value, done)`: constructs `{ value, done }`
+/// inheriting `%Object.prototype%`.
+pub(crate) fn create_iter_result_object(
+    value: Value,
+    done: bool,
+    env: &crate::context::Context<'_>,
+) -> Value {
+    let object =
+        ObjectRef::with_prototype(HashMap::new(), object_prototype(env), env.realm().atoms());
+    object.define_property("value".to_owned(), Property::enumerable(value));
+    object.define_property(
+        "done".to_owned(),
+        Property::enumerable(Value::boolean(done)),
+    );
+    Value::object(object)
+}
 
 /// IteratorStep: calls `next` on `iterator`, validates the result object, and
 /// returns the result object when not done, or `None` when the iterator is

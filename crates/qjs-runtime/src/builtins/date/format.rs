@@ -55,34 +55,31 @@ pub(crate) fn native_date_prototype_to_iso_string(
 ) -> Result<Value, RuntimeError> {
     let millis = date_value(this_value)?;
     if !millis.is_finite() {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "RangeError: Invalid time value".to_owned(),
-        });
+        return Err(RuntimeError::range_error("Invalid time value"));
     }
     Ok(Value::string(format_iso_string(millis)))
 }
 
-pub(crate) fn native_date_prototype_to_utc_string(
-    this_value: Value,
-) -> Result<Value, RuntimeError> {
-    format_date_value(this_value, format_utc_string)
+#[derive(Clone, Copy)]
+pub(crate) enum DateFormatKind {
+    Iso,
+    Utc,
+    Date,
+    Local,
+    Time,
 }
 
-pub(crate) fn native_date_prototype_to_date_string(
+pub(crate) fn native_date_format(
     this_value: Value,
+    kind: DateFormatKind,
 ) -> Result<Value, RuntimeError> {
-    format_date_value(this_value, format_date_string)
-}
-
-pub(crate) fn native_date_prototype_to_string(this_value: Value) -> Result<Value, RuntimeError> {
-    format_date_value(this_value, format_local_string)
-}
-
-pub(crate) fn native_date_prototype_to_time_string(
-    this_value: Value,
-) -> Result<Value, RuntimeError> {
-    format_date_value(this_value, format_time_string)
+    match kind {
+        DateFormatKind::Iso => native_date_prototype_to_iso_string(this_value),
+        DateFormatKind::Utc => format_date_value(this_value, format_utc_string),
+        DateFormatKind::Date => format_date_value(this_value, format_date_string),
+        DateFormatKind::Local => format_date_value(this_value, format_local_string),
+        DateFormatKind::Time => format_date_value(this_value, format_time_string),
+    }
 }
 
 pub(crate) fn native_date_prototype_to_json(
@@ -106,10 +103,9 @@ pub(crate) fn native_date_prototype_to_json(
         crate::ValueOwned::Function(f) => {
             call_function(Value::function(f), this_value, vec![], env, false)
         }
-        _ => Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: toJSON receiver does not have a toISOString method".to_owned(),
-        }),
+        _ => Err(RuntimeError::type_error(
+            "toJSON receiver does not have a toISOString method",
+        )),
     }
 }
 
@@ -118,19 +114,10 @@ pub(crate) fn native_date_prototype_to_primitive(
     hint: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    if !matches!(
-        this_value.view(),
-        crate::ValueView::Object(_)
-            | crate::ValueView::Function(_)
-            | crate::ValueView::Array(_)
-            | crate::ValueView::Map(_)
-            | crate::ValueView::Set(_)
-    ) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: Date.prototype[Symbol.toPrimitive] receiver must be an object"
-                .to_owned(),
-        });
+    if !crate::conversion::is_object_like(&this_value) {
+        return Err(RuntimeError::type_error(
+            "Date.prototype[Symbol.toPrimitive] receiver must be an object",
+        ));
     }
 
     let hint = match hint.into_owned() {
@@ -139,10 +126,9 @@ pub(crate) fn native_date_prototype_to_primitive(
         }
         crate::ValueOwned::String(hint) if hint.eq_str("number") => PreferredType::Number,
         _ => {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "TypeError: invalid Date.prototype[Symbol.toPrimitive] hint".to_owned(),
-            });
+            return Err(RuntimeError::type_error(
+                "invalid Date.prototype[Symbol.toPrimitive] hint",
+            ));
         }
     };
     ordinary_to_primitive(this_value, hint, env)
@@ -150,7 +136,7 @@ pub(crate) fn native_date_prototype_to_primitive(
 
 fn format_date_value(
     this_value: Value,
-    formatter: impl FnOnce(f64) -> JsString,
+    formatter: fn(f64) -> JsString,
 ) -> Result<Value, RuntimeError> {
     let millis = date_value(this_value)?;
     if !millis.is_finite() {

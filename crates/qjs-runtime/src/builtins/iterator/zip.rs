@@ -80,22 +80,24 @@ pub(super) fn native_iterator_zip(
     loop {
         let next = match iterator_step(&input_record.iterator, &input_record.next, env) {
             Ok(next) => next,
-            Err(error) => return Err(close_zip_records(records.iter(), error, env)),
+            Err(error) => return Err(close_zip_records(&records, None, error, env)),
         };
         let Some(result) = next else {
             break;
         };
         let item = match iterator_value(result, env) {
             Ok(item) => item,
-            Err(error) => return Err(close_zip_records(records.iter(), error, env)),
+            Err(error) => return Err(close_zip_records(&records, None, error, env)),
         };
         let record = match get_iterator_flattenable_record(item, env) {
             Ok(record) => record,
             Err(error) => {
-                let mut to_close = Vec::with_capacity(records.len() + 1);
-                to_close.push(input_record.clone());
-                to_close.extend(records.iter().filter_map(iterator_record_from_zip_record));
-                return Err(close_iterators(to_close.iter(), error, env));
+                return Err(close_zip_records(
+                    &records,
+                    Some(&input_record.iterator),
+                    error,
+                    env,
+                ));
             }
         };
         records.push(record);
@@ -104,7 +106,7 @@ pub(super) fn native_iterator_zip(
     let padding = if mode == ZipMode::Longest {
         match zip_padding(padding_option, records.len(), env) {
             Ok(padding) => padding,
-            Err(error) => return Err(close_zip_records(records.iter(), error, env)),
+            Err(error) => return Err(close_zip_records(&records, None, error, env)),
         }
     } else {
         Vec::new()
@@ -134,27 +136,29 @@ pub(super) fn native_iterator_zip_keyed(
     let options = arg(argument_values, 1);
     let (mode, padding_option) = zip_options(options, env)?;
 
-    let all_keys = own_property_keys(iterables.clone(), env)?;
+    let all_keys = crate::property::own_property_keys_all(iterables.clone(), env)?;
     let mut keys = Vec::new();
     let mut records = Vec::new();
     for key in all_keys {
-        let descriptor = match own_property_descriptor_key_trap(iterables.clone(), &key, env) {
-            Ok(descriptor) => descriptor,
-            Err(error) => return Err(close_zip_records(records.iter(), error, env)),
-        };
+        let descriptor =
+            match crate::property::observable_own_property_descriptor(iterables.clone(), &key, env)
+            {
+                Ok(descriptor) => descriptor,
+                Err(error) => return Err(close_zip_records(&records, None, error, env)),
+            };
         if !descriptor.is_some_and(|descriptor| descriptor.enumerable) {
             continue;
         }
         let value = match property_value_key(iterables.clone(), &key, env) {
             Ok(value) => value,
-            Err(error) => return Err(close_zip_records(records.iter(), error, env)),
+            Err(error) => return Err(close_zip_records(&records, None, error, env)),
         };
         if matches!(value.view(), crate::ValueView::Undefined) {
             continue;
         }
         let record = match get_iterator_flattenable_record(value, env) {
             Ok(record) => record,
-            Err(error) => return Err(close_zip_records(records.iter(), error, env)),
+            Err(error) => return Err(close_zip_records(&records, None, error, env)),
         };
         keys.push(key);
         records.push(record);
@@ -163,7 +167,7 @@ pub(super) fn native_iterator_zip_keyed(
     let padding = if mode == ZipMode::Longest {
         match keyed_zip_padding(padding_option, &keys, env) {
             Ok(padding) => padding,
-            Err(error) => return Err(close_zip_records(records.iter(), error, env)),
+            Err(error) => return Err(close_zip_records(&records, None, error, env)),
         }
     } else {
         Vec::new()
@@ -310,37 +314,21 @@ fn iterator_step_value(
     Ok(Some(iterator_value(result, env)?))
 }
 
-fn close_iterators<'a>(
-    records: impl Iterator<Item = &'a IteratorRecord>,
-    error: RuntimeError,
+#[cold]
+#[inline(never)]
+fn close_zip_records(
+    records: &[ZipRecord],
+    extra: Option<&Value>,
+    mut completion: RuntimeError,
     env: &mut crate::context::Context<'_>,
 ) -> RuntimeError {
-    let mut completion = error;
-    let records = records.cloned().collect::<Vec<_>>();
     for record in records.iter().rev() {
-        completion = iterator_close_on_throw(&record.iterator, completion, env);
+        if let ZipRecord::Iterator(record) = record {
+            completion = iterator_close_on_throw(&record.iterator, completion, env);
+        }
     }
-    completion
-}
-
-fn iterator_record_from_zip_record(record: &ZipRecord) -> Option<IteratorRecord> {
-    match record {
-        ZipRecord::Iterator(record) => Some(record.as_ref().clone()),
-        ZipRecord::Array { .. } => None,
-    }
-}
-
-fn close_zip_records<'a>(
-    records: impl Iterator<Item = &'a ZipRecord>,
-    error: RuntimeError,
-    env: &mut crate::context::Context<'_>,
-) -> RuntimeError {
-    let mut completion = error;
-    let records = records
-        .filter_map(iterator_record_from_zip_record)
-        .collect::<Vec<_>>();
-    for record in records.iter().rev() {
-        completion = iterator_close_on_throw(&record.iterator, completion, env);
+    if let Some(extra) = extra {
+        completion = iterator_close_on_throw(extra, completion, env);
     }
     completion
 }
@@ -436,12 +424,13 @@ pub(super) fn close_open_zip_iterators(
     result
 }
 
-fn close_open_zip_iterators_state(
+#[inline(never)]
+fn close_open_zip_iterators_with(
     state: &mut ZipState,
     except: Option<usize>,
+    mut completion: Option<RuntimeError>,
     env: &mut crate::context::Context<'_>,
-) -> Result<(), RuntimeError> {
-    let mut completion = None;
+) -> Option<RuntimeError> {
     for (index, entry) in state.records.iter_mut().enumerate().rev() {
         if Some(index) == except || !entry.open {
             continue;
@@ -454,7 +443,15 @@ fn close_open_zip_iterators_state(
             };
         }
     }
-    match completion {
+    completion
+}
+
+fn close_open_zip_iterators_state(
+    state: &mut ZipState,
+    except: Option<usize>,
+    env: &mut crate::context::Context<'_>,
+) -> Result<(), RuntimeError> {
+    match close_open_zip_iterators_with(state, except, None, env) {
         Some(error) => Err(error),
         None => Ok(()),
     }
@@ -466,17 +463,8 @@ fn close_open_zip_iterators_on_throw(
     error: RuntimeError,
     env: &mut crate::context::Context<'_>,
 ) -> RuntimeError {
-    let mut completion = error;
-    for (index, entry) in state.records.iter_mut().enumerate().rev() {
-        if Some(index) == except || !entry.open {
-            continue;
-        }
-        entry.open = false;
-        if let ZipRecord::Iterator(record) = &entry.record {
-            completion = iterator_close_on_throw(&record.iterator, completion, env);
-        }
-    }
-    completion
+    close_open_zip_iterators_with(state, except, Some(error), env)
+        .expect("throw completion is preserved")
 }
 
 pub(super) fn advance_zip(
@@ -653,56 +641,10 @@ fn zip_result(
     Value::object(result)
 }
 
+#[cold]
+#[inline(never)]
 fn invalid_zip_state() -> RuntimeError {
     RuntimeError::type_error("invalid Iterator.zip helper state")
-}
-
-fn own_property_keys(
-    value: Value,
-    env: &mut crate::context::Context<'_>,
-) -> Result<Vec<PropertyKey>, RuntimeError> {
-    if let crate::ValueOwned::Proxy(proxy) = value.clone().into_owned() {
-        return crate::proxy::proxy_own_keys(proxy, env);
-    }
-    let names = match value.clone().into_owned() {
-        crate::ValueOwned::Object(object) => object.own_property_names(),
-        crate::ValueOwned::Map(map) => map.object().own_property_names(),
-        crate::ValueOwned::Set(set) => set.object().own_property_names(),
-        crate::ValueOwned::Array(elements) => crate::array_own_property_names(&elements),
-        crate::ValueOwned::Function(function) => crate::function_own_property_names(&function),
-        _ => {
-            return Err(RuntimeError::type_error(
-                "Iterator.zipKeyed iterables must be an object",
-            ));
-        }
-    };
-    let symbols = match value.into_owned() {
-        crate::ValueOwned::Object(object) => object.own_property_symbols(),
-        crate::ValueOwned::Map(map) => map.object().own_property_symbols(),
-        crate::ValueOwned::Set(set) => set.object().own_property_symbols(),
-        crate::ValueOwned::Array(elements) => elements.own_property_symbols(),
-        crate::ValueOwned::Function(function) => crate::function_own_property_symbols(&function),
-        _ => Vec::new(),
-    };
-    Ok(names
-        .into_iter()
-        .map(PropertyKey::String)
-        .chain(symbols.into_iter().map(PropertyKey::Symbol))
-        .collect())
-}
-
-fn own_property_descriptor_key_trap(
-    value: Value,
-    key: &PropertyKey,
-    env: &mut crate::context::Context<'_>,
-) -> Result<Option<Property>, RuntimeError> {
-    if let crate::ValueOwned::Proxy(proxy) = value.clone().into_owned() {
-        crate::proxy::proxy_get_own_property_descriptor(proxy, key, env, |target, env| {
-            crate::object::own_property_descriptor_key(target, key, env)
-        })
-    } else {
-        crate::object::own_property_descriptor_key(value, key, env)
-    }
 }
 
 impl ZipState {

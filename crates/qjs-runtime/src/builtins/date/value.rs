@@ -18,55 +18,53 @@ pub(crate) fn is_date_object(object: &ObjectRef) -> bool {
 }
 
 pub(super) fn parse_date_string(source: &crate::JsString) -> f64 {
-    let parse_str = |text: &str| {
-        parse_iso_string(text)
-            .or_else(|| parse_formatted_string(text))
-            .or_else(|| parse_legacy_string(text))
-            .map(time_clip)
-            .unwrap_or(f64::NAN)
-    };
     if let Some(ascii) = source.as_ascii() {
-        parse_str(ascii)
+        parse_date_str(ascii)
     } else {
-        parse_str(&source.to_utf8_lossy())
+        parse_date_str(&source.to_utf8_lossy())
     }
+}
+
+fn parse_date_str(text: &str) -> f64 {
+    parse_iso_string(text)
+        .or_else(|| parse_formatted_string(text))
+        .or_else(|| parse_legacy_string(text))
+        .map(time_clip)
+        .unwrap_or(f64::NAN)
+}
+
+#[cold]
+#[inline(never)]
+fn date_not_object_error() -> RuntimeError {
+    RuntimeError::msg("Date method receiver is not an object")
+}
+
+#[cold]
+#[inline(never)]
+fn date_not_date_error() -> RuntimeError {
+    RuntimeError::msg("Date method receiver is not a Date object")
 }
 
 pub(super) fn date_value(this_value: Value) -> Result<f64, RuntimeError> {
     // One lookup of the time value, which is also the Date check.
     let crate::ValueView::Object(object) = (this_value).view() else {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "Date method receiver is not an object".to_owned(),
-        });
+        return Err(date_not_object_error());
     };
     date_value_from_object(object)
 }
 
 pub(super) fn date_value_from_object(object: &ObjectRef) -> Result<f64, RuntimeError> {
-    match object.date_value() {
-        Some(value) => Ok(value),
-        _ => Err(RuntimeError {
-            thrown: None,
-            message: "Date method receiver is not a Date object".to_owned(),
-        }),
-    }
+    object.date_value().ok_or_else(date_not_date_error)
 }
 
 pub(super) fn date_object(this_value: Value) -> Result<ObjectRef, RuntimeError> {
     let crate::ValueOwned::Object(object) = this_value.into_owned() else {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "Date method receiver is not an object".to_owned(),
-        });
+        return Err(date_not_object_error());
     };
     if is_date_object(&object) {
         Ok(object)
     } else {
-        Err(RuntimeError {
-            thrown: None,
-            message: "Date method receiver is not a Date object".to_owned(),
-        })
+        Err(date_not_date_error())
     }
 }
 

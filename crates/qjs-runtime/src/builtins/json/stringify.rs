@@ -2,10 +2,12 @@ use std::fmt::Write as _;
 
 use crate::value::{JsStringBuilder, StringUnits};
 use crate::{
-    JsString, ObjectRef, Property, PropertyKey, RuntimeError, Value, call_function, number,
-    property_value, property_value_key, to_js_string_with_env, to_number_with_env,
+    JsString, ObjectRef, PropertyKey, RuntimeError, Value, call_function,
+    function::is_callable_value, number, property_value, property_value_key, to_js_string_with_env,
+    to_number_with_env,
 };
 
+use super::parser::enumerable_own_string_keys;
 use super::raw_json_value;
 
 pub(crate) fn native_json_stringify(
@@ -16,7 +18,7 @@ pub(crate) fn native_json_stringify(
     let replacer = crate::conversion::arg(argument_values, 1);
     let space = crate::conversion::arg(argument_values, 2);
     let property_list = build_property_list(replacer.clone(), env)?;
-    let replacer_fn = if is_callable(&replacer) {
+    let replacer_fn = if is_callable_value(&replacer) {
         Some(replacer)
     } else {
         None
@@ -59,7 +61,7 @@ fn build_property_list(
     replacer: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Option<Vec<JsString>>, RuntimeError> {
-    if is_callable(&replacer) || !crate::array::is_array(&replacer)? {
+    if is_callable_value(&replacer) || !crate::array::is_array(&replacer)? {
         return Ok(None);
     }
 
@@ -169,7 +171,7 @@ fn serialize_json_value_into(
     ) {
         env.check_call_entry()?;
         let to_json = property_value(value.clone(), "toJSON", env)?;
-        if is_callable(&to_json) {
+        if is_callable_value(&to_json) {
             value = call_function(
                 to_json,
                 value,
@@ -338,65 +340,6 @@ fn push_builder_contents(output: &mut JsStringBuilder, indent: &JsStringBuilder)
     output.push_js_string(&snapshot);
 }
 
-fn enumerable_own_string_keys(
-    value: Value,
-    env: &mut crate::context::Context<'_>,
-) -> Result<Vec<JsString>, RuntimeError> {
-    let keys = own_property_keys(value.clone(), env)?;
-    let mut strings = Vec::new();
-    for key in keys {
-        let Some(name) = key.to_js_string() else {
-            continue;
-        };
-        if own_property_descriptor(value.clone(), &key, env)?
-            .is_some_and(|property| property.enumerable)
-        {
-            strings.push(name);
-        }
-    }
-    Ok(strings)
-}
-
-fn own_property_keys(
-    value: Value,
-    env: &mut crate::context::Context<'_>,
-) -> Result<Vec<PropertyKey>, RuntimeError> {
-    match value.into_owned() {
-        crate::ValueOwned::Proxy(proxy) => crate::proxy::proxy_own_keys(proxy, env),
-        value @ (crate::ValueOwned::Object(_)
-        | crate::ValueOwned::Map(_)
-        | crate::ValueOwned::Set(_)
-        | crate::ValueOwned::Function(_)
-        | crate::ValueOwned::Array(_)) => Ok(crate::object::own_property_names(value.into_value())
-            .into_iter()
-            .map(PropertyKey::String)
-            .collect()),
-        crate::ValueOwned::String(value) => Ok(crate::string::string_own_property_keys(&value)
-            .into_iter()
-            .map(PropertyKey::String)
-            .collect()),
-        _ => Ok(Vec::new()),
-    }
-}
-
-fn own_property_descriptor(
-    value: Value,
-    key: &PropertyKey,
-    env: &mut crate::context::Context<'_>,
-) -> Result<Option<Property>, RuntimeError> {
-    match value.into_owned() {
-        crate::ValueOwned::Proxy(proxy) => {
-            crate::proxy::proxy_get_own_property_descriptor(proxy, key, env, |target, env| {
-                crate::object::own_property_descriptor_key(target, key, env)
-            })
-        }
-        value => {
-            let value = value.into_value();
-            crate::object::own_property_descriptor_key(value, key, env)
-        }
-    }
-}
-
 fn push_stack(
     value: Value,
     ctx: &mut StringifyContext,
@@ -464,14 +407,6 @@ fn wrapper_boolean_value(object: &ObjectRef) -> Option<bool> {
 
 fn wrapper_bigint_value(object: &ObjectRef) -> Option<num_bigint::BigInt> {
     object.bigint_data().map(|value| value.as_ref().clone())
-}
-
-fn is_callable(value: &Value) -> bool {
-    match value.view() {
-        crate::ValueView::Function(_) => true,
-        crate::ValueView::Proxy(proxy) => crate::proxy::proxy_is_callable(proxy),
-        _ => false,
-    }
 }
 
 fn push_quoted_json_string(output: &mut JsStringBuilder, value: &JsString) {

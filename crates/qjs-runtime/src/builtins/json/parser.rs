@@ -14,21 +14,31 @@ pub(crate) fn native_json_parse(
 ) -> Result<Value, RuntimeError> {
     let source = to_js_string_with_env(crate::conversion::arg(argument_values, 0), env)?;
     let reviver = crate::conversion::arg(argument_values, 1);
-    if is_callable(&reviver) {
-        let node = parse_json_node(&source, env)?;
-        let value = node.value.clone();
-        let root = Value::object(crate::ObjectRef::with_prototype(
-            std::collections::HashMap::new(),
-            object_prototype(env),
-            env.realm().atoms(),
-        ));
-        if let crate::ValueView::Object(obj) = root.view() {
-            obj.define_property(String::new(), crate::Property::enumerable(value));
-        }
-        internalize_json_property(&root, &JsString::default(), &node, &reviver, env)
+    if crate::function::is_callable_value(&reviver) {
+        parse_with_reviver(&source, &reviver, env)
     } else {
         parse_json_text(&source, env)
     }
+}
+
+#[cold]
+#[inline(never)]
+fn parse_with_reviver(
+    source: &JsString,
+    reviver: &Value,
+    env: &mut crate::context::Context<'_>,
+) -> Result<Value, RuntimeError> {
+    let node = parse_json_node(source, env)?;
+    let value = node.value.clone();
+    let root = Value::object(crate::ObjectRef::with_prototype(
+        std::collections::HashMap::new(),
+        object_prototype(env),
+        env.realm().atoms(),
+    ));
+    if let crate::ValueView::Object(obj) = root.view() {
+        obj.define_property(String::new(), crate::Property::enumerable(value));
+    }
+    internalize_json_property(&root, &JsString::default(), &node, reviver, env)
 }
 
 pub(super) const MAX_JSON_DEPTH: usize = 1024;
@@ -80,6 +90,8 @@ fn internalize_json_property(
     internalize_json_property_with_value(holder, name, node, value, reviver, env, 0)
 }
 
+#[cold]
+#[inline(never)]
 fn internalize_json_property_with_value(
     holder: &Value,
     name: &JsString,
@@ -96,49 +108,19 @@ fn internalize_json_property_with_value(
             .stack_overflow_error(env.creation_context_ref()));
     }
     env.check_call_entry()?;
-    if is_object_like(&value) {
-        if is_array_object(&value)? {
+    if crate::conversion::is_object_like(&value) {
+        if crate::array::is_array(&value)? {
             let len = to_length_with_env(property_value(value.clone(), "length", env)?, env)?;
             for i in 0..len {
                 let prop_key = PropertyKey::from_index(i);
                 let key = prop_key.to_js_string().expect("index key is string");
-                let current = property_value_key(value.clone(), &prop_key, env)?;
-                let child = array_child_node(node, i, &current);
-                let new_element = internalize_json_property_with_value(
-                    &value,
-                    &key,
-                    &child,
-                    current,
-                    reviver,
-                    env,
-                    depth + 1,
-                )?;
-                if matches!(new_element.view(), crate::ValueView::Undefined) {
-                    delete_property(value.clone(), prop_key, env)?;
-                } else {
-                    create_data_property(value.clone(), prop_key, new_element, env)?;
-                }
+                internalize_entry(&value, prop_key, &key, Some(i), node, reviver, env, depth)?;
             }
         } else {
             let keys = enumerable_own_string_keys(value.clone(), env)?;
             for key in keys {
                 let prop_key = PropertyKey::String(key.clone());
-                let current = property_value_key(value.clone(), &prop_key, env)?;
-                let child = object_child_node(node, &key, &current);
-                let new_element = internalize_json_property_with_value(
-                    &value,
-                    &key,
-                    &child,
-                    current,
-                    reviver,
-                    env,
-                    depth + 1,
-                )?;
-                if matches!(new_element.view(), crate::ValueView::Undefined) {
-                    delete_property(value.clone(), prop_key, env)?;
-                } else {
-                    create_data_property(value.clone(), prop_key, new_element, env)?;
-                }
+                internalize_entry(&value, prop_key, &key, None, node, reviver, env, depth)?;
             }
         }
     }
@@ -155,28 +137,35 @@ fn internalize_json_property_with_value(
     )
 }
 
-fn is_callable(value: &Value) -> bool {
-    match value.view() {
-        crate::ValueView::Function(_) => true,
-        crate::ValueView::Proxy(proxy) => crate::proxy::proxy_is_callable(proxy),
-        _ => false,
+#[allow(clippy::too_many_arguments)]
+fn internalize_entry(
+    value: &Value,
+    prop_key: PropertyKey,
+    key: &JsString,
+    array_index: Option<usize>,
+    node: &JsonNode,
+    reviver: &Value,
+    env: &mut crate::context::Context<'_>,
+    depth: usize,
+) -> Result<(), RuntimeError> {
+    let current = property_value_key(value.clone(), &prop_key, env)?;
+    let child = match array_index {
+        Some(index) => array_child_node(node, index, &current),
+        None => object_child_node(node, key, &current),
+    };
+    let new_element =
+        internalize_json_property_with_value(value, key, &child, current, reviver, env, depth + 1)?;
+    if matches!(new_element.view(), crate::ValueView::Undefined) {
+        let _ = crate::property::delete_property_key(value.clone(), &prop_key, env)?;
+    } else {
+        crate::object::define_property_on_value_key(
+            value.clone(),
+            prop_key,
+            Property::enumerable(new_element),
+            env,
+        )?;
     }
-}
-
-fn is_object_like(value: &Value) -> bool {
-    matches!(
-        value.view(),
-        crate::ValueView::Array(_)
-            | crate::ValueView::Object(_)
-            | crate::ValueView::Function(_)
-            | crate::ValueView::Map(_)
-            | crate::ValueView::Set(_)
-            | crate::ValueView::Proxy(_)
-    )
-}
-
-fn is_array_object(value: &Value) -> Result<bool, RuntimeError> {
-    crate::array::is_array(value)
+    Ok(())
 }
 
 fn array_child_node(node: &JsonNode, index: usize, current: &Value) -> JsonNode {
@@ -229,75 +218,30 @@ fn reviver_context(node: &JsonNode, env: &crate::context::Context<'_>) -> Value 
     Value::object(context)
 }
 
-fn enumerable_own_string_keys(
+pub(super) fn enumerable_own_string_keys(
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Vec<JsString>, RuntimeError> {
-    let keys = match value.clone().into_owned() {
-        crate::ValueOwned::Proxy(proxy) => crate::proxy::proxy_own_keys(proxy, env)?,
-        _ => crate::object::own_property_names(value.clone())
-            .into_iter()
-            .map(PropertyKey::String)
-            .collect(),
-    };
+    let keys = crate::property::own_property_keys_all(value.clone(), env)?;
     let mut enumerable = Vec::new();
     for key in keys {
         let Some(name) = key.to_js_string() else {
             continue;
         };
-        let descriptor = own_property_descriptor(value.clone(), &key, env)?;
-        if descriptor.is_some_and(|property| property.enumerable) {
+        if crate::property::observable_own_property_descriptor(value.clone(), &key, env)?
+            .is_some_and(|property| property.enumerable)
+        {
             enumerable.push(name);
         }
     }
     Ok(enumerable)
 }
 
-fn own_property_descriptor(
-    value: Value,
-    key: &PropertyKey,
-    env: &mut crate::context::Context<'_>,
-) -> Result<Option<Property>, RuntimeError> {
-    match value.into_owned() {
-        crate::ValueOwned::Proxy(proxy) => {
-            let forward_key = key.clone();
-            crate::proxy::proxy_get_own_property_descriptor(proxy, key, env, move |target, env| {
-                crate::object::own_property_descriptor_key(target, &forward_key, env)
-            })
-        }
-        value => {
-            let value = value.into_value();
-            crate::object::own_property_descriptor_key(value, key, env)
-        }
-    }
-}
-
-fn create_data_property(
-    target: Value,
-    key: PropertyKey,
-    value: Value,
-    env: &mut crate::context::Context<'_>,
-) -> Result<(), RuntimeError> {
-    crate::object::define_property_on_value_key(target, key, Property::enumerable(value), env)?;
-    Ok(())
-}
-
-fn delete_property(
-    target: Value,
-    key: PropertyKey,
-    env: &mut crate::context::Context<'_>,
-) -> Result<(), RuntimeError> {
-    let _ = crate::property::delete_property_key(target, &key, env)?;
-    Ok(())
-}
-
 pub(crate) fn parse_json_text(
     source: &JsString,
     env: &crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    JsonParser::new(source.units(), env)
-        .parse::<false>()
-        .map(|node| node.value)
+    JsonParser::new(source.units(), env).parse_plain()
 }
 
 pub(crate) fn parse_host_json_text(
@@ -305,22 +249,20 @@ pub(crate) fn parse_host_json_text(
     env: &crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     if source.is_ascii() {
-        JsonParser::new(StringUnits::Latin1(source.as_bytes()), env)
-            .parse::<false>()
-            .map(|node| node.value)
+        JsonParser::new(StringUnits::Latin1(source.as_bytes()), env).parse_plain()
     } else {
         let js_source = JsString::from_utf8_str(source);
-        JsonParser::new(js_source.units(), env)
-            .parse::<false>()
-            .map(|node| node.value)
+        JsonParser::new(js_source.units(), env).parse_plain()
     }
 }
 
+#[cold]
+#[inline(never)]
 fn parse_json_node(
     source: &JsString,
     env: &crate::context::Context<'_>,
 ) -> Result<JsonNode, RuntimeError> {
-    JsonParser::new(source.units(), env).parse::<true>()
+    JsonParser::new(source.units(), env).parse_with_metadata()
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -346,13 +288,7 @@ struct JsonParser<'a> {
     nesting_depth: usize,
     object_depth: usize,
     sequences: Vec<Option<Rc<crate::value::layout::Layout>>>,
-    /// Object keys seen so far, shared across sibling JSON records.
-    keys: crate::value::name_hash::NameSet<JsString>,
 }
-
-/// Distinct keys a parse shares; a dictionary with more unique keys stops
-/// growing the set rather than holding every key twice.
-const MAX_INTERNED_KEYS: usize = 256;
 
 impl<'a> JsonParser<'a> {
     fn new(source: StringUnits<'a>, env: &'a crate::context::Context<'_>) -> Self {
@@ -365,15 +301,10 @@ impl<'a> JsonParser<'a> {
             nesting_depth: 0,
             object_depth: 0,
             sequences: Vec::new(),
-            keys: Default::default(),
         }
     }
 
-    #[inline]
-    fn with_container_depth<T>(
-        &mut self,
-        f: impl FnOnce(&mut Self) -> Result<T, RuntimeError>,
-    ) -> Result<T, RuntimeError> {
+    fn enter_container(&mut self) -> Result<(), RuntimeError> {
         if self.nesting_depth >= MAX_JSON_DEPTH {
             return Err(self.stack_policy.stack_overflow_error_in_realm(self.realm));
         }
@@ -381,167 +312,188 @@ impl<'a> JsonParser<'a> {
             self.stack_policy.check_call_entry_in_realm(self.realm)?;
         }
         self.nesting_depth += 1;
-        let result = f(self);
-        self.nesting_depth -= 1;
-        result
+        Ok(())
     }
 
-    fn parse<const PRESERVE_METADATA: bool>(mut self) -> Result<JsonNode, RuntimeError> {
-        self.skip_whitespace();
-        let value = self.value::<PRESERVE_METADATA>()?;
+    fn finish_parse(&mut self) -> Result<(), RuntimeError> {
         self.skip_whitespace();
         if self.cursor == self.source.len() {
-            Ok(value)
+            Ok(())
         } else {
             Err(self.syntax_error())
         }
     }
 
-    fn value<const PRESERVE_METADATA: bool>(&mut self) -> Result<JsonNode, RuntimeError> {
+    fn parse_plain(mut self) -> Result<Value, RuntimeError> {
+        self.skip_whitespace();
+        let value = self.parse_value()?;
+        self.finish_parse()?;
+        Ok(value)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn parse_with_metadata(mut self) -> Result<JsonNode, RuntimeError> {
+        self.skip_whitespace();
+        let node = self.parse_node()?;
+        self.finish_parse()?;
+        Ok(node)
+    }
+
+    pub(super) fn parse_value(&mut self) -> Result<Value, RuntimeError> {
         self.skip_whitespace();
         match self.peek_ascii() {
-            Some(b'"') => self.string_node::<PRESERVE_METADATA>(),
-            Some(b'[') => self.with_container_depth(|parser| parser.array::<PRESERVE_METADATA>()),
-            Some(b'{') => self.with_container_depth(|parser| parser.object::<PRESERVE_METADATA>()),
-            Some(b't') => self.literal::<PRESERVE_METADATA>(b"true", Value::boolean(true)),
-            Some(b'f') => self.literal::<PRESERVE_METADATA>(b"false", Value::boolean(false)),
-            Some(b'n') => self.literal::<PRESERVE_METADATA>(b"null", Value::null()),
-            Some(b'-' | b'0'..=b'9') => self.number::<PRESERVE_METADATA>(),
+            Some(b'"') => self.string_value_rc().map(Value::string),
+            Some(b'[') => {
+                self.enter_container()?;
+                let res = self.array_plain();
+                self.nesting_depth -= 1;
+                res
+            }
+            Some(b'{') => {
+                self.enter_container()?;
+                let res = self.object_sequence();
+                self.nesting_depth -= 1;
+                res
+            }
+            Some(b't') => self.consume_literal(b"true").map(|()| Value::boolean(true)),
+            Some(b'f') => self
+                .consume_literal(b"false")
+                .map(|()| Value::boolean(false)),
+            Some(b'n') => self.consume_literal(b"null").map(|()| Value::null()),
+            Some(b'-' | b'0'..=b'9') => self.parse_number().map(Value::number),
             _ => Err(self.syntax_error()),
         }
     }
 
-    fn array<const PRESERVE_METADATA: bool>(&mut self) -> Result<JsonNode, RuntimeError> {
+    fn array_plain(&mut self) -> Result<Value, RuntimeError> {
         self.expect_byte(b'[')?;
         let mut values = Vec::new();
-        let mut children = PRESERVE_METADATA.then(Vec::new);
         self.skip_whitespace();
-        if self.consume_byte(b']') {
-            return Ok(JsonNode {
-                value: Value::array(ArrayRef::new(self.realm, Vec::new())),
-                source: None,
-                children: children
-                    .map(JsonNodeChildren::Array)
-                    .unwrap_or(JsonNodeChildren::None),
-            });
+        if !self.consume_byte(b']') {
+            loop {
+                values.push(self.parse_value()?);
+                self.skip_whitespace();
+                if self.consume_byte(b']') {
+                    break;
+                }
+                self.expect_byte(b',')?;
+            }
         }
+        Ok(Value::array(ArrayRef::new(self.realm, values)))
+    }
 
-        loop {
-            let child = self.value::<PRESERVE_METADATA>()?;
-            if let Some(children) = children.as_mut() {
+    #[cold]
+    #[inline(never)]
+    fn parse_node(&mut self) -> Result<JsonNode, RuntimeError> {
+        self.skip_whitespace();
+        let start = self.cursor;
+        match self.peek_ascii() {
+            Some(b'"') => {
+                let value = Value::string(self.string_value_rc()?);
+                Ok(JsonNode {
+                    value,
+                    source: Some(self.source.slice_to_js_string(start, self.cursor)),
+                    children: JsonNodeChildren::None,
+                })
+            }
+            Some(b'[') => {
+                self.enter_container()?;
+                let res = self.array_node();
+                self.nesting_depth -= 1;
+                res
+            }
+            Some(b'{') => {
+                self.enter_container()?;
+                let res = self.object_node();
+                self.nesting_depth -= 1;
+                res
+            }
+            Some(b't') => self.literal_node(b"true", Value::boolean(true)),
+            Some(b'f') => self.literal_node(b"false", Value::boolean(false)),
+            Some(b'n') => self.literal_node(b"null", Value::null()),
+            Some(b'-' | b'0'..=b'9') => {
+                let value = Value::number(self.parse_number()?);
+                Ok(JsonNode {
+                    value,
+                    source: Some(self.source.slice_to_js_string(start, self.cursor)),
+                    children: JsonNodeChildren::None,
+                })
+            }
+            _ => Err(self.syntax_error()),
+        }
+    }
+
+    #[cold]
+    fn literal_node(&mut self, literal: &[u8], value: Value) -> Result<JsonNode, RuntimeError> {
+        let start = self.cursor;
+        self.consume_literal(literal)?;
+        Ok(JsonNode {
+            value,
+            source: Some(self.source.slice_to_js_string(start, self.cursor)),
+            children: JsonNodeChildren::None,
+        })
+    }
+
+    #[cold]
+    fn array_node(&mut self) -> Result<JsonNode, RuntimeError> {
+        self.expect_byte(b'[')?;
+        let mut values = Vec::new();
+        let mut children = Vec::new();
+        self.skip_whitespace();
+        if !self.consume_byte(b']') {
+            loop {
+                let child = self.parse_node()?;
                 values.push(child.value.clone());
                 children.push(child);
-            } else {
-                values.push(child.value);
+                self.skip_whitespace();
+                if self.consume_byte(b']') {
+                    break;
+                }
+                self.expect_byte(b',')?;
             }
-            self.skip_whitespace();
-            if self.consume_byte(b']') {
-                break;
-            }
-            self.expect_byte(b',')?;
         }
         Ok(JsonNode {
             value: Value::array(ArrayRef::new(self.realm, values)),
             source: None,
-            children: children
-                .map(JsonNodeChildren::Array)
-                .unwrap_or(JsonNodeChildren::None),
+            children: JsonNodeChildren::Array(children),
         })
     }
 
-    fn object<const PRESERVE_METADATA: bool>(&mut self) -> Result<JsonNode, RuntimeError> {
-        if !PRESERVE_METADATA {
-            return self.object_sequence();
-        }
+    #[cold]
+    fn object_node(&mut self) -> Result<JsonNode, RuntimeError> {
         self.expect_byte(b'{')?;
         let mut properties = OrderedDataPropertyBuilder::with_prototype(
             0,
             self.realm.atoms(),
             self.prototype.clone().map(crate::Prototype::Object),
         );
-        let mut children = PRESERVE_METADATA.then(Vec::new);
+        let mut children = Vec::new();
         self.skip_whitespace();
-        if self.consume_byte(b'}') {
-            return Ok(JsonNode {
-                value: Value::object(properties.finish(self.prototype.clone())),
-                source: None,
-                children: children
-                    .map(JsonNodeChildren::Object)
-                    .unwrap_or(JsonNodeChildren::None),
-            });
-        }
-
-        loop {
-            self.skip_whitespace();
-            if self.peek_ascii() != Some(b'"') {
-                return Err(self.syntax_error());
-            }
-            let key = self.string_key()?;
-            self.skip_whitespace();
-            self.expect_byte(b':')?;
-            let child = self.value::<PRESERVE_METADATA>()?;
-            if let Some(children) = children.as_mut() {
+        if !self.consume_byte(b'}') {
+            loop {
+                self.skip_whitespace();
+                if self.peek_ascii() != Some(b'"') {
+                    return Err(self.syntax_error());
+                }
+                let key = self.string_value_rc()?;
+                self.skip_whitespace();
+                self.expect_byte(b':')?;
+                let child = self.parse_node()?;
                 properties.insert_js(&key, child.value.clone());
                 children.push((key, child));
-            } else {
-                properties.insert_js(&key, child.value);
+                self.skip_whitespace();
+                if self.consume_byte(b'}') {
+                    break;
+                }
+                self.expect_byte(b',')?;
             }
-            self.skip_whitespace();
-            if self.consume_byte(b'}') {
-                break;
-            }
-            self.expect_byte(b',')?;
         }
         Ok(JsonNode {
             value: Value::object(properties.finish(self.prototype.clone())),
             source: None,
-            children: children
-                .map(JsonNodeChildren::Object)
-                .unwrap_or(JsonNodeChildren::None),
+            children: JsonNodeChildren::Object(children),
         })
-    }
-
-    fn string_node<const PRESERVE_METADATA: bool>(&mut self) -> Result<JsonNode, RuntimeError> {
-        let start = self.cursor;
-        let value = self.string_value_rc()?;
-        Ok(JsonNode {
-            value: Value::string(value),
-            source: PRESERVE_METADATA.then(|| self.source.slice_to_js_string(start, self.cursor)),
-            children: JsonNodeChildren::None,
-        })
-    }
-
-    fn string_key(&mut self) -> Result<JsString, RuntimeError> {
-        match self.scan_string()? {
-            JsonStringScan::Direct { start, end } => {
-                self.cursor = end + 1;
-                if let StringUnits::Latin1(bytes) = self.source
-                    && bytes[start..end].is_ascii()
-                {
-                    let text = std::str::from_utf8(&bytes[start..end]).expect("verified ASCII");
-                    if let Some(existing) = self.keys.iter().find(|k| k.eq_str(text)) {
-                        return Ok(existing.clone());
-                    }
-                    let key = JsString::from_latin1(bytes[start..end].to_vec());
-                    if self.keys.len() < MAX_INTERNED_KEYS {
-                        self.keys.insert(key.clone());
-                    }
-                    return Ok(key);
-                }
-                let candidate = self.source.slice_to_js_string(start, end);
-                if let Some(existing) = self.keys.get(&candidate) {
-                    return Ok(existing.clone());
-                }
-                if self.keys.len() < MAX_INTERNED_KEYS {
-                    self.keys.insert(candidate.clone());
-                }
-                Ok(candidate)
-            }
-            JsonStringScan::Decode {
-                content_start,
-                resume,
-            } => self.decode_string(content_start, resume),
-        }
     }
 
     fn string_value_rc(&mut self) -> Result<JsString, RuntimeError> {
@@ -678,7 +630,7 @@ impl<'a> JsonParser<'a> {
         Ok(value)
     }
 
-    fn number<const PRESERVE_METADATA: bool>(&mut self) -> Result<JsonNode, RuntimeError> {
+    fn parse_number(&mut self) -> Result<f64, RuntimeError> {
         let start = self.cursor;
         self.consume_byte(b'-');
         match self.peek_ascii() {
@@ -725,19 +677,10 @@ impl<'a> JsonParser<'a> {
             .subslice(start, end)
             .as_ascii_cow()
             .expect("JSON number grammar consists strictly of ASCII characters");
-        let value = ascii_span.parse::<f64>().map_err(|_| self.syntax_error())?;
-        Ok(JsonNode {
-            value: Value::number(value),
-            source: PRESERVE_METADATA.then(|| self.source.slice_to_js_string(start, end)),
-            children: JsonNodeChildren::None,
-        })
+        ascii_span.parse::<f64>().map_err(|_| self.syntax_error())
     }
 
-    fn literal<const PRESERVE_METADATA: bool>(
-        &mut self,
-        literal: &[u8],
-        value: Value,
-    ) -> Result<JsonNode, RuntimeError> {
+    fn consume_literal(&mut self, literal: &[u8]) -> Result<(), RuntimeError> {
         if self.cursor + literal.len() > self.source.len() {
             return Err(self.syntax_error());
         }
@@ -746,13 +689,8 @@ impl<'a> JsonParser<'a> {
                 return Err(self.syntax_error());
             }
         }
-        let start = self.cursor;
         self.cursor += literal.len();
-        Ok(JsonNode {
-            value,
-            source: PRESERVE_METADATA.then(|| self.source.slice_to_js_string(start, self.cursor)),
-            children: JsonNodeChildren::None,
-        })
+        Ok(())
     }
 
     #[inline(always)]
@@ -801,6 +739,8 @@ impl<'a> JsonParser<'a> {
         Some(unit)
     }
 
+    #[cold]
+    #[inline(never)]
     fn syntax_error(&self) -> RuntimeError {
         RuntimeError::syntax_error("JSON syntax error")
     }
@@ -932,7 +872,7 @@ mod tests {
 
         let wide_num = JsString::from("12文");
         let mut parser = JsonParser::new(wide_num.units(), &env);
-        assert!(parser.value::<false>().is_ok());
+        assert!(parser.parse_value().is_ok());
         assert_eq!(parser.cursor, 2);
     }
 
@@ -942,13 +882,10 @@ mod tests {
         let mut root = test_root();
         let env = root.context();
 
-        let plain = JsonParser::new(source.units(), &env)
-            .parse::<false>()
-            .unwrap();
-        assert!(matches!(plain.children, JsonNodeChildren::None));
+        assert!(JsonParser::new(source.units(), &env).parse_plain().is_ok());
 
         let reviver = JsonParser::new(source.units(), &env)
-            .parse::<true>()
+            .parse_with_metadata()
             .unwrap();
         let JsonNodeChildren::Object(properties) = &reviver.children else {
             panic!("reviver mode must retain object children");

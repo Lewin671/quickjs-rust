@@ -67,26 +67,30 @@ pub(crate) fn native_regexp_string_iterator_next(
         ));
     };
     if slots.done {
-        return Ok(iterator_result(
+        return Ok(crate::iterator::create_iter_result_object(
             Value::undefined(),
             true,
-            env.realm().atoms(),
+            env,
         ));
     }
 
     let match_result = super::exec::regexp_exec(slots.regexp.clone(), &slots.string, env)?;
     if matches!(match_result.view(), crate::ValueView::Null) {
         iterator.mark_regexp_string_iterator_done();
-        return Ok(iterator_result(
+        return Ok(crate::iterator::create_iter_result_object(
             Value::undefined(),
             true,
-            env.realm().atoms(),
+            env,
         ));
     }
 
     if !slots.global {
         iterator.mark_regexp_string_iterator_done();
-        return Ok(iterator_result(match_result, false, env.realm().atoms()));
+        return Ok(crate::iterator::create_iter_result_object(
+            match_result,
+            false,
+            env,
+        ));
     }
 
     let match_string = match_result_value(match_result.clone(), env)?;
@@ -102,7 +106,11 @@ pub(crate) fn native_regexp_string_iterator_next(
             env,
         )?;
     }
-    Ok(iterator_result(match_result, false, env.realm().atoms()))
+    Ok(crate::iterator::create_iter_result_object(
+        match_result,
+        false,
+        env,
+    ))
 }
 
 fn match_result_value(
@@ -110,12 +118,4 @@ fn match_result_value(
     env: &mut crate::context::Context<'_>,
 ) -> Result<JsString, RuntimeError> {
     to_js_string_value_with_env(property_value(value, "0", env)?, env)
-}
-
-fn iterator_result(value: Value, done: bool, domain: &crate::property::atom::AtomDomain) -> Value {
-    let properties = vec![
-        ("value".to_owned(), value),
-        ("done".to_owned(), Value::boolean(done)),
-    ];
-    Value::object(ObjectRef::new_ordered(properties, domain))
 }
