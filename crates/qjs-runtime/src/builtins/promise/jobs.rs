@@ -301,16 +301,10 @@ fn run_async_dispose_settle_job(
     Ok(())
 }
 
-/// Builds a thrown value for a `"TypeError: ..."`-style import-failure message,
-/// constructing the matching native error object.
+#[cold]
+#[inline(never)]
 fn error_reason(message: &str, env: &crate::context::Context<'_>) -> Value {
-    crate::error::runtime_error_to_value(
-        RuntimeError {
-            thrown: None,
-            message: message.to_owned(),
-        },
-        env,
-    )
+    crate::error::runtime_error_to_value(RuntimeError::msg(message), env)
 }
 
 fn run_promise_reaction_job(

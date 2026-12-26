@@ -6,10 +6,10 @@
 
 use super::{CallInfo, NativeEntry, families};
 use crate::{
-    NativeFunction as N, RuntimeError, Value, array, array_buffer, atomics, bigint, boolean,
-    data_view, date, disposable_stack, error, finalization_registry, function, global, json, map,
-    math, number, object, promise, proxy, reflect, regexp, set, string, symbol, typed_array,
-    weak_map, weak_ref, weak_set,
+    NativeFunction as N, RuntimeError, Value, array, array_buffer, bigint, boolean, data_view,
+    date, disposable_stack, error, finalization_registry, function, global, json, map, math,
+    number, object, promise, proxy, regexp, set, string, symbol, typed_array, weak_map, weak_ref,
+    weak_set,
 };
 
 macro_rules! adapt {
@@ -199,39 +199,12 @@ pub(super) fn bind(native: N) -> NativeEntry {
         N::Array => adapt!(ctor_args, array::native_array),
         N::ArrayFrom => adapt!(this_args_env, array::native_array_from),
         N::ArrayFromAsync => adapt!(this_args_env, array::native_array_from_async),
-        N::ArrayFromAsyncArrayLikeMappedFulfilled => {
-            adapt!(
-                callee_args_env,
-                array::native_array_from_async_array_like_mapped_fulfilled
-            )
-        }
-        N::ArrayFromAsyncArrayLikeValueFulfilled => {
-            adapt!(
-                callee_args_env,
-                array::native_array_from_async_array_like_value_fulfilled
-            )
-        }
-        N::ArrayFromAsyncIteratorMappedFulfilled => {
-            adapt!(
-                callee_args_env,
-                array::native_array_from_async_iterator_mapped_fulfilled
-            )
-        }
-        N::ArrayFromAsyncIteratorRejected => {
-            adapt!(
-                callee_args_env,
-                array::native_array_from_async_iterator_rejected
-            )
-        }
-        N::ArrayFromAsyncIteratorStepFulfilled => {
-            adapt!(
-                callee_args_env,
-                array::native_array_from_async_iterator_step_fulfilled
-            )
-        }
-        N::ArrayFromAsyncRejected => {
-            adapt!(callee_args_env, array::native_array_from_async_rejected)
-        }
+        N::ArrayFromAsyncArrayLikeMappedFulfilled
+        | N::ArrayFromAsyncArrayLikeValueFulfilled
+        | N::ArrayFromAsyncIteratorMappedFulfilled
+        | N::ArrayFromAsyncIteratorRejected
+        | N::ArrayFromAsyncIteratorStepFulfilled
+        | N::ArrayFromAsyncRejected => families::array_from_async_cold,
         N::ArrayIsArray => adapt!(args_env, array::native_array_is_array),
         N::ArrayOf => adapt!(this_args_env, array::native_array_of),
         N::ArrayPrototypeAt => adapt!(this_args_env, array::native_array_prototype_at),
@@ -316,13 +289,13 @@ pub(super) fn bind(native: N) -> NativeEntry {
         | N::AtomicsOr
         | N::AtomicsSub
         | N::AtomicsXor => families::atomics_rmw,
-        N::AtomicsCompareExchange => adapt!(args_env, atomics::native_atomics_compare_exchange),
-        N::AtomicsIsLockFree => adapt!(args_env, atomics::native_atomics_is_lock_free),
-        N::AtomicsLoad => adapt!(args_env, atomics::native_atomics_load),
-        N::AtomicsNotify => adapt!(args_env, atomics::native_atomics_notify),
-        N::AtomicsPause => adapt!(args, atomics::native_atomics_pause),
-        N::AtomicsStore => adapt!(args_env, atomics::native_atomics_store),
-        N::AtomicsWait => adapt!(args_env, atomics::native_atomics_wait),
+        N::AtomicsCompareExchange
+        | N::AtomicsIsLockFree
+        | N::AtomicsLoad
+        | N::AtomicsNotify
+        | N::AtomicsPause
+        | N::AtomicsStore
+        | N::AtomicsWait => families::atomics_misc_cold,
 
         // Test262 $262.agent
         #[cfg(feature = "agents")]
@@ -350,24 +323,11 @@ pub(super) fn bind(native: N) -> NativeEntry {
         | N::BigUint64Array => families::typed_array_ctor,
         N::TypedArrayFrom => adapt!(this_args_env, typed_array::native_typed_array_from),
         N::TypedArrayOf => adapt!(this_args_env, typed_array::native_typed_array_of),
-        N::TypedArrayPrototypeBuffer => {
-            adapt!(this, typed_array::native_typed_array_prototype_buffer)
-        }
-        N::TypedArrayPrototypeByteLength => {
-            adapt!(this, typed_array::native_typed_array_prototype_byte_length)
-        }
-        N::TypedArrayPrototypeByteOffset => {
-            adapt!(this, typed_array::native_typed_array_prototype_byte_offset)
-        }
-        N::TypedArrayPrototypeLength => {
-            adapt!(this, typed_array::native_typed_array_prototype_length)
-        }
-        N::TypedArrayPrototypeToStringTag => {
-            adapt!(
-                this,
-                typed_array::native_typed_array_prototype_to_string_tag
-            )
-        }
+        N::TypedArrayPrototypeBuffer
+        | N::TypedArrayPrototypeByteLength
+        | N::TypedArrayPrototypeByteOffset
+        | N::TypedArrayPrototypeLength
+        | N::TypedArrayPrototypeToStringTag => families::view_getters,
         N::TypedArrayPrototypeAt => {
             adapt!(this_args_env, typed_array::native_typed_array_prototype_at)
         }
@@ -536,39 +496,18 @@ pub(super) fn bind(native: N) -> NativeEntry {
                 typed_array::native_typed_array_prototype_with
             )
         }
-        N::Uint8ArrayFromBase64 => adapt!(args_env, typed_array::native_uint8_array_from_base64),
-        N::Uint8ArrayFromHex => adapt!(args_env, typed_array::native_uint8_array_from_hex),
-        N::Uint8ArrayPrototypeToBase64 => {
-            adapt!(
-                this_args_env,
-                typed_array::native_uint8_array_prototype_to_base64
-            )
-        }
-        N::Uint8ArrayPrototypeToHex => {
-            adapt!(this, typed_array::native_uint8_array_prototype_to_hex)
-        }
-        N::Uint8ArrayPrototypeSetFromBase64 => {
-            adapt!(
-                this_args_env,
-                typed_array::native_uint8_array_prototype_set_from_base64
-            )
-        }
-        N::Uint8ArrayPrototypeSetFromHex => {
-            adapt!(
-                this_args_env,
-                typed_array::native_uint8_array_prototype_set_from_hex
-            )
-        }
+        N::Uint8ArrayFromBase64
+        | N::Uint8ArrayFromHex
+        | N::Uint8ArrayPrototypeToBase64
+        | N::Uint8ArrayPrototypeToHex
+        | N::Uint8ArrayPrototypeSetFromBase64
+        | N::Uint8ArrayPrototypeSetFromHex => families::uint8_encoding_cold,
 
         // DataView
         N::DataView => adapt!(ctor_this_args, data_view::native_data_view),
-        N::DataViewPrototypeBuffer => adapt!(this, data_view::native_data_view_prototype_buffer),
-        N::DataViewPrototypeByteLength => {
-            adapt!(this, data_view::native_data_view_prototype_byte_length)
-        }
-        N::DataViewPrototypeByteOffset => {
-            adapt!(this, data_view::native_data_view_prototype_byte_offset)
-        }
+        N::DataViewPrototypeBuffer
+        | N::DataViewPrototypeByteLength
+        | N::DataViewPrototypeByteOffset => families::view_getters,
         N::DataViewPrototypeGetInt8
         | N::DataViewPrototypeGetUint8
         | N::DataViewPrototypeGetInt16
@@ -665,8 +604,7 @@ pub(super) fn bind(native: N) -> NativeEntry {
 
         // Boolean
         N::Boolean => adapt!(ctor_this_args, boolean::native_boolean),
-        N::BooleanPrototypeToString => adapt!(this, boolean::native_boolean_prototype_to_string),
-        N::BooleanPrototypeValueOf => adapt!(this, boolean::native_boolean_prototype_value_of),
+        N::BooleanPrototypeToString | N::BooleanPrototypeValueOf => families::boolean_cold,
 
         // Date
         N::Date => adapt!(ctor_this_args, date::native_date),
@@ -716,13 +654,13 @@ pub(super) fn bind(native: N) -> NativeEntry {
         N::ErrorPrototypeToString => adapt!(this_env, error::native_error_prototype_to_string),
 
         // Global functions
-        N::DecodeUri => adapt!(args_env, global::native_global_decode_uri),
-        N::DecodeUriComponent => adapt!(args_env, global::native_global_decode_uri_component),
-        N::EncodeUri => adapt!(args_env, global::native_global_encode_uri),
-        N::EncodeUriComponent => adapt!(args_env, global::native_global_encode_uri_component),
+        N::DecodeUri
+        | N::DecodeUriComponent
+        | N::EncodeUri
+        | N::EncodeUriComponent
+        | N::Escape
+        | N::Unescape => families::global_codec_cold,
         N::Eval => adapt!(args_env, global::native_global_eval),
-        N::Escape => adapt!(args_env, global::native_global_escape),
-        N::Unescape => adapt!(args_env, global::native_global_unescape),
         N::GlobalIsFinite => adapt!(args_env, global::native_global_is_finite),
         N::GlobalIsNaN => adapt!(args_env, global::native_global_is_nan),
         N::Print => adapt!(args_env, global::native_global_print),
@@ -782,41 +720,29 @@ pub(super) fn bind(native: N) -> NativeEntry {
         }
         N::AsyncFunctionAwaitFulfilled => crate::async_function::async_function_await_fulfilled,
         N::AsyncFunctionAwaitRejected => crate::async_function::async_function_await_rejected,
-        N::AsyncGeneratorPrototypeNext => crate::async_generator::async_generator_prototype_next,
-        N::AsyncGeneratorPrototypeReturn => {
-            crate::async_generator::async_generator_prototype_return
+        N::AsyncGeneratorPrototypeNext
+        | N::AsyncGeneratorPrototypeReturn
+        | N::AsyncGeneratorPrototypeThrow => {
+            crate::async_generator::async_generator_prototype_request
         }
-        N::AsyncGeneratorPrototypeThrow => crate::async_generator::async_generator_prototype_throw,
-        N::AsyncGeneratorPrototypeAsyncIterator => {
-            crate::async_generator::async_generator_prototype_async_iterator
-        }
+        N::AsyncGeneratorPrototypeAsyncIterator => families::return_this,
         N::AsyncIteratorPrototypeAsyncDispose => {
             crate::async_generator::async_iterator_prototype_async_dispose
         }
-        N::AsyncDisposeReturnUndefined => crate::async_generator::async_dispose_return_undefined,
-        N::AsyncGeneratorAwaitFulfilled => crate::async_generator::async_generator_await_fulfilled,
-        N::AsyncGeneratorAwaitRejected => crate::async_generator::async_generator_await_rejected,
-        N::AsyncGeneratorYieldFulfilled => crate::async_generator::async_generator_yield_fulfilled,
-        N::AsyncGeneratorYieldRejected => crate::async_generator::async_generator_yield_rejected,
-        N::AsyncGeneratorReturnResumeFulfilled => {
-            crate::async_generator::async_generator_return_resume_fulfilled
-        }
-        N::AsyncGeneratorReturnResumeRejected => {
-            crate::async_generator::async_generator_return_resume_rejected
-        }
-        N::AsyncGeneratorReturnFulfilled => {
-            crate::async_generator::async_generator_return_fulfilled
-        }
-        N::AsyncGeneratorReturnRejected => crate::async_generator::async_generator_return_rejected,
-        N::AsyncFromSyncIteratorValueFulfilled => {
-            crate::async_generator::async_from_sync_iterator_value_fulfilled
-        }
-        N::AsyncFromSyncIteratorValueRejected => {
-            crate::async_generator::async_from_sync_iterator_value_rejected
-        }
-        N::AsyncFromSyncIteratorNext => crate::async_generator::async_from_sync_iterator_next,
-        N::AsyncFromSyncIteratorReturn => crate::async_generator::async_from_sync_iterator_return,
-        N::AsyncFromSyncIteratorThrow => crate::async_generator::async_from_sync_iterator_throw,
+        N::AsyncDisposeReturnUndefined => families::return_undefined,
+        N::AsyncGeneratorAwaitFulfilled
+        | N::AsyncGeneratorAwaitRejected
+        | N::AsyncGeneratorYieldFulfilled
+        | N::AsyncGeneratorYieldRejected
+        | N::AsyncGeneratorReturnResumeFulfilled
+        | N::AsyncGeneratorReturnResumeRejected
+        | N::AsyncGeneratorReturnFulfilled
+        | N::AsyncGeneratorReturnRejected
+        | N::AsyncFromSyncIteratorValueFulfilled
+        | N::AsyncFromSyncIteratorValueRejected => crate::async_generator::async_generator_reaction,
+        N::AsyncFromSyncIteratorNext
+        | N::AsyncFromSyncIteratorReturn
+        | N::AsyncFromSyncIteratorThrow => crate::async_generator::async_from_sync_iterator_method,
         N::FunctionPrototypeApply => {
             adapt!(this_args_env, function::native_function_prototype_apply)
         }
@@ -862,49 +788,26 @@ pub(super) fn bind(native: N) -> NativeEntry {
         N::MapIteratorPrototypeNext => families::map_iterator_next,
 
         N::WeakMap => adapt!(ctor_args, weak_map::native_weak_map),
-        N::WeakMapPrototypeDelete => adapt!(this_args, weak_map::native_weak_map_prototype_delete),
-        N::WeakMapPrototypeGet => adapt!(this_args, weak_map::native_weak_map_prototype_get),
-        N::WeakMapPrototypeGetOrInsert => {
-            adapt!(
-                this_args_env,
-                weak_map::native_weak_map_prototype_get_or_insert
-            )
-        }
-        N::WeakMapPrototypeGetOrInsertComputed => {
-            adapt!(
-                this_args_env,
-                weak_map::native_weak_map_prototype_get_or_insert_computed
-            )
-        }
-        N::WeakMapPrototypeHas => adapt!(this_args, weak_map::native_weak_map_prototype_has),
-        N::WeakMapPrototypeSet => adapt!(this_args_env, weak_map::native_weak_map_prototype_set),
-
         N::FinalizationRegistry => {
             adapt!(
                 ctor_args,
                 finalization_registry::native_finalization_registry
             )
         }
-        N::FinalizationRegistryPrototypeRegister => {
-            adapt!(
-                this_args_env,
-                finalization_registry::native_finalization_registry_prototype_register
-            )
-        }
-        N::FinalizationRegistryPrototypeUnregister => {
-            adapt!(
-                this_args_env,
-                finalization_registry::native_finalization_registry_prototype_unregister
-            )
-        }
-
         N::WeakRef => adapt!(ctor_args, weak_ref::native_weak_ref),
-        N::WeakRefPrototypeDeref => adapt!(this_env, weak_ref::native_weak_ref_prototype_deref),
-
         N::WeakSet => adapt!(ctor_args, weak_set::native_weak_set),
-        N::WeakSetPrototypeAdd => adapt!(this_args_env, weak_set::native_weak_set_prototype_add),
-        N::WeakSetPrototypeDelete => adapt!(this_args, weak_set::native_weak_set_prototype_delete),
-        N::WeakSetPrototypeHas => adapt!(this_args, weak_set::native_weak_set_prototype_has),
+        N::WeakMapPrototypeDelete
+        | N::WeakMapPrototypeGet
+        | N::WeakMapPrototypeGetOrInsert
+        | N::WeakMapPrototypeGetOrInsertComputed
+        | N::WeakMapPrototypeHas
+        | N::WeakMapPrototypeSet
+        | N::FinalizationRegistryPrototypeRegister
+        | N::FinalizationRegistryPrototypeUnregister
+        | N::WeakRefPrototypeDeref
+        | N::WeakSetPrototypeAdd
+        | N::WeakSetPrototypeDelete
+        | N::WeakSetPrototypeHas => families::weak_collections_cold,
 
         N::Set => adapt!(ctor_args, set::native_set),
         N::SetPrototypeAdd => adapt!(this_args, set::native_set_prototype_add),
@@ -937,19 +840,16 @@ pub(super) fn bind(native: N) -> NativeEntry {
 
         // BigInt / Number
         N::BigInt => adapt!(args_ctor_env, bigint::native_bigint),
-        N::BigIntAsIntN => adapt!(args_env, bigint::native_bigint_as_int_n),
-        N::BigIntAsUintN => adapt!(args_env, bigint::native_bigint_as_uint_n),
-        N::BigIntPrototypeToLocaleString => families::bigint_to_locale_string,
-        N::BigIntPrototypeToString => {
-            adapt!(this_args_env, bigint::native_bigint_prototype_to_string)
-        }
-        N::BigIntPrototypeValueOf => adapt!(this, bigint::native_bigint_prototype_value_of),
+        N::BigIntAsIntN
+        | N::BigIntAsUintN
+        | N::BigIntPrototypeToLocaleString
+        | N::BigIntPrototypeToString
+        | N::BigIntPrototypeValueOf => families::bigint_cold,
 
         N::Number => adapt!(ctor_this_args, number::native_number),
-        N::NumberIsFinite => adapt!(args, number::native_number_is_finite),
-        N::NumberIsInteger => adapt!(args, number::native_number_is_integer),
-        N::NumberIsNaN => adapt!(args, number::native_number_is_nan),
-        N::NumberIsSafeInteger => adapt!(args, number::native_number_is_safe_integer),
+        N::NumberIsFinite | N::NumberIsInteger | N::NumberIsNaN | N::NumberIsSafeInteger => {
+            families::number_predicates
+        }
         N::NumberPrototypeToExponential => {
             adapt!(
                 this_args_env,
@@ -974,50 +874,23 @@ pub(super) fn bind(native: N) -> NativeEntry {
         N::Promise => adapt!(ctor_this_args, promise::native_promise),
         N::PromiseAll => adapt!(this_args_env, promise::native_promise_all),
         N::PromiseAny => adapt!(callee_this_args_env, promise::any::native_promise_any),
-        N::PromiseAnyRejectElement => {
-            adapt!(
-                callee_args_env,
-                promise::any::native_promise_any_reject_element
-            )
-        }
         N::PromiseAllSettled => {
             adapt!(
                 this_args_env,
                 promise::all_settled::native_promise_all_settled
             )
         }
-        N::PromiseAllSettledRejectElement => {
-            adapt!(
-                callee_args_env,
-                promise::all_settled::native_promise_all_settled_reject_element
-            )
-        }
-        N::PromiseAllSettledResolveElement => {
-            adapt!(
-                callee_args_env,
-                promise::all_settled::native_promise_all_settled_resolve_element
-            )
-        }
-        N::PromiseAllResolveElement => {
-            adapt!(callee_args_env, promise::native_promise_all_resolve_element)
-        }
-        N::PromiseGetCapabilitiesExecutor => {
-            adapt!(callee_args_env, promise::native_get_capabilities_executor)
-        }
+        N::PromiseAllResolveElement
+        | N::PromiseAnyRejectElement
+        | N::PromiseAllSettledRejectElement
+        | N::PromiseAllSettledResolveElement
+        | N::PromiseGetCapabilitiesExecutor
+        | N::PromisePrototypeFinallyFulfilled
+        | N::PromisePrototypeFinallyRejected
+        | N::PromisePrototypeFinallyValueThunk
+        | N::PromisePrototypeFinallyThrowerThunk => families::promise_reaction_cold,
         N::PromisePrototypeCatch => adapt!(callee_this_args_env, promise::native_promise_catch),
         N::PromisePrototypeFinally => adapt!(callee_this_args_env, promise::native_promise_finally),
-        N::PromisePrototypeFinallyFulfilled => {
-            adapt!(callee_args_env, promise::native_promise_finally_fulfilled)
-        }
-        N::PromisePrototypeFinallyRejected => {
-            adapt!(callee_args_env, promise::native_promise_finally_rejected)
-        }
-        N::PromisePrototypeFinallyValueThunk => {
-            adapt!(callee, promise::native_promise_finally_value_thunk)
-        }
-        N::PromisePrototypeFinallyThrowerThunk => {
-            adapt!(callee, promise::native_promise_finally_thrower_thunk)
-        }
         N::PromisePrototypeThen => adapt!(callee_this_args_env, promise::native_promise_then),
         N::PromiseRace => adapt!(this_args_env, promise::native_promise_race),
         N::PromiseReject => adapt!(this_args_env, promise::native_promise_reject),
@@ -1115,24 +988,19 @@ pub(super) fn bind(native: N) -> NativeEntry {
         }
 
         // Reflect
-        N::ReflectApply => adapt!(args_env, reflect::native_reflect_apply),
-        N::ReflectConstruct => adapt!(args_env, reflect::native_reflect_construct),
-        N::ReflectDefineProperty => adapt!(args_env, reflect::native_reflect_define_property),
-        N::ReflectDeleteProperty => adapt!(args_env, reflect::native_reflect_delete_property),
-        N::ReflectGet => adapt!(args_env, reflect::native_reflect_get),
-        N::ReflectGetPrototypeOf => adapt!(args_env, reflect::native_reflect_get_prototype_of),
-        N::ReflectGetOwnPropertyDescriptor => {
-            adapt!(
-                args_env,
-                reflect::native_reflect_get_own_property_descriptor
-            )
-        }
-        N::ReflectHas => adapt!(args_env, reflect::native_reflect_has),
-        N::ReflectIsExtensible => adapt!(args_env, reflect::native_reflect_is_extensible),
-        N::ReflectOwnKeys => adapt!(args_env, reflect::native_reflect_own_keys),
-        N::ReflectPreventExtensions => adapt!(args_env, reflect::native_reflect_prevent_extensions),
-        N::ReflectSet => adapt!(args_env, reflect::native_reflect_set),
-        N::ReflectSetPrototypeOf => adapt!(args_env, reflect::native_reflect_set_prototype_of),
+        N::ReflectApply
+        | N::ReflectConstruct
+        | N::ReflectDefineProperty
+        | N::ReflectDeleteProperty
+        | N::ReflectGet
+        | N::ReflectGetPrototypeOf
+        | N::ReflectGetOwnPropertyDescriptor
+        | N::ReflectHas
+        | N::ReflectIsExtensible
+        | N::ReflectOwnKeys
+        | N::ReflectPreventExtensions
+        | N::ReflectSet
+        | N::ReflectSetPrototypeOf => families::reflect_cold,
 
         // RegExp
         N::RegExp => adapt!(ctor_this_args, regexp::native_regexp),
@@ -1251,11 +1119,11 @@ pub(super) fn bind(native: N) -> NativeEntry {
 
         // Symbol
         N::Symbol => adapt!(ctor_args, symbol::native_symbol),
-        N::SymbolFor => adapt!(args_env, symbol::native_symbol_for),
-        N::SymbolKeyFor => adapt!(args_env, symbol::native_symbol_key_for),
-        N::SymbolPrototypeDescription => adapt!(this, symbol::native_symbol_prototype_description),
-        N::SymbolPrototypeToPrimitive => adapt!(this, symbol::native_symbol_prototype_to_primitive),
-        N::SymbolPrototypeToString => adapt!(this, symbol::native_symbol_prototype_to_string),
-        N::SymbolPrototypeValueOf => adapt!(this, symbol::native_symbol_prototype_value_of),
+        N::SymbolFor
+        | N::SymbolKeyFor
+        | N::SymbolPrototypeDescription
+        | N::SymbolPrototypeToPrimitive
+        | N::SymbolPrototypeToString
+        | N::SymbolPrototypeValueOf => families::symbol_cold,
     }
 }

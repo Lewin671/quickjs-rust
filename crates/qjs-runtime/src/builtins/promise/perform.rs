@@ -53,11 +53,11 @@ pub(super) trait ElementHandler {
 /// the argument, and wires each element through `handler`. Returns the
 /// capability promise. Abrupt completions before settlement reject the
 /// capability instead of throwing (`IfAbruptRejectPromise`).
-pub(super) fn run_combinator<H: ElementHandler>(
+pub(super) fn run_combinator(
     this_value: Value,
     iterable: Value,
     context_label: &str,
-    mut handler: H,
+    handler: &mut dyn ElementHandler,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let capability = capability::new_promise_capability(&this_value, env)?;
@@ -67,7 +67,7 @@ pub(super) fn run_combinator<H: ElementHandler>(
         &this_value,
         iterable,
         context_label,
-        &mut handler,
+        handler,
         &capability,
         env,
     ) {
@@ -80,21 +80,20 @@ pub(super) fn run_combinator<H: ElementHandler>(
     }
 }
 
-fn perform<H: ElementHandler>(
+fn perform(
     this_value: &Value,
     iterable: Value,
     context_label: &str,
-    handler: &mut H,
+    handler: &mut dyn ElementHandler,
     capability: &PromiseCapability,
     env: &mut crate::context::Context<'_>,
 ) -> Result<(), RuntimeError> {
     // promiseResolve = ? Get(C, "resolve"); if not callable, throw TypeError.
     let promise_resolve = property_value(this_value.clone(), "resolve", env)?;
     if !crate::function::is_callable_value(&promise_resolve) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: format!("TypeError: {context_label} resolve is not callable"),
-        });
+        return Err(RuntimeError::type_error_fmt(format_args!(
+            "{context_label} resolve is not callable"
+        )));
     }
     let context = CombinatorContext {
         constructor: this_value.clone(),
@@ -105,23 +104,21 @@ fn perform<H: ElementHandler>(
     let iterator = get_iterator(iterable, context_label, env)?;
     let next = property_value(iterator.clone(), "next", env)?;
     if !crate::function::is_callable_value(&next) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: format!("TypeError: {context_label} iterator next is not callable"),
-        });
+        return Err(RuntimeError::type_error_fmt(format_args!(
+            "{context_label} iterator next is not callable"
+        )));
     }
 
     let mut index = 0usize;
     loop {
         // step = ? IteratorStep(iteratorRecord).
         let step = call_function(next.clone(), iterator.clone(), Vec::new(), env, false)?;
-        if !is_object(&step) {
-            return Err(RuntimeError {
-                thrown: None,
-                message: format!("TypeError: {context_label} iterator result is not an object"),
-            });
+        if !crate::conversion::is_object_like(&step) {
+            return Err(RuntimeError::type_error_fmt(format_args!(
+                "{context_label} iterator result is not an object"
+            )));
         }
-        if is_truthy(&property_value(step.clone(), "done", env)?) {
+        if crate::is_truthy(&property_value(step.clone(), "done", env)?) {
             // Iterator is exhausted; let the handler finalise (and settle if it
             // is responsible for an all-settled-synchronously case).
             handler.on_complete(index, capability, env)?;
@@ -140,11 +137,11 @@ fn perform<H: ElementHandler>(
 
 /// Processes one iterated value: wraps it via `promiseResolve.call(C, value)`,
 /// requests the combinator's element functions, and invokes `then`.
-fn process_element<H: ElementHandler>(
+fn process_element(
     context: &CombinatorContext,
     value: Value,
     index: usize,
-    handler: &mut H,
+    handler: &mut dyn ElementHandler,
     capability: &PromiseCapability,
     env: &mut crate::context::Context<'_>,
 ) -> Result<(), RuntimeError> {
@@ -177,25 +174,22 @@ fn get_iterator(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let Some(iterator_symbol) = symbol::iterator_symbol(env) else {
-        return Err(RuntimeError {
-            thrown: None,
-            message: format!("{context_label} iterator symbol is unavailable"),
-        });
+        return Err(RuntimeError::msg_fmt(format_args!(
+            "{context_label} iterator symbol is unavailable"
+        )));
     };
     let method =
         crate::property_value_key(iterable.clone(), &PropertyKey::Symbol(iterator_symbol), env)?;
     if !crate::function::is_callable_value(&method) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: format!("TypeError: {context_label} argument is not iterable"),
-        });
+        return Err(RuntimeError::type_error_fmt(format_args!(
+            "{context_label} argument is not iterable"
+        )));
     }
     let iterator = call_function(method, iterable, Vec::new(), env, false)?;
-    if !is_object(&iterator) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: format!("TypeError: {context_label} iterator is not an object"),
-        });
+    if !crate::conversion::is_object_like(&iterator) {
+        return Err(RuntimeError::type_error_fmt(format_args!(
+            "{context_label} iterator is not an object"
+        )));
     }
     Ok(iterator)
 }
@@ -226,22 +220,6 @@ fn iterator_close_on_error(
     }
     let _ = call_function(return_method, iterator.clone(), Vec::new(), env, false);
     error
-}
-
-fn is_object(value: &Value) -> bool {
-    matches!(
-        value.view(),
-        crate::ValueView::Object(_)
-            | crate::ValueView::Array(_)
-            | crate::ValueView::Function(_)
-            | crate::ValueView::Map(_)
-            | crate::ValueView::Set(_)
-            | crate::ValueView::Proxy(_)
-    )
-}
-
-fn is_truthy(value: &Value) -> bool {
-    crate::is_truthy(value)
 }
 
 /// Helper shared by the element handlers: a mutable "remaining count" record.

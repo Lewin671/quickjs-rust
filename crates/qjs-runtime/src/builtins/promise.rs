@@ -161,20 +161,15 @@ pub(crate) fn native_promise(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     if !is_construct {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: Constructor Promise requires 'new'".to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "Constructor Promise requires 'new'",
+        ));
     }
-    let executor = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let executor = crate::conversion::arg(argument_values, 0);
     if !crate::function::is_callable_value(&executor) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: Promise resolver must be callable".to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "Promise resolver must be callable",
+        ));
     }
     let object = match this_value.into_owned() {
         crate::ValueOwned::Object(object) => object,
@@ -211,14 +206,10 @@ pub(crate) fn native_promise_resolve(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     // 1. Let C be the this value. 2. If Type(C) is not Object, throw TypeError.
-    if !is_object_value(&this_value) {
+    if !crate::conversion::is_object_like(&this_value) {
         return Err(promise_receiver_not_object_error());
     }
-    let value = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
-    promise_resolve(&this_value, value, env)
+    promise_resolve(&this_value, crate::conversion::arg(argument_values, 0), env)
 }
 
 pub(crate) fn native_promise_reject(
@@ -226,13 +217,10 @@ pub(crate) fn native_promise_reject(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    if !is_object_value(&this_value) {
+    if !crate::conversion::is_object_like(&this_value) {
         return Err(promise_receiver_not_object_error());
     }
-    let reason = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let reason = crate::conversion::arg(argument_values, 0);
     let capability = capability::new_promise_capability(&this_value, env)?;
     capability::capability_reject(&capability, reason, env)?;
     Ok(capability.promise)
@@ -318,11 +306,10 @@ fn species_constructor_of(
     if matches!(constructor.view(), crate::ValueView::Undefined) {
         return Ok(default);
     }
-    if !is_object_value(&constructor) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: constructor property is not an object".to_owned(),
-        });
+    if !crate::conversion::is_object_like(&constructor) {
+        return Err(RuntimeError::type_error(
+            "constructor property is not an object",
+        ));
     }
     let species = match symbol::species_symbol(env) {
         Some(symbol) => property_value_key(constructor, &PropertyKey::Symbol(symbol), env)?,
@@ -361,10 +348,7 @@ pub(crate) fn native_promise_catch(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let on_rejected = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let on_rejected = crate::conversion::arg(argument_values, 0);
     call_promise_then(this_value, vec![Value::undefined(), on_rejected], env)
 }
 
@@ -375,15 +359,12 @@ pub(crate) fn native_promise_finally(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     // 1. Let promise be the this value. 2. If Type(promise) is not Object, throw.
-    if !is_object_value(&this_value) {
+    if !crate::conversion::is_object_like(&this_value) {
         return Err(promise_receiver_not_object_error());
     }
     // 3. Let C be SpeciesConstructor(promise, %Promise%).
     let constructor = species_constructor_of(this_value.clone(), function, env)?;
-    let on_finally = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let on_finally = crate::conversion::arg(argument_values, 0);
     let (on_fulfilled, on_rejected) = if crate::function::is_callable_value(&on_finally) {
         (
             finally_reaction_function(
@@ -407,49 +388,25 @@ pub(crate) fn native_promise_finally(
     call_promise_then(this_value, vec![on_fulfilled, on_rejected], env)
 }
 
-/// `thenFinally` (ES2023 27.2.5.3.1): runs `onFinally`, wraps the result via
-/// `PromiseResolve(C, result)`, then returns `promise.then(() => value)` so the
-/// original fulfilment value flows through only after the finally promise
-/// settles.
-pub(crate) fn native_promise_finally_fulfilled(
+/// Shared `thenFinally`/`catchFinally` reaction (ES2023 27.2.5.3.1–2).
+pub(crate) fn native_promise_finally_reaction(
     function: &Function,
     argument_values: &[Value],
+    reject: bool,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let value = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let value = crate::conversion::arg(argument_values, 0);
     let result = call_finally_handler(function, env)?;
     let constructor = finally_constructor(function);
     let promise = promise_resolve(&constructor, result, env)?;
     let thunk = finally_thunk(
         env.realm(),
-        NativeFunction::PromisePrototypeFinallyValueThunk,
+        if reject {
+            NativeFunction::PromisePrototypeFinallyThrowerThunk
+        } else {
+            NativeFunction::PromisePrototypeFinallyValueThunk
+        },
         value,
-        env.realm().atoms(),
-    );
-    call_promise_then(promise, vec![thunk], env)
-}
-
-/// `catchFinally` (ES2023 27.2.5.3.2): like `thenFinally`, but the thunk
-/// re-throws the original rejection reason.
-pub(crate) fn native_promise_finally_rejected(
-    function: &Function,
-    argument_values: &[Value],
-    env: &mut crate::context::Context<'_>,
-) -> Result<Value, RuntimeError> {
-    let reason = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
-    let result = call_finally_handler(function, env)?;
-    let constructor = finally_constructor(function);
-    let promise = promise_resolve(&constructor, result, env)?;
-    let thunk = finally_thunk(
-        env.realm(),
-        NativeFunction::PromisePrototypeFinallyThrowerThunk,
-        reason,
         env.realm().atoms(),
     );
     call_promise_then(promise, vec![thunk], env)
@@ -488,11 +445,7 @@ pub(crate) fn native_promise_resolve_function(
         return Ok(Value::undefined());
     }
     let promise = promise_from_resolving_function(function)?;
-    let value = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
-    resolve_promise(&promise, value, env);
+    resolve_promise(&promise, crate::conversion::arg(argument_values, 0), env);
     Ok(Value::undefined())
 }
 
@@ -505,11 +458,12 @@ pub(crate) fn native_promise_reject_function(
         return Ok(Value::undefined());
     }
     let promise = promise_from_resolving_function(function)?;
-    let reason = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
-    settle_promise(&promise, PromiseState::Rejected, reason, env);
+    settle_promise(
+        &promise,
+        PromiseState::Rejected,
+        crate::conversion::arg(argument_values, 0),
+        env,
+    );
     Ok(Value::undefined())
 }
 
@@ -586,24 +540,22 @@ fn validate_import_options(
     if matches!(options.view(), crate::ValueView::Undefined) {
         return Ok(None);
     }
-    if !import_options_is_object(&options) {
-        return Err(import_options_type_error(
-            "import options must be an object",
-        ));
+    if !crate::conversion::is_object_like(&options) {
+        return Err(RuntimeError::type_error("import options must be an object"));
     }
     let attributes = property_value(options, "with", env)?;
     if matches!(attributes.view(), crate::ValueView::Undefined) {
         return Ok(None);
     }
-    if !import_options_is_object(&attributes) {
-        return Err(import_options_type_error(
+    if !crate::conversion::is_object_like(&attributes) {
+        return Err(RuntimeError::type_error(
             "import 'with' attributes must be an object",
         ));
     }
     let mut module_type = None;
     for (key, value) in crate::object::enumerable_property_entries(attributes, env)? {
         if !matches!(value.view(), crate::ValueView::String(_)) {
-            return Err(import_options_type_error(
+            return Err(RuntimeError::type_error(
                 "import attribute value must be a string",
             ));
         }
@@ -618,27 +570,6 @@ fn validate_import_options(
         }
     }
     Ok(module_type)
-}
-
-fn import_options_is_object(value: &Value) -> bool {
-    match value.view() {
-        // Symbol primitives are boxed as objects internally, so they must be
-        // excluded from the `Type(options) is Object` guard.
-        crate::ValueView::Object(object) => !symbol::is_symbol_primitive(object),
-        crate::ValueView::Array(_)
-        | crate::ValueView::Function(_)
-        | crate::ValueView::Proxy(_)
-        | crate::ValueView::Map(_)
-        | crate::ValueView::Set(_) => true,
-        _ => false,
-    }
-}
-
-fn import_options_type_error(message: &str) -> RuntimeError {
-    RuntimeError {
-        thrown: None,
-        message: format!("TypeError: {message}"),
-    }
 }
 
 /// Resolves a promise capability with `value` (running the
@@ -663,80 +594,49 @@ pub(crate) fn reject_promise_capability(
 }
 
 /// `%AsyncIteratorPrototype% [ @@asyncDispose ] ()`
-/// (proposal-explicit-resource-management). Looks up the iterator's `return`
-/// method; if absent the returned promise resolves with undefined, otherwise it
-/// calls `return` and resolves with undefined once the (possibly thenable)
-/// result settles, rejecting if the `return` lookup, its call, or its result
-/// rejects.
+/// (proposal-explicit-resource-management).
 pub(crate) fn async_iterator_async_dispose(
     this_value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let capability = new_pending_promise(env);
-    // 3-4. return = GetMethod(O, "return"); IfAbruptRejectPromise.
-    let return_method = match property_value(this_value.clone(), "return", env) {
-        Ok(value) => value,
+    let outcome: Result<Option<Value>, RuntimeError> = (|| {
+        let return_method = property_value(this_value.clone(), "return", env)?;
+        if matches!(
+            return_method.view(),
+            crate::ValueView::Undefined | crate::ValueView::Null
+        ) {
+            return Ok(None);
+        }
+        if !crate::function::is_callable_value(&return_method) {
+            return Err(RuntimeError::type_error("return method is not callable"));
+        }
+        let result = call_function(return_method, this_value, Vec::new(), env, false)?;
+        let promise_constructor = env
+            .realm()
+            .intrinsic_constructor(crate::context::IntrinsicConstructor::Promise)
+            .map(Value::function)
+            .unwrap_or(Value::undefined());
+        promise_resolve(&promise_constructor, result, env).map(Some)
+    })();
+    match outcome {
+        Ok(None) => resolve_promise_capability(&capability, Value::undefined(), env),
+        Ok(Some(result_wrapper)) => {
+            let unwrap = Value::function(Function::new_native(
+                Some(""),
+                1,
+                NativeFunction::AsyncDisposeReturnUndefined,
+                false,
+                env.realm(),
+            ));
+            let chained = call_promise_then(result_wrapper, vec![unwrap, Value::undefined()], env)?;
+            resolve_promise_capability(&capability, chained, env);
+        }
         Err(error) => {
             let reason = crate::error::runtime_error_to_value(error, env);
             reject_promise_capability(&capability, reason, env);
-            return Ok(Value::object(capability));
         }
-    };
-    // 5. GetMethod returns undefined for both undefined and null receivers.
-    if matches!(
-        return_method.view(),
-        crate::ValueView::Undefined | crate::ValueView::Null
-    ) {
-        resolve_promise_capability(&capability, Value::undefined(), env);
-        return Ok(Value::object(capability));
     }
-    // GetMethod throws a TypeError when the property is present but not callable.
-    if !crate::function::is_callable_value(&return_method) {
-        let reason = crate::error::runtime_error_to_value(
-            RuntimeError {
-                thrown: None,
-                message: "TypeError: return method is not callable".to_owned(),
-            },
-            env,
-        );
-        reject_promise_capability(&capability, reason, env);
-        return Ok(Value::object(capability));
-    }
-    // 6.a-b. result = Call(return, O); IfAbruptRejectPromise.
-    let result = match call_function(return_method, this_value, Vec::new(), env, false) {
-        Ok(value) => value,
-        Err(error) => {
-            let reason = crate::error::runtime_error_to_value(error, env);
-            reject_promise_capability(&capability, reason, env);
-            return Ok(Value::object(capability));
-        }
-    };
-    // 6.c-d. resultWrapper = PromiseResolve(%Promise%, result); IfAbruptReject.
-    let promise_constructor = env
-        .realm()
-        .intrinsic_constructor(crate::context::IntrinsicConstructor::Promise)
-        .map(Value::function)
-        .unwrap_or(Value::undefined());
-    let result_wrapper = match promise_resolve(&promise_constructor, result, env) {
-        Ok(value) => value,
-        Err(error) => {
-            let reason = crate::error::runtime_error_to_value(error, env);
-            reject_promise_capability(&capability, reason, env);
-            return Ok(Value::object(capability));
-        }
-    };
-    // 6.e-g. resultWrapper.then(unwrap), where unwrap discards the value and
-    // yields undefined; the chained promise (undefined on fulfil, the reason on
-    // reject) is adopted by the capability.
-    let unwrap = Value::function(Function::new_native(
-        Some(""),
-        1,
-        NativeFunction::AsyncDisposeReturnUndefined,
-        false,
-        env.realm(),
-    ));
-    let chained = call_promise_then(result_wrapper, vec![unwrap, Value::undefined()], env)?;
-    resolve_promise_capability(&capability, chained, env);
     Ok(Value::object(capability))
 }
 
@@ -841,10 +741,7 @@ fn resolve_promise(object: &ObjectRef, value: Value, env: &mut crate::context::C
     if matches!((value).view(), crate::ValueView::Object(value_object) if value_object.ptr_eq(object))
     {
         let reason = crate::error::runtime_error_to_value(
-            RuntimeError {
-                thrown: None,
-                message: "TypeError: Chaining cycle detected for promise".to_owned(),
-            },
+            RuntimeError::type_error("Chaining cycle detected for promise"),
             env,
         );
         settle_promise(object, PromiseState::Rejected, reason, env);
@@ -969,58 +866,31 @@ fn call_promise_then(
 }
 
 fn promise_from_resolving_function(function: &Function) -> Result<ObjectRef, RuntimeError> {
-    match function.native_captures() {
-        NativeCaptures::PromiseResolving { promise, .. } => {
-            if let Some(object) = promise.as_object()
-                && is_promise_object(object)
-            {
-                Ok(object.clone())
-            } else {
-                Err(RuntimeError {
-                    thrown: None,
-                    message: "Promise resolving function is missing its promise".to_owned(),
-                })
-            }
-        }
-        _ => Err(RuntimeError {
-            thrown: None,
-            message: "Promise resolving function is missing its promise".to_owned(),
-        }),
+    if let NativeCaptures::PromiseResolving { promise, .. } = function.native_captures()
+        && let Some(object) = promise.as_object()
+        && is_promise_object(object)
+    {
+        return Ok(object.clone());
     }
+    Err(RuntimeError::msg(
+        "Promise resolving function is missing its promise",
+    ))
 }
 
 fn is_promise_value(value: &Value) -> bool {
     matches!(value.view(), crate::ValueView::Object(object) if is_promise_object(object))
 }
 
-/// Whether `value` is an Object in the ECMAScript sense (callable objects and
-/// exotic collections included). Symbol primitives are boxed as objects
-/// internally, so they are excluded explicitly. Used for the `Type(C) is Object`
-/// guards in `Promise.resolve`/`Promise.reject`.
-fn is_object_value(value: &Value) -> bool {
-    match value.view() {
-        crate::ValueView::Object(object) => !symbol::is_symbol_primitive(object),
-        crate::ValueView::Array(_)
-        | crate::ValueView::Function(_)
-        | crate::ValueView::Map(_)
-        | crate::ValueView::Set(_)
-        | crate::ValueView::Proxy(_) => true,
-        _ => false,
-    }
-}
-
+#[cold]
+#[inline(never)]
 fn promise_receiver_not_object_error() -> RuntimeError {
-    RuntimeError {
-        thrown: None,
-        message: "TypeError: Promise static method called on a non-object".to_owned(),
-    }
+    RuntimeError::type_error("Promise static method called on a non-object")
 }
 
+#[cold]
+#[inline(never)]
 fn not_a_promise_error() -> RuntimeError {
-    RuntimeError {
-        thrown: None,
-        message: "TypeError: Promise.prototype.then called on incompatible receiver".to_owned(),
-    }
+    RuntimeError::type_error("Promise.prototype.then called on incompatible receiver")
 }
 
 fn callable_or_undefined(value: Option<&Value>) -> Value {

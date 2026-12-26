@@ -255,48 +255,19 @@ fn arg0(argument_values: &[Value]) -> Value {
 
 /// Operation entries for `%AsyncGeneratorPrototype%`; each method enqueues a request
 /// and returns a promise of the eventual iterator result.
-pub(crate) fn async_generator_prototype_next(
+pub(crate) fn async_generator_prototype_request(
     env: &mut crate::context::Context<'_>,
     info: crate::native::CallInfo<'_>,
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
-    request_method(
-        info.this_value,
-        RequestKind::Next(arg0(argument_values)),
-        env,
-    )
-}
-
-pub(crate) fn async_generator_prototype_return(
-    env: &mut crate::context::Context<'_>,
-    info: crate::native::CallInfo<'_>,
-    argument_values: &[Value],
-) -> Result<Value, RuntimeError> {
-    request_method(
-        info.this_value,
-        RequestKind::Return(arg0(argument_values)),
-        env,
-    )
-}
-
-pub(crate) fn async_generator_prototype_throw(
-    env: &mut crate::context::Context<'_>,
-    info: crate::native::CallInfo<'_>,
-    argument_values: &[Value],
-) -> Result<Value, RuntimeError> {
-    request_method(
-        info.this_value,
-        RequestKind::Throw(arg0(argument_values)),
-        env,
-    )
-}
-
-pub(crate) fn async_generator_prototype_async_iterator(
-    _env: &mut crate::context::Context<'_>,
-    info: crate::native::CallInfo<'_>,
-    _argument_values: &[Value],
-) -> Result<Value, RuntimeError> {
-    Ok(info.this_value.clone())
+    let value = arg0(argument_values);
+    let kind = match info.callee.native_kind() {
+        Some(NativeFunction::AsyncGeneratorPrototypeNext) => RequestKind::Next(value),
+        Some(NativeFunction::AsyncGeneratorPrototypeReturn) => RequestKind::Return(value),
+        Some(NativeFunction::AsyncGeneratorPrototypeThrow) => RequestKind::Throw(value),
+        _ => unreachable!("unexpected AsyncGenerator prototype native kind"),
+    };
+    request_method(info.this_value, kind, env)
 }
 
 pub(crate) fn async_iterator_prototype_async_dispose(
@@ -305,14 +276,6 @@ pub(crate) fn async_iterator_prototype_async_dispose(
     _argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
     promise::async_iterator_async_dispose(info.this_value.clone(), env)
-}
-
-pub(crate) fn async_dispose_return_undefined(
-    _env: &mut crate::context::Context<'_>,
-    _info: crate::native::CallInfo<'_>,
-    _argument_values: &[Value],
-) -> Result<Value, RuntimeError> {
-    Ok(Value::undefined())
 }
 
 fn request_method(
@@ -564,7 +527,7 @@ fn settle_resolve(
     done: bool,
     env: &mut crate::context::Context<'_>,
 ) {
-    let result = iterator_result(value, done, env, env.realm().atoms());
+    let result = crate::iterator::create_iter_result_object(value, done, env);
     promise::resolve_promise_capability(capability, result, env);
 }
 
@@ -646,129 +609,57 @@ fn finish_settle_reaction(
     Ok(Value::undefined())
 }
 
-pub(crate) fn async_generator_await_fulfilled(
+pub(crate) fn async_generator_reaction(
     env: &mut crate::context::Context<'_>,
     info: crate::native::CallInfo<'_>,
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
-    finish_resume_reaction(info.callee, Resume::Next(arg0(argument_values)), env)
+    let value = arg0(argument_values);
+    match info.callee.native_kind() {
+        Some(NativeFunction::AsyncGeneratorAwaitFulfilled) => {
+            finish_resume_reaction(info.callee, Resume::Next(value), env)
+        }
+        Some(
+            NativeFunction::AsyncGeneratorAwaitRejected
+            | NativeFunction::AsyncGeneratorYieldRejected
+            | NativeFunction::AsyncGeneratorReturnResumeRejected,
+        ) => finish_resume_reaction(info.callee, Resume::Throw(value), env),
+        Some(NativeFunction::AsyncGeneratorReturnResumeFulfilled) => {
+            finish_resume_reaction(info.callee, Resume::ReturnAlreadyAwaited(value), env)
+        }
+        Some(NativeFunction::AsyncGeneratorYieldFulfilled) => {
+            finish_settle_reaction(info.callee, value, false, false, env)
+        }
+        Some(NativeFunction::AsyncGeneratorReturnFulfilled) => {
+            finish_settle_reaction(info.callee, value, false, true, env)
+        }
+        Some(NativeFunction::AsyncGeneratorReturnRejected) => {
+            finish_settle_reaction(info.callee, value, true, true, env)
+        }
+        Some(NativeFunction::AsyncFromSyncIteratorValueFulfilled) => {
+            async_from_sync_value_fulfilled(info.callee, value, env);
+            Ok(Value::undefined())
+        }
+        Some(NativeFunction::AsyncFromSyncIteratorValueRejected) => {
+            async_from_sync_value_rejected(info.callee, value, env);
+            Ok(Value::undefined())
+        }
+        _ => unreachable!("unexpected AsyncGenerator reaction native kind"),
+    }
 }
 
-pub(crate) fn async_generator_await_rejected(
+pub(crate) fn async_from_sync_iterator_method(
     env: &mut crate::context::Context<'_>,
     info: crate::native::CallInfo<'_>,
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
-    finish_resume_reaction(info.callee, Resume::Throw(arg0(argument_values)), env)
-}
-
-pub(crate) fn async_generator_yield_fulfilled(
-    env: &mut crate::context::Context<'_>,
-    info: crate::native::CallInfo<'_>,
-    argument_values: &[Value],
-) -> Result<Value, RuntimeError> {
-    // The implicit yield await fulfilled: resolve the consumer with the
-    // resolved value and continue draining the next request.
-    finish_settle_reaction(info.callee, arg0(argument_values), false, false, env)
-}
-
-pub(crate) fn async_generator_yield_rejected(
-    env: &mut crate::context::Context<'_>,
-    info: crate::native::CallInfo<'_>,
-    argument_values: &[Value],
-) -> Result<Value, RuntimeError> {
-    // The implicit yield await rejected: throw at the yield site.
-    finish_resume_reaction(info.callee, Resume::Throw(arg0(argument_values)), env)
-}
-
-pub(crate) fn async_generator_return_resume_fulfilled(
-    env: &mut crate::context::Context<'_>,
-    info: crate::native::CallInfo<'_>,
-    argument_values: &[Value],
-) -> Result<Value, RuntimeError> {
-    finish_resume_reaction(
-        info.callee,
-        Resume::ReturnAlreadyAwaited(arg0(argument_values)),
-        env,
-    )
-}
-
-pub(crate) fn async_generator_return_resume_rejected(
-    env: &mut crate::context::Context<'_>,
-    info: crate::native::CallInfo<'_>,
-    argument_values: &[Value],
-) -> Result<Value, RuntimeError> {
-    finish_resume_reaction(info.callee, Resume::Throw(arg0(argument_values)), env)
-}
-
-pub(crate) fn async_generator_return_fulfilled(
-    env: &mut crate::context::Context<'_>,
-    info: crate::native::CallInfo<'_>,
-    argument_values: &[Value],
-) -> Result<Value, RuntimeError> {
-    finish_settle_reaction(info.callee, arg0(argument_values), false, true, env)
-}
-
-pub(crate) fn async_generator_return_rejected(
-    env: &mut crate::context::Context<'_>,
-    info: crate::native::CallInfo<'_>,
-    argument_values: &[Value],
-) -> Result<Value, RuntimeError> {
-    finish_settle_reaction(info.callee, arg0(argument_values), true, true, env)
-}
-
-pub(crate) fn async_from_sync_iterator_value_fulfilled(
-    env: &mut crate::context::Context<'_>,
-    info: crate::native::CallInfo<'_>,
-    argument_values: &[Value],
-) -> Result<Value, RuntimeError> {
-    async_from_sync_value_fulfilled(info.callee, arg0(argument_values), env);
-    Ok(Value::undefined())
-}
-
-pub(crate) fn async_from_sync_iterator_value_rejected(
-    env: &mut crate::context::Context<'_>,
-    info: crate::native::CallInfo<'_>,
-    argument_values: &[Value],
-) -> Result<Value, RuntimeError> {
-    async_from_sync_value_rejected(info.callee, arg0(argument_values), env);
-    Ok(Value::undefined())
-}
-
-pub(crate) fn async_from_sync_iterator_next(
-    env: &mut crate::context::Context<'_>,
-    info: crate::native::CallInfo<'_>,
-    argument_values: &[Value],
-) -> Result<Value, RuntimeError> {
+    let native = info
+        .callee
+        .native_kind()
+        .expect("AsyncFromSyncIterator native kind");
     Ok(async_from_sync_method(
         info.callee,
-        NativeFunction::AsyncFromSyncIteratorNext,
-        argument_values,
-        env,
-    ))
-}
-
-pub(crate) fn async_from_sync_iterator_return(
-    env: &mut crate::context::Context<'_>,
-    info: crate::native::CallInfo<'_>,
-    argument_values: &[Value],
-) -> Result<Value, RuntimeError> {
-    Ok(async_from_sync_method(
-        info.callee,
-        NativeFunction::AsyncFromSyncIteratorReturn,
-        argument_values,
-        env,
-    ))
-}
-
-pub(crate) fn async_from_sync_iterator_throw(
-    env: &mut crate::context::Context<'_>,
-    info: crate::native::CallInfo<'_>,
-    argument_values: &[Value],
-) -> Result<Value, RuntimeError> {
-    Ok(async_from_sync_method(
-        info.callee,
-        NativeFunction::AsyncFromSyncIteratorThrow,
+        native,
         argument_values,
         env,
     ))
@@ -805,21 +696,6 @@ pub(crate) fn wire_async_generator_function_intrinsics(
             Property::data(Value::object(prototype), false, true, false),
         );
     }
-}
-
-fn iterator_result(
-    value: Value,
-    done: bool,
-    env: &crate::context::Context<'_>,
-    domain: &crate::property::atom::AtomDomain,
-) -> Value {
-    let object = ObjectRef::with_prototype(HashMap::new(), object_prototype(env), domain);
-    object.define_property("value".to_owned(), Property::enumerable(value));
-    object.define_property(
-        "done".to_owned(),
-        Property::enumerable(Value::boolean(done)),
-    );
-    Value::object(object)
 }
 
 fn not_an_async_generator_value(env: &mut crate::context::Context<'_>) -> Value {
@@ -996,7 +872,7 @@ fn async_from_sync_method_inner(
 
     if matches!(native, NativeFunction::AsyncFromSyncIteratorReturn) && method.is_nullish() {
         // No `return`: resolve with `{ value: argument, done: true }`.
-        let result = iterator_result(argument, true, env, env.realm().atoms());
+        let result = crate::iterator::create_iter_result_object(argument, true, env);
         promise::resolve_promise_capability(capability, result, env);
         return Ok(());
     }
@@ -1138,7 +1014,7 @@ fn async_from_sync_value_fulfilled(
     };
     let capability = capability.clone();
     let done = *done;
-    let result = iterator_result(value, done, env, env.realm().atoms());
+    let result = crate::iterator::create_iter_result_object(value, done, env);
     promise::resolve_promise_capability(&capability, result, env);
 }
 

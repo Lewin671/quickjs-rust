@@ -111,7 +111,7 @@ fn unit_percent_byte(units: StringUnits<'_>, index: usize) -> Result<u8, Runtime
     Ok((high << 4) | low)
 }
 
-fn unit_hex_digit(unit: u16) -> Option<u8> {
+pub(super) fn unit_hex_digit(unit: u16) -> Option<u8> {
     match unit {
         0x30..=0x39 => Some((unit - 0x30) as u8),
         0x61..=0x66 => Some((unit - 0x61 + 10) as u8),
@@ -154,7 +154,7 @@ fn utf8_sequence_len(first_byte: u8) -> Result<usize, RuntimeError> {
     }
 }
 
-fn hex_upper_byte(nibble: u8) -> u8 {
+pub(super) fn hex_upper_byte(nibble: u8) -> u8 {
     match nibble {
         0..=9 => b'0' + nibble,
         10..=15 => b'A' + nibble - 10,
@@ -166,9 +166,8 @@ fn malformed_uri<T>() -> Result<T, RuntimeError> {
     Err(uri_error())
 }
 
+#[cold]
+#[inline(never)]
 fn uri_error() -> RuntimeError {
-    RuntimeError {
-        thrown: None,
-        message: "URIError: malformed URI sequence".to_owned(),
-    }
+    RuntimeError::msg("URIError: malformed URI sequence")
 }

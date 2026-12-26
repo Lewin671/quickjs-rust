@@ -16,7 +16,7 @@ pub(crate) fn native_promise_all_settled(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let handler = AllSettledHandler {
+    let mut handler = AllSettledHandler {
         values: ArrayRef::new(env.realm(), Vec::new()),
         remaining: perform::new_remaining(1, env.realm().atoms()),
     };
@@ -24,7 +24,7 @@ pub(crate) fn native_promise_all_settled(
         this_value,
         arg0(argument_values),
         "Promise.allSettled",
-        handler,
+        &mut handler,
         env,
     )
 }

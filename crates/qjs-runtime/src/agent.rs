@@ -23,6 +23,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::array_buffer::SharedBackingRef;
+use crate::conversion::arg;
 use crate::{RuntimeError, Value, call_function, to_js_string_with_env};
 
 /// A `SharedArrayBuffer` handed from the main agent to a worker: the shared
@@ -134,26 +135,19 @@ impl AgentContext {
 /// Reads the current agent context, erroring if `$262.agent` is used outside an
 /// agent (i.e. the engine was not entered through the harness).
 fn agent_context(env: &crate::context::Context<'_>) -> Result<AgentContextRef, RuntimeError> {
-    env.agent_context().ok_or_else(|| RuntimeError {
-        thrown: None,
-        message: "TypeError: $262.agent is not available in this context".to_owned(),
-    })
+    env.agent_context()
+        .ok_or_else(|| RuntimeError::type_error("$262.agent is not available in this context"))
 }
 
 /// `$262.agent.start(source)`: spawns a worker agent on a new OS thread running
 /// `source`, sharing this agent's cluster.
+#[cold]
 pub(crate) fn native_agent_start(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let context = agent_context(env)?;
-    let source = to_js_string_with_env(
-        argument_values
-            .first()
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
+    let source = to_js_string_with_env(arg(argument_values, 0), env)?;
     let worker_source = source.to_lexer_wtf16();
     let cluster = Arc::clone(&context.cluster);
     let inbox = cluster.register_worker();
@@ -164,25 +158,23 @@ pub(crate) fn native_agent_start(
 }
 
 /// `$262.agent.broadcast(sab)`: delivers `sab`'s shared backing to every worker.
+#[cold]
 pub(crate) fn native_agent_broadcast(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let context = agent_context(env)?;
-    let Some(crate::ValueView::Object(object)) = argument_values.first().as_ref().map(|v| v.view())
-    else {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: $262.agent.broadcast requires a SharedArrayBuffer".to_owned(),
-        });
+    let Some(crate::ValueView::Object(object)) = argument_values.first().map(Value::view) else {
+        return Err(RuntimeError::type_error(
+            "$262.agent.broadcast requires a SharedArrayBuffer",
+        ));
     };
     let Some((backing, max_byte_length)) =
         crate::array_buffer::shared_array_buffer_backing_parts(object)
     else {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: $262.agent.broadcast requires a SharedArrayBuffer".to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "$262.agent.broadcast requires a SharedArrayBuffer",
+        ));
     };
     context.cluster.broadcast(&BroadcastMessage {
         backing,
@@ -208,13 +200,7 @@ pub(crate) fn native_agent_report(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let context = agent_context(env)?;
-    let report = to_js_string_with_env(
-        argument_values
-            .first()
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
+    let report = to_js_string_with_env(arg(argument_values, 0), env)?;
     context.cluster.push_report(report.to_code_units());
     Ok(Value::undefined())
 }
@@ -224,13 +210,7 @@ pub(crate) fn native_agent_sleep(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let ms = crate::to_number_with_env(
-        argument_values
-            .first()
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
+    let ms = crate::to_number_with_env(arg(argument_values, 0), env)?;
     if ms.is_finite() && ms > 0.0 {
         std::thread::sleep(Duration::from_millis(ms as u64));
     }
@@ -248,19 +228,17 @@ pub(crate) fn native_agent_monotonic_now(
 /// `$262.agent.receiveBroadcast(callback)`: blocks until the main agent
 /// broadcasts a buffer, then calls `callback(sab)` with a local
 /// `SharedArrayBuffer` wrapping the shared backing.
+#[cold]
 pub(crate) fn native_agent_receive_broadcast(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let context = agent_context(env)?;
-    let callback = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
-    let receiver = lock(&context.inbox).take().ok_or_else(|| RuntimeError {
-        thrown: None,
-        message: "TypeError: $262.agent.receiveBroadcast is only available to a worker agent once"
-            .to_owned(),
+    let callback = arg(argument_values, 0);
+    let receiver = lock(&context.inbox).take().ok_or_else(|| {
+        RuntimeError::type_error(
+            "$262.agent.receiveBroadcast is only available to a worker agent once",
+        )
     })?;
     // Block this worker thread until the main agent broadcasts. A dropped sender
     // (main agent finished) ends the worker quietly.

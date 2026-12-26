@@ -390,12 +390,359 @@ pub(super) fn agent_cold(
     }
 }
 
-pub(super) fn bigint_to_locale_string(
+pub(super) fn bigint_cold(
     env: &mut crate::context::Context<'_>,
+    info: CallInfo<'_>,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    match info.callee.native_kind() {
+        Some(NativeFunction::BigIntAsIntN) => bigint::native_bigint_as_int_n(args, env),
+        Some(NativeFunction::BigIntAsUintN) => bigint::native_bigint_as_uint_n(args, env),
+        Some(NativeFunction::BigIntPrototypeToLocaleString) => {
+            bigint::native_bigint_prototype_to_string(info.this_value.clone(), &[], env)
+        }
+        Some(NativeFunction::BigIntPrototypeToString) => {
+            bigint::native_bigint_prototype_to_string(info.this_value.clone(), args, env)
+        }
+        Some(NativeFunction::BigIntPrototypeValueOf) => {
+            bigint::native_bigint_prototype_value_of(info.this_value.clone())
+        }
+        _ => unreachable!("unexpected BigInt native kind"),
+    }
+}
+
+#[cold]
+pub(super) fn boolean_cold(
+    _env: &mut crate::context::Context<'_>,
     info: CallInfo<'_>,
     _args: &[Value],
 ) -> Result<Value, RuntimeError> {
-    bigint::native_bigint_prototype_to_string(info.this_value.clone(), &[], env)
+    match info.callee.native_kind() {
+        Some(NativeFunction::BooleanPrototypeToString) => {
+            crate::boolean::native_boolean_prototype_to_string(info.this_value.clone())
+        }
+        Some(NativeFunction::BooleanPrototypeValueOf) => {
+            crate::boolean::native_boolean_prototype_value_of(info.this_value.clone())
+        }
+        _ => unreachable!("unexpected Boolean native kind"),
+    }
+}
+
+pub(super) fn number_predicates(
+    _env: &mut crate::context::Context<'_>,
+    info: CallInfo<'_>,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    match info.callee.native_kind() {
+        Some(NativeFunction::NumberIsFinite) => number::native_number_is_finite(args),
+        Some(NativeFunction::NumberIsInteger) => number::native_number_is_integer(args),
+        Some(NativeFunction::NumberIsNaN) => number::native_number_is_nan(args),
+        Some(NativeFunction::NumberIsSafeInteger) => number::native_number_is_safe_integer(args),
+        _ => unreachable!("unexpected Number predicate native kind"),
+    }
+}
+
+#[cold]
+pub(super) fn symbol_cold(
+    env: &mut crate::context::Context<'_>,
+    info: CallInfo<'_>,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    use crate::symbol;
+    match info.callee.native_kind() {
+        Some(NativeFunction::SymbolFor) => symbol::native_symbol_for(args, env),
+        Some(NativeFunction::SymbolKeyFor) => symbol::native_symbol_key_for(args, env),
+        Some(NativeFunction::SymbolPrototypeDescription) => {
+            symbol::native_symbol_prototype_description(info.this_value.clone())
+        }
+        Some(NativeFunction::SymbolPrototypeToPrimitive) => {
+            symbol::native_symbol_prototype_to_primitive(info.this_value.clone())
+        }
+        Some(NativeFunction::SymbolPrototypeToString) => {
+            symbol::native_symbol_prototype_to_string(info.this_value.clone())
+        }
+        Some(NativeFunction::SymbolPrototypeValueOf) => {
+            symbol::native_symbol_prototype_value_of(info.this_value.clone())
+        }
+        _ => unreachable!("unexpected Symbol native kind"),
+    }
+}
+
+#[cold]
+pub(super) fn global_codec_cold(
+    env: &mut crate::context::Context<'_>,
+    info: CallInfo<'_>,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    use crate::global::{self, GlobalUriOp};
+    match info.callee.native_kind() {
+        Some(NativeFunction::DecodeUri) => {
+            global::native_global_uri(GlobalUriOp::DecodeUri, args, env)
+        }
+        Some(NativeFunction::DecodeUriComponent) => {
+            global::native_global_uri(GlobalUriOp::DecodeUriComponent, args, env)
+        }
+        Some(NativeFunction::EncodeUri) => {
+            global::native_global_uri(GlobalUriOp::EncodeUri, args, env)
+        }
+        Some(NativeFunction::EncodeUriComponent) => {
+            global::native_global_uri(GlobalUriOp::EncodeUriComponent, args, env)
+        }
+        Some(NativeFunction::Escape) => global::native_global_escape(args, env),
+        Some(NativeFunction::Unescape) => global::native_global_unescape(args, env),
+        _ => unreachable!("unexpected global codec native kind"),
+    }
+}
+
+#[cold]
+pub(super) fn array_from_async_cold(
+    env: &mut crate::context::Context<'_>,
+    info: CallInfo<'_>,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    use crate::array;
+    match info.callee.native_kind() {
+        Some(NativeFunction::ArrayFromAsyncArrayLikeMappedFulfilled) => {
+            array::native_array_from_async_array_like_mapped_fulfilled(info.callee, args, env)
+        }
+        Some(NativeFunction::ArrayFromAsyncArrayLikeValueFulfilled) => {
+            array::native_array_from_async_array_like_value_fulfilled(info.callee, args, env)
+        }
+        Some(NativeFunction::ArrayFromAsyncIteratorMappedFulfilled) => {
+            array::native_array_from_async_iterator_mapped_fulfilled(info.callee, args, env)
+        }
+        Some(NativeFunction::ArrayFromAsyncIteratorRejected) => {
+            array::native_array_from_async_iterator_rejected(info.callee, args, env)
+        }
+        Some(NativeFunction::ArrayFromAsyncIteratorStepFulfilled) => {
+            array::native_array_from_async_iterator_step_fulfilled(info.callee, args, env)
+        }
+        Some(NativeFunction::ArrayFromAsyncRejected) => {
+            array::native_array_from_async_rejected(info.callee, args, env)
+        }
+        _ => unreachable!("unexpected Array.fromAsync native kind"),
+    }
+}
+
+#[cold]
+pub(super) fn promise_reaction_cold(
+    env: &mut crate::context::Context<'_>,
+    info: CallInfo<'_>,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    use crate::promise;
+    match info.callee.native_kind() {
+        Some(NativeFunction::PromiseAllResolveElement) => {
+            promise::native_promise_all_resolve_element(info.callee, args, env)
+        }
+        Some(NativeFunction::PromiseAnyRejectElement) => {
+            promise::any::native_promise_any_reject_element(info.callee, args, env)
+        }
+        Some(NativeFunction::PromiseAllSettledRejectElement) => {
+            promise::all_settled::native_promise_all_settled_reject_element(info.callee, args, env)
+        }
+        Some(NativeFunction::PromiseAllSettledResolveElement) => {
+            promise::all_settled::native_promise_all_settled_resolve_element(info.callee, args, env)
+        }
+        Some(NativeFunction::PromiseGetCapabilitiesExecutor) => {
+            promise::native_get_capabilities_executor(info.callee, args, env)
+        }
+        Some(NativeFunction::PromisePrototypeFinallyFulfilled) => {
+            promise::native_promise_finally_reaction(info.callee, args, false, env)
+        }
+        Some(NativeFunction::PromisePrototypeFinallyRejected) => {
+            promise::native_promise_finally_reaction(info.callee, args, true, env)
+        }
+        Some(NativeFunction::PromisePrototypeFinallyValueThunk) => {
+            promise::native_promise_finally_value_thunk(info.callee)
+        }
+        Some(NativeFunction::PromisePrototypeFinallyThrowerThunk) => {
+            promise::native_promise_finally_thrower_thunk(info.callee)
+        }
+        _ => unreachable!("unexpected Promise reaction native kind"),
+    }
+}
+
+#[cold]
+pub(super) fn weak_collections_cold(
+    env: &mut crate::context::Context<'_>,
+    info: CallInfo<'_>,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    use crate::{finalization_registry, weak_map, weak_ref, weak_set};
+    let this = info.this_value.clone();
+    match info.callee.native_kind() {
+        Some(NativeFunction::WeakMapPrototypeDelete) => {
+            weak_map::native_weak_map_prototype_delete(this, args)
+        }
+        Some(NativeFunction::WeakMapPrototypeGet) => {
+            weak_map::native_weak_map_prototype_get(this, args)
+        }
+        Some(NativeFunction::WeakMapPrototypeGetOrInsert) => {
+            weak_map::native_weak_map_prototype_get_or_insert(this, args, env)
+        }
+        Some(NativeFunction::WeakMapPrototypeGetOrInsertComputed) => {
+            weak_map::native_weak_map_prototype_get_or_insert_computed(this, args, env)
+        }
+        Some(NativeFunction::WeakMapPrototypeHas) => {
+            weak_map::native_weak_map_prototype_has(this, args)
+        }
+        Some(NativeFunction::WeakMapPrototypeSet) => {
+            weak_map::native_weak_map_prototype_set(this, args, env)
+        }
+        Some(NativeFunction::WeakSetPrototypeAdd) => {
+            weak_set::native_weak_set_prototype_add(this, args, env)
+        }
+        Some(NativeFunction::WeakSetPrototypeDelete) => {
+            weak_set::native_weak_set_prototype_delete(this, args)
+        }
+        Some(NativeFunction::WeakSetPrototypeHas) => {
+            weak_set::native_weak_set_prototype_has(this, args)
+        }
+        Some(NativeFunction::WeakRefPrototypeDeref) => {
+            weak_ref::native_weak_ref_prototype_deref(this, env)
+        }
+        Some(NativeFunction::FinalizationRegistryPrototypeRegister) => {
+            finalization_registry::native_finalization_registry_prototype_register(this, args, env)
+        }
+        Some(NativeFunction::FinalizationRegistryPrototypeUnregister) => {
+            finalization_registry::native_finalization_registry_prototype_unregister(
+                this, args, env,
+            )
+        }
+        _ => unreachable!("unexpected weak collection native kind"),
+    }
+}
+
+#[cold]
+pub(super) fn reflect_cold(
+    env: &mut crate::context::Context<'_>,
+    info: CallInfo<'_>,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    use crate::reflect;
+    match info.callee.native_kind() {
+        Some(NativeFunction::ReflectApply) => reflect::native_reflect_apply(args, env),
+        Some(NativeFunction::ReflectConstruct) => reflect::native_reflect_construct(args, env),
+        Some(NativeFunction::ReflectDefineProperty) => {
+            reflect::native_reflect_define_property(args, env)
+        }
+        Some(NativeFunction::ReflectDeleteProperty) => {
+            reflect::native_reflect_delete_property(args, env)
+        }
+        Some(NativeFunction::ReflectGet) => reflect::native_reflect_get(args, env),
+        Some(NativeFunction::ReflectGetPrototypeOf) => {
+            reflect::native_reflect_get_prototype_of(args, env)
+        }
+        Some(NativeFunction::ReflectGetOwnPropertyDescriptor) => {
+            reflect::native_reflect_get_own_property_descriptor(args, env)
+        }
+        Some(NativeFunction::ReflectHas) => reflect::native_reflect_has(args, env),
+        Some(NativeFunction::ReflectIsExtensible) => {
+            reflect::native_reflect_is_extensible(args, env)
+        }
+        Some(NativeFunction::ReflectOwnKeys) => reflect::native_reflect_own_keys(args, env),
+        Some(NativeFunction::ReflectPreventExtensions) => {
+            reflect::native_reflect_prevent_extensions(args, env)
+        }
+        Some(NativeFunction::ReflectSet) => reflect::native_reflect_set(args, env),
+        Some(NativeFunction::ReflectSetPrototypeOf) => {
+            reflect::native_reflect_set_prototype_of(args, env)
+        }
+        _ => unreachable!("unexpected Reflect native kind"),
+    }
+}
+
+pub(super) fn view_getters(
+    _env: &mut crate::context::Context<'_>,
+    info: CallInfo<'_>,
+    _args: &[Value],
+) -> Result<Value, RuntimeError> {
+    let this = info.this_value.clone();
+    match info.callee.native_kind() {
+        Some(NativeFunction::TypedArrayPrototypeBuffer) => {
+            typed_array::native_typed_array_prototype_buffer(this)
+        }
+        Some(NativeFunction::TypedArrayPrototypeByteLength) => {
+            typed_array::native_typed_array_prototype_byte_length(this)
+        }
+        Some(NativeFunction::TypedArrayPrototypeByteOffset) => {
+            typed_array::native_typed_array_prototype_byte_offset(this)
+        }
+        Some(NativeFunction::TypedArrayPrototypeLength) => {
+            typed_array::native_typed_array_prototype_length(this)
+        }
+        Some(NativeFunction::TypedArrayPrototypeToStringTag) => {
+            typed_array::native_typed_array_prototype_to_string_tag(this)
+        }
+        Some(NativeFunction::DataViewPrototypeBuffer) => {
+            data_view::native_data_view_prototype_buffer(this)
+        }
+        Some(NativeFunction::DataViewPrototypeByteLength) => {
+            data_view::native_data_view_prototype_byte_length(this)
+        }
+        Some(NativeFunction::DataViewPrototypeByteOffset) => {
+            data_view::native_data_view_prototype_byte_offset(this)
+        }
+        _ => unreachable!("unexpected view getter native kind"),
+    }
+}
+
+#[cold]
+pub(super) fn uint8_encoding_cold(
+    env: &mut crate::context::Context<'_>,
+    info: CallInfo<'_>,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    match info.callee.native_kind() {
+        Some(NativeFunction::Uint8ArrayFromBase64) => {
+            typed_array::native_uint8_array_from_base64(args, env)
+        }
+        Some(NativeFunction::Uint8ArrayFromHex) => {
+            typed_array::native_uint8_array_from_hex(args, env)
+        }
+        Some(NativeFunction::Uint8ArrayPrototypeToBase64) => {
+            typed_array::native_uint8_array_prototype_to_base64(info.this_value.clone(), args, env)
+        }
+        Some(NativeFunction::Uint8ArrayPrototypeToHex) => {
+            typed_array::native_uint8_array_prototype_to_hex(info.this_value.clone())
+        }
+        Some(NativeFunction::Uint8ArrayPrototypeSetFromBase64) => {
+            typed_array::native_uint8_array_prototype_set_from_base64(
+                info.this_value.clone(),
+                args,
+                env,
+            )
+        }
+        Some(NativeFunction::Uint8ArrayPrototypeSetFromHex) => {
+            typed_array::native_uint8_array_prototype_set_from_hex(
+                info.this_value.clone(),
+                args,
+                env,
+            )
+        }
+        _ => unreachable!("unexpected Uint8Array encoding native kind"),
+    }
+}
+
+#[cold]
+pub(super) fn atomics_misc_cold(
+    env: &mut crate::context::Context<'_>,
+    info: CallInfo<'_>,
+    args: &[Value],
+) -> Result<Value, RuntimeError> {
+    match info.callee.native_kind() {
+        Some(NativeFunction::AtomicsCompareExchange) => {
+            atomics::native_atomics_compare_exchange(args, env)
+        }
+        Some(NativeFunction::AtomicsIsLockFree) => atomics::native_atomics_is_lock_free(args, env),
+        Some(NativeFunction::AtomicsLoad) => atomics::native_atomics_load(args, env),
+        Some(NativeFunction::AtomicsNotify) => atomics::native_atomics_notify(args, env),
+        Some(NativeFunction::AtomicsPause) => atomics::native_atomics_pause(args),
+        Some(NativeFunction::AtomicsStore) => atomics::native_atomics_store(args, env),
+        Some(NativeFunction::AtomicsWait) => atomics::native_atomics_wait(args, env),
+        _ => unreachable!("unexpected Atomics native kind"),
+    }
 }
 
 pub(super) fn number_to_locale_string(

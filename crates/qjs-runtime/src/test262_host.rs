@@ -7,6 +7,7 @@ pub(crate) fn native_gc(env: &mut crate::context::Context<'_>) -> Result<Value, 
     Ok(Value::undefined())
 }
 
+#[cold]
 pub(crate) fn native_create_realm(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
@@ -82,6 +83,7 @@ pub(crate) fn native_create_realm(
     Ok(value_262)
 }
 
+#[cold]
 pub(crate) fn native_assert_native_function(
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {

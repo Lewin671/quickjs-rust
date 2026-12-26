@@ -20,7 +20,7 @@ pub(crate) fn native_promise_any(
         .native_captures()
         .promise_prototypes()
         .and_then(|captures| captures.aggregate_error.clone());
-    let handler = AnyHandler {
+    let mut handler = AnyHandler {
         errors: ArrayRef::new(env.realm(), Vec::new()),
         remaining: perform::new_remaining(1, env.realm().atoms()),
         aggregate_error,
@@ -29,7 +29,7 @@ pub(crate) fn native_promise_any(
         this_value,
         arg0(argument_values),
         "Promise.any",
-        handler,
+        &mut handler,
         env,
     )
 }

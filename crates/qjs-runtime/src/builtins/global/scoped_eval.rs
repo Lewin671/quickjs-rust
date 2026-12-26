@@ -31,13 +31,10 @@ pub(super) fn evaluate(
                         && env.can_cache_realm_globals()
                         && env.is_global_lexical_binding(&meta.name)
                     {
-                        return Err(RuntimeError {
-                            thrown: None,
-                            message: format!(
-                                "SyntaxError: eval declaration conflicts with `{}`",
-                                meta.name
-                            ),
-                        });
+                        return Err(RuntimeError::syntax_error_fmt(format_args!(
+                            "eval declaration conflicts with `{}`",
+                            meta.name
+                        )));
                     }
                 }
             }
@@ -167,10 +164,10 @@ fn prepare_global_declarations(
                 super::can_declare_global_var(&object, &meta.name)
             };
             if !allowed {
-                return Err(RuntimeError {
-                    thrown: None,
-                    message: format!("TypeError: cannot declare global binding `{}`", meta.name),
-                });
+                return Err(RuntimeError::type_error_fmt(format_args!(
+                    "cannot declare global binding `{}`",
+                    meta.name
+                )));
             }
         }
     }

@@ -15,7 +15,7 @@ pub(crate) fn native_promise_all(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let handler = AllHandler {
+    let mut handler = AllHandler {
         values: ArrayRef::new(env.realm(), Vec::new()),
         remaining: perform::new_remaining(1, env.realm().atoms()),
     };
@@ -23,7 +23,7 @@ pub(crate) fn native_promise_all(
         this_value,
         arg0(argument_values),
         "Promise.all",
-        handler,
+        &mut handler,
         env,
     )
 }
@@ -92,10 +92,7 @@ pub(crate) fn native_promise_all_resolve_element(
 }
 
 pub(super) fn arg0(argument_values: &[Value]) -> Value {
-    argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined())
+    crate::conversion::arg(argument_values, 0)
 }
 
 pub(super) fn reserve_element(values: &ArrayRef, remaining: &ObjectRef, index: usize) {
@@ -154,9 +151,10 @@ pub(super) fn settle_combinator_element(
     let captures = function
         .native_captures()
         .promise_element()
-        .ok_or_else(|| RuntimeError {
-            thrown: None,
-            message: format!("{label} element is missing its capture payload"),
+        .ok_or_else(|| {
+            RuntimeError::msg_fmt(format_args!(
+                "{label} element is missing its capture payload"
+            ))
         })?;
     let index = captures.index;
     let values = captures.values.clone();

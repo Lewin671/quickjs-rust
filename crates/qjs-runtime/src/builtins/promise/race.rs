@@ -14,11 +14,9 @@ pub(crate) fn native_promise_race(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let iterable = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
-    perform::run_combinator(this_value, iterable, "Promise.race", RaceHandler, env)
+    let iterable = crate::conversion::arg(argument_values, 0);
+    let mut handler = RaceHandler;
+    perform::run_combinator(this_value, iterable, "Promise.race", &mut handler, env)
 }
 
 struct RaceHandler;

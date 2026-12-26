@@ -80,10 +80,9 @@ pub(crate) fn new_promise_capability(
         .unwrap_or(Value::undefined());
     if !crate::function::is_callable_value(&resolve) || !crate::function::is_callable_value(&reject)
     {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: Promise resolve or reject function is not callable".to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "Promise resolve or reject function is not callable",
+        ));
     }
 
     Ok(PromiseCapability {
@@ -101,10 +100,9 @@ pub(crate) fn native_get_capabilities_executor(
     _env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let NativeCaptures::PromiseCapability(record) = function.native_captures() else {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "Promise capability executor is missing its record".to_owned(),
-        });
+        return Err(RuntimeError::msg(
+            "Promise capability executor is missing its record",
+        ));
     };
     // Per spec, the executor throws only if a previous call already stored a
     // *non-undefined* resolve or reject. A first call with undefined arguments
@@ -119,19 +117,12 @@ pub(crate) fn native_get_capabilities_executor(
     if matches!(stored_resolve, Some(value) if !matches!(value.view(), crate::ValueView::Undefined))
         || matches!(stored_reject, Some(value) if !matches!(value.view(), crate::ValueView::Undefined))
     {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: Promise capability executor already invoked".to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "Promise capability executor already invoked",
+        ));
     }
-    let resolve = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
-    let reject = argument_values
-        .get(1)
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let resolve = crate::conversion::arg(argument_values, 0);
+    let reject = crate::conversion::arg(argument_values, 1);
     record.define_non_enumerable(CAPABILITY_RESOLVE.to_owned(), resolve);
     record.define_non_enumerable(CAPABILITY_REJECT.to_owned(), reject);
     Ok(Value::undefined())

@@ -3,13 +3,13 @@
 //! harness helpers.
 
 use qjs_parser::{EvalParseContext, ParseMode, ParseOptions, parse_with_options};
-use std::fmt::Write as _;
 use std::{collections::HashSet, rc::Rc};
 
 use crate::builtins::install::{
     BuiltinMethod, BuiltinProp, install_global_binding, install_global_functions,
     install_global_props_and_functions,
 };
+use crate::conversion::arg;
 use crate::value::{JsStringBuilder, StringUnits};
 use crate::{
     ArrayRef, GLOBAL_THIS_BINDING, JsString, NativeFunction, ObjectRef, Property, RuntimeError,
@@ -197,29 +197,20 @@ pub(crate) fn native_global_print(
 pub(crate) fn native_test262_assert_same_value(
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
-    let actual = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
-    let expected = argument_values
-        .get(1)
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let actual = arg(argument_values, 0);
+    let expected = arg(argument_values, 1);
     if actual.same_value(&expected) {
         return Ok(Value::undefined());
     }
-    let message = match argument_values.get(2).as_ref().map(|v| v.view()) {
-        Some(crate::ValueView::String(message)) if !message.is_empty() => {
-            format!("{message} Expected SameValue to be true")
-        }
-        _ => "Expected SameValue to be true".to_owned(),
-    };
-    Err(RuntimeError {
-        thrown: None,
-        message,
-    })
+    match argument_values.get(2).map(Value::view) {
+        Some(crate::ValueView::String(message)) if !message.is_empty() => Err(
+            RuntimeError::msg_fmt(format_args!("{message} Expected SameValue to be true")),
+        ),
+        _ => Err(RuntimeError::msg("Expected SameValue to be true")),
+    }
 }
 
+#[cold]
 pub(crate) fn native_test262_verify_property(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
@@ -229,11 +220,8 @@ pub(crate) fn native_test262_verify_property(
             "verifyProperty should receive at least 3 arguments: obj, name, and descriptor",
         );
     }
-    let target = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
-    let key = match argument_values.get(1).as_ref().map(|v| v.view()) {
+    let target = arg(argument_values, 0);
+    let key = match argument_values.get(1).map(Value::view) {
         Some(crate::ValueView::String(key)) => key.clone(),
         _ => return Ok(Value::boolean(false)),
     };
@@ -261,10 +249,7 @@ pub(crate) fn native_test262_verify_property(
         &PropertyKey::String(key.clone()),
         env,
     )?;
-    let desc = argument_values
-        .get(2)
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let desc = arg(argument_values, 2);
     if matches!(desc.view(), crate::ValueView::Undefined) {
         if original.is_none() {
             return Ok(Value::boolean(true));
@@ -503,11 +488,10 @@ fn optional_bool_descriptor_field(
     }
 }
 
+#[cold]
+#[inline(never)]
 fn verify_property_failure<T>(message: &str) -> Result<T, RuntimeError> {
-    Err(RuntimeError {
-        thrown: None,
-        message: message.to_owned(),
-    })
+    Err(RuntimeError::msg(message))
 }
 
 fn is_string_key_enumerable(target: &Value, key: &JsString) -> bool {
@@ -591,14 +575,12 @@ fn delete_string_key(target: &Value, key: &JsString) -> bool {
     }
 }
 
+#[cold]
 pub(crate) fn native_test262_build_string(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let args = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let args = arg(argument_values, 0);
     let lone_code_points = property_value(args.clone(), "loneCodePoints", env)?;
     let ranges = property_value(args, "ranges", env)?;
     let mut result = JsStringBuilder::new();
@@ -666,12 +648,9 @@ fn code_point_from_value(
 ) -> Result<u32, RuntimeError> {
     let number = to_number_with_env(value, env)?;
     if !number.is_finite() || number < 0.0 || number > 0x10FFFF as f64 || number.trunc() != number {
-        return Err(RuntimeError {
-            thrown: None,
-            message:
-                "RangeError: String.fromCodePoint code point must be an integer in [0, 0x10FFFF]"
-                    .to_owned(),
-        });
+        return Err(RuntimeError::range_error(
+            "String.fromCodePoint code point must be an integer in [0, 0x10FFFF]",
+        ));
     }
     Ok(number as u32)
 }
@@ -680,70 +659,41 @@ pub(crate) fn native_global_is_finite(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let value = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
-    Ok(Value::boolean(to_number_with_env(value, env)?.is_finite()))
+    Ok(Value::boolean(
+        to_number_with_env(arg(argument_values, 0), env)?.is_finite(),
+    ))
 }
 
 pub(crate) fn native_global_is_nan(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let value = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
-    Ok(Value::boolean(to_number_with_env(value, env)?.is_nan()))
+    Ok(Value::boolean(
+        to_number_with_env(arg(argument_values, 0), env)?.is_nan(),
+    ))
 }
 
-pub(crate) fn native_global_encode_uri(
+#[derive(Clone, Copy)]
+pub(crate) enum GlobalUriOp {
+    EncodeUri,
+    EncodeUriComponent,
+    DecodeUri,
+    DecodeUriComponent,
+}
+
+pub(crate) fn native_global_uri(
+    op: GlobalUriOp,
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let value = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
-    let source = to_js_string_with_env(value, env)?;
-    encode_uri_string(&source).map(Value::string)
-}
-
-pub(crate) fn native_global_encode_uri_component(
-    argument_values: &[Value],
-    env: &mut crate::context::Context<'_>,
-) -> Result<Value, RuntimeError> {
-    let value = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
-    let source = to_js_string_with_env(value, env)?;
-    encode_uri_component_string(&source).map(Value::string)
-}
-
-pub(crate) fn native_global_decode_uri(
-    argument_values: &[Value],
-    env: &mut crate::context::Context<'_>,
-) -> Result<Value, RuntimeError> {
-    let value = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
-    let source = to_js_string_with_env(value, env)?;
-    decode_uri_string(&source).map(Value::string)
-}
-
-pub(crate) fn native_global_decode_uri_component(
-    argument_values: &[Value],
-    env: &mut crate::context::Context<'_>,
-) -> Result<Value, RuntimeError> {
-    let value = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
-    let source = to_js_string_with_env(value, env)?;
-    decode_uri_component_string(&source).map(Value::string)
+    let source = to_js_string_with_env(arg(argument_values, 0), env)?;
+    match op {
+        GlobalUriOp::EncodeUri => encode_uri(&source, UriEncodeKind::Uri),
+        GlobalUriOp::EncodeUriComponent => encode_uri(&source, UriEncodeKind::Component),
+        GlobalUriOp::DecodeUri => decode_uri(&source, UriDecodeKind::Uri),
+        GlobalUriOp::DecodeUriComponent => decode_uri(&source, UriDecodeKind::Component),
+    }
+    .map(Value::string)
 }
 
 pub(crate) fn decode_uri_string(source: &JsString) -> Result<JsString, RuntimeError> {
@@ -807,10 +757,7 @@ pub(crate) fn native_global_eval(
                             .stack_policy()
                             .stack_overflow_error(env.creation_context_ref())
                     } else {
-                        RuntimeError {
-                            thrown: None,
-                            message: format!("SyntaxError: {}", error.message),
-                        }
+                        RuntimeError::syntax_error(&error.message)
                     }
                 })?;
             let bytecode = Rc::new(
@@ -909,14 +856,12 @@ fn enter_indirect_eval(env: &crate::context::Context<'_>) -> crate::context::Act
 /// (`let`/`const`/`class`) become persistent global lexical bindings, so a
 /// later declaration of the same name observes them (and var/function
 /// declarations reach the global var environment). Used by the Test262 harness.
+#[cold]
 pub(crate) fn native_eval_script(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let value = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
+    let value = arg(argument_values, 0);
     let crate::ValueView::String(source) = value.view() else {
         return Ok(value);
     };
@@ -935,10 +880,7 @@ pub(crate) fn native_eval_script(
                 .stack_policy()
                 .stack_overflow_error(env.creation_context_ref())
         } else {
-            RuntimeError {
-                thrown: None,
-                message: format!("SyntaxError: {}", error.message),
-            }
+            RuntimeError::syntax_error(&error.message)
         }
     })?;
     let mut bytecode = crate::bytecode::compile_direct_eval_script_with_stack_window(
@@ -1088,23 +1030,17 @@ fn validate_eval_global_lexical_bindings(
                     include_captured_global_lexicals,
                 )
             {
-                return Err(RuntimeError {
-                    thrown: None,
-                    message: format!(
-                        "SyntaxError: global lexical declaration `{name}` conflicts with an existing lexical binding"
-                    ),
-                });
+                return Err(RuntimeError::syntax_error_fmt(format_args!(
+                    "global lexical declaration `{name}` conflicts with an existing lexical binding"
+                )));
             }
             if global_this
                 .own_property(name)
                 .is_some_and(|property| !property.configurable)
             {
-                return Err(RuntimeError {
-                    thrown: None,
-                    message: format!(
-                        "SyntaxError: global lexical declaration `{name}` conflicts with an existing var binding"
-                    ),
-                });
+                return Err(RuntimeError::syntax_error_fmt(format_args!(
+                    "global lexical declaration `{name}` conflicts with an existing var binding"
+                )));
             }
         }
     }
@@ -1134,12 +1070,9 @@ fn validate_sloppy_global_eval_declarations(
         if (caller_locals.contains(name) && !global_this.has_own_property(name))
             || has_global_lexical_binding(env, &global_this, name, include_captured_global_lexicals)
         {
-            return Err(RuntimeError {
-                thrown: None,
-                message: format!(
-                    "SyntaxError: global var declaration `{name}` conflicts with a global lexical binding"
-                ),
-            });
+            return Err(RuntimeError::syntax_error_fmt(format_args!(
+                "global var declaration `{name}` conflicts with a global lexical binding"
+            )));
         }
     }
     for name in function_names {
@@ -1147,10 +1080,9 @@ fn validate_sloppy_global_eval_declarations(
             continue;
         }
         if !can_declare_global_function(&global_this, name) {
-            return Err(RuntimeError {
-                thrown: None,
-                message: format!("TypeError: cannot declare global function `{name}`"),
-            });
+            return Err(RuntimeError::type_error_fmt(format_args!(
+                "cannot declare global function `{name}`"
+            )));
         }
     }
     for name in bytecode.hoisted_local_names() {
@@ -1161,10 +1093,9 @@ fn validate_sloppy_global_eval_declarations(
             continue;
         }
         if !can_declare_global_var(&global_this, name) {
-            return Err(RuntimeError {
-                thrown: None,
-                message: format!("TypeError: cannot declare global var `{name}`"),
-            });
+            return Err(RuntimeError::type_error_fmt(format_args!(
+                "cannot declare global var `{name}`"
+            )));
         }
     }
     Ok(())
@@ -1263,22 +1194,26 @@ pub(crate) fn native_global_escape(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let value = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
-    let source = to_js_string_with_env(value, env)?;
+    let source = to_js_string_with_env(arg(argument_values, 0), env)?;
     let mut escaped = JsStringBuilder::with_capacity(source.len_units());
     for code_unit in source.units().iter() {
         if is_escape_unescaped(code_unit) {
             escaped.push_ascii_byte(code_unit as u8);
-        } else if code_unit <= 0xFF {
-            let _ = write!(escaped, "%{code_unit:02X}");
         } else {
-            let _ = write!(escaped, "%u{code_unit:04X}");
+            escaped.push_ascii_byte(b'%');
+            if code_unit > 0xFF {
+                escaped.push_ascii_byte(b'u');
+                push_hex_u8(&mut escaped, (code_unit >> 8) as u8);
+            }
+            push_hex_u8(&mut escaped, code_unit as u8);
         }
     }
     Ok(Value::string(escaped.finish()))
+}
+
+fn push_hex_u8(out: &mut JsStringBuilder, byte: u8) {
+    out.push_ascii_byte(uri::hex_upper_byte(byte >> 4));
+    out.push_ascii_byte(uri::hex_upper_byte(byte & 0x0F));
 }
 
 fn is_escape_unescaped(code_unit: u16) -> bool {
@@ -1290,11 +1225,7 @@ pub(crate) fn native_global_unescape(
     argument_values: &[Value],
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    let value = argument_values
-        .first()
-        .cloned()
-        .unwrap_or(Value::undefined());
-    let source = to_js_string_with_env(value, env)?;
+    let source = to_js_string_with_env(arg(argument_values, 0), env)?;
     let units = source.units();
     let len = units.len();
     let mut output = JsStringBuilder::with_capacity(len);
@@ -1327,17 +1258,8 @@ fn parse_hex_digits(units: StringUnits<'_>, start: usize, count: usize) -> Optio
     }
     let mut value = 0u16;
     for offset in 0..count {
-        let digit = hex_digit(units.unit_at(start + offset)?)?;
-        value = (value << 4) | (digit as u16);
+        let digit = uri::unit_hex_digit(units.unit_at(start + offset)?)?;
+        value = (value << 4) | u16::from(digit);
     }
     Some(value)
-}
-
-fn hex_digit(code_unit: u16) -> Option<u32> {
-    match code_unit {
-        0x30..=0x39 => Some(u32::from(code_unit - 0x30)),
-        0x61..=0x66 => Some(u32::from(code_unit - 0x61 + 10)),
-        0x41..=0x46 => Some(u32::from(code_unit - 0x41 + 10)),
-        _ => None,
-    }
 }
