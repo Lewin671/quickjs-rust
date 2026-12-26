@@ -917,3 +917,148 @@ fn fast_regexp_prototype_test_hits_in_place_for_unmodified_regexp() {
         None
     );
 }
+
+#[test]
+fn fast_has_own_symbol_for_primitives_array_object_keys_and_weak_collections() {
+    assert_eq!(
+        eval(
+            r#"
+            (function () {
+                const s1 = Symbol.for("fast_native_sym_k");
+                const s2 = Symbol.for("fast_native_sym_k");
+                const sOther = Symbol.for("fast_native_sym_other");
+                const obj = { a: 1, [s1]: 2 };
+                const arr = [10, , 30];
+                arr[s1] = 99;
+                function fn(x, y) {}
+                fn[s1] = 7;
+
+                const hasOwnOk = [
+                    Object.prototype.hasOwnProperty.call(obj, s1),
+                    Object.prototype.hasOwnProperty.call(obj, sOther),
+                    Object.prototype.hasOwnProperty.call(obj, "a"),
+                    Object.prototype.hasOwnProperty.call(obj, "toString"),
+                    Object.hasOwn(obj, s1),
+                    Object.hasOwn(arr, 0),
+                    Object.hasOwn(arr, 1),
+                    Object.hasOwn(arr, "length"),
+                    Object.hasOwn(arr, s1),
+                    Object.hasOwn(fn, "length"),
+                    Object.hasOwn(fn, s1),
+                    Object.hasOwn("hi", 0),
+                    Object.hasOwn("hi", 2),
+                    Object.hasOwn("hi", "length"),
+                    Object.hasOwn(42, "a"),
+                    Object.hasOwn(Symbol("x"), "a"),
+                    Object.hasOwn({ "4294967295": 1 }, 4294967295),
+                ].map(Number).join("");
+
+                let nullHasOwnErr = 0;
+                try { Object.prototype.hasOwnProperty.call(null, "a"); } catch (e) { if (e instanceof TypeError) nullHasOwnErr += 1; }
+                try { Object.hasOwn(undefined, "a"); } catch (e) { if (e instanceof TypeError) nullHasOwnErr += 10; }
+                let proxyTrap = 0;
+                const p = new Proxy({ a: 1 }, { getOwnPropertyDescriptor(t, k) { proxyTrap++; return Reflect.getOwnPropertyDescriptor(t, k); } });
+                const pHas = Object.hasOwn(p, "a");
+
+                const pf = [1 / parseFloat(-0), parseFloat(3.25), Number.isNaN(parseFloat(NaN)), parseFloat(Infinity)];
+
+                const a0 = Array();
+                const a3 = Array(3);
+                const aVals = Array(1, 2, 3);
+                const aStr = Array("only");
+                let badArrErr = false;
+                try { Array(-1); } catch (e) { badArrErr = e instanceof RangeError; }
+
+                const rev = [1, 2, 3].reverse().join(",");
+                const revOne = Object.freeze([9]).reverse().join(",");
+                let revFrozenErr = false;
+                try { Object.freeze([1, 2]).reverse(); } catch (e) { revFrozenErr = e instanceof TypeError; }
+
+                const strs = [String(), String("ok"), String(-0), String(true), String(null), String(undefined), String(Symbol("d")), String(5n)].join("/");
+                const nums = [Number(), Number(-3.5), Number(" 42 "), Number(true), Number(null), Number.isNaN(Number(undefined))].join("/");
+                const valOf = (7.5).valueOf() + ":" + true.valueOf() + ":" + "AbC!".toLowerCase() + ":" + "ß".toLowerCase();
+
+                const keysObj = { b: 1, 2: 2, a: 3, 0: 4 };
+                Object.defineProperty(keysObj, "hidden", { value: 9, enumerable: false });
+                const keysOut = Object.keys(keysObj).join(",");
+                const objWrap = Object(keysObj) === keysObj && typeof Object() === "object" && Object(null) !== Object(undefined);
+
+                function targetFn(a, b, c) { return this.x + a + b + c; }
+                const b1 = targetFn.bind({ x: 10 }, 1);
+                const b2 = b1.bind({ x: 99 }, 2);
+                let getterHits = 0;
+                function accFn(a) { return a; }
+                Object.defineProperty(accFn, "length", { get() { getterHits += 1; return 5; } });
+                const bAcc = accFn.bind(null, 1);
+                function nonStrName(a, b) { return a + b; }
+                Object.defineProperty(nonStrName, "name", { value: 123 });
+                const bNonStr = nonStrName.bind(null);
+                function customProtoFn() {}
+                const cp = { tag: "cp" };
+                Object.setPrototypeOf(customProtoFn, cp);
+                const bCp = Function.prototype.bind.call(customProtoFn, null);
+                const bindOut = [
+                    b1(2, 3), b1.length, b1.name,
+                    b2(3), b2.length, b2.name,
+                    bAcc.length, getterHits,
+                    bNonStr.name,
+                    Object.getPrototypeOf(bCp) === cp,
+                ].join(":");
+
+                return [
+                    s1 === s2,
+                    hasOwnOk,
+                    nullHasOwnErr,
+                    pHas,
+                    proxyTrap,
+                    pf.join(","),
+                    a0.length,
+                    a3.length,
+                    0 in a3,
+                    aVals.join(","),
+                    aStr[0],
+                    badArrErr,
+                    rev,
+                    revOne,
+                    revFrozenErr,
+                    strs,
+                    nums,
+                    valOf,
+                    keysOut,
+                    objWrap,
+                    bindOut,
+                ].join("|");
+            })();
+            "#,
+        ),
+        Ok(Value::string(
+            "true|10101101111101001|11|true|1|Infinity,3.25,true,Infinity|0|3|false|1,2,3|only|true|3,2,1|9|true|/ok/0/true/null/undefined/Symbol(d)/5|0/-3.5/42/1/0/true|7.5:true:abc!:ß|0,2,b,a|true|16:2:bound targetFn:16:1:bound bound targetFn:4:1:bound :true"
+                .into()
+        ))
+    );
+
+    // Direct proof that `fast_function_bind` hits on ordinary functions and
+    // bails on custom prototype / accessor length / non-string name.
+    let runtime = crate::Runtime::new();
+    let realm = runtime.main_realm();
+    let inner_realm = realm.inner_realm();
+    let plain_fn = realm.eval("(function f(a, b) { return a + b; })").unwrap();
+    let mut args = [Value::null(), Value::number(1.0)];
+    let bound = super::fast_function_bind(inner_realm, &plain_fn, &mut args);
+    assert!(
+        bound.is_some(),
+        "ordinary function must hit fast_function_bind"
+    );
+
+    let custom_proto = realm
+        .eval("const g = function() {}; Object.setPrototypeOf(g, {}); g")
+        .unwrap();
+    let mut args2 = [Value::null()];
+    assert!(super::fast_function_bind(inner_realm, &custom_proto, &mut args2).is_none());
+
+    let accessor_len = realm
+        .eval("const h = function() {}; Object.defineProperty(h, 'length', { get() { return 1; } }); h")
+        .unwrap();
+    let mut args3 = [Value::null()];
+    assert!(super::fast_function_bind(inner_realm, &accessor_len, &mut args3).is_none());
+}

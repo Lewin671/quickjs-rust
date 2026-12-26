@@ -33,6 +33,32 @@ fn push_primitive_number(out: &mut JsStringBuilder, number: f64) {
     }
 }
 
+/// Evaluates non-construct `String(value)` without VM re-entry for primitive
+/// arguments (including `Symbol`, which returns `SymbolDescriptiveString`).
+#[inline(never)]
+pub(super) fn fast_string_call(args: &[Value]) -> Option<Value> {
+    let Some(arg) = args.first() else {
+        return Some(Value::string(JsString::default()));
+    };
+    match arg.view() {
+        ValueView::String(s) => Some(Value::string(s.clone())),
+        ValueView::Number(n) => {
+            let mut builder = JsStringBuilder::new();
+            push_primitive_number(&mut builder, n);
+            Some(Value::string(builder.finish()))
+        }
+        ValueView::Boolean(true) => Some(Value::string(JsString::from("true"))),
+        ValueView::Boolean(false) => Some(Value::string(JsString::from("false"))),
+        ValueView::Null => Some(Value::string(JsString::from("null"))),
+        ValueView::Undefined => Some(Value::string(JsString::from("undefined"))),
+        ValueView::BigInt(bi) => Some(Value::string(JsString::from(bi.to_string()))),
+        ValueView::Object(sym) if crate::symbol::is_symbol_primitive(sym) => {
+            Some(Value::string(crate::symbol::symbol_descriptive_string(sym)))
+        }
+        _ => None,
+    }
+}
+
 #[inline(always)]
 fn push_js_string_units_wide(out: &mut Vec<u16>, text: &JsString) {
     match text.units() {

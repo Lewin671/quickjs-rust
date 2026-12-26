@@ -214,6 +214,7 @@ fn eval_fast_native_in_place<'a>(
     let mut forwarded = false;
     loop {
         return match native {
+            NativeFunction::FunctionPrototypeBind => fast_function_bind(realm, this_val, args),
             NativeFunction::FunctionPrototypeCall => {
                 if forwarded {
                     return None;
@@ -367,6 +368,9 @@ fn eval_fast_native_in_place<'a>(
                 Some(crate::ValueView::String(source)) => {
                     let prefix = source.units().trim_start_ecmascript().ascii_prefix_cow();
                     Some(Value::number(crate::number::parse_float_string(&prefix)))
+                }
+                Some(crate::ValueView::Number(n)) => {
+                    Some(Value::number(if n == 0.0 { 0.0 } else { n }))
                 }
                 None | Some(crate::ValueView::Undefined) => Some(Value::number(
                     crate::number::parse_float_string("undefined"),
@@ -573,6 +577,18 @@ fn eval_fast_native_in_place<'a>(
                 string_ops::fast_string_pad(this_val, args, false)
             }
             NativeFunction::StringPrototypeToUpperCase => crate::string::ascii_case(this_val, true),
+            NativeFunction::StringPrototypeToLowerCase => {
+                crate::string::ascii_case(this_val, false)
+            }
+            NativeFunction::String => string_ops::fast_string_call(args),
+            NativeFunction::Number => fast_number_call(args),
+            NativeFunction::NumberPrototypeValueOf => this_val.as_number().map(Value::number),
+            NativeFunction::BooleanPrototypeValueOf => this_val.as_boolean().map(Value::boolean),
+            NativeFunction::SymbolFor => {
+                let key = args.first().and_then(Value::as_js_string)?;
+                let registry = realm.symbol_registry()?;
+                registry.own_property_js(key).map(|prop| prop.value)
+            }
             NativeFunction::StringPrototypeLocaleCompare => {
                 let left = this_val.as_js_string()?.as_ascii()?;
                 if args.len() > 1 && !args[1..].iter().all(Value::is_undefined) {
@@ -706,12 +722,22 @@ fn eval_fast_native_in_place<'a>(
                 fast_object_prototype_to_string(this_val, realm)
             }
             NativeFunction::ObjectPrototypeHasOwnProperty => {
-                let obj = this_val.as_object()?;
-                Some(Value::boolean(fast_object_has_own(obj, args.first())?))
+                Some(Value::boolean(fast_has_own(this_val, args.first())?))
             }
             NativeFunction::ObjectHasOwn => {
-                let obj = args.first().and_then(crate::Value::as_object)?;
-                Some(Value::boolean(fast_object_has_own(obj, args.get(1))?))
+                Some(Value::boolean(fast_has_own(args.first()?, args.get(1))?))
+            }
+            NativeFunction::ObjectKeys => fast_object_keys(realm, args.first()),
+            NativeFunction::Object => fast_object_call(realm, args),
+            NativeFunction::Array => fast_array_call(realm, args),
+            NativeFunction::ArrayPrototypeReverse => {
+                let arr = this_val.as_array()?;
+                arr.with_plain_dense_mutation_in_realm(realm, 0, |elements| {
+                    if elements.len() >= 2 {
+                        elements.reverse();
+                    }
+                })?;
+                Some(Value::array(arr.clone()))
             }
             NativeFunction::ArrayIsArray => match args.first().as_ref().map(|v| v.view()) {
                 Some(crate::ValueView::Proxy(_)) => None,
@@ -938,32 +964,215 @@ fn eval_fast_native_in_place<'a>(
     }
 }
 
-#[inline]
-fn fast_object_has_own(obj: &crate::ObjectRef, key_val: Option<&Value>) -> Option<bool> {
-    if obj.is_module_namespace_exotic() || obj.blocks_inline_object_props() {
+#[derive(Clone, Copy)]
+enum FastHasOwnKey<'a> {
+    String(&'a JsString),
+    Symbol(&'a crate::ObjectRef),
+    Index(u32),
+}
+
+#[inline(always)]
+fn fast_object_has_own_key(obj: &crate::ObjectRef, key: FastHasOwnKey<'_>) -> Option<bool> {
+    if obj.is_symbol_primitive() {
+        return Some(false);
+    }
+    if !matches!(obj.named_kind(), Some(0 | 2)) {
         return None;
     }
-    match key_val.map(Value::view) {
-        Some(crate::ValueView::String(key)) => Some(obj.has_own_property_js(key)),
-        Some(crate::ValueView::Number(n))
-            if n.is_finite() && n.trunc() == n && (0.0..=u32::MAX as f64).contains(&n) =>
-        {
-            let mut n_u32 = n as u32;
-            let mut buf = [0u8; 10];
-            let mut i = buf.len();
-            loop {
-                i -= 1;
-                buf[i] = b'0' + (n_u32 % 10) as u8;
-                n_u32 /= 10;
-                if n_u32 == 0 {
-                    break;
-                }
-            }
-            let key = std::str::from_utf8(&buf[i..]).expect("ASCII digits");
-            Some(obj.has_own_property(key))
+    Some(match key {
+        FastHasOwnKey::String(s) => obj.own_property_enumerable_js(s).is_some(),
+        FastHasOwnKey::Symbol(sym) => obj.has_own_symbol_property(sym),
+        FastHasOwnKey::Index(idx) => obj.has_own_index_property_at(idx),
+    })
+}
+
+/// Evaluates `Object.prototype.hasOwnProperty` / `Object.hasOwn` without VM
+/// re-entry across objects, arrays, functions, maps, sets, and primitives for
+/// primitive string, symbol, and non-negative u32 integer keys.
+#[inline(never)]
+fn fast_has_own(target: &Value, key_val: Option<&Value>) -> Option<bool> {
+    let key = match key_val.map(Value::view) {
+        Some(crate::ValueView::String(s)) => FastHasOwnKey::String(s),
+        Some(crate::ValueView::Object(sym)) if sym.is_symbol_primitive() => {
+            FastHasOwnKey::Symbol(sym)
         }
+        Some(crate::ValueView::Number(n))
+            if n.is_finite() && n.trunc() == n && (0.0..=(u32::MAX - 1) as f64).contains(&n) =>
+        {
+            FastHasOwnKey::Index(n as u32)
+        }
+        _ => return None,
+    };
+    match target.view() {
+        crate::ValueView::Object(obj) => fast_object_has_own_key(obj, key),
+        crate::ValueView::Array(arr) => Some(match key {
+            FastHasOwnKey::String(s) => crate::property::array_has_own_js_property(arr, s),
+            FastHasOwnKey::Symbol(sym) => arr.has_own_symbol_property(sym),
+            FastHasOwnKey::Index(idx) => {
+                crate::property::array_has_own_index_property(arr, idx as usize)
+            }
+        }),
+        crate::ValueView::Function(func) => Some(match key {
+            FastHasOwnKey::String(s) => {
+                crate::function_own_js_property_descriptor(func, s).is_some()
+            }
+            FastHasOwnKey::Symbol(sym) => func.has_own_symbol_property(sym),
+            FastHasOwnKey::Index(idx) => crate::function_own_js_property_descriptor(
+                func,
+                &crate::PropertyKey::index_to_js_string(idx),
+            )
+            .is_some(),
+        }),
+        crate::ValueView::Map(map) => fast_object_has_own_key(map.object_ref(), key),
+        crate::ValueView::Set(set) => fast_object_has_own_key(set.object_ref(), key),
+        crate::ValueView::String(text) => Some(match key {
+            FastHasOwnKey::String(s) => crate::string::string_has_own_js_property(text, s),
+            FastHasOwnKey::Index(idx) => (idx as usize) < text.len_units(),
+            FastHasOwnKey::Symbol(_) => false,
+        }),
+        crate::ValueView::Number(_)
+        | crate::ValueView::Boolean(_)
+        | crate::ValueView::BigInt(_) => Some(false),
+        crate::ValueView::Null | crate::ValueView::Undefined | crate::ValueView::Proxy(_) => None,
+    }
+}
+
+#[inline(never)]
+fn fast_object_keys(realm: &Realm, target: Option<&Value>) -> Option<Value> {
+    let obj = target.and_then(Value::as_object)?;
+    if obj.named_kind() != Some(0) {
+        return None;
+    }
+    let keys: Vec<Value> = obj
+        .own_property_keys()
+        .into_iter()
+        .map(Value::string)
+        .collect();
+    Some(Value::array(crate::ArrayRef::new(realm, keys)))
+}
+
+#[inline(never)]
+fn fast_number_call(args: &[Value]) -> Option<Value> {
+    match args.first().map(Value::view) {
+        None => Some(Value::number(0.0)),
+        Some(crate::ValueView::Number(n)) => Some(Value::number(n)),
+        Some(crate::ValueView::Undefined) => Some(Value::number(f64::NAN)),
+        Some(crate::ValueView::Null) => Some(Value::number(0.0)),
+        Some(crate::ValueView::Boolean(b)) => Some(Value::number(f64::from(u8::from(b)))),
+        Some(crate::ValueView::String(s)) => crate::conversion::js_string_to_number(s)
+            .ok()
+            .map(Value::number),
         _ => None,
     }
+}
+
+#[inline(never)]
+fn fast_object_call(realm: &Realm, args: &[Value]) -> Option<Value> {
+    match args.first().map(Value::view) {
+        None | Some(crate::ValueView::Null | crate::ValueView::Undefined) => {
+            let proto = realm.object_prototype()?;
+            Some(Value::object(crate::ObjectRef::with_prototype(
+                std::collections::HashMap::new(),
+                Some(proto),
+                realm.atoms(),
+            )))
+        }
+        Some(crate::ValueView::Object(obj)) if !obj.is_symbol_primitive() => Some(args[0].clone()),
+        Some(
+            crate::ValueView::Array(_)
+            | crate::ValueView::Function(_)
+            | crate::ValueView::Map(_)
+            | crate::ValueView::Set(_)
+            | crate::ValueView::Proxy(_),
+        ) => Some(args[0].clone()),
+        _ => None,
+    }
+}
+
+/// Evaluates `Function.prototype.bind(thisArg, ...args)` without VM re-entry
+/// for same-realm ordinary functions whose `[[Prototype]]` is the default
+/// `%Function.prototype%` and whose own `length` and string `name` properties
+/// are plain data properties. Uses `Function::new_bound`'s implicit `length`/
+/// `name` metadata directly, avoiding eager `NamedStore` allocation.
+#[inline(never)]
+fn fast_function_bind(realm: &Realm, this_val: &Value, args: &mut [Value]) -> Option<Value> {
+    let func = this_val.as_function()?;
+    if !func.realm().is_some_and(|r| std::rc::Rc::ptr_eq(r, realm)) {
+        return None;
+    }
+    let func_proto = realm.function_prototype()?;
+    if !func
+        .effective_internal_prototype()
+        .is_some_and(|proto| proto.ptr_eq(&func_proto))
+    {
+        return None;
+    }
+    let arg_count = args.len().saturating_sub(1);
+    let bound_length = match func.own_property("length") {
+        Some(prop) => {
+            if prop.is_accessor() {
+                return None;
+            }
+            match prop.value.view() {
+                crate::ValueView::Number(n) if n.is_finite() => {
+                    let int = n.trunc();
+                    if int <= arg_count as f64 {
+                        0
+                    } else {
+                        let diff = int - arg_count as f64;
+                        if diff > u32::MAX as f64 {
+                            return None;
+                        }
+                        diff as usize
+                    }
+                }
+                crate::ValueView::Number(n) if n.is_nan() || n == f64::NEG_INFINITY => 0,
+                crate::ValueView::Number(_) => return None,
+                _ => 0,
+            }
+        }
+        None => 0,
+    };
+    let name_prop = func.own_property("name")?;
+    if name_prop.is_accessor() || !name_prop.value.is_string() {
+        return None;
+    }
+    let (bound_this, bound_args) = match args.split_first_mut() {
+        Some((first, rest)) => (
+            std::mem::replace(first, Value::undefined()),
+            rest.iter_mut()
+                .map(|slot| std::mem::replace(slot, Value::undefined()))
+                .collect(),
+        ),
+        None => (Value::undefined(), Vec::new()),
+    };
+    Some(Value::function(crate::Function::new_bound(
+        this_val.clone(),
+        bound_this,
+        bound_args,
+        bound_length,
+        realm,
+    )))
+}
+
+#[inline(never)]
+fn fast_array_call(realm: &Realm, args: &mut [Value]) -> Option<Value> {
+    if args.len() == 1
+        && let Some(len) = args[0].as_number()
+    {
+        if !len.is_finite() || len.trunc() != len || !(0.0..=u32::MAX as f64).contains(&len) {
+            return None;
+        }
+        return Some(Value::array(crate::ArrayRef::new_with_length(
+            realm,
+            len as u32 as usize,
+        )));
+    }
+    let elements: Vec<Value> = args
+        .iter_mut()
+        .map(|slot| std::mem::replace(slot, Value::undefined()))
+        .collect();
+    Some(Value::array(crate::ArrayRef::new(realm, elements)))
 }
 
 #[inline(always)]

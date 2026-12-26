@@ -13,13 +13,14 @@
 //! new session, so everything a cold operation may change is read afresh.
 
 use super::super::frame_bank::{
-    CLEAN_SIMPLE, EXEC_STATIC_ACTIVE, NO_AUX, SEGMENT_PROMOTABLE, receiver,
-    store_into_undefined_slot,
+    CLEAN_SIMPLE, DIRECT_MUTABLE_UPVALUES, EXEC_STATIC_ACTIVE, FAST_CAPTURED_CELLS, NO_AUX,
+    READONLY_UPVALUES, SEGMENT_PROMOTABLE, STRICT, receiver, store_into_undefined_slot,
 };
-use super::super::ir::{Bytecode, FrameTemplate};
+use super::super::ir::{Bytecode, FrameTemplate, TPL_HAS_SUPER, TPL_PROMOTE_EXTRA_GLOBALS};
 use super::super::reg_code::NO_REG;
 use super::super::vm_call_fast::{
-    PLAN_CLEAN_SIMPLE, PLAN_HAS_INLINE_CELLS, PLAN_LAZY_ARGUMENTS,
+    PLAN_CLEAN_SIMPLE, PLAN_DIRECT_MUTABLE_UPVALUES, PLAN_HAS_INLINE_CELLS, PLAN_LAZY_ARGUMENTS,
+    PLAN_NO_UPVALUES, PLAN_READONLY_UPVALUES, PLAN_SLOPPY_DIRECT, PLAN_UPVALUE_KIND_MASK,
     frame_call_plan_if_admitted_for_argc,
 };
 use super::{
@@ -97,14 +98,13 @@ impl<'a> CallbackTarget<'a> {
 
     /// Whether all calls can share one frame. Not when the frame holds cells or
     /// an argument tail of its own, when each call wraps a primitive receiver
-    /// afresh, or when the scope chain has a `with` object whose properties may
-    /// change between calls. What the answer rests on is fixed when the closure
-    /// is created; what may change is checked by each [`run_session`].
-    fn pin(&self) -> Option<PinnedCallee<'a>> {
+    /// afresh, when the callee uses `super`, or when the scope chain has a
+    /// `with` object whose properties may change between calls. Pre-computes
+    /// the loop-invariant `ActiveFrameCache`, frame flags, and receiver once so
+    /// re-entering [`run_session`] after a cold exit pays no repeated setup.
+    fn pin(&self, runtime: &mut RuntimeServices) -> Option<PinnedCallee<'a>> {
         let function = self.callee.as_function()?;
-        if function.lexical_scope_proof.get() != 0
-            || !crate::function::is_direct_leaf_function(self.callee)
-        {
+        if function.lexical_scope_proof.get() != 0 {
             return None;
         }
         let plan = frame_call_plan_if_admitted_for_argc(function, self.argc)?;
@@ -114,29 +114,96 @@ impl<'a> CallbackTarget<'a> {
         let shares_frame = (plan
             & (PLAN_CLEAN_SIMPLE | PLAN_LAZY_ARGUMENTS | PLAN_HAS_INLINE_CELLS))
             == PLAN_CLEAN_SIMPLE
+            && !template.has_flag(TPL_HAS_SUPER)
             && (template.contiguous_param_base != NO_REG || parameters == 0)
             && (!template.uses_this()
                 || function.is_strict
                 || function.lexical_this
                 || self.this_value.is_nullish()
-                || self.this_value.is_object());
-        shares_frame.then_some(PinnedCallee {
+                || crate::conversion::is_object_like(self.this_value));
+        if !shares_frame {
+            return None;
+        }
+        let (initial, flags, written) = if template.static_active_base() {
+            let kind = plan & PLAN_UPVALUE_KIND_MASK;
+            let promote_ro =
+                kind == PLAN_READONLY_UPVALUES && template.ro_upvalue_promotion_enabled();
+            let promote_extra_globals = matches!(kind, PLAN_NO_UPVALUES | PLAN_SLOPPY_DIRECT)
+                && template.has_flag(TPL_PROMOTE_EXTRA_GLOBALS)
+                && function.creation_context().imports().is_empty();
+            if promote_ro || promote_extra_globals {
+                return None;
+            }
+            let kind_flag = if kind == PLAN_READONLY_UPVALUES {
+                READONLY_UPVALUES | FAST_CAPTURED_CELLS
+            } else if kind >= PLAN_DIRECT_MUTABLE_UPVALUES {
+                DIRECT_MUTABLE_UPVALUES | FAST_CAPTURED_CELLS
+            } else {
+                0_u32
+            };
+            let src = if kind >= PLAN_DIRECT_MUTABLE_UPVALUES
+                && function.has_initialized_mutable_upvalues()
+            {
+                &template.clean_active_init_mutable
+            } else {
+                &template.clean_active
+            };
+            let mut active = *src;
+            if kind != PLAN_NO_UPVALUES && function.realm_upvalue_slots != 0 {
+                active.realm_binding_slots =
+                    function.realm_upvalue_slots & template.received_upvalue_mask;
+            }
+            let flags = CLEAN_SIMPLE | kind_flag | if function.is_strict { STRICT } else { 0 };
+            (active, flags, NO_AUX)
+        } else {
+            let mut active = ActiveFrameCache::default();
+            let (flags, written) = Vm::install_clean_direct_leaf_active_into(
+                &mut active,
+                function,
+                template,
+                plan,
+                false,
+            )?;
+            if (flags & SEGMENT_PROMOTABLE) != 0 {
+                return None;
+            }
+            (active, flags, written)
+        };
+        let uses_receiver = template.uses_this() && !function.lexical_this;
+        let cached_receiver = if !uses_receiver {
+            Value::undefined()
+        } else if function.is_strict || crate::conversion::is_object_like(self.this_value) {
+            self.this_value.clone()
+        } else {
+            // Sloppy non-lexical `this` with `null` or `undefined` coerces to
+            // the callee's realm `globalThis`, identical across all iterations.
+            receiver(function, None, true, runtime)
+        };
+        Some(PinnedCallee {
             function,
             bytecode,
             template,
-            plan,
+            initial,
+            flags,
+            written,
+            receiver: cached_receiver,
+            uses_receiver,
             parameters,
         })
     }
 }
 
-/// A callee whose calls can share one frame.
-#[derive(Clone, Copy)]
+/// A callee whose calls can share one frame, with loop-invariant entry state
+/// pre-computed once per [`run_callback_loop`].
 struct PinnedCallee<'a> {
     function: &'a Function,
     bytecode: &'a Bytecode,
     template: &'a FrameTemplate,
-    plan: u16,
+    initial: ActiveFrameCache,
+    flags: u32,
+    written: u32,
+    receiver: Value,
+    uses_receiver: bool,
     /// Parameters the callee declares among the arguments the loop passes.
     parameters: usize,
 }
@@ -153,9 +220,9 @@ pub(crate) fn run_callback_loop(
     if body.step(None, &mut CallbackArguments::new(arguments)) == LoopStep::Leave {
         return Ok(());
     }
-    let pinned = target.pin();
+    let pinned = target.pin(env.runtime);
     loop {
-        let session = match pinned {
+        let session = match pinned.as_ref() {
             Some(callee) => run_session(target, callee, arguments, body, env.runtime)?,
             None => Session::Declined,
         };
@@ -192,18 +259,11 @@ enum Session {
 /// `arguments` are `undefined` afterwards unless it declines.
 fn run_session(
     target: &CallbackTarget<'_>,
-    callee: PinnedCallee<'_>,
+    callee: &PinnedCallee<'_>,
     arguments: &mut [Value],
     body: &mut dyn CallbackLoop,
     runtime: &mut RuntimeServices,
 ) -> Result<Session, RuntimeError> {
-    let PinnedCallee {
-        function,
-        bytecode,
-        template,
-        plan,
-        parameters,
-    } = callee;
     let boundary_depth = runtime.active_storage.frames.len();
     if boundary_depth == 0
         || runtime.binding_debug.forcing()
@@ -214,41 +274,28 @@ fn run_session(
     {
         return Ok(Session::Declined);
     }
-    let mut initial = ActiveFrameCache::default();
-    let Some((flags, written)) =
-        Vm::install_clean_direct_leaf_active_into(&mut initial, function, template, plan, false)
-    else {
-        return Ok(Session::Declined);
-    };
-    if (flags & SEGMENT_PROMOTABLE) != 0 {
-        return Ok(Session::Declined);
-    }
-    debug_assert_ne!(flags & CLEAN_SIMPLE, 0);
+    debug_assert_ne!(callee.flags & CLEAN_SIMPLE, 0);
+    debug_assert_eq!(callee.flags & SEGMENT_PROMOTABLE, 0);
     crate::diagnostics::count!(shared_stack_callback_entries);
-    let num_registers = usize::from(template.num_registers);
-    let receiver = receiver(
-        function,
-        Some(target.this_value.clone()),
-        template.uses_this(),
-        runtime,
-    );
+    let num_registers = usize::from(callee.template.num_registers);
+    let recv = if callee.uses_receiver {
+        callee.receiver.clone()
+    } else {
+        Value::undefined()
+    };
     let top = runtime.active_storage.frames.len();
     if runtime
         .active_storage
         .push_clean_direct_leaf(
             target.callee.clone(),
-            receiver,
+            recv,
             None,
             num_registers,
             target.argc,
             NO_REG,
-            flags,
-            if template.static_active_base() {
-                NO_AUX
-            } else {
-                written
-            },
-            function.lexical_this,
+            callee.flags,
+            callee.written,
+            callee.function.lexical_this,
         )
         .is_err()
     {
@@ -257,7 +304,7 @@ fn run_session(
     let entry_flags = runtime.active_storage.frames[top].flags;
     debug_assert_eq!(
         (entry_flags & EXEC_STATIC_ACTIVE) != 0,
-        template.static_active_base()
+        callee.template.static_active_base()
     );
     let saved_js_frames = runtime.stack_policy.js_frames();
     runtime
@@ -265,7 +312,7 @@ fn run_session(
         .js_frames_cell()
         .set(saved_js_frames + 1);
     let mut left = false;
-    let mut active = initial;
+    let mut active = callee.initial;
     let outcome = unchecked::enter_fast_segment(
         &mut runtime.active_storage,
         top,
@@ -280,15 +327,15 @@ fn run_session(
         CallbackSegment {
             body,
             frame: CallbackFrame {
-                first_parameter: if parameters == 0 {
+                first_parameter: if callee.parameters == 0 {
                     0
                 } else {
-                    usize::from(template.contiguous_param_base)
+                    usize::from(callee.template.contiguous_param_base)
                 },
-                parameters,
-                written: &bytecode.reg_code.written_ranges,
+                parameters: callee.parameters,
+                written: &callee.bytecode.reg_code.written_ranges,
                 num_registers,
-                active: &initial,
+                active: &callee.initial,
             },
             arguments,
             left: &mut left,
@@ -309,4 +356,55 @@ fn run_session(
         outcome,
     )
     .map(Session::Returned)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Value, eval};
+
+    #[test]
+    fn callback_session_admits_upvalue_only_capturing_closures_and_preserves_this_coercion() {
+        let out = eval(
+            r#"
+            (function () {
+                // 1. Callback with TPL_ONLY_UPVALUE_CAPTURES: creates an inner closure
+                //    capturing an outer upvalue (not its own locals).
+                let offset = 10;
+                const fns = [1, 2, 3, 4].map(function (x) {
+                    offset += x;
+                    return () => offset;
+                });
+                const sumAfter = fns.map((f) => f()).join(",");
+
+                // 2. Sloppy Symbol `thisArg` must box afresh on each call (declines frame reuse).
+                const sym = Symbol("cb");
+                const boxes = [];
+                [1, 2].forEach(function () {
+                    boxes.push(this);
+                }, sym);
+                const symFresh =
+                    typeof boxes[0] === "object"
+                    && boxes[0] !== boxes[1]
+                    && boxes[0].valueOf() === sym
+                    && boxes[1].valueOf() === sym;
+
+                // 3. Array/Object `thisArg` keeps exact identity across iterations,
+                //    including across a mid-loop cold segment exit (`Object.defineProperty`).
+                const ctx = [42];
+                const seen = [];
+                [0, 1, 2].forEach(function (v) {
+                    if (v === 1) {
+                        const tmp = {};
+                        Object.defineProperty(tmp, "k", { value: v });
+                    }
+                    seen.push(this === ctx ? v : -1);
+                }, ctx);
+
+                return [offset, sumAfter, symFresh, seen.join(",")].join("|");
+            })();
+            "#,
+        )
+        .expect("callback session test");
+        assert_eq!(out, Value::string("20|20,20,20,20|true|0,1,2".into()));
+    }
 }
