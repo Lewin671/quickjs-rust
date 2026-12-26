@@ -1600,10 +1600,8 @@ fn analyze_ops_single_pass(
             Op::LoadNewTarget => {
                 reads_new_target = true;
             }
-            Op::FunctionPrologueEnd => {
-                if prologue_end.is_none() {
-                    prologue_end = Some(pc);
-                }
+            Op::FunctionPrologueEnd if prologue_end.is_none() => {
+                prologue_end = Some(pc);
             }
             Op::CallDirectEval { .. } | Op::CallDirectEvalSpread { .. } => {
                 contains_direct_eval = true;

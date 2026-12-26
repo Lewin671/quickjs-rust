@@ -292,11 +292,10 @@ fn compute_reachable_small(insts: &[RegInst], try_handlers: &[TryHandlerDef]) ->
     }
     loop {
         let mut back_added = false;
-        for pc in 0..n {
+        for (pc, &inst) in insts.iter().enumerate() {
             if (reachable & (1_u128 << pc)) == 0 {
                 continue;
             }
-            let inst = insts[pc];
             match inst.op {
                 RegOp::Jump | RegOp::AbruptJump => {
                     let target = inst.imm as usize;

@@ -584,7 +584,6 @@ fn compute_private_unaliased_mask(
 }
 
 #[allow(clippy::too_many_arguments)]
-#[allow(clippy::too_many_arguments)]
 pub(super) fn lower_with_operand_resolution(
     mut code: Vec<Op>,
     plan: &mut BindingPlan,
