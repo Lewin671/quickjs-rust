@@ -142,6 +142,11 @@ pub(crate) struct RealmState {
 }
 
 impl RealmState {
+    #[inline(always)]
+    fn realm_binding_tag(&self) -> u16 {
+        crate::binding::realm_binding_tag_for_uid(self.uid)
+    }
+
     pub(crate) fn uid(&self) -> u64 {
         self.uid
     }
@@ -230,9 +235,11 @@ impl RealmState {
             _ => None,
         };
         let global_object_addr = global_this.as_ref().map_or(0, ObjectRef::address);
+        let uid = NEXT_REALM_UID.fetch_add(1, Ordering::Relaxed);
+        let realm_tag = crate::binding::realm_binding_tag_for_uid(uid);
         Self {
-            uid: NEXT_REALM_UID.fetch_add(1, Ordering::Relaxed),
-            bindings: DynamicBindings::from_values(bindings),
+            uid,
+            bindings: DynamicBindings::from_realm_values(bindings, realm_tag),
             group: super::RuntimeGroup::for_atoms(&atoms),
             root_creation: RefCell::default(),
             object_prototype: OnceCell::new(),
@@ -869,12 +876,13 @@ impl RealmState {
     }
 
     pub(crate) fn insert_value(&self, name: String, value: Value) -> Option<Value> {
+        let tag = self.realm_binding_tag();
         match self.lazy_install_mode.get() {
             2 => None,
-            1 => self.bindings.insert_lazy_builtin(name, value),
+            1 => self.bindings.insert_lazy_builtin(name, value, tag),
             _ => {
                 self.ensure_lazy_global_name(&name);
-                self.bindings.insert(name, value)
+                self.bindings.insert_realm(name, value, tag)
             }
         }
     }
@@ -898,7 +906,8 @@ impl RealmState {
         }
         self.ensure_lazy_global_name(&name);
         if !self.bindings.contains_key(&name) {
-            self.bindings.insert(name, value);
+            self.bindings
+                .insert_realm(name, value, self.realm_binding_tag());
         }
     }
 
@@ -1105,7 +1114,26 @@ impl RealmState {
         self.direct_eval_cache.borrow().len()
     }
 
+    #[inline(always)]
     pub(crate) fn is_binding_cell(&self, name: &str, cell: &BindingCell) -> bool {
+        let tag = cell.realm_binding_tag();
+        if tag == 0 {
+            debug_assert!(!self.is_binding_cell_slow(name, cell));
+            return false;
+        }
+        if tag == self.realm_binding_tag()
+            && !self.group.has_foreign_realms()
+            && cell.metadata().name == name
+        {
+            debug_assert!(self.is_binding_cell_slow(name, cell));
+            return true;
+        }
+        self.is_binding_cell_slow(name, cell)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn is_binding_cell_slow(&self, name: &str, cell: &BindingCell) -> bool {
         self.bindings.cell(name).is_some_and(|candidate| {
             candidate.metadata().kind != crate::binding::BindingKind::Lexical
                 && candidate.ptr_eq(cell)

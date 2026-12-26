@@ -98,12 +98,24 @@ impl DynamicBindings {
     }
 
     pub(crate) fn from_values(values: HashMap<String, Value>) -> Self {
+        Self::from_values_with_tag(values, 0)
+    }
+
+    pub(crate) fn from_realm_values(values: HashMap<String, Value>, realm_tag: u16) -> Self {
+        debug_assert_ne!(realm_tag, 0);
+        Self::from_values_with_tag(values, realm_tag)
+    }
+
+    fn from_values_with_tag(values: HashMap<String, Value>, realm_tag: u16) -> Self {
         Self(Rc::new(DynamicBindingsInner {
             map: RefCell::new(
                 values
                     .into_iter()
                     .map(|(name, value)| {
-                        (name.clone(), BindingCell::new_object_storage(name, value))
+                        (
+                            name.clone(),
+                            BindingCell::new_object_storage_with_tag(name, value, realm_tag),
+                        )
                     })
                     .collect(),
             ),
@@ -125,13 +137,26 @@ impl DynamicBindings {
 
     /// Publishes object/host data only; existing declaratives keep their policy.
     pub(crate) fn insert(&self, name: String, value: Value) -> Option<Value> {
+        self.insert_with_tag(name, value, 0)
+    }
+
+    /// Publishes object/host data in a realm table; existing declaratives keep
+    /// their policy. Newly created cells carry `realm_tag` for O(1) `is_binding_cell`.
+    pub(crate) fn insert_realm(&self, name: String, value: Value, realm_tag: u16) -> Option<Value> {
+        debug_assert_ne!(realm_tag, 0);
+        self.insert_with_tag(name, value, realm_tag)
+    }
+
+    fn insert_with_tag(&self, name: String, value: Value, realm_tag: u16) -> Option<Value> {
         if let Some(binding) = self.0.map.borrow().get(&name) {
             let previous = binding.value_if_initialized();
             binding.publish_object_value(value);
             return previous;
         }
-        self.mapping_mut()
-            .insert(name.clone(), BindingCell::new_object_storage(name, value));
+        self.mapping_mut().insert(
+            name.clone(),
+            BindingCell::new_object_storage_with_tag(name, value, realm_tag),
+        );
         None
     }
 
@@ -142,14 +167,22 @@ impl DynamicBindings {
     /// before observing absence or populating any cache, and existing lexical
     /// bindings are preserved (`publish_object_value` declines `Lexical`), so
     /// no live cell route or `realm_binding_generation` guard is invalidated.
-    pub(crate) fn insert_lazy_builtin(&self, name: String, value: Value) -> Option<Value> {
+    pub(crate) fn insert_lazy_builtin(
+        &self,
+        name: String,
+        value: Value,
+        realm_tag: u16,
+    ) -> Option<Value> {
         let mut map = self.0.map.borrow_mut();
         if let Some(binding) = map.get(&name) {
             let previous = binding.value_if_initialized();
             binding.publish_object_value(value);
             return previous;
         }
-        map.insert(name.clone(), BindingCell::new_object_storage(name, value));
+        map.insert(
+            name.clone(),
+            BindingCell::new_realm_object_storage(name, value, realm_tag),
+        );
         None
     }
 

@@ -42,8 +42,20 @@ struct CellStorage {
     meta: BindingMetaRef,
     cached_number: Cell<Option<EncodedNumber>>,
     invalidated: Cell<bool>,
+    /// Non-zero tag derived from the owning `RealmState::uid` while this cell
+    /// is an active non-lexical entry in that realm's global binding table;
+    /// `0` for all local, lexical, module, and invalidated/removed cells.
+    /// Lives in the padding between `invalidated` and `gc_slot` (0 extra bytes).
+    realm_binding_tag: Cell<u16>,
     gc_slot: Cell<u32>,
     state: RefCell<BindingState>,
+}
+
+/// Non-zero 16-bit tag for a `RealmState::uid`, reserving `0` for non-realm cells.
+#[inline(always)]
+pub(crate) const fn realm_binding_tag_for_uid(uid: u64) -> u16 {
+    let low = uid as u16;
+    if low == 0 { 1 } else { low }
 }
 
 #[cfg(all(target_pointer_width = "64", not(feature = "portable-value")))]
@@ -114,6 +126,7 @@ impl BindingCell {
             meta,
             cached_number: Cell::new(cached),
             invalidated: Cell::new(false),
+            realm_binding_tag: Cell::new(0),
             gc_slot: Cell::new(crate::value::heap_rc::GC_SLOT_UNVISITED),
             state: RefCell::new(state),
         }))
@@ -257,6 +270,7 @@ impl BindingCell {
             meta: self.0.meta.clone(),
             cached_number: Cell::new(self.0.cached_number.get()),
             invalidated: Cell::new(self.0.invalidated.get()),
+            realm_binding_tag: Cell::new(0),
             gc_slot: Cell::new(crate::value::heap_rc::GC_SLOT_UNVISITED),
             state: RefCell::new(self.0.state.borrow().clone()),
         }))
@@ -548,11 +562,23 @@ impl BindingCell {
         }
     }
 
-    pub(crate) fn new_object_storage(name: String, value: Value) -> Self {
+    pub(crate) fn new_object_storage_with_tag(name: String, value: Value, realm_tag: u16) -> Self {
         let mut meta = BindingMetaRef::dynamic(name, true, false);
         Rc::get_mut(&mut meta.owner).expect("fresh metadata").0[0].kind =
             BindingKind::ObjectStorage;
-        Self::with_metadata(meta, Some(value))
+        let cell = Self::with_metadata(meta, Some(value));
+        cell.0.realm_binding_tag.set(realm_tag);
+        cell
+    }
+
+    pub(crate) fn new_realm_object_storage(name: String, value: Value, realm_tag: u16) -> Self {
+        debug_assert_ne!(realm_tag, 0);
+        Self::new_object_storage_with_tag(name, value, realm_tag)
+    }
+
+    #[inline(always)]
+    pub(crate) fn realm_binding_tag(&self) -> u16 {
+        self.0.realm_binding_tag.get()
     }
 
     /// Only global/host object-data caches may publish or invalidate values.
@@ -681,6 +707,7 @@ impl BindingCell {
         if self.metadata().kind == BindingKind::ObjectStorage {
             self.0.cached_number.set(None);
             self.0.invalidated.set(true);
+            self.0.realm_binding_tag.set(0);
             *self.0.state.borrow_mut() = BindingState::InvalidatedObjectRoute;
         }
     }
@@ -1022,7 +1049,7 @@ mod object_route_tests {
 
     #[test]
     fn invalidation_drops_only_object_routes_without_manufacturing_tdz_values() {
-        let cache = BindingCell::new_object_storage("name".into(), Value::number(1.0));
+        let cache = BindingCell::new_object_storage_with_tag("name".into(), Value::number(1.0), 0);
         cache.invalidate_object_route();
         assert!(cache.object_route_is_invalidated());
         assert!(cache.value_if_initialized().is_none());

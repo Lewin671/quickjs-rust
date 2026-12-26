@@ -7,7 +7,7 @@ mod cell;
 mod plan;
 mod scope;
 
-pub(crate) use cell::{BindingCell, BindingState};
+pub(crate) use cell::{BindingCell, BindingState, realm_binding_tag_for_uid};
 pub(crate) use plan::*;
 pub(crate) use scope::*;
 
