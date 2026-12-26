@@ -20,6 +20,16 @@ use crate::bytecode::ir::{NamedPropertyCache, Op};
 use crate::bytecode::linked_code::PropertyNameId;
 use crate::bytecode::util::stmt_writes_completion_first;
 
+fn is_lexical_for_in_left(left: &ForInLeft) -> bool {
+    matches!(
+        left,
+        ForInLeft::VarDecl {
+            kind: VarKind::Let | VarKind::Const | VarKind::Using | VarKind::AwaitUsing,
+            ..
+        }
+    )
+}
+
 impl Compiler {
     pub(in crate::bytecode) fn compile_for_in(
         &mut self,
@@ -27,13 +37,7 @@ impl Compiler {
         right: &Expr,
         body: &Stmt,
     ) -> Result<(), RuntimeError> {
-        if matches!(
-            left,
-            ForInLeft::VarDecl {
-                kind: VarKind::Let | VarKind::Const | VarKind::Using | VarKind::AwaitUsing,
-                ..
-            }
-        ) {
+        if is_lexical_for_in_left(left) {
             return self.with_scope_kind(crate::binding::ScopeKind::Loop, |compiler| {
                 compiler.compile_for_in_scoped(left, right, body)
             });
@@ -47,18 +51,12 @@ impl Compiler {
         right: &Expr,
         body: &Stmt,
     ) -> Result<(), RuntimeError> {
-        if matches!(
-            left,
-            ForInLeft::VarDecl {
-                kind: VarKind::Let | VarKind::Const | VarKind::Using | VarKind::AwaitUsing,
-                ..
-            }
-        ) {
+        if is_lexical_for_in_left(left) {
             return self.with_scope_kind(crate::binding::ScopeKind::Loop, |compiler| {
-                compiler.compile_for_of_scoped(left, right, body)
+                compiler.compile_for_of_common(left, right, body, false)
             });
         }
-        self.compile_for_of_scoped(left, right, body)
+        self.compile_for_of_common(left, right, body, false)
     }
 
     pub(in crate::bytecode) fn compile_for_await_of(
@@ -67,35 +65,42 @@ impl Compiler {
         right: &Expr,
         body: &Stmt,
     ) -> Result<(), RuntimeError> {
-        if matches!(
-            left,
-            ForInLeft::VarDecl {
-                kind: VarKind::Let | VarKind::Const | VarKind::Using | VarKind::AwaitUsing,
-                ..
-            }
-        ) {
+        if is_lexical_for_in_left(left) {
             return self.with_scope_kind(crate::binding::ScopeKind::Loop, |compiler| {
-                compiler.compile_for_await_of_scoped(left, right, body)
+                compiler.compile_for_of_common(left, right, body, true)
             });
         }
-        self.compile_for_await_of_scoped(left, right, body)
+        self.compile_for_of_common(left, right, body, true)
     }
 
-    /// Compiles `for await (x of y)`: gets the async iterator, and on each pass
-    /// calls `next()`, awaits the result promise, and validates/destructures the
-    /// iterator result. Closing on break/throw reuses the sync close (calling
-    /// `return()`); awaiting the close result is a known residual edge.
-    fn compile_for_await_of_scoped(
+    /// Compiles both `for (x of y)` (`is_async = false`) and `for await (x of y)`
+    /// (`is_async = true`), sharing iterator acquisition, protected-region setup,
+    /// per-iteration scope/binding handling, and loop-completion emission.
+    #[inline(never)]
+    fn compile_for_of_common(
         &mut self,
         left: &ForInLeft,
         right: &Expr,
         body: &Stmt,
+        is_async: bool,
     ) -> Result<(), RuntimeError> {
-        let iterator_slot = self.temp_local("for_await_iterator");
-        let next_slot = self.temp_local("for_await_next");
-        let done_slot = self.temp_local("for_await_done");
-        let value_slot = self.temp_local("for_await_value");
-        let body_active_slot = self.temp_local("for_await_body_active");
+        let (iterator_slot, next_slot, done_slot, value_slot, body_active_slot) = if is_async {
+            (
+                self.temp_local("for_await_iterator"),
+                self.temp_local("for_await_next"),
+                self.temp_local("for_await_done"),
+                self.temp_local("for_await_value"),
+                Some(self.temp_local("for_await_body_active")),
+            )
+        } else {
+            (
+                self.temp_local("for_of_iterator"),
+                self.temp_local("for_of_next"),
+                self.temp_local("for_of_done"),
+                self.temp_local("for_of_value"),
+                None,
+            )
+        };
         let iterator = LoopIterator {
             iterator_slot,
             done_slot,
@@ -104,7 +109,11 @@ impl Compiler {
         self.reset_completion();
         self.declare_for_in_head_tdz(left);
         self.compile_expr(right)?;
-        self.emit(Op::GetAsyncIterator);
+        self.emit(if is_async {
+            Op::GetAsyncIterator
+        } else {
+            Op::GetIterator
+        });
         self.emit(Op::StoreLocal(iterator_slot));
         self.emit(Op::GetPropNamed {
             key: Rc::from("next"),
@@ -122,18 +131,31 @@ impl Compiler {
         });
 
         let loop_start = self.code.len();
-        // Awaiting/stepping the iterator and reading its result are outside the
-        // close region (spec steps b/f/h); only the binding+body sets
-        // `body_active` so the throw handler closes the iterator solely on a
-        // body completion. Reset it each iteration (including after `continue`).
-        self.emit(Op::LoadConst(false_slot));
-        self.emit(Op::StoreLocal(body_active_slot));
-        // result = await iterator.next(); validate; extract value/done.
-        self.emit(Op::LoadLocal(iterator_slot));
-        self.emit(Op::LoadLocal(next_slot));
-        self.emit(Op::CallResolved(0));
-        self.emit(Op::Await);
-        self.emit(Op::AsyncIteratorComplete { done_slot });
+        if let Some(body_active_slot) = body_active_slot {
+            // Awaiting/stepping the iterator and reading its result are outside
+            // the close region (spec steps b/f/h); only the binding+body sets
+            // `body_active` so the throw handler closes the iterator solely on a
+            // body completion. Reset it each iteration (including after `continue`).
+            self.emit(Op::LoadConst(false_slot));
+            self.emit(Op::StoreLocal(body_active_slot));
+            // result = await iterator.next(); validate; extract value/done.
+            self.emit(Op::LoadLocal(iterator_slot));
+            self.emit(Op::LoadLocal(next_slot));
+            self.emit(Op::CallResolved(0));
+            self.emit(Op::Await);
+            self.emit(Op::AsyncIteratorComplete { done_slot });
+        } else {
+            // `IteratorStep` sets `done_slot = true` before invoking `next()` or
+            // reading `done`/`value`, and only resets it to `false` on a yielded
+            // item. Any throw during stepping therefore leaves `done_slot == true`,
+            // so the catch handler skips `IteratorClose` without per-iteration
+            // `body_active` writes.
+            self.emit(Op::IteratorStep {
+                iterator_slot,
+                next_slot,
+                done_slot,
+            });
+        }
         self.emit(Op::LoadLocal(done_slot));
         let exit_jump = self.emit(Op::JumpIfTrue(usize::MAX));
         self.emit(Op::Pop);
@@ -144,9 +166,11 @@ impl Compiler {
         if !iteration_slots.is_empty() {
             self.emit(Op::FreshIterationScope(iteration_slots.clone()));
         }
-        let true_slot = self.const_slot(Value::boolean(true));
-        self.emit(Op::LoadConst(true_slot));
-        self.emit(Op::StoreLocal(body_active_slot));
+        if let Some(body_active_slot) = body_active_slot {
+            let true_slot = self.const_slot(Value::boolean(true));
+            self.emit(Op::LoadConst(true_slot));
+            self.emit(Op::StoreLocal(body_active_slot));
+        }
         self.compile_for_of_iteration(left, value_slot, body, &blocked)?;
         let context = self.pop_loop();
 
@@ -165,7 +189,7 @@ impl Compiler {
             &cleanup_slots,
             &context,
             enter,
-            Some(body_active_slot),
+            body_active_slot,
         );
         Ok(())
     }
@@ -243,79 +267,6 @@ impl Compiler {
         self.emit(Op::Pop);
         let cleanup_slots = self.current_lexical_slots_for_names(&blocked);
         self.land_loop_exit(&cleanup_slots, &context);
-        Ok(())
-    }
-
-    fn compile_for_of_scoped(
-        &mut self,
-        left: &ForInLeft,
-        right: &Expr,
-        body: &Stmt,
-    ) -> Result<(), RuntimeError> {
-        let iterator_slot = self.temp_local("for_of_iterator");
-        let next_slot = self.temp_local("for_of_next");
-        let done_slot = self.temp_local("for_of_done");
-        let value_slot = self.temp_local("for_of_value");
-        let iterator = LoopIterator {
-            iterator_slot,
-            done_slot,
-        };
-
-        self.reset_completion();
-        self.declare_for_in_head_tdz(left);
-        self.compile_expr(right)?;
-        self.emit(Op::GetIterator);
-        self.emit(Op::StoreLocal(iterator_slot));
-        self.emit(Op::GetPropNamed {
-            key: Rc::from("next"),
-            name: PropertyNameId::UNASSIGNED,
-            cache: NamedPropertyCache::for_local(iterator_slot),
-        });
-        self.emit(Op::StoreLocal(next_slot));
-        let false_slot = self.const_slot(Value::boolean(false));
-        self.emit(Op::LoadConst(false_slot));
-        self.emit(Op::StoreLocal(done_slot));
-        let enter = self.emit(Op::EnterTry {
-            catch: None,
-            finally: None,
-            end: usize::MAX,
-        });
-
-        let loop_start = self.code.len();
-        // `IteratorStep` sets `done_slot = true` before invoking `next()` or
-        // reading `done`/`value`, and only resets it to `false` on a yielded
-        // item. Any throw during stepping therefore leaves `done_slot == true`,
-        // so the catch handler skips `IteratorClose` without per-iteration
-        // `body_active` writes.
-        self.emit(Op::IteratorStep {
-            iterator_slot,
-            next_slot,
-            done_slot,
-        });
-        self.emit(Op::LoadLocal(done_slot));
-        let exit_jump = self.emit(Op::JumpIfTrue(usize::MAX));
-        self.emit(Op::Pop);
-        self.emit(Op::StoreLocal(value_slot));
-
-        let blocked = for_in_left_lexical_names(left);
-        let iteration_slots = self.for_in_left_iteration_slots(left);
-        if !iteration_slots.is_empty() {
-            self.emit(Op::FreshIterationScope(iteration_slots.clone()));
-        }
-        self.compile_for_of_iteration(left, value_slot, body, &blocked)?;
-        let context = self.pop_loop();
-
-        self.emit(Op::Jump(loop_start));
-        // Continues land inside the iterator region, at the next step.
-        self.land_continues(&context, loop_start);
-
-        let exit = self.code.len();
-        self.patch_jump(exit_jump, exit);
-        self.emit(Op::Pop);
-        self.emit(Op::Pop);
-        self.emit(Op::ExitTry);
-        let cleanup_slots = self.current_lexical_slots_for_names(&blocked);
-        self.emit_for_of_loop_completion(iterator, &cleanup_slots, &context, enter, None);
         Ok(())
     }
 

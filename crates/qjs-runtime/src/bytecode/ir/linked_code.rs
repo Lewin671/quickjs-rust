@@ -192,6 +192,33 @@ pub(crate) struct BoundDomainCaches {
     template_objects: Weak<RefCell<Vec<crate::bytecode::ir::CachedTemplate>>>,
 }
 
+#[inline(never)]
+fn clear_ic_table_slices(
+    named_get: &[crate::bytecode::reg_code::NamedGetSite],
+    named_set: &[crate::bytecode::reg_code::NamedSetSite],
+    global: &[crate::bytecode::global_binding_cache::GlobalBindingCache],
+    local_global: &[Option<crate::bytecode::global_binding_cache::GlobalBindingCache>],
+    enums: &[crate::bytecode::enumerate_keys_cache::EnumerateKeysCache],
+) {
+    for site in named_get {
+        site.cache.clear();
+    }
+    for site in named_set {
+        if let Some(cache) = &site.cache {
+            cache.clear();
+        }
+    }
+    for cache in global {
+        cache.clear();
+    }
+    for cache in local_global.iter().flatten() {
+        cache.clear();
+    }
+    for cache in enums {
+        cache.clear();
+    }
+}
+
 impl BoundDomainCaches {
     #[inline]
     pub(crate) fn is_alive(&self) -> bool {
@@ -219,33 +246,18 @@ impl BoundDomainCaches {
         };
         let guard = IcDomainGuard(state);
         if guard.is_owned_by(domain) && guard.0.active_roots.get() == 0 {
-            if let Some(sites) = self.named_get_sites.upgrade() {
-                for site in sites.iter() {
-                    site.cache.clear();
-                }
-            }
-            if let Some(sites) = self.named_set_sites.upgrade() {
-                for site in sites.iter() {
-                    if let Some(cache) = &site.cache {
-                        cache.clear();
-                    }
-                }
-            }
-            if let Some(caches) = self.global_caches.upgrade() {
-                for cache in caches.iter() {
-                    cache.clear();
-                }
-            }
-            if let Some(caches) = self.local_global_caches.upgrade() {
-                for cache in caches.iter().flatten() {
-                    cache.clear();
-                }
-            }
-            if let Some(caches) = self.enum_caches.upgrade() {
-                for cache in caches.iter() {
-                    cache.clear();
-                }
-            }
+            let named_get = self.named_get_sites.upgrade();
+            let named_set = self.named_set_sites.upgrade();
+            let global = self.global_caches.upgrade();
+            let local_global = self.local_global_caches.upgrade();
+            let enums = self.enum_caches.upgrade();
+            clear_ic_table_slices(
+                named_get.as_deref().unwrap_or(&[]),
+                named_set.as_deref().unwrap_or(&[]),
+                global.as_deref().unwrap_or(&[]),
+                local_global.as_deref().unwrap_or(&[]),
+                enums.as_deref().unwrap_or(&[]),
+            );
             if let Ok(mut owner) = guard.0.owner.try_borrow_mut() {
                 *owner = None;
             }
@@ -412,31 +424,32 @@ impl Bytecode {
     fn bind_ic_domain_slow(&self, domain: &AtomDomain, is_root: bool) -> Option<Rc<Self>> {
         let state = &self.ic_domain.0;
         let prev_ptr = state.domain_ptr.get();
-        if prev_ptr == 0 {
-            *state.owner.borrow_mut() = Some(domain.downgrade());
-            state.domain_ptr.set(domain.identity_ptr());
-            if is_root {
-                state.active_roots.set(1);
+        let can_rebind_primary = if prev_ptr == 0 {
+            true
+        } else {
+            let prev_live = state
+                .owner
+                .borrow()
+                .as_ref()
+                .is_some_and(WeakAtomDomain::is_live);
+            if !prev_live && state.active_roots.get() == 0 {
+                // A clone already serving `domain` keeps serving it, so closures
+                // made before and after this point share one body.
+                if let Some((_, cached)) = state.foreign.borrow().iter().find(|(w, _)| w.is(domain))
+                {
+                    return Some(Rc::clone(cached));
+                }
+                // Previous domain is dead and no active root borrows `self`: clear
+                // all per-domain/per-realm state BEFORE dropping the previous weak
+                // handle so no stale LayoutId or realm object can survive.
+                self.clear_all_domain_state();
+                state.foreign.borrow_mut().retain(|(w, _)| w.is_live());
+                true
+            } else {
+                false
             }
-            domain.gc().register_bound_caches(self.weak_domain_caches());
-            return None;
-        }
-        let prev_live = state
-            .owner
-            .borrow()
-            .as_ref()
-            .is_some_and(WeakAtomDomain::is_live);
-        if !prev_live && state.active_roots.get() == 0 {
-            // A clone already serving `domain` keeps serving it, so closures
-            // made before and after this point share one body.
-            if let Some((_, cached)) = state.foreign.borrow().iter().find(|(w, _)| w.is(domain)) {
-                return Some(Rc::clone(cached));
-            }
-            // Previous domain is dead and no active root borrows `self`: clear
-            // all per-domain/per-realm state BEFORE dropping the previous weak
-            // handle so no stale LayoutId or realm object can survive.
-            self.clear_all_domain_state();
-            state.foreign.borrow_mut().retain(|(w, _)| w.is_live());
+        };
+        if can_rebind_primary {
             *state.owner.borrow_mut() = Some(domain.downgrade());
             state.domain_ptr.set(domain.identity_ptr());
             if is_root {
@@ -527,23 +540,13 @@ impl Bytecode {
         }
         let state = &self.ic_domain.0;
         if self.ic_domain.is_owned_by(domain) && state.active_roots.get() == 0 {
-            for site in self.reg_code.named_get_sites().iter() {
-                site.cache.clear();
-            }
-            for site in self.reg_code.named_set_sites().iter() {
-                if let Some(cache) = &site.cache {
-                    cache.clear();
-                }
-            }
-            for cache in self.reg_code.global_caches().iter() {
-                cache.clear();
-            }
-            for cache in self.reg_code.local_global_caches.iter().flatten() {
-                cache.clear();
-            }
-            for cache in self.reg_code.enum_caches.iter() {
-                cache.clear();
-            }
+            clear_ic_table_slices(
+                self.reg_code.named_get_sites(),
+                self.reg_code.named_set_sites(),
+                self.reg_code.global_caches(),
+                &self.reg_code.local_global_caches,
+                &self.reg_code.enum_caches,
+            );
             if let Ok(mut owner) = state.owner.try_borrow_mut() {
                 *owner = None;
             }
@@ -555,23 +558,13 @@ impl Bytecode {
     }
 
     fn clear_all_domain_state(&self) {
-        for site in self.reg_code.named_get_sites().iter() {
-            site.cache.clear();
-        }
-        for site in self.reg_code.named_set_sites().iter() {
-            if let Some(cache) = &site.cache {
-                cache.clear();
-            }
-        }
-        for cache in self.reg_code.global_caches().iter() {
-            cache.clear();
-        }
-        for cache in self.reg_code.local_global_caches.iter().flatten() {
-            cache.clear();
-        }
-        for cache in self.reg_code.enum_caches.iter() {
-            cache.clear();
-        }
+        clear_ic_table_slices(
+            self.reg_code.named_get_sites(),
+            self.reg_code.named_set_sites(),
+            self.reg_code.global_caches(),
+            &self.reg_code.local_global_caches,
+            &self.reg_code.enum_caches,
+        );
         // Templates are keyed by realm, not domain, and shared with live
         // foreign clones: drop only entries whose realm is gone.
         self.template_objects
@@ -640,10 +633,9 @@ impl Bytecode {
     ) -> Result<LinkedName<'_>, RuntimeError> {
         let index = name.index();
         if index >= self.property_names.names().len() {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "named property operand is not in its body's name pool".to_owned(),
-            });
+            return Err(crate::bytecode::util::compile_error(
+                "named property operand is not in its body's name pool",
+            ));
         }
         if self.atom_links.primary.get().is_none() {
             // Interning runs no JavaScript, so nothing can fill the cell

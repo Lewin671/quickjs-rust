@@ -147,6 +147,22 @@ impl Compiler {
         slot
     }
 
+    #[inline(never)]
+    fn enter_scope_kind(&mut self, kind: crate::binding::ScopeKind) {
+        self.scope_plan.enter(kind);
+        self.lexical_scopes
+            .push(crate::value::name_hash::NameMap::default());
+    }
+
+    #[inline(never)]
+    fn exit_scope_kind(&mut self) {
+        self.scope_plan.exit();
+        self.lexical_scopes
+            .pop()
+            .expect("lexical scope stack should be balanced");
+    }
+
+    #[inline]
     pub(in crate::bytecode) fn with_lexical_scope<T>(
         &mut self,
         compile: impl FnOnce(&mut Self) -> Result<T, RuntimeError>,
@@ -154,19 +170,15 @@ impl Compiler {
         self.with_scope_kind(crate::binding::ScopeKind::Block, compile)
     }
 
+    #[inline]
     pub(in crate::bytecode) fn with_scope_kind<T>(
         &mut self,
         kind: crate::binding::ScopeKind,
         compile: impl FnOnce(&mut Self) -> Result<T, RuntimeError>,
     ) -> Result<T, RuntimeError> {
-        self.scope_plan.enter(kind);
-        self.lexical_scopes
-            .push(crate::value::name_hash::NameMap::default());
+        self.enter_scope_kind(kind);
         let result = compile(self);
-        self.scope_plan.exit();
-        self.lexical_scopes
-            .pop()
-            .expect("lexical scope stack should be balanced");
+        self.exit_scope_kind();
         result
     }
 

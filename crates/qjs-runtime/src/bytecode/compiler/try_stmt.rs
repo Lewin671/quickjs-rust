@@ -105,13 +105,8 @@ impl Compiler {
         })
     }
 
-    /// Opens a disposal scope and runs `body` inside the protected region
-    /// whose finally disposes the scope's resources.
-    pub(in crate::bytecode) fn compile_disposal_region(
-        &mut self,
-        await_async: bool,
-        body: impl FnOnce(&mut Self) -> Result<(), RuntimeError>,
-    ) -> Result<(), RuntimeError> {
+    #[inline(never)]
+    fn begin_disposal_region(&mut self) -> usize {
         self.emit(Op::EnterDisposableScope);
         let enter = self.emit(Op::EnterTry {
             catch: None,
@@ -119,9 +114,11 @@ impl Compiler {
             end: usize::MAX,
         });
         self.disposable_scope_depth += 1;
-        let body_result = body(self);
-        self.disposable_scope_depth -= 1;
-        body_result?;
+        enter
+    }
+
+    #[inline(never)]
+    fn end_disposal_region(&mut self, enter: usize, await_async: bool) {
         self.emit(Op::ExitTry);
         let region_end = self.code.len();
         let finalizer = self.enter_finalizer_normally();
@@ -135,6 +132,21 @@ impl Compiler {
             *finally = Some(finalizer);
         }
         self.finish_try(enter, region_end);
+    }
+
+    /// Opens a disposal scope and runs `body` inside the protected region
+    /// whose finally disposes the scope's resources.
+    #[inline]
+    pub(in crate::bytecode) fn compile_disposal_region(
+        &mut self,
+        await_async: bool,
+        body: impl FnOnce(&mut Self) -> Result<(), RuntimeError>,
+    ) -> Result<(), RuntimeError> {
+        let enter = self.begin_disposal_region();
+        let body_result = body(self);
+        self.disposable_scope_depth -= 1;
+        body_result?;
+        self.end_disposal_region(enter, await_async);
         Ok(())
     }
 
