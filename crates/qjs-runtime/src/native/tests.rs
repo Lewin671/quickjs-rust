@@ -13,7 +13,7 @@ fn empty_root() -> crate::context::HostRoot {
 fn retained_native_arguments_outlive_the_host_slice() {
     let mut root = empty_root();
     let mut env = root.context();
-    let object = crate::ObjectRef::new(HashMap::new(), env.realm().atoms());
+    let object = crate::ObjectRef::new_ordered(Vec::new(), env.realm().atoms());
     let native = Value::function(Function::new_native(
         None,
         1,
@@ -126,8 +126,8 @@ fn native_constructor_slice_preserves_a_cross_realm_new_target() {
     let mut env = root.context();
     let mut foreign_root = empty_root();
     let mut foreign_env = foreign_root.context();
-    let foreign_global = Value::object(crate::ObjectRef::new(
-        HashMap::new(),
+    let foreign_global = Value::object(crate::ObjectRef::new_ordered(
+        Vec::new(),
         foreign_env.realm().atoms(),
     ));
     crate::builtins::initialize_builtins(&mut foreign_env, &foreign_global);

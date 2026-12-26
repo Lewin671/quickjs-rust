@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use crate::builtins::install::{
     BuiltinMethod, install_function_methods_with_extras, install_global_binding,
 };
@@ -107,7 +105,7 @@ pub(crate) fn install_object(
     global_this: &Value,
 ) -> ObjectRef {
     let realm = env.realm();
-    let object_prototype = ObjectRef::new(HashMap::new(), realm.atoms());
+    let object_prototype = ObjectRef::new_ordered(Vec::new(), realm.atoms());
     object_prototype.mark_immutable_prototype_exotic();
     realm.initialize_object_prototype(object_prototype.clone());
 

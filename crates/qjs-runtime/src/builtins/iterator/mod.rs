@@ -23,8 +23,8 @@ pub(crate) use zip::ZipState;
 use std::collections::HashMap;
 
 use crate::builtins::install::{
-    BuiltinMethod, install_function_methods_with_extras, install_global_binding,
-    install_object_methods,
+    BuiltinMethod, append_builtin_methods, install_function_methods_with_extras,
+    install_global_binding, install_object_methods,
 };
 use crate::native::CallInfo;
 use crate::{Function, NativeFunction, ObjectRef, Property, RuntimeError, Value, symbol};
@@ -132,21 +132,10 @@ pub(crate) fn install_iterator(
 ) {
     let realm = env.realm();
     let iterator_prototype =
-        ObjectRef::with_prototype(HashMap::new(), Some(object_prototype), realm.atoms());
+        ObjectRef::with_ordered_prototype(Vec::new(), Some(object_prototype), realm.atoms());
 
     let mut proto_entries = Vec::with_capacity(ITERATOR_PROTOTYPE_METHODS.len() + 1);
-    for method in ITERATOR_PROTOTYPE_METHODS {
-        proto_entries.push((
-            method.name,
-            Property::non_enumerable(Value::function(Function::new_native_static(
-                Some(method.name),
-                usize::from(method.length),
-                method.native,
-                false,
-                realm,
-            ))),
-        ));
-    }
+    append_builtin_methods(&mut proto_entries, ITERATOR_PROTOTYPE_METHODS, realm);
     // `%Iterator.prototype%.constructor` is a validating accessor (27.1.4.1).
     proto_entries.push((
         "constructor",
@@ -225,8 +214,8 @@ pub(crate) fn install_iterator(
 
     // `%IteratorHelperPrototype%` inherits `%Iterator.prototype%`, exposes
     // `next`/`return`, and carries the "Iterator Helper" toStringTag.
-    let helper_prototype = ObjectRef::with_prototype(
-        HashMap::new(),
+    let helper_prototype = ObjectRef::with_ordered_prototype(
+        Vec::new(),
         Some(iterator_prototype.clone()),
         realm.atoms(),
     );
@@ -251,7 +240,7 @@ pub(crate) fn install_iterator(
         Property::fixed_non_enumerable(Value::object(iterator_prototype.clone())),
         realm,
     );
-    env.realm().initialize_constructor_prototype(
+    realm.initialize_constructor_prototype(
         crate::context::ConstructorIntrinsic::Iterator,
         iterator_prototype.clone(),
     );
@@ -274,8 +263,8 @@ pub(crate) fn install_iterator(
         BuiltinIteratorKind::Set,
         BuiltinIteratorKind::RegExpString,
     ] {
-        let prototype = ObjectRef::with_prototype(
-            HashMap::new(),
+        let prototype = ObjectRef::with_ordered_prototype(
+            Vec::new(),
             Some(iterator_prototype.clone()),
             realm.atoms(),
         );

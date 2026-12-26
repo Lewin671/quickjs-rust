@@ -13,7 +13,7 @@
 //! `eval_module`/script call that installed the host has returned control to the
 //! VM loop.
 
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::{cell::RefCell, rc::Rc};
 
 use crate::{ObjectRef, Value};
 
@@ -96,7 +96,7 @@ impl ModuleHost {
     pub(crate) fn import_meta(&mut self, domain: &crate::property::atom::AtomDomain) -> ObjectRef {
         self.import_meta
             .borrow_mut()
-            .get_or_insert_with(|| ObjectRef::with_prototype(HashMap::new(), None, domain))
+            .get_or_insert_with(|| ObjectRef::with_ordered_prototype(Vec::new(), None, domain))
             .clone()
     }
 

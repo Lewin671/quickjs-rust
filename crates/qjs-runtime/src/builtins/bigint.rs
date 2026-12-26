@@ -1,10 +1,9 @@
-use std::collections::HashMap;
-
 use num_bigint::BigInt;
 use num_traits::{One, Signed, Zero};
 
 use crate::builtins::install::{
     BuiltinMethod, install_function_methods_with_extras, install_global_binding,
+    install_prototype_members,
 };
 use crate::{
     Function, NativeFunction, ObjectRef, PreferredType, Property, RuntimeError, Value,
@@ -33,9 +32,10 @@ pub(crate) fn install_bigint(
     global_this: &Value,
     object_prototype: ObjectRef,
 ) {
+    let realm = env.realm();
     let bigint_prototype =
-        ObjectRef::with_prototype(HashMap::new(), Some(object_prototype), env.realm().atoms());
-    env.realm().initialize_other_primitive_prototype(
+        ObjectRef::with_ordered_prototype(Vec::new(), Some(object_prototype), realm.atoms());
+    realm.initialize_other_primitive_prototype(
         crate::context::PrimitiveIntrinsic::BigInt,
         bigint_prototype.clone(),
     );
@@ -45,32 +45,22 @@ pub(crate) fn install_bigint(
         1,
         NativeFunction::BigInt,
         Property::fixed_non_enumerable(Value::object(bigint_prototype.clone())),
-        env.realm(),
+        realm,
     );
-    let mut proto_entries = Vec::with_capacity(1 + BIGINT_PROTOTYPE_METHODS.len());
-    proto_entries.push((
-        "constructor",
-        Property::non_enumerable(Value::function(bigint_function.clone())),
-    ));
-    for method in BIGINT_PROTOTYPE_METHODS {
-        proto_entries.push((
-            method.name,
-            Property::non_enumerable(Value::function(Function::new_native_static(
-                Some(method.name),
-                usize::from(method.length),
-                method.native,
-                false,
-                env.realm(),
-            ))),
-        ));
-    }
-    bigint_prototype.define_builtin_properties(proto_entries);
+    install_prototype_members(
+        &bigint_prototype,
+        Some(&bigint_function),
+        &[],
+        BIGINT_PROTOTYPE_METHODS,
+        Vec::new(),
+        realm,
+    );
     install_function_methods_with_extras(
         &bigint_function,
         Vec::new(),
         BIGINT_STATIC_METHODS,
         Vec::new(),
-        env.realm(),
+        realm,
     );
 
     install_global_binding(env, global_this, "BigInt", Value::function(bigint_function));

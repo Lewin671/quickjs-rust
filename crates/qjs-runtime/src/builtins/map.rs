@@ -1,10 +1,9 @@
-use std::collections::HashMap;
-
 use crate::{
     ArrayRef, Function, MapRef, NativeFunction, ObjectRef, Property, RuntimeError, Value,
     array::{for_each_iterable_value_with_env, iterable_values_with_env},
     builtins::install::{
-        BuiltinMethod, install_function_methods_with_extras, install_global_binding,
+        BuiltinGetter, BuiltinMethod, install_function_methods_with_extras, install_global_binding,
+        install_prototype_members,
     },
     bytecode::{CallbackArguments, CallbackLoop, CallbackTarget, LoopStep, run_callback_loop},
     conversion::{arg, is_object_like},
@@ -30,6 +29,12 @@ const MAP_PROTOTYPE_METHODS: &[BuiltinMethod] = &[
     BuiltinMethod::new("values", 0, NativeFunction::MapPrototypeValues),
 ];
 
+const MAP_PROTOTYPE_GETTERS: &[BuiltinGetter] = &[BuiltinGetter::new(
+    "size",
+    "get size",
+    NativeFunction::MapPrototypeSize,
+)];
+
 const MAP_STATIC_METHODS: &[BuiltinMethod] =
     &[BuiltinMethod::new("groupBy", 2, NativeFunction::MapGroupBy)];
 
@@ -42,7 +47,7 @@ pub(crate) fn install_map(
 ) {
     let realm = env.realm();
     let map_prototype =
-        ObjectRef::with_prototype(HashMap::new(), Some(object_prototype), realm.atoms());
+        ObjectRef::with_ordered_prototype(Vec::new(), Some(object_prototype), realm.atoms());
     map_prototype.set_to_string_tag("Map");
     symbol::define_well_known_to_string_tag(env, &map_prototype, "Map");
     let map_function = Function::new_native_constructor_with_prototype(
@@ -60,39 +65,14 @@ pub(crate) fn install_map(
         realm,
     );
 
-    let mut proto_entries = Vec::with_capacity(MAP_PROTOTYPE_METHODS.len() + 2);
-    proto_entries.push((
-        "constructor",
-        Property::non_enumerable(Value::function(map_function.clone())),
-    ));
-    proto_entries.push((
-        "size",
-        Property::accessor(
-            Some(Value::function(Function::new_native_static(
-                Some("get size"),
-                0,
-                NativeFunction::MapPrototypeSize,
-                false,
-                realm,
-            ))),
-            None,
-            false,
-            true,
-        ),
-    ));
-    for method in MAP_PROTOTYPE_METHODS {
-        proto_entries.push((
-            method.name,
-            Property::non_enumerable(Value::function(Function::new_native_static(
-                Some(method.name),
-                usize::from(method.length),
-                method.native,
-                false,
-                realm,
-            ))),
-        ));
-    }
-    map_prototype.define_builtin_properties(proto_entries);
+    install_prototype_members(
+        &map_prototype,
+        Some(&map_function),
+        MAP_PROTOTYPE_GETTERS,
+        MAP_PROTOTYPE_METHODS,
+        Vec::new(),
+        realm,
+    );
     symbol::define_well_known_iterator_alias(env, &map_prototype, "entries");
     realm
         .initialize_constructor_prototype(crate::context::ConstructorIntrinsic::Map, map_prototype);
@@ -400,7 +380,7 @@ fn map_iterator(
     let map = this_map(this_value)?;
     let prototype =
         crate::iterator::builtin_iterator_prototype(env, crate::iterator::BuiltinIteratorKind::Map);
-    let iterator = ObjectRef::with_prototype(HashMap::new(), prototype, env.realm().atoms());
+    let iterator = ObjectRef::with_ordered_prototype(Vec::new(), prototype, env.realm().atoms());
     iterator.set_map_iterator_slots(MapIteratorSlots {
         map,
         next_index: 0,

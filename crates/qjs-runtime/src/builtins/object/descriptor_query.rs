@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use crate::conversion::arg;
 use crate::property::{observable_own_property_descriptor, own_property_keys_all};
 use crate::{
@@ -32,7 +30,8 @@ pub(crate) fn native_object_get_own_property_descriptors(
 ) -> Result<Value, RuntimeError> {
     let target = require_object_coercible_arg(argument_values, "Object.getOwnPropertyDescriptors")?;
     let prototype = object_prototype(env);
-    let result = ObjectRef::with_prototype(HashMap::new(), prototype.clone(), env.realm().atoms());
+    let result =
+        ObjectRef::with_ordered_prototype(Vec::new(), prototype.clone(), env.realm().atoms());
     let keys = own_property_keys_all(target.clone(), env)?;
     for key in keys {
         let Some(property) = observable_own_property_descriptor(target.clone(), &key, env)? else {

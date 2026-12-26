@@ -10,7 +10,7 @@
 //! abrupt completion; `return` closes the underlying iterator and marks the
 //! helper done.
 
-use std::{collections::HashMap, rc::Rc};
+use std::rc::Rc;
 
 use crate::{
     NativeFunction, ObjectRef, PropertyKey, RuntimeError, Value, call_function,
@@ -66,8 +66,8 @@ pub(super) fn native_iterator_concat(
         items.push((item, method));
     }
 
-    let helper = ObjectRef::with_prototype(
-        HashMap::new(),
+    let helper = ObjectRef::with_ordered_prototype(
+        Vec::new(),
         super::iterator_helper_prototype(env),
         env.realm().atoms(),
     );
@@ -171,8 +171,8 @@ pub(super) fn native_lazy_helper(
         }
     };
 
-    let helper = ObjectRef::with_prototype(
-        HashMap::new(),
+    let helper = ObjectRef::with_ordered_prototype(
+        Vec::new(),
         super::iterator_helper_prototype(env),
         env.realm().atoms(),
     );

@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use crate::{JsString, ObjectRef, RuntimeError, Value, to_js_string_with_env};
 
 use super::parser::parse_json_text;
@@ -21,7 +19,7 @@ pub(crate) fn native_json_raw_json(
         _ => {}
     }
 
-    let object = ObjectRef::with_prototype(HashMap::new(), None, env.realm().atoms());
+    let object = ObjectRef::with_ordered_prototype(Vec::new(), None, env.realm().atoms());
     object.set(RAW_JSON_PROPERTY.to_owned(), Value::string(text));
     object.mark_raw_json();
     object.freeze();

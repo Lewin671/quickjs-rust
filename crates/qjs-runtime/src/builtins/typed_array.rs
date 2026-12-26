@@ -1,8 +1,8 @@
 use std::cell::Cell;
-use std::collections::HashMap;
 
 use crate::builtins::install::{
-    BuiltinMethod, install_function_methods_with_extras, install_global_binding,
+    BuiltinGetter, BuiltinMethod, append_builtin_methods, install_function_methods_with_extras,
+    install_global_binding, install_prototype_members,
 };
 use crate::value::{FIXED_BACKING_DETACHED, FIXED_BACKING_HEADER_LEN, FixedBufferBacking};
 use crate::{
@@ -211,23 +211,23 @@ const TYPED_ARRAY_STATIC_METHODS: &[BuiltinMethod] = &[
     BuiltinMethod::new("of", 0, NativeFunction::TypedArrayOf),
 ];
 
-const TYPED_ARRAY_PROTOTYPE_ACCESSORS: &[(&str, &str, NativeFunction)] = &[
-    (
+const TYPED_ARRAY_PROTOTYPE_ACCESSORS: &[BuiltinGetter] = &[
+    BuiltinGetter::new(
         "buffer",
         "get buffer",
         NativeFunction::TypedArrayPrototypeBuffer,
     ),
-    (
+    BuiltinGetter::new(
         "byteLength",
         "get byteLength",
         NativeFunction::TypedArrayPrototypeByteLength,
     ),
-    (
+    BuiltinGetter::new(
         "byteOffset",
         "get byteOffset",
         NativeFunction::TypedArrayPrototypeByteOffset,
     ),
-    (
+    BuiltinGetter::new(
         "length",
         "get length",
         NativeFunction::TypedArrayPrototypeLength,
@@ -323,47 +323,21 @@ pub(crate) fn install_typed_arrays(
     // constructor, and the holder of %TypedArray.prototype%.
     let realm = env.realm();
     let typed_array_prototype =
-        ObjectRef::with_prototype(HashMap::new(), Some(object_prototype), realm.atoms());
+        ObjectRef::with_ordered_prototype(Vec::new(), Some(object_prototype), realm.atoms());
     let typed_array_intrinsic =
         Function::new_native_without_prototype("TypedArray", 0, NativeFunction::TypedArray, realm);
 
-    let mut proto_entries = Vec::with_capacity(
-        TYPED_ARRAY_PROTOTYPE_ACCESSORS.len() + TYPED_ARRAY_PROTOTYPE_METHODS.len() + 1,
+    install_prototype_members(
+        &typed_array_prototype,
+        None,
+        TYPED_ARRAY_PROTOTYPE_ACCESSORS,
+        TYPED_ARRAY_PROTOTYPE_METHODS,
+        vec![(
+            "constructor",
+            Property::non_enumerable(Value::function(typed_array_intrinsic.clone())),
+        )],
+        realm,
     );
-    for &(name, getter_name, native) in TYPED_ARRAY_PROTOTYPE_ACCESSORS {
-        proto_entries.push((
-            name,
-            Property::accessor(
-                Some(Value::function(Function::new_native_static(
-                    Some(getter_name),
-                    0,
-                    native,
-                    false,
-                    realm,
-                ))),
-                None,
-                false,
-                true,
-            ),
-        ));
-    }
-    for method in TYPED_ARRAY_PROTOTYPE_METHODS {
-        proto_entries.push((
-            method.name,
-            Property::non_enumerable(Value::function(Function::new_native_static(
-                Some(method.name),
-                usize::from(method.length),
-                method.native,
-                false,
-                realm,
-            ))),
-        ));
-    }
-    proto_entries.push((
-        "constructor",
-        Property::non_enumerable(Value::function(typed_array_intrinsic.clone())),
-    ));
-    typed_array_prototype.define_builtin_properties(proto_entries);
 
     // %TypedArray.prototype%[Symbol.toStringTag] is a configurable accessor with
     // no setter that returns the constructor name for a branded receiver.
@@ -376,7 +350,7 @@ pub(crate) fn install_typed_arrays(
                     0,
                     NativeFunction::TypedArrayPrototypeToStringTag,
                     false,
-                    env.realm(),
+                    realm,
                 ))),
                 None,
                 false,
@@ -388,7 +362,7 @@ pub(crate) fn install_typed_arrays(
     // `values`.
     symbol::define_well_known_iterator_alias(env, &typed_array_prototype, "values");
 
-    env.realm().initialize_constructor_prototype(
+    realm.initialize_constructor_prototype(
         crate::context::ConstructorIntrinsic::TypedArray,
         typed_array_prototype.clone(),
     );
@@ -400,7 +374,7 @@ pub(crate) fn install_typed_arrays(
         )],
         TYPED_ARRAY_STATIC_METHODS,
         Vec::new(),
-        env.realm(),
+        realm,
     );
     symbol::define_species_accessor(env, &typed_array_intrinsic);
 
@@ -449,7 +423,7 @@ fn install_typed_array_constructor(
 ) {
     let realm = env.realm();
     let prototype =
-        ObjectRef::with_prototype(HashMap::new(), Some(typed_array_prototype), realm.atoms());
+        ObjectRef::with_ordered_prototype(Vec::new(), Some(typed_array_prototype), realm.atoms());
     let bytes = bytes_per_element(native) as f64;
     let is_uint8 = native == NativeFunction::Uint8Array;
 
@@ -460,18 +434,7 @@ fn install_typed_array_constructor(
 
     let mut proto_entries = Vec::with_capacity(if is_uint8 { 6 } else { 2 });
     if is_uint8 {
-        for method in UINT8_ARRAY_PROTOTYPE_METHODS {
-            proto_entries.push((
-                method.name,
-                Property::non_enumerable(Value::function(Function::new_native_static(
-                    Some(method.name),
-                    usize::from(method.length),
-                    method.native,
-                    false,
-                    realm,
-                ))),
-            ));
-        }
+        append_builtin_methods(&mut proto_entries, UINT8_ARRAY_PROTOTYPE_METHODS, realm);
     }
     proto_entries.push((
         "constructor",
@@ -967,8 +930,8 @@ pub(super) fn set_from_encoding_result(
     written: usize,
     env: &crate::context::Context<'_>,
 ) -> Value {
-    let result = ObjectRef::with_prototype(
-        HashMap::new(),
+    let result = ObjectRef::with_ordered_prototype(
+        Vec::new(),
         crate::object_prototype(env),
         env.realm().atoms(),
     );

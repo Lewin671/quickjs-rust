@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use crate::{ArrayRef, Function, NativeFunction, ObjectRef, Property, RuntimeError, Value};
 
 use super::{
@@ -46,7 +44,7 @@ impl ElementHandler for AllSettledHandler {
         // A single alreadyCalled record is shared by the resolve and reject
         // element functions for this index, so only the first observed
         // settlement is recorded.
-        let already_called = ObjectRef::new(HashMap::new(), env.realm().atoms());
+        let already_called = ObjectRef::new_ordered(Vec::new(), env.realm().atoms());
         let on_fulfilled = new_element_function(
             env.realm(),
             NativeFunction::PromiseAllSettledResolveElement,
@@ -129,8 +127,8 @@ fn rejected_result_object(reason: Value, env: &mut crate::context::Context<'_>) 
 /// the spec property order, `%Object.prototype%`, and default data attributes
 /// (writable, enumerable, configurable).
 fn settled_result_object(state: &str, value: Value, env: &crate::context::Context<'_>) -> Value {
-    let object = ObjectRef::with_prototype(
-        HashMap::new(),
+    let object = ObjectRef::with_ordered_prototype(
+        Vec::new(),
         crate::object_prototype(env),
         env.realm().atoms(),
     );

@@ -1,13 +1,26 @@
 use std::collections::HashMap;
 
 use crate::{
-    Function, NativeFunction, ObjectRef, Property, RuntimeError, Value,
-    builtins::install::install_global_binding,
+    Function, NativeFunction, ObjectRef, RuntimeError, Value,
+    builtins::install::{BuiltinMethod, install_standard_constructor},
     call_function,
     conversion::arg,
     symbol,
     value::{FinalizationRegistryCell, ObjectWeakRef, WeakTarget, teardown},
 };
+
+const FINALIZATION_REGISTRY_PROTOTYPE_METHODS: &[BuiltinMethod] = &[
+    BuiltinMethod::new(
+        "register",
+        2,
+        NativeFunction::FinalizationRegistryPrototypeRegister,
+    ),
+    BuiltinMethod::new(
+        "unregister",
+        1,
+        NativeFunction::FinalizationRegistryPrototypeUnregister,
+    ),
+];
 
 #[cold]
 #[inline(never)]
@@ -16,54 +29,15 @@ pub(crate) fn install_finalization_registry(
     global_this: &Value,
     object_prototype: ObjectRef,
 ) {
-    let realm = env.realm();
-    let prototype =
-        ObjectRef::with_prototype(HashMap::new(), Some(object_prototype), realm.atoms());
-    prototype.set_to_string_tag("FinalizationRegistry");
-    symbol::define_well_known_to_string_tag(env, &prototype, "FinalizationRegistry");
-    let function = Function::new_native_constructor_with_prototype(
+    install_standard_constructor(
+        env,
+        global_this,
+        object_prototype,
         "FinalizationRegistry",
         1,
         NativeFunction::FinalizationRegistry,
-        Property::fixed_non_enumerable(Value::object(prototype.clone())),
-        realm,
-    );
-    prototype.define_builtin_properties(vec![
-        (
-            "constructor",
-            Property::non_enumerable(Value::function(function.clone())),
-        ),
-        (
-            "register",
-            Property::non_enumerable(Value::function(Function::new_native_static(
-                Some("register"),
-                2,
-                NativeFunction::FinalizationRegistryPrototypeRegister,
-                false,
-                realm,
-            ))),
-        ),
-        (
-            "unregister",
-            Property::non_enumerable(Value::function(Function::new_native_static(
-                Some("unregister"),
-                1,
-                NativeFunction::FinalizationRegistryPrototypeUnregister,
-                false,
-                realm,
-            ))),
-        ),
-    ]);
-    realm.initialize_constructor_prototype(
         crate::context::ConstructorIntrinsic::FinalizationRegistry,
-        prototype,
-    );
-
-    install_global_binding(
-        env,
-        global_this,
-        "FinalizationRegistry",
-        Value::function(function),
+        FINALIZATION_REGISTRY_PROTOTYPE_METHODS,
     );
 }
 

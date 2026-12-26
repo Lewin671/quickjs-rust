@@ -1,7 +1,6 @@
-use std::collections::HashMap;
-
 use crate::builtins::install::{
-    BuiltinMethod, install_function_methods_with_extras, install_global_binding,
+    BuiltinMethod, append_builtin_methods, install_function_methods_with_extras,
+    install_global_binding,
 };
 use crate::{Function, NativeFunction, ObjectRef, Property, Value, symbol};
 
@@ -126,7 +125,7 @@ pub(crate) fn install_date(
 ) {
     let realm = env.realm();
     let date_prototype =
-        ObjectRef::with_prototype(HashMap::new(), Some(object_prototype), realm.atoms());
+        ObjectRef::with_ordered_prototype(Vec::new(), Some(object_prototype), realm.atoms());
     let date_function =
         Function::new_native_without_prototype("Date", 7, NativeFunction::Date, realm);
 
@@ -135,18 +134,7 @@ pub(crate) fn install_date(
         "constructor",
         Property::non_enumerable(Value::function(date_function.clone())),
     ));
-    for method in DATE_PROTOTYPE_METHODS_BEFORE_UTC {
-        proto_entries.push((
-            method.name,
-            Property::non_enumerable(Value::function(Function::new_native_static(
-                Some(method.name),
-                usize::from(method.length),
-                method.native,
-                false,
-                realm,
-            ))),
-        ));
-    }
+    append_builtin_methods(&mut proto_entries, DATE_PROTOTYPE_METHODS_BEFORE_UTC, realm);
     let to_utc_string = Value::function(Function::new_native_static(
         Some("toUTCString"),
         0,
@@ -180,7 +168,7 @@ pub(crate) fn install_date(
                     1,
                     NativeFunction::DatePrototypeToPrimitive,
                     false,
-                    env.realm(),
+                    realm,
                 )),
                 false,
                 false,
@@ -189,7 +177,7 @@ pub(crate) fn install_date(
         );
     }
 
-    env.realm().initialize_constructor_prototype(
+    realm.initialize_constructor_prototype(
         crate::context::ConstructorIntrinsic::Date,
         date_prototype.clone(),
     );
@@ -201,7 +189,7 @@ pub(crate) fn install_date(
         )],
         DATE_STATIC_METHODS,
         Vec::new(),
-        env.realm(),
+        realm,
     );
 
     install_global_binding(env, global_this, "Date", Value::function(date_function));

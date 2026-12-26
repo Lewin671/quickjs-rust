@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 
-use crate::builtins::install::{BuiltinMethod, install_global_binding};
+use crate::builtins::install::{
+    BuiltinGetter, BuiltinMethod, install_global_binding, install_prototype_members,
+};
 use crate::conversion::arg;
 use crate::typed_array::codec::{self, ElementCodec};
 use crate::value::{DataViewSlots, FIXED_BACKING_HEADER_LEN};
@@ -9,18 +11,18 @@ use crate::{
     to_number_with_env,
 };
 
-const DATA_VIEW_PROTOTYPE_ACCESSORS: &[(&str, &str, NativeFunction)] = &[
-    (
+const DATA_VIEW_PROTOTYPE_ACCESSORS: &[BuiltinGetter] = &[
+    BuiltinGetter::new(
         "buffer",
         "get buffer",
         NativeFunction::DataViewPrototypeBuffer,
     ),
-    (
+    BuiltinGetter::new(
         "byteLength",
         "get byteLength",
         NativeFunction::DataViewPrototypeByteLength,
     ),
-    (
+    BuiltinGetter::new(
         "byteOffset",
         "get byteOffset",
         NativeFunction::DataViewPrototypeByteOffset,
@@ -77,7 +79,7 @@ pub(crate) fn install_data_view(
 ) {
     let realm = env.realm();
     let prototype =
-        ObjectRef::with_prototype(HashMap::new(), Some(object_prototype), realm.atoms());
+        ObjectRef::with_ordered_prototype(Vec::new(), Some(object_prototype), realm.atoms());
     let constructor = Function::new_native_constructor_with_prototype(
         "DataView",
         1,
@@ -86,49 +88,20 @@ pub(crate) fn install_data_view(
         realm,
     );
 
-    let mut proto_entries = Vec::with_capacity(
-        1 + DATA_VIEW_PROTOTYPE_ACCESSORS.len() + DATA_VIEW_PROTOTYPE_METHODS.len(),
+    install_prototype_members(
+        &prototype,
+        Some(&constructor),
+        DATA_VIEW_PROTOTYPE_ACCESSORS,
+        DATA_VIEW_PROTOTYPE_METHODS,
+        Vec::new(),
+        realm,
     );
-    proto_entries.push((
-        "constructor",
-        Property::non_enumerable(Value::function(constructor.clone())),
-    ));
-    for &(name, getter_name, native) in DATA_VIEW_PROTOTYPE_ACCESSORS {
-        proto_entries.push((
-            name,
-            Property::accessor(
-                Some(Value::function(Function::new_native_static(
-                    Some(getter_name),
-                    0,
-                    native,
-                    false,
-                    realm,
-                ))),
-                None,
-                false,
-                true,
-            ),
-        ));
-    }
-    for method in DATA_VIEW_PROTOTYPE_METHODS {
-        proto_entries.push((
-            method.name,
-            Property::non_enumerable(Value::function(Function::new_native_static(
-                Some(method.name),
-                usize::from(method.length),
-                method.native,
-                false,
-                realm,
-            ))),
-        ));
-    }
-    prototype.define_builtin_properties(proto_entries);
 
     // %DataView.prototype%[Symbol.toStringTag] is a plain data property
     // { value: "DataView", writable: false, enumerable: false, configurable: true }.
     symbol::define_well_known_to_string_tag(env, &prototype, "DataView");
 
-    env.realm().initialize_constructor_prototype(
+    realm.initialize_constructor_prototype(
         crate::context::ConstructorIntrinsic::DataView,
         prototype,
     );
@@ -333,11 +306,11 @@ fn get_view_value(
             element_size,
         )
     } else {
-        buffer
-            .with_attached_buffer_bytes(|bytes| {
-                codec::read_raw_slice(bytes, buffer_index, element_size)
-            })
-            .flatten()
+        let mut raw = None;
+        array_buffer::with_attached_bytes_cold(&buffer, &mut |bytes| {
+            raw = codec::read_raw_slice(bytes, buffer_index, element_size);
+        });
+        raw
     };
     let Some(raw) = raw else {
         return Err(RuntimeError::range_error(

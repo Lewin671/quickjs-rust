@@ -171,6 +171,11 @@ pub(crate) trait ElementSink {
     /// Whether the source is the third argument.
     const PASSES_SOURCE: bool = true;
 
+    #[inline(always)]
+    fn uses_element(&self) -> bool {
+        Self::USES_ELEMENT
+    }
+
     /// Uses the result of the callback for `index`, without running JS.
     fn accept(&mut self, index: usize, element: &mut Value, result: Value) -> Flow;
 
@@ -228,7 +233,7 @@ impl<S: ElementSink> CallbackLoop for ElementLoop<'_, '_, S> {
                 return LoopStep::Leave;
             }
         };
-        if S::USES_ELEMENT {
+        if self.sink.uses_element() {
             self.element = value.clone();
         }
         arguments.put(0, value);
@@ -344,17 +349,27 @@ impl ElementSink for IgnoreResults {
 }
 
 /// `some`, `every` and the `find` family: stops at the first result whose
-/// truth value is `wanted`. `ELEMENT` keeps the element found, not only its
-/// index.
-pub(crate) struct Search<const ELEMENT: bool> {
+/// truth value is `wanted`. `keep_element` keeps the element found, not only
+/// its index.
+pub(crate) struct Search {
     wanted: bool,
+    keep_element: bool,
     found: Option<(usize, Value)>,
 }
 
-impl<const ELEMENT: bool> Search<ELEMENT> {
-    pub(crate) fn new(wanted: bool) -> Self {
+impl Search {
+    pub(crate) fn index(wanted: bool) -> Self {
         Self {
             wanted,
+            keep_element: false,
+            found: None,
+        }
+    }
+
+    pub(crate) fn element(wanted: bool) -> Self {
+        Self {
+            wanted,
+            keep_element: true,
             found: None,
         }
     }
@@ -367,9 +382,7 @@ impl<const ELEMENT: bool> Search<ELEMENT> {
     pub(crate) fn into_index(self) -> Value {
         Value::number(self.found.map_or(-1.0, |(index, _)| index as f64))
     }
-}
 
-impl Search<true> {
     /// The element found, or `undefined`.
     pub(crate) fn into_element(self) -> Value {
         self.found
@@ -377,8 +390,13 @@ impl Search<true> {
     }
 }
 
-impl<const ELEMENT: bool> ElementSink for Search<ELEMENT> {
-    const USES_ELEMENT: bool = ELEMENT;
+impl ElementSink for Search {
+    const USES_ELEMENT: bool = false;
+
+    #[inline(always)]
+    fn uses_element(&self) -> bool {
+        self.keep_element
+    }
 
     #[inline(always)]
     fn accept(&mut self, index: usize, element: &mut Value, result: Value) -> Flow {

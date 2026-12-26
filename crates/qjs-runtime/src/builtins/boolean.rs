@@ -1,7 +1,12 @@
 use std::collections::HashMap;
 
-use crate::builtins::install::install_global_binding;
+use crate::builtins::install::{BuiltinMethod, install_global_binding, install_prototype_members};
 use crate::{Function, NativeFunction, ObjectRef, Property, RuntimeError, Value, is_truthy};
+
+const BOOLEAN_PROTOTYPE_METHODS: &[BuiltinMethod] = &[
+    BuiltinMethod::new("toString", 0, NativeFunction::BooleanPrototypeToString),
+    BuiltinMethod::new("valueOf", 0, NativeFunction::BooleanPrototypeValueOf),
+];
 
 #[cold]
 #[inline(never)]
@@ -10,9 +15,10 @@ pub(crate) fn install_boolean(
     global_this: &Value,
     object_prototype: ObjectRef,
 ) {
+    let realm = env.realm();
     let boolean_prototype =
-        ObjectRef::with_prototype(HashMap::new(), Some(object_prototype), env.realm().atoms());
-    env.realm().initialize_other_primitive_prototype(
+        ObjectRef::with_ordered_prototype(Vec::new(), Some(object_prototype), realm.atoms());
+    realm.initialize_other_primitive_prototype(
         crate::context::PrimitiveIntrinsic::Boolean,
         boolean_prototype.clone(),
     );
@@ -22,34 +28,16 @@ pub(crate) fn install_boolean(
         1,
         NativeFunction::Boolean,
         Property::fixed_non_enumerable(Value::object(boolean_prototype.clone())),
-        env.realm(),
+        realm,
     );
-    boolean_prototype.define_builtin_properties(vec![
-        (
-            "constructor",
-            Property::non_enumerable(Value::function(boolean_function.clone())),
-        ),
-        (
-            "toString",
-            Property::non_enumerable(Value::function(Function::new_native_static(
-                Some("toString"),
-                0,
-                NativeFunction::BooleanPrototypeToString,
-                false,
-                env.realm(),
-            ))),
-        ),
-        (
-            "valueOf",
-            Property::non_enumerable(Value::function(Function::new_native_static(
-                Some("valueOf"),
-                0,
-                NativeFunction::BooleanPrototypeValueOf,
-                false,
-                env.realm(),
-            ))),
-        ),
-    ]);
+    install_prototype_members(
+        &boolean_prototype,
+        Some(&boolean_function),
+        &[],
+        BOOLEAN_PROTOTYPE_METHODS,
+        Vec::new(),
+        realm,
+    );
     install_global_binding(
         env,
         global_this,

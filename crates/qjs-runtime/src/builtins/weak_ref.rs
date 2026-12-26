@@ -1,9 +1,16 @@
 use std::collections::HashMap;
 
 use crate::{
-    Function, NativeFunction, ObjectRef, Property, RuntimeError, Value,
-    builtins::install::install_global_binding, symbol, value::WeakTarget,
+    Function, NativeFunction, ObjectRef, RuntimeError, Value,
+    builtins::install::{BuiltinMethod, install_standard_constructor},
+    value::WeakTarget,
 };
+
+const WEAK_REF_PROTOTYPE_METHODS: &[BuiltinMethod] = &[BuiltinMethod::new(
+    "deref",
+    0,
+    NativeFunction::WeakRefPrototypeDeref,
+)];
 
 #[cold]
 #[inline(never)]
@@ -12,38 +19,16 @@ pub(crate) fn install_weak_ref(
     global_this: &Value,
     object_prototype: ObjectRef,
 ) {
-    let realm = env.realm();
-    let prototype =
-        ObjectRef::with_prototype(HashMap::new(), Some(object_prototype), realm.atoms());
-    prototype.set_to_string_tag("WeakRef");
-    symbol::define_well_known_to_string_tag(env, &prototype, "WeakRef");
-    let function = Function::new_native_constructor_with_prototype(
+    install_standard_constructor(
+        env,
+        global_this,
+        object_prototype,
         "WeakRef",
         1,
         NativeFunction::WeakRef,
-        Property::fixed_non_enumerable(Value::object(prototype.clone())),
-        realm,
+        crate::context::ConstructorIntrinsic::WeakRef,
+        WEAK_REF_PROTOTYPE_METHODS,
     );
-    prototype.define_builtin_properties(vec![
-        (
-            "constructor",
-            Property::non_enumerable(Value::function(function.clone())),
-        ),
-        (
-            "deref",
-            Property::non_enumerable(Value::function(Function::new_native_static(
-                Some("deref"),
-                0,
-                NativeFunction::WeakRefPrototypeDeref,
-                false,
-                realm,
-            ))),
-        ),
-    ]);
-    realm
-        .initialize_constructor_prototype(crate::context::ConstructorIntrinsic::WeakRef, prototype);
-
-    install_global_binding(env, global_this, "WeakRef", Value::function(function));
 }
 
 pub(crate) fn native_weak_ref(

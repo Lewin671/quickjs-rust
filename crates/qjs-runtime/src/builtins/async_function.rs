@@ -80,7 +80,7 @@ pub(crate) fn call_async_function(
         .bytecode
         .clone()
         .expect("async function has a bytecode body");
-    let context = ObjectRef::new(HashMap::new(), env.realm().atoms());
+    let context = ObjectRef::new_ordered(Vec::new(), env.realm().atoms());
     *context.generator_state().borrow_mut() = Some(GeneratorState::SuspendedStart(
         crate::bytecode::prepare_suspended_start(
             bytecode,

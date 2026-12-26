@@ -1,11 +1,21 @@
-use std::collections::HashMap;
-
 use crate::builtins::install::{
-    BuiltinMethod, install_function_methods_with_extras, install_global_binding,
+    BuiltinGetter, BuiltinMethod, append_builtin_getters, append_builtin_methods,
+    install_function_methods_with_extras, install_global_binding,
 };
 use crate::{
     Function, NativeFunction, ObjectRef, Property, RuntimeError, Value, to_js_string_with_env,
 };
+
+const SYMBOL_PROTOTYPE_METHODS: &[BuiltinMethod] = &[
+    BuiltinMethod::new("toString", 0, NativeFunction::SymbolPrototypeToString),
+    BuiltinMethod::new("valueOf", 0, NativeFunction::SymbolPrototypeValueOf),
+];
+
+const SYMBOL_PROTOTYPE_GETTERS: &[BuiltinGetter] = &[BuiltinGetter::new(
+    "description",
+    "get description",
+    NativeFunction::SymbolPrototypeDescription,
+)];
 
 const SYMBOL_STATIC_METHODS: &[BuiltinMethod] = &[
     BuiltinMethod::new("for", 1, NativeFunction::SymbolFor),
@@ -53,9 +63,10 @@ pub(crate) fn install_symbol(
     global_this: &Value,
     object_prototype: ObjectRef,
 ) {
+    let realm = env.realm();
     let symbol_prototype =
-        ObjectRef::with_prototype(HashMap::new(), Some(object_prototype), env.realm().atoms());
-    env.realm().initialize_other_primitive_prototype(
+        ObjectRef::with_ordered_prototype(Vec::new(), Some(object_prototype), realm.atoms());
+    realm.initialize_other_primitive_prototype(
         crate::context::PrimitiveIntrinsic::Symbol,
         symbol_prototype.clone(),
     );
@@ -66,18 +77,18 @@ pub(crate) fn install_symbol(
         0,
         NativeFunction::Symbol,
         Property::fixed_non_enumerable(Value::object(symbol_prototype.clone())),
-        env.realm(),
+        realm,
     );
-    let symbols = shared_well_known_symbols(env.realm().atoms());
+    let symbols = shared_well_known_symbols(realm.atoms());
     let well_known_entries = build_well_known_entries(WELL_KNOWN_SYMBOLS, &symbols);
     install_function_methods_with_extras(
         &symbol_function,
         well_known_entries,
         SYMBOL_STATIC_METHODS,
         Vec::new(),
-        env.realm(),
+        realm,
     );
-    env.realm().initialize_well_known_symbols(symbols.clone());
+    realm.initialize_well_known_symbols(symbols.clone());
     install_function_has_instance(env, symbols[HAS_INSTANCE_SYMBOL_INDEX].clone());
     define_to_string_tag_property(
         &symbol_prototype,
@@ -92,54 +103,21 @@ pub(crate) fn install_symbol(
                 1,
                 NativeFunction::SymbolPrototypeToPrimitive,
                 false,
-                env.realm(),
+                realm,
             )),
             false,
             false,
             true,
         ),
     );
-    symbol_prototype.define_builtin_properties(vec![
-        (
-            "constructor",
-            Property::non_enumerable(Value::function(symbol_function.clone())),
-        ),
-        (
-            "toString",
-            Property::non_enumerable(Value::function(Function::new_native_static(
-                Some("toString"),
-                0,
-                NativeFunction::SymbolPrototypeToString,
-                false,
-                env.realm(),
-            ))),
-        ),
-        (
-            "valueOf",
-            Property::non_enumerable(Value::function(Function::new_native_static(
-                Some("valueOf"),
-                0,
-                NativeFunction::SymbolPrototypeValueOf,
-                false,
-                env.realm(),
-            ))),
-        ),
-        (
-            "description",
-            Property::accessor(
-                Some(Value::function(Function::new_native_static(
-                    Some("get description"),
-                    0,
-                    NativeFunction::SymbolPrototypeDescription,
-                    false,
-                    env.realm(),
-                ))),
-                None,
-                false,
-                true,
-            ),
-        ),
-    ]);
+    let mut proto_entries = Vec::with_capacity(4);
+    proto_entries.push((
+        "constructor",
+        Property::non_enumerable(Value::function(symbol_function.clone())),
+    ));
+    append_builtin_methods(&mut proto_entries, SYMBOL_PROTOTYPE_METHODS, realm);
+    append_builtin_getters(&mut proto_entries, SYMBOL_PROTOTYPE_GETTERS, realm);
+    symbol_prototype.define_builtin_properties(proto_entries);
 
     install_global_binding(env, global_this, "Symbol", Value::function(symbol_function));
 }
@@ -267,7 +245,7 @@ pub(crate) fn is_registered_symbol(object: &ObjectRef, env: &crate::context::Con
 
 pub(crate) fn boxed_symbol(object: &ObjectRef, env: &crate::context::Context<'_>) -> Value {
     let boxed =
-        ObjectRef::with_prototype(HashMap::new(), symbol_prototype(env), env.realm().atoms());
+        ObjectRef::with_ordered_prototype(Vec::new(), symbol_prototype(env), env.realm().atoms());
     boxed.mark_symbol_boxed();
     boxed.set_symbol_slots(object.symbol_description(), Some(object.clone()));
     Value::object(boxed)
@@ -543,7 +521,7 @@ fn symbol_object(
     description: Option<crate::JsString>,
     domain: &crate::property::atom::AtomDomain,
 ) -> ObjectRef {
-    let object = ObjectRef::with_prototype(HashMap::new(), prototype, domain);
+    let object = ObjectRef::with_ordered_prototype(Vec::new(), prototype, domain);
     object.mark_symbol_primitive();
     object.set_symbol_slots(description, None);
     object
@@ -559,7 +537,7 @@ fn symbol_registry(env: &mut crate::context::Context<'_>) -> ObjectRef {
             .atoms()
             .shared_symbol_registry()
             .unwrap_or_else(|| {
-                let fresh = ObjectRef::new(HashMap::new(), env.realm().atoms());
+                let fresh = ObjectRef::new_ordered(Vec::new(), env.realm().atoms());
                 env.realm().atoms().set_shared_symbol_registry(&fresh);
                 fresh
             })

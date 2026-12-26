@@ -1,7 +1,5 @@
 //! `Iterator.zip` construction and advancement.
 
-use std::collections::HashMap;
-
 use crate::{
     ArrayRef, NativeFunction, ObjectRef, Property, PropertyKey, RuntimeError, Value, call_function,
     conversion::{arg, is_object_like},
@@ -384,8 +382,8 @@ fn zip_helper(
     result_kind: ZipResultKind,
     env: &crate::context::Context<'_>,
 ) -> ObjectRef {
-    let helper = ObjectRef::with_prototype(
-        HashMap::new(),
+    let helper = ObjectRef::with_ordered_prototype(
+        Vec::new(),
         super::iterator_helper_prototype(env),
         env.realm().atoms(),
     );
@@ -621,7 +619,7 @@ fn zip_result(
         return Value::array(ArrayRef::new(realm, values));
     }
 
-    let result = ObjectRef::with_prototype(HashMap::new(), None, domain);
+    let result = ObjectRef::with_ordered_prototype(Vec::new(), None, domain);
     for (index, value) in values.into_iter().enumerate() {
         let Some(key) = keys.get(index).cloned() else {
             continue;

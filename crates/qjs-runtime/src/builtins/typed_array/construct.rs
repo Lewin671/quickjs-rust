@@ -280,7 +280,7 @@ pub(crate) fn create_with_values(
     env: &crate::context::Context<'_>,
 ) -> ObjectRef {
     let prototype = concrete_prototype(native, env);
-    let object = ObjectRef::with_prototype(HashMap::new(), prototype, env.realm().atoms());
+    let object = ObjectRef::with_ordered_prototype(Vec::new(), prototype, env.realm().atoms());
     let length = values.len();
     let buffer = array_buffer_for(length * bytes_per_element(native), env);
     install_view(&object, native, buffer, 0, length, false, values);
@@ -294,7 +294,7 @@ pub(crate) fn create_uint8_from_bytes(
     env: &crate::context::Context<'_>,
 ) -> ObjectRef {
     let prototype = concrete_prototype(NativeFunction::Uint8Array, env);
-    let object = ObjectRef::with_prototype(HashMap::new(), prototype, env.realm().atoms());
+    let object = ObjectRef::with_ordered_prototype(Vec::new(), prototype, env.realm().atoms());
     let buffer = array_buffer_for(bytes.len(), env);
     install_view_slots(
         &object,

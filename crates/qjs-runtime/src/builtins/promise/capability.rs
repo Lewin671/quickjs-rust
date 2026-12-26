@@ -8,7 +8,6 @@
 //! resolve/reject arguments it is called with.
 
 use crate::function::NativeCaptures;
-use std::collections::HashMap;
 
 use crate::{
     Function, NativeFunction, ObjectRef, RuntimeError, Value, call_function, construct_function,
@@ -58,7 +57,7 @@ pub(crate) fn new_promise_capability(
 
     // Generic path: the executor stashes resolve/reject into a shared record
     // object that we read after Construct(C, «executor»).
-    let record = ObjectRef::new(HashMap::new(), env.realm().atoms());
+    let record = ObjectRef::new_ordered(Vec::new(), env.realm().atoms());
     let mut executor = Function::new_native(
         None,
         2,

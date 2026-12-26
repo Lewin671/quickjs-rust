@@ -3,8 +3,6 @@
 //! `IteratorClose` variants (swallowing for a normal completion, preserving the
 //! pending error for an abrupt one).
 
-use std::collections::HashMap;
-
 use crate::{
     ObjectRef, Property, RuntimeError, Value, call_function_slice, conversion::is_object_like,
     is_truthy, object_prototype, property_value,
@@ -18,7 +16,7 @@ pub(crate) fn create_iter_result_object(
     env: &crate::context::Context<'_>,
 ) -> Value {
     let object =
-        ObjectRef::with_prototype(HashMap::new(), object_prototype(env), env.realm().atoms());
+        ObjectRef::with_ordered_prototype(Vec::new(), object_prototype(env), env.realm().atoms());
     object.define_property("value".to_owned(), Property::enumerable(value));
     object.define_property(
         "done".to_owned(),

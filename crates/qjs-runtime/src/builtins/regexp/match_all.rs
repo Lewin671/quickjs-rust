@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use crate::conversion::arg;
 use crate::{
     JsString, ObjectRef, RuntimeError, Value, construct_function, property_value,
@@ -41,7 +39,7 @@ pub(crate) fn native_regexp_prototype_match_all(
         env,
         crate::iterator::BuiltinIteratorKind::RegExpString,
     );
-    let iterator = ObjectRef::with_prototype(HashMap::new(), prototype, env.realm().atoms());
+    let iterator = ObjectRef::with_ordered_prototype(Vec::new(), prototype, env.realm().atoms());
     iterator.set_regexp_string_iterator_slots(RegExpStringIteratorSlots {
         regexp: matcher,
         string: input,

@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use crate::conversion::arg;
 use crate::{
     ArrayRef, ObjectRef, Property, PropertyKey, RuntimeError, Value,
@@ -18,7 +16,7 @@ pub(crate) fn native_object_group_by(
         ));
     }
 
-    let result = ObjectRef::with_prototype(HashMap::new(), None, env.realm().atoms());
+    let result = ObjectRef::with_ordered_prototype(Vec::new(), None, env.realm().atoms());
     for (index, value) in iterable_values_with_env(items, "Object.groupBy", env)?
         .into_iter()
         .enumerate()

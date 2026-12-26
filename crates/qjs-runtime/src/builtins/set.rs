@@ -1,9 +1,7 @@
-use std::collections::HashMap;
-
 use crate::{
     ArrayRef, Function, NativeFunction, ObjectRef, Property, RuntimeError, SetRef, Value,
     array::for_each_iterable_value_with_env,
-    builtins::install::{BuiltinMethod, install_global_binding},
+    builtins::install::{BuiltinMethod, append_builtin_methods, install_global_binding},
     bytecode::{CallbackArguments, CallbackLoop, CallbackTarget, LoopStep, run_callback_loop},
     call_function,
     conversion::arg,
@@ -50,7 +48,7 @@ pub(crate) fn install_set(
 ) {
     let realm = env.realm();
     let set_prototype =
-        ObjectRef::with_prototype(HashMap::new(), Some(object_prototype), realm.atoms());
+        ObjectRef::with_ordered_prototype(Vec::new(), Some(object_prototype), realm.atoms());
     set_prototype.set_to_string_tag("Set");
     symbol::define_well_known_to_string_tag(env, &set_prototype, "Set");
     let set_function = Function::new_native_constructor_with_prototype(
@@ -89,31 +87,9 @@ pub(crate) fn install_set(
             true,
         ),
     ));
-    for method in SET_PROTOTYPE_METHODS_HEAD {
-        proto_entries.push((
-            method.name,
-            Property::non_enumerable(Value::function(Function::new_native_static(
-                Some(method.name),
-                usize::from(method.length),
-                method.native,
-                false,
-                realm,
-            ))),
-        ));
-    }
+    append_builtin_methods(&mut proto_entries, SET_PROTOTYPE_METHODS_HEAD, realm);
     proto_entries.push(("keys", Property::non_enumerable(values_function.clone())));
-    for method in SET_PROTOTYPE_METHODS_TAIL {
-        proto_entries.push((
-            method.name,
-            Property::non_enumerable(Value::function(Function::new_native_static(
-                Some(method.name),
-                usize::from(method.length),
-                method.native,
-                false,
-                realm,
-            ))),
-        ));
-    }
+    append_builtin_methods(&mut proto_entries, SET_PROTOTYPE_METHODS_TAIL, realm);
     proto_entries.push(("values", Property::non_enumerable(values_function)));
     set_prototype.define_builtin_properties(proto_entries);
     symbol::define_well_known_iterator_alias(env, &set_prototype, "values");
@@ -492,7 +468,7 @@ fn set_iterator(
     let set = this_set(this_value)?;
     let prototype =
         crate::iterator::builtin_iterator_prototype(env, crate::iterator::BuiltinIteratorKind::Set);
-    let iterator = ObjectRef::with_prototype(HashMap::new(), prototype, env.realm().atoms());
+    let iterator = ObjectRef::with_ordered_prototype(Vec::new(), prototype, env.realm().atoms());
     iterator.set_set_iterator_slots(SetIteratorSlots {
         set,
         next_index: 0,

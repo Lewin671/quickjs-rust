@@ -1,6 +1,6 @@
 //! JSON parsing and reviver source records; parse-local schema reuse has no callbacks.
 mod objects;
-use std::{collections::HashMap, rc::Rc};
+use std::rc::Rc;
 
 use crate::value::{JsStringBuilder, OrderedDataPropertyBuilder, StringUnits};
 use crate::{
@@ -208,7 +208,7 @@ fn empty_node(value: Value) -> JsonNode {
 
 fn reviver_context(node: &JsonNode, env: &crate::context::Context<'_>) -> Value {
     let context =
-        ObjectRef::with_prototype(HashMap::new(), object_prototype(env), env.realm().atoms());
+        ObjectRef::with_ordered_prototype(Vec::new(), object_prototype(env), env.realm().atoms());
     if let Some(source) = &node.source {
         context.define_property(
             "source".to_owned(),
@@ -748,6 +748,8 @@ impl<'a> JsonParser<'a> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use super::*;
     use crate::function::new_realm;
 

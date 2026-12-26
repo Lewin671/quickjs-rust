@@ -55,10 +55,11 @@ pub(crate) fn install_promise(
     global_this: &Value,
     object_prototype: ObjectRef,
 ) {
-    let promise_prototype = ObjectRef::with_prototype(
-        HashMap::new(),
+    let realm = env.realm();
+    let promise_prototype = ObjectRef::with_ordered_prototype(
+        Vec::new(),
         Some(object_prototype.clone()),
-        env.realm().atoms(),
+        realm.atoms(),
     );
     promise_prototype.set_to_string_tag("Promise");
     symbol::define_well_known_to_string_tag(env, &promise_prototype, "Promise");
@@ -67,7 +68,7 @@ pub(crate) fn install_promise(
         1,
         NativeFunction::Promise,
         Property::fixed_non_enumerable(Value::object(promise_prototype.clone())),
-        env.realm(),
+        realm,
     );
 
     let mut proto_entries = Vec::with_capacity(1 + PROMISE_PROTOTYPE_METHODS.len());
@@ -77,7 +78,7 @@ pub(crate) fn install_promise(
     ));
     append_promise_methods(
         &mut proto_entries,
-        env.realm(),
+        realm,
         PROMISE_PROTOTYPE_METHODS,
         &promise_prototype,
         None,
@@ -88,7 +89,7 @@ pub(crate) fn install_promise(
     let mut static_entries = Vec::with_capacity(PROMISE_STATIC_METHODS.len());
     append_promise_methods(
         &mut static_entries,
-        env.realm(),
+        realm,
         PROMISE_STATIC_METHODS,
         &promise_prototype,
         Some(&object_prototype),
@@ -99,11 +100,11 @@ pub(crate) fn install_promise(
     // promises (e.g. `await`, `import(...)`, `SpeciesConstructor`) keep using
     // the realm intrinsics even after `globalThis.Promise` is reassigned or
     // deleted.
-    env.realm().initialize_constructor_prototype(
+    realm.initialize_constructor_prototype(
         crate::context::ConstructorIntrinsic::Promise,
         promise_prototype,
     );
-    env.realm().initialize_intrinsic_constructor(
+    realm.initialize_intrinsic_constructor(
         crate::context::IntrinsicConstructor::Promise,
         promise_function.clone(),
     );
@@ -480,7 +481,7 @@ pub(crate) fn new_pending_promise(env: &crate::context::Context<'_>) -> ObjectRe
 
 pub(crate) fn new_pending_promise_in_realm(realm: &crate::function::Realm) -> ObjectRef {
     let prototype = realm.constructor_prototype(crate::context::ConstructorIntrinsic::Promise);
-    let promise = ObjectRef::with_prototype(HashMap::new(), prototype, realm.atoms());
+    let promise = ObjectRef::with_ordered_prototype(Vec::new(), prototype, realm.atoms());
     initialize_promise(&promise);
     promise
 }
@@ -771,7 +772,7 @@ fn resolving_function_pair(
     promise: Value,
     domain: &crate::property::atom::AtomDomain,
 ) -> (Value, Value) {
-    let already_resolved = ObjectRef::new(HashMap::new(), domain);
+    let already_resolved = ObjectRef::new_ordered(Vec::new(), domain);
     let mut resolve = Function::new_native(
         None,
         1,

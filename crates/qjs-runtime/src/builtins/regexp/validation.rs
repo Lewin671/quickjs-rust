@@ -818,7 +818,7 @@ fn validate_unicode_escape(
             .copied()
             .filter(|&cp| is_ascii_alphabetic(cp))
             .map(|_| index + 3)
-            .ok_or_else(|| invalid_pattern()),
+            .ok_or_else(invalid_pattern),
         Some(0x0078) => {
             if pattern
                 .get(index + 2)

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use crate::{
-    Function, NativeFunction, ObjectRef, RuntimeError, Value, symbol,
+    Function, NativeFunction, ObjectRef, RuntimeError, Value,
     value::WeakTarget,
     weak_map::{
         WeakCollectionKind, construct_weak_collection, incompatible_weak_receiver,
@@ -73,46 +73,15 @@ pub(crate) fn install_weak_set(
     global_this: &Value,
     object_prototype: ObjectRef,
 ) {
-    let realm = env.realm();
-    let weak_set_prototype =
-        ObjectRef::with_prototype(HashMap::new(), Some(object_prototype), realm.atoms());
-    weak_set_prototype.set_to_string_tag("WeakSet");
-    symbol::define_well_known_to_string_tag(env, &weak_set_prototype, "WeakSet");
-    let weak_set_function = Function::new_native_constructor_with_prototype(
+    crate::builtins::install::install_standard_constructor(
+        env,
+        global_this,
+        object_prototype,
         "WeakSet",
         0,
         NativeFunction::WeakSet,
-        crate::Property::fixed_non_enumerable(Value::object(weak_set_prototype.clone())),
-        realm,
-    );
-    let mut proto_entries = Vec::with_capacity(WEAK_SET_PROTOTYPE_METHODS.len() + 1);
-    proto_entries.push((
-        "constructor",
-        crate::Property::non_enumerable(Value::function(weak_set_function.clone())),
-    ));
-    for method in WEAK_SET_PROTOTYPE_METHODS {
-        proto_entries.push((
-            method.name,
-            crate::Property::non_enumerable(Value::function(Function::new_native_static(
-                Some(method.name),
-                usize::from(method.length),
-                method.native,
-                false,
-                realm,
-            ))),
-        ));
-    }
-    weak_set_prototype.define_builtin_properties(proto_entries);
-    realm.initialize_constructor_prototype(
         crate::context::ConstructorIntrinsic::WeakSet,
-        weak_set_prototype,
-    );
-
-    crate::builtins::install::install_global_binding(
-        env,
-        global_this,
-        "WeakSet",
-        Value::function(weak_set_function),
+        WEAK_SET_PROTOTYPE_METHODS,
     );
 }
 

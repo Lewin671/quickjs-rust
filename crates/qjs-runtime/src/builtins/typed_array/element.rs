@@ -239,16 +239,14 @@ fn read_fixed_other_value_cold(
 fn read_index_value_slow(slots: &TypedArraySlots, index: usize) -> Value {
     let native = slots.native;
     let shift = slots.kind.shift();
-    slots
-        .buffer_ref()
-        .with_attached_buffer_bytes(|bytes| {
-            if index >= slots.effective_length(bytes.len(), shift) {
-                return Value::undefined();
-            }
+    let mut out = Value::undefined();
+    array_buffer::with_attached_bytes_cold(slots.buffer_ref(), &mut |bytes| {
+        if index < slots.effective_length(bytes.len(), shift) {
             let byte_index = slots.byte_offset + (index << shift);
-            read_element(native, bytes, byte_index)
-        })
-        .unwrap_or_else(Value::undefined)
+            out = read_element(native, bytes, byte_index);
+        }
+    });
+    out
 }
 
 /// Safe, zero-RefCell TypedArray element read fast path for fixed-length
@@ -587,7 +585,7 @@ fn try_set_integer_indexed_primitive_element_slow(
         return array_buffer::is_immutable(buffer).then_some(false);
     };
     let shift = slots.kind.shift();
-    let written = buffer.with_attached_mutable_buffer_bytes(|bytes| {
+    let written = array_buffer::with_attached_mutable_bytes_cold(buffer, &mut |bytes| {
         if index < slots.effective_length(bytes.len(), shift) {
             let byte_index = slots.byte_offset + (index << shift);
             write_coerced_number_element(native, bytes, byte_index, number);
@@ -615,7 +613,7 @@ fn try_set_integer_indexed_bigint_primitive(
     };
     let raw = codec::encode_bigint_le(big);
     let shift = slots.kind.shift();
-    let written = buffer.with_attached_mutable_buffer_bytes(|bytes| {
+    let written = array_buffer::with_attached_mutable_bytes_cold(buffer, &mut |bytes| {
         if index < slots.effective_length(bytes.len(), shift) {
             let byte_index = slots.byte_offset + (index << shift);
             codec::write_raw_slice(bytes, byte_index, &raw, 8);
@@ -828,10 +826,10 @@ pub(crate) fn read_view_elements(object: &ObjectRef, start: usize, count: usize)
             .collect();
     }
     let shift = slots.kind.shift();
-    slots
-        .buffer_ref()
-        .with_attached_buffer_bytes(|bytes| {
-            let length = slots.effective_length(bytes.len(), shift);
+    let mut result = None;
+    array_buffer::with_attached_bytes_cold(slots.buffer_ref(), &mut |bytes| {
+        let length = slots.effective_length(bytes.len(), shift);
+        result = Some(
             (0..count)
                 .map(|offset| {
                     let index = start + offset;
@@ -845,9 +843,10 @@ pub(crate) fn read_view_elements(object: &ObjectRef, start: usize, count: usize)
                         codec.zero_value()
                     }
                 })
-                .collect()
-        })
-        .unwrap_or_else(|| std::iter::repeat_n(codec.zero_value(), count).collect())
+                .collect(),
+        );
+    });
+    result.unwrap_or_else(|| std::iter::repeat_n(codec.zero_value(), count).collect())
 }
 
 /// Writes the already-coerced `values` slice into the contiguous element range
@@ -880,23 +879,16 @@ pub(crate) fn set_view_elements(object: &ObjectRef, start: usize, values: &[Valu
     }
     let codec = ElementCodec::from_typed_array_kind(slots.kind);
     let shift = slots.kind.shift();
-    let _ = slots
-        .buffer_ref()
-        .with_attached_mutable_buffer_bytes(|bytes| {
-            let length = slots.effective_length(bytes.len(), shift);
-            for (offset, value) in values.iter().enumerate() {
-                let index = start + offset;
-                if index >= length {
-                    break;
-                }
-                codec::write_slice_element(
-                    codec,
-                    bytes,
-                    slots.byte_offset + (index << shift),
-                    value,
-                );
+    array_buffer::with_attached_mutable_bytes_cold(slots.buffer_ref(), &mut |bytes| {
+        let length = slots.effective_length(bytes.len(), shift);
+        for (offset, value) in values.iter().enumerate() {
+            let index = start + offset;
+            if index >= length {
+                break;
             }
-        });
+            codec::write_slice_element(codec, bytes, slots.byte_offset + (index << shift), value);
+        }
+    });
 }
 
 /// Fills `count` contiguous elements starting at `start` with one pre-coerced
@@ -926,16 +918,14 @@ pub(crate) fn fill_view_elements(object: &ObjectRef, start: usize, count: usize,
         }
         return;
     }
-    let _ = slots
-        .buffer_ref()
-        .with_attached_mutable_buffer_bytes(|bytes| {
-            let end = start
-                .saturating_add(count)
-                .min(slots.effective_length(bytes.len(), shift));
-            for index in start..end {
-                codec::write_raw_slice(bytes, slots.byte_offset + (index << shift), &raw, size);
-            }
-        });
+    array_buffer::with_attached_mutable_bytes_cold(slots.buffer_ref(), &mut |bytes| {
+        let end = start
+            .saturating_add(count)
+            .min(slots.effective_length(bytes.len(), shift));
+        for index in start..end {
+            codec::write_raw_slice(bytes, slots.byte_offset + (index << shift), &raw, size);
+        }
+    });
 }
 
 /// Writes one pre-coerced `value` at element `index` of a typed-array view.
@@ -961,14 +951,12 @@ pub(crate) fn set_view_element(object: &ObjectRef, index: usize, value: &Value) 
     }
     let native = slots.native;
     let shift = slots.kind.shift();
-    let _ = slots
-        .buffer_ref()
-        .with_attached_mutable_buffer_bytes(|bytes| {
-            if index < slots.effective_length(bytes.len(), shift) {
-                let byte_index = slots.byte_offset + (index << shift);
-                write_element(native, bytes, byte_index, value);
-            }
-        });
+    array_buffer::with_attached_mutable_bytes_cold(slots.buffer_ref(), &mut |bytes| {
+        if index < slots.effective_length(bytes.len(), shift) {
+            let byte_index = slots.byte_offset + (index << shift);
+            write_element(native, bytes, byte_index, value);
+        }
+    });
 }
 
 /// Reads `length` raw bytes directly from a `Uint8Array` view without boxing
@@ -994,18 +982,15 @@ pub(crate) fn read_uint8_view_bytes(object: &ObjectRef, length: usize) -> Vec<u8
         }
         return out;
     }
-    slots
-        .buffer_ref()
-        .with_attached_buffer_bytes(|bytes| {
-            let available = length.min(slots.effective_length(bytes.len(), 0));
-            let mut out = vec![0; length];
-            let base = slots.byte_offset;
-            if let Some(slice) = bytes.get(base..base + available) {
-                out[..available].copy_from_slice(slice);
-            }
-            out
-        })
-        .unwrap_or_else(|| vec![0; length])
+    let mut out = vec![0; length];
+    array_buffer::with_attached_bytes_cold(slots.buffer_ref(), &mut |bytes| {
+        let available = length.min(slots.effective_length(bytes.len(), 0));
+        let base = slots.byte_offset;
+        if let Some(slice) = bytes.get(base..base + available) {
+            out[..available].copy_from_slice(slice);
+        }
+    });
+    out
 }
 
 /// Writes raw bytes directly into a `Uint8Array` view starting at index `0`
@@ -1029,15 +1014,13 @@ pub(crate) fn write_uint8_view_bytes(object: &ObjectRef, src: &[u8]) {
         }
         return;
     }
-    let _ = slots
-        .buffer_ref()
-        .with_attached_mutable_buffer_bytes(|bytes| {
-            let count = src.len().min(slots.effective_length(bytes.len(), 0));
-            let base = slots.byte_offset;
-            if let Some(dst) = bytes.get_mut(base..base + count) {
-                dst.copy_from_slice(&src[..count]);
-            }
-        });
+    array_buffer::with_attached_mutable_bytes_cold(slots.buffer_ref(), &mut |bytes| {
+        let count = src.len().min(slots.effective_length(bytes.len(), 0));
+        let base = slots.byte_offset;
+        if let Some(dst) = bytes.get_mut(base..base + count) {
+            dst.copy_from_slice(&src[..count]);
+        }
+    });
 }
 
 #[cfg(test)]

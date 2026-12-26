@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use crate::{
     ArrayRef, ObjectRef, RuntimeError, Value,
     function::NativeFunction,
@@ -146,7 +144,7 @@ fn array_iterator_from_receiver(
         env,
         crate::iterator::BuiltinIteratorKind::Array,
     );
-    let iterator = ObjectRef::with_prototype(HashMap::new(), prototype, env.realm().atoms());
+    let iterator = ObjectRef::with_ordered_prototype(Vec::new(), prototype, env.realm().atoms());
     iterator.set_array_iterator_slots(ArrayIteratorSlots {
         target: receiver,
         next_index: 0,

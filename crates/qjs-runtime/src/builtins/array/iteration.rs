@@ -355,7 +355,7 @@ pub(crate) fn native_array_prototype_find(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let iteration = prepare_array_iteration(&SPEC_FIND, this_value, argument_values, env)?;
-    let mut search = Search::<true>::new(true);
+    let mut search = Search::element(true);
     visit(
         &iteration,
         ElementOrder::Forward,
@@ -372,7 +372,7 @@ pub(crate) fn native_array_prototype_find_last(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let iteration = prepare_array_iteration(&SPEC_FIND_LAST, this_value, argument_values, env)?;
-    let mut search = Search::<true>::new(true);
+    let mut search = Search::element(true);
     visit(
         &iteration,
         ElementOrder::Reverse,
@@ -390,7 +390,7 @@ pub(crate) fn native_array_prototype_find_last_index(
 ) -> Result<Value, RuntimeError> {
     let iteration =
         prepare_array_iteration(&SPEC_FIND_LAST_INDEX, this_value, argument_values, env)?;
-    let mut search = Search::<false>::new(true);
+    let mut search = Search::index(true);
     visit(
         &iteration,
         ElementOrder::Reverse,
@@ -407,7 +407,7 @@ pub(crate) fn native_array_prototype_find_index(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let iteration = prepare_array_iteration(&SPEC_FIND_INDEX, this_value, argument_values, env)?;
-    let mut search = Search::<false>::new(true);
+    let mut search = Search::index(true);
     visit(
         &iteration,
         ElementOrder::Forward,
@@ -434,7 +434,7 @@ pub(crate) fn native_array_prototype_some(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let iteration = prepare_array_iteration(&SPEC_SOME, this_value, argument_values, env)?;
-    let mut search = Search::<false>::new(true);
+    let mut search = Search::index(true);
     visit_present(&iteration, &mut search, env)?;
     Ok(Value::boolean(search.is_found()))
 }
@@ -445,7 +445,7 @@ pub(crate) fn native_array_prototype_every(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let iteration = prepare_array_iteration(&SPEC_EVERY, this_value, argument_values, env)?;
-    let mut search = Search::<false>::new(false);
+    let mut search = Search::index(false);
     visit_present(&iteration, &mut search, env)?;
     Ok(Value::boolean(!search.is_found()))
 }

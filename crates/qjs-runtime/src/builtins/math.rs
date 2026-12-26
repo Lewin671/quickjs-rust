@@ -1,5 +1,4 @@
 use std::{
-    collections::HashMap,
     sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -66,7 +65,7 @@ pub(crate) fn install_math(
     object_prototype: ObjectRef,
 ) {
     let math_object =
-        ObjectRef::with_prototype(HashMap::new(), Some(object_prototype), env.realm().atoms());
+        ObjectRef::with_ordered_prototype(Vec::new(), Some(object_prototype), env.realm().atoms());
     math_object.set_to_string_tag("Math");
     symbol::define_well_known_to_string_tag(env, &math_object, "Math");
     install_object_props(&math_object, MATH_PROPS, Vec::new(), env.realm());

@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use crate::builtins::install::{
     BuiltinMethod, install_function_methods_with_extras, install_global_binding,
 };
@@ -86,17 +84,17 @@ pub(crate) fn install_array(
     global_this: &Value,
     object_prototype: ObjectRef,
 ) {
+    let realm = env.realm();
     let array_prototype =
-        ObjectRef::with_prototype(HashMap::new(), Some(object_prototype), env.realm().atoms());
+        ObjectRef::with_ordered_prototype(Vec::new(), Some(object_prototype), realm.atoms());
     array_prototype.mark_array_prototype_exotic();
-    env.realm()
-        .initialize_array_prototype(array_prototype.clone());
+    realm.initialize_array_prototype(array_prototype.clone());
     let array_function = Function::new_native_constructor_with_prototype(
         "Array",
         1,
         NativeFunction::Array,
         Property::fixed_non_enumerable(Value::object(array_prototype.clone())),
-        env.realm(),
+        realm,
     );
 
     let mut proto_entries = Vec::with_capacity(2 + ARRAY_PROTOTYPE_METHODS.len());
@@ -115,7 +113,7 @@ pub(crate) fn install_array(
             usize::from(method.length),
             method.native,
             false,
-            env.realm(),
+            realm,
         );
         if method.native == NativeFunction::ArrayPrototypeValues {
             values_fn = Some(function.clone());
@@ -136,7 +134,7 @@ pub(crate) fn install_array(
                 Property::non_enumerable(Value::function(values_fn.clone())),
             );
         }
-        env.realm().initialize_array_proto_values(values_fn);
+        realm.initialize_array_proto_values(values_fn);
     }
     define_array_unscopables(env, &array_prototype);
 
@@ -146,10 +144,10 @@ pub(crate) fn install_array(
         Vec::new(),
         ARRAY_STATIC_METHODS,
         Vec::new(),
-        env.realm(),
+        realm,
     );
 
-    env.realm().initialize_intrinsic_constructor(
+    realm.initialize_intrinsic_constructor(
         crate::context::IntrinsicConstructor::Array,
         array_function.clone(),
     );
@@ -161,8 +159,7 @@ pub(crate) fn install_array(
             .enter_prototype_mode()
             .and_then(|state| state.token()),
     ) {
-        env.realm()
-            .initialize_array_species_pristine(proto_dep, ctor_dep);
+        realm.initialize_array_species_pristine(proto_dep, ctor_dep);
     }
     install_global_binding(env, global_this, "Array", Value::function(array_function));
 }
@@ -174,7 +171,7 @@ fn define_array_unscopables(env: &crate::context::Context<'_>, prototype: &Objec
         return;
     };
 
-    let unscopables = ObjectRef::new(HashMap::new(), env.realm().atoms());
+    let unscopables = ObjectRef::new_ordered(Vec::new(), env.realm().atoms());
     let entries = build_unscopables_entries(ARRAY_UNSCOPABLES);
     unscopables.define_builtin_properties(entries);
 

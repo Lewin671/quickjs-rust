@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use crate::builtins::install::{BuiltinMethod, install_global_binding, install_object_methods};
 use crate::{NativeFunction, ObjectRef, Value};
 
@@ -35,7 +33,7 @@ pub(crate) fn install_reflect(
     object_prototype: ObjectRef,
 ) {
     let reflect_object =
-        ObjectRef::with_prototype(HashMap::new(), Some(object_prototype), env.realm().atoms());
+        ObjectRef::with_ordered_prototype(Vec::new(), Some(object_prototype), env.realm().atoms());
     install_object_methods(&reflect_object, REFLECT_METHODS, env.realm());
     reflect_object.set_to_string_tag("Reflect");
     crate::symbol::define_well_known_to_string_tag(env, &reflect_object, "Reflect");

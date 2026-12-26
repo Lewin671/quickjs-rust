@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use crate::builtins::install::{
     BuiltinMethod, install_function_methods_with_extras, install_global_binding,
 };
@@ -89,17 +87,17 @@ pub(crate) fn install_string(
     global_this: &Value,
     object_prototype: ObjectRef,
 ) {
+    let realm = env.realm();
     let string_prototype =
-        ObjectRef::with_prototype(HashMap::new(), Some(object_prototype), env.realm().atoms());
-    env.realm()
-        .initialize_string_prototype(string_prototype.clone());
+        ObjectRef::with_ordered_prototype(Vec::new(), Some(object_prototype), realm.atoms());
+    realm.initialize_string_prototype(string_prototype.clone());
     super::constructor::define_string_data(&string_prototype, &crate::JsString::from(""), env);
     let string_function = Function::new_native_constructor_with_prototype(
         "String",
         1,
         NativeFunction::String,
         Property::fixed_non_enumerable(Value::object(string_prototype.clone())),
-        env.realm(),
+        realm,
     );
 
     let mut proto_entries = Vec::with_capacity(3 + STRING_PROTOTYPE_METHODS.len());
@@ -115,7 +113,7 @@ pub(crate) fn install_string(
             usize::from(method.length),
             method.native,
             false,
-            env.realm(),
+            realm,
         ));
         if method.native == NativeFunction::StringPrototypeTrimStart {
             trim_start = Some(value.clone());
@@ -137,7 +135,7 @@ pub(crate) fn install_string(
         Vec::new(),
         STRING_STATIC_METHODS,
         Vec::new(),
-        env.realm(),
+        realm,
     );
     install_global_binding(env, global_this, "String", Value::function(string_function));
 }

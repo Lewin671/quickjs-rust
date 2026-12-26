@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use crate::{JsString, ObjectRef, RuntimeError, Value, value::StringIteratorSlots};
 
 pub(crate) fn native_string_prototype_iterator(
@@ -11,7 +9,7 @@ pub(crate) fn native_string_prototype_iterator(
         env,
         crate::iterator::BuiltinIteratorKind::String,
     );
-    let iterator = ObjectRef::with_prototype(HashMap::new(), prototype, env.realm().atoms());
+    let iterator = ObjectRef::with_ordered_prototype(Vec::new(), prototype, env.realm().atoms());
     iterator.set_string_iterator_slots(StringIteratorSlots {
         string: source,
         next_index: 0,

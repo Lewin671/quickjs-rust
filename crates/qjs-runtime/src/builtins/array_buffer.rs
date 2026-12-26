@@ -2,7 +2,8 @@ use std::cell::RefMut;
 use std::collections::HashMap;
 
 use crate::builtins::install::{
-    BuiltinMethod, install_function_methods_with_extras, install_global_binding,
+    BuiltinGetter, BuiltinMethod, install_function_methods_with_extras, install_global_binding,
+    install_prototype_members,
 };
 use crate::conversion::arg;
 use crate::property::is_object_value;
@@ -35,28 +36,28 @@ pub(crate) use shared::{
 const MAX_ARRAY_BUFFER_LENGTH: usize = 1_000_000;
 const MAX_SAFE_INTEGER_LENGTH: usize = 9_007_199_254_740_991;
 
-const ARRAY_BUFFER_PROTOTYPE_ACCESSORS: &[(&str, &str, NativeFunction)] = &[
-    (
+const ARRAY_BUFFER_PROTOTYPE_ACCESSORS: &[BuiltinGetter] = &[
+    BuiltinGetter::new(
         "byteLength",
         "get byteLength",
         NativeFunction::ArrayBufferPrototypeByteLength,
     ),
-    (
+    BuiltinGetter::new(
         "maxByteLength",
         "get maxByteLength",
         NativeFunction::ArrayBufferPrototypeMaxByteLength,
     ),
-    (
+    BuiltinGetter::new(
         "resizable",
         "get resizable",
         NativeFunction::ArrayBufferPrototypeResizable,
     ),
-    (
+    BuiltinGetter::new(
         "detached",
         "get detached",
         NativeFunction::ArrayBufferPrototypeDetached,
     ),
-    (
+    BuiltinGetter::new(
         "immutable",
         "get immutable",
         NativeFunction::ArrayBufferPrototypeImmutable,
@@ -99,11 +100,10 @@ pub(crate) fn install_array_buffer(
 ) {
     let realm = env.realm();
     let array_buffer_prototype =
-        ObjectRef::with_prototype(HashMap::new(), Some(object_prototype), realm.atoms());
+        ObjectRef::with_ordered_prototype(Vec::new(), Some(object_prototype), realm.atoms());
     array_buffer_prototype.set_to_string_tag("ArrayBuffer");
     symbol::define_well_known_to_string_tag(env, &array_buffer_prototype, "ArrayBuffer");
 
-    let realm = env.realm();
     let array_buffer_function = Function::new_native_without_prototype(
         "ArrayBuffer",
         1,
@@ -111,43 +111,14 @@ pub(crate) fn install_array_buffer(
         realm,
     );
 
-    let mut proto_entries = Vec::with_capacity(
-        1 + ARRAY_BUFFER_PROTOTYPE_ACCESSORS.len() + ARRAY_BUFFER_PROTOTYPE_METHODS.len(),
+    install_prototype_members(
+        &array_buffer_prototype,
+        Some(&array_buffer_function),
+        ARRAY_BUFFER_PROTOTYPE_ACCESSORS,
+        ARRAY_BUFFER_PROTOTYPE_METHODS,
+        Vec::new(),
+        realm,
     );
-    proto_entries.push((
-        "constructor",
-        Property::non_enumerable(Value::function(array_buffer_function.clone())),
-    ));
-    for &(name, getter_name, native) in ARRAY_BUFFER_PROTOTYPE_ACCESSORS {
-        proto_entries.push((
-            name,
-            Property::accessor(
-                Some(Value::function(Function::new_native_static(
-                    Some(getter_name),
-                    0,
-                    native,
-                    false,
-                    realm,
-                ))),
-                None,
-                false,
-                true,
-            ),
-        ));
-    }
-    for method in ARRAY_BUFFER_PROTOTYPE_METHODS {
-        proto_entries.push((
-            method.name,
-            Property::non_enumerable(Value::function(Function::new_native_static(
-                Some(method.name),
-                usize::from(method.length),
-                method.native,
-                false,
-                realm,
-            ))),
-        ));
-    }
-    array_buffer_prototype.define_builtin_properties(proto_entries);
 
     realm.initialize_constructor_prototype(
         crate::context::ConstructorIntrinsic::ArrayBuffer,
@@ -755,6 +726,27 @@ pub(super) fn slice_index(
     } else {
         Ok(integer.min(length as f64) as usize)
     }
+}
+
+/// Single monomorphization point for slow-path (resizable / SharedArrayBuffer)
+/// read access to an attached buffer's byte slice.
+#[cold]
+#[inline(never)]
+pub(crate) fn with_attached_bytes_cold(buffer: &ObjectRef, f: &mut dyn FnMut(&[u8])) -> bool {
+    buffer
+        .with_attached_buffer_bytes(|bytes| f(bytes))
+        .is_some()
+}
+
+/// Single monomorphization point for slow-path (resizable / SharedArrayBuffer)
+/// mutable access to an attached buffer's byte slice.
+#[cold]
+#[inline(never)]
+pub(crate) fn with_attached_mutable_bytes_cold(
+    buffer: &ObjectRef,
+    f: &mut dyn FnMut(&mut [u8]),
+) -> bool {
+    buffer.with_attached_mutable_buffer_bytes(|bytes| f(bytes))
 }
 
 #[cfg(test)]

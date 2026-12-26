@@ -12,7 +12,7 @@ pub(crate) fn native_create_realm(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let atoms = env.realm().atoms().clone();
-    let global_object = ObjectRef::new(HashMap::new(), &atoms);
+    let global_object = ObjectRef::new_ordered(Vec::new(), &atoms);
     let global = Value::object(global_object.clone());
     let mut values = HashMap::new();
     values.insert(GLOBAL_THIS_BINDING.to_owned(), global.clone());
@@ -33,8 +33,8 @@ pub(crate) fn native_create_realm(
         crate::global::install_test262_host(&mut new_ctx, &global);
     }
 
-    let obj_262 = ObjectRef::with_prototype(
-        HashMap::new(),
+    let obj_262 = ObjectRef::with_ordered_prototype(
+        Vec::new(),
         new_realm.object_prototype(),
         new_realm.atoms(),
     );
@@ -52,8 +52,8 @@ pub(crate) fn native_create_realm(
     }
     #[cfg(feature = "agents")]
     if env.agent_context().is_some() {
-        let agent = ObjectRef::with_prototype(
-            HashMap::new(),
+        let agent = ObjectRef::with_ordered_prototype(
+            Vec::new(),
             new_realm.object_prototype(),
             new_realm.atoms(),
         );

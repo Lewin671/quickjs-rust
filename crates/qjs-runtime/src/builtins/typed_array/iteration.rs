@@ -341,7 +341,7 @@ pub(crate) fn native_typed_array_prototype_some(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let iteration = prepare_iteration("some", this_value, argument_values)?;
-    let mut search = Search::<false>::new(true);
+    let mut search = Search::index(true);
     visit(&iteration, ElementOrder::Forward, &mut search, env)?;
     Ok(Value::boolean(search.is_found()))
 }
@@ -352,7 +352,7 @@ pub(crate) fn native_typed_array_prototype_every(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let iteration = prepare_iteration("every", this_value, argument_values)?;
-    let mut search = Search::<false>::new(false);
+    let mut search = Search::index(false);
     visit(&iteration, ElementOrder::Forward, &mut search, env)?;
     Ok(Value::boolean(!search.is_found()))
 }
@@ -363,7 +363,7 @@ pub(crate) fn native_typed_array_prototype_find(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let iteration = prepare_iteration("find", this_value, argument_values)?;
-    let mut search = Search::<true>::new(true);
+    let mut search = Search::element(true);
     visit(&iteration, ElementOrder::Forward, &mut search, env)?;
     Ok(search.into_element())
 }
@@ -374,7 +374,7 @@ pub(crate) fn native_typed_array_prototype_find_index(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let iteration = prepare_iteration("findIndex", this_value, argument_values)?;
-    let mut search = Search::<false>::new(true);
+    let mut search = Search::index(true);
     visit(&iteration, ElementOrder::Forward, &mut search, env)?;
     Ok(search.into_index())
 }
@@ -385,7 +385,7 @@ pub(crate) fn native_typed_array_prototype_find_last(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let iteration = prepare_iteration("findLast", this_value, argument_values)?;
-    let mut search = Search::<true>::new(true);
+    let mut search = Search::element(true);
     visit(&iteration, ElementOrder::Reverse, &mut search, env)?;
     Ok(search.into_element())
 }
@@ -396,7 +396,7 @@ pub(crate) fn native_typed_array_prototype_find_last_index(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     let iteration = prepare_iteration("findLastIndex", this_value, argument_values)?;
-    let mut search = Search::<false>::new(true);
+    let mut search = Search::index(true);
     visit(&iteration, ElementOrder::Reverse, &mut search, env)?;
     Ok(search.into_index())
 }

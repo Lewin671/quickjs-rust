@@ -89,8 +89,8 @@ pub(crate) fn native_object(
         Some(crate::ValueView::BigInt(value)) => Ok(boxed_bigint(value.as_ref().clone(), env)),
         Some(crate::ValueView::Number(value)) => Ok(boxed_number(value, env)),
         Some(crate::ValueView::String(value)) => Ok(boxed_string(value, env)),
-        _ => Ok(Value::object(ObjectRef::with_prototype(
-            HashMap::new(),
+        _ => Ok(Value::object(ObjectRef::with_ordered_prototype(
+            Vec::new(),
             env.realm()
                 .object_prototype()
                 .or_else(|| function_prototype(function)),
@@ -113,8 +113,8 @@ pub(crate) fn boxed_primitive(value: Value, env: &crate::context::Context<'_>) -
 }
 
 fn boxed_bigint(value: num_bigint::BigInt, env: &crate::context::Context<'_>) -> Value {
-    let object = ObjectRef::with_prototype(
-        HashMap::new(),
+    let object = ObjectRef::with_ordered_prototype(
+        Vec::new(),
         constructor_prototype("BigInt", env),
         env.realm().atoms(),
     );
@@ -123,8 +123,8 @@ fn boxed_bigint(value: num_bigint::BigInt, env: &crate::context::Context<'_>) ->
 }
 
 fn boxed_boolean(value: bool, env: &crate::context::Context<'_>) -> Value {
-    let object = ObjectRef::with_prototype(
-        HashMap::new(),
+    let object = ObjectRef::with_ordered_prototype(
+        Vec::new(),
         constructor_prototype("Boolean", env),
         env.realm().atoms(),
     );
@@ -133,8 +133,8 @@ fn boxed_boolean(value: bool, env: &crate::context::Context<'_>) -> Value {
 }
 
 fn boxed_number(value: f64, env: &crate::context::Context<'_>) -> Value {
-    let object = ObjectRef::with_prototype(
-        HashMap::new(),
+    let object = ObjectRef::with_ordered_prototype(
+        Vec::new(),
         constructor_prototype("Number", env),
         env.realm().atoms(),
     );
@@ -143,8 +143,8 @@ fn boxed_number(value: f64, env: &crate::context::Context<'_>) -> Value {
 }
 
 fn boxed_string(value: &crate::JsString, env: &crate::context::Context<'_>) -> Value {
-    let object = ObjectRef::with_prototype(
-        HashMap::new(),
+    let object = ObjectRef::with_ordered_prototype(
+        Vec::new(),
         constructor_prototype("String", env),
         env.realm().atoms(),
     );

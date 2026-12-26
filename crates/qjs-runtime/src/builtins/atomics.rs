@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use crate::builtins::install::{BuiltinMethod, install_global_binding, install_object_methods};
 use crate::conversion::arg;
 use crate::typed_array::codec::{self, ElementCodec};
@@ -41,7 +39,7 @@ pub(crate) fn install_atomics(
     object_prototype: ObjectRef,
 ) {
     let atomics =
-        ObjectRef::with_prototype(HashMap::new(), Some(object_prototype), env.realm().atoms());
+        ObjectRef::with_ordered_prototype(Vec::new(), Some(object_prototype), env.realm().atoms());
     atomics.set_to_string_tag("Atomics");
     symbol::define_well_known_to_string_tag(env, &atomics, "Atomics");
     install_object_methods(&atomics, ATOMICS_METHODS, env.realm());

@@ -6,8 +6,6 @@
 //! it is wrapped so the helper methods become available. The wrapper's
 //! `next`/`return` forward to the underlying iterator record.
 
-use std::collections::HashMap;
-
 use crate::{
     NativeFunction, ObjectRef, PropertyKey, RuntimeError, Value, call_function,
     conversion::{arg, is_object_like},
@@ -38,7 +36,7 @@ pub(super) fn native_iterator_from(
     // Otherwise wrap it so the helpers apply.
     let next = property_value(iterator.clone(), "next", env)?;
     let wrapper =
-        ObjectRef::with_prototype(HashMap::new(), wrap_prototype(env), env.realm().atoms());
+        ObjectRef::with_ordered_prototype(Vec::new(), wrap_prototype(env), env.realm().atoms());
     wrapper.set_wrap_for_valid_iterator_slots(WrapForValidIteratorSlots { iterator, next });
     Ok(Value::object(wrapper))
 }
@@ -125,8 +123,8 @@ pub(super) fn build_wrap_prototype(
     env: &crate::context::Context<'_>,
     iterator_prototype: &ObjectRef,
 ) -> ObjectRef {
-    let prototype = ObjectRef::with_prototype(
-        HashMap::new(),
+    let prototype = ObjectRef::with_ordered_prototype(
+        Vec::new(),
         Some(iterator_prototype.clone()),
         env.realm().atoms(),
     );

@@ -1,5 +1,6 @@
 use crate::builtins::install::{
-    BuiltinMethod, install_function_methods_with_extras, install_global_binding,
+    BuiltinMethod, append_builtin_methods, install_function_methods_with_extras,
+    install_global_binding,
 };
 use crate::function::NativeCaptures;
 use std::collections::HashMap;
@@ -109,7 +110,7 @@ pub(crate) fn install_regexp(
 ) {
     let realm = env.realm();
     let regexp_prototype =
-        ObjectRef::with_prototype(HashMap::new(), Some(object_prototype), realm.atoms());
+        ObjectRef::with_ordered_prototype(Vec::new(), Some(object_prototype), realm.atoms());
     regexp_prototype.set_to_string_tag("RegExp");
 
     let regexp_function =
@@ -129,18 +130,7 @@ pub(crate) fn install_regexp(
         "constructor",
         Property::non_enumerable(Value::function(regexp_function.clone())),
     ));
-    for method in REGEXP_PROTOTYPE_METHODS {
-        proto_entries.push((
-            method.name,
-            Property::non_enumerable(Value::function(Function::new_native_static(
-                Some(method.name),
-                usize::from(method.length),
-                method.native,
-                false,
-                realm,
-            ))),
-        ));
-    }
+    append_builtin_methods(&mut proto_entries, REGEXP_PROTOTYPE_METHODS, realm);
     for &(name, getter_name, native) in REGEXP_PROTOTYPE_ACCESSORS {
         let mut getter = Function::new_native_static(Some(getter_name), 0, native, false, realm);
         getter.set_native_captures(NativeCaptures::RegExpPrototype(regexp_prototype.clone()));
@@ -191,7 +181,7 @@ pub(crate) fn install_regexp(
                     length,
                     native,
                     false,
-                    env.realm(),
+                    realm,
                 ))),
             );
         }
@@ -205,7 +195,7 @@ pub(crate) fn install_regexp(
         )],
         REGEXP_STATIC_METHODS,
         Vec::new(),
-        env.realm(),
+        realm,
     );
     symbol::define_species_accessor(env, &regexp_function);
     install_global_binding(env, global_this, "RegExp", Value::function(regexp_function));
@@ -339,7 +329,7 @@ pub(crate) fn regexp_literal_value(
     let prototype = env
         .realm()
         .constructor_prototype(crate::context::ConstructorIntrinsic::RegExp);
-    let object = ObjectRef::with_prototype(HashMap::new(), prototype, env.realm().atoms());
+    let object = ObjectRef::with_ordered_prototype(Vec::new(), prototype, env.realm().atoms());
     define_regexp_data(&object, source, flags);
     Ok(Value::object(object))
 }
@@ -1061,7 +1051,7 @@ fn regexp_indices_array(
     let groups = if group_names.is_empty() {
         Value::undefined()
     } else {
-        let object = ObjectRef::with_prototype(HashMap::new(), None, domain);
+        let object = ObjectRef::with_ordered_prototype(Vec::new(), None, domain);
         for (capture_index, name) in group_names.iter().enumerate() {
             let Some(name) = name else { continue };
             let value = index_pair_value(realm, captures.get(capture_index).copied().flatten());
@@ -1092,7 +1082,7 @@ pub(super) fn regexp_groups_object(
     if group_names.is_empty() {
         return Value::undefined();
     }
-    let groups = ObjectRef::with_prototype(HashMap::new(), None, domain);
+    let groups = ObjectRef::with_ordered_prototype(Vec::new(), None, domain);
     for (capture_index, name) in group_names.iter().enumerate() {
         let Some(name) = name else { continue };
         let value = captures

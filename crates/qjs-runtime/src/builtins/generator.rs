@@ -31,7 +31,7 @@ pub(crate) fn install_generator(
     let generator_parent =
         crate::iterator::iterator_prototype(env).unwrap_or_else(|| object_prototype.clone());
     let generator_prototype =
-        ObjectRef::with_prototype(HashMap::new(), Some(generator_parent), realm.atoms());
+        ObjectRef::with_ordered_prototype(Vec::new(), Some(generator_parent), realm.atoms());
 
     // `%GeneratorFunction.prototype%` is the [[Prototype]] every generator
     // function points at. Its own [[Prototype]] is `%Function.prototype%`, it
@@ -161,8 +161,8 @@ pub(crate) fn wire_generator_function_intrinsics(
         )));
     }
     if let Some(generator_prototype) = generator_prototype_intrinsic(env) {
-        let prototype = ObjectRef::with_prototype(
-            HashMap::new(),
+        let prototype = ObjectRef::with_ordered_prototype(
+            Vec::new(),
             Some(generator_prototype),
             env.realm().atoms(),
         );

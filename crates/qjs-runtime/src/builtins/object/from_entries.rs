@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use crate::conversion::arg;
 use crate::property::is_object_value;
 use crate::{
@@ -33,7 +31,7 @@ pub(crate) fn native_object_from_entries(
     }
 
     let result =
-        ObjectRef::with_prototype(HashMap::new(), object_prototype(env), env.realm().atoms());
+        ObjectRef::with_ordered_prototype(Vec::new(), object_prototype(env), env.realm().atoms());
 
     crate::iterator::for_each_sync_iterable_with_method(
         iterable,

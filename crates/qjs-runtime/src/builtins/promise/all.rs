@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use crate::function::{NativeCaptures, PromiseElementCaptures};
 use crate::{ArrayRef, Function, NativeFunction, ObjectRef, RuntimeError, Value, call_function};
 
@@ -41,7 +39,7 @@ impl ElementHandler for AllHandler {
         env: &mut crate::context::Context<'_>,
     ) -> Result<(Value, Value), RuntimeError> {
         reserve_element(&self.values, &self.remaining, index);
-        let already_called = ObjectRef::new(HashMap::new(), env.realm().atoms());
+        let already_called = ObjectRef::new_ordered(Vec::new(), env.realm().atoms());
         let on_fulfilled = new_element_function(
             env.realm(),
             NativeFunction::PromiseAllResolveElement,

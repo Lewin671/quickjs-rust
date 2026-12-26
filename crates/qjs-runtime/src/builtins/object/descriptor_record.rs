@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use crate::{
     ObjectRef, Property, RuntimeError, Value, has_property, is_truthy, object_prototype,
     property_value,
@@ -160,7 +158,7 @@ pub(crate) fn property_descriptor_record_object(
     env: &crate::context::Context<'_>,
 ) -> ObjectRef {
     let result =
-        ObjectRef::with_prototype(HashMap::new(), object_prototype(env), env.realm().atoms());
+        ObjectRef::with_ordered_prototype(Vec::new(), object_prototype(env), env.realm().atoms());
     if let Some(value) = &descriptor.value {
         result.define_property("value".to_owned(), Property::enumerable(value.clone()));
     }
@@ -433,7 +431,7 @@ pub(crate) fn property_descriptor_object(
     prototype: Option<ObjectRef>,
     domain: &crate::property::atom::AtomDomain,
 ) -> ObjectRef {
-    let result = ObjectRef::with_prototype(HashMap::new(), prototype, domain);
+    let result = ObjectRef::with_ordered_prototype(Vec::new(), prototype, domain);
     if property.is_accessor() {
         let enumerable = property.enumerable;
         let configurable = property.configurable;

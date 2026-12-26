@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 
-use crate::builtins::install::{BuiltinMethod, install_global_binding};
+use crate::builtins::install::{
+    BuiltinGetter, BuiltinMethod, install_global_binding, install_prototype_members,
+};
 use crate::conversion::arg;
 use crate::{
     Function, NativeFunction, ObjectRef, Property, RuntimeError, Value, construct_function, symbol,
@@ -11,18 +13,18 @@ use super::{
     species_constructor, to_index, to_index_unbounded,
 };
 
-const SHARED_ARRAY_BUFFER_ACCESSORS: &[(&str, &str, NativeFunction)] = &[
-    (
+const SHARED_ARRAY_BUFFER_ACCESSORS: &[BuiltinGetter] = &[
+    BuiltinGetter::new(
         "byteLength",
         "get byteLength",
         NativeFunction::SharedArrayBufferPrototypeByteLength,
     ),
-    (
+    BuiltinGetter::new(
         "maxByteLength",
         "get maxByteLength",
         NativeFunction::SharedArrayBufferPrototypeMaxByteLength,
     ),
-    (
+    BuiltinGetter::new(
         "growable",
         "get growable",
         NativeFunction::SharedArrayBufferPrototypeGrowable,
@@ -43,10 +45,9 @@ pub(crate) fn install_shared_array_buffer(
 ) {
     let realm = env.realm();
     let prototype =
-        ObjectRef::with_prototype(HashMap::new(), Some(object_prototype), realm.atoms());
+        ObjectRef::with_ordered_prototype(Vec::new(), Some(object_prototype), realm.atoms());
     prototype.set_to_string_tag("SharedArrayBuffer");
     symbol::define_well_known_to_string_tag(env, &prototype, "SharedArrayBuffer");
-    let realm = env.realm();
     let function = Function::new_native_constructor_with_prototype(
         "SharedArrayBuffer",
         1,
@@ -54,49 +55,20 @@ pub(crate) fn install_shared_array_buffer(
         Property::fixed_non_enumerable(Value::object(prototype.clone())),
         realm,
     );
-    let mut entries = Vec::with_capacity(
-        1 + SHARED_ARRAY_BUFFER_ACCESSORS.len() + SHARED_ARRAY_BUFFER_METHODS.len(),
+    install_prototype_members(
+        &prototype,
+        Some(&function),
+        SHARED_ARRAY_BUFFER_ACCESSORS,
+        SHARED_ARRAY_BUFFER_METHODS,
+        Vec::new(),
+        realm,
     );
-    entries.push((
-        "constructor",
-        Property::non_enumerable(Value::function(function.clone())),
-    ));
-    for &(name, getter_name, native) in SHARED_ARRAY_BUFFER_ACCESSORS {
-        entries.push((
-            name,
-            Property::accessor(
-                Some(Value::function(Function::new_native_static(
-                    Some(getter_name),
-                    0,
-                    native,
-                    false,
-                    realm,
-                ))),
-                None,
-                false,
-                true,
-            ),
-        ));
-    }
-    for method in SHARED_ARRAY_BUFFER_METHODS {
-        entries.push((
-            method.name,
-            Property::non_enumerable(Value::function(Function::new_native_static(
-                Some(method.name),
-                usize::from(method.length),
-                method.native,
-                false,
-                realm,
-            ))),
-        ));
-    }
-    prototype.define_builtin_properties(entries);
     realm.initialize_constructor_prototype(
         crate::context::ConstructorIntrinsic::SharedArrayBuffer,
         prototype,
     );
     symbol::define_species_accessor(env, &function);
-    env.realm().initialize_intrinsic_constructor(
+    realm.initialize_intrinsic_constructor(
         crate::context::IntrinsicConstructor::SharedArrayBuffer,
         function.clone(),
     );

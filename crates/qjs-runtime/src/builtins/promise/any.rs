@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use crate::{ArrayRef, Function, NativeFunction, ObjectRef, RuntimeError, Value};
 
 use super::{
@@ -49,7 +47,7 @@ impl ElementHandler for AnyHandler {
     ) -> Result<(Value, Value), RuntimeError> {
         reserve_element(&self.errors, &self.remaining, index);
 
-        let already_called = ObjectRef::new(HashMap::new(), env.realm().atoms());
+        let already_called = ObjectRef::new_ordered(Vec::new(), env.realm().atoms());
         let on_rejected = new_element_function(
             env.realm(),
             NativeFunction::PromiseAnyRejectElement,

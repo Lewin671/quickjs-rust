@@ -1,7 +1,6 @@
-use std::collections::HashMap;
-
 use crate::builtins::install::{
     BuiltinMethod, install_function_methods_with_extras, install_global_binding,
+    install_prototype_members,
 };
 use crate::{Function, NativeFunction, ObjectRef, Property, Value};
 
@@ -47,10 +46,10 @@ pub(crate) fn install_number(
     global_this: &Value,
     object_prototype: ObjectRef,
 ) {
+    let realm = env.realm();
     let number_prototype =
-        ObjectRef::with_prototype(HashMap::new(), Some(object_prototype), env.realm().atoms());
-    env.realm()
-        .initialize_number_prototype(number_prototype.clone());
+        ObjectRef::with_ordered_prototype(Vec::new(), Some(object_prototype), realm.atoms());
+    realm.initialize_number_prototype(number_prototype.clone());
     number_prototype.set_number_data(0.0);
 
     let number_function = Function::new_native_constructor_with_prototype(
@@ -58,30 +57,31 @@ pub(crate) fn install_number(
         1,
         NativeFunction::Number,
         Property::fixed_non_enumerable(Value::object(number_prototype.clone())),
-        env.realm(),
+        realm,
     );
 
-    let mut proto_entries = Vec::with_capacity(1 + NUMBER_PROTOTYPE_METHODS.len());
-    proto_entries.push((
-        "constructor",
-        Property::non_enumerable(Value::function(number_function.clone())),
-    ));
-    append_builtin_methods(&mut proto_entries, NUMBER_PROTOTYPE_METHODS, env.realm());
-    number_prototype.define_builtin_properties(proto_entries);
+    install_prototype_members(
+        &number_prototype,
+        Some(&number_function),
+        &[],
+        NUMBER_PROTOTYPE_METHODS,
+        Vec::new(),
+        realm,
+    );
 
     let parse_float_value = Value::function(Function::new_native_static(
         Some("parseFloat"),
         1,
         NativeFunction::ParseFloat,
         false,
-        env.realm(),
+        realm,
     ));
     let parse_int_value = Value::function(Function::new_native_static(
         Some("parseInt"),
         2,
         NativeFunction::ParseInt,
         false,
-        env.realm(),
+        realm,
     ));
     let constants = build_number_constants(NUMBER_CONSTANTS);
     install_function_methods_with_extras(
@@ -98,33 +98,12 @@ pub(crate) fn install_number(
                 Property::non_enumerable(parse_int_value.clone()),
             ),
         ],
-        env.realm(),
+        realm,
     );
 
     install_global_binding(env, global_this, "Number", Value::function(number_function));
     install_global_binding(env, global_this, "parseFloat", parse_float_value);
     install_global_binding(env, global_this, "parseInt", parse_int_value);
-}
-
-#[cold]
-#[inline(never)]
-fn append_builtin_methods(
-    entries: &mut Vec<(&'static str, Property)>,
-    methods: &[BuiltinMethod],
-    realm: &crate::function::Realm,
-) {
-    for method in methods {
-        entries.push((
-            method.name,
-            Property::non_enumerable(Value::function(Function::new_native_static(
-                Some(method.name),
-                usize::from(method.length),
-                method.native,
-                false,
-                realm,
-            ))),
-        ));
-    }
 }
 
 #[cold]

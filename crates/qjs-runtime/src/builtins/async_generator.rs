@@ -63,8 +63,8 @@ pub(crate) fn install_async_generator(
     object_prototype: ObjectRef,
 ) {
     let realm = env.realm();
-    let async_iterator_prototype = ObjectRef::with_prototype(
-        HashMap::new(),
+    let async_iterator_prototype = ObjectRef::with_ordered_prototype(
+        Vec::new(),
         Some(object_prototype.clone()),
         realm.atoms(),
     );
@@ -94,8 +94,8 @@ pub(crate) fn install_async_generator(
         );
     }
 
-    let async_generator_prototype = ObjectRef::with_prototype(
-        HashMap::new(),
+    let async_generator_prototype = ObjectRef::with_ordered_prototype(
+        Vec::new(),
         Some(async_iterator_prototype.clone()),
         realm.atoms(),
     );
@@ -686,8 +686,8 @@ pub(crate) fn wire_async_generator_function_intrinsics(
         let _ = function.set_internal_prototype_slot(Some(crate::Prototype::Object(prototype)));
     }
     if let Some(async_generator_prototype) = async_generator_prototype(env) {
-        let prototype = ObjectRef::with_prototype(
-            HashMap::new(),
+        let prototype = ObjectRef::with_ordered_prototype(
+            Vec::new(),
             Some(async_generator_prototype),
             env.realm().atoms(),
         );
@@ -761,7 +761,7 @@ pub(crate) fn create_async_from_sync_iterator(
 ) -> Result<Value, RuntimeError> {
     let next = property_value(sync_iterator.clone(), "next", env)?;
     let wrapper =
-        ObjectRef::with_prototype(HashMap::new(), object_prototype(env), env.realm().atoms());
+        ObjectRef::with_ordered_prototype(Vec::new(), object_prototype(env), env.realm().atoms());
     for (name, native) in [
         ("next", NativeFunction::AsyncFromSyncIteratorNext),
         ("return", NativeFunction::AsyncFromSyncIteratorReturn),

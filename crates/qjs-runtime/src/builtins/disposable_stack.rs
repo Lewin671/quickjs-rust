@@ -78,7 +78,7 @@ fn install_stack_intrinsic(
 ) {
     let realm = env.realm();
     let prototype =
-        ObjectRef::with_prototype(HashMap::new(), Some(object_prototype), realm.atoms());
+        ObjectRef::with_ordered_prototype(Vec::new(), Some(object_prototype), realm.atoms());
     prototype.set_to_string_tag(spec.name);
     symbol::define_well_known_to_string_tag(env, &prototype, spec.name);
 

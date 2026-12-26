@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use crate::{
     Function, NativeFunction, ObjectRef, RuntimeError, Value,
     array::for_each_iterable_value_with_env,
-    call_function, property_value, symbol,
+    call_function, property_value,
     value::{WeakTarget, teardown},
 };
 
@@ -253,46 +253,15 @@ pub(crate) fn install_weak_map(
     global_this: &Value,
     object_prototype: ObjectRef,
 ) {
-    let realm = env.realm();
-    let weak_map_prototype =
-        ObjectRef::with_prototype(HashMap::new(), Some(object_prototype), realm.atoms());
-    weak_map_prototype.set_to_string_tag("WeakMap");
-    symbol::define_well_known_to_string_tag(env, &weak_map_prototype, "WeakMap");
-    let weak_map_function = Function::new_native_constructor_with_prototype(
+    crate::builtins::install::install_standard_constructor(
+        env,
+        global_this,
+        object_prototype,
         "WeakMap",
         0,
         NativeFunction::WeakMap,
-        crate::Property::fixed_non_enumerable(Value::object(weak_map_prototype.clone())),
-        realm,
-    );
-    let mut proto_entries = Vec::with_capacity(WEAK_MAP_PROTOTYPE_METHODS.len() + 1);
-    proto_entries.push((
-        "constructor",
-        crate::Property::non_enumerable(Value::function(weak_map_function.clone())),
-    ));
-    for method in WEAK_MAP_PROTOTYPE_METHODS {
-        proto_entries.push((
-            method.name,
-            crate::Property::non_enumerable(Value::function(Function::new_native_static(
-                Some(method.name),
-                usize::from(method.length),
-                method.native,
-                false,
-                realm,
-            ))),
-        ));
-    }
-    weak_map_prototype.define_builtin_properties(proto_entries);
-    realm.initialize_constructor_prototype(
         crate::context::ConstructorIntrinsic::WeakMap,
-        weak_map_prototype,
-    );
-
-    crate::builtins::install::install_global_binding(
-        env,
-        global_this,
-        "WeakMap",
-        Value::function(weak_map_function),
+        WEAK_MAP_PROTOTYPE_METHODS,
     );
 }
 
