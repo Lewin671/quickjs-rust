@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 
+use crate::builtins::install::{BuiltinMethod, install_global_binding};
+use crate::conversion::arg;
 use crate::{
     Function, NativeFunction, ObjectRef, Property, RuntimeError, Value, construct_function, symbol,
 };
@@ -9,91 +11,101 @@ use super::{
     species_constructor, to_index, to_index_unbounded,
 };
 
+const SHARED_ARRAY_BUFFER_ACCESSORS: &[(&str, &str, NativeFunction)] = &[
+    (
+        "byteLength",
+        "get byteLength",
+        NativeFunction::SharedArrayBufferPrototypeByteLength,
+    ),
+    (
+        "maxByteLength",
+        "get maxByteLength",
+        NativeFunction::SharedArrayBufferPrototypeMaxByteLength,
+    ),
+    (
+        "growable",
+        "get growable",
+        NativeFunction::SharedArrayBufferPrototypeGrowable,
+    ),
+];
+
+const SHARED_ARRAY_BUFFER_METHODS: &[BuiltinMethod] = &[
+    BuiltinMethod::new("grow", 1, NativeFunction::SharedArrayBufferPrototypeGrow),
+    BuiltinMethod::new("slice", 2, NativeFunction::SharedArrayBufferPrototypeSlice),
+];
+
+#[cold]
+#[inline(never)]
 pub(crate) fn install_shared_array_buffer(
     env: &mut crate::context::Context<'_>,
     global_this: &Value,
     object_prototype: ObjectRef,
 ) {
+    let realm = env.realm();
     let prototype =
-        ObjectRef::with_prototype(HashMap::new(), Some(object_prototype), env.realm().atoms());
+        ObjectRef::with_prototype(HashMap::new(), Some(object_prototype), realm.atoms());
     prototype.set_to_string_tag("SharedArrayBuffer");
     symbol::define_well_known_to_string_tag(env, &prototype, "SharedArrayBuffer");
-    let function = Function::new_native(
-        Some("SharedArrayBuffer"),
+    let realm = env.realm();
+    let function = Function::new_native_constructor_with_prototype(
+        "SharedArrayBuffer",
         1,
         NativeFunction::SharedArrayBuffer,
-        true,
-        env.realm(),
+        Property::fixed_non_enumerable(Value::object(prototype.clone())),
+        realm,
     );
-    prototype.define_non_enumerable("constructor".to_owned(), Value::function(function.clone()));
-    for (name, native) in [
-        (
-            "byteLength",
-            NativeFunction::SharedArrayBufferPrototypeByteLength,
-        ),
-        (
-            "maxByteLength",
-            NativeFunction::SharedArrayBufferPrototypeMaxByteLength,
-        ),
-        (
-            "growable",
-            NativeFunction::SharedArrayBufferPrototypeGrowable,
-        ),
-    ] {
-        prototype.define_property(
-            name.to_owned(),
+    let mut entries = Vec::with_capacity(
+        1 + SHARED_ARRAY_BUFFER_ACCESSORS.len() + SHARED_ARRAY_BUFFER_METHODS.len(),
+    );
+    entries.push((
+        "constructor",
+        Property::non_enumerable(Value::function(function.clone())),
+    ));
+    for &(name, getter_name, native) in SHARED_ARRAY_BUFFER_ACCESSORS {
+        entries.push((
+            name,
             Property::accessor(
-                Some(Value::function(Function::new_native(
-                    Some(&format!("get {name}")),
+                Some(Value::function(Function::new_native_static(
+                    Some(getter_name),
                     0,
                     native,
                     false,
-                    env.realm(),
+                    realm,
                 ))),
                 None,
                 false,
                 true,
             ),
-        );
+        ));
     }
-    prototype.define_non_enumerable(
-        "grow".to_owned(),
-        Value::function(Function::new_native(
-            Some("grow"),
-            1,
-            NativeFunction::SharedArrayBufferPrototypeGrow,
-            false,
-            env.realm(),
-        )),
-    );
-    prototype.define_non_enumerable(
-        "slice".to_owned(),
-        Value::function(Function::new_native(
-            Some("slice"),
-            2,
-            NativeFunction::SharedArrayBufferPrototypeSlice,
-            false,
-            env.realm(),
-        )),
-    );
-    env.realm().initialize_constructor_prototype(
+    for method in SHARED_ARRAY_BUFFER_METHODS {
+        entries.push((
+            method.name,
+            Property::non_enumerable(Value::function(Function::new_native_static(
+                Some(method.name),
+                usize::from(method.length),
+                method.native,
+                false,
+                realm,
+            ))),
+        ));
+    }
+    prototype.define_builtin_properties(entries);
+    realm.initialize_constructor_prototype(
         crate::context::ConstructorIntrinsic::SharedArrayBuffer,
-        prototype.clone(),
-    );
-    function.define_property(
-        "prototype".to_owned(),
-        Property::fixed_non_enumerable(Value::object(prototype)),
+        prototype,
     );
     symbol::define_species_accessor(env, &function);
     env.realm().initialize_intrinsic_constructor(
         crate::context::IntrinsicConstructor::SharedArrayBuffer,
         function.clone(),
     );
-    let value = Value::function(function);
-    env.insert_realm("SharedArrayBuffer".to_owned(), value.clone());
-    if let crate::ValueView::Object(global_object) = global_this.view() {
-        global_object.define_non_enumerable("SharedArrayBuffer".to_owned(), value);
-    }
+    install_global_binding(
+        env,
+        global_this,
+        "SharedArrayBuffer",
+        Value::function(function),
+    );
 }
 
 pub(crate) fn native_shared_array_buffer(
@@ -103,25 +115,16 @@ pub(crate) fn native_shared_array_buffer(
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
     if !is_construct {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: Constructor SharedArrayBuffer requires 'new'".to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "Constructor SharedArrayBuffer requires 'new'",
+        ));
     }
-    let length = to_index_unbounded(
-        argument_values
-            .first()
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
+    let length = to_index_unbounded(arg(argument_values, 0), env)?;
     let max_byte_length = resizable_max_byte_length(argument_values.get(1).cloned(), env)?;
     if max_byte_length.is_some_and(|max| max < length) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "RangeError: maxByteLength is smaller than SharedArrayBuffer length"
-                .to_owned(),
-        });
+        return Err(RuntimeError::range_error(
+            "maxByteLength is smaller than SharedArrayBuffer length",
+        ));
     }
     let object = ObjectRef::with_prototype_slot(
         HashMap::new(),
@@ -169,30 +172,19 @@ pub(crate) fn native_shared_array_buffer_prototype_grow(
 ) -> Result<Value, RuntimeError> {
     let object = object(&this_value)?;
     let Some(max_byte_length) = max_byte_length(&object) else {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: SharedArrayBuffer is not growable".to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "SharedArrayBuffer is not growable",
+        ));
     };
-    let new_length = to_index(
-        argument_values
-            .first()
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        env,
-    )?;
+    let new_length = to_index(arg(argument_values, 0), env)?;
     let current_length = buffer_bytes(&object).len();
     if new_length < current_length {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "RangeError: SharedArrayBuffer cannot shrink".to_owned(),
-        });
+        return Err(RuntimeError::range_error("SharedArrayBuffer cannot shrink"));
     }
     if new_length > max_byte_length {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "RangeError: SharedArrayBuffer grow length exceeds maxByteLength".to_owned(),
-        });
+        return Err(RuntimeError::range_error(
+            "SharedArrayBuffer grow length exceeds maxByteLength",
+        ));
     }
     let mut bytes = buffer_bytes(&object);
     bytes.resize(new_length, 0);
@@ -207,24 +199,8 @@ pub(crate) fn native_shared_array_buffer_prototype_slice(
 ) -> Result<Value, RuntimeError> {
     let source_object = object(&this_value)?;
     let length = buffer_bytes(&source_object).len();
-    let start = slice_index(
-        argument_values
-            .first()
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        length,
-        0,
-        env,
-    )?;
-    let end = slice_index(
-        argument_values
-            .get(1)
-            .cloned()
-            .unwrap_or(Value::undefined()),
-        length,
-        length,
-        env,
-    )?;
+    let start = slice_index(arg(argument_values, 0), length, 0, env)?;
+    let end = slice_index(arg(argument_values, 1), length, length, env)?;
     let new_length = end.saturating_sub(start);
     let default_constructor = env
         .realm()
@@ -239,17 +215,15 @@ pub(crate) fn native_shared_array_buffer_prototype_slice(
         env,
     )?;
     if result_value.same_value(&this_value) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: SharedArrayBuffer species returned the receiver".to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "SharedArrayBuffer species returned the receiver",
+        ));
     }
     let result = object(&result_value)?;
     if buffer_bytes(&result).len() < new_length {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: SharedArrayBuffer species result is too small".to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "SharedArrayBuffer species result is too small",
+        ));
     }
     let bytes = buffer_bytes(&source_object);
     let slice = bytes
@@ -339,10 +313,8 @@ pub(crate) fn is_object(object: &ObjectRef) -> bool {
 fn object(value: &Value) -> Result<ObjectRef, RuntimeError> {
     match value.view() {
         crate::ValueView::Object(object) if is_object(object) => Ok(object.clone()),
-        _ => Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: SharedArrayBuffer method called on incompatible receiver"
-                .to_owned(),
-        }),
+        _ => Err(RuntimeError::type_error(
+            "SharedArrayBuffer method called on incompatible receiver",
+        )),
     }
 }

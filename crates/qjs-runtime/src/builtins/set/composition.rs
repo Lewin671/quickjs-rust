@@ -19,12 +19,7 @@ impl SetRecord {
         argument_values: &[Value],
         env: &mut crate::context::Context<'_>,
     ) -> Result<Self, RuntimeError> {
-        match argument_values
-            .first()
-            .cloned()
-            .unwrap_or(Value::undefined())
-            .into_owned()
-        {
+        match crate::conversion::arg(argument_values, 0).into_owned() {
             crate::ValueOwned::Set(set) => Ok(Self::Set(set)),
             crate::ValueOwned::Map(map) => Ok(Self::Map(map)),
             crate::ValueOwned::Object(object) => {
@@ -33,12 +28,9 @@ impl SetRecord {
             crate::ValueOwned::Array(array) => Self::from_set_like_object(Value::array(array), env),
             value => {
                 let value = value.into_value();
-                Err(RuntimeError {
-                    thrown: None,
-                    message: format!(
-                        "TypeError: Set composition argument must be set-like: {value:?}"
-                    ),
-                })
+                Err(RuntimeError::type_error_fmt(format_args!(
+                    "Set composition argument must be set-like: {value:?}"
+                )))
             }
         }
     }
@@ -139,17 +131,11 @@ impl SetRecord {
         let size = set_record_size(property_value(object.clone(), "size", env)?, env)?;
         let has = property_value(object.clone(), "has", env)?;
         if !crate::function::is_callable_value(&has) {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "TypeError: Set-like has must be callable".to_owned(),
-            });
+            return Err(RuntimeError::type_error("Set-like has must be callable"));
         }
         let keys = property_value(object.clone(), "keys", env)?;
         if !crate::function::is_callable_value(&keys) {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "TypeError: Set-like keys must be callable".to_owned(),
-            });
+            return Err(RuntimeError::type_error("Set-like keys must be callable"));
         }
         Ok(Self::SetLike {
             object: Box::new(object),
@@ -181,10 +167,9 @@ impl KeysIterator {
     /// The next key, or `None` once the iterator reports that it is done.
     fn step(&self, env: &mut crate::context::Context<'_>) -> Result<Option<Value>, RuntimeError> {
         if !crate::function::is_callable_value(&self.next) {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "TypeError: Set-like keys next must be callable".to_owned(),
-            });
+            return Err(RuntimeError::type_error(
+                "Set-like keys next must be callable",
+            ));
         }
         let step = call_function(
             self.next.clone(),
@@ -210,10 +195,7 @@ impl KeysIterator {
             return Ok(());
         }
         if !crate::function::is_callable_value(&method) {
-            return Err(RuntimeError {
-                thrown: None,
-                message: "TypeError: iterator return must be callable".to_owned(),
-            });
+            return Err(RuntimeError::type_error("iterator return must be callable"));
         }
         let result = call_function(method, self.iterator, Vec::new(), env, false)?;
         require_object(&result, "iterator return result")
@@ -224,10 +206,9 @@ fn require_object(value: &Value, what: &str) -> Result<(), RuntimeError> {
     if value.is_object() {
         return Ok(());
     }
-    Err(RuntimeError {
-        thrown: None,
-        message: format!("TypeError: {what} must be an object"),
-    })
+    Err(RuntimeError::type_error_fmt(format_args!(
+        "{what} must be an object"
+    )))
 }
 
 fn set_record_size(
@@ -236,17 +217,13 @@ fn set_record_size(
 ) -> Result<f64, RuntimeError> {
     let size = to_number_with_env(value, env)?;
     if size.is_nan() {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: Set-like size must not be NaN".to_owned(),
-        });
+        return Err(RuntimeError::type_error("Set-like size must not be NaN"));
     }
     let integer_size = if size.is_finite() { size.trunc() } else { size };
     if integer_size < 0.0 {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "RangeError: Set-like size must be non-negative".to_owned(),
-        });
+        return Err(RuntimeError::range_error(
+            "Set-like size must be non-negative",
+        ));
     }
     Ok(integer_size)
 }

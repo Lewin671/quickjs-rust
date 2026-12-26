@@ -213,7 +213,7 @@ fn is_concat_spreadable(
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<bool, RuntimeError> {
-    if !is_object_like(&value) {
+    if !crate::conversion::is_object_like(&value) {
         return Ok(false);
     }
     if let Some(symbol) = symbol::is_concat_spreadable_symbol(env) {
@@ -223,18 +223,6 @@ fn is_concat_spreadable(
         }
     }
     super::is_array(&value)
-}
-
-fn is_object_like(value: &Value) -> bool {
-    matches!(
-        value.view(),
-        crate::ValueView::Object(_)
-            | crate::ValueView::Function(_)
-            | crate::ValueView::Array(_)
-            | crate::ValueView::Map(_)
-            | crate::ValueView::Set(_)
-            | crate::ValueView::Proxy(_)
-    )
 }
 
 fn concat_spread_array(

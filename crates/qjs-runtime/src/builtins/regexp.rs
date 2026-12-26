@@ -750,7 +750,7 @@ fn regexp_receiver_error(function: &Function) -> RuntimeError {
     const MESSAGE: &str = "RegExp prototype accessor requires a RegExp receiver";
     RuntimeError {
         thrown: regexp_receiver_error_value(function, MESSAGE).map(Box::new),
-        message: format!("TypeError: {MESSAGE}"),
+        message: "TypeError: RegExp prototype accessor requires a RegExp receiver".to_owned(),
     }
 }
 

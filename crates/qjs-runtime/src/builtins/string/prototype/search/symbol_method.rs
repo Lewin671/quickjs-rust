@@ -50,7 +50,7 @@ fn symbol_method(
         present: false,
         method: None,
     };
-    if !is_object_value(&value) {
+    if !crate::conversion::is_object_like(&value) {
         return Ok(absent);
     }
     let Some(symbol) = symbol else {
@@ -79,15 +79,4 @@ fn symbol_method(
         present: true,
         method: Some(method),
     })
-}
-
-fn is_object_value(value: &Value) -> bool {
-    matches!(
-        value.view(),
-        crate::ValueView::Object(_)
-            | crate::ValueView::Array(_)
-            | crate::ValueView::Function(_)
-            | crate::ValueView::Map(_)
-            | crate::ValueView::Set(_)
-    )
 }

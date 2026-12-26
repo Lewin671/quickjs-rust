@@ -24,10 +24,9 @@ pub(crate) fn array_like_length(
         }
         crate::ValueOwned::Function(function) => function.params.length(),
         crate::ValueOwned::Null | crate::ValueOwned::Undefined => {
-            return Err(RuntimeError {
-                thrown: None,
-                message: format!("{context} called on null or undefined"),
-            });
+            return Err(RuntimeError::msg_fmt(format_args!(
+                "{context} called on null or undefined"
+            )));
         }
         _ => 0,
     };
@@ -73,10 +72,9 @@ pub(crate) fn array_like_values_with_env(
                 })
                 .collect())
         }
-        crate::ValueOwned::Null | crate::ValueOwned::Undefined => Err(RuntimeError {
-            thrown: None,
-            message: format!("{context} called on null or undefined"),
-        }),
+        crate::ValueOwned::Null | crate::ValueOwned::Undefined => Err(RuntimeError::msg_fmt(
+            format_args!("{context} called on null or undefined"),
+        )),
         _ => Ok(Vec::new()),
     }
 }
@@ -137,10 +135,9 @@ fn for_each_iterable_value_dyn(
     visit: &mut dyn FnMut(Value, &mut crate::context::Context<'_>) -> Result<(), RuntimeError>,
 ) -> Result<(), RuntimeError> {
     let Some(iterator_symbol) = symbol::iterator_symbol(env) else {
-        return Err(RuntimeError {
-            thrown: None,
-            message: format!("{context} iterator symbol is unavailable"),
-        });
+        return Err(RuntimeError::msg_fmt(format_args!(
+            "{context} iterator symbol is unavailable"
+        )));
     };
     let iterator_method =
         property_value_key(value.clone(), &PropertyKey::Symbol(iterator_symbol), env)?;
@@ -169,24 +166,21 @@ fn for_each_iterable_value_from_method_dyn(
     visit: &mut dyn FnMut(Value, &mut crate::context::Context<'_>) -> Result<(), RuntimeError>,
 ) -> Result<(), RuntimeError> {
     if !crate::function::is_callable_value(&iterator_method) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: format!("{context} argument is not iterable"),
-        });
+        return Err(RuntimeError::msg_fmt(format_args!(
+            "{context} argument is not iterable"
+        )));
     }
     let iterator = call_function(iterator_method, value, Vec::new(), env, false)?;
-    if !is_object_like(&iterator) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: format!("{context} iterator method must return an object"),
-        });
+    if !crate::conversion::is_object_like(&iterator) {
+        return Err(RuntimeError::msg_fmt(format_args!(
+            "{context} iterator method must return an object"
+        )));
     }
     let next = property_value(iterator.clone(), "next", env)?;
     if !crate::function::is_callable_value(&next) {
-        return Err(RuntimeError {
-            thrown: None,
-            message: format!("{context} iterator next method is not callable"),
-        });
+        return Err(RuntimeError::msg_fmt(format_args!(
+            "{context} iterator next method is not callable"
+        )));
     }
 
     loop {
@@ -199,11 +193,10 @@ fn for_each_iterable_value_from_method_dyn(
             crate::bytecode::vm_iter_fast::FastStepOutcome::Done => break,
             crate::bytecode::vm_iter_fast::FastStepOutcome::Fallback => {
                 let step = crate::call_function_slice(&next, iterator.clone(), &[], env)?;
-                if !is_object_like(&step) {
-                    return Err(RuntimeError {
-                        thrown: None,
-                        message: format!("{context} iterator result is not an object"),
-                    });
+                if !crate::conversion::is_object_like(&step) {
+                    return Err(RuntimeError::msg_fmt(format_args!(
+                        "{context} iterator result is not an object"
+                    )));
                 }
                 if let Some(outcome) = crate::bytecode::vm_iter_fast::try_read_ordinary_iter_result(
                     &step,
@@ -336,18 +329,6 @@ pub(super) fn array_like_receiver(value: Value, env: &crate::context::Context<'_
         }
         _ => value,
     }
-}
-
-fn is_object_like(value: &Value) -> bool {
-    matches!(
-        value.view(),
-        crate::ValueView::Object(_)
-            | crate::ValueView::Array(_)
-            | crate::ValueView::Function(_)
-            | crate::ValueView::Map(_)
-            | crate::ValueView::Set(_)
-            | crate::ValueView::Proxy(_)
-    )
 }
 
 fn iterator_close_on_throw(

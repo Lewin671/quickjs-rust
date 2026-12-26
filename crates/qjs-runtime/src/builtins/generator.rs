@@ -9,8 +9,7 @@ use std::collections::HashMap;
 use crate::{
     Function, NativeFunction, ObjectRef, Property, RuntimeError, Value,
     bytecode::{GeneratorOutcome, Resume, SuspendedActivation, resume_generator},
-    function_constructor_as_prototype_slot, function_intrinsic_prototype_slot, object_prototype,
-    symbol,
+    function_constructor_as_prototype_slot, function_intrinsic_prototype_slot, symbol,
 };
 
 /// Installs `%GeneratorPrototype%` (with `next`/`return`/`throw`,
@@ -210,40 +209,19 @@ fn generator_object_prototype_slot(
 }
 
 /// Dispatches the `%GeneratorPrototype%` `next`/`return`/`throw` natives.
-pub(crate) fn generator_prototype_next(
+pub(crate) fn generator_prototype_resume(
     env: &mut crate::context::Context<'_>,
     info: crate::native::CallInfo<'_>,
     argument_values: &[Value],
 ) -> Result<Value, RuntimeError> {
-    resume_method(
-        info.this_value,
-        Resume::Next(crate::conversion::arg(argument_values, 0)),
-        env,
-    )
-}
-
-pub(crate) fn generator_prototype_return(
-    env: &mut crate::context::Context<'_>,
-    info: crate::native::CallInfo<'_>,
-    argument_values: &[Value],
-) -> Result<Value, RuntimeError> {
-    resume_method(
-        info.this_value,
-        Resume::Return(crate::conversion::arg(argument_values, 0)),
-        env,
-    )
-}
-
-pub(crate) fn generator_prototype_throw(
-    env: &mut crate::context::Context<'_>,
-    info: crate::native::CallInfo<'_>,
-    argument_values: &[Value],
-) -> Result<Value, RuntimeError> {
-    resume_method(
-        info.this_value,
-        Resume::Throw(crate::conversion::arg(argument_values, 0)),
-        env,
-    )
+    let value = crate::conversion::arg(argument_values, 0);
+    let resume = match info.callee.native_kind() {
+        Some(NativeFunction::GeneratorPrototypeNext) => Resume::Next(value),
+        Some(NativeFunction::GeneratorPrototypeReturn) => Resume::Return(value),
+        Some(NativeFunction::GeneratorPrototypeThrow) => Resume::Throw(value),
+        _ => unreachable!("unexpected Generator prototype native kind"),
+    };
+    resume_method(info.this_value, resume, env)
 }
 
 fn resume_method(
@@ -260,36 +238,21 @@ fn resume_method(
 
     let outcome = resume_generator(generator, resume, env)?;
     let result = match outcome {
-        GeneratorOutcome::Yield(value) => iterator_result(value, false, env, env.realm().atoms()),
+        GeneratorOutcome::Yield(value) | GeneratorOutcome::Await(value) => {
+            crate::iterator::create_iter_result_object(value, false, env)
+        }
         // `yield*` hands back the inner iterator's result object unchanged
         // rather than rebuilding it.
         GeneratorOutcome::YieldDelegate(value) => value,
-        // A plain generator body emits no `Op::Await`, so an await suspension
-        // never reaches here; treat the awaited value as a plain yield rather
-        // than panicking on a malformed body.
-        GeneratorOutcome::Await(value) => iterator_result(value, false, env, env.realm().atoms()),
         GeneratorOutcome::Return(value) | GeneratorOutcome::ReturnAlreadyAwaited(value) => {
-            iterator_result(value, true, env, env.realm().atoms())
+            crate::iterator::create_iter_result_object(value, true, env)
         }
     };
     Ok(result)
 }
 
-fn iterator_result(
-    value: Value,
-    done: bool,
-    env: &crate::context::Context<'_>,
-    domain: &crate::property::atom::AtomDomain,
-) -> Value {
-    let object = ObjectRef::with_prototype(HashMap::new(), object_prototype(env), domain);
-    object.define_property("value".to_owned(), Property::enumerable(value));
-    object.define_property(
-        "done".to_owned(),
-        Property::enumerable(Value::boolean(done)),
-    );
-    Value::object(object)
-}
-
+#[cold]
+#[inline(never)]
 fn not_a_generator() -> RuntimeError {
     RuntimeError::type_error("generator method called on a non-generator object")
 }

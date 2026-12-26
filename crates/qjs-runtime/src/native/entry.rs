@@ -6,10 +6,9 @@
 
 use super::{CallInfo, NativeEntry, families};
 use crate::{
-    NativeFunction as N, RuntimeError, Value, array, array_buffer, bigint, boolean, data_view,
-    date, disposable_stack, error, finalization_registry, function, global, json, map, math,
-    number, object, promise, proxy, regexp, set, string, symbol, typed_array, weak_map, weak_ref,
-    weak_set,
+    NativeFunction as N, RuntimeError, Value, array, array_buffer, data_view, date, function,
+    global, json, map, math, number, object, promise, proxy, regexp, set, string, symbol,
+    typed_array, weak_map, weak_set,
 };
 
 macro_rules! adapt {
@@ -99,26 +98,6 @@ macro_rules! adapt {
         }
         e as NativeEntry
     }};
-    (ctor_no_args, $f:path) => {{
-        fn e(
-            env: &mut crate::context::Context<'_>,
-            info: CallInfo<'_>,
-            _args: &[Value],
-        ) -> Result<Value, RuntimeError> {
-            $f(info.callee, info.is_construct, env)
-        }
-        e as NativeEntry
-    }};
-    (args_ctor_env, $f:path) => {{
-        fn e(
-            env: &mut crate::context::Context<'_>,
-            info: CallInfo<'_>,
-            args: &[Value],
-        ) -> Result<Value, RuntimeError> {
-            $f(args, info.is_construct, env)
-        }
-        e as NativeEntry
-    }};
     (args_ctor, $f:path) => {{
         fn e(
             _env: &mut crate::context::Context<'_>,
@@ -198,7 +177,16 @@ pub(super) fn bind(native: N) -> NativeEntry {
         // Array
         N::Array => adapt!(ctor_args, array::native_array),
         N::ArrayFrom => adapt!(this_args_env, array::native_array_from),
-        N::ArrayFromAsync => adapt!(this_args_env, array::native_array_from_async),
+        N::ArrayFromAsync
+        | N::ArrayPrototypeCopyWithin
+        | N::ArrayPrototypeFindLast
+        | N::ArrayPrototypeFindLastIndex
+        | N::ArrayPrototypeFlat
+        | N::ArrayPrototypeToLocaleString
+        | N::ArrayPrototypeToReversed
+        | N::ArrayPrototypeToSorted
+        | N::ArrayPrototypeToSpliced
+        | N::ArrayPrototypeWith => families::array_cold,
         N::ArrayFromAsyncArrayLikeMappedFulfilled
         | N::ArrayFromAsyncArrayLikeValueFulfilled
         | N::ArrayFromAsyncIteratorMappedFulfilled
@@ -209,22 +197,14 @@ pub(super) fn bind(native: N) -> NativeEntry {
         N::ArrayOf => adapt!(this_args_env, array::native_array_of),
         N::ArrayPrototypeAt => adapt!(this_args_env, array::native_array_prototype_at),
         N::ArrayPrototypeConcat => adapt!(this_args_env, array::native_array_prototype_concat),
-        N::ArrayPrototypeCopyWithin => {
-            adapt!(this_args_env, array::native_array_prototype_copy_within)
-        }
         N::ArrayPrototypeEntries => adapt!(this_env, array::native_array_prototype_entries),
         N::ArrayPrototypeEvery => adapt!(this_args_env, array::native_array_prototype_every),
         N::ArrayPrototypeFill => adapt!(this_args_env, array::native_array_prototype_fill),
-        N::ArrayPrototypeFlat => adapt!(this_args_env, array::native_array_prototype_flat),
         N::ArrayPrototypeFlatMap => adapt!(this_args_env, array::native_array_prototype_flat_map),
         N::ArrayPrototypeFilter => adapt!(this_args_env, array::native_array_prototype_filter),
         N::ArrayPrototypeFind => adapt!(this_args_env, array::native_array_prototype_find),
         N::ArrayPrototypeFindIndex => {
             adapt!(this_args_env, array::native_array_prototype_find_index)
-        }
-        N::ArrayPrototypeFindLast => adapt!(this_args_env, array::native_array_prototype_find_last),
-        N::ArrayPrototypeFindLastIndex => {
-            adapt!(this_args_env, array::native_array_prototype_find_last_index)
         }
         N::ArrayPrototypeForEach => adapt!(this_args_env, array::native_array_prototype_for_each),
         N::ArrayPrototypeIncludes => adapt!(this_args_env, array::native_array_prototype_includes),
@@ -247,24 +227,15 @@ pub(super) fn bind(native: N) -> NativeEntry {
         N::ArrayPrototypeSome => adapt!(this_args_env, array::native_array_prototype_some),
         N::ArrayPrototypeSort => adapt!(this_args_env, array::native_array_prototype_sort),
         N::ArrayPrototypeSplice => adapt!(this_args_env, array::native_array_prototype_splice),
-        N::ArrayPrototypeToLocaleString => {
-            adapt!(this_env, array::native_array_prototype_to_locale_string)
-        }
         N::ArrayPrototypeToString => adapt!(this_env, array::native_array_prototype_to_string),
-        N::ArrayPrototypeToReversed => adapt!(this_env, array::native_array_prototype_to_reversed),
-        N::ArrayPrototypeToSpliced => {
-            adapt!(this_args_env, array::native_array_prototype_to_spliced)
-        }
-        N::ArrayPrototypeToSorted => adapt!(this_args_env, array::native_array_prototype_to_sorted),
         N::ArrayPrototypeUnshift => adapt!(this_args_env, array::native_array_prototype_unshift),
-        N::ArrayPrototypeWith => adapt!(this_args_env, array::native_array_prototype_with),
         N::ArrayPrototypeValues => adapt!(this_env, array::native_array_prototype_values),
         N::ArrayIteratorPrototypeNext => adapt!(this_env, array::native_array_iterator_next),
 
         // ArrayBuffer / SharedArrayBuffer
         N::ArrayBuffer => adapt!(ctor_this_args, array_buffer::native_array_buffer),
-        N::ArrayBufferIsView => adapt!(args, array_buffer::native_array_buffer_is_view),
-        N::SharedArrayBuffer => adapt!(ctor_args, array_buffer::native_shared_array_buffer),
+        N::ArrayBufferIsView => families::misc_cold,
+        N::SharedArrayBuffer => families::cold_ctors,
         N::ArrayBufferPrototypeByteLength
         | N::ArrayBufferPrototypeMaxByteLength
         | N::ArrayBufferPrototypeResizable
@@ -321,8 +292,20 @@ pub(super) fn bind(native: N) -> NativeEntry {
         | N::Float64Array
         | N::BigInt64Array
         | N::BigUint64Array => families::typed_array_ctor,
-        N::TypedArrayFrom => adapt!(this_args_env, typed_array::native_typed_array_from),
-        N::TypedArrayOf => adapt!(this_args_env, typed_array::native_typed_array_of),
+        N::TypedArrayFrom
+        | N::TypedArrayOf
+        | N::TypedArrayPrototypeKeys
+        | N::TypedArrayPrototypeValues
+        | N::TypedArrayPrototypeEntries
+        | N::TypedArrayPrototypeReduceRight
+        | N::TypedArrayPrototypeFindLast
+        | N::TypedArrayPrototypeFindLastIndex
+        | N::TypedArrayPrototypeToString
+        | N::TypedArrayPrototypeToLocaleString
+        | N::TypedArrayPrototypeCopyWithin
+        | N::TypedArrayPrototypeToReversed
+        | N::TypedArrayPrototypeToSorted
+        | N::TypedArrayPrototypeWith => families::typed_array_cold,
         N::TypedArrayPrototypeBuffer
         | N::TypedArrayPrototypeByteLength
         | N::TypedArrayPrototypeByteOffset
@@ -355,15 +338,6 @@ pub(super) fn bind(native: N) -> NativeEntry {
                 typed_array::native_typed_array_prototype_join
             )
         }
-        N::TypedArrayPrototypeKeys => {
-            adapt!(this_env, typed_array::native_typed_array_prototype_keys)
-        }
-        N::TypedArrayPrototypeValues => {
-            adapt!(this_env, typed_array::native_typed_array_prototype_values)
-        }
-        N::TypedArrayPrototypeEntries => {
-            adapt!(this_env, typed_array::native_typed_array_prototype_entries)
-        }
         N::TypedArrayPrototypeForEach => {
             adapt!(
                 this_args_env,
@@ -383,12 +357,6 @@ pub(super) fn bind(native: N) -> NativeEntry {
             adapt!(
                 this_args_env,
                 typed_array::native_typed_array_prototype_reduce
-            )
-        }
-        N::TypedArrayPrototypeReduceRight => {
-            adapt!(
-                this_args_env,
-                typed_array::native_typed_array_prototype_reduce_right
             )
         }
         N::TypedArrayPrototypeSome => {
@@ -415,18 +383,6 @@ pub(super) fn bind(native: N) -> NativeEntry {
                 typed_array::native_typed_array_prototype_find_index
             )
         }
-        N::TypedArrayPrototypeFindLast => {
-            adapt!(
-                this_args_env,
-                typed_array::native_typed_array_prototype_find_last
-            )
-        }
-        N::TypedArrayPrototypeFindLastIndex => {
-            adapt!(
-                this_args_env,
-                typed_array::native_typed_array_prototype_find_last_index
-            )
-        }
         N::TypedArrayPrototypeSlice => {
             adapt!(
                 this_args_env,
@@ -439,18 +395,6 @@ pub(super) fn bind(native: N) -> NativeEntry {
                 typed_array::native_typed_array_prototype_subarray
             )
         }
-        N::TypedArrayPrototypeToString => {
-            adapt!(
-                this_args_env,
-                typed_array::native_typed_array_prototype_to_string
-            )
-        }
-        N::TypedArrayPrototypeToLocaleString => {
-            adapt!(
-                this_args_env,
-                typed_array::native_typed_array_prototype_to_locale_string
-            )
-        }
         N::TypedArrayPrototypeSet => {
             adapt!(this_args_env, typed_array::native_typed_array_prototype_set)
         }
@@ -458,12 +402,6 @@ pub(super) fn bind(native: N) -> NativeEntry {
             adapt!(
                 this_args_env,
                 typed_array::native_typed_array_prototype_fill
-            )
-        }
-        N::TypedArrayPrototypeCopyWithin => {
-            adapt!(
-                this_args_env,
-                typed_array::native_typed_array_prototype_copy_within
             )
         }
         N::TypedArrayPrototypeReverse => {
@@ -476,24 +414,6 @@ pub(super) fn bind(native: N) -> NativeEntry {
             adapt!(
                 this_args_env,
                 typed_array::native_typed_array_prototype_sort
-            )
-        }
-        N::TypedArrayPrototypeToReversed => {
-            adapt!(
-                this_args_env,
-                typed_array::native_typed_array_prototype_to_reversed
-            )
-        }
-        N::TypedArrayPrototypeToSorted => {
-            adapt!(
-                this_args_env,
-                typed_array::native_typed_array_prototype_to_sorted
-            )
-        }
-        N::TypedArrayPrototypeWith => {
-            adapt!(
-                this_args_env,
-                typed_array::native_typed_array_prototype_with
             )
         }
         N::Uint8ArrayFromBase64
@@ -532,13 +452,7 @@ pub(super) fn bind(native: N) -> NativeEntry {
         | N::DataViewPrototypeSetBigUint64 => families::data_view_set,
 
         // DisposableStack / AsyncDisposableStack
-        N::AsyncDisposableStack => {
-            adapt!(
-                ctor_no_args,
-                disposable_stack::native_async_disposable_stack
-            )
-        }
-        N::DisposableStack => adapt!(ctor_no_args, disposable_stack::native_disposable_stack),
+        N::AsyncDisposableStack | N::DisposableStack => families::cold_ctors,
         N::AsyncDisposableStackPrototypeAdopt
         | N::AsyncDisposableStackPrototypeDefer
         | N::AsyncDisposableStackPrototypeDisposed
@@ -603,7 +517,7 @@ pub(super) fn bind(native: N) -> NativeEntry {
         }
 
         // Boolean
-        N::Boolean => adapt!(ctor_this_args, boolean::native_boolean),
+        N::Boolean => families::cold_ctors,
         N::BooleanPrototypeToString | N::BooleanPrototypeValueOf => families::boolean_cold,
 
         // Date
@@ -648,10 +562,9 @@ pub(super) fn bind(native: N) -> NativeEntry {
         | N::SyntaxError
         | N::TypeError
         | N::UriError => families::error_ctor,
-        N::AggregateError => adapt!(ctor_this_args, error::native_aggregate_error),
-        N::SuppressedError => adapt!(ctor_this_args, error::native_suppressed_error),
+        N::AggregateError | N::SuppressedError => families::cold_ctors,
         N::ErrorIsError => families::error_is_error,
-        N::ErrorPrototypeToString => adapt!(this_env, error::native_error_prototype_to_string),
+        N::ErrorPrototypeToString => families::misc_cold,
 
         // Global functions
         N::DecodeUri
@@ -663,7 +576,7 @@ pub(super) fn bind(native: N) -> NativeEntry {
         N::Eval => adapt!(args_env, global::native_global_eval),
         N::GlobalIsFinite => adapt!(args_env, global::native_global_is_finite),
         N::GlobalIsNaN => adapt!(args_env, global::native_global_is_nan),
-        N::Print => adapt!(args_env, global::native_global_print),
+        N::Print => families::misc_cold,
 
         // Math
         N::MathAbs
@@ -707,16 +620,9 @@ pub(super) fn bind(native: N) -> NativeEntry {
         // Function / Generator / Async
         N::Function => adapt!(ctor_this_args, function::native_function),
         N::FunctionPrototype => families::return_undefined,
-        N::GeneratorFunction => adapt!(ctor_args, function::native_generator_function),
-        N::GeneratorPrototypeNext => crate::generator::generator_prototype_next,
-        N::GeneratorPrototypeReturn => crate::generator::generator_prototype_return,
-        N::GeneratorPrototypeThrow => crate::generator::generator_prototype_throw,
-        N::AsyncFunction => adapt!(ctor_args, function::native_async_function_constructor),
-        N::AsyncGeneratorFunction => {
-            adapt!(
-                ctor_args,
-                function::native_async_generator_function_constructor
-            )
+        N::GeneratorFunction | N::AsyncFunction | N::AsyncGeneratorFunction => families::cold_ctors,
+        N::GeneratorPrototypeNext | N::GeneratorPrototypeReturn | N::GeneratorPrototypeThrow => {
+            crate::generator::generator_prototype_resume
         }
         N::AsyncFunctionAwaitFulfilled => crate::async_function::async_function_await_fulfilled,
         N::AsyncFunctionAwaitRejected => crate::async_function::async_function_await_rejected,
@@ -748,38 +654,26 @@ pub(super) fn bind(native: N) -> NativeEntry {
         }
         N::FunctionPrototypeBind => adapt!(this_args_env, function::native_function_prototype_bind),
         N::FunctionPrototypeCall => adapt!(this_args_env, function::native_function_prototype_call),
-        N::FunctionPrototypeHasInstance => {
-            adapt!(
-                this_args_env,
-                function::native_function_prototype_has_instance
-            )
-        }
-        N::FunctionPrototypeToString => adapt!(this, function::native_function_prototype_to_string),
+        N::FunctionPrototypeHasInstance | N::FunctionPrototypeToString => families::misc_cold,
         N::MappedArgumentGet => adapt!(callee, function::native_mapped_argument_get),
         N::MappedArgumentSet => adapt!(callee_args, function::native_mapped_argument_set),
         N::ThrowTypeError => adapt!(unit, function::native_throw_type_error),
 
         // JSON
         N::JsonParse => adapt!(args_env, json::native_json_parse),
-        N::JsonRawJson => adapt!(args_env, json::native_json_raw_json),
-        N::JsonIsRawJson => adapt!(args, json::native_json_is_raw_json),
+        N::JsonRawJson | N::JsonIsRawJson => families::misc_cold,
         N::JsonStringify => adapt!(args_env, json::native_json_stringify),
 
         // Map / Set / Weak collections / FinalizationRegistry
         N::Map => adapt!(ctor_args, map::native_map),
-        N::MapGroupBy => adapt!(args_env, map::native_map_group_by),
+        N::MapGroupBy | N::MapPrototypeGetOrInsert | N::MapPrototypeGetOrInsertComputed => {
+            families::misc_cold
+        }
         N::MapPrototypeClear => adapt!(this, map::native_map_prototype_clear),
         N::MapPrototypeDelete => adapt!(this_args, map::native_map_prototype_delete),
         N::MapPrototypeEntries => adapt!(this_env, map::native_map_prototype_entries),
         N::MapPrototypeForEach => adapt!(this_args_env, map::native_map_prototype_for_each),
         N::MapPrototypeGet => adapt!(this_args, map::native_map_prototype_get),
-        N::MapPrototypeGetOrInsert => adapt!(this_args, map::native_map_prototype_get_or_insert),
-        N::MapPrototypeGetOrInsertComputed => {
-            adapt!(
-                this_args_env,
-                map::native_map_prototype_get_or_insert_computed
-            )
-        }
         N::MapPrototypeHas => adapt!(this_args, map::native_map_prototype_has),
         N::MapPrototypeKeys => adapt!(this_env, map::native_map_prototype_keys),
         N::MapPrototypeSet => adapt!(this_args, map::native_map_prototype_set),
@@ -788,13 +682,7 @@ pub(super) fn bind(native: N) -> NativeEntry {
         N::MapIteratorPrototypeNext => families::map_iterator_next,
 
         N::WeakMap => adapt!(ctor_args, weak_map::native_weak_map),
-        N::FinalizationRegistry => {
-            adapt!(
-                ctor_args,
-                finalization_registry::native_finalization_registry
-            )
-        }
-        N::WeakRef => adapt!(ctor_args, weak_ref::native_weak_ref),
+        N::FinalizationRegistry | N::WeakRef => families::cold_ctors,
         N::WeakSet => adapt!(ctor_args, weak_set::native_weak_set),
         N::WeakMapPrototypeDelete
         | N::WeakMapPrototypeGet
@@ -813,33 +701,22 @@ pub(super) fn bind(native: N) -> NativeEntry {
         N::SetPrototypeAdd => adapt!(this_args, set::native_set_prototype_add),
         N::SetPrototypeClear => adapt!(this, set::native_set_prototype_clear),
         N::SetPrototypeDelete => adapt!(this_args, set::native_set_prototype_delete),
-        N::SetPrototypeDifference => adapt!(this_args_env, set::native_set_prototype_difference),
         N::SetPrototypeEntries => adapt!(this_env, set::native_set_prototype_entries),
         N::SetPrototypeForEach => adapt!(this_args_env, set::native_set_prototype_for_each),
         N::SetPrototypeHas => adapt!(this_args, set::native_set_prototype_has),
-        N::SetPrototypeIntersection => {
-            adapt!(this_args_env, set::native_set_prototype_intersection)
-        }
-        N::SetPrototypeIsDisjointFrom => {
-            adapt!(this_args_env, set::native_set_prototype_is_disjoint_from)
-        }
-        N::SetPrototypeIsSubsetOf => adapt!(this_args_env, set::native_set_prototype_is_subset_of),
-        N::SetPrototypeIsSupersetOf => {
-            adapt!(this_args_env, set::native_set_prototype_is_superset_of)
-        }
         N::SetPrototypeSize => adapt!(this, set::native_set_prototype_size),
-        N::SetPrototypeSymmetricDifference => {
-            adapt!(
-                this_args_env,
-                set::native_set_prototype_symmetric_difference
-            )
-        }
-        N::SetPrototypeUnion => adapt!(this_args_env, set::native_set_prototype_union),
         N::SetPrototypeValues => adapt!(this_env, set::native_set_prototype_values),
+        N::SetPrototypeDifference
+        | N::SetPrototypeIntersection
+        | N::SetPrototypeIsDisjointFrom
+        | N::SetPrototypeIsSubsetOf
+        | N::SetPrototypeIsSupersetOf
+        | N::SetPrototypeSymmetricDifference
+        | N::SetPrototypeUnion => families::set_composition_cold,
         N::SetIteratorPrototypeNext => families::set_iterator_next,
 
         // BigInt / Number
-        N::BigInt => adapt!(args_ctor_env, bigint::native_bigint),
+        N::BigInt => families::cold_ctors,
         N::BigIntAsIntN
         | N::BigIntAsUintN
         | N::BigIntPrototypeToLocaleString
@@ -850,23 +727,14 @@ pub(super) fn bind(native: N) -> NativeEntry {
         N::NumberIsFinite | N::NumberIsInteger | N::NumberIsNaN | N::NumberIsSafeInteger => {
             families::number_predicates
         }
-        N::NumberPrototypeToExponential => {
-            adapt!(
-                this_args_env,
-                number::native_number_prototype_to_exponential
-            )
-        }
-        N::NumberPrototypeToFixed => {
-            adapt!(this_args_env, number::native_number_prototype_to_fixed)
-        }
-        N::NumberPrototypeToLocaleString => families::number_to_locale_string,
-        N::NumberPrototypeToPrecision => {
-            adapt!(this_args_env, number::native_number_prototype_to_precision)
-        }
+        N::NumberPrototypeToExponential
+        | N::NumberPrototypeToFixed
+        | N::NumberPrototypeToLocaleString
+        | N::NumberPrototypeToPrecision
+        | N::NumberPrototypeValueOf => families::misc_cold,
         N::NumberPrototypeToString => {
             adapt!(this_args_env, number::native_number_prototype_to_string)
         }
-        N::NumberPrototypeValueOf => adapt!(this, number::native_number_prototype_value_of),
         N::ParseFloat => adapt!(args_env, number::native_parse_float),
         N::ParseInt => adapt!(args_env, number::native_parse_int),
 
@@ -911,39 +779,24 @@ pub(super) fn bind(native: N) -> NativeEntry {
 
         // Proxy
         N::Proxy => adapt!(args_ctor, proxy::native_proxy),
-        N::ProxyRevocable => families::proxy_revocable,
-        N::ProxyRevoke => adapt!(callee, proxy::native_proxy_revoke),
+        N::ProxyRevocable | N::ProxyRevoke => families::misc_cold,
 
         // Object
         N::Object => adapt!(ctor_this_args, object::native_object),
         N::ObjectAssign => adapt!(args_env, object::native_object_assign),
         N::ObjectCreate => adapt!(args_env, object::native_object_create),
-        N::ObjectDefineProperties => adapt!(args_env, object::native_object_define_properties),
         N::ObjectDefineProperty => adapt!(args_env, object::native_object_define_property),
         N::ObjectGetOwnPropertyDescriptor => {
             adapt!(args_env, object::native_object_get_own_property_descriptor)
-        }
-        N::ObjectGetOwnPropertyDescriptors => {
-            adapt!(args_env, object::native_object_get_own_property_descriptors)
         }
         N::ObjectGetPrototypeOf => adapt!(args_env, object::native_object_get_prototype_of),
         N::ObjectGetOwnPropertyNames => {
             adapt!(args_env, object::native_object_get_own_property_names)
         }
-        N::ObjectGetOwnPropertySymbols => {
-            adapt!(args_env, object::native_object_get_own_property_symbols)
-        }
         N::ObjectFromEntries => adapt!(args_env, object::native_object_from_entries),
-        N::ObjectGroupBy => adapt!(args_env, object::native_object_group_by),
         N::ObjectHasOwn => adapt!(args_env, object::native_object_has_own),
         N::ObjectFreeze => adapt!(args_env, object::native_object_freeze),
         N::ObjectIs => adapt!(args, object::native_object_is),
-        N::ObjectIsExtensible => adapt!(args_env, object::native_object_is_extensible),
-        N::ObjectIsFrozen => adapt!(args_env, object::native_object_is_frozen),
-        N::ObjectIsSealed => adapt!(args_env, object::native_object_is_sealed),
-        N::ObjectPreventExtensions => adapt!(args_env, object::native_object_prevent_extensions),
-        N::ObjectSeal => adapt!(args_env, object::native_object_seal),
-        N::ObjectSetPrototypeOf => adapt!(args_env, object::native_object_set_prototype_of),
         N::ObjectEntries => adapt!(args_env, object::native_object_entries),
         N::ObjectKeys => adapt!(args_env, object::native_object_keys),
         N::ObjectValues => adapt!(args_env, object::native_object_values),
@@ -966,26 +819,24 @@ pub(super) fn bind(native: N) -> NativeEntry {
             )
         }
         N::ObjectPrototypeToString => adapt!(this_env, object::native_object_prototype_to_string),
-        N::ObjectPrototypeToLocaleString => {
-            adapt!(this_env, object::native_object_prototype_to_locale_string)
-        }
         N::ObjectPrototypeValueOf => adapt!(this_env, object::native_object_prototype_value_of),
-        N::ObjectPrototypeGetProto => adapt!(this_env, object::native_object_prototype_get_proto),
-        N::ObjectPrototypeSetProto => {
-            adapt!(this_args_env, object::native_object_prototype_set_proto)
-        }
-        N::ObjectPrototypeDefineGetter => {
-            adapt!(this_args_env, object::native_object_prototype_define_getter)
-        }
-        N::ObjectPrototypeDefineSetter => {
-            adapt!(this_args_env, object::native_object_prototype_define_setter)
-        }
-        N::ObjectPrototypeLookupGetter => {
-            adapt!(this_args_env, object::native_object_prototype_lookup_getter)
-        }
-        N::ObjectPrototypeLookupSetter => {
-            adapt!(this_args_env, object::native_object_prototype_lookup_setter)
-        }
+        N::ObjectDefineProperties
+        | N::ObjectGetOwnPropertyDescriptors
+        | N::ObjectGetOwnPropertySymbols
+        | N::ObjectGroupBy
+        | N::ObjectIsExtensible
+        | N::ObjectIsFrozen
+        | N::ObjectIsSealed
+        | N::ObjectPreventExtensions
+        | N::ObjectSeal
+        | N::ObjectSetPrototypeOf
+        | N::ObjectPrototypeToLocaleString
+        | N::ObjectPrototypeGetProto
+        | N::ObjectPrototypeSetProto
+        | N::ObjectPrototypeDefineGetter
+        | N::ObjectPrototypeDefineSetter
+        | N::ObjectPrototypeLookupGetter
+        | N::ObjectPrototypeLookupSetter => families::object_cold,
 
         // Reflect
         N::ReflectApply
@@ -1004,8 +855,13 @@ pub(super) fn bind(native: N) -> NativeEntry {
 
         // RegExp
         N::RegExp => adapt!(ctor_this_args, regexp::native_regexp),
-        N::RegExpEscape => adapt!(args, regexp::native_regexp_escape),
-        N::RegExpPrototypeCompile => adapt!(this_args_env, regexp::native_regexp_prototype_compile),
+        N::RegExpEscape
+        | N::RegExpPrototypeCompile
+        | N::RegExpPrototypeFlags
+        | N::RegExpPrototypeMatchAll
+        | N::RegExpPrototypeSource
+        | N::RegExpPrototypeToString
+        | N::RegExpStringIteratorPrototypeNext => families::regexp_cold,
         N::RegExpPrototypeDotAll
         | N::RegExpPrototypeGlobal
         | N::RegExpPrototypeHasIndices
@@ -1015,26 +871,22 @@ pub(super) fn bind(native: N) -> NativeEntry {
         | N::RegExpPrototypeUnicode
         | N::RegExpPrototypeUnicodeSets => families::regexp_flag,
         N::RegExpPrototypeExec => adapt!(this_args_env, regexp::native_regexp_prototype_exec),
-        N::RegExpPrototypeFlags => adapt!(callee_this_env, regexp::native_regexp_prototype_flags),
         N::RegExpPrototypeMatch => adapt!(this_args_env, regexp::native_regexp_prototype_match),
-        N::RegExpPrototypeMatchAll => {
-            adapt!(this_args_env, regexp::native_regexp_prototype_match_all)
-        }
         N::RegExpPrototypeReplace => adapt!(this_args_env, regexp::native_regexp_prototype_replace),
         N::RegExpPrototypeSearch => adapt!(this_args_env, regexp::native_regexp_prototype_search),
         N::RegExpPrototypeSplit => adapt!(this_args_env, regexp::native_regexp_prototype_split),
-        N::RegExpPrototypeSource => adapt!(callee_this_env, regexp::native_regexp_prototype_source),
         N::RegExpPrototypeTest => adapt!(this_args_env, regexp::native_regexp_prototype_test),
-        N::RegExpPrototypeToString => adapt!(this, regexp::native_regexp_prototype_to_string),
-        N::RegExpStringIteratorPrototypeNext => {
-            adapt!(this_env, regexp::native_regexp_string_iterator_next)
-        }
 
         // String
         N::String => adapt!(ctor_this_args, string::native_string),
         N::StringFromCharCode => adapt!(args_env, string::native_string_from_char_code),
         N::StringFromCodePoint => adapt!(args_env, string::native_string_from_code_point),
-        N::StringRaw => adapt!(args_env, string::native_string_raw),
+        N::StringRaw
+        | N::StringPrototypeIsWellFormed
+        | N::StringPrototypeLocaleCompare
+        | N::StringPrototypeMatchAll
+        | N::StringPrototypeNormalize
+        | N::StringPrototypeToWellFormed => families::string_cold,
         N::StringPrototypeAt => adapt!(this_args_env, string::native_string_prototype_at),
         N::StringPrototypeAnchor
         | N::StringPrototypeBig
@@ -1067,26 +919,11 @@ pub(super) fn bind(native: N) -> NativeEntry {
             adapt!(this_args_env, string::native_string_prototype_index_of)
         }
         N::StringPrototypeIterator => adapt!(this_env, string::native_string_prototype_iterator),
-        N::StringPrototypeIsWellFormed => {
-            adapt!(this_env, string::native_string_prototype_is_well_formed)
-        }
         N::StringIteratorPrototypeNext => adapt!(this, string::native_string_iterator_next),
         N::StringPrototypeLastIndexOf => {
             adapt!(this_args_env, string::native_string_prototype_last_index_of)
         }
-        N::StringPrototypeLocaleCompare => {
-            adapt!(
-                this_args_env,
-                string::native_string_prototype_locale_compare
-            )
-        }
         N::StringPrototypeMatch => adapt!(this_args_env, string::native_string_prototype_match),
-        N::StringPrototypeMatchAll => {
-            adapt!(this_args_env, string::native_string_prototype_match_all)
-        }
-        N::StringPrototypeNormalize => {
-            adapt!(this_args_env, string::native_string_prototype_normalize)
-        }
         N::StringPrototypePadEnd | N::StringPrototypePadStart => families::string_pad,
         N::StringPrototypeRepeat => adapt!(this_args_env, string::native_string_prototype_repeat),
         N::StringPrototypeReplace => adapt!(this_args_env, string::native_string_prototype_replace),
@@ -1113,9 +950,6 @@ pub(super) fn bind(native: N) -> NativeEntry {
         N::StringPrototypeTrim => adapt!(this_env, string::native_string_prototype_trim),
         N::StringPrototypeTrimEnd => adapt!(this_env, string::native_string_prototype_trim_end),
         N::StringPrototypeTrimStart => adapt!(this_env, string::native_string_prototype_trim_start),
-        N::StringPrototypeToWellFormed => {
-            adapt!(this_env, string::native_string_prototype_to_well_formed)
-        }
 
         // Symbol
         N::Symbol => adapt!(ctor_args, symbol::native_symbol),

@@ -89,7 +89,7 @@ struct Module {
     status: Status,
     function_hoists_instantiated: bool,
     /// Resolved canonical key per requested specifier.
-    resolved_requests: HashMap<ModuleRequest, String>,
+    resolved_requests: Vec<(ModuleRequest, String)>,
     /// Compiled once before linking creates any namespace or import routes.
     compiled: Option<std::rc::Rc<bytecode::Bytecode>>,
     /// Live lexical binding storage shared with closures created by this
@@ -166,6 +166,7 @@ impl ModuleGraph {
     /// `namespace -> ModuleGraph -> namespace` cycle, while preserving exact
     /// namespace identity if a cross-runtime call resolves the same module
     /// while that namespace is still alive.
+    #[cold]
     pub(crate) fn demote_cached_namespaces(&mut self, pending: &mut Vec<Value>) {
         for module in self.modules.values_mut() {
             if let Some(CachedNamespace::Strong(ns)) = module.namespace.take() {
@@ -177,6 +178,7 @@ impl ModuleGraph {
         }
     }
 
+    #[cold]
     pub(crate) fn clear_cycle_edges(&mut self, pending: &mut Vec<Value>) {
         for (_, mut module) in self.modules.drain() {
             module.live_lexical.clear_cycle_edges();
@@ -234,6 +236,7 @@ impl ModuleGraph {
         })
     }
 
+    #[cold]
     fn parse_module_record(&self, source: &str) -> Result<ModuleRecord, LinkError> {
         let stack_window = self.realm.group().stack_policy().active_stack_window();
         build_record_with_stack_window(source, stack_window).map_err(|error| {
@@ -262,6 +265,7 @@ impl ModuleGraph {
     /// from `referrer`, returning its namespace object. Reuses any module
     /// already present in the graph so the same key yields the same namespace.
     /// This is the dynamic-`import()` entry point.
+    #[cold]
     pub(super) fn import_dynamic(
         &mut self,
         specifier: &JsString,
@@ -330,6 +334,7 @@ impl ModuleGraph {
         Ok(key)
     }
 
+    #[cold]
     fn insert_and_load_dependencies(
         &mut self,
         key: String,
@@ -368,7 +373,7 @@ impl ModuleGraph {
                 record,
                 status: Status::Unlinked,
                 function_hoists_instantiated: false,
-                resolved_requests: HashMap::new(),
+                resolved_requests: Vec::new(),
                 compiled: Some(compiled),
                 live_lexical,
                 namespace: None,
@@ -388,11 +393,16 @@ impl ModuleGraph {
                     ))
                 })?;
             let resolved_key = request.kind.cache_key(&resolved.key);
-            self.modules
+            let requests = &mut self
+                .modules
                 .get_mut(&key)
                 .expect("module just inserted")
-                .resolved_requests
-                .insert(request.clone(), resolved_key.clone());
+                .resolved_requests;
+            if let Some((_, existing)) = requests.iter_mut().find(|(req, _)| *req == request) {
+                *existing = resolved_key.clone();
+            } else {
+                requests.push((request.clone(), resolved_key.clone()));
+            }
             if self.modules.contains_key(&resolved_key) {
                 continue;
             }
@@ -409,17 +419,17 @@ impl ModuleGraph {
         Ok(())
     }
 
+    #[cold]
     fn insert_bytes_module(&mut self, key: String, bytes: Vec<u8>) {
         let mut root = crate::context::HostRoot::new(self.realm.clone());
         let value = Value::object(crate::typed_array::create_immutable_uint8_array(
             &bytes,
             &root.context(),
         ));
-        let mut exports = HashMap::new();
-        exports.insert("default".to_owned(), value);
-        self.insert_synthetic_default_module(key, exports);
+        self.insert_synthetic_default_module(key, value);
     }
 
+    #[cold]
     fn insert_json_module(&mut self, key: String, source: &str) -> Result<(), LinkError> {
         let mut root = crate::context::HostRoot::new(self.realm.clone());
         let value =
@@ -430,23 +440,17 @@ impl ModuleGraph {
                     thrown: error.thrown,
                 }
             })?;
-        let mut exports = HashMap::new();
-        exports.insert("default".to_owned(), value);
-        self.insert_synthetic_default_module(key, exports);
+        self.insert_synthetic_default_module(key, value);
         Ok(())
     }
 
+    #[cold]
     fn insert_text_module(&mut self, key: String, source: String) {
-        let mut exports = HashMap::new();
-        exports.insert("default".to_owned(), Value::string_from_utf8(&source));
-        self.insert_synthetic_default_module(key, exports);
+        self.insert_synthetic_default_module(key, Value::string_from_utf8(&source));
     }
 
-    fn insert_synthetic_default_module(&mut self, key: String, exports: HashMap<String, Value>) {
-        let value = exports
-            .get("default")
-            .cloned()
-            .expect("synthetic module has default export");
+    #[cold]
+    fn insert_synthetic_default_module(&mut self, key: String, value: Value) {
         let mut live = HashMap::new();
         live.insert(DEFAULT_BINDING.to_owned(), value);
         self.modules.insert(
@@ -469,7 +473,7 @@ impl ModuleGraph {
                 },
                 status: Status::Evaluated,
                 function_hoists_instantiated: true,
-                resolved_requests: HashMap::new(),
+                resolved_requests: Vec::new(),
                 compiled: None,
                 live_lexical: DynamicBindings::from_values(live),
                 namespace: None,
@@ -482,6 +486,7 @@ impl ModuleGraph {
 
     /// Links the graph rooted at `key`: validates that every import resolves to
     /// an exporting binding (or namespace) and that no star export is ambiguous.
+    #[cold]
     pub(super) fn link(&mut self, key: &str) -> Result<(), LinkError> {
         self.check_link_stack()?;
         match self.status(key) {
@@ -662,22 +667,24 @@ impl ModuleGraph {
         Ok(())
     }
 
+    fn module_exec_inputs(
+        &mut self,
+        key: &str,
+    ) -> (Option<super::host::ModuleHostRef>, bytecode::ModuleBindings) {
+        let bindings = self.modules[key].live_lexical.clone();
+        let imports = self.import_live_bindings(key);
+        let host = self.module_host(key);
+        (host, bytecode::ModuleBindings { bindings, imports })
+    }
+
+    #[cold]
     fn instantiate_function_hoists(&mut self, key: &str) -> Result<(), RuntimeError> {
         if self.modules[key].function_hoists_instantiated {
             return Ok(());
         }
-        let compiled = {
-            let module = &self.modules[key];
-            bytecode::compile_module_function_hoists(&module.record.body)?
-        };
+        let compiled = bytecode::compile_module_function_hoists(&self.modules[key].record.body)?;
         // Hoists and body attach to the cells created before namespace linking.
-        let live_bindings = self.modules[key].live_lexical.clone();
-        let live_imports = self.import_live_bindings(key);
-        let module_bindings = bytecode::ModuleBindings {
-            bindings: live_bindings,
-            imports: live_imports,
-        };
-        let host = self.module_host(key);
+        let (host, module_bindings) = self.module_exec_inputs(key);
         bytecode::eval_module_function_hoists(&compiled, &self.realm, host, module_bindings)?;
         self.modules
             .get_mut(key)
@@ -687,18 +694,13 @@ impl ModuleGraph {
     }
 
     /// Runs the already compiled body against its canonical module cells.
+    #[cold]
     fn evaluate_body(&mut self, key: &str, drain: bool) -> Result<(), RuntimeError> {
         let compiled = self.modules[key]
             .compiled
             .clone()
             .expect("source module has code");
-        let live_bindings = self.modules[key].live_lexical.clone();
-        let live_imports = self.import_live_bindings(key);
-        let module_bindings = bytecode::ModuleBindings {
-            bindings: live_bindings,
-            imports: live_imports,
-        };
-        let host = self.module_host(key);
+        let (host, module_bindings) = self.module_exec_inputs(key);
         let evaluation =
             bytecode::eval_module_body(&compiled, &self.realm, host, module_bindings, drain)?;
         let module = self.modules.get_mut(key).expect("module exists");
@@ -804,37 +806,9 @@ impl ModuleGraph {
         imports
     }
 
-    /// Reads the value of `name` exported by `key`, following indirect/star
-    /// resolution to the binding that actually holds it.
-    fn export_value(&mut self, key: &str, name: &JsString) -> Value {
-        match self.resolve_export(key, name, &mut Vec::new()) {
-            Ok(Some(ResolvedExport::Namespace(module_key))) => self.namespace(&module_key),
-            Ok(Some(ResolvedExport::Binding {
-                module_key,
-                export_name,
-            })) => self.live_export_value(&module_key, &export_name),
-            _ => Value::undefined(),
-        }
-    }
-
-    fn live_export_value(&self, key: &str, export_name: &JsString) -> Value {
-        let module = &self.modules[key];
-        if let Some(local_name) = module
-            .record
-            .local_exports
-            .iter()
-            .find(|local| local.export_name == *export_name)
-            .map(|local| local.local_name.as_str())
-        {
-            if let Some(value) = module.live_lexical.get(local_name) {
-                return value;
-            }
-        }
-        Value::undefined()
-    }
-
     /// The module namespace object for `key`, built (and cached) lazily from its
     /// resolved export names.
+    #[cold]
     #[allow(clippy::mutable_key_type)]
     pub(super) fn namespace(&mut self, key: &str) -> Value {
         if let Some(cached) = &self.modules[key].namespace {
@@ -865,31 +839,39 @@ impl ModuleGraph {
         let mut aliases = HashMap::new();
         for name in names {
             // A namespace omits any name whose resolution is ambiguous.
-            if let Some(resolved) = self
+            let Some(resolved) = self
                 .resolve_export(key, &name, &mut Vec::new())
                 .ok()
                 .flatten()
-            {
-                let namespace_name = name.clone();
-                let value = self.export_value(key, &name);
-                bindings.push((name, value));
-                if let ResolvedExport::Binding {
+            else {
+                continue;
+            };
+            let value = match resolved {
+                ResolvedExport::Namespace(module_key) => self.namespace(&module_key),
+                ResolvedExport::Binding {
                     module_key,
                     export_name,
-                } = resolved
-                    && let Some(local_name) = self.modules[&module_key]
+                } => {
+                    let module = &self.modules[&module_key];
+                    if let Some(local_name) = module
                         .record
                         .local_exports
                         .iter()
                         .find(|local| local.export_name == export_name)
                         .map(|local| local.local_name.clone())
-                {
-                    aliases.insert(
-                        namespace_name,
-                        (self.modules[&module_key].live_lexical.clone(), local_name),
-                    );
+                    {
+                        let value = module
+                            .live_lexical
+                            .get(&local_name)
+                            .unwrap_or_else(Value::undefined);
+                        aliases.insert(name.clone(), (module.live_lexical.clone(), local_name));
+                        value
+                    } else {
+                        Value::undefined()
+                    }
                 }
-            }
+            };
+            bindings.push((name, value));
         }
         let live_bindings =
             ModuleNamespaceBindings::new(self.modules[key].live_lexical.clone(), aliases);
@@ -955,8 +937,9 @@ impl ModuleGraph {
     fn resolved(&self, key: &str, request: &ModuleRequest) -> String {
         self.modules[key]
             .resolved_requests
-            .get(request)
-            .cloned()
+            .iter()
+            .find(|(req, _)| req == request)
+            .map(|(_, resolved)| resolved.clone())
             .unwrap_or_else(|| request.kind.cache_key(&request.specifier.to_utf8_lossy()))
     }
 

@@ -1,15 +1,12 @@
-use std::fmt::Write as _;
-
 use crate::value::JsStringBuilder;
 use crate::{JsString, RuntimeError, Value};
 
 pub(crate) fn native_regexp_escape(argument_values: &[Value]) -> Result<Value, RuntimeError> {
     let Some(crate::ValueView::String(source)) = argument_values.first().as_ref().map(|v| v.view())
     else {
-        return Err(RuntimeError {
-            thrown: None,
-            message: "TypeError: RegExp.escape argument must be a string".to_owned(),
-        });
+        return Err(RuntimeError::type_error(
+            "RegExp.escape argument must be a string",
+        ));
     };
     Ok(Value::string(regexp_escape(source)))
 }
@@ -94,10 +91,18 @@ fn is_surrogate(code_unit: u16) -> bool {
     (0xD800..=0xDFFF).contains(&code_unit)
 }
 
+const LOWER_HEX: &[u8; 16] = b"0123456789abcdef";
+
 fn push_hex_escape(output: &mut JsStringBuilder, code_unit: u16) {
-    let _ = write!(output, "\\x{code_unit:02x}");
+    output.push_str("\\x");
+    output.push_ascii_byte(LOWER_HEX[usize::from((code_unit >> 4) & 0x0f)]);
+    output.push_ascii_byte(LOWER_HEX[usize::from(code_unit & 0x0f)]);
 }
 
 fn push_unicode_escape(output: &mut JsStringBuilder, code_unit: u16) {
-    let _ = write!(output, "\\u{code_unit:04x}");
+    output.push_str("\\u");
+    output.push_ascii_byte(LOWER_HEX[usize::from((code_unit >> 12) & 0x0f)]);
+    output.push_ascii_byte(LOWER_HEX[usize::from((code_unit >> 8) & 0x0f)]);
+    output.push_ascii_byte(LOWER_HEX[usize::from((code_unit >> 4) & 0x0f)]);
+    output.push_ascii_byte(LOWER_HEX[usize::from(code_unit & 0x0f)]);
 }

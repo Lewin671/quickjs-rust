@@ -98,10 +98,18 @@ impl<'a> ElementCursor<'a> {
 
     #[inline(always)]
     fn read_directly(&self, index: usize) -> Option<Value> {
+        if let crate::ValueView::Array(array) = self.source.view() {
+            if let Some(value) = array.direct_dense_index_fast(index) {
+                return Some(value);
+            }
+        }
+        self.read_directly_slow(index)
+    }
+
+    #[inline(never)]
+    fn read_directly_slow(&self, index: usize) -> Option<Value> {
         match self.source.view() {
-            crate::ValueView::Array(array) => array
-                .direct_dense_index_fast(index)
-                .or_else(|| array.direct_dense_index_value(index)),
+            crate::ValueView::Array(array) => array.direct_dense_index_value(index),
             crate::ValueView::Object(object) if typed_array::is_typed_array_object(object) => {
                 (self.absent == Absent::Read || typed_array::is_valid_integer_index(object, index))
                     .then(|| typed_array::get_view_element(object, index))

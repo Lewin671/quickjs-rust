@@ -1484,9 +1484,8 @@ fn subtract_ranges(a: &[(u32, u32)], b: &[(u32, u32)]) -> Vec<(u32, u32)> {
     out
 }
 
+#[cold]
+#[inline(never)]
 pub(super) fn compile_error(message: &str) -> RuntimeError {
-    RuntimeError {
-        thrown: None,
-        message: format!("SyntaxError: {message}"),
-    }
+    RuntimeError::syntax_error(message)
 }
