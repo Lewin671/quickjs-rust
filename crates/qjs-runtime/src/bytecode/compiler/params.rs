@@ -142,8 +142,8 @@ impl Compiler {
     pub(in crate::bytecode) fn assert_parameters_bound_before_use(&self, params: &FunctionParams) {
         use crate::bytecode::ir::LocalSlotAccess;
 
-        let mut unbound: std::collections::HashMap<usize, String> =
-            std::collections::HashMap::new();
+        let mut unbound: crate::value::name_hash::NameMap<usize, String> =
+            crate::value::name_hash::NameMap::default();
         for element in &params.positional {
             if let BindingPattern::Identifier { name, .. } = &element.binding {
                 if element.default.is_some() {

@@ -61,8 +61,13 @@ use super::ctmp_forward::analyze_ctmp_forwarding;
 use super::exits::ExitLowerer;
 use super::must_init::compute_must_init;
 use super::single_op::{SideTables, checked_u32, lower_single_op};
-use super::stack_effect;
 use super::static_locals::op_meta::{IMM_JUMP_TARGET, reg_op_meta};
+use super::{PC_HARD_BARRIER, PC_PINNED, PC_REF_EVENT, UNREACHABLE_DEPTH, stack_effect};
+
+#[inline(always)]
+pub(super) fn take_op(slot: &mut Op) -> Op {
+    std::mem::replace(slot, Op::LoadRestArguments)
+}
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum CtmpAlias {
@@ -460,26 +465,20 @@ impl<'a> Lowerer<'a> {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn find_dst_target(
         &self,
-        code_slots: &[Option<Op>],
+        code: &[Op],
         cur_pc: usize,
         cur_init: u128,
         is_ref: bool,
-        pinned: &[bool],
-        hard_barrier: &[bool],
-        has_reference_event: &[bool],
+        pc_flags: &[u8],
         require_fast_local: bool,
     ) -> Option<DstTarget> {
-        let len = code_slots.len();
-        if is_ref
-            || cur_pc + 1 >= len
-            || pinned[cur_pc + 1]
-            || hard_barrier[cur_pc + 1]
-            || has_reference_event[cur_pc + 1]
-        {
+        let len = code.len();
+        const ANY_FLAG: u8 = PC_PINNED | PC_HARD_BARRIER | PC_REF_EVENT;
+        if is_ref || cur_pc + 1 >= len || (pc_flags[cur_pc + 1] & ANY_FLAG) != 0 {
             return None;
         }
-        match code_slots[cur_pc + 1].as_ref() {
-            Some(Op::AssignLocal(dst_slot)) => {
+        match &code[cur_pc + 1] {
+            Op::AssignLocal(dst_slot) => {
                 let ok = if require_fast_local {
                     self.can_fast_local(*dst_slot)
                 } else {
@@ -491,20 +490,15 @@ impl<'a> Lowerer<'a> {
                     keep_value: false,
                 })
             }
-            Some(Op::StoreLocal(dst_slot)) if self.can_store_as_assign(*dst_slot, cur_init) => {
+            Op::StoreLocal(dst_slot) if self.can_store_as_assign(*dst_slot, cur_init) => {
                 Some(DstTarget {
                     slot: *dst_slot as u16,
                     extra_ops: 1,
                     keep_value: false,
                 })
             }
-            Some(Op::Dup)
-                if cur_pc + 2 < len
-                    && !pinned[cur_pc + 2]
-                    && !hard_barrier[cur_pc + 2]
-                    && !has_reference_event[cur_pc + 2] =>
-            {
-                if let Some(Op::AssignLocal(dst_slot)) = code_slots[cur_pc + 2].as_ref()
+            Op::Dup if cur_pc + 2 < len && (pc_flags[cur_pc + 2] & ANY_FLAG) == 0 => {
+                if let Op::AssignLocal(dst_slot) = &code[cur_pc + 2]
                     && self.can_store_as_assign(*dst_slot, cur_init)
                 {
                     Some(DstTarget {
@@ -529,18 +523,11 @@ pub(super) struct LoweredStream {
 }
 
 #[inline]
-fn can_fuse_pop(
-    pc: usize,
-    is_ref: bool,
-    code_slots: &[Option<Op>],
-    pinned: &[bool],
-    hard_barrier: &[bool],
-) -> bool {
+fn can_fuse_pop(pc: usize, is_ref: bool, code: &[Op], pc_flags: &[u8]) -> bool {
     !is_ref
-        && pc + 1 < code_slots.len()
-        && !pinned[pc + 1]
-        && !hard_barrier[pc + 1]
-        && matches!(code_slots[pc + 1].as_ref(), Some(Op::Pop))
+        && pc + 1 < code.len()
+        && (pc_flags[pc + 1] & (PC_PINNED | PC_HARD_BARRIER)) == 0
+        && matches!(code[pc + 1], Op::Pop)
 }
 
 #[inline]
@@ -598,22 +585,21 @@ fn compute_private_unaliased_mask(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn lower_with_operand_resolution(
-    code: Vec<Op>,
+    mut code: Vec<Op>,
     plan: &mut BindingPlan,
     locals: &[Local],
     constants: &[crate::Value],
     global_scope: bool,
-    depths: &[Option<usize>],
+    depths: &[u32],
     num_registers: u16,
     elide_prologue_end: bool,
-    pinned: &[bool],
-    has_reference_event: &[bool],
+    pc_flags: &[u8],
     regions: &RegionPlan,
 ) -> LoweredStream {
     let len = code.len();
     let num_locals = locals.len();
-    let must_init = compute_must_init(&code, plan, locals, depths);
     let private_unaliased_mask = compute_private_unaliased_mask(locals, plan, global_scope);
+    let must_init = compute_must_init(&code, plan, locals, depths, private_unaliased_mask);
 
     let this_stable = !global_scope
         && !plan.dynamic_scope_tree
@@ -626,22 +612,7 @@ pub(super) fn lower_with_operand_resolution(
                 )
         });
 
-    let mut hard_barrier = vec![false; len + 1];
-    for site in &plan.exposure.sites {
-        hard_barrier[site.pc] = true;
-    }
-    if let Some(pc) = plan.prologue_end {
-        hard_barrier[pc] = true;
-    }
-
-    let ctmp_plan = analyze_ctmp_forwarding(
-        &code,
-        locals,
-        depths,
-        pinned,
-        &hard_barrier,
-        has_reference_event,
-    );
+    let ctmp_plan = analyze_ctmp_forwarding(&code, locals, depths, pc_flags);
 
     let old_scopes = &plan.pc_scopes;
     let default_scope = old_scopes.first().copied().unwrap_or(ScopeId(0));
@@ -663,7 +634,7 @@ pub(super) fn lower_with_operand_resolution(
         hoisted_readonly_mask,
         this_stable,
         insts: Vec::with_capacity(len),
-        new_pc_scopes: Vec::with_capacity(len),
+        new_pc_scopes: Vec::with_capacity(if old_scopes.is_empty() { 0 } else { len }),
         tables: SideTables::default(),
         vstack: Vec::with_capacity(16),
         ctmp_aliases: Vec::new(),
@@ -674,16 +645,18 @@ pub(super) fn lower_with_operand_resolution(
     let mut exits = ExitLowerer::new(regions);
     let mut pc_start = vec![0_usize; len + 1];
     let mut elided_prologue = false;
-    let mut code_slots: Vec<Option<Op>> = code.into_iter().map(Some).collect();
 
     let mut pc = 0_usize;
     let mut in_block = false;
     while pc < len {
         let scope = old_scopes.get(pc).copied().unwrap_or(default_scope);
-        let reachable = depths[pc];
+        let depth_raw = depths[pc];
+        let reachable = (depth_raw != UNREACHABLE_DEPTH).then_some(depth_raw as usize);
+        let flags = pc_flags[pc];
+        let is_pinned = (flags & PC_PINNED) != 0;
 
         // Start a fresh block at any pin or after an unreachable / terminator op.
-        if pinned[pc] || !in_block || reachable.is_none() {
+        if is_pinned || !in_block || reachable.is_none() {
             if in_block {
                 let prev_scope = old_scopes
                     .get(pc.saturating_sub(1))
@@ -707,20 +680,15 @@ pub(super) fn lower_with_operand_resolution(
         // Positional handler state: the markers execute nothing. Each handler
         // is recorded in emission order with unmapped op indices; spans map
         // them once `pc_start` is final.
-        if regions.positional
-            && matches!(
-                code_slots[pc].as_ref(),
-                Some(Op::EnterTry { .. } | Op::ExitTry)
-            )
-        {
+        if regions.positional && matches!(&code[pc], Op::EnterTry { .. } | Op::ExitTry) {
             if reachable.is_some() {
                 lowerer.flush_all(scope);
             }
-            if let Some(Op::EnterTry {
+            if let Op::EnterTry {
                 catch,
                 finally,
                 end,
-            }) = code_slots[pc].take()
+            } = take_op(&mut code[pc])
             {
                 let base = lowerer.num_locals + reachable.unwrap_or(0);
                 lowerer.tables.try_handlers.push(TryHandlerDef {
@@ -737,7 +705,7 @@ pub(super) fn lower_with_operand_resolution(
         }
 
         let Some(d) = reachable else {
-            let op = code_slots[pc].take().expect("unconsumed unreachable op");
+            let op = take_op(&mut code[pc]);
             let keep = matches!(
                 op,
                 Op::NewFunction { .. }
@@ -775,13 +743,14 @@ pub(super) fn lower_with_operand_resolution(
             "virtual stack depth mismatch at pc {pc}"
         );
 
-        let cur_init = must_init[pc];
-        let op_ref = code_slots[pc].as_ref().expect("unconsumed reachable op");
+        let cur_init = must_init.at(pc);
+        let is_ref = (flags & PC_REF_EVENT) != 0;
+        let is_hard = (flags & PC_HARD_BARRIER) != 0;
 
         // Elide provably no-op FunctionPrologueEnd.
         if elide_prologue_end
             && lowerer.plan.prologue_end == Some(pc)
-            && matches!(op_ref, Op::FunctionPrologueEnd)
+            && matches!(&code[pc], Op::FunctionPrologueEnd)
         {
             lowerer.flush_all(scope);
             elided_prologue = true;
@@ -791,19 +760,14 @@ pub(super) fn lower_with_operand_resolution(
 
         // Elide FreshIterationScope when BindingPlan proved none of its loop
         // slots can escape to a BindingCell (empty slot list is a runtime no-op).
-        if !has_reference_event[pc]
-            && matches!(op_ref, Op::FreshIterationScope(slots) if slots.is_empty())
-        {
+        if !is_ref && matches!(&code[pc], Op::FreshIterationScope(slots) if slots.is_empty()) {
             lowerer.flush_all(scope);
             pc += 1;
             continue;
         }
 
-        let is_ref = has_reference_event[pc];
-        let is_hard = hard_barrier[pc];
-
-        lowerer.prune_pending_math_binary(op_ref, d);
-        match op_ref {
+        lowerer.prune_pending_math_binary(&code[pc], d);
+        match &code[pc] {
             // --- Same-block forwarded `compiler_temporary` loads ---
             Op::LoadLocal(slot) if !is_ref && !is_hard && lowerer.ctmp_alias(*slot).is_some() => {
                 match lowerer.ctmp_alias(*slot).expect("checked ctmp alias") {
@@ -841,7 +805,7 @@ pub(super) fn lower_with_operand_resolution(
                 pc += 1;
             }
             Op::LoadGlobal(_) if !is_ref && !is_hard => {
-                let Some(Op::LoadGlobal(name)) = code_slots[pc].take() else {
+                let Op::LoadGlobal(name) = take_op(&mut code[pc]) else {
                     unreachable!();
                 };
                 lowerer.vstack.push(VirtualOp::Global { name });
@@ -855,10 +819,8 @@ pub(super) fn lower_with_operand_resolution(
                         &mut lowerer,
                         pc,
                         cur_init,
-                        &mut code_slots,
-                        pinned,
-                        &hard_barrier,
-                        has_reference_event,
+                        &mut code,
+                        pc_flags,
                         &mut pc_start,
                         scope,
                     )
@@ -866,10 +828,8 @@ pub(super) fn lower_with_operand_resolution(
                     pc += step;
                 } else if !is_ref
                     && pc + 1 < len
-                    && !pinned[pc + 1]
-                    && !hard_barrier[pc + 1]
-                    && !has_reference_event[pc + 1]
-                    && let Some(Op::AssignLocal(dst_slot)) = code_slots[pc + 1].as_ref()
+                    && (pc_flags[pc + 1] & (PC_PINNED | PC_HARD_BARRIER | PC_REF_EVENT)) == 0
+                    && let Op::AssignLocal(dst_slot) = &code[pc + 1]
                     && lowerer.can_store_as_assign(*dst_slot, cur_init)
                 {
                     let dst_slot = *dst_slot as u16;
@@ -1020,30 +980,21 @@ pub(super) fn lower_with_operand_resolution(
 
             // --- ToNumeric / Binary (implemented in `operand_binary.rs`) ---
             Op::ToNumeric => {
-                let consumed = lowerer.lower_to_numeric(
-                    pc,
-                    global_scope,
-                    is_ref,
-                    &code_slots,
-                    pinned,
-                    &hard_barrier,
-                    has_reference_event,
-                    scope,
-                );
+                let consumed =
+                    lowerer.lower_to_numeric(pc, global_scope, is_ref, &code, pc_flags, scope);
                 fill_fused_pc_start(&mut pc_start, pc, consumed - 1, lowerer.insts.len());
                 pc += consumed;
             }
             Op::Binary(binop) => {
+                let binop = *binop;
                 let (consumed, ends_block) = lowerer.lower_binary_op(
-                    *binop,
+                    binop,
                     pc,
                     cur_init,
                     global_scope,
                     is_ref,
-                    &code_slots,
-                    pinned,
-                    &hard_barrier,
-                    has_reference_event,
+                    &code,
+                    pc_flags,
                     scope,
                 );
                 fill_fused_pc_start(&mut pc_start, pc, consumed - 1, lowerer.insts.len());
@@ -1063,30 +1014,25 @@ pub(super) fn lower_with_operand_resolution(
             | Op::GetPropNamed { .. }
             | Op::GetPropIndex(_)
             | Op::GetProp => {
-                let dst_target = lowerer.find_dst_target(
-                    &code_slots,
-                    pc,
-                    cur_init,
-                    is_ref,
-                    pinned,
-                    &hard_barrier,
-                    has_reference_event,
-                    true,
-                );
-                match op_ref {
-                    Op::Unary(uop) => lowerer.lower_unary(*uop, dst_target, scope),
+                let dst_target =
+                    lowerer.find_dst_target(&code, pc, cur_init, is_ref, pc_flags, true);
+                match &code[pc] {
+                    Op::Unary(uop) => {
+                        let uop = *uop;
+                        lowerer.lower_unary(uop, dst_target, scope);
+                    }
                     Op::ToPropertyKeyForAccess => {
                         lowerer.lower_to_property_key_for_access(dst_target, scope);
                     }
                     Op::GetPropNamed { .. } => {
-                        let Some(Op::GetPropNamed { key, name, cache }) = code_slots[pc].take()
-                        else {
+                        let Op::GetPropNamed { key, name, cache } = take_op(&mut code[pc]) else {
                             unreachable!();
                         };
                         lowerer.lower_get_prop_named(key, name, cache, dst_target, scope);
                     }
                     Op::GetPropIndex(encoded) => {
-                        lowerer.lower_get_prop_index(*encoded, dst_target, scope);
+                        let encoded = *encoded;
+                        lowerer.lower_get_prop_index(encoded, dst_target, scope);
                     }
                     Op::GetProp => lowerer.lower_get_prop(dst_target, scope),
                     _ => unreachable!(),
@@ -1101,27 +1047,32 @@ pub(super) fn lower_with_operand_resolution(
             | Op::Call(_)
             | Op::CallResolved(_)
             | Op::New(_) => {
-                let discard = can_fuse_pop(pc, is_ref, &code_slots, pinned, &hard_barrier);
-                match op_ref {
+                let discard = can_fuse_pop(pc, is_ref, &code, pc_flags);
+                match &code[pc] {
                     Op::SetProp { is_strict } => {
-                        lowerer.lower_set_prop(*is_strict, discard, scope);
+                        let is_strict = *is_strict;
+                        lowerer.lower_set_prop(is_strict, discard, scope);
                     }
                     Op::SetPropNamed { .. } => {
-                        let Some(Op::SetPropNamed {
+                        let Op::SetPropNamed {
                             key,
                             name,
                             cache,
                             is_strict,
-                        }) = code_slots[pc].take()
+                        } = take_op(&mut code[pc])
                         else {
                             unreachable!();
                         };
                         lowerer.lower_set_prop_named(key, name, cache, is_strict, discard, scope);
                     }
                     Op::SetPropIndex { index, is_strict } => {
-                        lowerer.lower_set_prop_index(*index, *is_strict, discard, scope);
+                        let (index, is_strict) = (*index, *is_strict);
+                        lowerer.lower_set_prop_index(index, is_strict, discard, scope);
                     }
-                    Op::Call(argc) => lowerer.lower_call(*argc, d, discard, scope),
+                    Op::Call(argc) => {
+                        let argc = *argc;
+                        lowerer.lower_call(argc, d, discard, scope);
+                    }
                     Op::CallResolved(argc) => {
                         let argc = *argc;
                         lowerer.lower_call_resolved(argc, d - argc - 2, d, discard, scope);
@@ -1140,17 +1091,15 @@ pub(super) fn lower_with_operand_resolution(
             // --- Conditional branches (`JumpIfFalse`, `JumpIfTrue`, `JumpIfNotNullish`) ---
             Op::JumpIfFalse(target) | Op::JumpIfTrue(target) | Op::JumpIfNotNullish(target) => {
                 let target = *target;
-                let reg_op = match op_ref {
+                let reg_op = match &code[pc] {
                     Op::JumpIfFalse(_) => RegOp::JumpIfFalse,
                     Op::JumpIfTrue(_) => RegOp::JumpIfTrue,
                     Op::JumpIfNotNullish(_) => RegOp::JumpIfNotNullish,
                     _ => unreachable!(),
                 };
-                let pop_both = can_fuse_pop(pc, is_ref, &code_slots, pinned, &hard_barrier)
-                    && matches!(
-                        code_slots.get(target).and_then(Option::as_ref),
-                        Some(Op::Pop)
-                    );
+                let pop_both = can_fuse_pop(pc, is_ref, &code, pc_flags)
+                    && target > pc
+                    && matches!(code.get(target), Some(Op::Pop));
                 if pop_both
                     && let Some(VirtualOp::Local {
                         slot,
@@ -1199,28 +1148,30 @@ pub(super) fn lower_with_operand_resolution(
                 pc += 1;
             }
             Op::AbruptJump(target) if regions.positional => {
+                let target = *target;
                 lowerer.flush_all(scope);
                 exits.emit_jump(
                     &mut lowerer,
                     regions.exit_at(pc).expect("abrupt jump exit registered"),
-                    *target,
+                    target,
                     scope,
                 );
                 in_block = false;
                 pc += 1;
             }
             Op::EndFinally(completion) if regions.positional => {
+                let completion = *completion;
                 lowerer.flush_all(scope);
                 let scratch = lowerer.temp(d);
-                exits.emit_end_finally(&mut lowerer, *completion, pc, scratch, scope);
+                exits.emit_end_finally(&mut lowerer, completion, pc, scratch, scope);
                 in_block = false;
                 pc += 1;
             }
 
             // --- Fallback: generic single-op lowering ---
             _ => {
-                let op = code_slots[pc].take().expect("unconsumed generic op");
-                let allow_replace = !pinned[pc] && !hard_barrier[pc] && !is_ref;
+                let op = take_op(&mut code[pc]);
+                let allow_replace = (flags & (PC_PINNED | PC_HARD_BARRIER | PC_REF_EVENT)) == 0;
                 if lowerer.lower_fallback_op(op, d, allow_replace, plan, scope) {
                     in_block = false;
                 }

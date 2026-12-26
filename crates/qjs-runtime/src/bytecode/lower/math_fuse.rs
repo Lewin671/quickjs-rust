@@ -12,7 +12,8 @@ use crate::bytecode::reg_code::{
     NO_REG, RegInst, RegOp,
 };
 
-use super::operand_resolve::{Lowerer, VirtualOp};
+use super::operand_resolve::{Lowerer, VirtualOp, take_op};
+use super::{PC_HARD_BARRIER, PC_PINNED, PC_REF_EVENT};
 
 /// Handles `Op::Dup + Op::GetPropNamed` lowering: tries pure-argument fused
 /// global `Math.<op>` first, then falls through to `GetThisMethodNamed` /
@@ -23,38 +24,27 @@ pub(super) fn try_lower_dup_get_prop_named(
     lowerer: &mut Lowerer<'_>,
     pc: usize,
     cur_init: u128,
-    code_slots: &mut [Option<Op>],
-    pinned: &[bool],
-    hard_barrier: &[bool],
-    has_reference_event: &[bool],
+    code: &mut [Op],
+    pc_flags: &[u8],
     pc_start: &mut [usize],
     scope: ScopeId,
 ) -> Option<usize> {
-    if let Some(step) = try_lower_fused_global_math(
-        lowerer,
-        pc,
-        cur_init,
-        code_slots,
-        pinned,
-        hard_barrier,
-        has_reference_event,
-        pc_start,
-        scope,
-    ) {
+    if let Some(step) =
+        try_lower_fused_global_math(lowerer, pc, cur_init, code, pc_flags, pc_start, scope)
+    {
         return Some(step);
     }
-    let len = code_slots.len();
+    let len = code.len();
     if pc + 1 >= len
-        || pinned[pc + 1]
-        || hard_barrier[pc + 1]
+        || (pc_flags[pc + 1] & (PC_PINNED | PC_HARD_BARRIER)) != 0
         || !matches!(
-            code_slots[pc + 1].as_ref(),
-            Some(Op::GetPropNamed { cache, .. }) if cache.local_slot().is_none()
+            &code[pc + 1],
+            Op::GetPropNamed { cache, .. } if cache.local_slot().is_none()
         )
     {
         return None;
     }
-    let Some(Op::GetPropNamed { key, name, cache }) = code_slots[pc + 1].take() else {
+    let Op::GetPropNamed { key, name, cache } = take_op(&mut code[pc + 1]) else {
         unreachable!();
     };
     let top = lowerer.vstack.pop().expect("Dup operand");
@@ -129,22 +119,21 @@ pub(super) fn try_lower_fused_global_math(
     lowerer: &mut Lowerer<'_>,
     pc: usize,
     cur_init: u128,
-    code_slots: &mut [Option<Op>],
-    pinned: &[bool],
-    hard_barrier: &[bool],
-    has_reference_event: &[bool],
+    code: &[Op],
+    pc_flags: &[u8],
     pc_start: &mut [usize],
     scope: ScopeId,
 ) -> Option<usize> {
-    let len = code_slots.len();
-    if pc + 3 >= len || pinned[pc + 1] || hard_barrier[pc + 1] || has_reference_event[pc + 1] {
+    let len = code.len();
+    const ANY_FLAG: u8 = PC_PINNED | PC_HARD_BARRIER | PC_REF_EVENT;
+    if pc + 3 >= len || (pc_flags[pc + 1] & ANY_FLAG) != 0 {
         return None;
     }
     if !matches!(lowerer.vstack.last(), Some(VirtualOp::Global { name }) if name == "Math") {
         return None;
     }
-    let math_op = match code_slots[pc + 1].as_ref() {
-        Some(Op::GetPropNamed { key, cache, .. }) if cache.local_slot().is_none() => {
+    let math_op = match &code[pc + 1] {
+        Op::GetPropNamed { key, cache, .. } if cache.local_slot().is_none() => {
             FusedMathOp::from_name(key)?
         }
         _ => return None,
@@ -154,14 +143,14 @@ pub(super) fn try_lower_fused_global_math(
     if call_pc >= len {
         return None;
     }
-    for i in (pc + 2)..=call_pc {
-        if pinned[i] || hard_barrier[i] || has_reference_event[i] {
+    for &flag in &pc_flags[(pc + 2)..=call_pc] {
+        if (flag & ANY_FLAG) != 0 {
             return None;
         }
     }
-    let call_matches = match code_slots[call_pc].as_ref() {
-        Some(Op::CallResolvedGuardedMathUnary) => arity == 1,
-        Some(Op::CallResolved(a)) => *a == arity,
+    let call_matches = match &code[call_pc] {
+        Op::CallResolvedGuardedMathUnary => arity == 1,
+        Op::CallResolved(a) => *a == arity,
         _ => false,
     };
     if !call_matches {
@@ -171,8 +160,8 @@ pub(super) fn try_lower_fused_global_math(
     let mut arg_vals = [0_u16; 2];
     let mut arg_const = [false; 2];
     for k in 0..arity {
-        match code_slots[pc + 2 + k].as_ref() {
-            Some(Op::LoadLocal(slot)) => {
+        match &code[pc + 2 + k] {
+            Op::LoadLocal(slot) => {
                 let resolved_slot = match lowerer.ctmp_alias(*slot) {
                     Some(super::operand_resolve::CtmpAlias::Local(src)) => usize::from(src),
                     Some(super::operand_resolve::CtmpAlias::This) => return None,
@@ -187,7 +176,7 @@ pub(super) fn try_lower_fused_global_math(
                     return None;
                 }
             }
-            Some(Op::LoadConst(cidx)) if *cidx <= u16::MAX as usize => {
+            Op::LoadConst(cidx) if *cidx <= u16::MAX as usize => {
                 arg_vals[k] = *cidx as u16;
                 arg_const[k] = true;
             }
@@ -201,10 +190,8 @@ pub(super) fn try_lower_fused_global_math(
     }
 
     let discard = call_pc + 1 < len
-        && !pinned[call_pc + 1]
-        && !hard_barrier[call_pc + 1]
-        && !has_reference_event[call_pc + 1]
-        && matches!(code_slots[call_pc + 1].as_ref(), Some(Op::Pop));
+        && (pc_flags[call_pc + 1] & ANY_FLAG) == 0
+        && matches!(code[call_pc + 1], Op::Pop);
     let consumed = if discard { 4 + arity } else { 3 + arity };
 
     let popped = lowerer.vstack.pop();

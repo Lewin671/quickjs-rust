@@ -290,6 +290,26 @@ pub(super) fn preserve_repeating_pair_branch_diversity(
     if n < 6 {
         return;
     }
+    // Zero-allocation pre-scan: a period-2 run of >= 3 pairs requires at least
+    // one window `A, B, A, B, A, B` (`A != B`). Skip allocating `is_jump_target`
+    // for the ~99.5% of functions with no such window.
+    let mut has_candidate = false;
+    for pc in 0..=(n - 6) {
+        let op_a = insts[pc].op;
+        let op_b = insts[pc + 1].op;
+        if op_a != op_b
+            && insts[pc + 2].op == op_a
+            && insts[pc + 3].op == op_b
+            && insts[pc + 4].op == op_a
+            && insts[pc + 5].op == op_b
+        {
+            has_candidate = true;
+            break;
+        }
+    }
+    if !has_candidate {
+        return;
+    }
     let mut is_jump_target = vec![false; n];
     for inst in insts.iter() {
         if op_has_jump_target_imm(inst.op) {

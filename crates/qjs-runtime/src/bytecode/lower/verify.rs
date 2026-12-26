@@ -90,7 +90,7 @@ pub(super) fn verify_reg_code(
     num_locals: u16,
     num_registers: u16,
     num_constants: usize,
-    depths: &[Option<usize>],
+    depths: &[u32],
     pc_start: &[usize],
     tables: &SideTables,
     written_ranges: &[std::ops::Range<u16>],
@@ -118,7 +118,7 @@ pub(super) fn verify_reg_code(
             "invalid pc_start window [{start}..{end}] for src_pc {src_pc} (insts={})",
             insts.len()
         );
-        let reachable = depths[src_pc].is_some();
+        let reachable = depths[src_pc] != super::UNREACHABLE_DEPTH;
         for idx in start..end {
             inst_win_start[idx] = start;
             inst_reachable[idx] = reachable;

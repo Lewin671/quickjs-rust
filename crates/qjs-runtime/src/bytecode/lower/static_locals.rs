@@ -242,18 +242,172 @@ fn slot_bit(slot: u16) -> u128 {
     if slot < 128 { 1_u128 << slot } else { 0 }
 }
 
+enum RegMustInit {
+    /// Every reachable instruction has `mask`, and reachability for `n <= 128`
+    /// lives in a single register bitmask (zero heap allocations).
+    UniformSmall { mask: u128, reachable: u128 },
+    /// Every reachable instruction has `mask`, tracked by a compact 1-byte/inst vec.
+    UniformLarge { mask: u128, reachable: Vec<u8> },
+    /// Full per-PC must-init masks.
+    PerPc(Vec<u128>),
+}
+
+impl RegMustInit {
+    #[inline(always)]
+    fn at(&self, pc: usize) -> u128 {
+        match self {
+            Self::UniformSmall { mask, reachable } => {
+                if pc < 128 && (reachable & (1_u128 << pc)) != 0 {
+                    *mask
+                } else {
+                    0
+                }
+            }
+            Self::UniformLarge { mask, reachable } => {
+                if reachable[pc] != 0 {
+                    *mask
+                } else {
+                    0
+                }
+            }
+            Self::PerPc(masks) => masks[pc],
+        }
+    }
+}
+
+fn compute_reachable_small(insts: &[RegInst], try_handlers: &[TryHandlerDef]) -> u128 {
+    let n = insts.len();
+    let mut reachable = 1_u128; // pc 0
+    for handler in try_handlers {
+        if let Some(target) = handler.catch
+            && target < n
+        {
+            reachable |= 1_u128 << target;
+        }
+        if let Some(finally) = handler.finally
+            && finally.target < n
+        {
+            reachable |= 1_u128 << finally.target;
+        }
+    }
+    loop {
+        let mut back_added = false;
+        for pc in 0..n {
+            if (reachable & (1_u128 << pc)) == 0 {
+                continue;
+            }
+            let inst = insts[pc];
+            match inst.op {
+                RegOp::Jump | RegOp::AbruptJump => {
+                    let target = inst.imm as usize;
+                    if target < n {
+                        let bit = 1_u128 << target;
+                        if (reachable & bit) == 0 {
+                            reachable |= bit;
+                            if target <= pc {
+                                back_added = true;
+                            }
+                        }
+                    }
+                }
+                RegOp::Return | RegOp::Throw | RegOp::ThrowReferenceError | RegOp::Unreachable => {}
+                op if reg_op_meta(op).is_cond_jump() => {
+                    if pc + 1 < n {
+                        reachable |= 1_u128 << (pc + 1);
+                    }
+                    let target = inst.imm as usize;
+                    if target < n {
+                        let bit = 1_u128 << target;
+                        if (reachable & bit) == 0 {
+                            reachable |= bit;
+                            if target <= pc {
+                                back_added = true;
+                            }
+                        }
+                    }
+                }
+                _ => {
+                    if pc + 1 < n {
+                        reachable |= 1_u128 << (pc + 1);
+                    }
+                }
+            }
+        }
+        if !back_added {
+            break;
+        }
+    }
+    reachable
+}
+
+fn compute_reachable_large(insts: &[RegInst], try_handlers: &[TryHandlerDef]) -> Vec<u8> {
+    let n = insts.len();
+    let mut reachable = vec![0_u8; n];
+    let mut worklist: Vec<usize> = Vec::new();
+    reachable[0] = 1;
+    for handler in try_handlers {
+        let finally = handler.finally.map(|f| f.target);
+        for target in handler.catch.into_iter().chain(finally) {
+            if target < n {
+                reachable[target] = 1;
+            }
+        }
+    }
+    let mark = |target: usize,
+                cur_pc: usize,
+                in_linear_pass: bool,
+                reachable: &mut [u8],
+                worklist: &mut Vec<usize>| {
+        if target < n && reachable[target] == 0 {
+            reachable[target] = 1;
+            if !in_linear_pass || target <= cur_pc {
+                worklist.push(target);
+            }
+        }
+    };
+    let step =
+        |pc: usize, in_linear_pass: bool, reachable: &mut [u8], worklist: &mut Vec<usize>| {
+            let inst = insts[pc];
+            match inst.op {
+                RegOp::Jump | RegOp::AbruptJump => {
+                    mark(inst.imm as usize, pc, in_linear_pass, reachable, worklist);
+                }
+                RegOp::Return | RegOp::Throw | RegOp::ThrowReferenceError | RegOp::Unreachable => {}
+                op if reg_op_meta(op).is_cond_jump() => {
+                    mark(pc + 1, pc, in_linear_pass, reachable, worklist);
+                    mark(inst.imm as usize, pc, in_linear_pass, reachable, worklist);
+                }
+                _ => {
+                    mark(pc + 1, pc, in_linear_pass, reachable, worklist);
+                }
+            }
+        };
+    for pc in 0..n {
+        if reachable[pc] != 0 {
+            step(pc, true, &mut reachable, &mut worklist);
+        }
+    }
+    while let Some(pc) = worklist.pop() {
+        step(pc, false, &mut reachable, &mut worklist);
+    }
+    reachable
+}
+
 /// Computes the per-PC bitmask of local slots (`0..128`) provably initialized
 /// (`local_init_mask` bit guaranteed set) on every reachable control-flow path
 /// reaching each instruction in the final `insts` slice.
-pub(in crate::bytecode) fn compute_reg_must_init(
+fn compute_reg_must_init_for_proof(
     insts: &[RegInst],
     iter_scopes: &[Box<[usize]>],
     try_handlers: &[TryHandlerDef],
-    entry_init: u128,
-) -> Vec<u128> {
+    proof: &StaticLocalProof,
+) -> RegMustInit {
     let n = insts.len();
-    if n == 0 {
-        return Vec::new();
+    if n == 0 || proof.read_eligible == 0 {
+        return RegMustInit::UniformSmall {
+            mask: 0,
+            reachable: 0,
+        };
     }
     let mut cleared_anywhere = 0_u128;
     for inst in insts {
@@ -271,41 +425,76 @@ pub(in crate::bytecode) fn compute_reg_must_init(
             _ => {}
         }
     }
+    let entry_init = proof.entry_init;
+    // Fast path: every eligible slot starts initialized and is never cleared,
+    // so every reachable instruction has the exact same eligible bits set.
+    if (proof.read_eligible & !entry_init) == 0 && (cleared_anywhere & proof.read_eligible) == 0 {
+        if n <= 128 {
+            return RegMustInit::UniformSmall {
+                mask: entry_init,
+                reachable: compute_reachable_small(insts, try_handlers),
+            };
+        }
+        return RegMustInit::UniformLarge {
+            mask: entry_init,
+            reachable: compute_reachable_large(insts, try_handlers),
+        };
+    }
+
+    RegMustInit::PerPc(compute_reg_must_init_full(
+        insts,
+        iter_scopes,
+        try_handlers,
+        entry_init,
+        cleared_anywhere,
+    ))
+}
+
+fn compute_reg_must_init_full(
+    insts: &[RegInst],
+    iter_scopes: &[Box<[usize]>],
+    try_handlers: &[TryHandlerDef],
+    entry_init: u128,
+    cleared_anywhere: u128,
+) -> Vec<u128> {
+    let n = insts.len();
     let never_cleared_entry = entry_init & !cleared_anywhere;
 
-    let mut in_masks: Vec<Option<u128>> = vec![None; n];
-    let mut worklist: Vec<usize> = Vec::with_capacity(n.min(64));
-    let mut in_worklist: Vec<bool> = vec![false; n];
-    in_masks[0] = Some(entry_init);
-    worklist.push(0);
-    in_worklist[0] = true;
+    const VISITED: u8 = 1;
+    const IN_WORKLIST: u8 = 2;
+    let mut in_masks: Vec<u128> = vec![0; n];
+    let mut state: Vec<u8> = vec![0; n];
+    let mut worklist: Vec<usize> = Vec::new();
+    in_masks[0] = entry_init;
+    state[0] = VISITED;
 
     let enqueue = |target: usize,
+                   cur_pc: usize,
+                   in_linear_pass: bool,
                    mask: u128,
-                   in_masks: &mut [Option<u128>],
-                   worklist: &mut Vec<usize>,
-                   in_worklist: &mut [bool]| {
+                   in_masks: &mut [u128],
+                   state: &mut [u8],
+                   worklist: &mut Vec<usize>| {
         if target >= n {
             return;
         }
-        let changed = match in_masks[target] {
-            None => {
-                in_masks[target] = Some(mask);
+        let changed = if (state[target] & VISITED) == 0 {
+            in_masks[target] = mask;
+            state[target] |= VISITED;
+            true
+        } else {
+            let prev = in_masks[target];
+            let next = prev & mask;
+            if next != prev {
+                in_masks[target] = next;
                 true
-            }
-            Some(prev) => {
-                let next = prev & mask;
-                if next != prev {
-                    in_masks[target] = Some(next);
-                    true
-                } else {
-                    false
-                }
+            } else {
+                false
             }
         };
-        if changed && !in_worklist[target] {
+        if changed && (!in_linear_pass || target <= cur_pc) && (state[target] & IN_WORKLIST) == 0 {
+            state[target] |= IN_WORKLIST;
             worklist.push(target);
-            in_worklist[target] = true;
         }
     };
 
@@ -315,24 +504,28 @@ pub(in crate::bytecode) fn compute_reg_must_init(
     for handler in try_handlers {
         let finally = handler.finally.map(|finally| finally.target);
         for target in handler.catch.into_iter().chain(finally) {
-            enqueue(
-                target,
-                never_cleared_entry,
-                &mut in_masks,
-                &mut worklist,
-                &mut in_worklist,
-            );
+            if target < n {
+                if (state[target] & VISITED) == 0 {
+                    in_masks[target] = never_cleared_entry;
+                    state[target] |= VISITED;
+                } else {
+                    in_masks[target] &= never_cleared_entry;
+                }
+            }
         }
     }
 
-    while let Some(pc) = worklist.pop() {
-        in_worklist[pc] = false;
-        let in_mask = in_masks[pc].unwrap_or(0);
+    let step = |pc: usize,
+                in_linear_pass: bool,
+                in_masks: &mut [u128],
+                state: &mut [u8],
+                worklist: &mut Vec<usize>| {
+        let in_mask = in_masks[pc];
         let inst = insts[pc];
         match inst.op {
             RegOp::StoreLocal => {
                 let out = in_mask | slot_bit(inst.a);
-                enqueue(pc + 1, out, &mut in_masks, &mut worklist, &mut in_worklist);
+                enqueue(pc + 1, pc, in_linear_pass, out, in_masks, state, worklist);
             }
             RegOp::StoreConstLocal => {
                 let out = if (inst.flags & FLAG_STORE_CONST_ASSIGN) == 0 {
@@ -340,11 +533,11 @@ pub(in crate::bytecode) fn compute_reg_must_init(
                 } else {
                     in_mask
                 };
-                enqueue(pc + 1, out, &mut in_masks, &mut worklist, &mut in_worklist);
+                enqueue(pc + 1, pc, in_linear_pass, out, in_masks, state, worklist);
             }
             RegOp::ClearLocal => {
                 let out = in_mask & !slot_bit(inst.a);
-                enqueue(pc + 1, out, &mut in_masks, &mut worklist, &mut in_worklist);
+                enqueue(pc + 1, pc, in_linear_pass, out, in_masks, state, worklist);
             }
             RegOp::FreshIterationScope => {
                 let mut clear = 0_u128;
@@ -356,61 +549,82 @@ pub(in crate::bytecode) fn compute_reg_must_init(
                     }
                 }
                 let out = in_mask & !clear;
-                enqueue(pc + 1, out, &mut in_masks, &mut worklist, &mut in_worklist);
+                enqueue(pc + 1, pc, in_linear_pass, out, in_masks, state, worklist);
             }
             RegOp::BindingBoundary | RegOp::EndFinally => {
                 let out = in_mask & never_cleared_entry;
-                enqueue(pc + 1, out, &mut in_masks, &mut worklist, &mut in_worklist);
+                enqueue(pc + 1, pc, in_linear_pass, out, in_masks, state, worklist);
             }
             RegOp::Jump => {
                 enqueue(
                     inst.imm as usize,
+                    pc,
+                    in_linear_pass,
                     in_mask,
-                    &mut in_masks,
-                    &mut worklist,
-                    &mut in_worklist,
+                    in_masks,
+                    state,
+                    worklist,
                 );
             }
             RegOp::AbruptJump => {
                 // Finalizers may run in between and clear any slot.
                 enqueue(
                     inst.imm as usize,
+                    pc,
+                    in_linear_pass,
                     in_mask & !cleared_anywhere,
-                    &mut in_masks,
-                    &mut worklist,
-                    &mut in_worklist,
+                    in_masks,
+                    state,
+                    worklist,
                 );
             }
             RegOp::Return | RegOp::Throw | RegOp::ThrowReferenceError | RegOp::Unreachable => {}
             op if reg_op_meta(op).is_cond_jump() => {
                 enqueue(
                     pc + 1,
+                    pc,
+                    in_linear_pass,
                     in_mask,
-                    &mut in_masks,
-                    &mut worklist,
-                    &mut in_worklist,
+                    in_masks,
+                    state,
+                    worklist,
                 );
                 enqueue(
                     inst.imm as usize,
+                    pc,
+                    in_linear_pass,
                     in_mask,
-                    &mut in_masks,
-                    &mut worklist,
-                    &mut in_worklist,
+                    in_masks,
+                    state,
+                    worklist,
                 );
             }
             _ => {
                 enqueue(
                     pc + 1,
+                    pc,
+                    in_linear_pass,
                     in_mask,
-                    &mut in_masks,
-                    &mut worklist,
-                    &mut in_worklist,
+                    in_masks,
+                    state,
+                    worklist,
                 );
             }
         }
+    };
+
+    for pc in 0..n {
+        if (state[pc] & VISITED) != 0 {
+            step(pc, true, &mut in_masks, &mut state, &mut worklist);
+        }
     }
 
-    in_masks.into_iter().map(|m| m.unwrap_or(0)).collect()
+    while let Some(pc) = worklist.pop() {
+        state[pc] &= !IN_WORKLIST;
+        step(pc, false, &mut in_masks, &mut state, &mut worklist);
+    }
+
+    in_masks
 }
 
 /// Encoding of a compile-time static local-authority stamp on a `RegInst`.
@@ -640,9 +854,10 @@ pub(in crate::bytecode) fn stamp_static_local_flags(
     if !proof.allow_static_locals {
         return;
     }
-    let must_init = compute_reg_must_init(insts, iter_scopes, try_handlers, proof.entry_init);
+    let must_init = compute_reg_must_init_for_proof(insts, iter_scopes, try_handlers, proof);
+    let mut any_stamped = false;
     for (pc, inst) in insts.iter_mut().enumerate() {
-        match check_inst_static_eligibility(*inst, must_init[pc], proof) {
+        match check_inst_static_eligibility(*inst, must_init.at(pc), proof) {
             Ok(Some(StaticMark::Flag(bit))) => {
                 debug_assert_eq!(
                     inst.flags & bit,
@@ -651,6 +866,7 @@ pub(in crate::bytecode) fn stamp_static_local_flags(
                     inst.op
                 );
                 inst.flags |= bit;
+                any_stamped = true;
             }
             Ok(Some(StaticMark::BinaryImm)) => {
                 debug_assert_eq!(
@@ -659,11 +875,14 @@ pub(in crate::bytecode) fn stamp_static_local_flags(
                     inst.imm
                 );
                 inst.imm = BIN_STATIC_IMM;
+                any_stamped = true;
             }
             _ => {}
         }
     }
-    super::branch_diversity::preserve_repeating_pair_branch_diversity(insts, try_handlers);
+    if any_stamped {
+        super::branch_diversity::preserve_repeating_pair_branch_diversity(insts, try_handlers);
+    }
 }
 
 /// Load-time verification called by `VerifiedInsts::verify*` (in both debug
@@ -693,7 +912,7 @@ pub(in crate::bytecode) fn verify_static_local_flags(
         }
         return Ok(());
     };
-    let must_init = compute_reg_must_init(insts, iter_scopes, try_handlers, proof.entry_init);
+    let must_init = compute_reg_must_init_for_proof(insts, iter_scopes, try_handlers, proof);
     for (pc, &inst) in insts.iter().enumerate() {
         let expected_mark = match static_mark_for_op(inst.op) {
             Some(StaticMark::Flag(static_bit)) => {
@@ -713,7 +932,7 @@ pub(in crate::bytecode) fn verify_static_local_flags(
             }
             None => continue,
         };
-        match check_inst_static_eligibility(inst, must_init[pc], proof) {
+        match check_inst_static_eligibility(inst, must_init.at(pc), proof) {
             Ok(Some(actual)) if actual == expected_mark => {}
             Ok(_) => return Err(VerifyError::InvalidStaticLocalFlag { pc, slot: inst.a }),
             Err(slot) => return Err(VerifyError::InvalidStaticLocalFlag { pc, slot }),

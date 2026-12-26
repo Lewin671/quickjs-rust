@@ -1,6 +1,5 @@
 //! Single-opcode lowering and side-table interning for `RegCode`.
 
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::bytecode::enumerate_keys_cache::EnumerateKeysCache;
@@ -14,14 +13,15 @@ use crate::bytecode::reg_code::{
     RegOp, TemplateSite, TryHandlerDef, WithIdentSite, encode_binary_op, encode_computed_name_kind,
     encode_object_property_meta, encode_unary_op, encode_update_op,
 };
+use crate::value::name_hash::NameMap;
 
 use super::static_locals::op_meta::{WrittenRegsKind, reg_op_meta};
 
 #[derive(Default)]
 pub(super) struct SideTables {
-    pub(super) string_pool: HashMap<String, u32>,
+    pub(super) string_pool: NameMap<String, u32>,
     pub(super) strings: Vec<String>,
-    pub(super) append_string_pool: HashMap<crate::JsString, u32>,
+    pub(super) append_string_pool: NameMap<crate::JsString, u32>,
     pub(super) append_strings: Vec<crate::JsString>,
     pub(super) append_globals: Vec<AppendGlobalSite>,
     pub(super) with_sites: Vec<WithIdentSite>,

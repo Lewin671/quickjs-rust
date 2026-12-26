@@ -21,6 +21,7 @@ use crate::bytecode::reg_code::{
 
 use super::operand_resolve::{CtmpAlias, DstTarget, Lowerer, VirtualOp};
 use super::single_op::{checked_u16, checked_u32};
+use super::{PC_HARD_BARRIER, PC_PINNED, PC_REF_EVENT};
 
 impl Lowerer<'_> {
     #[inline(never)]
@@ -768,10 +769,8 @@ impl Lowerer<'_> {
         cur_init: u128,
         global_scope: bool,
         is_ref: bool,
-        code_slots: &[Option<Op>],
-        pinned: &[bool],
-        hard_barrier: &[bool],
-        has_reference_event: &[bool],
+        code: &[Op],
+        pc_flags: &[u8],
         scope: ScopeId,
     ) -> Result<usize, (VirtualOp, VirtualOp)> {
         // `BinaryGlobal` is numeric-only (both operands must be Numbers).
@@ -797,10 +796,8 @@ impl Lowerer<'_> {
             return Err((lhs, rhs));
         }
         let next_store_allowed = !is_ref
-            && pc + 1 < code_slots.len()
-            && !pinned[pc + 1]
-            && !hard_barrier[pc + 1]
-            && !has_reference_event[pc + 1];
+            && pc + 1 < code.len()
+            && (pc_flags[pc + 1] & (PC_PINNED | PC_HARD_BARRIER | PC_REF_EVENT)) == 0;
         // Also recognize hoisted top-level `var` on LHS (`LoadLocal(slot)`) when
         // followed by a matching `StoreGlobalSloppy` / `StoreGlobalStrict` of
         // the same binding (e.g. `bitwiseAndValue = bitwiseAndValue & i`).
@@ -815,12 +812,12 @@ impl Lowerer<'_> {
             && local.hoisted
             && !local.parameter
             && !local.compiler_temporary
-            && match code_slots[pc + 1].as_ref() {
-                Some(Op::StoreGlobalSloppy {
+            && match &code[pc + 1] {
+                Op::StoreGlobalSloppy {
                     slot: s,
                     name: store_name,
-                }) => *s == slot as usize && store_name == &local.name,
-                Some(Op::StoreGlobalStrict(store_name)) => store_name == &local.name,
+                } => *s == slot as usize && store_name == &local.name,
+                Op::StoreGlobalStrict(store_name) => store_name == &local.name,
                 _ => false,
             } {
             Some(local.name.as_str())
@@ -886,16 +883,16 @@ impl Lowerer<'_> {
                 None
             };
             if let Some(lhs_name) = lhs_name {
-                match code_slots[pc + 1].as_ref() {
-                    Some(Op::StoreGlobalStrict(store_name)) if store_name == lhs_name => {
+                match &code[pc + 1] {
+                    Op::StoreGlobalStrict(store_name) if store_name == lhs_name => {
                         Some((2_u32, NO_REG))
                     }
-                    Some(Op::StoreGlobalSloppy { slot, name })
+                    Op::StoreGlobalSloppy { slot, name }
                         if name == lhs_name && *slot <= u16::MAX as usize =>
                     {
                         Some((3_u32, *slot as u16))
                     }
-                    Some(Op::StoreLocalOrGlobalSloppy { slot, name })
+                    Op::StoreLocalOrGlobalSloppy { slot, name }
                         if !hoisted_inplace && name == lhs_name && *slot <= u16::MAX as usize =>
                     {
                         Some((4_u32, *slot as u16))
@@ -909,16 +906,7 @@ impl Lowerer<'_> {
             None
         };
         let dst_target = if global_store.is_none() {
-            self.find_dst_target(
-                code_slots,
-                pc,
-                cur_init,
-                is_ref,
-                pinned,
-                hard_barrier,
-                has_reference_event,
-                false,
-            )
+            self.find_dst_target(code, pc, cur_init, is_ref, pc_flags, false)
         } else {
             None
         };

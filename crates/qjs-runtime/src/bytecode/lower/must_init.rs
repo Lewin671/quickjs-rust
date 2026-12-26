@@ -10,19 +10,38 @@
 use crate::bytecode::binding_plan::{BindingPlan, InitialSlot};
 use crate::bytecode::ir::{Local, Op};
 
+use super::UNREACHABLE_DEPTH;
+
+pub(super) enum MustInit {
+    Uniform(u128),
+    PerPc(Vec<u128>),
+}
+
+impl MustInit {
+    #[inline(always)]
+    pub(super) fn at(&self, pc: usize) -> u128 {
+        match self {
+            Self::Uniform(mask) => *mask,
+            Self::PerPc(masks) => masks[pc],
+        }
+    }
+}
+
 #[inline(never)]
 pub(super) fn compute_must_init(
     code: &[Op],
     plan: &BindingPlan,
     locals: &[Local],
-    depths: &[Option<usize>],
-) -> Vec<u128> {
+    depths: &[u32],
+    private_unaliased_mask: u128,
+) -> MustInit {
     let len = code.len();
-    if len == 0 {
-        return Vec::new();
+    if len == 0 || private_unaliased_mask == 0 {
+        return MustInit::Uniform(0);
     }
 
     let mut cleared_anywhere = 0_u128;
+    let mut has_binding_boundary = false;
     for op in code {
         match op {
             Op::ClearLocal(slot)
@@ -36,6 +55,9 @@ pub(super) fn compute_must_init(
                         cleared_anywhere |= 1_u128 << slot;
                     }
                 }
+            }
+            Op::BindingBoundary { .. } => {
+                has_binding_boundary = true;
             }
             _ => {}
         }
@@ -52,57 +74,81 @@ pub(super) fn compute_must_init(
             entry_init |= 1_u128 << slot;
         }
     }
-    // `always_init` slots start initialized and are never cleared anywhere in
-    // the body (safe to retain across exception edges and BindingBoundary).
-    let always_init = entry_init & !cleared_anywhere;
 
     let mut scope_declared_mask = 0_u128;
-    for scope in &plan.scopes.0 {
-        if scope.id.0 != 0 {
-            for &binding_id in &scope.declarations {
-                if let Some((slot, _)) = plan
-                    .local_bindings
-                    .iter()
-                    .enumerate()
-                    .find(|(_, bid)| **bid == Some(binding_id))
-                    && slot < 128
-                {
-                    scope_declared_mask |= 1_u128 << slot;
+    if has_binding_boundary {
+        for scope in &plan.scopes.0 {
+            if scope.id.0 != 0 {
+                for &binding_id in &scope.declarations {
+                    let slot = plan.bindings[binding_id.0].slot.0;
+                    if slot < 128 && plan.local_bindings.get(slot) == Some(&Some(binding_id)) {
+                        scope_declared_mask |= 1_u128 << slot;
+                    }
                 }
             }
         }
     }
     let _ = locals;
 
-    let mut in_mask: Vec<Option<u128>> = vec![None; len];
-    let mut worklist = Vec::with_capacity(len);
-    in_mask[0] = Some(entry_init);
-    worklist.push(0_usize);
+    // Fast path: when every private, unaliased slot is already initialized at
+    // entry and never cleared by `ClearLocal`, `FreshIterationScope`, or
+    // `BindingBoundary`, its must-init bit stays 1 at every reachable PC.
+    if (private_unaliased_mask & !entry_init) == 0
+        && (cleared_anywhere & private_unaliased_mask) == 0
+        && (scope_declared_mask & private_unaliased_mask) == 0
+    {
+        return MustInit::Uniform(entry_init);
+    }
 
-    let propagate =
-        |target: usize, mask: u128, in_mask: &mut [Option<u128>], worklist: &mut Vec<usize>| {
-            if target >= len || depths[target].is_none() {
-                return;
-            }
-            match in_mask[target] {
-                None => {
-                    in_mask[target] = Some(mask);
-                    worklist.push(target);
-                }
-                Some(prev) => {
-                    let merged = prev & mask;
-                    if merged != prev {
-                        in_mask[target] = Some(merged);
-                        worklist.push(target);
-                    }
-                }
+    // `always_init` slots start initialized and are never cleared anywhere in
+    // the body (safe to retain across exception edges and BindingBoundary).
+    let always_init = entry_init & !cleared_anywhere;
+
+    // State bits per PC: bit 0 = visited, bit 1 = in worklist.
+    const VISITED: u8 = 1;
+    const IN_WORKLIST: u8 = 2;
+    let mut in_mask: Vec<u128> = vec![0; len];
+    let mut state: Vec<u8> = vec![0; len];
+    let mut worklist: Vec<usize> = Vec::new();
+    in_mask[0] = entry_init;
+    state[0] = VISITED;
+
+    let propagate = |target: usize,
+                     cur_pc: usize,
+                     in_linear_pass: bool,
+                     mask: u128,
+                     in_mask: &mut [u128],
+                     state: &mut [u8],
+                     worklist: &mut Vec<usize>| {
+        if target >= len || depths[target] == UNREACHABLE_DEPTH {
+            return;
+        }
+        let changed = if (state[target] & VISITED) == 0 {
+            in_mask[target] = mask;
+            state[target] |= VISITED;
+            true
+        } else {
+            let prev = in_mask[target];
+            let merged = prev & mask;
+            if merged != prev {
+                in_mask[target] = merged;
+                true
+            } else {
+                false
             }
         };
+        if changed && (!in_linear_pass || target <= cur_pc) && (state[target] & IN_WORKLIST) == 0 {
+            state[target] |= IN_WORKLIST;
+            worklist.push(target);
+        }
+    };
 
-    while let Some(pc) = worklist.pop() {
-        let Some(cur) = in_mask[pc] else {
-            continue;
-        };
+    let step = |pc: usize,
+                in_linear_pass: bool,
+                in_mask: &mut [u128],
+                state: &mut [u8],
+                worklist: &mut Vec<usize>| {
+        let cur = in_mask[pc];
         let op = &code[pc];
         let mut next = cur;
         match op {
@@ -129,37 +175,61 @@ pub(super) fn compute_must_init(
 
         match op {
             Op::Jump(target) | Op::AbruptJump(target) => {
-                propagate(*target, next, &mut in_mask, &mut worklist);
+                propagate(*target, pc, in_linear_pass, next, in_mask, state, worklist);
             }
             Op::JumpIfFalse(target) | Op::JumpIfTrue(target) | Op::JumpIfNotNullish(target) => {
-                propagate(*target, next, &mut in_mask, &mut worklist);
+                propagate(*target, pc, in_linear_pass, next, in_mask, state, worklist);
                 if pc + 1 < len {
-                    propagate(pc + 1, next, &mut in_mask, &mut worklist);
+                    propagate(pc + 1, pc, in_linear_pass, next, in_mask, state, worklist);
                 }
             }
             Op::EnterTry { catch, finally, .. } => {
                 let handler_mask = cur & always_init;
                 if let Some(catch_pc) = catch {
-                    propagate(*catch_pc, handler_mask, &mut in_mask, &mut worklist);
+                    propagate(
+                        *catch_pc,
+                        pc,
+                        in_linear_pass,
+                        handler_mask,
+                        in_mask,
+                        state,
+                        worklist,
+                    );
                 }
                 if let Some(finally_pc) = finally {
-                    propagate(finally_pc.target, handler_mask, &mut in_mask, &mut worklist);
+                    propagate(
+                        finally_pc.target,
+                        pc,
+                        in_linear_pass,
+                        handler_mask,
+                        in_mask,
+                        state,
+                        worklist,
+                    );
                 }
                 if pc + 1 < len {
-                    propagate(pc + 1, next, &mut in_mask, &mut worklist);
+                    propagate(pc + 1, pc, in_linear_pass, next, in_mask, state, worklist);
                 }
             }
             Op::Return | Op::Throw | Op::ThrowReferenceError(_) => {}
             _ => {
                 if pc + 1 < len {
-                    propagate(pc + 1, next, &mut in_mask, &mut worklist);
+                    propagate(pc + 1, pc, in_linear_pass, next, in_mask, state, worklist);
                 }
             }
         }
+    };
+
+    for pc in 0..len {
+        if (state[pc] & VISITED) != 0 {
+            step(pc, true, &mut in_mask, &mut state, &mut worklist);
+        }
     }
 
-    in_mask
-        .into_iter()
-        .map(|m| m.unwrap_or(0))
-        .collect::<Vec<_>>()
+    while let Some(pc) = worklist.pop() {
+        state[pc] &= !IN_WORKLIST;
+        step(pc, false, &mut in_mask, &mut state, &mut worklist);
+    }
+
+    MustInit::PerPc(in_mask)
 }

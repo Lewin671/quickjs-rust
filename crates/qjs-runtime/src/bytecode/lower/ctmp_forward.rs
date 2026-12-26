@@ -12,17 +12,26 @@
 
 use crate::bytecode::ir::{Finalizer, Local, ObjectRestExclusion, Op, decode_index_receiver};
 
+use super::{PC_HARD_BARRIER, PC_PINNED, PC_REF_EVENT, UNREACHABLE_DEPTH};
+
 pub(super) struct CtmpForwardPlan {
     /// Indexed by `def_pc` (where `code[def_pc]` is `Op::StoreLocal(ctmp)`),
     /// storing `last_use_pc as u32` or `u32::MAX` when absent; empty when no
     /// definitions qualify.
     def_last_use: Vec<u32>,
-    /// Per-slot sorted list of PCs where an instruction writes or clears that
-    /// local slot (for slots `< 128`).
-    slot_writes: Vec<Vec<usize>>,
+    /// Flat sorted `(slot << 32) | pc` entries recording every write or clear
+    /// to local slots `< 128`. Empty when `def_last_use` is empty.
+    slot_writes: Vec<u64>,
 }
 
 impl CtmpForwardPlan {
+    fn empty() -> Self {
+        Self {
+            def_last_use: Vec::new(),
+            slot_writes: Vec::new(),
+        }
+    }
+
     pub(super) fn last_use_for_def(&self, def_pc: usize) -> Option<usize> {
         self.def_last_use
             .get(def_pc)
@@ -32,11 +41,16 @@ impl CtmpForwardPlan {
     }
 
     pub(super) fn is_slot_written_in(&self, slot: usize, start_pc: usize, end_pc: usize) -> bool {
-        let Some(writes) = self.slot_writes.get(slot) else {
+        if slot >= 128 {
             return true;
-        };
-        let idx = writes.partition_point(|&pc| pc < start_pc);
-        writes.get(idx).is_some_and(|&pc| pc <= end_pc)
+        }
+        let slot_hi = (slot as u64) << 32;
+        let lo_key = slot_hi | (start_pc as u64);
+        let hi_key = slot_hi | (end_pc as u64);
+        let idx = self.slot_writes.partition_point(|&entry| entry < lo_key);
+        self.slot_writes
+            .get(idx)
+            .is_some_and(|&entry| entry <= hi_key)
     }
 }
 
@@ -83,21 +97,22 @@ fn is_block_ending_op(op: &Op) -> bool {
 pub(super) fn analyze_ctmp_forwarding(
     code: &[Op],
     locals: &[Local],
-    depths: &[Option<usize>],
-    pinned: &[bool],
-    hard_barrier: &[bool],
-    has_reference_event: &[bool],
+    depths: &[u32],
+    pc_flags: &[u8],
 ) -> CtmpForwardPlan {
+    if !locals.iter().any(|l| l.compiler_temporary) {
+        return CtmpForwardPlan::empty();
+    }
     let num_locals = locals.len();
     let mut states = vec![SlotState::Unused; num_locals];
-    let mut slot_writes = vec![Vec::new(); num_locals.min(128)];
+    let mut slot_writes: Vec<u64> = Vec::new();
 
     let mut block_id = 0_u32;
     let mut prev_ended = true;
 
-    let record_write = |slot: usize, pc: usize, slot_writes: &mut [Vec<usize>]| {
-        if slot < slot_writes.len() {
-            slot_writes[slot].push(pc);
+    let record_write = |slot: usize, pc: usize, slot_writes: &mut Vec<u64>| {
+        if slot < 128 {
+            slot_writes.push(((slot as u64) << 32) | (pc as u64));
         }
     };
     let disqualify = |slot: usize, states: &mut [SlotState]| {
@@ -128,8 +143,10 @@ pub(super) fn analyze_ctmp_forwarding(
     };
 
     for (pc, op) in code.iter().enumerate() {
-        let reachable = depths[pc].is_some();
-        let is_boundary = !reachable || pinned[pc] || hard_barrier[pc] || has_reference_event[pc];
+        let reachable = depths[pc] != UNREACHABLE_DEPTH;
+        let flags = pc_flags[pc];
+        let is_blocked = (flags & (PC_HARD_BARRIER | PC_REF_EVENT)) != 0;
+        let is_boundary = !reachable || (flags & (PC_PINNED | PC_HARD_BARRIER | PC_REF_EVENT)) != 0;
         if prev_ended || is_boundary {
             block_id += 1;
         }
@@ -142,8 +159,7 @@ pub(super) fn analyze_ctmp_forwarding(
                 record_write(slot, pc, &mut slot_writes);
                 if let Some(st) = states.get_mut(slot) {
                     if reachable
-                        && !hard_barrier[pc]
-                        && !has_reference_event[pc]
+                        && !is_blocked
                         && locals.get(slot).is_some_and(|l| l.compiler_temporary)
                         && matches!(*st, SlotState::Unused)
                     {
@@ -158,7 +174,7 @@ pub(super) fn analyze_ctmp_forwarding(
                 }
             }
             Op::LoadLocal(slot) => {
-                if !reachable || hard_barrier[pc] || has_reference_event[pc] {
+                if !reachable || is_blocked {
                     disqualify(*slot, &mut states);
                 } else {
                     record_read(*slot, pc, cur_block, &mut states);
@@ -166,7 +182,7 @@ pub(super) fn analyze_ctmp_forwarding(
             }
             Op::GetPropNamed { cache, .. } => {
                 if let Some(slot) = cache.local_slot() {
-                    if !reachable || hard_barrier[pc] || has_reference_event[pc] {
+                    if !reachable || is_blocked {
                         disqualify(slot, &mut states);
                     } else {
                         record_read(slot, pc, cur_block, &mut states);
@@ -176,7 +192,7 @@ pub(super) fn analyze_ctmp_forwarding(
             Op::GetPropIndex(encoded) => {
                 let (_, local_slot) = decode_index_receiver(*encoded);
                 if let Some(slot) = local_slot {
-                    if !reachable || hard_barrier[pc] || has_reference_event[pc] {
+                    if !reachable || is_blocked {
                         disqualify(slot, &mut states);
                     } else {
                         record_read(slot, pc, cur_block, &mut states);
@@ -368,8 +384,7 @@ pub(super) fn analyze_ctmp_forwarding(
             | Op::ImportMeta => {}
         }
 
-        prev_ended =
-            !reachable || hard_barrier[pc] || has_reference_event[pc] || is_block_ending_op(op);
+        prev_ended = !reachable || is_blocked || is_block_ending_op(op);
     }
 
     let mut def_last_use: Vec<u32> = Vec::new();
@@ -387,6 +402,11 @@ pub(super) fn analyze_ctmp_forwarding(
             def_last_use[def_pc] = last_u32;
         }
     }
+
+    if def_last_use.is_empty() {
+        return CtmpForwardPlan::empty();
+    }
+    slot_writes.sort_unstable();
 
     CtmpForwardPlan {
         def_last_use,

@@ -42,6 +42,32 @@ pub(in crate::bytecode) use static_locals::{StaticLocalProof, verify_static_loca
 #[cfg(any(debug_assertions, test))]
 use verify::verify_reg_code;
 
+pub(super) const UNREACHABLE_DEPTH: u32 = u32::MAX;
+pub(super) const PC_PINNED: u8 = 1 << 0;
+pub(super) const PC_HARD_BARRIER: u8 = 1 << 1;
+pub(super) const PC_REF_EVENT: u8 = 1 << 2;
+
+thread_local! {
+    static EMPTY_CONSTANTS: Rc<[crate::Value]> = Rc::from([]);
+    static EMPTY_NAMED_GET_SITES: Rc<[super::reg_code::NamedGetSite]> = Rc::from([]);
+    static EMPTY_NAMED_SET_SITES: Rc<[super::reg_code::NamedSetSite]> = Rc::from([]);
+    static EMPTY_GLOBAL_CACHES: Rc<[GlobalBindingCache]> = Rc::from([]);
+    static EMPTY_LOCAL_GLOBAL_CACHES: Rc<[Option<GlobalBindingCache>]> = Rc::from([]);
+    static EMPTY_OBJECT_SHAPES: Rc<[Rc<crate::value::ObjectLiteralShape>]> = Rc::from([]);
+    static EMPTY_ENUM_CACHES: Rc<[super::enumerate_keys_cache::EnumerateKeysCache]> = Rc::from([]);
+}
+
+fn rc_slice_or_empty<T: 'static>(
+    vec: Vec<T>,
+    empty: &'static std::thread::LocalKey<Rc<[T]>>,
+) -> Rc<[T]> {
+    if vec.is_empty() {
+        empty.with(Rc::clone)
+    } else {
+        Rc::from(vec)
+    }
+}
+
 struct OpStackEffect {
     pops: usize,
     peek: usize,
@@ -227,11 +253,7 @@ fn invalid_bytecode(msg: &'static str) -> ! {
 }
 
 #[inline(never)]
-fn verify_stack_depths(
-    code: &[Op],
-    num_locals: usize,
-    num_constants: usize,
-) -> (Vec<Option<usize>>, usize) {
+fn verify_stack_depths(code: &[Op], num_locals: usize, num_constants: usize) -> (Vec<u32>, usize) {
     let len = code.len();
     #[cfg(debug_assertions)]
     assert!(
@@ -246,83 +268,109 @@ fn verify_stack_depths(
         return (Vec::new(), 0);
     }
 
-    let mut depths: Vec<Option<usize>> = vec![None; len];
-    let mut worklist = Vec::with_capacity(len);
+    let mut depths: Vec<u32> = vec![UNREACHABLE_DEPTH; len];
+    let mut worklist: Vec<usize> = Vec::new();
     let mut max_depth = 0_usize;
 
-    let seed =
-        |target: usize, depth: usize, depths: &mut [Option<usize>], worklist: &mut Vec<usize>| {
+    let seed = |target: usize,
+                cur_pc: usize,
+                in_linear_pass: bool,
+                depth: usize,
+                depths: &mut [u32],
+                worklist: &mut Vec<usize>| {
+        #[cfg(debug_assertions)]
+        assert!(
+            target < len,
+            "bytecode jump/handler target {target} out of bounds (len {len})"
+        );
+        #[cfg(not(debug_assertions))]
+        if target >= len {
+            invalid_bytecode("bytecode target out of bounds");
+        }
+        let depth_u32 = depth as u32;
+        let existing = depths[target];
+        if existing != UNREACHABLE_DEPTH {
             #[cfg(debug_assertions)]
-            assert!(
-                target < len,
-                "bytecode jump/handler target {target} out of bounds (len {len})"
+            assert_eq!(
+                existing as usize, depth,
+                "bytecode stack depth mismatch at pc {target}: {existing} vs {depth}"
             );
             #[cfg(not(debug_assertions))]
-            if target >= len {
-                invalid_bytecode("bytecode target out of bounds");
+            if existing != depth_u32 {
+                invalid_bytecode("bytecode stack depth mismatch");
             }
-            if let Some(existing) = depths[target] {
-                #[cfg(debug_assertions)]
-                assert_eq!(
-                    existing, depth,
-                    "bytecode stack depth mismatch at pc {target}: {existing} vs {depth}"
-                );
-                #[cfg(not(debug_assertions))]
-                if existing != depth {
-                    invalid_bytecode("bytecode stack depth mismatch");
-                }
-            } else {
-                depths[target] = Some(depth);
+        } else {
+            depths[target] = depth_u32;
+            if !in_linear_pass || target <= cur_pc {
                 worklist.push(target);
+            }
+        }
+    };
+
+    depths[0] = 0;
+
+    let mut visit =
+        |pc: usize, in_linear_pass: bool, depths: &mut [u32], worklist: &mut Vec<usize>| {
+            let depth = depths[pc] as usize;
+            max_depth = max_depth.max(depth);
+            let op = &code[pc];
+            validate_operands(op, num_locals, num_constants, len);
+            let effect = stack_effect(op);
+            #[cfg(debug_assertions)]
+            assert!(
+                depth >= effect.peek,
+                "bytecode stack underflow at pc {pc} ({op:?}): depth {depth} < required {}",
+                effect.peek
+            );
+            #[cfg(not(debug_assertions))]
+            if depth < effect.peek {
+                invalid_bytecode("bytecode stack underflow");
+            }
+            let after = depth - effect.pops + effect.pushes;
+            max_depth = max_depth.max(after);
+
+            match op {
+                Op::Jump(target)
+                | Op::JumpIfFalse(target)
+                | Op::JumpIfTrue(target)
+                | Op::JumpIfNotNullish(target)
+                | Op::AbruptJump(target) => {
+                    seed(*target, pc, in_linear_pass, after, depths, worklist);
+                }
+                Op::EnterTry { catch, finally, .. } => {
+                    if let Some(catch_pc) = catch {
+                        max_depth = max_depth.max(depth + 1);
+                        seed(*catch_pc, pc, in_linear_pass, depth + 1, depths, worklist);
+                    }
+                    if let Some(finally_pc) = finally {
+                        seed(
+                            finally_pc.target,
+                            pc,
+                            in_linear_pass,
+                            depth,
+                            depths,
+                            worklist,
+                        );
+                    }
+                }
+                // The lowered dispatch on the completion kind needs one register.
+                Op::EndFinally(_) => max_depth = max_depth.max(depth + 1),
+                _ => {}
+            }
+
+            if effect.falls_through && pc + 1 < len {
+                seed(pc + 1, pc, in_linear_pass, after, depths, worklist);
             }
         };
 
-    seed(0, 0, &mut depths, &mut worklist);
+    for pc in 0..len {
+        if depths[pc] != UNREACHABLE_DEPTH {
+            visit(pc, true, &mut depths, &mut worklist);
+        }
+    }
 
     while let Some(pc) = worklist.pop() {
-        let depth = depths[pc].expect("worklist entry has depth");
-        max_depth = max_depth.max(depth);
-        let op = &code[pc];
-        validate_operands(op, num_locals, num_constants, len);
-        let effect = stack_effect(op);
-        #[cfg(debug_assertions)]
-        assert!(
-            depth >= effect.peek,
-            "bytecode stack underflow at pc {pc} ({op:?}): depth {depth} < required {}",
-            effect.peek
-        );
-        #[cfg(not(debug_assertions))]
-        if depth < effect.peek {
-            invalid_bytecode("bytecode stack underflow");
-        }
-        let after = depth - effect.pops + effect.pushes;
-        max_depth = max_depth.max(after);
-
-        match op {
-            Op::Jump(target)
-            | Op::JumpIfFalse(target)
-            | Op::JumpIfTrue(target)
-            | Op::JumpIfNotNullish(target)
-            | Op::AbruptJump(target) => {
-                seed(*target, after, &mut depths, &mut worklist);
-            }
-            Op::EnterTry { catch, finally, .. } => {
-                if let Some(catch_pc) = catch {
-                    max_depth = max_depth.max(depth + 1);
-                    seed(*catch_pc, depth + 1, &mut depths, &mut worklist);
-                }
-                if let Some(finally_pc) = finally {
-                    seed(finally_pc.target, depth, &mut depths, &mut worklist);
-                }
-            }
-            // The lowered dispatch on the completion kind needs one register.
-            Op::EndFinally(_) => max_depth = max_depth.max(depth + 1),
-            _ => {}
-        }
-
-        if effect.falls_through && pc + 1 < len {
-            seed(pc + 1, after, &mut depths, &mut worklist);
-        }
+        visit(pc, false, &mut depths, &mut worklist);
     }
 
     let valid_total = num_locals
@@ -341,7 +389,7 @@ fn verify_stack_depths(
     (depths, max_depth)
 }
 
-#[inline(never)]
+#[inline]
 fn validate_operands(op: &Op, num_locals: usize, num_constants: usize, code_len: usize) {
     let ok = match op {
         Op::LoadConst(index) => *index < num_constants && *index <= u32::MAX as usize,
@@ -420,65 +468,61 @@ pub(super) fn verify_and_lower(
         };
     }
 
-    let mut pinned = vec![false; len + 1];
-    pinned[0] = true;
+    let mut pc_flags = vec![0_u8; len + 1];
+    pc_flags[0] = PC_PINNED;
     for (pc, op) in code.iter().enumerate() {
         match op {
             Op::BindingBoundary { .. } if pc < len => {
-                pinned[pc + 1] = true;
+                pc_flags[pc + 1] |= PC_PINNED;
             }
             Op::BindingBoundary { .. } => {}
             Op::Jump(t)
             | Op::JumpIfFalse(t)
             | Op::JumpIfTrue(t)
             | Op::JumpIfNotNullish(t)
-            | Op::AbruptJump(t) => pinned[*t] = true,
+            | Op::AbruptJump(t) => pc_flags[*t] |= PC_PINNED,
             Op::EnterTry {
                 catch,
                 finally,
                 end,
                 ..
             } => {
-                pinned[*end] = true;
+                pc_flags[*end] |= PC_PINNED;
                 if let Some(c) = catch {
-                    pinned[*c] = true;
+                    pc_flags[*c] |= PC_PINNED;
                 }
                 if let Some(f) = finally {
-                    pinned[f.target] = true;
+                    pc_flags[f.target] |= PC_PINNED;
                 }
             }
             _ => {}
         }
     }
     for span in &regions.spans {
-        pinned[span.start] = true;
-        pinned[span.end] = true;
+        pc_flags[span.start] |= PC_PINNED;
+        pc_flags[span.end] |= PC_PINNED;
     }
     for end_finally in regions.finalizer_end_pcs() {
-        pinned[end_finally + 1] = true;
+        pc_flags[end_finally + 1] |= PC_PINNED;
     }
     for site in &plan.references.sites {
-        pinned[site.start] = true;
+        pc_flags[site.start] |= PC_PINNED;
     }
     for life in &plan.references.lifetimes {
-        pinned[life.start] = true;
-        pinned[life.end] = true;
+        pc_flags[life.start] |= PC_PINNED;
+        pc_flags[life.end] |= PC_PINNED;
     }
     for event in &plan.references.events {
-        pinned[event.pc] = true;
+        pc_flags[event.pc] |= PC_PINNED;
+        if (event.read.is_some() || event.store.is_some()) && event.pc < len {
+            pc_flags[event.pc] |= PC_REF_EVENT;
+        }
     }
     for site in &plan.exposure.sites {
-        pinned[site.pc] = true;
+        pc_flags[site.pc] |= PC_PINNED | PC_HARD_BARRIER;
     }
     if let Some(pc) = plan.prologue_end {
-        pinned[pc] = true;
-    }
-
-    let mut has_reference_event = vec![false; len];
-    for event in &plan.references.events {
-        if (event.read.is_some() || event.store.is_some()) && event.pc < len {
-            has_reference_event[event.pc] = true;
-        }
+        pc_flags[pc] |= PC_PINNED | PC_HARD_BARRIER;
     }
 
     let lowered = lower_with_operand_resolution(
@@ -490,8 +534,7 @@ pub(super) fn verify_and_lower(
         &depths,
         num_registers,
         elide_prologue_end,
-        &pinned,
-        &has_reference_event,
+        &pc_flags,
         &regions,
     );
     let mut insts = lowered.insts;
@@ -545,36 +588,41 @@ pub(super) fn verify_and_lower(
         &written_ranges,
     );
 
-    let global_caches: Rc<[GlobalBindingCache]> = tables
-        .strings
-        .iter()
-        .map(|name| GlobalBindingCache::new(name, locals, global_scope))
-        .collect::<Vec<_>>()
-        .into();
-    let local_global_caches: Rc<[Option<GlobalBindingCache>]> = if global_scope {
-        locals
+    let global_caches: Rc<[GlobalBindingCache]> = if tables.strings.is_empty() {
+        EMPTY_GLOBAL_CACHES.with(Rc::clone)
+    } else {
+        tables
+            .strings
             .iter()
-            .map(|local| {
-                (local.hoisted
-                    && !local.parameter
-                    && !local.compiler_temporary
-                    && !local.hoisted_function)
-                    .then(|| GlobalBindingCache::new(&local.name, locals, true))
-            })
+            .map(|name| GlobalBindingCache::new(name, locals, global_scope))
             .collect::<Vec<_>>()
             .into()
-    } else {
-        Rc::from([])
     };
+    let local_global_caches: Rc<[Option<GlobalBindingCache>]> =
+        if global_scope && !locals.is_empty() {
+            locals
+                .iter()
+                .map(|local| {
+                    (local.hoisted
+                        && !local.parameter
+                        && !local.compiler_temporary
+                        && !local.hoisted_function)
+                        .then(|| GlobalBindingCache::new(&local.name, locals, true))
+                })
+                .collect::<Vec<_>>()
+                .into()
+        } else {
+            EMPTY_LOCAL_GLOBAL_CACHES.with(Rc::clone)
+        };
     let strings = tables.strings.into_boxed_slice();
     debug_assert_eq!(strings.len(), global_caches.len());
 
     let verified_insts = super::vm::unchecked::VerifiedInsts::verify_with_static_proof(
         insts.into_boxed_slice(),
         num_registers,
-        Rc::from(constants),
-        Rc::from(tables.named_get_sites),
-        Rc::from(tables.named_set_sites),
+        rc_slice_or_empty(constants, &EMPTY_CONSTANTS),
+        rc_slice_or_empty(tables.named_get_sites, &EMPTY_NAMED_GET_SITES),
+        rc_slice_or_empty(tables.named_set_sites, &EMPTY_NAMED_SET_SITES),
         global_caches,
         &tables.iter_scopes,
         &tables.try_handlers,
@@ -596,8 +644,8 @@ pub(super) fn verify_and_lower(
         const_arrays: tables.const_arrays.into_boxed_slice(),
         templates: tables.templates.into_boxed_slice(),
         regexps: tables.regexps.into_boxed_slice(),
-        object_shapes: Rc::from(tables.object_shapes),
-        enum_caches: Rc::from(tables.enum_caches),
+        object_shapes: rc_slice_or_empty(tables.object_shapes, &EMPTY_OBJECT_SHAPES),
+        enum_caches: rc_slice_or_empty(tables.enum_caches, &EMPTY_ENUM_CACHES),
         object_rests: tables.object_rests.into_boxed_slice(),
         functions: tables.functions.into_boxed_slice(),
         classes: tables.classes.into_boxed_slice(),

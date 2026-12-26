@@ -17,7 +17,7 @@ use crate::bytecode::reg_code::{
 
 use super::operand_resolve::{Lowerer, VirtualOp};
 use super::single_op::{checked_u32, lower_single_op};
-use super::{is_fusable_compare, stack_effect};
+use super::{PC_HARD_BARRIER, PC_PINNED, PC_REF_EVENT, is_fusable_compare, stack_effect};
 
 impl Lowerer<'_> {
     #[inline(never)]
@@ -69,37 +69,31 @@ impl Lowerer<'_> {
         pc: usize,
         global_scope: bool,
         is_ref: bool,
-        code_slots: &[Option<Op>],
-        pinned: &[bool],
-        hard_barrier: &[bool],
-        has_reference_event: &[bool],
+        code: &[Op],
+        pc_flags: &[u8],
         scope: ScopeId,
     ) -> usize {
-        let len = code_slots.len();
+        let len = code.len();
+        const PIN_OR_HARD: u8 = PC_PINNED | PC_HARD_BARRIER;
         if !is_ref
             && pc + 3 < len
-            && !pinned[pc + 1]
-            && !pinned[pc + 2]
-            && !pinned[pc + 3]
-            && !hard_barrier[pc + 1]
-            && !hard_barrier[pc + 2]
-            && !hard_barrier[pc + 3]
-            && !has_reference_event[pc + 3]
+            && ((pc_flags[pc + 1] | pc_flags[pc + 2]) & PIN_OR_HARD) == 0
+            && (pc_flags[pc + 3] & (PIN_OR_HARD | PC_REF_EVENT)) == 0
             && let (
                 Some(VirtualOp::Local {
                     slot,
                     non_sloppy: true,
                     ..
                 }),
-                Some(Op::AssignLocal(dst_slot)),
-            ) = (self.vstack.last(), code_slots[pc + 3].as_ref())
+                Op::AssignLocal(dst_slot),
+            ) = (self.vstack.last(), &code[pc + 3])
             && usize::from(*slot) == *dst_slot
         {
             // Postfix `x++`/`x--`: `Local(s); ToNumeric; Dup; Update(uop); AssignLocal(s)`.
             // Prefix `++x`/`--x`: `Local(s); ToNumeric; Update(uop); Dup; AssignLocal(s)`.
-            let matched = match (code_slots[pc + 1].as_ref(), code_slots[pc + 2].as_ref()) {
-                (Some(Op::Dup), Some(Op::Update(uop))) => Some((*uop, FLAG_UPDATE_POSTFIX)),
-                (Some(Op::Update(uop)), Some(Op::Dup)) => Some((*uop, 0_u8)),
+            let matched = match (&code[pc + 1], &code[pc + 2]) {
+                (Op::Dup, Op::Update(uop)) => Some((*uop, FLAG_UPDATE_POSTFIX)),
+                (Op::Update(uop), Op::Dup) => Some((*uop, 0_u8)),
                 _ => None,
             };
             if let Some((uop, postfix_flag)) = matched {
@@ -126,11 +120,8 @@ impl Lowerer<'_> {
         }
         if !is_ref
             && pc + 2 < len
-            && !pinned[pc + 1]
-            && !pinned[pc + 2]
-            && !hard_barrier[pc + 1]
-            && !hard_barrier[pc + 2]
-            && let Some(Op::Update(uop)) = code_slots[pc + 1].as_ref()
+            && ((pc_flags[pc + 1] | pc_flags[pc + 2]) & PIN_OR_HARD) == 0
+            && let Op::Update(uop) = &code[pc + 1]
         {
             let uop = *uop;
             // Discarded `Local(s); ToNumeric; Update(uop); AssignLocal(s)`.
@@ -140,10 +131,10 @@ impl Lowerer<'_> {
                     non_sloppy: true,
                     ..
                 }),
-                Some(Op::AssignLocal(dst_slot)),
-            ) = (self.vstack.last(), code_slots[pc + 2].as_ref())
+                Op::AssignLocal(dst_slot),
+            ) = (self.vstack.last(), &code[pc + 2])
                 && usize::from(*slot) == *dst_slot
-                && !has_reference_event[pc + 2]
+                && (pc_flags[pc + 2] & PC_REF_EVENT) == 0
             {
                 let slot = *slot;
                 self.vstack.pop();
@@ -170,13 +161,13 @@ impl Lowerer<'_> {
                         non_sloppy: true,
                         ..
                     }),
-                    Some(Op::StoreGlobalSloppy {
+                    Op::StoreGlobalSloppy {
                         slot: store_slot,
                         name,
-                    }),
-                ) = (self.vstack.last(), code_slots[pc + 2].as_ref())
+                    },
+                ) = (self.vstack.last(), &code[pc + 2])
                 && usize::from(*slot) == *store_slot
-                && !has_reference_event[pc + 2]
+                && (pc_flags[pc + 2] & PC_REF_EVENT) == 0
                 && self
                     .locals
                     .get(usize::from(*slot))
@@ -190,16 +181,16 @@ impl Lowerer<'_> {
             }
             // `Global(name); ToNumeric; Update(uop); StoreGlobal*(name)`.
             if let Some(VirtualOp::Global { name: load_name }) = self.vstack.last() {
-                let store_match = match code_slots[pc + 2].as_ref() {
-                    Some(Op::StoreGlobalStrict(store_name)) if store_name == load_name => {
+                let store_match = match &code[pc + 2] {
+                    Op::StoreGlobalStrict(store_name) if store_name == load_name => {
                         Some((0_u8, 0_u16))
                     }
-                    Some(Op::StoreGlobalSloppy { slot, name })
+                    Op::StoreGlobalSloppy { slot, name }
                         if name == load_name && *slot <= u16::MAX as usize =>
                     {
                         Some((1_u8, *slot as u16))
                     }
-                    Some(Op::StoreLocalOrGlobalSloppy { slot, name })
+                    Op::StoreLocalOrGlobalSloppy { slot, name }
                         if name == load_name && *slot <= u16::MAX as usize =>
                     {
                         Some((2_u8, *slot as u16))
@@ -263,13 +254,11 @@ impl Lowerer<'_> {
         cur_init: u128,
         global_scope: bool,
         is_ref: bool,
-        code_slots: &[Option<Op>],
-        pinned: &[bool],
-        hard_barrier: &[bool],
-        has_reference_event: &[bool],
+        code: &[Op],
+        pc_flags: &[u8],
         scope: ScopeId,
     ) -> (usize, bool) {
-        let len = code_slots.len();
+        let len = code.len();
         let rhs = self.vstack.pop().expect("Binary rhs");
         let lhs = self.vstack.pop().expect("Binary lhs");
         let base_d = self.vstack.len();
@@ -278,15 +267,13 @@ impl Lowerer<'_> {
         if !is_ref
             && is_fusable_compare(binop)
             && pc + 1 < len
-            && !pinned[pc + 1]
-            && !hard_barrier[pc + 1]
-            && let Some(Op::JumpIfFalse(target)) = code_slots[pc + 1].as_ref()
+            && (pc_flags[pc + 1] & (PC_PINNED | PC_HARD_BARRIER)) == 0
+            && let Op::JumpIfFalse(target) = &code[pc + 1]
         {
             let target = *target;
             let pop_fallthrough = pc + 2 < len
-                && !pinned[pc + 2]
-                && !hard_barrier[pc + 2]
-                && matches!(code_slots[pc + 2].as_ref(), Some(Op::Pop));
+                && (pc_flags[pc + 2] & (PC_PINNED | PC_HARD_BARRIER)) == 0
+                && matches!(code[pc + 2], Op::Pop);
             // Control flow branches here: flush anything below lhs/rhs.
             self.flush_all(scope);
             let dst = self.temp(base_d);
@@ -373,10 +360,8 @@ impl Lowerer<'_> {
             cur_init,
             global_scope,
             is_ref,
-            code_slots,
-            pinned,
-            hard_barrier,
-            has_reference_event,
+            code,
+            pc_flags,
             scope,
         ) {
             Ok(extra) => return (1 + extra, false),
@@ -384,16 +369,7 @@ impl Lowerer<'_> {
         };
 
         // 3. Check fused `AssignLocal` / `StoreLocal(stable mutable)` / `Dup; AssignLocal`.
-        let dst_target = self.find_dst_target(
-            code_slots,
-            pc,
-            cur_init,
-            is_ref,
-            pinned,
-            hard_barrier,
-            has_reference_event,
-            false,
-        );
+        let dst_target = self.find_dst_target(code, pc, cur_init, is_ref, pc_flags, false);
         let (dst, assign_flag) =
             self.prepare_dst_target(base_d, dst_target, FLAG_BIN_ASSIGN_DST, scope);
 
