@@ -1,72 +1,75 @@
+use crate::helpers::assignment_target;
+use crate::{ParseError, Parser, TokenKind};
 use qjs_ast::{
     ArrayElement, AssignmentOp, AssignmentTarget, AssignmentTargetProperty,
     AssignmentTargetPropertyKey, BindingElement, BindingPattern, CallArgument, Expr,
     FunctionParams, MemberProperty, ObjectBindingPropertyKey, ObjectPropertyKey, Span, Stmt,
 };
-use qjs_lexer::TokenKind;
 
-use crate::helpers::assignment_target;
-use crate::{ParseError, Parser};
-
-impl Parser {
+impl Parser<'_> {
     pub(crate) fn assignment(&mut self) -> Result<Expr, ParseError> {
         self.with_depth(Self::assignment_inner)
     }
 
     fn assignment_inner(&mut self) -> Result<Expr, ParseError> {
-        if self.in_generator && self.at_yield_keyword() {
-            return self.yield_expression();
-        }
-        if let Some(arrow) = self.async_arrow_function()? {
-            return Ok(arrow);
-        }
-        if let Some(arrow) = self.arrow_function()? {
-            return Ok(arrow);
-        }
-        if let Some(destructuring) = self.try_destructuring_assignment()? {
-            return Ok(destructuring);
+        if let Some(first) = self.peek() {
+            match &first.kind {
+                TokenKind::Identifier(name) => {
+                    if self.in_generator && name.as_ref() == "yield" {
+                        return self.yield_expression();
+                    }
+                    if !first.had_escape && name.as_ref() == "async" {
+                        if let Some(arrow) = self.async_arrow_function()? {
+                            return Ok(arrow);
+                        }
+                    } else if self
+                        .peek_nth(1)
+                        .is_some_and(|token| token.kind == TokenKind::Arrow)
+                    {
+                        if let Some(arrow) = self.arrow_function()? {
+                            return Ok(arrow);
+                        }
+                    }
+                }
+                TokenKind::LeftParen => {
+                    if let Some(arrow) = self.arrow_function()? {
+                        return Ok(arrow);
+                    }
+                }
+                TokenKind::LeftBrace | TokenKind::LeftBracket => {
+                    if let Some(destructuring) = self.try_destructuring_assignment()? {
+                        return Ok(destructuring);
+                    }
+                }
+                _ => {}
+            }
         }
 
         let expr = self.conditional()?;
+        let op = match self.peek().map(|token| &token.kind) {
+            Some(TokenKind::Equal) => AssignmentOp::Assign,
+            Some(TokenKind::PlusEqual) => AssignmentOp::AddAssign,
+            Some(TokenKind::MinusEqual) => AssignmentOp::SubAssign,
+            Some(TokenKind::StarEqual) => AssignmentOp::MulAssign,
+            Some(TokenKind::StarStarEqual) => AssignmentOp::PowAssign,
+            Some(TokenKind::SlashEqual) => AssignmentOp::DivAssign,
+            Some(TokenKind::PercentEqual) => AssignmentOp::RemAssign,
+            Some(TokenKind::LessLessEqual) => AssignmentOp::ShlAssign,
+            Some(TokenKind::GreaterGreaterEqual) => AssignmentOp::ShrAssign,
+            Some(TokenKind::GreaterGreaterGreaterEqual) => AssignmentOp::UShrAssign,
+            Some(TokenKind::AmpersandEqual) => AssignmentOp::BitwiseAndAssign,
+            Some(TokenKind::CaretEqual) => AssignmentOp::BitwiseXorAssign,
+            Some(TokenKind::PipeEqual) => AssignmentOp::BitwiseOrAssign,
+            Some(TokenKind::AmpersandAmpersandEqual) => AssignmentOp::LogicalAndAssign,
+            Some(TokenKind::PipePipeEqual) => AssignmentOp::LogicalOrAssign,
+            Some(TokenKind::QuestionQuestionEqual) => AssignmentOp::NullishAssign,
+            _ => return Ok(expr),
+        };
         let lhs_parenthesized = self
             .tokens
             .get(self.cursor.saturating_sub(1))
             .is_some_and(|token| token.kind == TokenKind::RightParen);
-        let op = if self.match_kind(&TokenKind::Equal) {
-            AssignmentOp::Assign
-        } else if self.match_kind(&TokenKind::PlusEqual) {
-            AssignmentOp::AddAssign
-        } else if self.match_kind(&TokenKind::MinusEqual) {
-            AssignmentOp::SubAssign
-        } else if self.match_kind(&TokenKind::StarEqual) {
-            AssignmentOp::MulAssign
-        } else if self.match_kind(&TokenKind::StarStarEqual) {
-            AssignmentOp::PowAssign
-        } else if self.match_kind(&TokenKind::SlashEqual) {
-            AssignmentOp::DivAssign
-        } else if self.match_kind(&TokenKind::PercentEqual) {
-            AssignmentOp::RemAssign
-        } else if self.match_kind(&TokenKind::LessLessEqual) {
-            AssignmentOp::ShlAssign
-        } else if self.match_kind(&TokenKind::GreaterGreaterEqual) {
-            AssignmentOp::ShrAssign
-        } else if self.match_kind(&TokenKind::GreaterGreaterGreaterEqual) {
-            AssignmentOp::UShrAssign
-        } else if self.match_kind(&TokenKind::AmpersandEqual) {
-            AssignmentOp::BitwiseAndAssign
-        } else if self.match_kind(&TokenKind::CaretEqual) {
-            AssignmentOp::BitwiseXorAssign
-        } else if self.match_kind(&TokenKind::PipeEqual) {
-            AssignmentOp::BitwiseOrAssign
-        } else if self.match_kind(&TokenKind::AmpersandAmpersandEqual) {
-            AssignmentOp::LogicalAndAssign
-        } else if self.match_kind(&TokenKind::PipePipeEqual) {
-            AssignmentOp::LogicalOrAssign
-        } else if self.match_kind(&TokenKind::QuestionQuestionEqual) {
-            AssignmentOp::NullishAssign
-        } else {
-            return Ok(expr);
-        };
+        self.cursor += 1;
 
         // Logical assignment (`&&=`/`||=`/`??=`) requires a ~simple~ target, so a
         // function-call LHS is an early SyntaxError even in sloppy mode; simple
@@ -188,7 +191,7 @@ impl Parser {
                 let TokenKind::Identifier(param) = &token.kind else {
                     unreachable!("caller checked identifier");
                 };
-                (param.clone(), token.span)
+                (param.as_ref().to_owned(), token.span)
             };
             if !self.at(&TokenKind::Arrow) {
                 self.cursor = start_cursor;
@@ -293,7 +296,7 @@ impl Parser {
                     let TokenKind::Identifier(param) = &token.kind else {
                         unreachable!("peek checked identifier");
                     };
-                    (param.clone(), token.span)
+                    (param.as_ref().to_owned(), token.span)
                 };
                 self.reject_line_terminator_before_arrow(token_span)?;
                 if self.strict && restricted_strict_arrow_parameter(&param) {
@@ -426,13 +429,6 @@ impl Parser {
         Ok(())
     }
 
-    /// Reports whether the current token is the `yield` keyword. `yield` is
-    /// lexed as a plain identifier, so it is only a keyword inside a generator
-    /// body, which the caller checks via `in_generator`.
-    fn at_yield_keyword(&self) -> bool {
-        matches!(self.peek(), Some(token) if matches!(&token.kind, TokenKind::Identifier(name) if name == "yield"))
-    }
-
     /// Parses a `yield`, `yield AssignmentExpression`, or
     /// `yield* AssignmentExpression` expression. The caller has already
     /// confirmed a generator context and a `yield` token.
@@ -492,9 +488,13 @@ impl Parser {
 
     pub(crate) fn conditional(&mut self) -> Result<Expr, ParseError> {
         let test = self.nullish_coalescing()?;
-        if !self.match_kind(&TokenKind::Question) {
+        if !matches!(
+            self.peek().map(|token| &token.kind),
+            Some(TokenKind::Question)
+        ) {
             return Ok(test);
         }
+        self.cursor += 1;
 
         // ConditionalExpression[In]'s consequent is AssignmentExpression[+In],
         // so `in` is allowed there even inside a `[~In]` context such as a

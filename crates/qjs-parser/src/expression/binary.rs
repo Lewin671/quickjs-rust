@@ -1,7 +1,6 @@
 use qjs_ast::{BinaryOp, Expr, Span};
-use qjs_lexer::TokenKind;
 
-use crate::{ParseError, Parser};
+use crate::{ParseError, Parser, TokenKind};
 
 /// Binary precedence levels, loosest first; the levels between these are
 /// `&&`, `|`, `^`, `&` after `||`, and `+ -`, `* / %` after the shifts.
@@ -10,7 +9,7 @@ const EQUALITY: u8 = 6;
 const RELATIONAL: u8 = 7;
 const SHIFT: u8 = 8;
 
-impl Parser {
+impl Parser<'_> {
     pub(crate) fn nullish_coalescing(&mut self) -> Result<Expr, ParseError> {
         let mut left_start = self.cursor;
         let mut expr = self.logical_or()?;
@@ -118,9 +117,13 @@ impl Parser {
     fn exponentiation(&mut self) -> Result<Expr, ParseError> {
         let start = self.cursor;
         let left = self.unary()?;
-        if !self.match_kind(&TokenKind::StarStar) {
+        if !matches!(
+            self.peek().map(|token| &token.kind),
+            Some(TokenKind::StarStar)
+        ) {
             return Ok(left);
         }
+        self.cursor += 1;
 
         // A direct unary expression (not wrapped in parentheses) as the left
         // operand of ** is a SyntaxError. We detect this by checking both the

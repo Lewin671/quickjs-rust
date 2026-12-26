@@ -1,17 +1,15 @@
 //! Destructuring assignment patterns: the ObjectLiteral / ArrayLiteral
 //! cover grammar reparsed as assignment targets.
 
+use crate::expression::keyword_property_name;
+use crate::helpers::assignment_target;
+use crate::{ParseError, Parser, TokenKind};
 use qjs_ast::{
     AssignmentOp, AssignmentTarget, AssignmentTargetElement, AssignmentTargetProperty,
     AssignmentTargetPropertyKey, Expr, Span,
 };
-use qjs_lexer::TokenKind;
 
-use crate::expression::keyword_property_name;
-use crate::helpers::assignment_target;
-use crate::{ParseError, Parser};
-
-impl Parser {
+impl Parser<'_> {
     /// Attempts to parse a destructuring assignment starting at `{` or `[`.
     ///
     /// This is the cover-grammar reparse: the tokens are speculatively read
@@ -22,6 +20,7 @@ impl Parser {
         if !self.at(&TokenKind::LeftBrace) && !self.at(&TokenKind::LeftBracket) {
             return Ok(None);
         }
+        self.ensure_closers();
         // A destructuring assignment's pattern is followed by `=`. Checking the
         // token after the matching closer first keeps an array or object
         // literal from being parsed twice -- once as a pattern -- at every
@@ -182,12 +181,12 @@ impl Parser {
                     AssignmentTargetPropertyKey::Computed(expr)
                 }
                 TokenKind::Identifier(key) | TokenKind::String(key) => {
-                    AssignmentTargetPropertyKey::Literal(key.clone())
+                    AssignmentTargetPropertyKey::Literal(key.as_ref().to_owned())
                 }
                 TokenKind::Number(key) => {
-                    let key = key.clone();
-                    self.reject_strict_legacy_numeric_literal(&key, key_span)?;
-                    AssignmentTargetPropertyKey::Literal(crate::helpers::numeric_property_key(&key))
+                    let key = *key;
+                    self.reject_strict_legacy_numeric_literal(key, key_span)?;
+                    AssignmentTargetPropertyKey::Literal(crate::helpers::numeric_property_key(key))
                 }
                 TokenKind::BigInt(key) => {
                     AssignmentTargetPropertyKey::Literal(crate::helpers::bigint_property_key(key))

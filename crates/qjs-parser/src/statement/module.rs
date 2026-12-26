@@ -1,14 +1,12 @@
+use crate::{ParseError, Parser, TokenKind};
 use qjs_ast::{
     DEFAULT_EXPORT_BINDING, DefaultExport, ExportDecl, ExportSpecifier, Expr, ImportAttributes,
     ImportDecl, ImportSpecifier, ModuleDecl, ModuleExportName, Span, Stmt,
 };
-use qjs_lexer::TokenKind;
-
-use crate::{ParseError, Parser};
 
 const SURROGATE_ESCAPE_SENTINEL_BASE: u32 = 0xF0000;
 
-impl Parser {
+impl Parser<'_> {
     /// Parses one top-level item of a module: an `import`/`export` declaration
     /// or an ordinary statement. Only called under the Module goal symbol.
     pub(super) fn module_item(&mut self) -> Result<Stmt, ParseError> {
@@ -318,9 +316,10 @@ impl Parser {
     fn module_export_name(&mut self) -> Result<(ModuleExportName, Span), ParseError> {
         let token = self.advance_ref();
         match &token.kind {
-            TokenKind::Identifier(name) => {
-                Ok((ModuleExportName::Identifier(name.clone()), token.span))
-            }
+            TokenKind::Identifier(name) => Ok((
+                ModuleExportName::Identifier(name.as_ref().to_owned()),
+                token.span,
+            )),
             TokenKind::String(value) => {
                 if !is_well_formed_module_export_name(value) {
                     return Err(ParseError::new(
@@ -328,7 +327,10 @@ impl Parser {
                         token.span,
                     ));
                 }
-                Ok((ModuleExportName::String(value.clone()), token.span))
+                Ok((
+                    ModuleExportName::String(value.as_ref().to_owned()),
+                    token.span,
+                ))
             }
             kind => {
                 if let Some(name) = crate::expression::keyword_property_name(kind) {
@@ -350,7 +352,7 @@ impl Parser {
             let TokenKind::Identifier(name) = &token.kind else {
                 return Err(ParseError::new("expected a binding identifier", token.span));
             };
-            (name.clone(), token.span)
+            (name.as_ref().to_owned(), token.span)
         };
         self.check_binding_identifier(&name, span)?;
         Ok((name, span))
@@ -371,7 +373,7 @@ impl Parser {
     fn try_string_literal(&mut self) -> Option<StringLiteral> {
         if let Some(token) = self.peek() {
             if let TokenKind::String(value) = &token.kind {
-                let value = value.clone();
+                let value = value.as_ref().to_owned();
                 let span = token.span;
                 self.bump();
                 return Some(StringLiteral { value, span });
@@ -464,8 +466,8 @@ impl Parser {
     fn attribute_key(&mut self) -> Result<String, ParseError> {
         let token = self.advance_ref();
         match &token.kind {
-            TokenKind::Identifier(name) if !token.had_escape => Ok(name.clone()),
-            TokenKind::String(value) => Ok(value.clone()),
+            TokenKind::Identifier(name) if !token.had_escape => Ok(name.as_ref().to_owned()),
+            TokenKind::String(value) => Ok(value.as_ref().to_owned()),
             _ => Err(ParseError::new(
                 "expected an import attribute key",
                 token.span,

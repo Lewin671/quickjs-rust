@@ -1,10 +1,9 @@
 use qjs_ast::{Expr, FunctionParams, Span, Stmt};
-use qjs_lexer::{Token, TokenKind};
 
 use crate::helpers::body_has_strict_directive;
-use crate::{ParseError, Parser};
+use crate::{ParseError, Parser, Token, TokenKind};
 
-impl Parser {
+impl Parser<'_> {
     /// Parses a function declaration. `is_async` is set when an `async` prefix
     /// was already consumed by the caller; the `function` keyword is the
     /// current token.
@@ -20,7 +19,7 @@ impl Parser {
             let TokenKind::Identifier(name) = &name_token.kind else {
                 return Err(ParseError::new("expected function name", name_token.span));
             };
-            (name.clone(), name_token.span)
+            (name.as_ref().to_owned(), name_token.span)
         };
         // The BindingIdentifier of a function declaration is checked against the
         // *enclosing* Yield/Await context and strict mode, not against whether
@@ -125,7 +124,7 @@ impl Parser {
                 let TokenKind::Identifier(name) = &token.kind else {
                     unreachable!("peek checked identifier");
                 };
-                (name.clone(), token.span)
+                (name.as_ref().to_owned(), token.span)
             };
             // A named function expression's BindingIdentifier is in the scope of
             // its own name, so `await`/`yield` are checked against the inner

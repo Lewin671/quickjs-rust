@@ -1,11 +1,9 @@
+use crate::helpers::{stmt_end, var_kind};
+use crate::{ParseError, Parser, TokenKind};
 use qjs_ast::{
     AssignmentTarget, BindingPattern, CatchClause, ForInLeft, ForInit, Span, Stmt, SwitchCase,
     VarKind,
 };
-use qjs_lexer::TokenKind;
-
-use crate::helpers::{stmt_end, var_kind};
-use crate::{ParseError, Parser};
 
 fn disallowed_declaration(stmt: &Stmt) -> Option<(&'static str, Span)> {
     match stmt {
@@ -363,7 +361,7 @@ fn collect_var_declared_names(stmt: &Stmt, names: &mut Vec<(String, Span)>) {
     }
 }
 
-impl Parser {
+impl Parser<'_> {
     pub(super) fn if_statement(&mut self) -> Result<Stmt, ParseError> {
         let start = self
             .peek()
@@ -897,7 +895,7 @@ impl Parser {
             return Ok(None);
         };
         let name = match &token.kind {
-            TokenKind::Identifier(name) => name.clone(),
+            TokenKind::Identifier(name) => name.as_ref().to_owned(),
             TokenKind::Let if kind == VarKind::Var && !self.strict => "let".to_owned(),
             _ => return Ok(None),
         };

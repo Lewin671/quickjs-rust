@@ -1,3 +1,50 @@
+pub(super) const ASCII_WS: u8 = 1 << 0;
+pub(super) const ASCII_ID_START: u8 = 1 << 1;
+pub(super) const ASCII_ID_CONT: u8 = 1 << 2;
+
+pub(super) const ASCII_CLASS: [u8; 256] = {
+    let mut table = [0_u8; 256];
+    table[b' ' as usize] = ASCII_WS;
+    table[b'\t' as usize] = ASCII_WS;
+    table[b'\n' as usize] = ASCII_WS;
+    table[b'\r' as usize] = ASCII_WS;
+    table[0x0b] = ASCII_WS;
+    table[0x0c] = ASCII_WS;
+    table[b'_' as usize] = ASCII_ID_START | ASCII_ID_CONT;
+    table[b'$' as usize] = ASCII_ID_START | ASCII_ID_CONT;
+    let mut b = b'a';
+    while b <= b'z' {
+        table[b as usize] = ASCII_ID_START | ASCII_ID_CONT;
+        b += 1;
+    }
+    let mut b = b'A';
+    while b <= b'Z' {
+        table[b as usize] = ASCII_ID_START | ASCII_ID_CONT;
+        b += 1;
+    }
+    let mut b = b'0';
+    while b <= b'9' {
+        table[b as usize] = ASCII_ID_CONT;
+        b += 1;
+    }
+    table
+};
+
+#[inline(always)]
+pub(super) fn is_ascii_ws(byte: u8) -> bool {
+    (ASCII_CLASS[byte as usize] & ASCII_WS) != 0
+}
+
+#[inline(always)]
+pub(super) fn is_ascii_id_start(byte: u8) -> bool {
+    (ASCII_CLASS[byte as usize] & ASCII_ID_START) != 0
+}
+
+#[inline(always)]
+pub(super) fn is_ascii_id_cont(byte: u8) -> bool {
+    (ASCII_CLASS[byte as usize] & ASCII_ID_CONT) != 0
+}
+
 /// Reports whether `ch` may begin an `IdentifierName`.
 ///
 /// The ASCII fast path (`_`, `$`, letters) covers the common case. Non-ASCII
@@ -5,7 +52,7 @@
 /// group-name validation.
 pub(super) fn is_identifier_start(ch: char) -> bool {
     if ch.is_ascii() {
-        return ch == '_' || ch == '$' || ch.is_ascii_alphabetic();
+        return is_ascii_id_start(ch as u8);
     }
     qjs_unicode::is_id_start(ch as u32)
 }
@@ -16,7 +63,7 @@ pub(super) fn is_identifier_start(ch: char) -> bool {
 /// Unicode 17.0.0 `ID_Continue` table plus the ECMAScript ZWNJ/ZWJ additions.
 pub(super) fn is_identifier_continue(ch: char) -> bool {
     if ch.is_ascii() {
-        return ch == '_' || ch == '$' || ch.is_ascii_alphanumeric();
+        return is_ascii_id_cont(ch as u8);
     }
     qjs_unicode::is_id_continue(ch as u32) || matches!(ch, '\u{200C}' | '\u{200D}')
 }

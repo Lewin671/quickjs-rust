@@ -1,8 +1,7 @@
 use qjs_ast::{Expr, ObjectProperty, ObjectPropertyKey, ObjectPropertyKind, Span};
-use qjs_lexer::TokenKind;
 
 use crate::expression::keyword_property_name;
-use crate::{ParseError, Parser};
+use crate::{ParseError, Parser, TokenKind};
 
 #[derive(Clone, Copy)]
 enum ObjectMethodKind {
@@ -11,7 +10,7 @@ enum ObjectMethodKind {
     Setter,
 }
 
-impl Parser {
+impl Parser<'_> {
     pub(super) fn object_literal(&mut self, start: usize) -> Result<Expr, ParseError> {
         let mut properties = Vec::new();
         let mut seen_proto_setter = false;
@@ -174,11 +173,12 @@ impl Parser {
         let key_span = self.tokens[key_idx].span;
         match &self.tokens[key_idx].kind {
             TokenKind::Identifier(name) => {
+                let name = name.as_ref();
                 let value = Expr::Identifier {
-                    name: name.clone(),
+                    name: name.to_owned(),
                     span: key_span,
                 };
-                Ok((ObjectPropertyKey::Literal(name.clone()), Some(value)))
+                Ok((ObjectPropertyKey::Literal(name.to_owned()), Some(value)))
             }
             TokenKind::Let => {
                 // `let` is a contextual keyword with a dedicated token. As an
@@ -192,12 +192,14 @@ impl Parser {
                 };
                 Ok((ObjectPropertyKey::Literal("let".to_owned()), Some(value)))
             }
-            TokenKind::String(name) => Ok((ObjectPropertyKey::Literal(name.clone()), None)),
+            TokenKind::String(name) => {
+                Ok((ObjectPropertyKey::Literal(name.as_ref().to_owned()), None))
+            }
             TokenKind::Number(raw) => {
-                let raw = raw.clone();
-                self.reject_strict_legacy_numeric_literal(&raw, key_span)?;
+                let raw = *raw;
+                self.reject_strict_legacy_numeric_literal(raw, key_span)?;
                 Ok((
-                    ObjectPropertyKey::Literal(crate::helpers::numeric_property_key(&raw)),
+                    ObjectPropertyKey::Literal(crate::helpers::numeric_property_key(raw)),
                     None,
                 ))
             }

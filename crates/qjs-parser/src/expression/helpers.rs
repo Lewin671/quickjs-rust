@@ -1,6 +1,9 @@
-use qjs_lexer::TokenKind;
+use crate::TokenKind;
 
 pub(crate) fn has_legacy_octal_escape(raw: &str) -> bool {
+    if !raw.as_bytes().contains(&b'\\') {
+        return false;
+    }
     let mut chars = raw.chars().peekable();
     while let Some(ch) = chars.next() {
         if ch != '\\' {
@@ -25,13 +28,14 @@ pub(crate) fn has_legacy_octal_escape(raw: &str) -> bool {
 }
 
 pub(crate) fn is_legacy_octal_or_non_octal_decimal_literal(raw: &str) -> bool {
-    let cleaned: String = raw.chars().filter(|&ch| ch != '_').collect();
-    cleaned.len() > 1
-        && cleaned.starts_with('0')
-        && cleaned.bytes().all(|byte| byte.is_ascii_digit())
+    let bytes = raw.as_bytes();
+    bytes.len() > 1
+        && bytes[0] == b'0'
+        && bytes[1..].iter().all(|&b| b.is_ascii_digit() || b == b'_')
+        && bytes[1..].iter().any(|&b| b.is_ascii_digit())
 }
 
-pub(crate) fn keyword_property_name(kind: &TokenKind) -> Option<&'static str> {
+pub(crate) fn keyword_property_name(kind: &TokenKind<'_>) -> Option<&'static str> {
     match kind {
         TokenKind::This => Some("this"),
         TokenKind::Var => Some("var"),

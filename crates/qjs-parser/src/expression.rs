@@ -1,7 +1,6 @@
 use qjs_ast::{Expr, Span};
-use qjs_lexer::TokenKind;
 
-use crate::{ParseError, Parser};
+use crate::{ParseError, Parser, TokenKind};
 
 mod access;
 mod assignment;
@@ -17,7 +16,7 @@ pub(crate) use helpers::{
     has_legacy_octal_escape, is_legacy_octal_or_non_octal_decimal_literal, keyword_property_name,
 };
 
-impl Parser {
+impl Parser<'_> {
     pub(crate) fn expression(&mut self) -> Result<Expr, ParseError> {
         let first = self.assignment()?;
         if !self.match_kind(&TokenKind::Comma) {

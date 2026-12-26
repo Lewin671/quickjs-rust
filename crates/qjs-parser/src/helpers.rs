@@ -1,11 +1,10 @@
 use qjs_ast::{AssignmentTarget, Expr, Literal, MemberProperty, Span, Stmt, VarKind};
-use qjs_lexer::TokenKind;
 
-use crate::ParseError;
+use crate::{ParseError, TokenKind};
 
-pub(crate) fn property_name(kind: &TokenKind) -> Option<String> {
+pub(crate) fn property_name(kind: &TokenKind<'_>) -> Option<String> {
     match kind {
-        TokenKind::Identifier(name) => Some(name.clone()),
+        TokenKind::Identifier(name) => Some(name.as_ref().to_owned()),
         TokenKind::True => Some("true".to_owned()),
         TokenKind::False => Some("false".to_owned()),
         TokenKind::Null => Some("null".to_owned()),
@@ -221,7 +220,7 @@ fn number_to_property_string(number: f64) -> String {
     number.to_string()
 }
 
-pub(crate) fn var_kind(kind: &TokenKind) -> Option<VarKind> {
+pub(crate) fn var_kind(kind: &TokenKind<'_>) -> Option<VarKind> {
     match kind {
         TokenKind::Var => Some(VarKind::Var),
         TokenKind::Let => Some(VarKind::Let),

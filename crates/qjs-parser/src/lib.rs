@@ -6,7 +6,10 @@ mod helpers;
 mod statement;
 
 use qjs_ast::{Script, Span};
-use qjs_lexer::{LexOptions, Token, lex_with_options};
+use qjs_lexer::{LexOptions, lex_borrowed_with_options};
+
+pub(crate) type Token<'src> = qjs_lexer::BorrowedToken<'src>;
+pub(crate) type TokenKind<'src> = qjs_lexer::BorrowedTokenKind<'src>;
 
 /// Error message emitted when the parser reaches its native stack ceiling.
 pub const STACK_OVERFLOW_PARSE_MESSAGE: &str = "maximum parser stack size exceeded";
@@ -184,11 +187,11 @@ fn parse_script_internal(
     stack_window: Option<StackWindow>,
 ) -> Result<Script, ParseError> {
     let source_is_wtf16 = options.wtf16_source;
-    let tokens = lex_with_options(source, options).map_err(|error| ParseError {
+    let tokens = lex_borrowed_with_options(source, options).map_err(|error| ParseError {
         message: error.message,
         span: error.span,
     })?;
-    Parser::new(tokens, source.to_owned(), source_is_wtf16)
+    Parser::new(tokens, source, source_is_wtf16)
         .with_stack_window(stack_window)
         .parse_script()
 }
@@ -244,7 +247,7 @@ fn parse_direct_eval_script_internal(
     wtf16_source: bool,
     stack_window: Option<StackWindow>,
 ) -> Result<Script, ParseError> {
-    let tokens = lex_with_options(
+    let tokens = lex_borrowed_with_options(
         source,
         LexOptions {
             wtf16_source,
@@ -255,8 +258,7 @@ fn parse_direct_eval_script_internal(
         message: error.message,
         span: error.span,
     })?;
-    let mut parser =
-        Parser::new(tokens, source.to_owned(), wtf16_source).with_stack_window(stack_window);
+    let mut parser = Parser::new(tokens, source, wtf16_source).with_stack_window(stack_window);
     parser.strict = context.strict;
     parser.in_function = context.in_function;
     parser.in_method = context.in_method;
@@ -298,7 +300,7 @@ fn parse_module_internal(
     source: &str,
     stack_window: Option<StackWindow>,
 ) -> Result<Script, ParseError> {
-    let tokens = lex_with_options(
+    let tokens = lex_borrowed_with_options(
         source,
         LexOptions {
             html_comments: false,
@@ -309,7 +311,7 @@ fn parse_module_internal(
         message: error.message,
         span: error.span,
     })?;
-    let mut parser = Parser::new(tokens, source.to_owned(), false).with_stack_window(stack_window);
+    let mut parser = Parser::new(tokens, source, false).with_stack_window(stack_window);
     parser.goal = Goal::Module;
     parser.strict = true;
     // Under the Module goal the top level is an `[+Await]` context: `await expr`
@@ -336,12 +338,13 @@ pub(crate) const MAX_PARSE_DEPTH: u32 = 512;
 /// 2 MiB worker threads also return `ParseError` well before the guard page.
 pub(crate) const MAX_PARSER_STACK_BYTES: usize = 768 * 1024;
 
-struct Parser {
-    source: String,
+struct Parser<'src> {
+    source: &'src str,
     source_is_wtf16: bool,
-    tokens: Vec<Token>,
+    tokens: Vec<Token<'src>>,
     /// For each `(`, `[` or `{` token, the index of the token that closes it
-    /// (`NO_CLOSER` for any other token or an unbalanced opener).
+    /// (`NO_CLOSER` for any other token or an unbalanced opener). Computed lazily
+    /// on the first destructuring-assignment probe.
     closers: Vec<u32>,
     cursor: usize,
     /// Approximate stack address captured at `Parser::new` for parser-local
@@ -367,8 +370,9 @@ struct Parser {
     /// arguments, member brackets, template substitutions, function bodies --
     /// takes `[+In]` again, so `in` is only withheld at this depth.
     no_in_depth: u32,
-    /// Each token's bracket nesting depth (`bracket_depths`).
-    bracket_depths: Vec<u32>,
+    /// Each token's bracket nesting depth (`bracket_depths`), computed lazily
+    /// on the first `[~In]` expression.
+    bracket_depths: Vec<u16>,
     /// Whether `super.prop`/`super[expr]` member access is currently allowed,
     /// i.e. the parser is inside a method or accessor body (or an arrow nested
     /// in one).

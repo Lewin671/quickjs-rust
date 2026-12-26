@@ -5,7 +5,7 @@ mod scanner;
 mod token;
 
 pub use error::LexError;
-pub use token::{RegExpToken, TemplateSegment, Token, TokenKind};
+pub use token::{BorrowedToken, BorrowedTokenKind, RegExpToken, TemplateSegment, Token, TokenKind};
 
 use scanner::Lexer;
 
@@ -34,7 +34,7 @@ impl Default for LexOptions {
     }
 }
 
-/// Lexes JavaScript source into tokens.
+/// Lexes JavaScript source into owned tokens.
 ///
 /// # Errors
 ///
@@ -44,13 +44,28 @@ pub fn lex(source: &str) -> Result<Vec<Token>, LexError> {
     lex_with_options(source, LexOptions::default())
 }
 
-/// Lexes JavaScript source with explicit source-text options.
+/// Lexes JavaScript source with explicit source-text options into owned tokens.
 ///
 /// # Errors
 ///
 /// Returns a `LexError` when an unsupported character or unterminated string is
 /// encountered.
 pub fn lex_with_options(source: &str, options: LexOptions) -> Result<Vec<Token>, LexError> {
+    lex_borrowed_with_options(source, options)
+        .map(|tokens| tokens.into_iter().map(BorrowedToken::into_owned).collect())
+}
+
+/// Lexes JavaScript source with explicit source-text options into zero-copy
+/// borrowed tokens that slice directly into `source` for unescaped tokens.
+///
+/// # Errors
+///
+/// Returns a `LexError` when an unsupported character or unterminated string is
+/// encountered.
+pub fn lex_borrowed_with_options(
+    source: &str,
+    options: LexOptions,
+) -> Result<Vec<BorrowedToken<'_>>, LexError> {
     Lexer::with_options(source, options).lex()
 }
 

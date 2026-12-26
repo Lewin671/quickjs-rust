@@ -1,6 +1,6 @@
 use qjs_ast::Span;
 
-use crate::{LexError, RegExpToken, TokenKind};
+use crate::{BorrowedTokenKind, LexError, RegExpToken};
 
 use super::{
     Lexer,
@@ -55,26 +55,26 @@ impl Lexer<'_> {
 
     pub(super) fn slash_or_comment(&mut self) -> Result<(), LexError> {
         let start = self.cursor;
-        self.advance();
+        self.cursor += 1;
 
-        match self.peek() {
-            Some('/') => {
-                self.advance();
+        match self.peek_byte() {
+            Some(b'/') => {
+                self.cursor += 1;
                 self.skip_line_comment_tail();
                 Ok(())
             }
-            Some('*') => {
-                self.advance();
+            Some(b'*') => {
+                self.cursor += 1;
                 self.block_comment(start)
             }
-            Some('=') => {
-                self.advance();
-                self.push(TokenKind::SlashEqual, start);
+            Some(b'=') => {
+                self.cursor += 1;
+                self.push(BorrowedTokenKind::SlashEqual, start);
                 Ok(())
             }
             _ if self.slash_starts_regexp_literal() => self.regexp_literal(start),
             _ => {
-                self.push(TokenKind::Slash, start);
+                self.push(BorrowedTokenKind::Slash, start);
                 Ok(())
             }
         }
@@ -87,21 +87,21 @@ impl Lexer<'_> {
 
         !matches!(
             previous.kind,
-            TokenKind::Identifier(_)
-                | TokenKind::PrivateName(_)
-                | TokenKind::Number(_)
-                | TokenKind::BigInt(_)
-                | TokenKind::String(_)
-                | TokenKind::TemplateNoSubstitution(_)
-                | TokenKind::TemplateTail(_)
-                | TokenKind::RegularExpression(_)
-                | TokenKind::True
-                | TokenKind::False
-                | TokenKind::Null
-                | TokenKind::This
-                | TokenKind::RightParen
-                | TokenKind::RightBracket
-                | TokenKind::RightBrace
+            BorrowedTokenKind::Identifier(_)
+                | BorrowedTokenKind::PrivateName(_)
+                | BorrowedTokenKind::Number(_)
+                | BorrowedTokenKind::BigInt(_)
+                | BorrowedTokenKind::String(_)
+                | BorrowedTokenKind::TemplateNoSubstitution(_)
+                | BorrowedTokenKind::TemplateTail(_)
+                | BorrowedTokenKind::RegularExpression(_)
+                | BorrowedTokenKind::True
+                | BorrowedTokenKind::False
+                | BorrowedTokenKind::Null
+                | BorrowedTokenKind::This
+                | BorrowedTokenKind::RightParen
+                | BorrowedTokenKind::RightBracket
+                | BorrowedTokenKind::RightBrace
         )
     }
 
@@ -150,7 +150,10 @@ impl Lexer<'_> {
                     }
                     let flags = self.source[flags_start..self.cursor].to_owned();
                     self.push(
-                        TokenKind::RegularExpression(Box::new(RegExpToken { pattern, flags })),
+                        BorrowedTokenKind::RegularExpression(Box::new(RegExpToken {
+                            pattern,
+                            flags,
+                        })),
                         start,
                     );
                     return Ok(());
@@ -170,13 +173,16 @@ impl Lexer<'_> {
 
     #[inline(never)]
     fn block_comment(&mut self, start: usize) -> Result<(), LexError> {
-        while let Some(ch) = self.advance() {
-            if ch == '*' && self.peek() == Some('/') {
-                self.advance();
+        let bytes = self.source.as_bytes();
+        let mut i = self.cursor;
+        while i + 1 < bytes.len() {
+            if bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                self.cursor = i + 2;
                 return Ok(());
             }
+            i += 1;
         }
-
+        self.cursor = bytes.len();
         Err(LexError::new(
             "unterminated block comment",
             Span::new(start, self.cursor),
@@ -184,12 +190,26 @@ impl Lexer<'_> {
     }
 
     fn skip_line_comment_tail(&mut self) {
-        while match self.peek() {
-            Some(ch) => !is_line_terminator(ch),
-            None => false,
-        } {
-            self.advance();
+        let bytes = self.source.as_bytes();
+        let mut i = self.cursor;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if b == b'\n' || b == b'\r' {
+                break;
+            }
+            if b >= 0x80 {
+                self.cursor = i;
+                while let Some(ch) = self.peek() {
+                    if is_line_terminator(ch) {
+                        return;
+                    }
+                    self.cursor += ch.len_utf8();
+                }
+                return;
+            }
+            i += 1;
         }
+        self.cursor = i;
     }
 
     fn html_close_comment_allowed(&self) -> bool {

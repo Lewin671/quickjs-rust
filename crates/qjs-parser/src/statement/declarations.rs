@@ -1,12 +1,10 @@
+use crate::{ParseError, Parser, TokenKind};
 use qjs_ast::{
     BindingElement, BindingPattern, ForInit, ObjectBindingProperty, ObjectBindingPropertyKey, Span,
     Stmt, VarDeclarator, VarKind,
 };
-use qjs_lexer::TokenKind;
 
-use crate::{ParseError, Parser};
-
-impl Parser {
+impl Parser<'_> {
     /// Recognizes the start of a `using` / `await using` declaration. Both are
     /// contextual: `using` is a declaration only when immediately followed (no
     /// LineTerminator) by a `BindingIdentifier` on the same line, and `await
@@ -189,7 +187,7 @@ impl Parser {
             let TokenKind::Identifier(name) = &token.kind else {
                 return Err(ParseError::new("expected binding identifier", token.span));
             };
-            (name.clone(), token.span)
+            (name.as_ref().to_owned(), token.span)
         };
         self.validate_binding_identifier_name(&name, span)?;
         Ok(BindingPattern::Identifier { name, span })
@@ -331,7 +329,7 @@ impl Parser {
                             token.span,
                         ));
                     };
-                    (name.clone(), token.span)
+                    (name.as_ref().to_owned(), token.span)
                 };
                 self.validate_binding_identifier_name(&name, span)?;
                 rest = Some(Box::new(BindingPattern::Identifier { name, span }));
@@ -347,12 +345,12 @@ impl Parser {
                     ObjectBindingPropertyKey::Computed(expr)
                 }
                 TokenKind::Identifier(key) | TokenKind::String(key) => {
-                    ObjectBindingPropertyKey::Literal(key.clone())
+                    ObjectBindingPropertyKey::Literal(key.as_ref().to_owned())
                 }
                 TokenKind::Number(key) => {
-                    let key = key.clone();
-                    self.reject_strict_legacy_numeric_literal(&key, key_span)?;
-                    ObjectBindingPropertyKey::Literal(crate::helpers::numeric_property_key(&key))
+                    let key = *key;
+                    self.reject_strict_legacy_numeric_literal(key, key_span)?;
+                    ObjectBindingPropertyKey::Literal(crate::helpers::numeric_property_key(key))
                 }
                 TokenKind::BigInt(key) => {
                     ObjectBindingPropertyKey::Literal(crate::helpers::bigint_property_key(key))

@@ -1,21 +1,21 @@
-use crate::TokenKind;
+use crate::BorrowedTokenKind;
 
 use super::Lexer;
 
 impl Lexer<'_> {
     pub(super) fn plus(&mut self) {
         let start = self.cursor;
-        self.advance();
-        let kind = match self.peek() {
-            Some('+') => {
-                self.advance();
-                TokenKind::PlusPlus
+        self.cursor += 1;
+        let kind = match self.peek_byte() {
+            Some(b'+') => {
+                self.cursor += 1;
+                BorrowedTokenKind::PlusPlus
             }
-            Some('=') => {
-                self.advance();
-                TokenKind::PlusEqual
+            Some(b'=') => {
+                self.cursor += 1;
+                BorrowedTokenKind::PlusEqual
             }
-            _ => TokenKind::Plus,
+            _ => BorrowedTokenKind::Plus,
         };
         self.push(kind, start);
     }
@@ -26,90 +26,90 @@ impl Lexer<'_> {
         }
 
         let start = self.cursor;
-        self.advance();
-        let kind = match self.peek() {
-            Some('-') => {
-                self.advance();
-                TokenKind::MinusMinus
+        self.cursor += 1;
+        let kind = match self.peek_byte() {
+            Some(b'-') => {
+                self.cursor += 1;
+                BorrowedTokenKind::MinusMinus
             }
-            Some('=') => {
-                self.advance();
-                TokenKind::MinusEqual
+            Some(b'=') => {
+                self.cursor += 1;
+                BorrowedTokenKind::MinusEqual
             }
-            _ => TokenKind::Minus,
+            _ => BorrowedTokenKind::Minus,
         };
         self.push(kind, start);
     }
 
     pub(super) fn star(&mut self) {
         let start = self.cursor;
-        self.advance();
-        let kind = match self.peek() {
-            Some('*') => {
-                self.advance();
-                if self.peek() == Some('=') {
-                    self.advance();
-                    TokenKind::StarStarEqual
+        self.cursor += 1;
+        let kind = match self.peek_byte() {
+            Some(b'*') => {
+                self.cursor += 1;
+                if self.peek_byte() == Some(b'=') {
+                    self.cursor += 1;
+                    BorrowedTokenKind::StarStarEqual
                 } else {
-                    TokenKind::StarStar
+                    BorrowedTokenKind::StarStar
                 }
             }
-            Some('=') => {
-                self.advance();
-                TokenKind::StarEqual
+            Some(b'=') => {
+                self.cursor += 1;
+                BorrowedTokenKind::StarEqual
             }
-            _ => TokenKind::Star,
+            _ => BorrowedTokenKind::Star,
         };
         self.push(kind, start);
     }
 
     pub(super) fn percent(&mut self) {
         let start = self.cursor;
-        self.advance();
-        let kind = if self.peek() == Some('=') {
-            self.advance();
-            TokenKind::PercentEqual
+        self.cursor += 1;
+        let kind = if self.peek_byte() == Some(b'=') {
+            self.cursor += 1;
+            BorrowedTokenKind::PercentEqual
         } else {
-            TokenKind::Percent
+            BorrowedTokenKind::Percent
         };
         self.push(kind, start);
     }
 
     pub(super) fn equal(&mut self) {
         let start = self.cursor;
-        self.advance();
-        let kind = match self.peek() {
-            Some('=') => {
-                self.advance();
-                if self.peek() == Some('=') {
-                    self.advance();
-                    TokenKind::EqualEqualEqual
+        self.cursor += 1;
+        let kind = match self.peek_byte() {
+            Some(b'=') => {
+                self.cursor += 1;
+                if self.peek_byte() == Some(b'=') {
+                    self.cursor += 1;
+                    BorrowedTokenKind::EqualEqualEqual
                 } else {
-                    TokenKind::EqualEqual
+                    BorrowedTokenKind::EqualEqual
                 }
             }
-            Some('>') => {
-                self.advance();
-                TokenKind::Arrow
+            Some(b'>') => {
+                self.cursor += 1;
+                BorrowedTokenKind::Arrow
             }
-            _ => TokenKind::Equal,
+            _ => BorrowedTokenKind::Equal,
         };
         self.push(kind, start);
     }
 
     pub(super) fn bang(&mut self) {
         let start = self.cursor;
-        self.advance();
-        let kind = if self.peek() == Some('=') {
-            self.advance();
-            if self.peek() == Some('=') {
-                self.advance();
-                TokenKind::BangEqualEqual
+        self.cursor += 1;
+        let kind = if self.peek_byte() == Some(b'=') {
+            self.cursor += 1;
+            if self.peek_byte() == Some(b'=') {
+                self.cursor += 1;
+                BorrowedTokenKind::BangEqualEqual
             } else {
-                TokenKind::BangEqual
+                BorrowedTokenKind::BangEqual
             }
         } else {
-            TokenKind::Bang
+            BorrowedTokenKind::Bang
         };
         self.push(kind, start);
     }
@@ -120,146 +120,145 @@ impl Lexer<'_> {
         }
 
         let start = self.cursor;
-        self.advance();
-        let kind = match self.peek() {
-            Some('<') => {
-                self.advance();
-                if self.peek() == Some('=') {
-                    self.advance();
-                    TokenKind::LessLessEqual
+        self.cursor += 1;
+        let kind = match self.peek_byte() {
+            Some(b'<') => {
+                self.cursor += 1;
+                if self.peek_byte() == Some(b'=') {
+                    self.cursor += 1;
+                    BorrowedTokenKind::LessLessEqual
                 } else {
-                    TokenKind::LessLess
+                    BorrowedTokenKind::LessLess
                 }
             }
-            Some('=') => {
-                self.advance();
-                TokenKind::LessEqual
+            Some(b'=') => {
+                self.cursor += 1;
+                BorrowedTokenKind::LessEqual
             }
-            _ => TokenKind::Less,
+            _ => BorrowedTokenKind::Less,
         };
         self.push(kind, start);
     }
 
     pub(super) fn greater(&mut self) {
         let start = self.cursor;
-        self.advance();
-        let kind = match self.peek() {
-            Some('>') => {
-                self.advance();
-                if self.peek() == Some('>') {
-                    self.advance();
-                    if self.peek() == Some('=') {
-                        self.advance();
-                        TokenKind::GreaterGreaterGreaterEqual
+        self.cursor += 1;
+        let kind = match self.peek_byte() {
+            Some(b'>') => {
+                self.cursor += 1;
+                if self.peek_byte() == Some(b'>') {
+                    self.cursor += 1;
+                    if self.peek_byte() == Some(b'=') {
+                        self.cursor += 1;
+                        BorrowedTokenKind::GreaterGreaterGreaterEqual
                     } else {
-                        TokenKind::GreaterGreaterGreater
+                        BorrowedTokenKind::GreaterGreaterGreater
                     }
-                } else if self.peek() == Some('=') {
-                    self.advance();
-                    TokenKind::GreaterGreaterEqual
+                } else if self.peek_byte() == Some(b'=') {
+                    self.cursor += 1;
+                    BorrowedTokenKind::GreaterGreaterEqual
                 } else {
-                    TokenKind::GreaterGreater
+                    BorrowedTokenKind::GreaterGreater
                 }
             }
-            Some('=') => {
-                self.advance();
-                TokenKind::GreaterEqual
+            Some(b'=') => {
+                self.cursor += 1;
+                BorrowedTokenKind::GreaterEqual
             }
-            _ => TokenKind::Greater,
+            _ => BorrowedTokenKind::Greater,
         };
         self.push(kind, start);
     }
 
     pub(super) fn ampersand(&mut self) {
         let start = self.cursor;
-        self.advance();
-        let kind = match self.peek() {
-            Some('&') => {
-                self.advance();
-                if self.peek() == Some('=') {
-                    self.advance();
-                    TokenKind::AmpersandAmpersandEqual
+        self.cursor += 1;
+        let kind = match self.peek_byte() {
+            Some(b'&') => {
+                self.cursor += 1;
+                if self.peek_byte() == Some(b'=') {
+                    self.cursor += 1;
+                    BorrowedTokenKind::AmpersandAmpersandEqual
                 } else {
-                    TokenKind::AmpersandAmpersand
+                    BorrowedTokenKind::AmpersandAmpersand
                 }
             }
-            Some('=') => {
-                self.advance();
-                TokenKind::AmpersandEqual
+            Some(b'=') => {
+                self.cursor += 1;
+                BorrowedTokenKind::AmpersandEqual
             }
-            _ => TokenKind::Ampersand,
+            _ => BorrowedTokenKind::Ampersand,
         };
         self.push(kind, start);
     }
 
     pub(super) fn pipe(&mut self) {
         let start = self.cursor;
-        self.advance();
-        let kind = match self.peek() {
-            Some('|') => {
-                self.advance();
-                if self.peek() == Some('=') {
-                    self.advance();
-                    TokenKind::PipePipeEqual
+        self.cursor += 1;
+        let kind = match self.peek_byte() {
+            Some(b'|') => {
+                self.cursor += 1;
+                if self.peek_byte() == Some(b'=') {
+                    self.cursor += 1;
+                    BorrowedTokenKind::PipePipeEqual
                 } else {
-                    TokenKind::PipePipe
+                    BorrowedTokenKind::PipePipe
                 }
             }
-            Some('=') => {
-                self.advance();
-                TokenKind::PipeEqual
+            Some(b'=') => {
+                self.cursor += 1;
+                BorrowedTokenKind::PipeEqual
             }
-            _ => TokenKind::Pipe,
+            _ => BorrowedTokenKind::Pipe,
         };
         self.push(kind, start);
     }
 
     pub(super) fn caret(&mut self) {
         let start = self.cursor;
-        self.advance();
-        let kind = if self.peek() == Some('=') {
-            self.advance();
-            TokenKind::CaretEqual
+        self.cursor += 1;
+        let kind = if self.peek_byte() == Some(b'=') {
+            self.cursor += 1;
+            BorrowedTokenKind::CaretEqual
         } else {
-            TokenKind::Caret
+            BorrowedTokenKind::Caret
         };
         self.push(kind, start);
     }
 
     pub(super) fn dot(&mut self) {
         let start = self.cursor;
-        self.advance();
-        let kind = if self.peek() == Some('.') && self.peek_nth(1) == Some('.') {
-            self.advance();
-            self.advance();
-            TokenKind::DotDotDot
+        self.cursor += 1;
+        let kind = if self.peek_byte() == Some(b'.') && self.peek_byte_nth(1) == Some(b'.') {
+            self.cursor += 2;
+            BorrowedTokenKind::DotDotDot
         } else {
-            TokenKind::Dot
+            BorrowedTokenKind::Dot
         };
         self.push(kind, start);
     }
 
     pub(super) fn question(&mut self) {
         let start = self.cursor;
-        self.advance();
-        let kind = match self.peek() {
-            Some('?') => {
-                self.advance();
-                if self.peek() == Some('=') {
-                    self.advance();
-                    TokenKind::QuestionQuestionEqual
+        self.cursor += 1;
+        let kind = match self.peek_byte() {
+            Some(b'?') => {
+                self.cursor += 1;
+                if self.peek_byte() == Some(b'=') {
+                    self.cursor += 1;
+                    BorrowedTokenKind::QuestionQuestionEqual
                 } else {
-                    TokenKind::QuestionQuestion
+                    BorrowedTokenKind::QuestionQuestion
                 }
             }
             // `?.` is the optional-chaining punctuator only when not followed by
             // a decimal digit, so `x ?.3 : y` lexes as `?` `.3` (a ternary with
             // a fractional number) rather than an optional chain.
-            Some('.') if !matches!(self.peek_nth(1), Some(c) if c.is_ascii_digit()) => {
-                self.advance();
-                TokenKind::QuestionDot
+            Some(b'.') if !matches!(self.peek_byte_nth(1), Some(b'0'..=b'9')) => {
+                self.cursor += 1;
+                BorrowedTokenKind::QuestionDot
             }
-            _ => TokenKind::Question,
+            _ => BorrowedTokenKind::Question,
         };
         self.push(kind, start);
     }

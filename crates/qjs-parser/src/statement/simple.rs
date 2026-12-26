@@ -1,9 +1,7 @@
+use crate::{ParseError, Parser, TokenKind};
 use qjs_ast::{Span, Stmt};
-use qjs_lexer::TokenKind;
 
-use crate::{ParseError, Parser};
-
-impl Parser {
+impl Parser<'_> {
     pub(super) fn return_statement(&mut self) -> Result<Stmt, ParseError> {
         let start = self
             .peek()
@@ -100,7 +98,7 @@ impl Parser {
         }
     }
 
-    pub(super) fn break_or_continue_statement(&mut self, kind: TokenKind) -> Stmt {
+    pub(super) fn break_or_continue_statement(&mut self, kind: TokenKind<'_>) -> Stmt {
         let span_start = self.bump().start;
         let label = self.optional_label_identifier();
         self.match_kind(&TokenKind::Semicolon);
@@ -137,7 +135,7 @@ impl Parser {
                 {
                     return None;
                 }
-                let name = name.clone();
+                let name = name.as_ref().to_owned();
                 self.cursor += 1;
                 Some(name)
             }

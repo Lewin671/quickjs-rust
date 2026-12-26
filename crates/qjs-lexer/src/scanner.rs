@@ -1,7 +1,7 @@
 use qjs_ast::Span;
 use qjs_unicode::wtf16::{push_js_char, surrogate_escape_code_unit};
 
-use crate::{LexError, LexOptions, Token, TokenKind};
+use crate::{BorrowedToken, BorrowedTokenKind, LexError, LexOptions};
 
 mod char_class;
 mod comments;
@@ -9,7 +9,9 @@ mod keywords;
 mod literals;
 mod punctuators;
 
-use char_class::{is_identifier_start, is_js_whitespace_or_line_terminator};
+use char_class::{
+    is_ascii_id_start, is_ascii_ws, is_identifier_start, is_js_whitespace_or_line_terminator,
+};
 
 /// Runtime strings use real Rust scalar values except for lone UTF-16
 /// surrogates, which occupy this private-use sentinel range. A real scalar in
@@ -47,7 +49,7 @@ pub(in crate::scanner) fn push_js_code_unit(result: &mut String, code_unit: u16)
 pub(crate) struct Lexer<'src> {
     pub(in crate::scanner) source: &'src str,
     pub(in crate::scanner) cursor: usize,
-    pub(in crate::scanner) tokens: Vec<Token>,
+    pub(in crate::scanner) tokens: Vec<BorrowedToken<'src>>,
     pub(in crate::scanner) template_stack: Vec<TemplateState>,
     options: LexOptions,
 }
@@ -61,64 +63,75 @@ impl<'src> Lexer<'src> {
         Self {
             source,
             cursor: 0,
-            tokens: Vec::new(),
+            tokens: Vec::with_capacity((source.len() / 5).max(16)),
             template_stack: Vec::new(),
             options,
         }
     }
 
-    pub(crate) fn lex(mut self) -> Result<Vec<Token>, LexError> {
-        while let Some(ch) = self.peek() {
-            match ch {
-                c if is_js_whitespace_or_line_terminator(c) => {
-                    self.advance();
+    pub(crate) fn lex(mut self) -> Result<Vec<BorrowedToken<'src>>, LexError> {
+        let bytes = self.source.as_bytes();
+        while self.cursor < bytes.len() {
+            let b = bytes[self.cursor];
+            if is_ascii_ws(b) {
+                self.cursor += 1;
+                while self.cursor < bytes.len() && is_ascii_ws(bytes[self.cursor]) {
+                    self.cursor += 1;
                 }
-                c if is_identifier_start(c) => self.identifier()?,
-                '\\' if self.peek_nth(1) == Some('u') => self.identifier()?,
-                c if c.is_ascii_digit() => self.number()?,
-                '"' | '\'' => self.string(ch)?,
-                '`' => self.template_literal()?,
-                '+' => self.plus(),
-                '-' => self.minus(),
-                '*' => self.star(),
-                '/' => self.slash_or_comment()?,
-                '%' => self.percent(),
-                '=' => self.equal(),
-                '!' => self.bang(),
-                '<' => self.less(),
-                '>' => self.greater(),
-                '&' => self.ampersand(),
-                '|' => self.pipe(),
-                '^' => self.caret(),
-                '~' => self.single(TokenKind::Tilde),
-                '\\' => self.single(TokenKind::Backslash),
-                '(' => self.single(TokenKind::LeftParen),
-                ')' => self.single(TokenKind::RightParen),
-                '{' => self.left_brace(),
-                '}' if self.template_substitution_is_complete() => {
+                continue;
+            }
+            if is_ascii_id_start(b) {
+                self.identifier_ascii()?;
+                continue;
+            }
+            match b {
+                b'0'..=b'9' => self.number()?,
+                b'"' | b'\'' => self.string(b)?,
+                b'`' => self.template_literal()?,
+                b'+' => self.plus(),
+                b'-' => self.minus(),
+                b'*' => self.star(),
+                b'/' => self.slash_or_comment()?,
+                b'%' => self.percent(),
+                b'=' => self.equal(),
+                b'!' => self.bang(),
+                b'<' => self.less(),
+                b'>' => self.greater(),
+                b'&' => self.ampersand(),
+                b'|' => self.pipe(),
+                b'^' => self.caret(),
+                b'~' => self.single_byte(BorrowedTokenKind::Tilde),
+                b'\\' if self.peek_byte_nth(1) == Some(b'u') => self.identifier()?,
+                b'\\' => self.single_byte(BorrowedTokenKind::Backslash),
+                b'(' => self.single_byte(BorrowedTokenKind::LeftParen),
+                b')' => self.single_byte(BorrowedTokenKind::RightParen),
+                b'{' => self.left_brace(),
+                b'}' if self.template_substitution_is_complete() => {
                     self.template_after_substitution()?;
                 }
-                '}' => self.right_brace(),
-                '[' => self.single(TokenKind::LeftBracket),
-                ']' => self.single(TokenKind::RightBracket),
-                ',' => self.single(TokenKind::Comma),
-                '.' if matches!(self.peek_nth(1), Some(ch) if ch.is_ascii_digit()) => {
+                b'}' => self.right_brace(),
+                b'[' => self.single_byte(BorrowedTokenKind::LeftBracket),
+                b']' => self.single_byte(BorrowedTokenKind::RightBracket),
+                b',' => self.single_byte(BorrowedTokenKind::Comma),
+                b'.' if matches!(self.peek_byte_nth(1), Some(b'0'..=b'9')) => {
                     self.number_starting_with_dot()?;
                 }
-                '.' => self.dot(),
-                ':' => self.single(TokenKind::Colon),
-                '?' => self.question(),
-                ';' => self.single(TokenKind::Semicolon),
-                '#' if self.options.hashbang
+                b'.' => self.dot(),
+                b':' => self.single_byte(BorrowedTokenKind::Colon),
+                b'?' => self.question(),
+                b';' => self.single_byte(BorrowedTokenKind::Semicolon),
+                b'#' if self.options.hashbang
                     && self.cursor == 0
-                    && self.peek_nth(1) == Some('!') =>
+                    && self.peek_byte_nth(1) == Some(b'!') =>
                 {
                     self.hashbang_comment();
                 }
-                '#' => self.private_name()?,
+                b'#' => self.private_name()?,
+                0x80..=0xFF => self.lex_non_ascii()?,
                 _ => {
                     let start = self.cursor;
-                    self.advance();
+                    let ch = char::from(b);
+                    self.cursor += 1;
                     return Err(LexError::unsupported_char(
                         ch,
                         Span::new(start, self.cursor),
@@ -127,33 +140,53 @@ impl<'src> Lexer<'src> {
             }
         }
 
-        self.push(TokenKind::Eof, self.cursor);
+        self.push(BorrowedTokenKind::Eof, self.cursor);
         Ok(self.tokens)
     }
 
-    pub(in crate::scanner) fn single(&mut self, kind: TokenKind) {
+    #[cold]
+    #[inline(never)]
+    fn lex_non_ascii(&mut self) -> Result<(), LexError> {
+        let ch = self.peek().expect("non-ascii byte implies char");
+        if is_js_whitespace_or_line_terminator(ch) {
+            self.cursor += ch.len_utf8();
+            Ok(())
+        } else if is_identifier_start(ch) {
+            self.identifier()
+        } else {
+            let start = self.cursor;
+            self.cursor += ch.len_utf8();
+            Err(LexError::unsupported_char(
+                ch,
+                Span::new(start, self.cursor),
+            ))
+        }
+    }
+
+    #[inline(always)]
+    pub(in crate::scanner) fn single_byte(&mut self, kind: BorrowedTokenKind<'src>) {
         let start = self.cursor;
-        self.advance();
+        self.cursor += 1;
         self.push(kind, start);
     }
 
-    #[inline(never)]
-    pub(in crate::scanner) fn push(&mut self, kind: TokenKind, start: usize) {
-        self.tokens.push(Token {
+    #[inline]
+    pub(in crate::scanner) fn push(&mut self, kind: BorrowedTokenKind<'src>, start: usize) {
+        self.tokens.push(BorrowedToken {
             kind,
             span: Span::new(start, self.cursor),
             had_escape: false,
         });
     }
 
-    #[inline(never)]
+    #[inline]
     pub(in crate::scanner) fn push_with_escape(
         &mut self,
-        kind: TokenKind,
+        kind: BorrowedTokenKind<'src>,
         start: usize,
         had_escape: bool,
     ) {
-        self.tokens.push(Token {
+        self.tokens.push(BorrowedToken {
             kind,
             span: Span::new(start, self.cursor),
             had_escape,
@@ -164,20 +197,30 @@ impl<'src> Lexer<'src> {
         if let Some(template) = self.template_stack.last_mut() {
             template.brace_depth += 1;
         }
-        self.single(TokenKind::LeftBrace);
+        self.single_byte(BorrowedTokenKind::LeftBrace);
     }
 
     fn right_brace(&mut self) {
         if let Some(template) = self.template_stack.last_mut() {
             template.brace_depth = template.brace_depth.saturating_sub(1);
         }
-        self.single(TokenKind::RightBrace);
+        self.single_byte(BorrowedTokenKind::RightBrace);
     }
 
     fn template_substitution_is_complete(&self) -> bool {
         self.template_stack
             .last()
             .is_some_and(|template| template.brace_depth == 0)
+    }
+
+    #[inline(always)]
+    pub(in crate::scanner) fn peek_byte(&self) -> Option<u8> {
+        self.source.as_bytes().get(self.cursor).copied()
+    }
+
+    #[inline(always)]
+    pub(in crate::scanner) fn peek_byte_nth(&self, n: usize) -> Option<u8> {
+        self.source.as_bytes().get(self.cursor + n).copied()
     }
 
     pub(in crate::scanner) fn peek(&self) -> Option<char> {

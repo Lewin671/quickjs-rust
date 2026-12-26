@@ -1,10 +1,12 @@
+use std::borrow::Cow;
+
 use qjs_ast::Span;
 
-use crate::{LexError, TemplateSegment, TokenKind};
+use crate::{BorrowedTokenKind, LexError, TemplateSegment};
 
 use super::{
     Lexer, TemplateState,
-    char_class::{is_identifier_continue, is_identifier_start},
+    char_class::{is_ascii_id_cont, is_identifier_continue, is_identifier_start},
     keywords::identifier_or_keyword,
     push_js_code_unit, push_js_scalar, surrogate_escape_code_unit,
 };
@@ -49,12 +51,36 @@ impl Lexer<'_> {
         }
     }
 
+    #[inline]
+    pub(super) fn identifier_ascii(&mut self) -> Result<(), LexError> {
+        let start = self.cursor;
+        let bytes = self.source.as_bytes();
+        let mut i = start + 1;
+        while i < bytes.len() && is_ascii_id_cont(bytes[i]) {
+            i += 1;
+        }
+        if i < bytes.len() && (bytes[i] == b'\\' || bytes[i] >= 0x80) {
+            return self.identifier_slow(start);
+        }
+        self.cursor = i;
+        let kind = identifier_or_keyword(&self.source[start..i]);
+        self.push(kind, start);
+        Ok(())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn identifier_slow(&mut self, start: usize) -> Result<(), LexError> {
+        self.cursor = start;
+        self.identifier()
+    }
+
     pub(super) fn identifier(&mut self) -> Result<(), LexError> {
         let start = self.cursor;
         let (name, had_escape) = self.identifier_name_from(start)?;
 
         let kind = match name {
-            Some(value) => TokenKind::Identifier(value),
+            Some(value) => BorrowedTokenKind::Identifier(Cow::Owned(value)),
             None => identifier_or_keyword(&self.source[start..self.cursor]),
         };
         self.push_with_escape(kind, start, had_escape);
@@ -157,8 +183,25 @@ impl Lexer<'_> {
     pub(super) fn private_name(&mut self) -> Result<(), LexError> {
         let start = self.cursor;
         // Consume the leading `#`.
-        self.advance();
+        self.cursor += 1;
         let name_start = self.cursor;
+        let bytes = self.source.as_bytes();
+        if let Some(&b) = bytes.get(name_start)
+            && super::char_class::is_ascii_id_start(b)
+        {
+            let mut i = name_start + 1;
+            while i < bytes.len() && is_ascii_id_cont(bytes[i]) {
+                i += 1;
+            }
+            if i == bytes.len() || (bytes[i] != b'\\' && bytes[i] < 0x80) {
+                self.cursor = i;
+                self.push(
+                    BorrowedTokenKind::PrivateName(Cow::Borrowed(&self.source[name_start..i])),
+                    start,
+                );
+                return Ok(());
+            }
+        }
         let starts_private_name = matches!(self.peek(), Some(ch) if is_identifier_start(ch))
             || (self.peek() == Some('\\') && self.peek_nth(1) == Some('u'));
         if !starts_private_name {
@@ -168,17 +211,55 @@ impl Lexer<'_> {
             ));
         }
         let (decoded, had_escape) = self.identifier_name_from(name_start)?;
-        let name = decoded.unwrap_or_else(|| self.source[name_start..self.cursor].to_owned());
-        self.push_with_escape(TokenKind::PrivateName(name), start, had_escape);
+        let name = match decoded {
+            Some(value) => Cow::Owned(value),
+            None => Cow::Borrowed(&self.source[name_start..self.cursor]),
+        };
+        self.push_with_escape(BorrowedTokenKind::PrivateName(name), start, had_escape);
         Ok(())
     }
 
     pub(super) fn number(&mut self) -> Result<(), LexError> {
         let start = self.cursor;
-        if self.peek() == Some('0') {
+        let bytes = self.source.as_bytes();
+        let first = bytes[start];
+        // Fast path for plain ASCII decimal integer literals (e.g. `0`, `1`, `42`)
+        // with no leading-zero multi-digit form, separator, dot, exponent, BigInt,
+        // or invalid trailing identifier char.
+        if first != b'0' {
+            let mut i = start + 1;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            if i == bytes.len()
+                || (bytes[i] < 0x80
+                    && !matches!(bytes[i], b'_' | b'.' | b'e' | b'E' | b'n' | b'\\')
+                    && !is_ascii_id_cont(bytes[i]))
+            {
+                self.cursor = i;
+                self.push(BorrowedTokenKind::Number(&self.source[start..i]), start);
+                return Ok(());
+            }
+        } else {
+            let i = start + 1;
+            if i == bytes.len()
+                || (bytes[i] < 0x80
+                    && !matches!(bytes[i], b'_' | b'.' | b'\\')
+                    && !is_ascii_id_cont(bytes[i]))
+            {
+                self.cursor = i;
+                self.push(BorrowedTokenKind::Number(&self.source[start..i]), start);
+                return Ok(());
+            }
+        }
+        self.number_slow(start)
+    }
+
+    #[inline(never)]
+    fn number_slow(&mut self, start: usize) -> Result<(), LexError> {
+        if self.peek_byte() == Some(b'0') {
             if let Some(radix) = self.prefixed_number_radix() {
-                self.advance();
-                self.advance();
+                self.cursor += 2;
                 let digits_start = self.cursor;
                 while matches!(self.peek(), Some(ch) if is_digit_for_radix(ch, radix) || ch == '_')
                 {
@@ -192,10 +273,10 @@ impl Lexer<'_> {
                     ));
                 }
                 validate_numeric_separators(digits, start + 2, radix)?;
-                if self.peek() == Some('n') {
-                    self.advance();
+                if self.peek_byte() == Some(b'n') {
+                    self.cursor += 1;
                     self.push(
-                        TokenKind::BigInt(self.source[start..self.cursor - 1].to_owned()),
+                        BorrowedTokenKind::BigInt(&self.source[start..self.cursor - 1]),
                         start,
                     );
                     return Ok(());
@@ -207,29 +288,29 @@ impl Lexer<'_> {
                     ));
                 }
                 self.push(
-                    TokenKind::Number(self.source[start..self.cursor].to_owned()),
+                    BorrowedTokenKind::Number(&self.source[start..self.cursor]),
                     start,
                 );
                 return Ok(());
             }
         }
 
-        while matches!(self.peek(), Some(ch) if ch.is_ascii_digit() || ch == '_') {
-            self.advance();
+        while matches!(self.peek_byte(), Some(b'0'..=b'9' | b'_')) {
+            self.cursor += 1;
         }
-        if self.peek() == Some('n') {
+        if self.peek_byte() == Some(b'n') {
             let digits = &self.source[start..self.cursor];
             validate_decimal_bigint_literal(digits, start)?;
-            self.advance();
-            self.push(TokenKind::BigInt(digits.to_owned()), start);
+            self.cursor += 1;
+            self.push(BorrowedTokenKind::BigInt(digits), start);
             return Ok(());
         }
         validate_decimal_number_integer_part(&self.source[start..self.cursor], start)?;
-        if self.peek() == Some('.') {
-            self.advance();
+        if self.peek_byte() == Some(b'.') {
+            self.cursor += 1;
             let fraction_start = self.cursor;
-            while matches!(self.peek(), Some(ch) if ch.is_ascii_digit() || ch == '_') {
-                self.advance();
+            while matches!(self.peek_byte(), Some(b'0'..=b'9' | b'_')) {
+                self.cursor += 1;
             }
             let fraction = &self.source[fraction_start..self.cursor];
             if !fraction.is_empty() {
@@ -239,7 +320,7 @@ impl Lexer<'_> {
         self.exponent_part(start)?;
         self.reject_identifier_continue_after_number(start)?;
         self.push(
-            TokenKind::Number(self.source[start..self.cursor].to_owned()),
+            BorrowedTokenKind::Number(&self.source[start..self.cursor]),
             start,
         );
         Ok(())
@@ -247,16 +328,16 @@ impl Lexer<'_> {
 
     pub(super) fn number_starting_with_dot(&mut self) -> Result<(), LexError> {
         let start = self.cursor;
-        self.advance();
+        self.cursor += 1;
         let digits_start = self.cursor;
-        while matches!(self.peek(), Some(ch) if ch.is_ascii_digit() || ch == '_') {
-            self.advance();
+        while matches!(self.peek_byte(), Some(b'0'..=b'9' | b'_')) {
+            self.cursor += 1;
         }
         validate_numeric_separators(&self.source[digits_start..self.cursor], digits_start, 10)?;
         self.exponent_part(start)?;
         self.reject_identifier_continue_after_number(start)?;
         self.push(
-            TokenKind::Number(self.source[start..self.cursor].to_owned()),
+            BorrowedTokenKind::Number(&self.source[start..self.cursor]),
             start,
         );
         Ok(())
@@ -305,14 +386,43 @@ impl Lexer<'_> {
         Ok(())
     }
 
-    pub(super) fn string(&mut self, quote: char) -> Result<(), LexError> {
+    pub(super) fn string(&mut self, quote: u8) -> Result<(), LexError> {
         let start = self.cursor;
-        self.advance();
-        let mut value = String::new();
+        let bytes = self.source.as_bytes();
+        let mut i = start + 1;
+        // Fast path: plain ASCII string literal with no escapes or line breaks
+        // slices straight into `source` with zero allocation.
+        while i < bytes.len() {
+            let b = bytes[i];
+            if b == quote {
+                self.cursor = i + 1;
+                self.push(
+                    BorrowedTokenKind::String(Cow::Borrowed(&self.source[start + 1..i])),
+                    start,
+                );
+                return Ok(());
+            }
+            if b == b'\\' || b == b'\n' || b == b'\r' || b >= 0x80 {
+                return self.string_slow(start, i, quote);
+            }
+            i += 1;
+        }
+        self.cursor = bytes.len();
+        Err(LexError::new(
+            "unterminated string literal",
+            Span::new(start, self.cursor),
+        ))
+    }
+
+    #[inline(never)]
+    fn string_slow(&mut self, start: usize, resume: usize, quote_byte: u8) -> Result<(), LexError> {
+        let quote = char::from(quote_byte);
+        let mut value = String::from(&self.source[start + 1..resume]);
+        self.cursor = resume;
         while let Some(ch) = self.peek() {
             if ch == quote {
-                self.advance();
-                self.push(TokenKind::String(value), start);
+                self.cursor += 1;
+                self.push(BorrowedTokenKind::String(Cow::Owned(value)), start);
                 return Ok(());
             }
             if ch == '\\' {
@@ -356,10 +466,10 @@ impl Lexer<'_> {
                 self.advance();
                 let segment = Box::new(TemplateSegment { cooked: value, raw });
                 let kind = if is_head {
-                    TokenKind::TemplateNoSubstitution(segment)
+                    BorrowedTokenKind::TemplateNoSubstitution(segment)
                 } else {
                     self.template_stack.pop();
-                    TokenKind::TemplateTail(segment)
+                    BorrowedTokenKind::TemplateTail(segment)
                 };
                 self.push(kind, start);
                 return Ok(());
@@ -370,9 +480,9 @@ impl Lexer<'_> {
                 let segment = Box::new(TemplateSegment { cooked: value, raw });
                 let kind = if is_head {
                     self.template_stack.push(TemplateState { brace_depth: 0 });
-                    TokenKind::TemplateHead(segment)
+                    BorrowedTokenKind::TemplateHead(segment)
                 } else {
-                    TokenKind::TemplateMiddle(segment)
+                    BorrowedTokenKind::TemplateMiddle(segment)
                 };
                 self.push(kind, start);
                 return Ok(());

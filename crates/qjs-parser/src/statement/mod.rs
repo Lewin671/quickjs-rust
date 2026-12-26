@@ -8,11 +8,10 @@ pub(crate) use functions::{duplicate_parameter_span, is_strict_reserved_word};
 mod simple;
 
 use qjs_ast::{ForInLeft, ForInit, Script, Span, Stmt, VarKind};
-use qjs_lexer::TokenKind;
 
-use crate::{Goal, ParseError, Parser};
+use crate::{Goal, ParseError, Parser, TokenKind};
 
-impl Parser {
+impl Parser<'_> {
     pub(crate) fn parse_script(&mut self) -> Result<Script, ParseError> {
         self.strict = self.strict || self.directive_prologue_is_strict(self.cursor);
         let mut body = Vec::new();
@@ -65,7 +64,7 @@ impl Parser {
         }
         Ok(Script {
             body,
-            source: self.source.as_str().into(),
+            source: self.source.into(),
             source_is_wtf16: self.source_is_wtf16,
         })
     }
@@ -221,7 +220,7 @@ impl Parser {
             let TokenKind::Identifier(label) = &label_token.kind else {
                 unreachable!("caller should check label token")
             };
-            (label.clone(), label_token.span)
+            (label.as_ref().to_owned(), label_token.span)
         };
         // An escaped spelling of a reserved word (e.g. `false`) reaches
         // here as Identifier("false") with had_escape set. Per ECMA-262 12.1,

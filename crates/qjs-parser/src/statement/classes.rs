@@ -1,14 +1,14 @@
+use crate::statement::duplicate_parameter_span;
+use crate::statement::functions::is_strict_reserved_word;
+use crate::{
+    ParseError, Parser, PrivateDeclKind, PrivateDeclaration, PrivateScope, Token, TokenKind,
+};
 use qjs_ast::{
     ClassBody, ClassElement, ClassField, ClassMember, ClassMemberKey, Expr, ForInit,
     FunctionParams, MethodKind, Span, Stmt, VarKind,
 };
-use qjs_lexer::{Token, TokenKind};
 
-use crate::statement::duplicate_parameter_span;
-use crate::statement::functions::is_strict_reserved_word;
-use crate::{ParseError, Parser, PrivateDeclKind, PrivateDeclaration, PrivateScope};
-
-impl Parser {
+impl Parser<'_> {
     /// Parses a `class Name { ... }` declaration.
     #[inline(never)]
     pub(super) fn class_declaration(&mut self) -> Result<Stmt, ParseError> {
@@ -26,7 +26,7 @@ impl Parser {
                 let TokenKind::Identifier(name) = &name_token.kind else {
                     return Err(ParseError::new("expected class name", name_token.span));
                 };
-                (name.clone(), name_token.span)
+                (name.as_ref().to_owned(), name_token.span)
             };
             self.validate_class_binding_name(&name, name_span)?;
             let heritage = self.class_heritage()?;
@@ -54,7 +54,7 @@ impl Parser {
                     let TokenKind::Identifier(name) = &token.kind else {
                         unreachable!("peek checked identifier");
                     };
-                    (name.clone(), token.span)
+                    (name.as_ref().to_owned(), token.span)
                 };
                 self.validate_class_binding_name(&name, span)?;
                 Some(name)
@@ -467,7 +467,7 @@ impl Parser {
     /// context) but `super(...)` is not; `yield`/`await` are not the static
     /// block's own context.
     fn static_block(&mut self, member_start: usize) -> Result<ClassElement, ParseError> {
-        self.expect(&TokenKind::Identifier("static".to_owned()))?;
+        self.expect(&TokenKind::Identifier(std::borrow::Cow::Borrowed("static")))?;
         let previous_method = self.in_method;
         let previous_derived = self.in_derived_constructor;
         let previous_generator = self.in_generator;
@@ -596,7 +596,7 @@ impl Parser {
                     span,
                 ));
             }
-            let name = name.clone();
+            let name = name.as_ref().to_owned();
             self.bump();
             return Ok((ClassMemberKey::Private(name), None));
         }
@@ -607,7 +607,7 @@ impl Parser {
         let name = match &token.kind {
             TokenKind::Number(raw) => crate::helpers::numeric_property_key(raw),
             TokenKind::BigInt(raw) => crate::helpers::bigint_property_key(raw),
-            _ => name,
+            _ => name.to_owned(),
         };
         self.bump();
         Ok((ClassMemberKey::Literal(name.clone()), Some(name)))
@@ -700,13 +700,11 @@ fn is_line_terminator(ch: char) -> bool {
     matches!(ch, '\n' | '\r' | '\u{2028}' | '\u{2029}')
 }
 
-fn class_member_name(kind: &TokenKind) -> Option<String> {
+fn class_member_name<'a>(kind: &'a TokenKind<'a>) -> Option<&'a str> {
     match kind {
-        TokenKind::Identifier(name) => Some(name.clone()),
-        TokenKind::String(name) | TokenKind::Number(name) | TokenKind::BigInt(name) => {
-            Some(name.clone())
-        }
-        _ => crate::expression::keyword_property_name(kind).map(str::to_owned),
+        TokenKind::Identifier(name) | TokenKind::String(name) => Some(name.as_ref()),
+        TokenKind::Number(name) | TokenKind::BigInt(name) => Some(name),
+        _ => crate::expression::keyword_property_name(kind),
     }
 }
 

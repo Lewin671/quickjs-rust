@@ -1,10 +1,10 @@
 use qjs_ast::{ArrayElement, CallArgument, Expr, Literal, Span};
-use qjs_lexer::{TemplateSegment, TokenKind};
+use qjs_lexer::TemplateSegment;
 
 use crate::expression::{has_legacy_octal_escape, is_legacy_octal_or_non_octal_decimal_literal};
-use crate::{ParseError, Parser};
+use crate::{ParseError, Parser, TokenKind};
 
-impl Parser {
+impl Parser<'_> {
     pub(crate) fn primary(&mut self) -> Result<Expr, ParseError> {
         // `async function ...` is an async function expression. `async` is
         // contextual; with no `function` immediately after it is a plain
@@ -30,6 +30,7 @@ impl Parser {
         let span = self.bump();
         match &self.tokens[token_idx].kind {
             TokenKind::Identifier(name) => {
+                let name = name.as_ref();
                 if crate::helpers::is_reserved_identifier_name(name) {
                     return Err(ParseError::concat_parts(
                         &["`", name, "` is a reserved word"],
@@ -53,8 +54,7 @@ impl Parser {
                         span,
                     ));
                 }
-                if self.in_static_block && matches!(name.as_str(), "arguments" | "await" | "yield")
-                {
+                if self.in_static_block && matches!(name, "arguments" | "await" | "yield") {
                     return Err(ParseError::concat_parts(
                         &["`", name, "` is not allowed in a class static block"],
                         span,
@@ -67,7 +67,7 @@ impl Parser {
                     ));
                 }
                 Ok(Expr::Identifier {
-                    name: name.clone(),
+                    name: name.to_owned(),
                     span,
                 })
             }
@@ -76,22 +76,21 @@ impl Parser {
                 span,
             }),
             TokenKind::Number(raw) => {
+                let raw = *raw;
                 self.reject_strict_legacy_numeric_literal(raw, span)?;
                 Ok(Expr::Literal(Literal::Number {
-                    raw: raw.clone(),
+                    raw: raw.to_owned(),
                     span,
                 }))
             }
             TokenKind::BigInt(raw) => Ok(Expr::Literal(Literal::BigInt {
-                raw: raw.clone(),
+                raw: (*raw).to_owned(),
                 span,
             })),
             TokenKind::String(value) => {
+                let value = value.as_ref().to_owned();
                 self.reject_strict_legacy_octal_escape(&self.source[span.start..span.end], span)?;
-                Ok(Expr::Literal(Literal::String {
-                    value: value.clone(),
-                    span,
-                }))
+                Ok(Expr::Literal(Literal::String { value, span }))
             }
             TokenKind::TemplateNoSubstitution(segment) => {
                 self.reject_template_legacy_octal_escape(&segment.raw, span)?;
@@ -205,9 +204,10 @@ impl Parser {
                         ));
                     }
                     match &escaped.kind {
-                        TokenKind::Identifier(text)
-                        | TokenKind::Number(text)
-                        | TokenKind::String(text) => pattern.push_str(text),
+                        TokenKind::Identifier(text) | TokenKind::String(text) => {
+                            pattern.push_str(text);
+                        }
+                        TokenKind::Number(text) => pattern.push_str(text),
                         kind => pattern.push_str(regexp_token_text(kind).ok_or_else(|| {
                             ParseError::new("unsupported regular expression escape", escaped.span)
                         })?),
@@ -215,9 +215,10 @@ impl Parser {
                     previous_end = escaped.span.end;
                     continue;
                 }
-                TokenKind::Identifier(text) | TokenKind::Number(text) | TokenKind::String(text) => {
+                TokenKind::Identifier(text) | TokenKind::String(text) => {
                     pattern.push_str(text);
                 }
+                TokenKind::Number(text) => pattern.push_str(text),
                 TokenKind::Eof => {
                     return Err(ParseError::new(
                         "unterminated regular expression literal",
@@ -381,7 +382,7 @@ impl Parser {
             return None;
         };
         let flags = RegexpFlags {
-            value: value.clone(),
+            value: value.as_ref().to_owned(),
             span: token.span,
         };
         self.bump();
@@ -458,7 +459,7 @@ struct RegexpFlags {
     span: Span,
 }
 
-fn regexp_token_text(kind: &TokenKind) -> Option<&'static str> {
+fn regexp_token_text(kind: &TokenKind<'_>) -> Option<&'static str> {
     match kind {
         TokenKind::Star => Some("*"),
         TokenKind::Plus => Some("+"),

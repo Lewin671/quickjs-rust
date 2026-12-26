@@ -1,10 +1,8 @@
-use qjs_ast::{CallArgument, Expr, MemberProperty, Span};
-use qjs_lexer::TokenKind;
-
 use crate::helpers::property_name;
-use crate::{ParseError, Parser};
+use crate::{ParseError, Parser, TokenKind};
+use qjs_ast::{CallArgument, Expr, MemberProperty, Span};
 
-impl Parser {
+impl Parser<'_> {
     pub(crate) fn call(&mut self) -> Result<Expr, ParseError> {
         let expr = self.primary()?;
         self.finish_call_member_chain(expr)
@@ -139,7 +137,7 @@ impl Parser {
                     Span::new(object.span().start, property_span.end),
                 ));
             }
-            let name = name.clone();
+            let name = name.as_ref().to_owned();
             self.note_private_reference(&name, property_span);
             let span = Span::new(object.span().start, property_span.end);
             return Ok(Expr::Member {
@@ -216,7 +214,7 @@ impl Parser {
                     Span::new(object.span().start, property_span.end),
                 ));
             }
-            let name = name.clone();
+            let name = name.as_ref().to_owned();
             self.note_private_reference(&name, property_span);
             let span = Span::new(object.span().start, property_span.end);
             return Ok(Expr::OptionalMember {

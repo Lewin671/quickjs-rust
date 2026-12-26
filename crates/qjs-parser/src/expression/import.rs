@@ -8,11 +8,10 @@
 //! under the Module goal (see `statement::module`).
 
 use qjs_ast::{Expr, Span};
-use qjs_lexer::TokenKind;
 
-use crate::{Goal, ParseError, Parser};
+use crate::{Goal, ParseError, Parser, TokenKind};
 
-impl Parser {
+impl Parser<'_> {
     /// Reports whether the cursor is at an `import(...)` call or `import.meta`
     /// meta-property expression. Only a following `(` or `.` selects these
     /// expression forms rather than a plain `import` identifier reference.

@@ -1,15 +1,14 @@
 use qjs_ast::{AssignmentTarget, Expr, Span, UnaryOp, UpdateOp};
-use qjs_lexer::TokenKind;
 
 use crate::helpers::assignment_target;
-use crate::{ParseError, Parser};
+use crate::{ParseError, Parser, TokenKind};
 
-impl Parser {
+impl Parser<'_> {
     pub(crate) fn unary(&mut self) -> Result<Expr, ParseError> {
         let token = self.peek().expect("parser should always have eof token");
         let token_span = token.span;
         if let TokenKind::PrivateName(name) = &token.kind {
-            let name = name.clone();
+            let name = name.as_ref().to_owned();
             return self.private_in_expression(name, token_span);
         }
         // `await UnaryExpression` is only a keyword inside an async function
