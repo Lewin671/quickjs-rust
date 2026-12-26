@@ -1,24 +1,21 @@
 //! Async function evaluation (ES2023 27.7): suspend/resume on `await`, returning
 //! a promise that settles with the body's completion.
 //!
-//! An async function reuses the generator suspend/resume machinery. Calling one
-//! captures its call frame, creates the promise it returns, and drives the body
-//! until the first `await` (compiled to `Op::Await`, a suspension point of the
-//! same kind as a generator's `Op::Yield`) or completion. `await v` resolves `v` to a promise and
-//! schedules reactions that resume the suspended body via the realm job queue,
-//! so code after `await` always runs in a later microtask — never synchronously.
-//!
-//! The resumable state lives on an internal "async context" object reusing the
-//! same `[[GeneratorState]]` cell generators use; the await reactions are native
-//! functions that carry that object plus the result promise in their captured
-//! environment and call back into the driver.
+//! Calling an async function drives the body directly in a single `Vm` segment
+//! until its first `await` (`Op::Await`) or synchronous completion. Bodies that
+//! complete synchronously allocate zero `SuspendedActivation` or context
+//! `ObjectRef` wrappers; bodies that suspend pass their `SuspendedActivation`
+//! straight into `PromiseJob::AsyncResume` (for non-pending awaits) or a
+//! zero-closure GC-traced `PromiseReaction` (for pending awaits).
 
-use crate::function::NativeCaptures;
 use std::collections::HashMap;
 
 use crate::{
     Function, NativeFunction, ObjectRef, Property, RuntimeError, Value,
-    bytecode::{GeneratorOutcome, GeneratorState, Resume, resume_generator},
+    bytecode::{
+        AsyncRunOutcome, SuspendedActivation, resume_async_activation,
+        run_async_activation_from_start, run_async_start, take_suspended_activation,
+    },
     function_constructor_as_prototype_slot, function_intrinsic_prototype_slot, promise, symbol,
 };
 
@@ -65,11 +62,10 @@ pub(crate) fn async_function_prototype(env: &crate::context::Context<'_>) -> Opt
         .constructor_prototype(crate::context::ConstructorIntrinsic::AsyncFunction)
 }
 
-/// Calls an async function: captures the call frame, creates the returned
-/// promise, and drives the body to its first `await` or completion. Always
-/// returns the promise (never the body's value directly); body errors — including
-/// ones raised before the first `await`, such as parameter-binding failures —
-/// reject the promise rather than throwing synchronously.
+/// Calls an async function: drives the body in one `Vm` segment to its first
+/// `await` or synchronous completion and returns its promise. Body errors —
+/// including ones raised before the first `await`, such as parameter-binding
+/// failures — reject the returned promise rather than throwing synchronously.
 pub(crate) fn call_async_function(
     function: &Function,
     function_env: crate::context::ActivationContext,
@@ -80,21 +76,9 @@ pub(crate) fn call_async_function(
         .bytecode
         .clone()
         .expect("async function has a bytecode body");
-    let context = ObjectRef::new_ordered(Vec::new(), env.realm().atoms());
-    *context.generator_state().borrow_mut() = Some(GeneratorState::SuspendedStart(
-        crate::bytecode::prepare_suspended_start(
-            bytecode,
-            function_env,
-            function.upvalues.clone(),
-            Vec::new(),
-            inputs,
-            env.runtime,
-        ),
-    ));
-
+    let outcome = run_async_start(function, bytecode, function_env, inputs, env.runtime);
     let result_promise = promise::new_pending_promise_in_realm(function.creation_realm());
-    let outcome = resume_generator(&context, Resume::Next(Value::undefined()), env);
-    settle_outcome(outcome, &context, &result_promise, env);
+    settle_async_outcome(outcome, None, result_promise.clone(), env);
     Value::object(result_promise)
 }
 
@@ -104,139 +88,86 @@ pub(crate) fn call_async_function(
 /// settles with the module's completion (16.2.1.5.3 AsyncModuleExecution). A
 /// later `await` resumes through the job queue exactly as an async function
 /// body does, so the caller drains the job queue to settle the module.
+#[inline(never)]
 pub(crate) fn drive_async_module(
     context: &ObjectRef,
     env: &mut crate::context::Context<'_>,
 ) -> ObjectRef {
     let result_promise = promise::new_pending_promise(env);
-    drive(
-        context,
-        &result_promise,
-        Resume::Next(Value::undefined()),
-        env,
-    );
+    let Some(activation) = take_suspended_activation(context) else {
+        promise::resolve_promise_capability(&result_promise, Value::undefined(), env);
+        return result_promise;
+    };
+    let outcome = run_async_activation_from_start(activation, env.runtime);
+    settle_async_outcome(outcome, Some(context.clone()), result_promise.clone(), env);
     result_promise
 }
 
-/// Resumes the suspended async body with `resume`, then settles or re-suspends:
-/// a `Return` resolves the result promise, a thrown completion rejects it, and a
-/// suspension (`await`) schedules reactions that re-enter this driver later.
-fn drive(
-    context: &ObjectRef,
-    result_promise: &ObjectRef,
-    resume: Resume,
+/// Resumes an async activation carried directly by `PromiseJob::AsyncResume`.
+#[inline(never)]
+pub(crate) fn drive_resumed_activation(
+    activation: SuspendedActivation,
+    reusable_context: Option<ObjectRef>,
+    result_promise: ObjectRef,
+    value: Value,
+    is_throw: bool,
     env: &mut crate::context::Context<'_>,
 ) {
-    let outcome = resume_generator(context, resume, env);
-    settle_outcome(outcome, context, result_promise, env);
+    let outcome = resume_async_activation(activation, value, is_throw, env.runtime);
+    settle_async_outcome(outcome, reusable_context, result_promise, env);
 }
-fn settle_outcome(
-    outcome: Result<GeneratorOutcome, RuntimeError>,
-    context: &ObjectRef,
-    result_promise: &ObjectRef,
+
+/// Resumes an async activation triggered by a zero-closure pending-promise
+/// reaction, reusing `context` if the body suspends on another pending promise.
+#[inline(never)]
+pub(crate) fn drive_from_pending_await(
+    context: ObjectRef,
+    result_promise: ObjectRef,
+    value: Value,
+    is_throw: bool,
+    env: &mut crate::context::Context<'_>,
+) {
+    let Some(activation) = take_suspended_activation(&context) else {
+        return;
+    };
+    drive_resumed_activation(
+        activation,
+        Some(context),
+        result_promise,
+        value,
+        is_throw,
+        env,
+    );
+}
+
+#[inline(never)]
+fn settle_async_outcome(
+    outcome: Result<AsyncRunOutcome, RuntimeError>,
+    reusable_context: Option<ObjectRef>,
+    result_promise: ObjectRef,
     env: &mut crate::context::Context<'_>,
 ) {
     match outcome {
-        Ok(GeneratorOutcome::Await(awaited)) => {
-            schedule_await(context, result_promise, awaited, env);
+        Ok(AsyncRunOutcome::Await {
+            awaited,
+            activation,
+        }) => {
+            promise::perform_async_await(
+                awaited,
+                activation,
+                reusable_context,
+                result_promise,
+                env,
+            );
         }
-        // An async body suspends only at `await` (`Op::Await`); `yield` and
-        // `yield*` are gated to generators. Treat a stray yield suspension
-        // defensively as a normal await so a malformed body never deadlocks.
-        Ok(GeneratorOutcome::Yield(awaited) | GeneratorOutcome::YieldDelegate(awaited)) => {
-            schedule_await(context, result_promise, awaited, env);
-        }
-        Ok(GeneratorOutcome::Return(value) | GeneratorOutcome::ReturnAlreadyAwaited(value)) => {
-            promise::resolve_promise_capability(result_promise, value, env);
+        Ok(AsyncRunOutcome::Return(value)) => {
+            promise::resolve_promise_capability(&result_promise, value, env);
         }
         Err(error) => {
             let reason = crate::error::runtime_error_to_value(error, env);
-            promise::reject_promise_capability(result_promise, reason, env);
+            promise::reject_promise_capability(&result_promise, reason, env);
         }
     }
-}
-
-/// Schedules the `await` reactions: `PromiseResolve(awaited).then(onFulfilled,
-/// onRejected)` where the handlers resume the async body via the job queue.
-fn schedule_await(
-    context: &ObjectRef,
-    result_promise: &ObjectRef,
-    awaited: Value,
-    env: &mut crate::context::Context<'_>,
-) {
-    let on_fulfilled = await_reaction(
-        env.realm(),
-        NativeFunction::AsyncFunctionAwaitFulfilled,
-        context,
-        result_promise,
-    );
-    let on_rejected = await_reaction(
-        env.realm(),
-        NativeFunction::AsyncFunctionAwaitRejected,
-        context,
-        result_promise,
-    );
-    promise::perform_await(awaited, on_fulfilled, on_rejected, env);
-}
-
-/// Builds an await-resume reaction native carrying the async context and result
-/// promise in its environment.
-fn await_reaction(
-    realm: &crate::function::Realm,
-    native: NativeFunction,
-    context: &ObjectRef,
-    result_promise: &ObjectRef,
-) -> Value {
-    let mut function = Function::new_native(None, 1, native, false, realm);
-    function.set_native_captures(NativeCaptures::AsyncFunction {
-        context: context.clone(),
-        result_promise: result_promise.clone(),
-    });
-    Value::function(function)
-}
-
-/// Dispatches the await-resume reactions: delivers the fulfillment value (or an
-/// injected throw at the await site) to the suspended body, then drives it.
-pub(crate) fn async_function_await_fulfilled(
-    env: &mut crate::context::Context<'_>,
-    info: crate::native::CallInfo<'_>,
-    argument_values: &[Value],
-) -> Result<Value, RuntimeError> {
-    resume_await(
-        info.callee,
-        Resume::Next(crate::conversion::arg(argument_values, 0)),
-        env,
-    )
-}
-
-pub(crate) fn async_function_await_rejected(
-    env: &mut crate::context::Context<'_>,
-    info: crate::native::CallInfo<'_>,
-    argument_values: &[Value],
-) -> Result<Value, RuntimeError> {
-    resume_await(
-        info.callee,
-        Resume::Throw(crate::conversion::arg(argument_values, 0)),
-        env,
-    )
-}
-
-fn resume_await(
-    function: &Function,
-    resume: Resume,
-    env: &mut crate::context::Context<'_>,
-) -> Result<Value, RuntimeError> {
-    let NativeCaptures::AsyncFunction {
-        context,
-        result_promise,
-    } = function.native_captures()
-    else {
-        return Err(RuntimeError::type_error("missing async reaction context"));
-    };
-    let context = context.clone();
-    let result_promise = result_promise.clone();
-    drive(&context, &result_promise, resume, env);
-    Ok(Value::undefined())
 }
 
 /// Wires a freshly created async function into the async intrinsic chain: its
@@ -250,5 +181,271 @@ pub(crate) fn wire_async_function_intrinsics(
     if let Some(async_function_prototype) = async_function_prototype(env) {
         let _ = function
             .set_internal_prototype_slot(Some(crate::Prototype::Object(async_function_prototype)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Runtime, Value};
+
+    fn js_str(s: &str) -> Value {
+        Value::string(s.to_owned().into())
+    }
+
+    #[test]
+    fn direct_async_await_primitives_thenables_and_microtask_order() {
+        let rt = Runtime::new();
+        let realm = rt.main_realm();
+        realm
+            .eval(
+                r#"
+                globalThis.log = [];
+                async function f() {
+                    log.push('a1');
+                    const x = await 10;
+                    log.push('a2:' + x);
+                    const y = await Promise.resolve(20);
+                    log.push('a3:' + y);
+                    const z = await { then(res) { log.push('thenable'); res(30); } };
+                    log.push('a4:' + z);
+                    return x + y + z;
+                }
+                f().then(v => log.push('done:' + v));
+                Promise.resolve().then(() => log.push('p1')).then(() => log.push('p2'));
+                log.push('sync');
+                "#,
+            )
+            .expect("script runs");
+        let trace = realm.eval("log.join(',')").expect("trace");
+        assert_eq!(
+            trace,
+            js_str("a1,sync,a2:10,p1,a3:20,p2,thenable,a4:30,done:60")
+        );
+    }
+
+    #[test]
+    fn direct_async_sync_return_throw_and_default_param_error() {
+        let rt = Runtime::new();
+        let realm = rt.main_realm();
+        realm
+            .eval(
+                r#"
+                globalThis.out = [];
+                async function syncOk(x) { return x * 2; }
+                async function syncThrow() { throw 'sync-err'; }
+                async function badParam(x = (() => { throw 'param-err'; })()) { return x; }
+                syncOk(21).then(v => out.push('ok:' + v));
+                syncThrow().catch(e => out.push('err:' + e));
+                badParam().catch(e => out.push('param:' + e));
+                "#,
+            )
+            .expect("script runs");
+        let out = realm.eval("out.join(',')").expect("out");
+        assert_eq!(out, js_str("ok:42,err:sync-err,param:param-err"));
+    }
+
+    #[test]
+    fn direct_async_await_reuses_context_across_pending_and_handles_rejections() {
+        let rt = Runtime::new();
+        let realm = rt.main_realm();
+        realm
+            .eval(
+                r#"
+                globalThis.events = [];
+                let r1, r2, j3;
+                const p1 = new Promise(r => { r1 = r; });
+                const p2 = new Promise(r => { r2 = r; });
+                const p3 = new Promise((_, j) => { j3 = j; });
+                async function multi() {
+                    const a = await p1;
+                    const b = await p2;
+                    try {
+                        await p3;
+                    } catch (e) {
+                        events.push('caught:' + e);
+                    }
+                    const bad = { get then() { throw 'getter-err'; } };
+                    try {
+                        await bad;
+                    } catch (e) {
+                        events.push('then-getter:' + e);
+                    }
+                    return a + b;
+                }
+                multi().then(v => events.push('res:' + v));
+                r1(7);
+                r2(35);
+                j3('boom');
+                "#,
+            )
+            .expect("script runs");
+        let events = realm.eval("events.join('|')").expect("events");
+        assert_eq!(events, js_str("caught:boom|then-getter:getter-err|res:42"));
+    }
+
+    #[test]
+    fn direct_async_await_respects_finally_using_and_await_using_on_return() {
+        let rt = Runtime::new();
+        let realm = rt.main_realm();
+        realm
+            .eval(
+                r#"
+                globalThis.out = [];
+                async function withFinally() {
+                    try {
+                        const v = await 1;
+                        return v + 10;
+                    } finally {
+                        out.push('finally');
+                    }
+                }
+                async function withUsing() {
+                    using r = { [Symbol.dispose]() { out.push('sync-dispose'); } };
+                    await using ar = {
+                        async [Symbol.asyncDispose]() {
+                            await 0;
+                            out.push('async-dispose');
+                        }
+                    };
+                    const v = await 2;
+                    return v + 20;
+                }
+                withFinally().then(v => out.push('f:' + v));
+                withUsing().then(v => out.push('u:' + v));
+                "#,
+            )
+            .expect("script runs");
+        let out = realm.eval("out.join(',')").expect("out");
+        assert_eq!(out, js_str("finally,f:11,async-dispose,sync-dispose,u:22"));
+    }
+
+    #[test]
+    fn direct_async_await_closures_capture_received_and_own_locals() {
+        let rt = Runtime::new();
+        let realm = rt.main_realm();
+        realm
+            .eval(
+                r#"
+                globalThis.ans = '';
+                (function outer() {
+                    const base = 100;
+                    let mutableOuter = 1;
+                    async function helper(x) {
+                        return x + base;
+                    }
+                    async function compute(n) {
+                        let sum = 0;
+                        const fns = [];
+                        for (let i = 0; i < n; i++) {
+                            const v = await helper(i);
+                            fns.push(() => v + i + base);
+                            sum += v;
+                        }
+                        mutableOuter += sum;
+                        const closureSum = fns.reduce((acc, fn) => acc + fn(), 0);
+                        return `${sum}:${closureSum}:${mutableOuter}`;
+                    }
+                    compute(4).then(v => { ans = v; });
+                })();
+                "#,
+            )
+            .expect("script runs");
+        let ans = realm.eval("ans").expect("ans");
+        assert_eq!(ans, js_str("406:812:407"));
+    }
+
+    #[test]
+    fn direct_promise_fast_paths_respect_overrides_cross_realm_and_to_string_tag() {
+        let rt = Runtime::new();
+        let realm = rt.main_realm();
+        realm.install_test262_host();
+        realm
+            .eval(
+                r#"
+                globalThis.checks = [];
+                const p = Promise.resolve(1);
+                checks.push(Object.prototype.toString.call(p));
+                const desc = Object.getOwnPropertyDescriptor(Promise.prototype, Symbol.toStringTag);
+                delete Promise.prototype[Symbol.toStringTag];
+                checks.push(Object.prototype.toString.call(p));
+                Object.defineProperty(Promise.prototype, Symbol.toStringTag, desc);
+
+                let thenCalls = 0;
+                const origThen = Promise.prototype.then;
+                Promise.prototype.then = function(a, b) { thenCalls++; return origThen.call(this, a, b); };
+                async function awaitNative() { return await Promise.resolve(9); }
+                let nativeRes = 0;
+                origThen.call(awaitNative(), v => { nativeRes = v; });
+                Promise.prototype.then = origThen;
+
+                class SubPromise extends Promise {}
+                const sub = SubPromise.resolve(5);
+                checks.push(String(Promise.resolve(sub) instanceof Promise && !(Promise.resolve(sub) instanceof SubPromise)));
+                let speciesUsed = false;
+                class SpeciesPromise extends Promise {
+                    static get [Symbol.species]() { speciesUsed = true; return SubPromise; }
+                }
+                const sp = SpeciesPromise.resolve(1).then(x => x + 1);
+                checks.push(String(speciesUsed && sp instanceof SubPromise));
+
+                // Cross-realm Promise.prototype.then and async function preserve realm prototypes.
+                const other = __quickjsRustCreateRealm().global;
+                const otherP = other.Promise.resolve(12);
+                const chained = Promise.prototype.then.call(otherP, x => x + 1);
+                checks.push(String(chained instanceof other.Promise && !(chained instanceof Promise)));
+                const otherAsync = other.eval('(async function(x) { return (await x) + 1; })');
+                const otherAsyncP = otherAsync(Promise.resolve(41));
+                checks.push(String(otherAsyncP instanceof other.Promise));
+                let crossVal = 0;
+                otherAsyncP.then(v => { crossVal = v; });
+
+                const badCtor = Promise.resolve(1);
+                Object.defineProperty(badCtor, 'constructor', { get() { throw 'ctor-boom'; } });
+                async function awaitBadCtor() {
+                    try { await badCtor; return 'ok'; } catch (e) { return 'caught:' + e; }
+                }
+                let badRes = '';
+                awaitBadCtor().then(v => { badRes = v; });
+
+                globalThis.getSummary = () => `${checks.join('|')}|then:${thenCalls}|native:${nativeRes}|cross:${crossVal}|bad:${badRes}`;
+                "#,
+            )
+            .expect("script runs");
+        let summary = realm.eval("getSummary()").expect("summary");
+        assert_eq!(
+            summary,
+            js_str(
+                "[object Promise]|[object Object]|true|true|true|true|then:0|native:9|cross:42|bad:caught:ctor-boom"
+            )
+        );
+    }
+
+    #[test]
+    fn direct_async_await_unresolved_cycle_is_gc_collectible() {
+        let rt = Runtime::new();
+        let realm = rt.main_realm();
+        realm
+            .eval(
+                r#"
+                function makeCycle() {
+                    let pending = new Promise(() => {});
+                    async function stuck() {
+                        return await pending;
+                    }
+                    const result = stuck();
+                    pending.selfRef = result;
+                    result.pendingRef = pending;
+                    return new WeakRef(result);
+                }
+                globalThis.wr = makeCycle();
+                "#,
+            )
+            .expect("script runs");
+        let reclaimed = rt.collect_garbage();
+        assert!(
+            reclaimed >= 2,
+            "expected cyclic pending promise + async context reclaimed, got {reclaimed}"
+        );
+        assert_eq!(realm.eval("wr.deref()"), Ok(Value::undefined()));
     }
 }

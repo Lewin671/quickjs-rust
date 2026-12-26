@@ -624,8 +624,6 @@ pub(super) fn bind(native: N) -> NativeEntry {
         N::GeneratorPrototypeNext | N::GeneratorPrototypeReturn | N::GeneratorPrototypeThrow => {
             crate::generator::generator_prototype_resume
         }
-        N::AsyncFunctionAwaitFulfilled => crate::async_function::async_function_await_fulfilled,
-        N::AsyncFunctionAwaitRejected => crate::async_function::async_function_await_rejected,
         N::AsyncGeneratorPrototypeNext
         | N::AsyncGeneratorPrototypeReturn
         | N::AsyncGeneratorPrototypeThrow => {

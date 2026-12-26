@@ -1,5 +1,7 @@
 use crate::function::{NativeCaptures, PromiseElementCaptures};
-use crate::{ArrayRef, Function, NativeFunction, ObjectRef, RuntimeError, Value, call_function};
+use crate::{
+    ArrayRef, Function, NativeFunction, ObjectRef, RuntimeError, Value, call_function_slice,
+};
 
 use super::{
     capability::PromiseCapability,
@@ -164,7 +166,7 @@ pub(super) fn settle_combinator_element(
     let _ = values.set(index, entry);
     if perform::decrement_remaining(&remaining) == 0.0 {
         let final_value = build_final(&values, aggregate_error, env);
-        call_function(settle, Value::undefined(), vec![final_value], env, false)?;
+        call_function_slice(&settle, Value::undefined(), &[final_value], env)?;
     }
     Ok(Value::undefined())
 }

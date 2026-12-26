@@ -329,12 +329,6 @@ pub(crate) enum NativeFunction {
     /// `%AsyncGeneratorFunction%`: reachable through async generator function
     /// `.constructor`, but not exposed as a global binding.
     AsyncGeneratorFunction,
-    /// Resumes a suspended async function with the fulfilled value of the
-    /// awaited promise (`await` onFulfilled reaction).
-    AsyncFunctionAwaitFulfilled,
-    /// Resumes a suspended async function with a throw completion carrying the
-    /// rejection reason of the awaited promise (`await` onRejected reaction).
-    AsyncFunctionAwaitRejected,
     /// `%AsyncGeneratorPrototype%.next`: enqueues a resume-next request and
     /// returns a promise of the next iterator result.
     AsyncGeneratorPrototypeNext,

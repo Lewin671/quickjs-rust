@@ -42,11 +42,8 @@ impl GeneratorState {
 
     pub(crate) fn defer_children(self, pending: &mut Vec<Value>) {
         match self {
-            Self::SuspendedStart(mut activation) | Self::SuspendedYield(mut activation) => {
-                activation.0.storage.defer_children(pending);
-                if let Some(root_env) = activation.0.root_env.take() {
-                    (*root_env).release_into(pending);
-                }
+            Self::SuspendedStart(activation) | Self::SuspendedYield(activation) => {
+                activation.defer_children(pending);
             }
             Self::Executing | Self::Completed => {}
         }
@@ -58,6 +55,15 @@ impl SuspendedActivation {
         self.0.storage.visit_gc_edges(visitor);
         if let Some(root_env) = &self.0.root_env {
             root_env.visit_gc_edges(visitor);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn defer_children(mut self, pending: &mut Vec<Value>) {
+        self.0.storage.defer_children(pending);
+        if let Some(root_env) = self.0.root_env.take() {
+            (*root_env).release_into(pending);
         }
     }
 }
@@ -327,6 +333,380 @@ pub(crate) fn start_suspended_at_body(
         }),
         Err(error) => Err(error),
     }
+}
+
+/// Outcome of running an async function body up to its next `await` or
+/// completion without wrapping the activation in an internal `ObjectRef`.
+pub(crate) enum AsyncRunOutcome {
+    Return(Value),
+    Await {
+        awaited: Value,
+        activation: SuspendedActivation,
+    },
+}
+
+/// Whether an async function body satisfies the direct slot-backed call
+/// preconditions for `prepare_full_frame_into_storage` (enabling
+/// `READONLY_UPVALUES | FAST_CAPTURED_CELLS` and skipping per-call
+/// `upvalues.clone()`, `initial_slots`, `initial_local_upvalues`, and
+/// `initial_realm_binding_slots`). Unlike `CLEAN_SIMPLE`, full frames own a
+/// `ColdFrame` and lazily promote captured own locals in
+/// `ensure_upvalue_for_parent_slot`, so nested capturing closures are supported
+/// as long as no eager `arguments`/module/dynamic-scope cell is required.
+#[inline]
+fn can_seed_async_direct_call_slots(
+    function: &crate::Function,
+    bytecode: &Bytecode,
+    activation: &crate::context::ActivationContext,
+) -> bool {
+    (!function.lexical_this || (!bytecode.uses_lexical_this() && !bytecode.reads_new_target()))
+        && (!function.lexical_arguments || !bytecode.reads_arguments())
+        && !function.is_generator
+        && !function.has_name_binding
+        && function.lexical_scope().is_none()
+        && activation.entry_scope().is_none()
+        && activation.derived_this_cell().is_none()
+        && !activation.has_module_live_bindings()
+        && !bytecode.global_scope
+        && !bytecode.binding_plan.has_realm_lexicals
+        && !bytecode.has_rest_parameter()
+        && !bytecode.needs_arguments_object()
+        && bytecode.binding_plan.arguments_slot.is_none()
+        && bytecode.binding_plan.arguments_body_copy.is_none()
+        && !bytecode.has_dynamic_scope_tree()
+        && !bytecode.contains_direct_eval()
+        && !bytecode.contains_with()
+        && !bytecode.contains_super_operation()
+}
+
+/// Starts and drives an async function body in a single `Vm` segment until its
+/// first `await` or completion. If the body completes synchronously (returns or
+/// throws before any `await`), zero `SuspendedActivation` box or context
+/// `ObjectRef` is allocated and the warm `FrameStorage` returns straight to
+/// `frame_stacks`.
+#[inline(never)]
+pub(crate) fn run_async_start(
+    function: &crate::Function,
+    bytecode: Rc<Bytecode>,
+    activation: crate::context::ActivationContext,
+    inputs: Option<crate::function::CallInputs<'_>>,
+    runtime: &mut crate::context::RuntimeServices,
+) -> Result<AsyncRunOutcome, RuntimeError> {
+    runtime.stack_policy.mark_has_generators();
+    let saved = SavedActiveStorage::enter(runtime);
+    let mut vm = if let Some(call_inputs) = inputs.as_ref()
+        && can_seed_async_direct_call_slots(function, &bytecode, &activation)
+    {
+        let parameter_slots = bytecode.parameter_slots();
+        let direct_call_slots = crate::bytecode::DirectCallSlots {
+            parameter_slots,
+            arguments: call_inputs.arguments,
+            upvalues: crate::bytecode::DirectCallUpvalues::Function(function),
+            realm_upvalue_slots: function.realm_upvalue_slots,
+        };
+        Vm::with_new_storage_frame_bytecode(
+            crate::bytecode::frame_program::FrameBytecode::Shared(Rc::clone(&bytecode)),
+            saved.runtime,
+            activation,
+            Vec::new(),
+            Vec::new(),
+            Some(direct_call_slots),
+            None,
+        )
+    } else {
+        Vm::with_new_storage_frame_bytecode(
+            crate::bytecode::frame_program::FrameBytecode::Shared(bytecode),
+            saved.runtime,
+            activation,
+            function.upvalues.clone(),
+            Vec::new(),
+            None,
+            inputs,
+        )
+    };
+    finish_async_run(vm.run_completion(), &mut vm, None)
+}
+
+/// Runs a pre-staged `SuspendedActivation` from its initial PC until its first
+/// `await` or completion (used by top-level-await ES modules).
+pub(crate) fn run_async_activation_from_start(
+    start: SuspendedActivation,
+    runtime: &mut crate::context::RuntimeServices,
+) -> Result<AsyncRunOutcome, RuntimeError> {
+    runtime.stack_policy.mark_has_generators();
+    let saved = SavedActiveStorage::enter(runtime);
+    let (mut vm, slot) = start.attach(saved.runtime);
+    finish_async_run(vm.run_completion(), &mut vm, Some(slot))
+}
+
+/// Resumes a suspended async activation directly by value, delivering `value`
+/// (or throwing it when `is_throw` is true) at the `await` point and reusing
+/// its `Box<SuspendedActivationData>` slot on any subsequent `await`.
+///
+/// Fast-paths clean fulfillment resumes directly via `run_fast_generator_segment`
+/// on the activation's own `FrameStorage`, handling `RegOp::Await` and depth-0
+/// `RegOp::Return` without `SavedActiveStorage`, `attach`, `Vm`, or `Vm::dispatch_fast`.
+#[inline(never)]
+pub(crate) fn resume_async_activation(
+    mut activation: SuspendedActivation,
+    value: Value,
+    is_throw: bool,
+    runtime: &mut crate::context::RuntimeServices,
+) -> Result<AsyncRunOutcome, RuntimeError> {
+    if !is_throw && !runtime.binding_debug.forcing() && !activation.0.storage.poison {
+        match try_fast_resume_async_step(&mut activation, value, runtime) {
+            FastAsyncStep::Await(awaited) => {
+                return Ok(AsyncRunOutcome::Await {
+                    awaited,
+                    activation,
+                });
+            }
+            FastAsyncStep::Return(ret) => {
+                return Ok(AsyncRunOutcome::Return(ret));
+            }
+            FastAsyncStep::NotEligible(value) => {
+                return resume_async_slow(activation, value, false, runtime);
+            }
+            FastAsyncStep::ContinueMidSegment => {
+                return resume_async_slow(activation, Value::undefined(), false, runtime);
+            }
+        }
+    }
+    resume_async_slow(activation, value, is_throw, runtime)
+}
+
+enum FastAsyncStep {
+    Await(Value),
+    Return(Value),
+    NotEligible(Value),
+    ContinueMidSegment,
+}
+
+/// Checks cold fast-resume structural invariants shared by
+/// `try_fast_resume_async_step` and `try_fast_resume_generator_next`.
+fn is_fast_resume_eligible(data: &SuspendedActivationData) -> bool {
+    use crate::bytecode::frame_bank::{DIRECT_EVAL_WITH_STACK, ROOT_FULL_ENV};
+    if !matches!(data.suspension, SuspensionKind::Ordinary)
+        || data.storage.frames.len() != 1
+        || data.storage.poison
+    {
+        return false;
+    }
+    let Some(active) = data.cached_active.as_ref() else {
+        return false;
+    };
+    let header = &data.storage.frames[0];
+    if active.has_binding_scope()
+        || active.active_reference_count != 0
+        || (header.flags & DIRECT_EVAL_WITH_STACK) != 0
+        || (header.flags & ROOT_FULL_ENV) == 0
+        || data.storage.frame_program(0).is_none()
+    {
+        return false;
+    }
+    let Some(root_env) = data.root_env.as_deref() else {
+        return false;
+    };
+    data.resume_dst.is_some()
+        && (active.realm_binding_slots == 0
+            || active.realm_binding_generation == root_env.realm().binding_cells().generation())
+}
+
+#[inline(always)]
+fn try_fast_resume_async_step(
+    activation: &mut SuspendedActivation,
+    value: Value,
+    runtime: &mut crate::context::RuntimeServices,
+) -> FastAsyncStep {
+    use crate::bytecode::frame_bank::store_slot;
+    use crate::bytecode::reg_code::{FLAG_SRC_LOCAL, RegOp};
+    use crate::bytecode::vm::dispatch::run_fast_generator_segment;
+    use crate::bytecode::vm::unchecked::SegmentTag;
+
+    let data = &mut *activation.0;
+    let warm_fast_frame = if data.fast_resume_ready {
+        let active = data.cached_active.as_ref().expect("warm cached_active");
+        if active.realm_binding_slots != 0 {
+            let root_env = data.root_env.as_deref().expect("warm root_env");
+            if active.realm_binding_generation != root_env.realm().binding_cells().generation() {
+                return FastAsyncStep::NotEligible(value);
+            }
+        }
+        true
+    } else if is_fast_resume_eligible(data) {
+        false
+    } else {
+        return FastAsyncStep::NotEligible(value);
+    };
+
+    let base = data.storage.frames[0].base as usize;
+    let resume_dst = data.resume_dst.expect("verified resume_dst") as usize;
+    store_slot(&mut data.storage.registers[base + resume_dst], value);
+
+    let cached_active = data.cached_active.as_mut().expect("verified cached_active");
+    cached_active.slow_flags = 0;
+    #[cfg(debug_assertions)]
+    {
+        cached_active.authority_changed_in_segment = false;
+    }
+    let root_env = data.root_env.as_deref().expect("verified root_env");
+
+    struct FastCallsGuard<'a> {
+        cell: &'a std::cell::Cell<bool>,
+        prev: bool,
+    }
+    impl Drop for FastCallsGuard<'_> {
+        #[inline(always)]
+        fn drop(&mut self) {
+            self.cell.set(self.prev);
+        }
+    }
+    let fast_calls_cell = root_env
+        .realm()
+        .group()
+        .stack_policy()
+        .active_fast_calls_cell();
+    let prev_fast_calls = fast_calls_cell.replace(true);
+    let _guard = FastCallsGuard {
+        cell: fast_calls_cell,
+        prev: prev_fast_calls,
+    };
+
+    let outcome =
+        run_fast_generator_segment(&mut data.storage, cached_active, root_env, warm_fast_frame);
+    drop(_guard);
+
+    let Some(outcome) = outcome else {
+        data.fast_resume_ready = false;
+        data.suspension = SuspensionKind::ResumedMidSegment;
+        return FastAsyncStep::ContinueMidSegment;
+    };
+
+    if matches!(outcome.tag, SegmentTag::Miss)
+        && outcome.end_idx == 0
+        && !runtime.stack_policy.is_interrupted()
+    {
+        if outcome.inst.op == RegOp::Await {
+            let header = &mut data.storage.frames[0];
+            let await_base = header.base as usize;
+            header.pc = outcome.pc as u32;
+            header.resume_pc = std::ptr::null();
+            data.resume_dst = Some(outcome.inst.a);
+            data.fast_resume_ready = true;
+            let awaited = std::mem::replace(
+                &mut data.storage.registers[await_base + outcome.inst.a as usize],
+                Value::undefined(),
+            );
+            return FastAsyncStep::Await(awaited);
+        }
+        if outcome.inst.op == RegOp::Return {
+            let src = outcome.inst.a;
+            let src_is_local = (outcome.inst.flags & FLAG_SRC_LOCAL) != 0;
+            let can_fast_return = data
+                .storage
+                .frame_program(0)
+                .is_some_and(|bc| bc.reg_code.positional_try)
+                && (!src_is_local
+                    || (usize::from(src) < u128::BITS as usize
+                        && (cached_active.fast_read_locals & (1_u128 << src)) != 0));
+            if can_fast_return {
+                let ret_base = data.storage.frames[0].base as usize;
+                let ret = std::mem::replace(
+                    &mut data.storage.registers[ret_base + usize::from(src)],
+                    Value::undefined(),
+                );
+                let general = runtime.frame_stacks.general();
+                data.storage.unwind_to(0, &general);
+                let storage = std::mem::take(&mut data.storage);
+                runtime.frame_stacks.put(storage);
+                return FastAsyncStep::Return(ret);
+            }
+        }
+    }
+
+    data.fast_resume_ready = false;
+    mark_record_mid_segment(activation, outcome.pc, outcome.tag, outcome.end_idx);
+    FastAsyncStep::ContinueMidSegment
+}
+
+#[inline(never)]
+fn resume_async_slow(
+    activation: SuspendedActivation,
+    value: Value,
+    is_throw: bool,
+    runtime: &mut crate::context::RuntimeServices,
+) -> Result<AsyncRunOutcome, RuntimeError> {
+    let suspension = activation.0.suspension;
+    runtime.stack_policy.mark_has_generators();
+    let saved = SavedActiveStorage::enter(runtime);
+    let (mut vm, slot) = activation.attach(saved.runtime);
+    if !matches!(suspension, SuspensionKind::ResumedMidSegment) {
+        if is_throw {
+            vm.throw_value(value)?;
+        } else {
+            let dst = slot.resume_dst.unwrap_or_else(|| {
+                vm.cold()
+                    .map_or(vm.num_locals() as u16, |cold| cold.resume_dst)
+            });
+            vm.write_reg(dst, value);
+        }
+    }
+    finish_async_run(vm.run_completion(), &mut vm, Some(slot))
+}
+
+fn finish_async_run(
+    result: Result<Completion, RuntimeError>,
+    vm: &mut Vm<'static, '_>,
+    slot: Option<Box<SuspendedActivationData>>,
+) -> Result<AsyncRunOutcome, RuntimeError> {
+    match result {
+        Ok(Completion::Await(awaited))
+        | Ok(Completion::Yield(awaited))
+        | Ok(Completion::YieldDelegate(awaited)) => {
+            let activation = vm.detach_into_record(slot, SuspensionKind::Ordinary);
+            Ok(AsyncRunOutcome::Await {
+                awaited,
+                activation,
+            })
+        }
+        Ok(Completion::Return(value)) => Ok(AsyncRunOutcome::Return(value)),
+        Ok(Completion::PrologueEnd) => Err(RuntimeError::msg(
+            "unexpected prologue boundary in a running async body",
+        )),
+        Ok(
+            Completion::YieldDelegateAsync(awaited)
+            | Completion::YieldDelegateAwait(awaited)
+            | Completion::YieldDelegateAwaitReturn(awaited)
+            | Completion::YieldDelegateAwaitReturnValue(awaited),
+        ) => {
+            let activation = vm.detach_into_record(slot, SuspensionKind::Ordinary);
+            Ok(AsyncRunOutcome::Await {
+                awaited,
+                activation,
+            })
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Extracts a suspended activation stored on an internal async context object,
+/// transitioning its slot to `Completed`.
+pub(crate) fn take_suspended_activation(context: &ObjectRef) -> Option<SuspendedActivation> {
+    let mut slot = context.generator_state().borrow_mut();
+    match slot.replace(GeneratorState::Completed) {
+        Some(GeneratorState::SuspendedYield(activation))
+        | Some(GeneratorState::SuspendedStart(activation)) => Some(activation),
+        other => {
+            *slot = other;
+            None
+        }
+    }
+}
+
+/// Stores a suspended async activation on an internal async context object so
+/// pending promise reactions can hold a GC-traced reference to it.
+pub(crate) fn store_suspended_activation(context: &ObjectRef, activation: SuspendedActivation) {
+    *context.generator_state().borrow_mut() = Some(GeneratorState::SuspendedYield(activation));
 }
 
 /// Drives the prepared owner from its initial PC or completed prologue.
@@ -677,7 +1057,7 @@ pub(crate) fn throw_completion(value: Value) -> RuntimeError {
 pub(crate) fn try_fast_resume_generator_next(
     generator: &ObjectRef,
 ) -> crate::bytecode::vm_iter_fast::FastStepOutcome {
-    use crate::bytecode::frame_bank::{DIRECT_EVAL_WITH_STACK, ROOT_FULL_ENV, clear_slot};
+    use crate::bytecode::frame_bank::clear_slot;
     use crate::bytecode::reg_code::RegOp;
     use crate::bytecode::vm::dispatch::run_fast_generator_segment;
     use crate::bytecode::vm::unchecked::SegmentTag;
@@ -708,33 +1088,7 @@ pub(crate) fn try_fast_resume_generator_next(
                 (rec, true)
             }
             Some(GeneratorState::Completed) => return FastStepOutcome::Done,
-            Some(GeneratorState::SuspendedYield(rec))
-                if matches!(rec.0.suspension, SuspensionKind::Ordinary)
-                    && rec.0.storage.frames.len() == 1
-                    && !rec.0.storage.poison =>
-            {
-                let Some(active) = rec.0.cached_active.as_ref() else {
-                    return FastStepOutcome::Fallback;
-                };
-                let header = &rec.0.storage.frames[0];
-                if active.has_binding_scope()
-                    || active.active_reference_count != 0
-                    || (header.flags & DIRECT_EVAL_WITH_STACK) != 0
-                    || (header.flags & ROOT_FULL_ENV) == 0
-                    || rec.0.storage.frame_program(0).is_none()
-                {
-                    return FastStepOutcome::Fallback;
-                }
-                let Some(root_env) = rec.0.root_env.as_deref() else {
-                    return FastStepOutcome::Fallback;
-                };
-                if rec.0.resume_dst.is_none()
-                    || (active.realm_binding_slots != 0
-                        && active.realm_binding_generation
-                            != root_env.realm().binding_cells().generation())
-                {
-                    return FastStepOutcome::Fallback;
-                }
+            Some(GeneratorState::SuspendedYield(rec)) if is_fast_resume_eligible(&rec.0) => {
                 let Some(GeneratorState::SuspendedYield(rec)) =
                     slot.replace(GeneratorState::Executing)
                 else {
@@ -805,9 +1159,8 @@ pub(crate) fn try_fast_resume_generator_next(
 
 #[cold]
 #[inline(never)]
-fn finish_generator_non_yield(
-    state_cell: &std::cell::RefCell<Option<GeneratorState>>,
-    mut record: SuspendedActivation,
+fn mark_record_mid_segment(
+    record: &mut SuspendedActivation,
     exit_pc: usize,
     exit_tag: crate::bytecode::vm::unchecked::SegmentTag,
     end_idx: usize,
@@ -854,6 +1207,18 @@ fn finish_generator_non_yield(
         data.cached_active = None;
     }
     data.suspension = SuspensionKind::ResumedMidSegment;
+}
+
+#[cold]
+#[inline(never)]
+fn finish_generator_non_yield(
+    state_cell: &std::cell::RefCell<Option<GeneratorState>>,
+    mut record: SuspendedActivation,
+    exit_pc: usize,
+    exit_tag: crate::bytecode::vm::unchecked::SegmentTag,
+    end_idx: usize,
+) {
+    mark_record_mid_segment(&mut record, exit_pc, exit_tag, end_idx);
     *state_cell.borrow_mut() = Some(GeneratorState::SuspendedYield(record));
 }
 

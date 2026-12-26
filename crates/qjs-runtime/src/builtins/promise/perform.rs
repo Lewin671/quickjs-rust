@@ -13,7 +13,9 @@
 //! The per-element bookkeeping (remaining counter, result array, element
 //! functions) differs per combinator and is supplied through `ElementHandler`.
 
-use crate::{ObjectRef, PropertyKey, RuntimeError, Value, call_function, property_value, symbol};
+use crate::{
+    ObjectRef, PropertyKey, RuntimeError, Value, call_function_slice, property_value, symbol,
+};
 
 use super::capability::{self, PromiseCapability};
 
@@ -112,7 +114,7 @@ fn perform(
     let mut index = 0usize;
     loop {
         // step = ? IteratorStep(iteratorRecord).
-        let step = call_function(next.clone(), iterator.clone(), Vec::new(), env, false)?;
+        let step = call_function_slice(&next, iterator.clone(), &[], env)?;
         if !crate::conversion::is_object_like(&step) {
             return Err(RuntimeError::type_error_fmt(format_args!(
                 "{context_label} iterator result is not an object"
@@ -146,23 +148,16 @@ fn process_element(
     env: &mut crate::context::Context<'_>,
 ) -> Result<(), RuntimeError> {
     // nextPromise = ? Call(promiseResolve, C, « value »).
-    let next_promise = call_function(
-        context.promise_resolve.clone(),
+    let next_promise = call_function_slice(
+        &context.promise_resolve,
         context.constructor.clone(),
-        vec![value],
+        &[value],
         env,
-        false,
     )?;
     let (on_fulfilled, on_rejected) = handler.on_element(index, capability, env)?;
     // nextPromise.then(onFulfilled, onRejected).
     let then = property_value(next_promise.clone(), "then", env)?;
-    call_function(
-        then,
-        next_promise,
-        vec![on_fulfilled, on_rejected],
-        env,
-        false,
-    )?;
+    call_function_slice(&then, next_promise, &[on_fulfilled, on_rejected], env)?;
     Ok(())
 }
 
@@ -185,7 +180,7 @@ fn get_iterator(
             "{context_label} argument is not iterable"
         )));
     }
-    let iterator = call_function(method, iterable, Vec::new(), env, false)?;
+    let iterator = call_function_slice(&method, iterable, &[], env)?;
     if !crate::conversion::is_object_like(&iterator) {
         return Err(RuntimeError::type_error_fmt(format_args!(
             "{context_label} iterator is not an object"
@@ -218,7 +213,7 @@ fn iterator_close_on_error(
         // original abrupt completion takes precedence, so it is discarded.
         return error;
     }
-    let _ = call_function(return_method, iterator.clone(), Vec::new(), env, false);
+    let _ = call_function_slice(&return_method, iterator.clone(), &[], env);
     error
 }
 

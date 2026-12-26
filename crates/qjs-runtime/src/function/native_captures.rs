@@ -19,10 +19,6 @@ pub(crate) enum NativeCaptures {
         constructor: Value,
     },
     PromiseFinallyValue(Value),
-    AsyncFunction {
-        context: ObjectRef,
-        result_promise: ObjectRef,
-    },
     AsyncGenerator(ObjectRef),
     AsyncFromSync {
         iterator: Value,
@@ -113,13 +109,6 @@ impl NativeCaptures {
             Self::PromiseFinallyValue(value) => {
                 visitor.visit_value(value);
             }
-            Self::AsyncFunction {
-                context,
-                result_promise,
-            } => {
-                visitor.visit_object(context);
-                visitor.visit_object(result_promise);
-            }
             Self::AsyncFromSync { iterator, next } => {
                 visitor.visit_value(iterator);
                 if let Some(next) = next {
@@ -187,13 +176,6 @@ impl NativeCaptures {
             }
             Self::PromiseFinallyValue(mut value) => {
                 defer_if_last(&mut value, pending);
-            }
-            Self::AsyncFunction {
-                context,
-                result_promise,
-            } => {
-                defer_object_if_last(context, pending);
-                defer_object_if_last(result_promise, pending);
             }
             Self::AsyncFromSync {
                 mut iterator,

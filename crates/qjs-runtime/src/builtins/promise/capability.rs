@@ -10,8 +10,8 @@
 use crate::function::NativeCaptures;
 
 use crate::{
-    Function, NativeFunction, ObjectRef, RuntimeError, Value, call_function, construct_function,
-    ensure_constructor,
+    Function, NativeFunction, ObjectRef, RuntimeError, Value, call_function_slice,
+    construct_function, ensure_constructor,
 };
 
 use super::{new_pending_promise, resolving_function_pair};
@@ -129,27 +129,44 @@ pub(crate) fn native_get_capabilities_executor(
 
 /// Returns true when `c` is the realm's own `%Promise%` constructor, so the
 /// capability can be built without observable user code.
-fn is_native_promise_constructor(c: &Value, env: &crate::context::Context<'_>) -> bool {
+pub(super) fn is_native_promise_constructor(c: &Value, env: &crate::context::Context<'_>) -> bool {
     let crate::ValueView::Function(function) = c.view() else {
         return false;
     };
     if function.native != Some(NativeFunction::Promise) {
         return false;
     }
-    // A native Promise constructor whose `prototype` is the realm prototype is
-    // unmodified enough that the fast path is observationally identical.
+    // `%Promise%.prototype` is non-writable and non-configurable (ES2025 27.2.4.3),
+    // so pointer identity with the realm's intrinsic constructor immediately proves
+    // its prototype matches the realm prototype without an own-property lookup.
+    if env
+        .realm()
+        .intrinsic_constructor(crate::context::IntrinsicConstructor::Promise)
+        .is_some_and(|ctor| function.ptr_eq(&ctor))
+    {
+        return true;
+    }
+    is_native_promise_constructor_slow(function, env)
+}
+
+#[cold]
+#[inline(never)]
+fn is_native_promise_constructor_slow(
+    function: &Function,
+    env: &crate::context::Context<'_>,
+) -> bool {
     let Some(realm_prototype) = env
         .realm()
-        .constructor_prototype(crate::context::ConstructorIntrinsic::Promise)
+        .constructor_prototype_ref(crate::context::ConstructorIntrinsic::Promise)
     else {
         return true;
     };
-    match (function
+    match function
         .own_property("prototype")
-        .map(|property| property.value))
-    .map(crate::Value::into_owned)
+        .map(|property| property.value)
+        .map(crate::Value::into_owned)
     {
-        Some(crate::ValueOwned::Object(prototype)) => prototype.ptr_eq(&realm_prototype),
+        Some(crate::ValueOwned::Object(prototype)) => prototype.ptr_eq(realm_prototype),
         _ => true,
     }
 }
@@ -161,13 +178,7 @@ pub(crate) fn capability_resolve(
     value: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    call_function(
-        capability.resolve.clone(),
-        Value::undefined(),
-        vec![value],
-        env,
-        false,
-    )
+    call_function_slice(&capability.resolve, Value::undefined(), &[value], env)
 }
 
 /// Calls the capability's reject function with `reason`.
@@ -176,11 +187,5 @@ pub(crate) fn capability_reject(
     reason: Value,
     env: &mut crate::context::Context<'_>,
 ) -> Result<Value, RuntimeError> {
-    call_function(
-        capability.reject.clone(),
-        Value::undefined(),
-        vec![reason],
-        env,
-        false,
-    )
+    call_function_slice(&capability.reject, Value::undefined(), &[reason], env)
 }

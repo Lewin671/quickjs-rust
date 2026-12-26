@@ -71,8 +71,10 @@ pub(crate) use ir_class::ClassDefinition;
 pub(crate) use linked_code::{BoundDomainCaches, IcDomainGuard};
 pub(crate) use vm_class::install_field_value;
 pub(crate) use vm_generator::{
-    GeneratorOutcome, GeneratorState, Resume, SuspendedActivation, is_suspended_at_plain_yield,
-    prepare_suspended_start, resume_generator, start_suspended_at_body,
+    AsyncRunOutcome, GeneratorOutcome, GeneratorState, Resume, SuspendedActivation,
+    is_suspended_at_plain_yield, prepare_suspended_start, resume_async_activation,
+    resume_generator, run_async_activation_from_start, run_async_start, start_suspended_at_body,
+    store_suspended_activation, take_suspended_activation,
 };
 pub(crate) use vm_iter::sync_iterator_for_value;
 pub(crate) use vm_private::apply_instance_private_element;
