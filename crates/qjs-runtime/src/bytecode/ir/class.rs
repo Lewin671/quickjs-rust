@@ -169,6 +169,52 @@ impl ClassPrivateElementDef {
 type LexicalCaptureEntry = (String, usize);
 
 impl ClassDefinition {
+    /// Returns `true` if any constructor, method, field initializer, static
+    /// block, or private element of this class captures `parent_slot`.
+    pub(in crate::bytecode) fn captures_parent_slot(&self, parent_slot: usize) -> bool {
+        let has_slot = |captures: &[LexicalCaptureEntry]| {
+            captures.iter().any(|(_, slot)| *slot == parent_slot)
+        };
+        if has_slot(&self.constructor.lexical_captures) {
+            return true;
+        }
+        for element in &self.elements {
+            match element {
+                ClassElementDef::Method(def) if has_slot(&def.lexical_captures) => return true,
+                ClassElementDef::Field(field)
+                    if field
+                        .initializer
+                        .as_ref()
+                        .is_some_and(|init| has_slot(&init.lexical_captures)) =>
+                {
+                    return true;
+                }
+                ClassElementDef::StaticBlock(block) if has_slot(&block.lexical_captures) => {
+                    return true;
+                }
+                ClassElementDef::Private(private) => match private {
+                    ClassPrivateElementDef::Field { initializer, .. }
+                        if initializer
+                            .as_ref()
+                            .is_some_and(|init| has_slot(&init.lexical_captures)) =>
+                    {
+                        return true;
+                    }
+                    ClassPrivateElementDef::Method { def, .. }
+                    | ClassPrivateElementDef::Getter { def, .. }
+                    | ClassPrivateElementDef::Setter { def, .. }
+                        if has_slot(&def.lexical_captures) =>
+                    {
+                        return true;
+                    }
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+        false
+    }
+
     /// Visits each nested `Bytecode` (and its lexical capture list) once with
     /// unique ownership (`strong_count == 1`).
     ///

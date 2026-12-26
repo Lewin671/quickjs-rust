@@ -200,6 +200,16 @@ impl Compiler {
         slots
     }
 
+    pub(in crate::bytecode) fn has_capturable_bindings(&self) -> bool {
+        self.lexical_scopes.iter().any(|scope| !scope.is_empty())
+            || (!self.direct_eval_source
+                && if self.global_scope {
+                    !self.global_hoisted.is_empty()
+                } else {
+                    !self.local_slots.is_empty()
+                })
+    }
+
     pub(in crate::bytecode) fn active_lexical_captures(
         &self,
         function_bytecode: &Bytecode,
@@ -208,7 +218,7 @@ impl Compiler {
     ) -> Vec<LexicalCapture> {
         let mut captures = Vec::new();
         let global_names = function_bytecode.global_names();
-        let written_names = function_bytecode.written_binding_names();
+        let written_names = function_bytecode.written_binding_names_ref();
         for name in global_names
             .iter()
             .map(String::as_str)
@@ -300,7 +310,11 @@ impl Compiler {
     /// `var` may receive the realm's shared cell too; any function that writes
     /// the name keeps the global operations so descriptor checks remain on the
     /// name-addressed path.
-    fn resolve_active_capture_slot(&self, name: &str, read_only_global: bool) -> Option<usize> {
+    pub(in crate::bytecode) fn resolve_active_capture_slot(
+        &self,
+        name: &str,
+        read_only_global: bool,
+    ) -> Option<usize> {
         self.resolve_active_lexical_slot(name).or_else(|| {
             if self.global_scope
                 && !self.direct_eval_source

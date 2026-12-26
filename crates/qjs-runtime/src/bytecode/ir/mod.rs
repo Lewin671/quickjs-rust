@@ -1026,6 +1026,10 @@ impl Bytecode {
         self.cached_written_binding_names.clone()
     }
 
+    pub(in crate::bytecode) fn written_binding_names_ref(&self) -> &[String] {
+        &self.cached_written_binding_names
+    }
+
     pub(super) fn closure_written_binding_names_ref(&self) -> &[String] {
         &self.cached_closure_written_binding_names
     }
@@ -1295,6 +1299,25 @@ impl Bytecode {
             .get(slot)
             .copied()
             .unwrap_or(false)
+    }
+
+    /// Whether local `slot` is referenced directly by an op in this body or
+    /// forwarded as a capture to any nested function or class inside this body.
+    pub(in crate::bytecode) fn slot_is_used_or_forwarded(&self, slot: usize) -> bool {
+        self.cached_used_local_slots
+            .get(slot)
+            .copied()
+            .unwrap_or(false)
+            || self.reg_code.functions.iter().any(|tpl| {
+                tpl.lexical_captures
+                    .iter()
+                    .any(|(_, captured_slot)| *captured_slot == slot)
+            })
+            || self
+                .reg_code
+                .classes
+                .iter()
+                .any(|class| class.captures_parent_slot(slot))
     }
 }
 

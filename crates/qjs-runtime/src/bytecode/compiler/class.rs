@@ -14,6 +14,7 @@ use crate::{
     function::{collect_function_local_names, rest_parameter_binding_name},
 };
 
+use crate::bytecode::compiler::capture_scan::captures_match_slots;
 use crate::bytecode::compiler::{Compiler, compile_function_body_with_strict};
 use crate::bytecode::compiler_lexical::LexicalCapture;
 use crate::bytecode::ir::{
@@ -336,25 +337,39 @@ impl Compiler {
         &self,
         class_name: Option<&str>,
         local_names: &[String],
+        predicted: Vec<LexicalCapture>,
         compile: &mut dyn FnMut(&[CapturedLexical<'_>]) -> Result<Bytecode, RuntimeError>,
     ) -> Result<(Bytecode, Vec<(String, usize)>), RuntimeError> {
-        let mut bytecode = compile(&[])?;
+        let mut bytecode = {
+            let captured = self.captured_lexical_specs(&predicted);
+            compile(&captured)?
+        };
+        if !self.has_capturable_bindings() {
+            debug_assert!(predicted.is_empty());
+            return Ok((bytecode, Vec::new()));
+        }
         let mut lexical_captures = self.active_lexical_captures(&bytecode, local_names, None);
         lexical_captures.retain(|capture| Some(capture.name.as_str()) != class_name);
-        if !lexical_captures.is_empty() {
-            let captured = lexical_captures
-                .iter()
-                .map(|capture| {
-                    (
-                        capture.name.as_str(),
-                        capture.storage_name.as_str(),
-                        self.locals[capture.slot].mutable,
-                    )
-                })
-                .collect::<Vec<_>>();
-            bytecode = compile(&captured)?;
-            lexical_captures = self.active_lexical_captures(&bytecode, local_names, None);
-            lexical_captures.retain(|capture| Some(capture.name.as_str()) != class_name);
+        let all_predicted_used =
+            (0..predicted.len()).all(|slot| bytecode.slot_is_used_or_forwarded(slot));
+        if !(all_predicted_used && captures_match_slots(&predicted, &lexical_captures)) {
+            #[cfg(test)]
+            crate::bytecode::compiler::capture_scan::record_prescan_fallback();
+            let predicted_is_valid_subset = all_predicted_used
+                && predicted
+                    .iter()
+                    .all(|pred| lexical_captures.iter().any(|act| act.slot == pred.slot));
+            if !predicted_is_valid_subset {
+                bytecode = compile(&[])?;
+                lexical_captures = self.active_lexical_captures(&bytecode, local_names, None);
+                lexical_captures.retain(|capture| Some(capture.name.as_str()) != class_name);
+            }
+            if !lexical_captures.is_empty() {
+                let captured = self.captured_lexical_specs(&lexical_captures);
+                bytecode = compile(&captured)?;
+                lexical_captures = self.active_lexical_captures(&bytecode, local_names, None);
+                lexical_captures.retain(|capture| Some(capture.name.as_str()) != class_name);
+            }
         }
         Ok((bytecode, runtime_lexical_captures(lexical_captures)))
     }
@@ -376,8 +391,16 @@ impl Compiler {
         // A field initializer thunk has no parameters or top-level var/function
         // declarations; only its own implicit `arguments` slot exists.
         let local_names = vec!["arguments".to_owned()];
-        let (bytecode, lexical_captures) =
-            self.compile_with_class_captures(class_name, &local_names, &mut |captured| {
+        let predicted = if self.has_capturable_bindings() {
+            self.pre_scan_expr_captures(expr, &local_names, class_name)
+        } else {
+            Vec::new()
+        };
+        let (bytecode, lexical_captures) = self.compile_with_class_captures(
+            class_name,
+            &local_names,
+            predicted,
+            &mut |captured| {
                 compile_class_field_initializer(
                     class_name,
                     expr,
@@ -385,7 +408,8 @@ impl Compiler {
                     &local_names,
                     captured,
                 )
-            })?;
+            },
+        )?;
         Ok(Some(ClassFieldInitializerDef {
             local_names,
             lexical_captures,
@@ -402,8 +426,23 @@ impl Compiler {
     ) -> Result<ClassStaticBlockDef, RuntimeError> {
         let params = FunctionParams::positional(Vec::new());
         let local_names = collect_function_local_names(None, &params, &block.body, true);
-        let (bytecode, lexical_captures) =
-            self.compile_with_class_captures(class_name, &local_names, &mut |captured| {
+        let predicted = if self.has_capturable_bindings() {
+            self.pre_scan_function_captures(
+                &params,
+                &block.body,
+                &local_names,
+                None,
+                class_name,
+                true,
+            )
+        } else {
+            Vec::new()
+        };
+        let (bytecode, lexical_captures) = self.compile_with_class_captures(
+            class_name,
+            &local_names,
+            predicted,
+            &mut |captured| {
                 compile_class_function_body_with_captures(
                     class_name,
                     &params,
@@ -415,7 +454,8 @@ impl Compiler {
                     false,
                     captured,
                 )
-            })?;
+            },
+        )?;
         Ok(ClassStaticBlockDef {
             local_names,
             lexical_captures,
@@ -443,7 +483,12 @@ impl Compiler {
         is_async: bool,
         maybe_uninitialized_this: bool,
     ) -> Result<(crate::bytecode::ir::Bytecode, Vec<(String, usize)>), RuntimeError> {
-        self.compile_with_class_captures(class_name, local_names, &mut |captured| {
+        let predicted = if self.has_capturable_bindings() {
+            self.pre_scan_function_captures(params, body, local_names, None, class_name, true)
+        } else {
+            Vec::new()
+        };
+        self.compile_with_class_captures(class_name, local_names, predicted, &mut |captured| {
             compile_class_function_body_with_captures(
                 class_name,
                 params,

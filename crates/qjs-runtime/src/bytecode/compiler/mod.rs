@@ -27,6 +27,7 @@ pub(in crate::bytecode) mod binding_plan;
 pub(in crate::bytecode) mod binding_writes;
 #[cfg(test)]
 mod binding_writes_tests;
+pub(in crate::bytecode) mod capture_scan;
 pub(in crate::bytecode) mod class;
 pub(in crate::bytecode) mod control;
 pub(in crate::bytecode) mod expr;
